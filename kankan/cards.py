@@ -48,7 +48,7 @@ class CardMeta:
     tested: Optional[str] = None
     cause: Optional[str] = None
     nonce: Optional[str] = None
-    # Q&A (questions T§3): the conversation key, the inputs covered by the latest answer
+    # Q&A (questions T§22.3): the conversation key, the inputs covered by the latest answer
     # ({"comment": id | None, "attachments": [ids]}), the handoff summary's comment IDs, and ``"bottom"``
     # for a parked ref whose pending move goes to the bottom of its target list.
     conversation: Optional[str] = None
@@ -94,7 +94,7 @@ def _seat_number(name: str) -> int:
 
 
 def implemented_list(cfg, implementer: Optional[str]) -> Optional[str]:
-    """seat T§3: the ``Implemented`` list a card implemented by ``implementer`` goes to: its own while the seat is
+    """seat T§27.3: the ``Implemented`` list a card implemented by ``implementer`` goes to: its own while the seat is
     registered and not being removed, otherwise another work seat's (same type first, by seat number), else None."""
     own = cfg.seats.get(implementer) if implementer else None
     if own is not None and own.role != "qa" and not own.removing:
@@ -110,7 +110,7 @@ def implemented_list(cfg, implementer: Optional[str]) -> Optional[str]:
 
 def implemented_destination(cfg, implementer: Optional[str]) -> Tuple[str, str, Optional[str]]:
     """``(phase, target list, cause)`` of a card going back to review: ``implemented`` in ``implemented_list``,
-    or ``parked`` to ``Backlog`` with cause ``seat_removed`` when no work seat is left (seat T§3)."""
+    or ``parked`` to ``Backlog`` with cause ``seat_removed`` when no work seat is left (seat T§27.3)."""
     target = implemented_list(cfg, implementer)
     if target is None:
         return Phase.PARKED.value, cfg.backlog, "seat_removed"
@@ -266,7 +266,7 @@ def converge(project, lease: Lease, snap=None) -> List[str]:
     """Complete Trello moves lagging behind the refs (§10.4); never revert a human move.
 
     Returns events ``"<kind>:<card id>"`` with kinds ``moved``, ``deleted``, ``human_moved``,
-    ``move_failed``, ``malformed``. Refs in phase ``qa`` are never moved nor reported (questions T§3).
+    ``move_failed``, ``malformed``. Refs in phase ``qa`` are never moved nor reported (questions T§22.3).
     """
     events: List[str] = []
     with project_lock(project.paths):
@@ -282,14 +282,14 @@ def converge(project, lease: Lease, snap=None) -> List[str]:
                 continue
             card = snap.cards.get(card_id)
             if not _settled(cfg, value.meta, card):
-                card = project.board.card(card_id, LIVE)  # before any step, under the lock (board reader T§8)
+                card = project.board.card(card_id, LIVE)  # before any step, under the lock (board reader T§28.8)
             events += _converge_ref(project, lease, ref, value, card, snap.labels)
     return events
 
 
 def _settled(cfg, meta: dict, card: Optional[Card]) -> bool:
     """The snapshot shows the card where its ref expects it, with no move to confirm: convergence has no step to take,
-    so the snapshot, which may be as old as ``poll_seconds``, is enough and no card is read (board reader T§8)."""
+    so the snapshot, which may be as old as ``poll_seconds``, is enough and no card is read (board reader T§28.8)."""
     if card is None or card.closed or meta.get("phase") == Phase.INTEGRATED.value:
         return False
     target = meta.get("target_list")
@@ -371,7 +371,7 @@ def _converge_ref(project, lease: Lease, ref: str, value: RefValue, card: Option
 
 
 def _cancel_handoff_move(project, ref: str, value: RefValue, card: Card) -> None:
-    """``HOLD`` on a handed-off card still in ``Q&A`` before its move (questions T§3): the handoff is cancelled.
+    """``HOLD`` on a handed-off card still in ``Q&A`` before its move (questions T§22.3): the handoff is cancelled.
     ``from_list`` and ``pos`` go and ``target_list`` becomes ``Q&A``, without a move: the card stays in ``Q&A`` and is
     taken again as a new conversation once ``HOLD`` is removed."""
     meta = dict(value.meta, target_list=card.list_id)

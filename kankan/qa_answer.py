@@ -1,8 +1,8 @@
-"""Q&A posting (questions T§6): chunking, the pending operation, ``answer``, ``handoff``, the checkout checks and
+"""Q&A posting (questions T§22.6): chunking, the pending operation, ``answer``, ``handoff``, the checkout checks and
 the completion of a pending operation after a crash.
 
 Lock order: the conversation lock (``op.lock``), then the project lock, then the seat-state lock, then the
-answer-record lock (qapool T§4). The project
+answer-record lock (qapool T§29.4). The project
 lock is never held while posting chunks; each hold is one transaction (``answer``) or ``qa.handoff_transition``
 (one card read, one transaction, one verified move).
 """
@@ -63,10 +63,10 @@ def _cut(rest: str, limit: int) -> Tuple[int, int]:
 
 
 def chunks(text: str, *, mention: str, op_ids: List[str], note: str = "") -> List[str]:
-    """The comment texts of ``text`` (questions T§6): each ``trello.comment_text(chunk, op_ids[i])`` is at most
+    """The comment texts of ``text`` (questions T§22.6): each ``trello.comment_text(chunk, op_ids[i])`` is at most
     ``COMMENT_MAX`` characters as Trello counts them (UTF-16 code units). A text that fits is one comment without a
     prefix; a longer one gets ``i/m`` prefixes. Only the last chunk carries ``mention`` and then ``note`` (each after a
-    blank line: the cache expiry note of qapool T§7, counted in the budget). Raises
+    blank line: the cache expiry note of qapool T§29.7, counted in the budget). Raises
     ``USAGE_ERROR`` for an empty text and ``_TooFewOpIds`` when ``op_ids`` has fewer entries than the chunks."""
     text = text.rstrip()
     if not text.strip():
@@ -120,7 +120,7 @@ def text_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
 
 
-# ---------------------------------------------------------------------- pending operation (T§6 step 2)
+# ---------------------------------------------------------------------- pending operation (T§22.6 step 2)
 
 def _pending_path(paths, conversation: str):
     return qa.conversation_dir(paths, conversation) / "pending.json"
@@ -152,7 +152,7 @@ def _completed(turn_data: dict, kind: str) -> Optional[dict]:
     return None
 
 
-# ---------------------------------------------------------------------- validation (T§6 step 1)
+# ---------------------------------------------------------------------- validation (T§22.6 step 1)
 
 def _ended(task: dict) -> KankanError:
     return KankanError(Status.NOT_OWNER, messages.QA_ENDED.format(short=task.get("short") or task["card"]))
@@ -197,7 +197,7 @@ def _validate(ctx, task: dict, turn: str):
     return value, turn_data
 
 
-# ---------------------------------------------------------------------- posting (T§6 steps 1–3)
+# ---------------------------------------------------------------------- posting (T§22.6 steps 1–3)
 
 def _post_chunks(project, lease, task: dict, pending: dict, ref_oid: str) -> List[str]:
     """Post the chunks not yet posted, each after one card read (C1): ``NOT_OWNER`` when the card left
@@ -237,7 +237,7 @@ def _post(ctx, task: dict, text: str, turn: str, kind: str) -> Tuple[List[str], 
         return list(done.get("posted") or []), True
     pending = read_pending(project.paths, conversation)
     if pending is not None and pending.get("turn") != turn:
-        # an older turn's operation that was never completed: completed first, never dropped (T§6 step 2)
+        # an older turn's operation that was never completed: completed first, never dropped (T§22.6 step 2)
         _complete_locked(project, ctx.lease, task, pending, turn_data)
         value = project.refs.read(card_ref(task["card"]))
         if not qa.ours(value, ctx.seat, conversation):
@@ -248,7 +248,7 @@ def _post(ctx, task: dict, text: str, turn: str, kind: str) -> Tuple[List[str], 
     if pending is None:
         if not text.strip():
             raise KankanError(Status.USAGE_ERROR, messages.QA_EMPTY)
-        note = qapool.note_text(project, ctx.seat) if kind == "answer" else ""  # qapool T§7: planned once
+        note = qapool.note_text(project, ctx.seat) if kind == "answer" else ""  # qapool T§29.7: planned once
         pieces, ops = _plan(text, notify.mention(project, task["card"]), kind, conversation, turn, note)
         pending = {"kind": kind, "turn": turn, "hash": digest, "conversation": conversation,
                    "inputs": turn_data.get("inputs") or {"comments": [], "attachments": []},
@@ -265,7 +265,7 @@ def post(ctx, text: str, turn: str, kind: str) -> List[str]:
         return _post(ctx, task, text, turn, kind)[0]
 
 
-# ---------------------------------------------------------------------- completion (T§6 step 4)
+# ---------------------------------------------------------------------- completion (T§22.6 step 4)
 
 def _record_completed(project, pending: dict) -> None:
     """Record the operation in ``turn.json`` (a repeated command of this turn finds it), then delete
@@ -281,7 +281,7 @@ def _record_completed(project, pending: dict) -> None:
 
 
 def _record_delivered(project, task: dict, pending: dict) -> None:
-    """The answer record (qapool T§5 step 3), under the answer-record lock taken last: the turn's inputs and context
+    """The answer record (qapool T§29.5 step 3), under the answer-record lock taken last: the turn's inputs and context
     are delivered and the last posted chunk is the newest answer. The dates come from ``pending.json``: those of the
     inputs saved with the turn and those of the chunks as they were posted. A ``pending.json`` of an earlier version
     has none: its comments then count as delivered up to the answer's date when known (the accepted limitation of
@@ -405,13 +405,13 @@ def handoff(ctx, text: str, turn: str) -> dict:
 def complete_pending(project, lease, task: dict, lock_timeout: float = LOCK_TIMEOUT,
                      admin: bool = False) -> Optional[str]:
     """Complete the pending operation of ``task``'s conversation: after a crash (launcher restart), or when a turn
-    ended without a signal or before a new turn starts while the launcher stays alive (questions T§4). Posts the
+    ended without a signal or before a new turn starts while the launcher stays alive (questions T§22.4). Posts the
     chunks not yet posted, then step 4. A handoff whose transition already happened (ref ``parked`` or ``impl`` with
     the same ``handoff`` IDs) only signals and removes ``pending.json``. An operation of an older turn is completed
     without a signal. Returns the completed kind when it concerns the current turn, ``"handoff"`` for any completed
     handoff (the conversation is over), else None. Raises ``NOT_OWNER`` when the conversation ended and
     ``qa.LockBusy`` when the conversation lock is not taken within ``lock_timeout`` (a command is still posting).
-    ``admin``: the administrative completion of a seat being removed (qapool T§14, seat §6), with the removal's
+    ``admin``: the administrative completion of a seat being removed (seat T§27.6), with the removal's
     temporary lease: no signal, no commit check; the answer record and ``turn.json`` are updated as always."""
     conversation = task.get("conversation")
     if task.get("kind") != "qa" or not qa.valid_conversation(conversation):

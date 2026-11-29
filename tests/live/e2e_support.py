@@ -57,7 +57,7 @@ def new_run_id() -> str:
     return f"{RUN_PREFIX}{int(time.time())}-{secrets.token_hex(3)}"
 
 
-# card instructions F§9 test 11: review instructions per agent type, after the specification (and its footer)
+# card instructions F§23.9 test 11: review instructions per agent type, after the specification (and its footer)
 INSTRUCTIONS_SECTIONS = (
     "\n\n## agent: claude review\n"
     "Before `kankan integrate`, consult your advisor about the change, then post "
@@ -87,7 +87,7 @@ def reviewer_seat(events: List[dict], card_id: str) -> Optional[str]:
 
 
 def instruction_problems(notes: List[Tuple[str, str]], reviewer: Optional[str], name: str = "instructions") -> List[str]:
-    """F§9 test 11 on one card: the reviewer followed its own type's section (a Claude reviewer reports that it
+    """card instructions F§23.9 test 11 on one card: the reviewer followed its own type's section (a Claude reviewer reports that it
     consulted the advisor) and noted the instruction it cannot carry out; nobody else followed a review section."""
     if reviewer is None:
         return [f"{name}: never assigned for review"]
@@ -132,7 +132,7 @@ def scenario(ask: bool = True, hold: bool = True, attach: bool = True, qa: bool 
                                   "Append one line to `hashes.txt` with the file's SHA-256 in lowercase hex, only the "
                                   "64 hex digits (the first field printed by `sha256sum`).", "attach"))
     if instructions:
-        # Two cards: kankan picks the implementers, so two cards give both reviewer types a chance (F§9 test 11).
+        # Two cards: kankan picks the implementers, so two cards give both reviewer types a chance (card instructions F§23.9 test 11).
         cards.append(ScenarioCard("instr", "Follow card instructions",
                                   "Append the line `instructions` to `instructions.txt`."))
         cards.append(ScenarioCard("instr2", "Follow card instructions again",
@@ -141,7 +141,7 @@ def scenario(ask: bool = True, hold: bool = True, attach: bool = True, qa: bool 
         card.desc += FOOTER
         if card.key in INSTRUCTION_CARDS:
             card.desc += INSTRUCTIONS_SECTIONS
-    if qa:  # a question, not a task: no commit instructions (questions F§3)
+    if qa:  # a question, not a task: no commit instructions (questions F§22.3)
         cards.append(ScenarioCard("qa", "Ask about check.sh",
                                   "What does `check.sh` in this repository check? Answer in two sentences.\n\n"
                                   + PRECEDENCE, "qa"))
@@ -214,7 +214,7 @@ def remove_kankan_link(link: Optional[Path]) -> bool:
 
 def _answer(question: str) -> str:
     if "adopt it?" in question or question.startswith("Take over anyway?"):
-        return "y"  # the run takes the test board over on purpose (takeover F§2)
+        return "y"  # the run takes the test board over on purpose (takeover F§25.2)
     if question.startswith("Test command"):
         return TEST_COMMAND
     return ""
@@ -302,7 +302,7 @@ def first_line(content: bytes) -> str:
     return next((line.strip() for line in text.splitlines() if line.strip()), "")
 
 
-# ---------------------------------------------------------------- Q&A dialogue (questions F§8)
+# ---------------------------------------------------------------- Q&A dialogue (questions F§22.8)
 
 _QA_MARKER = re.compile(r"`kankan:(q[ah])-([0-9a-f]+)-([0-9a-f]+)-[0-9]+`\s*$")
 
@@ -344,7 +344,7 @@ def attachment_dir_problems(project, cards: Dict[str, Card]) -> List[str]:
             for key, card in cards.items() if attachments.card_dir(project.paths, card.short).exists()]
 
 
-# ---------------------------------------------------------------- model and effort settings (boardsettings §3)
+# ---------------------------------------------------------------- model and effort settings (boardsettings F§21.3)
 
 ROLES = ("implementation", "review")
 
@@ -435,7 +435,7 @@ def claim_comment_problems(client: TrelloClient, events: List[dict], cards: Dict
 
 
 def applied_problems(new_comments: List[str], targets: Dict[str, object]) -> List[str]:
-    """kankan confirmed the review change on the setting card ("applied: … → …", boardsettings §2)."""
+    """kankan confirmed the review change on the setting card ("applied: … → …", boardsettings F§21.2)."""
     applied = [t for t in new_comments if t.startswith("applied:")]
     if not applied:
         return ["review setting card: no `applied:` comment for the new ticks"]
@@ -729,7 +729,7 @@ def verify_run(project, client: TrelloClient, cards: Dict[str, Card], origin: Pa
         problems += attachment_dir_problems(project, {"qa": cards["qa"]})
         problems += qa_problems(events, cards["qa"], qa_turns(client, cards["qa"].id, cfg.kankan_member_id))
     left = sorted(p.name for p in (project.paths.kankan_dir / "qa").glob("*"))
-    if left:  # deleted when the integrated card's ref is (questions T§3)
+    if left:  # deleted when the integrated card's ref is (questions T§22.3)
         problems.append(f"Q&A conversation directories left: {', '.join(left)}")
     if selection is not None:
         from kankan import boardsettings

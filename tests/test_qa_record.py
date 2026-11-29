@@ -1,4 +1,4 @@
-"""The Q&A record (qa.json) and the conversation directories (questions T§2, T§5)."""
+"""The Q&A record (qa.json) and the conversation directories (questions T§22.2, T§22.5)."""
 
 import pytest
 

@@ -1,4 +1,4 @@
-"""The routing choice (qapool T§5 step 4–5, F§4.2–§4.3) as a pure function."""
+"""The routing choice (qapool T§29.5 step 4–5, F§29.4.2–§29.4.3) as a pure function."""
 
 from kankan.qapool import Decision, SeatView, choose
 

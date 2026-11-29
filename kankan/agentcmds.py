@@ -88,7 +88,7 @@ def _phases(ctx: AgentContext):
 
 
 def refuse_qa(ctx: AgentContext, command: str) -> None:
-    """``usage_error`` for a work command in a Q&A task (questions F§4.2); ``no_work`` without a task."""
+    """``usage_error`` for a work command in a Q&A task (questions F§22.4.2); ``no_work`` without a task."""
     if ctx.task.get("kind") == "qa":
         raise KankanError(Status.USAGE_ERROR, messages.QA_REFUSED.format(command=command))
 
@@ -106,7 +106,7 @@ def _qa_owns(ctx: AgentContext, value: Optional[RefValue]) -> bool:
 
 def _own_ref(ctx: AgentContext, phases) -> RefValue:
     """The task's card ref when this seat holds it in ``phases``. With ``QA_PHASES`` (a Q&A task) every failure,
-    an ended task included, is ``not_owner`` (questions F§4.2); otherwise ``ineligible``."""
+    an ended task included, is ``not_owner`` (questions F§22.4.2); otherwise ``ineligible``."""
     value = _card_ref(ctx)
     if phases == QA_PHASES:
         if not _qa_owns(ctx, value):
@@ -165,7 +165,7 @@ def _summary(chunks: List[Comment]) -> str:
 
 
 def _handoff(project, meta: dict, comments: List[Comment]) -> Optional[str]:
-    """The handoff summary of an implementation task (questions T§5, T§7): the comments listed in the ref's
+    """The handoff summary of an implementation task (questions T§22.5, T§22.7): the comments listed in the ref's
     ``handoff`` field; otherwise the latest summary kankan posted (every chunk of it); otherwise None."""
     by_id = {comment.id: comment for comment in comments}
     listed = [by_id[ident] for ident in meta.get("handoff") or [] if ident in by_id]
@@ -220,7 +220,7 @@ def _discard_ended_files(ctx: AgentContext, short: str) -> None:
 
 
 def _qa_task_data(ctx: AgentContext) -> dict:
-    """``task`` of a Q&A task (questions F§4.1, T§5): ``new`` comes from ``turn.json``, so repeated calls in a turn
+    """``task`` of a Q&A task (questions F§22.4.1, T§22.5): ``new`` comes from ``turn.json``, so repeated calls in a turn
     agree. A conversation that ended, before, during or after the attachment download and the thread read, gives
     ``not_owner``; the card read last then also deletes the downloaded files (as ``Hold.GONE`` does) unless a newer
     task or conversation may use them (``_discard_ended_files``)."""
@@ -268,7 +268,7 @@ def task(ctx: AgentContext) -> dict:
         extra = {"comments": _thread(ctx.project, thread), "handoff": _handoff(ctx.project, value.meta, thread)}
     parsed = cardsections.parse(card.desc, adapter_types(ctx.project.paths))
     if current["kind"] in ("impl", "review"):
-        # card instructions T§4: the seat's sections, or the problems of a description broken during the task
+        # card instructions T§23.4: the seat's sections, or the problems of a description broken during the task
         phase = "implementation" if current["kind"] == "impl" else "review"
         extra["card_instructions"] = cardsections.for_seat(parsed, ctx.lease.type, phase) if parsed.valid else None
         extra["card_instructions_error"] = None if parsed.valid else cardsections.problems_text(parsed.problems)
@@ -300,7 +300,7 @@ def signal(ctx: AgentContext, kind: str, payload: Optional[dict] = None) -> None
 
 def write_signal(project, seat: str, task_id: str, kind: str, payload: Optional[dict] = None) -> None:
     """Record the agent's signal for the launcher in the seat state. Q&A signals carry ``turn`` in ``payload``
-    (questions T§5), so the launcher drops a signal of an older turn."""
+    (questions T§22.5), so the launcher drops a signal of an older turn."""
     def write(state):
         state.signal = {"task_id": task_id, "kind": kind, "payload": payload or {}}
     update_state(project.paths, seat, write)
@@ -348,7 +348,7 @@ def done(ctx: AgentContext) -> dict:
     if worktrees.current_branch(ctx.worktree) == branch:
         worktrees.detach(ctx.worktree)
     card = _trello_card(ctx)
-    with project_lock(ctx.project.paths):  # seat T§3: the destination from the configuration of this moment
+    with project_lock(ctx.project.paths):  # seat T§27.3: the destination from the configuration of this moment
         phase, target, cause = implemented_destination(ctx.project.reload_config(), ctx.seat)
         new = CardMeta.from_dict(value.meta).evolve(phase=phase, owner=None, session=None, cause=cause,
                                                     target_list=target)
@@ -397,7 +397,7 @@ def kankan_yield(project, lease: Lease, card, value: RefValue, cause: str = "yie
         from kankan.trello import Card
         card = Card(id=value.meta["card"], short=value.meta.get("short", ""), board_id="", name="", desc="", url="",
                     list_id="", pos=0, label_ids=[], attachments=[], closed=True, last_activity="")
-    with project_lock(project.paths):  # seat T§3: a review goes back to the destination of this moment
+    with project_lock(project.paths):  # seat T§27.3: a review goes back to the destination of this moment
         new = _yield_meta(project, value, cause, current)
         if value.meta.get("phase") != Phase.REVIEW.value:
             text = messages.YIELDED
@@ -410,7 +410,7 @@ def kankan_yield(project, lease: Lease, card, value: RefValue, cause: str = "yie
 
 
 def _qa_yield(ctx: AgentContext) -> dict:
-    """``yield`` in a Q&A task: end the conversation, the card stays in ``Q&A`` (questions F§4.2). On a task
+    """``yield`` in a Q&A task: end the conversation, the card stays in ``Q&A`` (questions F§22.4.2). On a task
     already marked ``ended`` it only signals; a ref gone or another conversation's otherwise is ``not_owner``."""
     current = ctx.task
     payload = {"turn": current["turn"]} if current.get("turn") else None
@@ -462,7 +462,7 @@ def _qa_turn(ctx: AgentContext, turn: Optional[str]) -> str:
 def _ask_or_fail(ctx: AgentContext, text: str, label_id: str, cause: str, template: str,
                  turn: Optional[str] = None) -> dict:
     """``ask`` or ``fail``. In a Q&A task (``fail`` only) the op-id and the signal carry the turn token and the
-    comment cursor stays: the failed turn's inputs are delivered again with the follow-up (questions T§5)."""
+    comment cursor stays: the failed turn's inputs are delivered again with the follow-up (questions T§22.5)."""
     project = ctx.project
     current = ctx.task
     if current.get("kind") == "qa":
@@ -497,7 +497,7 @@ def _label_and_comment(ctx: AgentContext, text: str, label_id: str, cause: str, 
     def record(state):
         state.label_causes.setdefault(card_id, {})[label_id] = {"cause": cause, "at": clock.iso(clock.now())}
         if not in_qa:
-            state.comment_cursor[card_id] = comment.date or comment.id  # a comment point: its date (board reader T§3)
+            state.comment_cursor[card_id] = comment.date or comment.id  # a comment point: its date (board reader T§28.3)
     update_state(project.paths, ctx.seat, record)
     project.log(cause, seat=ctx.seat, card=card_id)
     signal(ctx, cause, {"turn": token} if in_qa else None)

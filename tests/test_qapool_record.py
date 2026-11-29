@@ -1,4 +1,4 @@
-"""The answer record of the Q&A pool (qapool T§5 step 3): seeding, rounds, turn ends, reconciliation, the wait
+"""The answer record of the Q&A pool (qapool T§29.5 step 3): seeding, rounds, turn ends, reconciliation, the wait
 key and the needs-an-agent rules; comments ordered by date, never by ID."""
 
 from dataclasses import replace

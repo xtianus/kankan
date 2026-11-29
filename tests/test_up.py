@@ -154,7 +154,7 @@ def test_up_counts_work_seats_only(project, fake_trello, env):
         seats.release(project, qa)
 
 
-# ---------------------------------------------------------------------- the Q&A seat (questions F§2, F§8.13)
+# ---------------------------------------------------------------------- the Q&A seat (questions F§22.2, F§22.8.13)
 
 QA_FAST = dict(poll_seconds=1, write_quiet_seconds=0, idle_ready_minutes=0.05, qa_poll_seconds=1)
 
@@ -208,7 +208,7 @@ def test_up_with_qa_is_idempotent(qa_project, env):
 
 def test_up_qa_of_another_type_stops_and_removes_the_pool_then_starts_the_new_router(qa_project, fake_trello, env,
                                                                                      tmp_path):
-    """qapool F§7 type change: `up qa=codex` with a Claude pool running stops it at once without asking, removes its
+    """qapool F§29.7 type change: `up qa=codex` with a Claude pool running stops it at once without asking, removes its
     seats and starts codex-qa; every card is idle, and the next comment is answered by the new pool in a new
     conversation over the whole thread."""
     from kankan import qapool
@@ -263,14 +263,14 @@ def test_preflight_checks_only_the_questions_seed_for_the_qa_type(qa_project, en
     _drop_seeds("claude", ("questions",))
     with pytest.raises(KankanError) as exc:
         agents_cmd.up(qa_project, {}, qa="claude")
-    # the type change comes before the seed check (qapool F§7: the codex pool is removed, claude-qa registered)
+    # the type change comes before the seed check (qapool F§29.7: the codex pool is removed, claude-qa registered)
     assert exc.value.status == Status.NEEDS_ACTION and "claude questions seed" in exc.value.message
     assert qa_project.reload_config().qa_seat() == "claude-qa"
     assert agents_cmd.up(qa_project, {"claude": 1}) != []  # a missing questions seed never blocks work seats
 
 
 def test_first_qa_start_without_a_questions_seed_registers_the_seat_so_doctor_asks(qa_project, env, monkeypatch):
-    """questions F§7: `up qa=<type>` without a `questions` seed refuses with the usual manual step; the Q&A seat is
+    """board settings F§21.3: `up qa=<type>` without a `questions` seed refuses with the usual manual step; the Q&A seat is
     registered, so `kankan doctor` asks for the seed and creates the `questions` card; then `up qa=<type>` starts."""
     import sys
     from kankan import diag, doctor, seeds
@@ -310,7 +310,7 @@ def json_seeds():
     return json.loads((Path.home() / ".config/kankan/agents.json").read_text())
 
 
-# ---------------------------------------------------------------------- shared board reads (board reader F§8.1)
+# ---------------------------------------------------------------------- shared board reads (board reader F§28.8.1)
 
 def test_three_idle_agents_share_board_reads_with_the_cache_on(git_repo, fake_trello, monkeypatch, env):
     """Board reader functional test 1, with the cache on in every launcher: two work agents and the Q&A agent,
@@ -344,4 +344,4 @@ def test_three_idle_agents_share_board_reads_with_the_cache_on(git_repo, fake_tr
     card = fake_trello.add_card(project.cfg.backlog, "new work")
     added = time.monotonic()
     assert wait_for(lambda: project.refs.read(card_ref(card["id"])) is not None, timeout=4 * poll + 5)
-    assert time.monotonic() - added <= 2 * poll + 3  # within about twice the setting (board reader F§3)
+    assert time.monotonic() - added <= 2 * poll + 3  # within about twice the setting (board reader F§28.3)

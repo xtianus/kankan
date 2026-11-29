@@ -151,7 +151,7 @@ def test_no_fix_never_mutates(bound, fake_trello, fakebin):
         return {str(path): path.read_bytes() for root in (bound.paths.kankan_dir, Path.home()/'.config', Path.home()/'.cache')
                 if root.exists() for path in root.rglob('*') if path.is_file() and not path.is_symlink()
                 and 'board-cache' not in path.parts and not (path.name.startswith('board-') and path.suffix == '.lock')}
-    # reads fill the shared board cache and create its lock files (board reader F§6)
+    # reads fill the shared board cache and create its lock files (board reader F§28.6)
     files_before = files()
     checks = by_name(doctor.run(bound.paths.repo, fix=False, online=True))
     assert checks["hook"].status == checks["exclude"].status == checks["labels"].status == doctor.MANUAL

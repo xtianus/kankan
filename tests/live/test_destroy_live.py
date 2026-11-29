@@ -1,4 +1,4 @@
-"""Live check of ``kankan destroy`` on a disposable board (destroy spec T§8), never on the shared test board.
+"""Live check of ``kankan destroy`` on a disposable board (destroy spec T§26.8), never on the shared test board.
 
 The test creates one board named ``ke-destroy-<run>``, binds a temporary clone to it with the Python entry points,
 seeds it, runs ``destroy``, checks what is gone and what remains, runs ``init`` again and checks the adoption by
@@ -125,7 +125,7 @@ def test_destroy_then_init_live(live_client, git_repo, tmp_path, monkeypatch, ca
         ideas = client.create_list(board_id, "Ideas")
         idea = client.create_card(ideas.id, f"{name} idea")
 
-        # archived-cards probe (T§6): the raw pages, then closed_cards: one request, a full page (limit=1 on three cards) refuses
+        # archived-cards probe (T§26.6): the raw pages, then closed_cards: one request, a full page (limit=1 on three cards) refuses
         closed = f"/1/boards/{board_id}/cards/closed"
         facts["archived_created_order"] = archived
         facts["raw_unpaged_order"] = [row["id"] for row in client._ok("GET", closed, {"fields": "id"})]

@@ -21,11 +21,11 @@ from kankan.errors import KankanError, Status
 from kankan.tmux import Tmux, sanitize, session_name
 
 UP_WAIT_SECONDS = 30
-QA_ROLES = ("questions",)  # the Q&A agent needs only the questions seed (questions F§7)
+QA_ROLES = ("questions",)  # the Q&A agent needs only the questions seed (board settings F§21.3)
 
 
 def parse_wanted(items: List[str]) -> Tuple[Dict[str, int], Optional[str]]:
-    """``<type>=<n>`` arguments and an optional ``qa=<type>`` (questions F§2): the work agents wanted and the type
+    """``<type>=<n>`` arguments and an optional ``qa=<type>`` (questions F§22.2): the work agents wanted and the type
     of the Q&A agent, if requested."""
     wanted: Dict[str, int] = {}
     qa: Optional[str] = None
@@ -50,10 +50,10 @@ def registered_args(cfg) -> str:
     counts: Dict[str, int] = {}
     qa = None
     for name, seat_cfg in cfg.seats.items():
-        if seat_cfg.removing:  # seat T§5: a seat being removed is never asked for
+        if seat_cfg.removing:  # seat T§27.5: a seat being removed is never asked for
             continue
         if seat_cfg.role == "qa" and qapool.is_member(name):
-            continue  # qapool T§2: the pool's members are kankan's, never asked for
+            continue  # qapool T§29.2: the pool's members are kankan's, never asked for
         if seat_cfg.role == "qa":
             qa = seat_cfg.type
         else:
@@ -109,10 +109,10 @@ def _check_qa_list(project) -> None:
 
 
 def _register_qa_seat(project, agent_type: str, change: bool = True) -> None:
-    """The ``Q&A`` list check, then the type change of a Q&A pool of another type (qapool T§9: stopped at once and
+    """The ``Q&A`` list check, then the type change of a Q&A pool of another type (qapool T§29.9: stopped at once and
     removed, its cut-short answers completed) and the registration of ``<type>-qa`` under ``up.lock``, before the
     ``questions`` seed preflight: a start refused for a missing seed leaves the router registered, so
-    ``kankan doctor`` asks for the seed and creates the ``questions`` card (questions F§7). ``up`` holds ``up.lock``
+    ``kankan doctor`` asks for the seed and creates the ``questions`` card (board settings F§21.3). ``up`` holds ``up.lock``
     and has done the type change already (``change=False``): a seat removal never runs under ``up.lock``, and a pool
     of another type registered meanwhile stops the command (``check_no_other_type``)."""
     _check_qa_list(project)
@@ -151,8 +151,8 @@ def agent(project, agent_type: str, seat: Optional[str] = None, attach: bool = F
           tmux: Optional[Tmux] = None, preflight: bool = True, qa: bool = False, create: bool = True) -> str:
     """Create a tmux session running the supervisor; the launcher renames it to ai-<project>-<seat>.
 
-    With ``qa``, the Q&A seat ``<type>-qa`` (questions F§2): the ``Q&A`` list must be open, a Q&A seat of another
-    type is removed first (qapool T§9, the type change) and the router is registered; then only the
+    With ``qa``, the Q&A seat ``<type>-qa`` (questions F§22.2): the ``Q&A`` list must be open, a Q&A seat of another
+    type is removed first (qapool T§29.9, the type change) and the router is registered; then only the
     ``questions`` seed is checked."""
     tmux = tmux or Tmux()
     seats.validate_type(agent_type)
@@ -173,10 +173,10 @@ def agent(project, agent_type: str, seat: Optional[str] = None, attach: bool = F
     if seat is not None and tmux.has_session(session_name("ai-", project.paths.project, seat)):
         raise KankanError(Status.CONFIG_ERROR, f"seat {seat} is already running")
     if qa and create:
-        qapool.clear_for_start(project)  # qapool T§9: `kankan agent <type> --qa` and `kankan up` start the router
+        qapool.clear_for_start(project)  # qapool T§29.9: `kankan agent <type> --qa` and `kankan up` start the router
     name = f"ai-{sanitize(project.paths.project)}-{agent_type}-starting-{secrets.token_hex(3)}"
     env = {"PATH": agent_path(None, project.paths)}
-    if not create:  # seat T§5: the launcher occupies only a registered seat, also after its restarts
+    if not create:  # seat T§27.5: the launcher occupies only a registered seat, also after its restarts
         env[seats.EXISTING_ONLY_ENV] = "1"
     tmux.new_session(name, str(project.paths.repo), supervisor_argv(agent_type, seat), env=env)
     tmux.set_option(name, "@kankan_repo", str(project.paths.repo))
@@ -188,7 +188,7 @@ def agent(project, agent_type: str, seat: Optional[str] = None, attach: bool = F
 
 
 def start_member(project, seat: str, tmux: Optional[Tmux] = None) -> str:
-    """qapool T§2: start the supervisor of the registered pool member ``seat`` under its exact name in a new tmux
+    """qapool T§29.2: start the supervisor of the registered pool member ``seat`` under its exact name in a new tmux
     session (the launcher renames it to ai-<project>-<seat>) and return the session's name at once. It registers
     nothing and runs no preflight (the router's); the launcher occupies only the registered seat, also after its
     supervisor restarts it, and is refused once the member is marked for removal or the pool is stopping."""
@@ -228,7 +228,7 @@ def _wait_started(project, session: str, what: str, started) -> None:
 
 
 def resume_removals(project, tmux: Optional[Tmux] = None, only: Optional[str] = None, strict: bool = False) -> dict:
-    """seat T§5: the only code restarting or completing seats being removed. A graceful one that is not running and
+    """seat T§27.5: the only code restarting or completing seats being removed. A graceful one that is not running and
     has work left is started (existing seat only) and awaited; a graceful one without work, and an immediate one
     (running or not: its confirmed stop is replayed), is completed. The starts happen under ``up.lock``, the
     completions after it (lock order: removal lock before ``up.lock``). Returns ``{"acted": [...], "failed":
@@ -254,7 +254,7 @@ def resume_removals(project, tmux: Optional[Tmux] = None, only: Optional[str] = 
             if seat_cfg.removing == "graceful" and alive:
                 continue  # draining: its launcher completes the removal
             if seat_cfg.removing == "graceful" and not qapool.is_member(name) and seatremove.has_work(project, name):
-                # a member is never started (qapool T§2): its pending answer is completed by the removal itself
+                # a member is never started (qapool T§29.2): its pending answer is completed by the removal itself
                 try:
                     session = agent(project, seat_cfg.type, seat=name, tmux=tmux, qa=seat_cfg.role == "qa",
                                     create=False)
@@ -279,12 +279,12 @@ def resume_removals(project, tmux: Optional[Tmux] = None, only: Optional[str] = 
 def up(project, wanted: Dict[str, int], tmux: Optional[Tmux] = None, qa: Optional[str] = None) -> List[str]:
     """Start only the missing agents, and the Q&A agent of type ``qa`` if it does not run (replacing a Q&A seat of
     another type); serialized by ``up.lock`` so concurrent calls never over-start. Seats being removed are
-    restarted or completed first (seat T§5)."""
+    restarted or completed first (seat T§27.5)."""
     tmux = tmux or Tmux()
     resume_removals(project, tmux)
     if qa:
         _check_qa_list(project)
-        qapool.change_type(project, qa)  # qapool T§9: a pool of another type is removed first, without asking
+        qapool.change_type(project, qa)  # qapool T§29.9: a pool of another type is removed first, without asking
     started: List[str] = []
     with file_lock(project.paths.kankan_dir / "up.lock", timeout=UP_WAIT_SECONDS * 10, what="up lock"):
         live = live_counts(project)
@@ -304,7 +304,7 @@ def up(project, wanted: Dict[str, int], tmux: Optional[Tmux] = None, qa: Optiona
                 _wait_started(project, started[-1], agent_type,
                               lambda: live_counts(project).get(agent_type, 0) > before)
         if qa_missing:
-            qapool.clear_for_start(project)  # qapool T§9: cleared just before the router starts
+            qapool.clear_for_start(project)  # qapool T§29.9: cleared just before the router starts
             # registered above: the launcher occupies only the registered router (no second type change)
             started.append(agent(project, qa, tmux=tmux, preflight=False, qa=True, create=False))
             _wait_started(project, started[-1], f"{qa} Q&A", lambda: seats.liveness(project, qa_seat) == "alive")

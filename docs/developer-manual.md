@@ -1,6 +1,6 @@
 # kankan developer manual
 
-For using kankan see the [user manual](user-manual.md). The design is in [`aispecs/initial_spec_functional.md`](../aispecs/initial_spec_functional.md) and [`aispecs/initial_spec_technical.md`](../aispecs/initial_spec_technical.md), which share one section numbering; links marked "spec §" point to their sections, links marked "section" to this manual's.
+For using kankan see the [user manual](user-manual.md). The design is in [`aispecs/spec_functional.md`](../aispecs/spec_functional.md) and [`aispecs/spec_technical.md`](../aispecs/spec_technical.md), whose chapters 1–20 share one section numbering; links marked "spec §" point to their sections, links marked "section" to this manual's.
 
 ## 1. Setup and tests
 
@@ -17,7 +17,7 @@ Runtime code uses the Python standard library only (Python ≥ 3.10); pytest is 
 - `slow`: slow tests;
 - `trello_live`: runs against a real Trello test board; part of the default run when a test board is configured ([section 3.3](#33-configure-the-tests)), skipped otherwise. `-m 'not trello_live'` leaves them out, `-m trello_live` runs only them.
 
-The local tests use a fake Trello server, real Git in temporary directories, real tmux and a fake agent ([spec §18.1](../aispecs/initial_spec_technical.md#181-strategy)).
+The local tests use a fake Trello server, real Git in temporary directories, real tmux and a fake agent ([spec §18.1](../aispecs/spec_technical.md#181-strategy)).
 
 The process tests (markers `tmux` and `slow`) mostly wait for launchers running as real processes, so the full run uses more workers than cores (`-n 16`) and `--dist worksteal` to spread the long tests; a single file runs quickly without `-n`. For speed, the tests set `KANKAN_SCREEN_POLL=0.5`, which makes launchers read the screen every 0.5 s instead of every second (values from 0.05 to 1 are accepted, anything else is ignored); `tests/test_e2e.py::test_card_goes_from_backlog_to_done` unsets it to keep one flow at the real pace. In the pytest process `os.fsync` does nothing, and each test copies one session-wide template Git repository instead of creating its own.
 
@@ -29,7 +29,7 @@ The default adapters are in `kankan/adapters_default.json`; the screens they wer
 
 ## 3. Live Trello test board
 
-The `trello_live` tests (`tests/live/`) create, move and delete lists, cards and labels on a real board ([spec §18.2](../aispecs/initial_spec_technical.md#182-test-board)). Use a **dedicated** board: never point them at a board with real work.
+The `trello_live` tests (`tests/live/`) create, move and delete lists, cards and labels on a real board ([spec §18.2](../aispecs/spec_technical.md#182-test-board)). Use a **dedicated** board: never point them at a board with real work.
 
 Two Trello accounts take part, as in real use: **yours**, which owns the test board, and **the kankan bot account**, a separate Trello account that kankan acts as. Create the bot account as described in [user manual §1.3](user-manual.md#13-a-trello-account-for-kankan) (with an uncommon username such as `kankan-<you>-<random>`, so nobody invites it, or a look-alike, by mistake); the sections below say which account does what.
 

@@ -14,7 +14,7 @@ def test_skill_mentions_every_agent_command():
 
 
 def test_skill_has_the_qa_section():
-    """questions F§4.3: the Q&A section and the implementation addition for handed-off cards."""
+    """questions F§22.4.3: the Q&A section and the implementation addition for handed-off cards."""
     text = (skill_dir() / "SKILL.md").read_text()
     qa = text[text.index("## 5. Q&A"):]
     qa = qa[:qa.index("\n## ", 1)]

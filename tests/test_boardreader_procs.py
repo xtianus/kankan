@@ -1,4 +1,4 @@
-"""Fetch sharing between pollers and live reads that never wait (board reader technical §5). Each poller is a thread
+"""Fetch sharing between pollers and live reads that never wait (board reader technical §28.5). Each poller is a thread
 with its own reader and client: flock locks belong to separate open files, so threads contend as processes do."""
 import shutil
 import threading

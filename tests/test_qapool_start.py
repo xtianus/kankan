@@ -1,4 +1,4 @@
-"""The member start path and the stopping mark (qapool T§2 "Starting a member", T§9 "Stopping mark", F§7, F test 23):
+"""The member start path and the stopping mark (qapool T§29.2 "Starting a member", T§29.9 "Stopping mark", F§29.7, F test 23):
 ``agents_cmd.start_member`` starts a registered member under its own name, its supervisor keeps that name, its
 launcher is refused once it is marked for removal or the pool is stopping, and the start commands clear the mark."""
 

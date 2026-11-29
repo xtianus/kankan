@@ -1,4 +1,4 @@
-"""Only ``boardreader`` calls the read methods of ``TrelloClient`` (board reader technical §2)."""
+"""Only ``boardreader`` calls the read methods of ``TrelloClient`` (board reader technical §28.2)."""
 import re
 from pathlib import Path
 

@@ -1,4 +1,4 @@
-"""Q&A posting (questions T§6): chunking, pending operations, `answer`, `handoff`, commit checks."""
+"""Q&A posting (questions T§22.6): chunking, pending operations, `answer`, `handoff`, commit checks."""
 
 import threading
 

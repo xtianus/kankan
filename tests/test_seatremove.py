@@ -1,4 +1,4 @@
-"""seat T§4–T§7: classification and moves of a removed seat's cards, completion, autostart, immediate removal."""
+"""seat T§27.4–T§27.7: classification and moves of a removed seat's cards, completion, autostart, immediate removal."""
 
 import pytest
 
@@ -44,7 +44,7 @@ def _pos_order(project, list_id):
     return [c.id for c in sorted(snap.cards.values(), key=lambda c: c.pos) if c.list_id == list_id]
 
 
-# ---------------------------------------------------------------------- the rows of T§4.1
+# ---------------------------------------------------------------------- the rows of T§27.4.1
 
 def test_row1_integrated_card_goes_to_done(kproject, fake_trello):
     project, fake = kproject, fake_trello
@@ -272,7 +272,7 @@ def test_rerun_does_not_duplicate_comments(kproject, fake_trello):
     assert len(_comments(fake, card["id"])) == 1
 
 
-# ---------------------------------------------------------------------- completion (T§6)
+# ---------------------------------------------------------------------- completion (T§27.6)
 
 def test_complete_entry_deleted_last(kproject, fake_trello, monkeypatch):
     project = kproject
@@ -415,7 +415,7 @@ def test_complete_qa_seat_ends_conversation_card_stays(kproject, fake_trello):
     assert not qa.conversation_dir(project.paths, task["conversation"]).exists()
 
 
-# ---------------------------------------------------------------------- autostart and stop record (T§7)
+# ---------------------------------------------------------------------- autostart and stop record (T§27.7)
 
 def _unit(project, args):
     from tests.test_stopall import install_unit
@@ -492,7 +492,7 @@ def test_stop_record_adjusted_or_deleted_without_unit(kproject):
     assert not path.exists()
 
 
-# ---------------------------------------------------------------------- immediate removal (T§4)
+# ---------------------------------------------------------------------- immediate removal (T§27.4)
 
 def _no(text):
     raise AssertionError("no question expected: " + text)
@@ -633,7 +633,7 @@ def test_report_text(kproject):
     assert "nothing changed" in seatremove.report_text({"cancelled": True, "seat": "claude-1"}, kproject.cfg)
 
 
-# ---------------------------------------------------------------------- graceful removal and repeated request (T§5)
+# ---------------------------------------------------------------------- graceful removal and repeated request (T§27.5)
 
 @pytest.fixture
 def starts(monkeypatch):
@@ -814,7 +814,7 @@ def test_has_work_counts_a_held_card(kproject, fake_trello):
     assert not seatremove.has_work(project, "claude-1")
 
 
-# ---------------------------------------------------------------------- the Q&A seat (F§3.4)
+# ---------------------------------------------------------------------- the Q&A seat (F§27.3.4)
 
 def _qa_seat(project, fake, conversation=True):
     from kankan import qa

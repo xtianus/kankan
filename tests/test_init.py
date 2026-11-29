@@ -286,7 +286,7 @@ def test_init_creates_the_qa_list_right_after_blocked(git_repo, env):
     assert names[names.index("Blocked") + 1] == "Q&A" and names.index("Ideas") > names.index("Q&A")
 
 
-# ---------------------------------------------------------------------- takeover check (takeover F§2)
+# ---------------------------------------------------------------------- takeover check (takeover F§25.2)
 def _bound_twice(git_repo, tmp_path, board):
     run_init(git_repo, board)
     other = tmp_path / "other"
@@ -329,7 +329,7 @@ def test_takeover_warns_when_origin_lacks_the_integration_branch(git_repo, tmp_p
 
 
 def test_init_uses_unbound_reader(git_repo, env, monkeypatch):
-    """Before the binding exists, init reads through a reader without a cache (board reader technical §1): every
+    """Before the binding exists, init reads through a reader without a cache (board reader technical §28.1): every
     read live, nothing stored."""
     from kankan import boardreader
     fake, board = env

@@ -47,7 +47,7 @@ Not every card has to be a change. A card in the `Q&A` list is a question: a ded
 
 - [User manual](docs/user-manual.md): installation, setting up a board, starting the agents and everyday use.
 - [Developer manual](docs/developer-manual.md): working on kankan itself.
-- [Specification](aispecs/initial_spec_functional.md): the complete description of kankan's behaviour.
+- [Specification](aispecs/spec_functional.md): the complete description of kankan's behaviour.
 
 ## License
 

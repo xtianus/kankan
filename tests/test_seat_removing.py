@@ -1,4 +1,4 @@
-"""seat T§5: what a seat being removed may do — task choice, the Q&A claim, acquisition, required lists, counts."""
+"""seat T§27.5: what a seat being removed may do — task choice, the Q&A claim, acquisition, required lists, counts."""
 
 import pytest
 

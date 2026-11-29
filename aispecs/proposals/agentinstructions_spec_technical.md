@@ -2,7 +2,7 @@
 
 **Status:** proposal, not planned. It is not to be implemented until a real need for it is found ([functional §1](agentinstructions_spec_functional.md#1-scope)).
 **Date:** 2026-11-19
-**Base:** [`initial_spec_technical.md`](../initial_spec_technical.md) v1.3 and [`boardsettings_spec_technical.md`](../boardsettings_spec_technical.md); this feature changes them as listed in [§8](#8-changes-to-the-initial-technical-specification) and [§9](#9-changes-to-the-board-settings-technical-specification).
+**Base:** [`spec_technical.md`](../spec_technical.md) v1.3 and [board settings, technical §21](../spec_technical.md#21-board-settings); this feature changes them as listed in [§8](#8-changes-to-the-initial-technical-specification) and [§9](#9-changes-to-the-board-settings-technical-specification).
 **Companion:** [`agentinstructions_spec_functional.md`](agentinstructions_spec_functional.md) — the behaviour this file implements; read it first.
 **Related documents:** [`kanban_requirements.md`](../kanban_requirements.md) (unchanged, [§7](#7-trello-usage)).
 
@@ -17,7 +17,7 @@ Implementation of [functional §2](agentinstructions_spec_functional.md#2-instru
 `boardconfig`'s schema gains a third kind next to the fixed-value description value and the checklist value: **sectioned text**, a description value whose validator parses agent sections ([§3](#3-parsing)). The settings are `implementation_instructions` (title `Implementation Instructions`) and `review_instructions` (title `Review Instructions`), with the empty value as default.
 
 - **Canonical value:** a mapping from `"*"` (the shared part) and each agent type present to its text, each stripped of surrounding whitespace. Comparison with the value in force uses this form, so whitespace-only edits change nothing.
-- **Inputs fingerprint:** the hash of the description, as for every description value ([boardsettings T§2](../boardsettings_spec_technical.md#2-board-settings)).
+- **Inputs fingerprint:** the hash of the description, as for every description value ([boardsettings T§21.2](../spec_technical.md#212-board-settings)).
 - **Schema fingerprint:** the hash of the sorted agent types from `adapter_types(paths)` and the length limit, so adding or removing an adapter re-judges both cards ([functional §2](agentinstructions_spec_functional.md#2-instruction-cards), last validity paragraph).
 - **Storage:** the last valid canonical value is kept in `board-settings.json` like any other; the 4,000-character limit keeps the file small.
 - **"applied" comments** do not quote the text: they say "applied: instructions updated (212 characters, sections: claude), from the next task" or "applied: reset to no instructions".
@@ -52,7 +52,7 @@ The skill text is shipped with kankan and installed by `skill_install`; no per-b
 
 ## 6. Security
 
-- kankan never interpolates the text into a shell command, a Git argument or a path; it travels only in the JSON of `task` ([initial T§17](../initial_spec_technical.md#17-security), "no Trello text interpolated into shell commands").
+- kankan never interpolates the text into a shell command, a Git argument or a path; it travels only in the JSON of `task` ([initial T§17](../spec_technical.md#17-security), "no Trello text interpolated into shell commands").
 - Whoever can edit the `kankan` list can instruct every agent of the project at once, which is more reach than one card's description. kankan does not check who last edited the description (it would need the card's actions, a new endpoint): board membership decides, as for card descriptions. The help comment and the user manual say so.
 - The precedence rules keep the instructions from overriding the "Never" section of the skill; agents still run in full-access mode, so this is guidance to the agent, not enforcement.
 
@@ -62,7 +62,7 @@ None new: description values already use B3, C6 and M1–M2 ([`kanban_requiremen
 
 ## 8. Changes to the initial technical specification
 
-How this feature changes [`initial_spec_technical.md`](../initial_spec_technical.md), by its section numbers. That file is not edited.
+How this feature changes [`spec_technical.md`](../spec_technical.md), by its section numbers. That file is not edited.
 
 **§17 Security.** Add after "Text forwarded to the agent comes only from board members …":
 
@@ -70,7 +70,7 @@ How this feature changes [`initial_spec_technical.md`](../initial_spec_technical
 
 ## 9. Changes to the board settings technical specification
 
-How this feature changes [`boardsettings_spec_technical.md`](../boardsettings_spec_technical.md), by its section numbers. That file is not edited.
+How this feature changes [board settings, technical §21](../spec_technical.md#21-board-settings), by its section numbers. That file is not edited.
 
 **§2 Board settings, "Schema".** Replace "kind (description value: a fixed set of values or an integer with bounds, with a default; checklist value: …)" with "kind (description value: a fixed set of values, an integer with bounds, or sectioned text ([agent instructions T§2](proposals/agentinstructions_spec_technical.md#2-setting-kind-sectioned-text)), with a default; checklist value: …)", and "A board setting never holds a command, a path or free text passed to a shell" with "A board setting never holds a command or a path, and kankan never passes its text to a shell".
 

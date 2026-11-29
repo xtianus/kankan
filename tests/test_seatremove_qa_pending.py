@@ -1,4 +1,4 @@
-"""qapool T§14 (seat §6 Completion): removing a Q&A seat completes the pending answer or handoff of its conversations
+"""seat T§27.6 (Completion): removing a Q&A seat completes the pending answer or handoff of its conversations
 with an administrative lease before ending them."""
 
 import os
@@ -279,7 +279,7 @@ def test_resume_removals_completes_stopped_graceful_member_instead_of_starting(k
 
 def test_router_start_completes_a_handoff_interrupted_after_its_transaction(kproject, fake_trello, monkeypatch,
                                                                              qa_list):
-    """qapool T§9: a handoff whose ``parked`` transaction committed before a crash (no owner left on the ref) is
+    """qapool T§29.9: a handoff whose ``parked`` transaction committed before a crash (no owner left on the ref) is
     completed by the router's next start, as by a removal (final review, Codex #8)."""
     from kankan import qapool
     project, fake = kproject, fake_trello

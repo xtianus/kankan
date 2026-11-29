@@ -1,4 +1,4 @@
-"""Q&A conversation policy (questions T§3–T§5): candidates and `new`, eligibility, claim, take-over, turns, end."""
+"""Q&A conversation policy (questions T§22.3–T§22.5): candidates and `new`, eligibility, claim, take-over, turns, end."""
 
 import contextlib
 import threading

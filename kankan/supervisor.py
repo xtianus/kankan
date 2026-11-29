@@ -39,7 +39,7 @@ def _seat_of_supervisor(cwd: str) -> Optional[str]:
 
 
 def _record_gave_up(cwd: str, seat: Optional[str]) -> None:
-    """Record ``gave_up`` in the seat's process record when it names this supervisor (qapool T§5 step 2): a supervisor
+    """Record ``gave_up`` in the seat's process record when it names this supervisor (qapool T§29.5 step 2): a supervisor
     that no longer restarts the launcher never counts as running. Best effort; the other fields are kept, and the
     next occupation of the seat resets the record."""
     if not seat:

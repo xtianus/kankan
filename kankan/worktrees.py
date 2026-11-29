@@ -129,7 +129,7 @@ def reflog_length(worktree) -> int:
 
 
 def reset_detached(worktree, commit: str) -> Tuple[str, int]:
-    """Discard everything in a worktree that holds no user work (the Q&A seat's, questions T§2): reset tracked
+    """Discard everything in a worktree that holds no user work (the Q&A seat's, questions T§22.2): reset tracked
     files, remove untracked and ignored files, and detach ``HEAD`` at ``commit``. Returns the commit and the
     length of the ``HEAD`` reflog afterwards."""
     gitutil.run(worktree, ["reset", "-q", "--hard"])

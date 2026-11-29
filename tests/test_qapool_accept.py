@@ -1,6 +1,6 @@
-"""The Q&A pool's acceptance tests 7, 8, 17 and 24 (qapool F§8) end to end: the expiry note (F§5, T§7), the title
-prefixes (F§5, T§8), the ``Q&A Agents`` setting applied by every agent of the pool (F§3 "Limits and settings", T§3)
-and inputs deleted or arriving during a failed turn (F§4.2, T§5 step 3), with the real supervisor → launcher → fake
+"""The Q&A pool's acceptance tests 7, 8, 17 and 24 (qapool F§29.8) end to end: the expiry note (F§29.5, T§29.7), the title
+prefixes (F§29.5, T§29.8), the ``Q&A Agents`` setting applied by every agent of the pool (F§29.3 "Limits and settings", T§29.3)
+and inputs deleted or arriving during a failed turn (F§29.4.2, T§29.5 step 3), with the real supervisor → launcher → fake
 agent chains in a private tmux server and the fake Trello. The harness is the one of ``test_qapool_e2e``.
 
 The merge commit message of a handed-off card (F test 8, last part) is covered at unit level by
@@ -96,7 +96,7 @@ def model_args(argv):
     return argv[argv.index("--model"):argv.index("--model") + 4]
 
 
-# ---------------------------------------------------------------------- F§8 7: the expiry note
+# ---------------------------------------------------------------------- F§29.8 7: the expiry note
 
 def test_exact_note_from_the_reading_recorded_before_kankan_answer(pool, monkeypatch):
     """F test 7: a Claude agent whose status line reported an expiry before it ran ``kankan answer`` ends its answer
@@ -151,7 +151,7 @@ def test_claude_reporting_no_expiry_gets_the_estimated_note(pool, monkeypatch):
     assert within(minutes, before + 3600, after + 3600)
 
 
-# ---------------------------------------------------------------------- F§8 8: title prefixes
+# ---------------------------------------------------------------------- F§29.8 8: title prefixes
 
 def test_prefix_none_until_an_agent_takes_the_card_then_warm_then_cold_after_expiry(pool):
     """F test 8: a card waiting for an agent (every agent answering, no agent can open) has no prefix; once a
@@ -250,7 +250,7 @@ def test_title_edited_by_the_user_is_kept_until_the_next_change_of_state(pool):
     assert cold(env, ROUTER)
 
 
-# ---------------------------------------------------------------------- F§8 17: the Q&A Agents setting
+# ---------------------------------------------------------------------- F§29.8 17: the Q&A Agents setting
 
 def test_changed_qa_agents_setting_restarts_every_pool_agent_cold(pool):
     """F test 17: a change of the ``Q&A Agents`` setting restarts the router and a member between their turns (the
@@ -293,7 +293,7 @@ def test_changed_qa_agents_setting_restarts_every_pool_agent_cold(pool):
     assert registered(env) == {ROUTER, QA2}
 
 
-# ---------------------------------------------------------------------- F§8 24: deleted and late inputs
+# ---------------------------------------------------------------------- F§29.8 24: deleted and late inputs
 
 def test_comment_deleted_before_any_agent_took_its_card_is_not_answered(pool):
     """F test 24, first part: a comment on a card no agent holds, waiting while no agent can open, deleted before
@@ -358,7 +358,7 @@ def answered_once_after_restart(env, seat, a, b, log, out):
 
 def test_comment_during_a_failed_turn_then_a_router_restart_is_answered_once(pool):
     """F test 24, second part, on ``claude-qa``: comment B arrives while the router answers comment A; the turn
-    fails and the router's launcher restarts (ending its own conversation, qapool T§9): B is answered once, in a
+    fails and the router's launcher restarts (ending its own conversation, qapool T§29.9): B is answered once, in a
     new conversation of the router, marked new."""
     env = pool
     a = card(env, "first")
@@ -370,7 +370,7 @@ def test_comment_during_a_failed_turn_then_a_router_restart_is_answered_once(poo
 
 def test_comment_during_a_failed_turn_then_a_member_restart_is_answered_once(pool):
     """F test 24, second part, on ``claude-qa2``: the member keeps its conversation across its launcher's restart
-    and answers B once (holder delivery, qapool T§5 step 3); no other agent takes the card."""
+    and answers B once (holder delivery, qapool T§29.5 step 3); no other agent takes the card."""
     env = pool
     r = card(env, "router card")
     start_router(env, [answer("Router answer.")])
