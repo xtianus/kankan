@@ -139,7 +139,7 @@ def _qa_waiting_cards(project, snap, refs, rows: Dict[str, dict]) -> List[dict]:
         owner = value.meta.get("owner") if value is not None and value.meta.get("phase") == "qa" else None
         holder_alive = owner in pool and (rows.get(owner) or {}).get("liveness") == "alive"
         entry = record.get(card.id) or qapool.blank_entry()
-        if qapool.needs_agent(entry, value, holder_alive):
+        if qapool.needs_agent(entry, value, holder_alive, blank=workflow.no_description(card)):
             result.append({"card": card.id, "short": card.short, "title": qapool.plain_title(project.paths, card),
                            "wait_key": qapool.wait_key(card.id, entry)})
     return sorted(result, key=lambda item: (qa._when(item["wait_key"]), item["card"]))

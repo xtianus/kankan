@@ -42,6 +42,12 @@ def has_hold(project, card: Card) -> bool:
     return project.cfg.label_hold in card.label_ids
 
 
+def no_description(card: Card) -> bool:
+    """F§9.2: a card whose description is empty or only whitespace waits, like one on ``HOLD``, until the user
+    writes one (a card created in a kankan list and not yet filled in)."""
+    return not (card.desc or "").strip()
+
+
 def deps_satisfied(project, snap: Snapshot, card: Card) -> bool:
     from kankan import deps
     try:
@@ -106,6 +112,8 @@ def backlog_candidates(project, snap: Snapshot, refs: Dict[str, RefValue]) -> Li
             continue
         value = refs.get(card.id)
         if value is not None and value.meta.get("phase") != Phase.PARKED.value:
+            continue
+        if no_description(card) and not _handoff_fields(value):
             continue
         if not deps_satisfied(project, snap, card):
             continue
@@ -518,6 +526,8 @@ def waiting_reasons(project, snap: Snapshot, refs: Dict[str, RefValue], types: O
             elif phase not in (None, Phase.PARKED.value, Phase.QA.value) or \
                     (phase == Phase.PARKED.value and value.meta.get("from_list")):
                 reasons[card.id] = "ineligible_phase"
+            elif phase is None and no_description(card):
+                reasons[card.id] = "no_description"
             else:
                 if qa_alive is None:
                     from kankan import seats
@@ -530,6 +540,8 @@ def waiting_reasons(project, snap: Snapshot, refs: Dict[str, RefValue], types: O
                 reasons[card.id] = "hold"
             elif phase not in (None, Phase.PARKED.value):
                 reasons[card.id] = "ineligible_phase"
+            elif no_description(card) and not _handoff_fields(value):
+                reasons[card.id] = "no_description"
             elif not cardsections.parse(card.desc, heading_types()).valid:
                 reasons[card.id] = "invalid_headings"
             elif not deps_satisfied(project, snap, card):

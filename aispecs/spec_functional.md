@@ -158,6 +158,8 @@ Board read in one call (lists, cards, attachments, labels, description). A card 
 
 A card whose agent headings are invalid ([§23.4](#234-errors)) is not eligible for implementation or review until they are fixed; it gets `Error` and a comment.
 
+A card without a description (empty or only whitespace) waits, like a card on `HOLD`, until the user writes one: a card created in `Backlog` or `Q&A` and not filled in yet is never taken half-written. It gets no label and no comment; every board read checks it again, and the claim's fresh read checks it once more. In `Backlog` this applies to cards with no ref or a `parked` one, except a card handed over from Q&A, whose handoff summary is its specification ([§22.3.5](#2235-handoff-to-implementation)). In `Q&A` it applies to a new conversation only (the description was never given to an agent): comments and attachments on such a card wait with it, and a conversation already under way goes on if the description is later emptied. `kankan status` lists such cards among the waiting cards with reason `no_description`.
+
 The implementer is read from the card's ref, not from the list. If only one agent type is active, cards stay in `Implemented`; `kankan status` shows why.
 
 ### 9.3 Dependencies
@@ -516,7 +518,7 @@ The acceptance tests of each feature are in its chapter: [§21.5](#215-acceptanc
 
 16. Order: own work, then review, then `Backlog` by position.
 17. Review only by a type different from the implementer recorded in the ref, even if the card is moved by hand into another `Implemented`.
-18. `HOLD` matrix of [9.4](#94-hold), including `on_hold` from `integrate` and `HOLD` after integration.
+18. `HOLD` matrix of [9.4](#94-hold), including `on_hold` from `integrate` and `HOLD` after integration. A card without a description waits in `Backlog` (and a new one in `Q&A`, comments included) with reason `no_description`, and is taken once a description is written ([9.2](#92-eligibility)).
 19. Dependencies through attachments: waiting until `Done`; missing attachment, attachment from another board or cycle reported.
 20. Foreign lists ignored; renamed workflow lists working; archived workflow list → `config_error`.
 21. Branch `YYkankan-<shortLink>`: reuse after `HOLD` and after a change of year; two branches for the same card → `Error`.

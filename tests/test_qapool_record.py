@@ -239,6 +239,20 @@ def test_description_only_card_answered_not_needing_agent(env, monkeypatch):
     assert not qapool.needs_agent(entry, None, False)
 
 
+def test_new_card_without_description_waits_for_it(env):
+    """F§9.2: a new Q&A card with an empty description needs no agent, even with a comment, until one is written;
+    a card whose description was already delivered is not affected."""
+    project, fake, qa_list = env
+    card = fake.add_card(qa_list, "question", desc="")
+    entry = qapool.seed(project, _card(project, card["id"]))
+    assert not qapool.needs_agent(entry, None, False, blank=True)
+    assert not qapool.needs_agent(dict(entry, inputs=[{"kind": "comment", "id": "x", "date": "d"}]), None, False,
+                                  blank=True)
+    assert qapool.needs_agent(entry, None, False, blank=False)
+    delivered = dict(entry, delivered=dict(entry["delivered"], description=True), inputs=[{"kind": "comment"}])
+    assert qapool.needs_agent(delivered, None, False, blank=True)
+
+
 def test_attachments_tracked_by_id_same_date(env):
     project, fake, qa_list = env
     card = fake.add_card(qa_list, "question")
