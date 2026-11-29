@@ -18,7 +18,7 @@ from typing import Dict, Iterator, List, Optional, Set, Tuple
 
 from kankan.boardreader import LIVE
 from kankan import attachments, auditlog, clock, deps, faults, gitutil, messages, notify, worktrees
-from kankan.cards import CardMeta, Phase, parse_refs
+from kankan.cards import CardMeta, Phase, no_description, parse_refs
 from kankan.config import Paths, atomic_write_json, project_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import CARD_PREFIX, Create, Delete, RefValue, Update, Verify, card_ref, seat_ref
@@ -512,6 +512,11 @@ def claim(project, lease, card: Card, pair) -> Optional[dict]:
             return None
         if not claimable(current):
             project.log("qa_claim_skipped", card=card.id, reason=f"ref in phase {current.meta.get('phase')}")
+            return None
+        from kankan import qapool  # qapool imports this module
+        if qapool.waits_for_description(qapool.load_record(project.paths).get(card.id), current,
+                                        no_description(fresh)):
+            project.log("qa_claim_skipped", card=card.id, reason="the card has no description")
             return None
         meta = CardMeta(phase=Phase.QA.value, card=card.id, short=fresh.short or card.short, owner=lease.seat,
                         session=lease.session, target_list=cfg.qa_list, conversation=conversation)

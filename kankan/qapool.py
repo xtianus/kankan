@@ -597,6 +597,13 @@ def _parked_handoff(value) -> bool:
         and value.meta.get("cause", "handoff") == "handoff" and bool(value.meta.get("handoff"))
 
 
+def waits_for_description(entry: Optional[dict], ref_value, blank: bool) -> bool:
+    """F§9.2: a new conversation (description never delivered, no ``parked`` handoff ref) on a card whose
+    description is ``blank`` waits until the user writes it."""
+    entry = entry or blank_entry()
+    return blank and not entry["delivered"].get("description") and not _parked_handoff(ref_value)
+
+
 def needs_agent(entry: Optional[dict], ref_value, holder_alive: bool, blank: bool = False) -> bool:
     """A card of ``Q&A`` without ``HOLD`` (the caller's check) whose ``qa`` ref names no alive seat of the pool
     (``holder_alive`` false) needs an agent when it has inputs, or when its description was never delivered and it
@@ -605,7 +612,7 @@ def needs_agent(entry: Optional[dict], ref_value, holder_alive: bool, blank: boo
     if holder_alive:
         return False
     entry = entry or blank_entry()
-    if blank and not entry["delivered"].get("description") and not _parked_handoff(ref_value):
+    if waits_for_description(entry, ref_value, blank):
         return False
     if entry.get("inputs"):
         return True

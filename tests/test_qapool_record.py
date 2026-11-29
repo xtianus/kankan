@@ -398,3 +398,23 @@ def test_wait_key_keeps_creation_while_the_description_is_pending():
     assert qapool.wait_key(card_id, entry) == "2026-11-17T10:00:00.000Z"
     entry["delivered"]["description"] = True
     assert qapool.wait_key(card_id, entry) == "2026-11-18T09:00:00.500Z"
+
+
+def test_blank_card_not_claimed_nor_listed_until_described(env):
+    """F§9.2 at its call sites: a new Q&A card without a description, even with a comment, is refused by the
+    claim's fresh read, is not among the Q&A cards waiting for an agent and waits with reason ``no_description``;
+    once described it is claimed."""
+    from kankan import diag
+    project, fake, qa_list = env
+    lease = seats.acquire_qa(project, "claude", None)
+    card = fake.add_card(qa_list, "question", desc="")
+    fake.user_comment(card["id"], "what does this do?")
+    data = diag.status(project)
+    assert {row["card"]: row["reason"] for row in data["waiting"]}[card["id"]] == "no_description"
+    assert card["id"] not in {row["card"] for row in data["qa"]["waiting_cards"]}
+    assert qa.claim(project, lease, _card(project, card["id"]), PAIR) is None
+    assert project.refs.read(card_ref(card["id"])) is None
+    fake.state["cards"][card["id"]]["desc"] = "the question"
+    data = diag.status(project)
+    assert card["id"] in {row["card"] for row in data["qa"]["waiting_cards"]}
+    assert qa.claim(project, lease, _card(project, card["id"]), PAIR) is not None
