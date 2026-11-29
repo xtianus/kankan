@@ -1,4 +1,4 @@
-"""Prompt cache expiry (qapool T§3): exact readings of the current agent process, estimates from the last turn's
+"""Prompt cache expiry (qapool T§29.3): exact readings of the current agent process, estimates from the last turn's
 end, and the launcher's part (``turn_ended_at``, the status line setting)."""
 
 import json

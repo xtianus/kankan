@@ -1,4 +1,4 @@
-"""The board view and the card, list and settings reads of the board reader (board reader technical §2–§4)."""
+"""The board view and the card, list and settings reads of the board reader (board reader technical §28.2–§28.4)."""
 import time
 
 import pytest

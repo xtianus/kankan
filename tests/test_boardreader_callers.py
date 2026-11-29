@@ -1,4 +1,4 @@
-"""Functional acceptance tests of the board reader through its callers (board reader functional §8)."""
+"""Functional acceptance tests of the board reader through its callers (board reader functional §28.8)."""
 import pytest
 
 from kankan import boardsettings, destroy
@@ -143,7 +143,7 @@ def test_status_sees_a_user_move_at_once(cached):
 
 
 def test_settings_same_outcome_through_live_and_cached_read(cached):
-    """Technical §10: a setting edit applied through a live read and through another process's cached read gives
+    """Technical §28.10: a setting edit applied through a live read and through another process's cached read gives
     the same outcome, the cached read carrying the live read's response date for the quiet period."""
     from datetime import datetime, timedelta, timezone
     from kankan.adapters import load_adapter

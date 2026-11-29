@@ -1,4 +1,4 @@
-"""Title prefixes of Q&A cards and ``plain_title`` (qapool F§5 "Title prefix", T§8; F test 8)."""
+"""Title prefixes of Q&A cards and ``plain_title`` (qapool F§29.5 "Title prefix", T§29.8; F test 8)."""
 
 import pytest
 

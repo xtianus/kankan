@@ -23,7 +23,7 @@ _FLAGS = re.I | re.M
 
 
 WORK_ROLES = ("implementation", "review")
-CACHE_REPORTERS = ("claude_status_line",)  # the mechanisms kankan knows for an exact cache expiry (qapool T§3)
+CACHE_REPORTERS = ("claude_status_line",)  # the mechanisms kankan knows for an exact cache expiry (qapool T§29.3)
 DEFAULT_PROMPT_CACHE = {"expiry": "estimated", "lifetime_minutes": 30, "reporter": None}
 ROLES = WORK_ROLES + ("questions",)
 
@@ -73,7 +73,7 @@ class Adapter:
     restart_keep: List[str] = field(default_factory=list)
     seed_sources: dict = field(default_factory=dict)
     stale_seeds: dict = field(default_factory=dict)  # seeds the agent's catalog no longer lists (treated as missing)
-    # how the prompt cache's expiry is known (qapool T§2): exact with a reporter, or estimated from the last turn's end
+    # how the prompt cache's expiry is known (qapool T§29.2): exact with a reporter, or estimated from the last turn's end
     prompt_cache: dict = field(default_factory=lambda: dict(DEFAULT_PROMPT_CACHE))
 
 
@@ -86,7 +86,7 @@ class Classification:
     resume_at: Optional[datetime] = None
 
 
-# ``all`` names every agent type in card agent headings (card instructions T§2).
+# ``all`` names every agent type in card agent headings (card instructions T§23.2).
 RESERVED_TYPE = "all"
 RESERVED_MESSAGE = "the adapter type `all` is reserved"
 
@@ -235,7 +235,7 @@ def load_adapter(paths, agent_type: str, *, read_only: bool = False) -> Adapter:
 
 
 def _check_prompt_cache(adapter: Adapter) -> None:
-    """``prompt_cache`` (qapool T§2): ``expiry`` exact (with a known reporter) or estimated, a positive lifetime."""
+    """``prompt_cache`` (qapool T§29.2): ``expiry`` exact (with a known reporter) or estimated, a positive lifetime."""
     cache = adapter.prompt_cache
     if not isinstance(cache, dict):
         raise ValueError("prompt_cache must be an object")

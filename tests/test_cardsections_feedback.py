@@ -1,4 +1,4 @@
-"""Feedback record of invalid agent headings, `card-sections.json` (card instructions T§3)."""
+"""Feedback record of invalid agent headings, `card-sections.json` (card instructions T§23.3)."""
 
 import threading
 

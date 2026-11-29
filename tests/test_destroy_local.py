@@ -1,4 +1,4 @@
-"""``kankan destroy``: local inventory (destroy spec T§3)."""
+"""``kankan destroy``: local inventory (destroy spec T§26.3)."""
 
 import os
 import shutil

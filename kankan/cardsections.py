@@ -1,4 +1,4 @@
-"""Agent sections in a card's description (card instructions F§2, T§2).
+"""Agent sections in a card's description (card instructions F§23.2, T§23.2).
 
 A description is the card's specification, followed by agent sections that each start with an agent heading
 (``## agent: <target> [<phase>]``). Pure functions only: no I/O.
@@ -142,7 +142,7 @@ def problems_text(problems) -> str:
     return "; ".join(f"line {problem.line}: {problem.reason}" for problem in problems)
 
 
-# ---------------------------------------------------------------- the `Instructions` card (F§6, T§6)
+# ---------------------------------------------------------------- the `Instructions` card (F§23.6, T§23.6)
 
 INSTRUCTIONS_TITLE = "Instructions"
 DESCRIPTION_LIMIT = 16384

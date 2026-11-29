@@ -1,4 +1,4 @@
-"""``kankan destroy``: board inventory (destroy spec T§3, Board bullet, and T§6)."""
+"""``kankan destroy``: board inventory (destroy spec T§26.3, Board bullet, and T§26.6)."""
 
 import pytest
 

@@ -1,4 +1,4 @@
-"""Agent commands in Q&A tasks (questions F§4, T§5–T§7): refusals, `fail`, `note`, `yield`, `task --json`, and the
+"""Agent commands in Q&A tasks (questions F§22.4, T§22.5–T§22.7): refusals, `fail`, `note`, `yield`, `task --json`, and the
 `comments`/`handoff` fields of implementation tasks."""
 
 import pytest

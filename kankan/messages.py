@@ -220,7 +220,7 @@ QA_HANDOFF_DONE = 'card handed over for implementation'
 QA_TEXT_ARGS = 'give the text either as an argument or with --file <path>, not both'
 QA_TEXT_FILE = 'cannot read {path}: {error}'
 
-# Q&A launcher prompts (questions T§4–T§5): the comment texts are never pasted, the agent reads them with `task`.
+# Q&A launcher prompts (questions T§22.4–T§22.5): the comment texts are never pasted, the agent reads them with `task`.
 QA_PROMPT = ("Run the current kankan task (kankan skill): a question on a Q&A card, turn `{turn}`. Read it with "
              "`kankan task --json` and reply with `kankan answer --turn {turn}`.")
 QA_FOLLOWUP = ("New on the Q&A card: {counts} — turn `{turn}`: run `kankan task --json` and reply with "
@@ -238,11 +238,11 @@ QA_SUSPEND = ("kankan: this Q&A conversation has ended (the card left Q&A, was a
 QA_NO_SIGNAL = ("kankan: agent stopped without a signal (no answer/handoff/fail/yield); it needs a look. "
                 "A new comment wakes it up.")
 
-# card instructions F§4: a card refused for its agent headings
+# card instructions F§23.4: a card refused for its agent headings
 SECTIONS_INVALID = ("kankan: this card is not started: {problems} (valid targets: {targets}; phases: implementation, review). "
                     "Fix the heading; see the `Instructions` card in the `kankan` list.")
 
-# card instructions F§6: the `Instructions` card of the `kankan` list
+# card instructions F§23.6: the `Instructions` card of the `kankan` list
 INSTRUCTIONS_HELP_INTRO = ("A card's description is its specification, the same for every agent. After it you can add agent "
                            "sections: each starts with an agent heading and runs to the next one or to the end of the "
                            "description. A section reaches only the agents it names and says how to work, not what to build. "
@@ -321,7 +321,7 @@ DESTROY_ADMIN_HEAD_INVALID = ("{path} does not name a commit or a branch, so the
 DESTROY_INTEGRATION_BRANCH_CHANGED = ("kankan.integrationBranch changed while kankan destroy was reading it; nothing "
                                       "changed: run kankan destroy again")
 
-# kankan destroy: questions (destroy spec F§3.3-3.4); the board name is never printed
+# kankan destroy: questions (destroy spec F§26.3.3-26.3.4); the board name is never printed
 DESTROY_ASK_DISCARD = "Type '{phrase}' to destroy it, or Ctrl-C to abort: "
 DESTROY_ASK_BOARD = ("Type 'destroy <board name>' (the title shown at the top of the board in Trello; the URL may show "
                      "an older name): ")
@@ -334,7 +334,7 @@ DESTROY_CONFIRM_HELP = "answer a question without a terminal (repeat for each qu
 DESTROY_NEEDS_TERMINAL = "kankan destroy needs the phrase '{phrase}': run it in a terminal or pass --confirm"
 DESTROY_QUESTION_BOARD = "destroy <board name>"
 
-# kankan destroy: refusals and stops (destroy spec F§5)
+# kankan destroy: refusals and stops (destroy spec F§26.5)
 DESTROY_GATE_REFUSED = "agents of this project are still active; nothing changed: run `kankan stop` first"
 DESTROY_GATE_LINE = "  - {what} -> {remedy}"
 DESTROY_SYMBOLIC_REFS = ("symbolic agent refs found; kankan never writes refs that way, and deleting them could reach the "
@@ -354,7 +354,7 @@ DESTROY_REMOVE_FAILED = "cannot remove {path} ({error}); fix it and run kankan d
 DESTROY_PARTIAL_DONE = "Done so far:"
 DESTROY_PARTIAL_LEFT = "Left:"
 
-# kankan destroy: inventory (destroy spec F§3.2-3.3); `describe`
+# kankan destroy: inventory (destroy spec F§26.3.2-26.3.3); `describe`
 DESTROY_TITLE = "kankan destroy will:"
 DESTROY_BOARD_LINE = "Board {url}"
 DESTROY_BOARD_CARDS = "  delete {count} cards ({lists}), archived cards included"
@@ -385,7 +385,7 @@ DESTROY_EXCLUDE = "  remove the lines '# kankan' and '/.kankan/' from {path}"
 DESTROY_STATE = "  delete the project state in {path} ({count} entries; kankan's lock files stay, empty)"
 DESTROY_KEEPS_BRANCHES = "  keep every git branch, the credentials, ~/.config/kankan/ and ~/.cache/kankan/"
 
-# kankan destroy: work at risk (destroy spec F§3.3)
+# kankan destroy: work at risk (destroy spec F§26.3.3)
 DESTROY_RISK_TITLE = "Work at risk, lost with the worktrees:"
 DESTROY_RISK_DIRTY = "Uncommitted work in {path} ({head}): {files}"
 DESTROY_RISK_OPERATION = "A {operation} in progress in {path} ({head})"
@@ -405,7 +405,7 @@ DESTROY_RISK_BLOCK_FILES_LINK = "<symlink: files not listed>"
 DESTROY_RISK_BLOCK_LAUNCH = ("  complete it: {command} (the launcher restores the work in the blocked-{short} "
                              "worktree), then kankan stop and kankan destroy again")
 
-# kankan destroy: progress and report (destroy spec F§3.6-3.7)
+# kankan destroy: progress and report (destroy spec F§26.3.6-26.3.7)
 DESTROY_PROGRESS_CARDS = "deleted {done} of {total} cards"
 DESTROY_STEP_BOARD = ("board: {cards} cards deleted, {lists} seat lists archived, {labels} Resume labels deleted, "
                       "registry block {registry}")
@@ -495,7 +495,7 @@ DESTROY_LEFT_ROOT = "the worktree root {path} (empty)"
 DESTROY_RISK_SUBMODULES = ("Submodules checked out in {path} ({head}): {paths}; their own work goes with the worktree "
                            "(git removes such a worktree only when forced)")
 
-# kankan destroy: final review fixes (destroy spec F§5, T§3-§4)
+# kankan destroy: final review fixes (destroy spec F§26.5, T§26.3-§26.4)
 DESTROY_USAGE = ("kankan destroy: invalid arguments; usage: kankan destroy [--json] [--confirm PHRASE]...; each "
                  "--confirm phrase must be quoted as one argument (e.g. --confirm 'destroy <board name>')")
 DESTROY_STATE_NOT_DIR = ("{path} is not a directory; kankan destroy does not read or remove it: move it aside by hand and "

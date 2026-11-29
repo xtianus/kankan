@@ -101,7 +101,7 @@ def ensure(project, adapters: dict, *, say) -> list[str]:
 
 
 def ensure_instructions_card(project, agent_types, *, write: bool) -> Optional[str]:
-    """Create or update the `Instructions` card and keep it first in the list (card instructions T§6); with ``write``
+    """Create or update the `Instructions` card and keep it first in the list (card instructions T§23.6); with ``write``
     false, only report.
 
     Two or more such cards are left alone: the settings evaluation reports the duplicate."""

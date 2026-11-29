@@ -26,7 +26,7 @@ ACTION_ID = re.compile(r"^[0-9a-f]{24}$")
 
 def _cursor_date(project, card_id: str, action_id: str) -> str:
     """A cursor stored as an action ID by an earlier version: that comment's date, or the start of the second in its
-    ID when the comment is gone (board reader T§7)."""
+    ID when the comment is gone (board reader T§28.7)."""
     found = next((c for c in project.board.thread(card_id, LIVE) if c.id == action_id), None)
     if found is not None and found.date:
         return found.date
@@ -50,7 +50,7 @@ def poll(launcher) -> None:
         return
     if not new:
         read_cursor = state.comment_cursor.get(card_id)
-        if newest != read_cursor:  # a quiet card follows the log (board reader T§7)
+        if newest != read_cursor:  # a quiet card follows the log (board reader T§28.7)
             def follow(st):
                 if st.comment_cursor.get(card_id) == read_cursor:  # never over a cursor saved meanwhile (an ask)
                     st.comment_cursor[card_id] = newest

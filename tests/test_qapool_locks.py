@@ -1,4 +1,4 @@
-"""Lock order of the Q&A pool (qapool T§4): concurrent member registration, answer completion and member removal
+"""Lock order of the Q&A pool (qapool T§29.4): concurrent member registration, answer completion and member removal
 finish without a deadlock, and ``seatremove.complete`` is never entered with the Q&A lifecycle lock or the pool lock
 held, on every path that removes members (router start, routing rounds closing members, ``kankan stop``, type change,
 ``kankan seat remove``)."""

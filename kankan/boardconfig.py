@@ -108,7 +108,7 @@ class Evaluation:
     checks: list[CheckRequest]
 
 
-# card instructions T§10: the reserved help card of the ``kankan`` list and its pseudo-key
+# board settings T§21.2: the reserved help card of the ``kankan`` list and its pseudo-key
 from kankan.cardsections import INSTRUCTIONS_TITLE  # noqa: E402
 INSTRUCTIONS_KEY = "instructions"
 
@@ -141,7 +141,7 @@ def schema(adapters: dict[str, Adapter], roles: tuple[str, ...]) -> dict[str, Se
 
 
 def title(key: str, spec: Optional[SettingSpec] = None) -> str:
-    """The name of the setting card for ``key`` (boardsettings T§3)."""
+    """The name of the setting card for ``key`` (boardsettings T§21.3)."""
     return (spec.title if spec is not None else '') or ROLE_TITLES.get(key, key)
 
 
@@ -267,7 +267,7 @@ def evaluate(cards: SettingsRead, state: SettingsState, schema: dict[str, Settin
     for card in cards.cards:
         if card.closed:
             continue
-        if card.name == INSTRUCTIONS_TITLE:  # card instructions T§10: the help card is never a setting
+        if card.name == INSTRUCTIONS_TITLE:  # board settings T§21.2: the help card is never a setting
             help_cards.append(card)
             timestamp = activity(card.last_activity)
             if timestamp is None or (date-timestamp).total_seconds() < 10:

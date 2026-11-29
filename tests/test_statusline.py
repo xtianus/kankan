@@ -1,4 +1,4 @@
-"""``kankan statusline`` (qapool T§3): Claude Code's status line command for Q&A agents."""
+"""``kankan statusline`` (qapool T§29.3): Claude Code's status line command for Q&A agents."""
 
 import json
 import os

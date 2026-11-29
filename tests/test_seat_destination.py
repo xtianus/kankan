@@ -1,4 +1,4 @@
-"""seat T§3: the `Implemented` destination of a card whose implementer seat is gone or being removed."""
+"""seat T§27.3: the `Implemented` destination of a card whose implementer seat is gone or being removed."""
 
 import copy
 

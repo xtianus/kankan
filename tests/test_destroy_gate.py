@@ -1,4 +1,4 @@
-"""``kankan destroy``: context and running-agents gate (destroy spec T§2)."""
+"""``kankan destroy``: context and running-agents gate (destroy spec T§26.2)."""
 
 import json
 import os

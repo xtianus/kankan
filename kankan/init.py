@@ -283,7 +283,7 @@ def set_hook_branch(paths: Paths, cfg: Config) -> None:
 
 
 def takeover_problems(paths: Paths, cfg_old: Optional[Config], snap) -> Tuple[List[str], int]:
-    """What a takeover would strand (takeover F§2): text lines and the number of stranded cards."""
+    """What a takeover would strand (takeover F§25.2): text lines and the number of stranded cards."""
     from kankan.diag import SEAT_LIST_RE
     lines: List[str] = []
     count = 0

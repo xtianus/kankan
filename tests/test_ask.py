@@ -158,7 +158,7 @@ def test_work_seat_fail_moves_the_cursor_and_keeps_its_op_id(kproject, fake_trel
     assert first["comment"] == again["comment"]
     state = load_state(project.paths, "claude-1")
     posted = next(c for c in fake.state["comments"].values() if c["id"] == first["comment"])
-    assert state.comment_cursor[card["id"]] == posted["date"]  # a comment point is a date (board reader T§3)
+    assert state.comment_cursor[card["id"]] == posted["date"]  # a comment point is a date (board reader T§28.3)
     assert state.signal["payload"] == {}
 
 

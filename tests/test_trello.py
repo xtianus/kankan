@@ -411,7 +411,7 @@ def test_card_read_returns_attachment_fields(fake, board, virtual_time):
     assert got.url == upload["url"] and got.bytes == 5 and got.mime_type == "text/plain"
     assert got.member_id == fake.owner["id"] and got.is_upload is True and got.date == upload["date"] != ""
     assert not link.is_upload and link.url == "https://trello.com/c/Zz12Zz12/9-dep"
-    assert trello.snapshot(board[0]["id"]).cards[card["id"]].attachment_items == read.attachment_items  # board reader T§3
+    assert trello.snapshot(board[0]["id"]).cards[card["id"]].attachment_items == read.attachment_items  # board reader T§28.3
 
 
 def test_attachments_include_date(fake, board, virtual_time):
@@ -558,7 +558,7 @@ def test_comments_ordered_and_paged_by_date(fake, board):
 
 
 def test_set_card_name(fake, board):
-    """C11 (qapool T§10): a title written with set_card_name reads back unchanged, non-ASCII prefix included."""
+    """C11 (qapool T§29.10): a title written with set_card_name reads back unchanged, non-ASCII prefix included."""
     _, _, card = board
     c = client(fake)
     name = "\U0001F7E2\U0001F525 What is it?"

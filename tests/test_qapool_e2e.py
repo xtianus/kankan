@@ -1,4 +1,4 @@
-"""The Q&A pool end to end (qapool F§4, F§8 acceptance tests 1–6, 9–11, 19, 20, 22, 25; T§5–T§6): the router
+"""The Q&A pool end to end (qapool F§29.4, F§29.8 acceptance tests 1–6, 9–11, 19, 20, 22, 25; T§29.5–T§29.6): the router
 ``claude-qa`` routes the ``Q&A`` cards to its own agent and to the members it opens and closes, with the real
 supervisor → launcher → fake agent chains in a private tmux server and the fake Trello. Members get their scenario
 from ``<FAKE_AGENT_SCENARIO_DIR>/<seat>.json``; the fake agent reports ``expires_at = now + cache_seconds`` through
@@ -146,7 +146,7 @@ def at_once(env, *changes):
             change()
 
 
-# ---------------------------------------------------------------------- F§8 1, 2: a warm router, a new card
+# ---------------------------------------------------------------------- F§29.8 1, 2: a warm router, a new card
 
 def test_new_card_opens_a_member_while_the_router_is_warm(pool):
     """F test 1: a new card while ``claude-qa`` waits warm on another: ``claude-qa2`` opens and answers it; both
@@ -186,7 +186,7 @@ def test_follow_ups_stay_with_the_warm_router(pool):
     assert len(prompts(rlog)) == 3
 
 
-# ---------------------------------------------------------------------- F§8 3, 4: a cold router
+# ---------------------------------------------------------------------- F§29.8 3, 4: a cold router
 
 def test_new_card_goes_to_the_cold_router_in_a_new_session(pool):
     """F test 3: a new card while ``claude-qa`` is cold: no agent opens; ``claude-qa`` clears its session and answers
@@ -218,7 +218,7 @@ def test_comment_on_a_cold_agents_card_is_its_follow_up(pool):
     assert registered(env) == {ROUTER} and not events(env, "qa_member_registered")
 
 
-# ---------------------------------------------------------------------- F§8 6: wait-key order
+# ---------------------------------------------------------------------- F§29.8 6: wait-key order
 
 def test_older_input_first_whatever_the_list_order(pool):
     """F test 6: two cards needing an agent at once, one agent available (the router, cold at its start): the card
@@ -235,7 +235,7 @@ def test_older_input_first_whatever_the_list_order(pool):
     assert [e["card"] for e in events(env, "qa_member_registered")] == [newer["id"]]
 
 
-# ---------------------------------------------------------------------- F§8 9: closing when a card ends
+# ---------------------------------------------------------------------- F§29.8 9: closing when a card ends
 
 def test_ended_cards_close_members_but_not_the_router(pool):
     """F test 9: an idle cold ``claude-qa2`` stays open while no card needs an agent; moving the router's card to
@@ -263,7 +263,7 @@ def test_ended_cards_close_members_but_not_the_router(pool):
     assert ROUTER in registered(env) and seats.liveness(env.project, ROUTER) == "alive"
 
 
-# ---------------------------------------------------------------------- F§8 11: usage limit
+# ---------------------------------------------------------------------- F§29.8 11: usage limit
 
 def test_no_member_opens_during_a_usage_limit(pool):
     """F test 11: while an agent of the pool is stopped by a usage limit, no agent opens; the new card waits."""
@@ -281,7 +281,7 @@ def test_no_member_opens_during_a_usage_limit(pool):
     assert holder(env, b) is None and not events(env, "qa_offer", card=b["id"])
 
 
-# ---------------------------------------------------------------------- F§8 20, 25: reservations and reuse
+# ---------------------------------------------------------------------- F§29.8 20, 25: reservations and reuse
 
 def test_follow_up_reserves_its_cold_agent(pool):
     """F test 20: a follow-up on a card whose cold agent has not polled yet, while another card needs an agent: the
@@ -324,7 +324,7 @@ def test_member_whose_card_ended_takes_the_waiting_card_in_the_same_round(pool):
     assert not events(env, "qa_member_closing", member=QA2) and not env.project.reload_config().seats[QA2].removing
 
 
-# ---------------------------------------------------------------------- F§8 5: available before new, closing after a search
+# ---------------------------------------------------------------------- F§29.8 5: available before new, closing after a search
 
 def test_card_of_a_closed_agent_goes_to_the_lowest_cold_member_and_the_others_close(pool):
     """F test 5: a comment on a card whose agent was closed, with ``claude-qa2`` and ``claude-qa3`` cold and idle:
@@ -360,7 +360,7 @@ def test_card_of_a_closed_agent_goes_to_the_lowest_cold_member_and_the_others_cl
     assert QA2 in registered(env) and len(prompts(logs[QA3])) == 1
 
 
-# ---------------------------------------------------------------------- F§8 10: opening fails
+# ---------------------------------------------------------------------- F§29.8 10: opening fails
 
 def failing_tmux(env):
     """A ``tmux`` before the real one on the PATH that fails the start of a member's session while the returned
@@ -417,7 +417,7 @@ def test_failed_opening_falls_back_to_the_warm_agent_expiring_first_or_waits(poo
     assert holder(env, d) not in (None, ROUTER, QA2)
 
 
-# ---------------------------------------------------------------------- F§8 19: a comment waiting through a restart
+# ---------------------------------------------------------------------- F§29.8 19: a comment waiting through a restart
 
 def test_comment_waiting_while_no_agent_can_take_it_survives_a_router_restart(pool):
     """F test 19: a comment on a card while every agent is answering and no agent can open, for two routing
@@ -445,12 +445,12 @@ def test_comment_waiting_while_no_agent_can_take_it_survives_a_router_restart(po
     assert holder(env, x) == ROUTER
     assert env.fake.card_comments(x["id"]).count("and X?") == 1
     assert len(answered(env, x, "Answer X again.")) == 1 and len(answered(env, a, "Answer A.")) == 1
-    # qapool T§9: the restarted router ended its own conversation; the cut-short question is asked again in a new one
+    # qapool T§29.9: the restarted router ended its own conversation; the cut-short question is asked again in a new one
     assert prompts(rlog)[0].startswith(messages.QA_PROMPT.split("`")[0])
     assert first_prompt_after_clear(rlog, 1)
 
 
-# ---------------------------------------------------------------------- F§8 22: a gone member
+# ---------------------------------------------------------------------- F§29.8 22: a gone member
 
 def test_closed_pane_makes_a_member_gone_but_a_launcher_restart_does_not(pool):
     """F test 22: while its supervisor only restarts its launcher, ``claude-qa2`` keeps its card; once its pane is
@@ -518,5 +518,5 @@ def test_crash_after_member_registered_removes_the_member_as_gone(pool, monkeypa
     scenario(env, QA2, [answer("never")])
     start_router(env, [answer("Router answer.")])
     wait_answer(env, c, "Router answer.", ROUTER)
-    assert wait_for(lambda: removed(env, QA2), timeout=40)  # by the router's start (qapool T§9)
+    assert wait_for(lambda: removed(env, QA2), timeout=40)  # by the router's start (qapool T§29.9)
     assert not events(env, "qa_member_started", seat=QA2) and not (env.tmp / f"agent-{QA2}.log").exists()

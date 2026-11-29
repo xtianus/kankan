@@ -1,4 +1,4 @@
-"""``kankan destroy``: questions and execution (destroy spec F§3–§7, T§4–§5)."""
+"""``kankan destroy``: questions and execution (destroy spec F§26.3–§26.7, T§26.4–§26.5)."""
 
 import fcntl
 import os
@@ -178,7 +178,7 @@ def test_full_destroy(full_project):
     label_ids = {cfg.label_hold, cfg.label_question, cfg.label_error}
     report = destroy_full(full)
     state = fake.state
-    # F§7.3: the board
+    # F§26.7.3: the board
     targets = target_lists(cfg)
     assert not [c for c in state["cards"].values() if c["idList"] in targets]
     seat = cfg.seats["claude-1"]
@@ -192,7 +192,7 @@ def test_full_destroy(full_project):
     assert label_ids <= set(labels)
     assert state["boards"][cfg.board_id]["desc"] == DESC
     assert full.ideas_card in state["cards"] and not state["lists"][full.ideas]["closed"]
-    # F§7.4: the clone
+    # F§26.7.4: the clone
     assert not full.seat_wt.exists() and not full.blocked_wt.exists()
     assert git(full.repo, "worktree", "list", "--porcelain").count("worktree ") == 1
     assert git(full.repo, "for-each-ref", "refs/agent-cards", "refs/agent-seats") == ""

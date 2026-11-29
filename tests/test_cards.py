@@ -166,7 +166,7 @@ def test_done_card_keeps_hold(setup):
     assert fake.state["cards"][card.id]["idLabels"] == [project.cfg.label_hold]
 
 
-# ---------------------------------------------------------------------- Q&A (questions T§3)
+# ---------------------------------------------------------------------- Q&A (questions T§22.3)
 from kankan import qa  # noqa: E402
 from tests.helpers import add_qa_list, put_card_ref  # noqa: E402
 

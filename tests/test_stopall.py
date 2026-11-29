@@ -1,4 +1,4 @@
-"""``kankan stop`` without a seat (stopall spec F§7)."""
+"""``kankan stop`` without a seat (stopall spec F§24.2)."""
 
 import os
 import sys
@@ -219,7 +219,7 @@ def record_launcher_code(project, seat, session=None):
 
 
 def test_graceful_refuses_agents_of_another_kankan(kproject, holders, systemctl, monkeypatch):
-    """After an upgrade the agents' commands are refused, so they could never finish: --graceful refuses (F§2.2)."""
+    """After an upgrade the agents' commands are refused, so they could never finish: --graceful refuses (F§24.2.2)."""
     from kankan import build
     unit = install_unit(kproject)
     holders += [hold(kproject, "claude-1"), hold(kproject, "codex-1")]
@@ -261,7 +261,7 @@ def test_graceful_with_the_same_kankan_stops(kproject, holders):
 
 
 def test_stop_seat_refuses_an_agent_of_another_kankan(kproject, holders, monkeypatch, capsys):
-    """`kankan seat stop <seat>` also waits for the task to end: refused when the agent runs another kankan (F§1)."""
+    """`kankan seat stop <seat>` also waits for the task to end: refused when the agent runs another kankan (seat F§27.2.2)."""
     from kankan import build
     holders += [hold(kproject, "claude-1", mode="ignore"), hold(kproject, "codex-1", mode="ignore")]
     record_launcher_code(kproject, "claude-1")

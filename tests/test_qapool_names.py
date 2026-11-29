@@ -1,4 +1,4 @@
-"""Q&A pool seat names, configuration and adapters (qapool T§2)."""
+"""Q&A pool seat names, configuration and adapters (qapool T§29.2)."""
 
 import pytest
 

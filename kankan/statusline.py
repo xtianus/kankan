@@ -1,4 +1,4 @@
-"""``kankan statusline`` (qapool T§3): Claude Code's status line command for the Q&A pool's agents.
+"""``kankan statusline`` (qapool T§29.3): Claude Code's status line command for the Q&A pool's agents.
 
 Claude Code runs it after every request of the agent, with the agent's environment and the worktree as working
 directory, and passes a JSON object on standard input whose ``prompt_cache`` carries ``expires_at``. The command

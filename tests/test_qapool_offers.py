@@ -1,4 +1,4 @@
-"""Offers (qapool T§4): the router gives a card to a seat through ``qa_offer`` in its state; the seat takes it
+"""Offers (qapool T§29.4): the router gives a card to a seat through ``qa_offer`` in its state; the seat takes it
 between turns, ending its own conversation (the card stays in ``Q&A``)."""
 
 import pytest

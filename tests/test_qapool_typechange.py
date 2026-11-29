@@ -1,4 +1,4 @@
-"""The type change of the Q&A pool (qapool F§7 "Changing type", T§9; acceptance test F§8 14): ``kankan up qa=codex``
+"""The type change of the Q&A pool (qapool F§29.7 "Changing type", T§29.9; acceptance test F§29.8 14): ``kankan up qa=codex``
 and ``kankan agent codex --qa`` with a Claude pool stop it at once, remove its seats (members first, completing the
 answers they were posting) and start ``codex-qa`` with every card idle; a failed removal stops before ``codex-qa`` and
 a rerun resumes. Also the replacement record of an earlier version, dropped by the router's start."""
@@ -80,7 +80,7 @@ def test_type_change_trello_unreachable_then_rerun(kproject, fake_trello, monkey
 @pytest.mark.parametrize("command", ["up", "agent"])
 def test_type_change_rerun_finds_old_pool_after_router_removed(kproject, fake_trello, monkeypatch, qa_list, command,
                                                                marked):
-    """T§9: an earlier run removed the old router but left a member (marked for removal or not): the rerun finds the
+    """T§29.9: an earlier run removed the old router but left a member (marked for removal or not): the rerun finds the
     old pool through it, completes its answer and removes it before registering codex-qa."""
     project, fake = kproject, fake_trello
     env = _cut_short(project, fake, monkeypatch, qa_list, seat=MEMBER)
@@ -127,7 +127,7 @@ def test_upgrade_with_outstanding_qa_replacing_record(kproject, fake_trello, mon
 
 
 def test_type_change_race_stops_before_registering(kproject, fake_trello, monkeypatch, qa_list):
-    """T§9: a Claude pool registered by a concurrent command after ``up qa=codex`` removed the old pool and before it
+    """T§29.9: a Claude pool registered by a concurrent command after ``up qa=codex`` removed the old pool and before it
     takes ``up.lock`` again: the command stops with ``needs_action`` without registering codex-qa, and removes no
     seat while it holds ``up.lock`` (lock order: the seat-removal lock comes before it)."""
     project = kproject

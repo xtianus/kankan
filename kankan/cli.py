@@ -171,7 +171,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if argv and argv[0] == "pool-remove" and len(argv) == 2:  # hidden: the router's removal of a gone member
         from kankan import qapool
         return qapool.remove_member_main(os.getcwd(), argv[1])
-    if argv and argv[0] == "statusline":  # hidden: Claude Code's status line of Q&A agents (qapool T§3)
+    if argv and argv[0] == "statusline":  # hidden: Claude Code's status line of Q&A agents (qapool T§29.3)
         from kankan import statusline
         try:
             text = sys.stdin.read()
@@ -432,7 +432,7 @@ def _seat_stop(project, seat: str):
     alive = [name for name in pool if seats.liveness(project, name) == "alive"]
     if alive:
         stopall.refuse_other_code(project, alive, messages.STOP_SEAT_OTHER_CODE.replace("<seat>", seat))
-    if seats.is_qa(seat):  # qapool T§9: the whole pool stops; the members are removed as they stop
+    if seats.is_qa(seat):  # qapool T§29.9: the whole pool stops; the members are removed as they stop
         qapool.set_stopping(project, True)
         pool = qapool.pool_seats(project.reload_config())
         for name in qapool.members(project.reload_config()):
@@ -447,7 +447,7 @@ def _seat_stop(project, seat: str):
 
 
 def _seat_start(project, seat: str, attach: bool):
-    """seat F§2.1: start the agent of an existing seat; the type comes from its name."""
+    """seat F§27.2.1: start the agent of an existing seat; the type comes from its name."""
     from kankan import agents_cmd, seats
     from kankan.tmux import Tmux, session_name
     seat_cfg = project.cfg.seats[seat]
@@ -463,7 +463,7 @@ def _seat_start(project, seat: str, attach: bool):
         print(f"warning: {warning}", file=sys.stderr)
     from kankan import qapool
     if seats.is_qa(seat) and not qapool.is_member(seat):
-        qapool.clear_for_start(project)  # qapool T§9: `seat start <type>-qa` starts the pool again
+        qapool.clear_for_start(project)  # qapool T§29.9: `seat start <type>-qa` starts the pool again
     session = agents_cmd.agent(project, seats.seat_type(seat), seat=seat, attach=attach, tmux=tmux,
                                qa=seats.is_qa(seat), create=False)
     from kankan import seatremove
@@ -477,7 +477,7 @@ def _cmd_start(args):
     from kankan.config import Paths
     paths = Paths.discover(os.getcwd())
     if stopall.load_record(paths) is None:
-        _resume_removals_if_bound()  # seat T§5: seats being removed are restarted or completed in any case
+        _resume_removals_if_bound()  # seat T§27.5: seats being removed are restarted or completed in any case
         raise KankanError(Status.NEEDS_ACTION, stopall.no_record_help(paths.repo))
     project = _project()
     for warning in agents_cmd.warnings_for(project):
@@ -656,7 +656,7 @@ def _cmd_seat(args):
             raise KankanError(Status.USAGE_ERROR, messages.SEAT_START_UNKNOWN.format(seat=seat))
         raise KankanError(Status.USAGE_ERROR, f"unknown seat {seat}")
     from kankan import qapool
-    if qapool.is_member(seat) and args.action in ("start", "stop", "remove"):  # qapool T§9: kankan's own seats
+    if qapool.is_member(seat) and args.action in ("start", "stop", "remove"):  # qapool T§29.9: kankan's own seats
         raise KankanError(Status.USAGE_ERROR, messages.QA_MEMBER_SEAT.format(
             seat=seat, action=args.action, router=seats.qa_seat_name(seats.seat_type(seat))))
     if args.action == "start":
@@ -678,7 +678,7 @@ def _cmd_seat(args):
 
 
 def _remove_pool_members(project, router: str, args) -> None:
-    """``seat remove <type>-qa`` removes the pool's members first (qapool T§9): gracefully, each is marked and
+    """``seat remove <type>-qa`` removes the pool's members first (qapool T§29.9): gracefully, each is marked and
     finishes its answer; otherwise each is stopped at once and removed, completing the answer it was posting."""
     from kankan import qapool, seatremove
     members = qapool.members(project.reload_config())

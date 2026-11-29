@@ -2,7 +2,7 @@
 
 **Status:** proposal, not planned. It is not to be implemented until a real need for it is found; until then the repository's own instruction files (`CLAUDE.md` for Claude Code, `AGENTS.md` for Codex) cover the known cases ([§1](#1-scope)).
 **Date:** 2026-11-19
-**Base:** [`initial_spec_functional.md`](../initial_spec_functional.md) v1.3 and [`boardsettings_spec_functional.md`](../boardsettings_spec_functional.md); this feature changes them as listed in [§5](#5-changes-to-the-initial-specification) and [§6](#6-changes-to-the-board-settings-specification).
+**Base:** [`spec_functional.md`](../spec_functional.md) v1.3 and [board settings, functional §21](../spec_functional.md#21-board-settings); this feature changes them as listed in [§5](#5-changes-to-the-initial-specification) and [§6](#6-changes-to-the-board-settings-specification).
 **Companion:** [`agentinstructions_spec_technical.md`](agentinstructions_spec_technical.md) — how kankan would implement this feature.
 **Related documents:** [`kanban_requirements.md`](../kanban_requirements.md) (no new endpoint, [technical §7](agentinstructions_spec_technical.md#7-trello-usage)).
 
@@ -20,7 +20,7 @@ The instructions shape how the agent works; they never change what kankan enforc
 
 ## 2. Instruction cards
 
-**Cards.** Two description-value setting cards ([boardsettings §2](../boardsettings_spec_functional.md#2-board-settings)), **`Implementation Instructions`** and **`Review Instructions`**, hold the instructions for every task of the `implementation` role (merge-request cards included) and of the `review` role. Their default is empty: no instructions. kankan creates them empty, with the help comment of [boardsettings §2](../boardsettings_spec_functional.md#2-board-settings) explaining the format below and the precedence of [§4](#4-precedence).
+**Cards.** Two description-value setting cards ([boardsettings §21.2](../spec_functional.md#212-board-settings)), **`Implementation Instructions`** and **`Review Instructions`**, hold the instructions for every task of the `implementation` role (merge-request cards included) and of the `review` role. Their default is empty: no instructions. kankan creates them empty, with the help comment of [boardsettings §21.2](../spec_functional.md#212-board-settings) explaining the format below and the precedence of [§4](#4-precedence).
 
 **Agent sections.** The description is Markdown text in two parts:
 - the **shared part**: the text before the first agent heading, given to every agent type;
@@ -30,7 +30,7 @@ Other headings (`## Tests`, `### Style`) are ordinary text of the part they are 
 
 Example: a `Review Instructions` card with "Keep review fixes small." followed by `## agent: claude` and "Consult your advisor before `kankan integrate`." gives Claude reviewers both lines and Codex reviewers the first one only.
 
-**Validity.** Invalid, with the behaviour of [boardsettings §2](../boardsettings_spec_functional.md#2-board-settings) (the last valid value stays in force, `Error`, a comment naming the problem):
+**Validity.** Invalid, with the behaviour of [boardsettings §21.2](../spec_functional.md#212-board-settings) (the last valid value stays in force, `Error`, a comment naming the problem):
 - an agent heading naming an unknown type ("`cluade` is not an agent type (known: claude, codex); still using the previous instructions");
 - two sections for the same type;
 - a description longer than 4,000 characters (the agent reads it at every task start).
@@ -43,9 +43,9 @@ An empty agent section is valid and gives that type the shared part only. When a
 
 ## 3. Delivery to the agent
 
-`kankan task --json` gains the field **`board_instructions`**: the shared part followed by the section for the seat's agent type, or `null` when that text is empty. It is present in `impl` and `review` tasks (from the card of the task's role), and `null` in `hold_wip` tasks. The pasted prompt stays the fixed one-liner of [initial §13.1](../initial_spec_functional.md#131-skill): the instructions are never pasted into the agent's terminal.
+`kankan task --json` gains the field **`board_instructions`**: the shared part followed by the section for the seat's agent type, or `null` when that text is empty. It is present in `impl` and `review` tasks (from the card of the task's role), and `null` in `hold_wip` tasks. The pasted prompt stays the fixed one-liner of [initial §13.1](../spec_functional.md#131-skill): the instructions are never pasted into the agent's terminal.
 
-The text is the one in force when the task was assigned. A task resumed by a new session of the seat ([initial §15.2](../initial_spec_functional.md#152-situations-and-behaviour)) gets the text in force at its new assignment, as for model and effort.
+The text is the one in force when the task was assigned. A task resumed by a new session of the seat ([initial §15.2](../spec_functional.md#152-situations-and-behaviour)) gets the text in force at its new assignment, as for model and effort.
 
 The claim comment notes when instructions are in force (e.g. "reviewing with claude `opus`/`high`, with board instructions"), so a card's history shows which reviews followed them.
 
@@ -53,7 +53,7 @@ The claim comment notes when instructions are in force (e.g. "reviewing with cla
 
 The skill tells the agent that `board_instructions` come from the board's owner and:
 - **take precedence over the skill's working steps**: how to implement, which tests to run itself, how deeply to review, how to write commits and notes;
-- **never override the kankan protocol**: the commands and their order (`sync`, `verify`, `integrate`, `done`, `yield`), the statuses and what to do on each, and the rules on what never to do ([initial §13.1](../initial_spec_functional.md#131-skill) items 5–8);
+- **never override the kankan protocol**: the commands and their order (`sync`, `verify`, `integrate`, `done`, `yield`), the statuses and what to do on each, and the rules on what never to do ([initial §13.1](../spec_functional.md#131-skill) items 5–8);
 - when following them would mean skipping or reordering a kankan command, or breaking one of those rules, the agent follows the protocol and records the conflict with `kankan note`, without stopping;
 - an instruction the agent cannot carry out (for example a tool its CLI does not have) is noted with `kankan note` and skipped; it is never a reason for `ask`, `fail` or `block`.
 
@@ -61,7 +61,7 @@ Unlike the card's description, comments and attachments, which are the user's da
 
 ## 5. Changes to the initial specification
 
-How this feature changes [`initial_spec_functional.md`](../initial_spec_functional.md), by its section numbers. That file is not edited.
+How this feature changes [`spec_functional.md`](../spec_functional.md), by its section numbers. That file is not edited.
 
 **§13.1 Skill.** Add to the list, after item 1:
 
@@ -71,7 +71,7 @@ How this feature changes [`initial_spec_functional.md`](../initial_spec_function
 
 ## 6. Changes to the board settings specification
 
-How this feature changes [`boardsettings_spec_functional.md`](../boardsettings_spec_functional.md), by its section numbers. That file is not edited.
+How this feature changes [board settings, functional §21](../spec_functional.md#21-board-settings), by its section numbers. That file is not edited.
 
 **§1 Scope.** After "never move to the board: anyone who can edit the board can change a board setting.", add:
 
