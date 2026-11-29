@@ -32,6 +32,9 @@ Acceptance tests of a feature stay in its chapter, at their original section num
 - Every `§` reference in `kankan/`, `tests/` and the documents resolves to a heading of the new pair, except step and test numbers written after a section (`F§26.3.7` is step 7 of functional §26.3), as before.
 - Against the code: CLI commands and flags (`cli.py`: `skill install`, `adapter check --type`, `purge-remote --remote` and the hidden `tick` were missing and were added), configuration keys (`config.py`), exit codes (`errors.py`), state files under `<gcd>/kankan/` (`up.lock`, `qa-lifecycle.lock`, `reconcile.json`, `blocks/`, `bin/` were missing and were added), the board reader's use by `destroy` and the settings read, stale `file.py:line` references removed from the seat chapter.
 
+- Content: the backticked tokens of the old files missing from the new pair are only superseded forms (`kankan stop <seat>`, the single-seat pattern `^[a-z]+-([0-9]+|qa)$`, `qa.replace_seat`), history and stale `file.py:line` references.
+- The full test suite passes except four tests that fail for environmental reasons: three `tests/test_build.py` tests fail identically on an untouched checkout of the base commit with the shared venv, and `tests/test_seats.py::test_agent_env_missing` fails only inside a live seat worktree, whose `kankan-agent.json` it finds.
+
 ## Left for the reviewer
 
 - Delete `aispecs/initial_spec_*`, `aispecs/<feature>_spec_*` and `aispecs/version_spec_*` after checking the new pair against them, and drop the sentence of `AGENTS.md` that mentions them.

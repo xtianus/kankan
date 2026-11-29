@@ -391,7 +391,7 @@ A Q&A card leaving `Q&A` is not a safety-net case: it is the normal end of its c
 | Crash while posting an answer or during `handoff` | The answer is completed without duplicates; convergence completes the move to the bottom of `Backlog`. |
 | Q&A agent restarts mid-conversation | The agent takes up its card again from the comment thread ([§22.3.7](#2237-restarts)). |
 | The Q&A agent committed | `Error` on the card; the commit is discarded when the agent's next card starts ([§22.4.2](#2242-commands)). |
-| Trello unreachable while a launcher polls | The poll fails as before and is retried at the next one; no decision is taken on data older than the poll setting. |
+| Trello unreachable while a launcher polls | The poll fails and is retried at the next one; no decision is taken on data older than the poll setting. |
 | A user's change made just after another process read the board | Seen at the launcher's following poll: at most about twice the poll setting after the change ([§28.3](#283-poll-settings)). |
 | Board cache deleted or unreadable | kankan reads Trello again; nothing else changes. |
 
@@ -696,7 +696,7 @@ A conversation also ends when its agent is given another card or closes ([§29.6
 
 #### 22.3.7 Restarts
 
-When a Q&A agent or its launcher restarts during a conversation (crash, reboot, a changed model or effort), the agent takes up its card again in a new agent conversation, as long as it keeps the card ([§29.7](#297-stop-start-and-seat-commands)): `kankan task --json` gives the whole comment thread, so the agent reads the dialogue and continues. When the latest answer covered everything the user wrote, the new agent is not prompted until something new arrives (no repeated answer); the prompt that delivers it then asks the agent to read the whole thread first. kankan remembers which comments and attachments each completed answer covered, so what the user added after that, including what arrived while the agent was writing, is delivered as new. A card taken again after a conversation ended (`HOLD` removed, card dragged back, its agent moved to another card) starts a new conversation: the agent gets the whole thread, and the items added after the latest answer are marked as new.
+When a Q&A agent restarts during a conversation (a crash of the agent, a changed model or effort), or the launcher of an agent other than `<type>-qa` is restarted by its supervisor, the agent keeps its card and takes it up again in a new agent conversation. A start of `<type>-qa`'s launcher (also after a crash) ends `<type>-qa`'s own conversation, and after a stop and start or a reboot every card is idle; such a card gets an agent only when it has something new ([§29.7](#297-stop-start-and-seat-commands)). An agent taking up a card reads it with `kankan task --json`, which gives the whole comment thread, so the agent reads the dialogue and continues. When the latest answer covered everything the user wrote, the new agent is not prompted until something new arrives (no repeated answer); the prompt that delivers it then asks the agent to read the whole thread first. kankan remembers which comments and attachments each completed answer covered, so what the user added after that, including what arrived while the agent was writing, is delivered as new. A card taken again after a conversation ended (`HOLD` removed, card dragged back, its agent moved to another card) starts a new conversation: the agent gets the whole thread, and the items added after the latest answer are marked as new.
 
 #### 22.3.8 Stop, usage limits and suspension
 
@@ -757,7 +757,7 @@ The Q&A pool shares the project lock, the board reads and the Trello rate limit 
 12. `fail`, and an agent stopping without a signal, set `Error`; a comment added during that turn or after it is delivered and removes it.
 14. `Q&A` list archived: the other seats keep working, the Q&A pool stops, `doctor` restores the list.
 15. A change of the `questions` setting restarts a Q&A agent only between turns; a missing `questions` seed never blocks `kankan up claude=2 codex=1`.
-16. `kankan stop` keeps the conversations, which continue at the next start when a card has something new; a usage limit sets `Resume` on the agent's card and follow-ups are delivered on resumption.
+16. `kankan stop` loses no conversation: after the next start a card with something new is answered over its whole thread; a usage limit sets `Resume` on the agent's card and follow-ups are delivered on resumption.
 
 Tests 9 and 13 are replaced by tests 1, 6 and 14 of [§29.8](#298-acceptance-tests).
 

@@ -1121,7 +1121,7 @@ def board_plan(ctx: Ctx) -> Tuple[Optional[BoardPlan], Optional[str]]:
     return plan, None
 
 
-# --- Questions and execution (T§22.4, T§22.5) ---------------------------------------------------------------------
+# --- Questions and execution (T§26.4, T§26.5) ---------------------------------------------------------------------
 
 DISCARD_PHRASE = "discard uncommitted work"
 LOCAL_PHRASE = "remove local kankan state"
