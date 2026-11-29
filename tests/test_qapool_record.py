@@ -239,6 +239,20 @@ def test_description_only_card_answered_not_needing_agent(env, monkeypatch):
     assert not qapool.needs_agent(entry, None, False)
 
 
+def test_new_card_without_description_waits_for_it(env):
+    """F§9.2: a new Q&A card with an empty description needs no agent, even with a comment, until one is written;
+    a card whose description was already delivered is not affected."""
+    project, fake, qa_list = env
+    card = fake.add_card(qa_list, "question", desc="")
+    entry = qapool.seed(project, _card(project, card["id"]))
+    assert not qapool.needs_agent(entry, None, False, blank=True)
+    assert not qapool.needs_agent(dict(entry, inputs=[{"kind": "comment", "id": "x", "date": "d"}]), None, False,
+                                  blank=True)
+    assert qapool.needs_agent(entry, None, False, blank=False)
+    delivered = dict(entry, delivered=dict(entry["delivered"], description=True), inputs=[{"kind": "comment"}])
+    assert qapool.needs_agent(delivered, None, False, blank=True)
+
+
 def test_attachments_tracked_by_id_same_date(env):
     project, fake, qa_list = env
     card = fake.add_card(qa_list, "question")
@@ -384,3 +398,23 @@ def test_wait_key_keeps_creation_while_the_description_is_pending():
     assert qapool.wait_key(card_id, entry) == "2026-11-17T10:00:00.000Z"
     entry["delivered"]["description"] = True
     assert qapool.wait_key(card_id, entry) == "2026-11-18T09:00:00.500Z"
+
+
+def test_blank_card_not_claimed_nor_listed_until_described(env):
+    """F§9.2 at its call sites: a new Q&A card without a description, even with a comment, is refused by the
+    claim's fresh read, is not among the Q&A cards waiting for an agent and waits with reason ``no_description``;
+    once described it is claimed."""
+    from kankan import diag
+    project, fake, qa_list = env
+    lease = seats.acquire_qa(project, "claude", None)
+    card = fake.add_card(qa_list, "question", desc="")
+    fake.user_comment(card["id"], "what does this do?")
+    data = diag.status(project)
+    assert {row["card"]: row["reason"] for row in data["waiting"]}[card["id"]] == "no_description"
+    assert card["id"] not in {row["card"] for row in data["qa"]["waiting_cards"]}
+    assert qa.claim(project, lease, _card(project, card["id"]), PAIR) is None
+    assert project.refs.read(card_ref(card["id"])) is None
+    fake.state["cards"][card["id"]]["desc"] = "the question"
+    data = diag.status(project)
+    assert card["id"] in {row["card"] for row in data["qa"]["waiting_cards"]}
+    assert qa.claim(project, lease, _card(project, card["id"]), PAIR) is not None

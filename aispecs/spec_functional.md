@@ -158,6 +158,8 @@ Board read in one call (lists, cards, attachments, labels, description). A card 
 
 A card whose agent headings are invalid ([§23.4](#234-errors)) is not eligible for implementation or review until they are fixed; it gets `Error` and a comment.
 
+A card without a description (empty or only whitespace) waits, like a card on `HOLD`, until the user writes one: a card created in `Backlog` or `Q&A` and not filled in yet is never taken half-written. It gets no label and no comment; every board read checks it again, and the claim's fresh read checks it once more (also for a `Q&A` card offered to an agent). In `Backlog` this applies to cards with no ref or a `parked` one, except a card handed over from Q&A, whose handoff summary is its specification ([§22.3.5](#2235-handoff-to-implementation)). In `Q&A` it applies to a new conversation only (the description was never given to an agent): comments and attachments on such a card wait with it, and a conversation already under way goes on if the description is later emptied. `kankan status` lists such cards among the waiting cards with reason `no_description`.
+
 The implementer is read from the card's ref, not from the list. If only one agent type is active, cards stay in `Implemented`; `kankan status` shows why.
 
 ### 9.3 Dependencies
@@ -516,7 +518,7 @@ The acceptance tests of each feature are in its chapter: [§21.5](#215-acceptanc
 
 16. Order: own work, then review, then `Backlog` by position.
 17. Review only by a type different from the implementer recorded in the ref, even if the card is moved by hand into another `Implemented`.
-18. `HOLD` matrix of [9.4](#94-hold), including `on_hold` from `integrate` and `HOLD` after integration.
+18. `HOLD` matrix of [9.4](#94-hold), including `on_hold` from `integrate` and `HOLD` after integration. A card without a description waits in `Backlog` (and a new one in `Q&A`, comments included) with reason `no_description`, and is taken once a description is written ([9.2](#92-eligibility)).
 19. Dependencies through attachments: waiting until `Done`; missing attachment, attachment from another board or cycle reported.
 20. Foreign lists ignored; renamed workflow lists working; archived workflow list → `config_error`.
 21. Branch `YYkankan-<shortLink>`: reuse after `HOLD` and after a change of year; two branches for the same card → `Error`.
@@ -662,7 +664,7 @@ While no Q&A pool runs, Q&A cards wait; `kankan status` says so. The Q&A pool sh
 
 #### 22.3.1 Start
 
-When an agent of the pool is given a card ([§29.4.2](#2942-a-card-that-needs-an-agent)), it takes the card without moving it and starts a new conversation on it. A card that went through the workflow before (a handed-off card dragged back, a card moved in from a seat's list by the user, [14.6](#146-cards-moved-by-the-user-safety-net)) is taken like any other; its existing card branch is left untouched. A card whose ref is in any other phase (held for implementation or review, `implemented`, `integrated`) is not taken; `status` says why.
+When an agent of the pool is given a card ([§29.4.2](#2942-a-card-that-needs-an-agent)), it takes the card without moving it and starts a new conversation on it. A card that went through the workflow before (a handed-off card dragged back, a card moved in from a seat's list by the user, [14.6](#146-cards-moved-by-the-user-safety-net)) is taken like any other; its existing card branch is left untouched. A card whose ref is in any other phase (held for implementation or review, `implemented`, `integrated`) is not taken; `status` says why. A new card whose description is empty waits until the user writes it ([§9.2](#92-eligibility)).
 
 The agent works on its own checkout of the integration branch, reset for every new card. It can read the code, run read-only commands and tests, look at the card's attachments and fetch links. **Not committing is a rule for the agent**, which runs with full access like every kankan agent: kankan checks it after every turn ([§22.4.2](#2242-commands)) and reports a violation with `Error`, and it discards whatever the agent left in the checkout when the agent's next card starts.
 
@@ -1366,7 +1368,7 @@ The agent that answered the card gets the comment (or attachment) as a follow-up
 
 #### 29.4.2 A card that needs an agent
 
-A card of `Q&A` without `HOLD` needs an agent when it has something not yet answered and no agent holds its conversation, or the agent holding it is cold: a new card (its description is the first question), or a comment or attachment by a board member newer than the card's latest complete answer, including what arrived while every agent was stopped. "Newer than the latest answer" is decided as when a conversation is taken up again ([§22.3.7](#2237-restarts)): a comment posted while an answer was being written, followed by a restart of the agent, counts as already seen (accepted limitation). A comment or attachment deleted before an agent took it up needs no answer: an agent given the card finds nothing new and is not prompted ([§22.3.1](#2231-start)).
+A card of `Q&A` without `HOLD` needs an agent when it has something not yet answered and no agent holds its conversation, or the agent holding it is cold: a new card (its description is the first question), or a comment or attachment by a board member newer than the card's latest complete answer, including what arrived while every agent was stopped. A new card whose description is empty needs no agent, whatever comments or attachments it has, until the user writes the description ([§9.2](#92-eligibility)). "Newer than the latest answer" is decided as when a conversation is taken up again ([§22.3.7](#2237-restarts)): a comment posted while an answer was being written, followed by a restart of the agent, counts as already seen (accepted limitation). A comment or attachment deleted before an agent took it up needs no answer: an agent given the card finds nothing new and is not prompted ([§22.3.1](#2231-start)).
 
 kankan gives the card to an agent in this order:
 1. the cold agent that still holds the card's conversation, which gets the new input as a follow-up of its session;

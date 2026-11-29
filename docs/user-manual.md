@@ -251,7 +251,7 @@ With only one agent type running, implemented cards wait in `Implemented`; `kank
 
 You may freely:
 
-- create cards in `Backlog` and reorder them (the top card is taken first);
+- create cards in `Backlog` and reorder them (the top card is taken first); a card with an empty description waits until you write one, so you can create it first and fill it in afterwards (`kankan status` shows it with reason `no_description`);
 - add and remove `HOLD`, add attachments (files, links, dependency cards), write comments;
 - unblock a card in `Blocked` with `kankan resolve <shortLink> --done` ([section 5.5](#55-blocked-cards)), or move it to `Backlog` to have it reimplemented.
 
@@ -263,7 +263,7 @@ If you move, archive or delete a card that is in progress anyway, kankan asks th
 
 ### 5.3 Questions: `Q&A` cards
 
-Ask the agents about the code without asking for a change: create a card in the `Q&A` list (or drag one there) with your question in the description. No label is needed. A Q&A agent ([section 4.1](#41-starting-agents)) takes the card, reads the code and answers with a comment that mentions you. The card stays in `Q&A`, without labels, and nothing is committed.
+Ask the agents about the code without asking for a change: create a card in the `Q&A` list (or drag one there) with your question in the description. No label is needed. A new card with an empty description waits until you write the question, comments included. A Q&A agent ([section 4.1](#41-starting-agents)) takes the card, reads the code and answers with a comment that mentions you. The card stays in `Q&A`, without labels, and nothing is committed.
 
 - **A pool of Q&A agents.** `kankan up qa=claude` (or `kankan agent claude --qa`) starts the Q&A agent `claude-qa`. Every card in `Q&A` that has something to answer gets an agent at once: when every running Q&A agent is busy with another card, kankan opens another one (`claude-qa2`, `claude-qa3`, …) and closes it later when it is no longer useful. The order of the `Q&A` list does not matter: among cards waiting for an agent, the one waiting longest goes first. These extra agents are kankan's: `kankan seat start`, `seat stop` and `seat remove` refuse them, and they do not count towards `seat_cap`. While a Q&A agent is stopped by a usage limit, kankan opens no new one. While no Q&A agent runs, `Q&A` cards wait and `kankan status` says so.
 - **Which agent answers.** An agent that has just answered a card keeps that conversation in a prompt cache that makes its next answer faster and cheaper; the cache expires some time after the agent's last answer (about one hour for Claude, 30 minutes for Codex). While it is warm, your comments on the card go to that same agent, in the same conversation. Once it is cold, a comment still goes to that agent if it holds the card; otherwise the card goes to an idle agent whose cache is cold (it clears its conversation and reads the card's whole comment thread), or to a new agent. kankan closes idle agents with a cold cache when it looks for an agent for a card, and an agent whose card left `Q&A`; it never closes `claude-qa`.

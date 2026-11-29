@@ -10,7 +10,8 @@ from kankan.boardreader import LIVE, max_age
 from kankan import (boardconfig, boardsettings, cardsections, cardsections_feedback, gitutil, labels, messages, modelcheck,
                     qa, worktrees)
 from kankan.adapters import adapter_types
-from kankan.cards import CardMeta, Phase, converge, implemented_destination, parse_refs, target_list_for, transition
+from kankan.cards import (CardMeta, Phase, converge, implemented_destination, no_description, parse_refs,
+                          target_list_for, transition)
 from kankan.config import check_lists, check_registry, project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import CARD_PREFIX, RefValue
@@ -106,6 +107,8 @@ def backlog_candidates(project, snap: Snapshot, refs: Dict[str, RefValue]) -> Li
             continue
         value = refs.get(card.id)
         if value is not None and value.meta.get("phase") != Phase.PARKED.value:
+            continue
+        if no_description(card) and not _handoff_fields(value):
             continue
         if not deps_satisfied(project, snap, card):
             continue
@@ -504,6 +507,14 @@ def waiting_reasons(project, snap: Snapshot, refs: Dict[str, RefValue], types: O
     types = active_types(project) if types is None else types
     qa_alive = None
     known = []
+    qa_record = []
+    def qa_waits_for_description(card, value):
+        from kankan import qapool
+        if not no_description(card) or (value is not None and value.meta.get("phase") == Phase.QA.value):
+            return False
+        if not qa_record:
+            qa_record.append(qapool.load_record(project.paths))
+        return qapool.waits_for_description(qa_record[0].get(card.id), value, True)
     def heading_types():
         if not known:
             known.append(adapter_types(project.paths))
@@ -518,6 +529,8 @@ def waiting_reasons(project, snap: Snapshot, refs: Dict[str, RefValue], types: O
             elif phase not in (None, Phase.PARKED.value, Phase.QA.value) or \
                     (phase == Phase.PARKED.value and value.meta.get("from_list")):
                 reasons[card.id] = "ineligible_phase"
+            elif qa_waits_for_description(card, value):
+                reasons[card.id] = "no_description"
             else:
                 if qa_alive is None:
                     from kankan import seats
@@ -530,6 +543,8 @@ def waiting_reasons(project, snap: Snapshot, refs: Dict[str, RefValue], types: O
                 reasons[card.id] = "hold"
             elif phase not in (None, Phase.PARKED.value):
                 reasons[card.id] = "ineligible_phase"
+            elif no_description(card) and not _handoff_fields(value):
+                reasons[card.id] = "no_description"
             elif not cardsections.parse(card.desc, heading_types()).valid:
                 reasons[card.id] = "invalid_headings"
             elif not deps_satisfied(project, snap, card):

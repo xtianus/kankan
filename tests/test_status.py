@@ -159,6 +159,15 @@ def test_status_with_only_a_qa_seat_alive_keeps_the_work_reasons(kproject, fake_
     assert reasons[card["id"]] == "no_reviewer_type"
 
 
+def test_status_shows_cards_without_description(board):
+    project, fake, lease, working, held = board
+    empty = fake.add_card(project.cfg.backlog, "Empty card", desc="", pos=3)
+    reasons = {row["card"]: row["reason"] for row in diag.status(project)["waiting"]}
+    assert reasons[empty["id"]] == "no_description" and reasons[held["id"]] == "hold"
+    fake.state["cards"][empty["id"]]["desc"] = "Now specified."
+    assert empty["id"] not in {row["card"] for row in diag.status(project)["waiting"]}
+
+
 def test_status_shows_invalid_headings(board, capsys):
     project, fake, lease, working, held = board
     bad = fake.add_card(project.cfg.backlog, "Bad headings", desc="spec\n## agent: cluade\nx\n", pos=3)

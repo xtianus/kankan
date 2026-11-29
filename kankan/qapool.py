@@ -597,14 +597,23 @@ def _parked_handoff(value) -> bool:
         and value.meta.get("cause", "handoff") == "handoff" and bool(value.meta.get("handoff"))
 
 
-def needs_agent(entry: Optional[dict], ref_value, holder_alive: bool) -> bool:
+def waits_for_description(entry: Optional[dict], ref_value, blank: bool) -> bool:
+    """F§9.2: a new conversation (description never delivered, no ``parked`` handoff ref) on a card whose
+    description is ``blank`` waits until the user writes it."""
+    entry = entry or blank_entry()
+    return blank and not entry["delivered"].get("description") and not _parked_handoff(ref_value)
+
+
+def needs_agent(entry: Optional[dict], ref_value, holder_alive: bool, blank: bool = False) -> bool:
     """A card of ``Q&A`` without ``HOLD`` (the caller's check) whose ``qa`` ref names no alive seat of the pool
     (``holder_alive`` false) needs an agent when it has inputs, or when its description was never delivered and it
     has no ``parked`` handoff ref (a new card: its description is the question). A card not in the record counts as
-    never delivered."""
+    never delivered. A new card whose description is still ``blank`` waits for it (F§9.2), inputs or not."""
     if holder_alive:
         return False
     entry = entry or blank_entry()
+    if waits_for_description(entry, ref_value, blank):
+        return False
     if entry.get("inputs"):
         return True
     return not entry["delivered"].get("description") and not _parked_handoff(ref_value)
@@ -814,7 +823,7 @@ class Router:
             holder = value.meta.get("owner") if value is not None and value.meta.get("phase") == Phase.QA.value \
                 else None
             entry = record.get(card_id)
-            if needs_agent(entry, value, holder_alive=holder in alive):
+            if needs_agent(entry, value, holder_alive=holder in alive, blank=workflow.no_description(qa_cards[card_id])):
                 needing.append((card_id, wait_key(card_id, entry)))
         decision = self.decide(needing, views)
         self.after_locks(decision, views)

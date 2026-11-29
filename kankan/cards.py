@@ -404,3 +404,9 @@ def _hold_after_integration(project, card, meta: dict) -> None:
                                         f"holdlate-{meta['merge']}")
         except KankanError as err:
             project.log("comment_failed", card=card.id, error=err.message)
+
+
+def no_description(card) -> bool:
+    """F§9.2: a card whose description is empty or only whitespace waits, like one on ``HOLD``, until the user
+    writes one (a card created in a kankan list and not yet filled in)."""
+    return not (card.desc or "").strip()
