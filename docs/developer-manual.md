@@ -14,8 +14,8 @@ setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal  # everything, in
 
 Runtime code uses the Python standard library only (Python ≥ 3.10); pytest is a dev dependency. Test markers (`pyproject.toml`):
 
+- `tmux`: needs a real tmux server;
 - `slow`: slow tests (the tmux process-chain tests and the mypy check in `tests/test_typecheck.py`);
-- `slow`: slow tests;
 - `trello_live`: runs against a real Trello test board; part of the default run when a test board is configured ([section 3.3](#33-configure-the-tests)), skipped otherwise. `-m 'not trello_live'` leaves them out, `-m trello_live` runs only them.
 
 The local tests use a fake Trello server, real Git in temporary directories, real tmux and a fake agent ([spec §18.1](../aispecs/spec_technical.md#181-strategy)).
