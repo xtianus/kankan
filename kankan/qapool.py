@@ -772,7 +772,7 @@ class Router:
     choice under the lifecycle and pool locks, then openings, closings and removals after them, then the prefixes.
     It keeps what must outlive one round: the openings' times and whether the last opening failed."""
 
-    def __init__(self, project: Project, seat: str, log: Callable[..., None]):
+    def __init__(self, project: Project, seat: str, log: Callable[..., None]) -> None:
         self.project: Project = project
         self.seat: str = seat
         self.log: Callable[..., None] = log

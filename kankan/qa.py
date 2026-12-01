@@ -87,7 +87,7 @@ def conversation_dir(paths: Paths, conversation: str) -> Path:
 class LockBusy(KankanError):
     """The conversation lock was not taken in time: another operation of the conversation holds it."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path) -> None:
         super().__init__(Status.INTERNAL_ERROR, messages.QA_LOCK_TIMEOUT.format(path=path))
 
 

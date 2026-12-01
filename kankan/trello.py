@@ -223,7 +223,7 @@ def _redirect_auth(base_url: str, new_url: str) -> Optional[bool]:
 
 
 class _Transient(Exception):
-    def __init__(self, reason: str, retry_after: Optional[float] = None):
+    def __init__(self, reason: str, retry_after: Optional[float] = None) -> None:
         super().__init__(reason)
         self.reason: str = reason
         self.retry_after: Optional[float] = retry_after
@@ -232,7 +232,7 @@ class _Transient(Exception):
 class _RateBucket:
     """Per-process sliding window: at most ``limit`` requests per ``window`` seconds."""
 
-    def __init__(self, limit: int = 90, window: float = 10.0):
+    def __init__(self, limit: int = 90, window: float = 10.0) -> None:
         self.limit: int = limit
         self.window: float = window
         self.times: deque[float] = deque()
@@ -385,7 +385,7 @@ def _reports(kind: str, card: Optional[str] = None, list_: Optional[str] = None)
 
 class TrelloClient:
     def __init__(self, key: str, token: str, base_url: str = "https://api.trello.com", timeout: float = 5.0,
-                 max_retries: int = 4, budget: float = 15.0):
+                 max_retries: int = 4, budget: float = 15.0) -> None:
         self._auth: str = f'OAuth oauth_consumer_key="{key}", oauth_token="{token}"'
         self.base_url: str = base_url.rstrip("/")
         self.timeout: float = timeout

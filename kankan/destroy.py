@@ -1493,9 +1493,10 @@ def _new_report(ctx: Ctx, board: Optional[BoardPlan], reason: Optional[str], loc
 class _Stop(Exception):
     """A step that cannot complete: ``message`` for the user, ``left`` what the next run still has to do."""
 
-    def __init__(self, message: str, left: List[str]):
+    def __init__(self, message: str, left: List[str]) -> None:
         super().__init__(message)
-        self.message, self.left = message, left
+        self.message: str = message
+        self.left: List[str] = left
 
 
 def _stopped(stop: _Stop, report: dict[str, Any]) -> KankanError:

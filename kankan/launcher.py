@@ -60,7 +60,7 @@ class Launcher:
     PLANNED_RESTART_STATES: tuple[str, ...] = ('idle',)  # states in which a changed pair gets a fresh CLI version for a restart
     next_comment_poll: float  # set by forward.step (read with a default until then)
 
-    def __init__(self, project: Project, adapter: Adapter, tmux: Tmux, agent_type: str, seat: Optional[str] = None):
+    def __init__(self, project: Project, adapter: Adapter, tmux: Tmux, agent_type: str, seat: Optional[str] = None) -> None:
         self.project: Project = project
         self.adapter: Adapter = adapter
         self.tmux: Tmux = tmux
@@ -124,13 +124,6 @@ class Launcher:
             raise KankanError(Status.INTERNAL_ERROR, messages.INTERNAL_STATE.format(what="the launcher has no task"))
         return self.task
 
-    @property
-    def held_pane(self) -> str:
-        """The tmux pane the agent runs in, needed to write to it."""
-        if self.pane is None:
-            raise KankanError(Status.INTERNAL_ERROR, messages.INTERNAL_STATE.format(what="the launcher has no pane"))
-        return self.pane
-
     def log(self, event: str, /, **fields: Any) -> None:
         self.project.log(event, seat=self.lease.seat if self.lease else None, **fields)
 
@@ -158,7 +151,7 @@ class Launcher:
         return ready and self.quiet()
 
     def paste(self, text: str) -> None:
-        self.tmux.paste(self.held_pane, text, self.adapter.submit_key)
+        self.tmux.paste(self.pane, text, self.adapter.submit_key)
         self.log("pane_write", text=text[:200])
 
     # ------------------------------------------------------------------ startup
@@ -631,13 +624,13 @@ class Launcher:
                     self.trust_warned = True
                 return True
             if self.quiet() and self.known_answered != "trust":
-                self.tmux.send_keys(self.held_pane, cls.answer or [])
+                self.tmux.send_keys(self.pane, cls.answer or [])
                 self.known_answered = "trust"
                 self.log("trust_answered")
             return True
         if cls.state == "known":
             if self.quiet() and self.known_answered != cls.pattern:
-                self.tmux.send_keys(self.held_pane, cls.answer or [])
+                self.tmux.send_keys(self.pane, cls.answer or [])
                 self.known_answered = cls.pattern
                 self.log("dialog_answered", dialog=cls.pattern)
             return True

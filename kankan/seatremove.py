@@ -57,7 +57,6 @@ def removing_cfg(project: Project, seat: str) -> Config:
 
 def _row(meta: Optional[dict[str, Any]], card: Optional[Card], lists: Set[str], seat: str, own_implemented: Optional[str]) -> int:
     """The first matching row of seat T§27.4.1 (row 8, a closed or deleted card, is checked first); 0: nothing to do."""
-    closed = card is None or card.closed
     if meta is not None:
         phase, owner, target = meta.get("phase"), meta.get("owner"), meta.get("target_list")
         if card is None or card.closed:  # archived or deleted by the user: its claim must stop naming the seat or its lists

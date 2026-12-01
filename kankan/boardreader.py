@@ -88,7 +88,7 @@ def _effect_keys(effect: WriteEffect) -> List[str]:
 
 
 class BoardReader:
-    def __init__(self, state_dir: Optional[Path], client: TrelloClient, board_id: Optional[str]):
+    def __init__(self, state_dir: Optional[Path], client: TrelloClient, board_id: Optional[str]) -> None:
         self.state_dir: Optional[Path] = Path(state_dir) if state_dir is not None else None
         self.client: TrelloClient = client
         self.board_id: Optional[str] = board_id

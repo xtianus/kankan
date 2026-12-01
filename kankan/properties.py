@@ -100,7 +100,7 @@ def _escape_value(value: str) -> str:
 
 
 class PropertiesFile:
-    def __init__(self, path: Path, lines: List[str]):
+    def __init__(self, path: Path, lines: List[str]) -> None:
         self.path: Path = Path(path)
         self.lines: List[str] = lines
         self.newline: str = "\n"
