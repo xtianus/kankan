@@ -13,7 +13,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from kankan import auditlog, procutil
 from kankan.config import Paths, atomic_write_json
@@ -34,7 +34,7 @@ def _seat(cwd: str) -> Optional[str]:
         return None
 
 
-def _agent(paths: Paths, seat: str) -> Optional[dict]:
+def _agent(paths: Paths, seat: str) -> Optional[dict[str, Any]]:
     """The seat's current agent process (``proc.json``) when it is an ancestor of this command (or this process)."""
     from kankan.config import read_json
     try:
@@ -50,7 +50,7 @@ def _agent(paths: Paths, seat: str) -> Optional[dict]:
     return {"pid": entry["pid"], "start": procutil.start_time(entry["pid"])}
 
 
-def record(paths: Paths, seat: str, data: dict) -> None:
+def record(paths: Paths, seat: str, data: dict[str, Any]) -> None:
     """Write ``<seat>.cache.json``: ``expires_at`` (Unix seconds, None before the first request), ``ttl``, the
     agent process and the time of the reading."""
     cache = data.get("prompt_cache") if isinstance(data, dict) else None
@@ -87,7 +87,7 @@ def run(stdin_text: str, cwd: str) -> str:
     except Exception:  # noqa: BLE001 - outside a kankan clone: only the user's status line
         paths = None
     seat = _seat(cwd) if paths is not None else None
-    if seat is not None:
+    if paths is not None and seat is not None:  # seat is None whenever paths is
         try:
             data = json.loads(stdin_text)
             record(paths, seat, data)

@@ -11,16 +11,24 @@ from __future__ import annotations
 
 import hashlib
 import os
-from typing import List, Optional, Tuple
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from kankan import faults, gitutil, labels, messages, notify, qa, qapool, worktrees
 from kankan.agentcmds import write_signal
 from kankan.cards import CardMeta
 from kankan.config import atomic_write_json, project_lock, read_json
 from kankan.errors import KankanError, Status
-from kankan.refstore import Update, Verify, card_ref, seat_ref
+from kankan.refstore import RefValue, Update, Verify, card_ref, seat_ref
 from kankan.seatstate import load_state, update_state
 from kankan.trello import COMMENT_MAX, comment_text
+
+if TYPE_CHECKING:
+    from kankan.seats import Lease
+    from kankan.seatstate import SeatState
+    from kankan.agentcmds import AgentContext
+    from kankan.config import Paths
+    from kankan.project import Project
 
 # the marker prefix of each kind: ``kankan:qa-<conversation>-<turn>-<i>``, ``kankan:qh-…``
 KINDS = {"answer": "qa", "handoff": "qh"}
@@ -122,29 +130,29 @@ def text_hash(text: str) -> str:
 
 # ---------------------------------------------------------------------- pending operation (T§22.6 step 2)
 
-def _pending_path(paths, conversation: str):
+def _pending_path(paths: Paths, conversation: str) -> Path:
     return qa.conversation_dir(paths, conversation) / "pending.json"
 
 
-def read_pending(paths, conversation: str) -> Optional[dict]:
+def read_pending(paths: Paths, conversation: str) -> Optional[dict[str, Any]]:
     """``pending.json``: ``kind``, ``turn``, ``hash``, the turn's ``inputs`` and ``context``, the ``chunks``,
     their ``ops``, the comment IDs already ``posted`` and their ``dates`` (by ID; absent in files of earlier
     versions); None when no operation is pending."""
     return read_json(_pending_path(paths, conversation), None)
 
 
-def _save_pending(paths, pending: dict) -> None:
+def _save_pending(paths: Paths, pending: dict[str, Any]) -> None:
     atomic_write_json(_pending_path(paths, pending["conversation"]), pending)
 
 
-def _drop_pending(paths, conversation: str) -> None:
+def _drop_pending(paths: Paths, conversation: str) -> None:
     try:
         os.unlink(_pending_path(paths, conversation))
     except FileNotFoundError:
         pass
 
 
-def _completed(turn_data: dict, kind: str) -> Optional[dict]:
+def _completed(turn_data: dict[str, Any], kind: Optional[str]) -> Optional[dict[str, Any]]:
     """The operation of ``kind`` completed in the current turn (recorded in ``turn.json``), if any."""
     for entry in turn_data.get("completed") or []:
         if entry.get("kind") == kind:
@@ -154,11 +162,11 @@ def _completed(turn_data: dict, kind: str) -> Optional[dict]:
 
 # ---------------------------------------------------------------------- validation (T§22.6 step 1)
 
-def _ended(task: dict) -> KankanError:
+def _ended(task: dict[str, Any]) -> KankanError:
     return KankanError(Status.NOT_OWNER, messages.QA_ENDED.format(short=task.get("short") or task["card"]))
 
 
-def qa_task(ctx, command: str) -> dict:
+def qa_task(ctx: AgentContext, command: str) -> dict[str, Any]:
     """The seat's task, by the error precedence: ``no_work``, ``usage_error`` (not a Q&A task), ``not_owner``
     (ended, or the ref is not this seat's conversation)."""
     task = ctx.task
@@ -171,7 +179,7 @@ def qa_task(ctx, command: str) -> dict:
     return task
 
 
-def _validate(ctx, task: dict, turn: str):
+def _validate(ctx: AgentContext, task: dict[str, Any], turn: str) -> Tuple[RefValue, Dict[str, Any]]:
     """Under the conversation lock: the ref, the seat and the seat task again, then the turn token, the clean
     checkout and ``HEAD`` at the base commit. Returns ``(ref value, turn.json)``."""
     project = ctx.project
@@ -199,7 +207,7 @@ def _validate(ctx, task: dict, turn: str):
 
 # ---------------------------------------------------------------------- posting (T§22.6 steps 1–3)
 
-def _post_chunks(project, lease, task: dict, pending: dict, ref_oid: str) -> List[str]:
+def _post_chunks(project: Project, lease: Lease, task: dict[str, Any], pending: dict[str, Any], ref_oid: str) -> List[str]:
     """Post the chunks not yet posted, each after one card read (C1): ``NOT_OWNER`` when the card left
     ``Q&A``, is closed or on ``HOLD``, or the ref changed. ``comment_once`` skips a chunk already posted
     before a crash."""
@@ -223,11 +231,12 @@ def _post_chunks(project, lease, task: dict, pending: dict, ref_oid: str) -> Lis
     return list(pending["posted"])
 
 
-def _post(ctx, task: dict, text: str, turn: str, kind: str) -> Tuple[List[str], bool]:
+def _post(ctx: AgentContext, task: dict[str, Any], text: str, turn: str, kind: str) -> Tuple[List[str], bool]:
     """Steps 1–3 under the conversation lock (held by the caller). Returns the posted comment IDs and whether
     this operation had already completed in this turn."""
     project = ctx.project
     conversation = task["conversation"]
+    value: Optional[RefValue]
     value, turn_data = _validate(ctx, task, turn)
     digest = text_hash(text)
     done = _completed(turn_data, kind)
@@ -257,7 +266,7 @@ def _post(ctx, task: dict, text: str, turn: str, kind: str) -> Tuple[List[str], 
     return _post_chunks(project, ctx.lease, task, pending, value.oid), False
 
 
-def post(ctx, text: str, turn: str, kind: str) -> List[str]:
+def post(ctx: AgentContext, text: str, turn: str, kind: str) -> List[str]:
     """Steps 1–3 of ``answer`` (``kind="answer"``) or ``handoff``: validate, record the pending operation, post
     the chunks not yet posted. Returns the comment IDs of every chunk."""
     task = qa_task(ctx, kind)
@@ -267,7 +276,7 @@ def post(ctx, text: str, turn: str, kind: str) -> List[str]:
 
 # ---------------------------------------------------------------------- completion (T§22.6 step 4)
 
-def _record_completed(project, pending: dict) -> None:
+def _record_completed(project: Project, pending: dict[str, Any]) -> None:
     """Record the operation in ``turn.json`` (a repeated command of this turn finds it), then delete
     ``pending.json``."""
     conversation = pending["conversation"]
@@ -280,7 +289,7 @@ def _record_completed(project, pending: dict) -> None:
     _drop_pending(project.paths, conversation)
 
 
-def _record_delivered(project, task: dict, pending: dict) -> None:
+def _record_delivered(project: Project, task: dict[str, Any], pending: dict[str, Any]) -> None:
     """The answer record (qapool T§29.5 step 3), under the answer-record lock taken last: the turn's inputs and context
     are delivered and the last posted chunk is the newest answer. The dates come from ``pending.json``: those of the
     inputs saved with the turn and those of the chunks as they were posted. A ``pending.json`` of an earlier version
@@ -300,7 +309,7 @@ def _record_delivered(project, task: dict, pending: dict) -> None:
     qapool.turn_ended(project, task["card"], given, answered={"id": last, "date": answer_date} if last else None)
 
 
-def _finish(project, lease, task: dict, pending: dict, admin: bool = False) -> None:
+def _finish(project: Project, lease: Lease, task: dict[str, Any], pending: dict[str, Any], admin: bool = False) -> None:
     """Step 4 under the project lock (the caller holds the conversation lock, so the turn token is stable):
     ``answer``: the ``covered`` transaction (skipped when already done); ``handoff``: ``qa.handoff_transition``
     (skipped when already done). Then the signal (with ``turn``), the completion record, and, outside the
@@ -342,7 +351,7 @@ def _finish(project, lease, task: dict, pending: dict, admin: bool = False) -> N
         _commit_check(project, lease, task, pending["kind"])
 
 
-def _commit_check(project, lease, task: dict, kind: str = "answer") -> None:
+def _commit_check(project: Project, lease: Lease, task: dict[str, Any], kind: str = "answer") -> None:
     """When the ``HEAD`` reflog of the seat's checkout shows a commit since the recorded length (the claim's
     reset, or the previous report), set ``Error`` (cause ``qa_commit``) with ``QA_COMMITTED`` (``QA_COMMITTED_HANDOFF``
     after a ``handoff``), then advance the recorded length so each commit is reported once."""
@@ -367,7 +376,7 @@ def _commit_check(project, lease, task: dict, kind: str = "answer") -> None:
         project.log("label_failed", card=task["card"], error=err.message)
         return
 
-    def advance(state):
+    def advance(state: SeatState) -> None:
         if state.task and state.task.get("conversation") == task.get("conversation"):
             state.task["reflog"] = len(subjects)
     update_state(project.paths, lease.seat, advance)
@@ -375,7 +384,7 @@ def _commit_check(project, lease, task: dict, kind: str = "answer") -> None:
 
 # ---------------------------------------------------------------------- commands
 
-def _run(ctx, text: str, turn: str, kind: str) -> dict:
+def _run(ctx: AgentContext, text: str, turn: str, kind: str) -> dict[str, Any]:
     task = qa_task(ctx, kind)
     project = ctx.project
     with qa.card_conversation_lock(project, task["card"], task["conversation"], LOCK_TIMEOUT):
@@ -383,26 +392,29 @@ def _run(ctx, text: str, turn: str, kind: str) -> dict:
         if not done:
             if kind == "handoff":
                 faults.point("qa_after_handoff_summary")
-            _finish(project, ctx.lease, task, read_pending(project.paths, task["conversation"]))
+            pending = read_pending(project.paths, task["conversation"])
+            if pending is None:  # saved by _post
+                raise KankanError(Status.INTERNAL_ERROR, messages.INTERNAL_STATE.format(what="no pending operation after posting"))
+            _finish(project, ctx.lease, task, pending)
     result = {"card": task["card"], "turn": turn, "comments": ids}
     if kind == "handoff":
         result["list"] = project.cfg.backlog
     return result
 
 
-def answer(ctx, text: str, turn: str) -> dict:
+def answer(ctx: AgentContext, text: str, turn: str) -> dict[str, Any]:
     """``kankan answer --turn <t>``: post the answer (chunked), then mark the turn's inputs covered and signal
     ``answer``; the conversation goes on."""
     return _run(ctx, text, turn, "answer")
 
 
-def handoff(ctx, text: str, turn: str) -> dict:
+def handoff(ctx: AgentContext, text: str, turn: str) -> dict[str, Any]:
     """``kankan handoff --turn <t>``: post the summary (marker ``qh``), then park the card for implementation
     at the bottom of ``Backlog`` and signal ``handoff``; the conversation ends."""
     return _run(ctx, text, turn, "handoff")
 
 
-def complete_pending(project, lease, task: dict, lock_timeout: float = LOCK_TIMEOUT,
+def complete_pending(project: Project, lease: Lease, task: dict[str, Any], lock_timeout: float = LOCK_TIMEOUT,
                      admin: bool = False) -> Optional[str]:
     """Complete the pending operation of ``task``'s conversation: after a crash (launcher restart), or when a turn
     ended without a signal or before a new turn starts while the launcher stays alive (questions T§22.4). Posts the
@@ -429,7 +441,7 @@ def complete_pending(project, lease, task: dict, lock_timeout: float = LOCK_TIME
         return kind if kind is not None and (current or kind == "handoff") else None
 
 
-def _complete_locked(project, lease, task: dict, pending: dict, turn_data: dict,
+def _complete_locked(project: Project, lease: Lease, task: dict[str, Any], pending: dict[str, Any], turn_data: dict[str, Any],
                      admin: bool = False) -> Optional[str]:
     """Under the conversation lock: complete ``pending`` (the remaining chunks, then step 4); None when it had
     already completed (``turn.json`` records it) and is only removed."""

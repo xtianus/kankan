@@ -10,46 +10,54 @@ import signal
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, ContextManager, Dict, Iterator, List, NoReturn, Optional, Tuple
 
 from kankan.boardreader import LIVE
 from kankan import clock, faults, gitutil, labels, messages, qapool, worktrees
 from kankan.cards import CardMeta, Phase, delete_integrated_ref
 from kankan.config import project_lock
 from kankan.errors import KankanError, Status
-from kankan.refstore import Main, Update, Verify, card_ref, seat_ref, validate_short_link
-from kankan.seats import verify_owner
-from kankan.seatstate import load_state, update_state
+from kankan.gitutil import PathLike
+from kankan.refstore import Main, RefValue, Update, Verify, card_ref, seat_ref, validate_short_link
+from kankan.seats import Lease, verify_owner
+from kankan.seatstate import SeatState, load_state, update_state
+
+if TYPE_CHECKING:
+    from kankan.agentcmds import AgentContext
+    from kankan.config import Paths
+    from kankan.project import Project
+    from kankan.tmux import Tmux
+    from kankan.trello import Card
 
 OUTPUT_TAIL = 4000
 _HASH = re.compile(r"^[0-9a-f]{40}$")
 
 
-def conflicts(worktree) -> List[str]:
+def conflicts(worktree: PathLike) -> List[str]:
     out = gitutil.out(worktree, ["diff", "--name-only", "--diff-filter=U", "-z"])
     return [path for path in out.split("\0") if path]
 
 
-def _refuse_qa(ctx, command: str) -> None:
+def _refuse_qa(ctx: AgentContext, command: str) -> None:
     from kankan.agentcmds import refuse_qa
     refuse_qa(ctx, command)
 
 
-def _review_ref(ctx):
+def _review_ref(ctx: AgentContext) -> RefValue:
     from kankan.agentcmds import _own_ref
     if ctx.task["kind"] != "review":
         raise KankanError(Status.NEEDS_ACTION, "this command is for review tasks")
     return _own_ref(ctx, (Phase.REVIEW.value,))
 
 
-def _resolve_hash(ctx, tested: str) -> str:
+def _resolve_hash(ctx: AgentContext, tested: str) -> str:
     full = gitutil.rev(ctx.worktree, f"{tested}^{{commit}}") if tested else None
     if not full or not _HASH.match(full):
         raise KankanError(Status.USAGE_ERROR, f"--tested must name a commit, got {tested!r}")
     return full
 
 
-def sync(ctx) -> dict:
+def sync(ctx: AgentContext) -> dict[str, Any]:
     """Merge the current main into the review branch (§12.2 step 1)."""
     _refuse_qa(ctx, "sync")
     value = _review_ref(ctx)
@@ -73,7 +81,7 @@ def sync(ctx) -> dict:
             "integration_branch": main}
 
 
-def _preconditions(ctx, tested: str) -> List[str]:
+def _preconditions(ctx: AgentContext, tested: str) -> List[str]:
     """Why a verification of ``tested`` cannot be recorded (empty list: it can)."""
     problems = []
     value = ctx.project.refs.read(card_ref(ctx.task["card"]))
@@ -109,7 +117,7 @@ def _kill_group(pgid: int) -> None:
             clock.sleep(0.5)
 
 
-def verify(ctx, tested: str) -> dict:
+def verify(ctx: AgentContext, tested: str) -> dict[str, Any]:
     """Run test_command on the worktree at ``tested`` and record the outcome (§12.2 step 3).
 
     Runs without the project lock; the result is recorded only if nothing changed meanwhile.
@@ -146,7 +154,7 @@ def verify(ctx, tested: str) -> dict:
                           + "; ".join(problems), {"problems": problems, "output_tail": tail})
     record = {"ok": ok, "at": clock.iso(clock.now()), "output_tail": tail}
 
-    def save(state):
+    def save(state: SeatState) -> None:
         state.verifications[tested] = record
     update_state(ctx.project.paths, ctx.seat, save)
     ctx.project.log("verify", seat=ctx.seat, tested=tested, ok=ok, timed_out=timed_out)
@@ -158,11 +166,11 @@ def verify(ctx, tested: str) -> dict:
 
 
 # ---------------------------------------------------------------------- integrate
-def merges_on_main(repo, main: str, limit: int = 200) -> List[dict]:
+def merges_on_main(repo: PathLike, main: str, limit: int = 200) -> List[Dict[str, str]]:
     """First-parent merges on main with their kankan trailers, newest first."""
     fmt = "%H%x1f%(trailers:key=Kankan-Card,valueonly,separator=%x2c)%x1f%(trailers:key=Kankan-Tested,valueonly,separator=%x2c)%x1e"
     out = gitutil.run(repo, ["log", "--first-parent", f"-n{limit}", main, f"--format={fmt}"]).stdout
-    result = []
+    result: List[Dict[str, str]] = []
     for record in out.split("\x1e"):
         record = record.strip("\n")
         if not record:
@@ -172,20 +180,20 @@ def merges_on_main(repo, main: str, limit: int = 200) -> List[dict]:
     return result
 
 
-def card_merged(repo, main: str, short: str) -> Optional[str]:
+def card_merged(repo: PathLike, main: str, short: str) -> Optional[str]:
     for merge in merges_on_main(repo, main, 10000):
         if merge["card"] == short:
             return merge["merge"]
     return None
 
 
-def _merge_message(paths, card, short: str, tested: str) -> str:
+def _merge_message(paths: Paths, card: Optional[Card], short: str, tested: str) -> str:
     title = (qapool.plain_title(paths, card) if card else "") or short
     url = (card.url if card else "") or ""
     return f"{title}\n\n{url}\n\nKankan-Card: {short}\nKankan-Tested: {tested}\n"
 
 
-def _push(ctx, merge: str) -> None:
+def _push(ctx: AgentContext, merge: str) -> None:
     project = ctx.project
     proc = gitutil.run(project.paths.repo, ["push", "origin", f"{merge}:refs/heads/{project.cfg.integration_branch}"],
                        check=False, timeout=120, env={**os.environ, "KANKAN_PUSH": "1"})
@@ -198,7 +206,7 @@ def _push(ctx, merge: str) -> None:
             project.log("comment_failed", error=err.message)
 
 
-def integrate(ctx, tested: str) -> dict:
+def integrate(ctx: AgentContext, tested: str) -> dict[str, Any]:
     """§12.2 step 4: atomic merge of the tested tip into main with a single ref transaction."""
     _refuse_qa(ctx, "integrate")
     project = ctx.project
@@ -217,7 +225,7 @@ def integrate(ctx, tested: str) -> dict:
         short = meta["short"]
         card = project.board.card(ctx.task["card"], LIVE)
         from kankan.cards import _where_expected
-        if not _where_expected(card, meta):
+        if card is None or not _where_expected(card, meta):
             raise KankanError(Status.INELIGIBLE, "the card was moved, archived or deleted by the user: commit WIP "
                               "and run `kankan yield`")
         if cfg.label_hold in card.label_ids:
@@ -241,6 +249,9 @@ def integrate(ctx, tested: str) -> dict:
         if problems:
             raise KankanError(Status.NEEDS_ACTION, "cannot integrate: " + "; ".join(problems), {"problems": problems})
         main_oid = gitutil.rev(repo, f"refs/heads/{cfg.integration_branch}")
+        if main_oid is None:
+            raise KankanError(Status.INTERNAL_ERROR,
+                              messages.INTEGRATION_BRANCH_MISSING.format(branch=cfg.integration_branch))
         if not gitutil.is_ancestor(repo, main_oid, tested):
             _main_moved(ctx, card)
         tree = gitutil.out(repo, ["rev-parse", f"{tested}^{{tree}}"])
@@ -274,10 +285,10 @@ def integrate(ctx, tested: str) -> dict:
     return {"merge": merge, "tested": tested}
 
 
-def _main_moved(ctx, card) -> None:
+def _main_moved(ctx: AgentContext, card: Optional[Card]) -> NoReturn:
     project = ctx.project
 
-    def bump(state):
+    def bump(state: SeatState) -> int:
         state.main_moved_count += 1
         return state.main_moved_count
     count = update_state(project.paths, ctx.seat, bump)
@@ -291,7 +302,7 @@ def _main_moved(ctx, card) -> None:
                       "`kankan verify` and `kankan integrate` again", {"attempt": count})
 
 
-def _record_integrated(ctx, value, merge: str, tested: str, repaired: bool) -> dict:
+def _record_integrated(ctx: AgentContext, value: RefValue, merge: str, tested: str, repaired: bool) -> dict[str, Any]:
     """Repair a half-applied commit: main already has the merge, the card ref is still ``review``."""
     project = ctx.project
     card = project.board.card(value.meta["card"], LIVE)
@@ -309,7 +320,7 @@ def _record_integrated(ctx, value, merge: str, tested: str, repaired: bool) -> d
     return {"merge": merge, "tested": tested, "repaired": repaired}
 
 
-def _check_task_owner(ctx) -> None:
+def _check_task_owner(ctx: AgentContext) -> None:
     """Under the project lock: this session still owns the seat and the task is still current."""
     verify_owner(ctx.project, ctx.seat, ctx.session)
     state = load_state(ctx.project.paths, ctx.seat)
@@ -317,7 +328,7 @@ def _check_task_owner(ctx) -> None:
         raise KankanError(Status.INELIGIBLE, "the task changed meanwhile")
 
 
-def done_review(ctx) -> dict:
+def done_review(ctx: AgentContext) -> dict[str, Any]:
     """Review ``done``: card to Done, verification, ref deleted (or left to convergence)."""
     from kankan.agentcmds import signal as send_signal
     from kankan.cards import _hold_after_integration
@@ -349,7 +360,7 @@ def done_review(ctx) -> dict:
             else:
                 # moved by the user after the integration: leave it where it is (reconcile reports it)
                 project.log("human_moved", card=card.id, phase="integrated")
-        if moved:
+        if moved and card is not None:  # moved implies card
             _hold_after_integration(project, project.board.card(card.id, LIVE) or card, value.meta)
             if delete_integrated_ref(project, ref, value):
                 project.log("ref_closed", card=ctx.task["card"])
@@ -359,7 +370,7 @@ def done_review(ctx) -> dict:
     return {"card": ctx.task["card"], "phase": "done" if moved else "integrated", "merge": value.meta.get("merge")}
 
 
-def _leave_worktree(ctx, branch: Optional[str]) -> None:
+def _leave_worktree(ctx: AgentContext, branch: Optional[str]) -> None:
     """Detach the seat worktree only from this task's branch (never from a newer task's)."""
     if branch and worktrees.current_branch(ctx.worktree) == branch and not worktrees.dirty_files(ctx.worktree):
         worktrees.detach(ctx.worktree)
@@ -370,13 +381,13 @@ BLOCK_STEPS = ("snapshot", "abort", "blocked_wt", "restore", "transition")
 BLOCK_LOCK_TIMEOUT = 30
 
 
-def _block_lock(project, seat: str):
+def _block_lock(project: Project, seat: str) -> ContextManager[None]:
     """One block journal run per seat at a time: a concurrent run could delete the only snapshot."""
     import contextlib
     from kankan.config import file_lock
 
     @contextlib.contextmanager
-    def guarded():
+    def guarded() -> Iterator[None]:
         try:
             lock = file_lock(project.paths.seats_dir / f"{seat}.block.lock", timeout=BLOCK_LOCK_TIMEOUT,
                              what="block lock")
@@ -391,12 +402,12 @@ def _block_lock(project, seat: str):
     return guarded()
 
 
-def _git_path(worktree, name: str) -> Path:
+def _git_path(worktree: PathLike, name: str) -> Path:
     path = Path(gitutil.out(worktree, ["rev-parse", "--git-path", name]))
     return path if path.is_absolute() else Path(worktree) / path
 
 
-def _status_entries(worktree) -> List[str]:
+def _status_entries(worktree: PathLike) -> List[str]:
     raw = gitutil.run(worktree, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]).stdout
     parts = raw.split("\0")
     paths, index = [], 0
@@ -412,12 +423,12 @@ def _status_entries(worktree) -> List[str]:
     return sorted(set(paths))
 
 
-def _untracked(worktree) -> List[str]:
+def _untracked(worktree: PathLike) -> List[str]:
     out = gitutil.run(worktree, ["ls-files", "--others", "--exclude-standard", "-z"]).stdout
     return sorted(p for p in out.split("\0") if p)
 
 
-def worktree_digest(worktree) -> str:
+def worktree_digest(worktree: PathLike) -> str:
     """Digest of the whole uncommitted state: status, unstaged and staged diffs, untracked contents."""
     digest = hashlib.sha256()
     for args in (["status", "--porcelain=v2", "-z", "--untracked-files=all"], ["diff", "--binary"],
@@ -445,7 +456,7 @@ def _copy(source: Path, target: Path) -> None:
         shutil.copy2(source, target)
 
 
-def block(ctx, reason: str) -> dict:
+def block(ctx: AgentContext, reason: str) -> dict[str, Any]:
     """§12.4: with a merge in progress move it to blocked-<short>; then park the card in Blocked."""
     from kankan.agentcmds import signal as send_signal
     _refuse_qa(ctx, "block")
@@ -456,7 +467,7 @@ def block(ctx, reason: str) -> dict:
     return result
 
 
-def _block_locked(ctx, reason: str) -> dict:
+def _block_locked(ctx: AgentContext, reason: str) -> dict[str, Any]:
     from kankan.agentcmds import _own_ref, require_clean
     project = ctx.project
     verify_owner(project, ctx.seat, ctx.session)
@@ -472,7 +483,7 @@ def _block_locked(ctx, reason: str) -> dict:
     return run_block_journal(project, ctx.lease)
 
 
-def resume_block(project, lease) -> Optional[dict]:
+def resume_block(project: Project, lease: Lease) -> Optional[dict[str, Any]]:
     """Finish an interrupted ``block`` (called by the launcher at startup)."""
     with _block_lock(project, lease.seat):
         if load_state(project.paths, lease.seat).block_journal is None:
@@ -480,9 +491,11 @@ def resume_block(project, lease) -> Optional[dict]:
         return run_block_journal(project, lease)
 
 
-def _mark(project, seat: str, step: str, **extra) -> dict:
-    def mark(state):
+def _mark(project: Project, seat: str, step: str, **extra: Any) -> Dict[str, Any]:
+    def mark(state: SeatState) -> Dict[str, Any]:
         journal = state.block_journal
+        if journal is None:  # the journal is written before its first step
+            raise KankanError(Status.INTERNAL_ERROR, "no block journal")
         if step not in journal["done"]:
             journal["done"].append(step)
         journal.update(extra)
@@ -490,8 +503,10 @@ def _mark(project, seat: str, step: str, **extra) -> dict:
     return update_state(project.paths, seat, mark)
 
 
-def run_block_journal(project, lease) -> dict:
+def run_block_journal(project: Project, lease: Lease) -> dict[str, Any]:
     journal = load_state(project.paths, lease.seat).block_journal
+    if journal is None:  # callers run it only for a saved journal
+        raise KankanError(Status.INTERNAL_ERROR, "no block journal")
     seat_wt = project.paths.seat_worktree(lease.seat)
     short = journal["short"]
     snap_dir = project.paths.kankan_dir / "blocks" / short
@@ -572,7 +587,7 @@ def run_block_journal(project, lease) -> dict:
             "conflicts": journal.get("conflicts", [])}
 
 
-def _block_transition(project, lease, journal) -> None:
+def _block_transition(project: Project, lease: Lease, journal: Dict[str, Any]) -> None:
     from kankan.cards import transition
     value = project.refs.read(card_ref(journal["card"]))
     if value is not None and value.meta.get("phase") == Phase.PARKED.value and value.meta.get("cause") == "block":
@@ -593,7 +608,7 @@ def _block_transition(project, lease, journal) -> None:
 
 
 # ---------------------------------------------------------------------- resolve
-def find_card_ref(project, short: str):
+def find_card_ref(project: Project, short: str) -> Optional[RefValue]:
     from kankan.refstore import CARD_PREFIX
     validate_short_link(short)
     for ref, value in project.refs.list(CARD_PREFIX).items():
@@ -602,12 +617,12 @@ def find_card_ref(project, short: str):
     return None
 
 
-def resolve_help(project, short: str, blocked: Path, remaining: List[str]) -> str:
+def resolve_help(project: Project, short: str, blocked: Path, remaining: List[str]) -> str:
     files = "\n".join(f"  - {path}" for path in remaining) or "  (none left)"
     return messages.RESOLVE_HELP.format(short=short, path=blocked, files=files)
 
 
-def resolve(project, short: str, done: bool, tmux=None) -> Tuple[dict, str]:
+def resolve(project: Project, short: str, done: bool, tmux: Optional[Tmux] = None) -> Tuple[Dict[str, Any], str]:
     from kankan.cards import AdminActor, implemented_destination, transition
     value = find_card_ref(project, short)
     if value is None or value.meta.get("phase") != Phase.PARKED.value:
@@ -654,8 +669,8 @@ def resolve(project, short: str, done: bool, tmux=None) -> Tuple[dict, str]:
     return {"short": short, "phase": phase}, f"card {short} is back in {owner}'s Implemented list"
 
 
-def merge_request(project, branch: Optional[str] = None, remote: bool = False, top: bool = True,
-                  title_prefix: str = ""):
+def merge_request(project: Project, branch: Optional[str] = None, remote: bool = False, top: bool = True,
+                  title_prefix: str = "") -> Card:
     """Create a Backlog card asking the agents to merge a snapshot of a user branch (spec §12.5)."""
     cfg = project.cfg
     repo = project.paths.repo

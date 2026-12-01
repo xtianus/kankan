@@ -12,7 +12,7 @@ import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple, Union
 
 from kankan import faults
 
@@ -62,7 +62,7 @@ def _unescape(raw: str) -> str:
     return "".join(out)
 
 
-def _split_key(logical: str):
+def _split_key(logical: str) -> Tuple[str, str]:
     """Split a logical line into (raw key, raw value)."""
     i = 0
     while i < len(logical):
@@ -101,9 +101,9 @@ def _escape_value(value: str) -> str:
 
 class PropertiesFile:
     def __init__(self, path: Path, lines: List[str]):
-        self.path = Path(path)
-        self.lines = lines
-        self.newline = "\n"
+        self.path: Path = Path(path)
+        self.lines: List[str] = lines
+        self.newline: str = "\n"
         for line in lines:
             if line.endswith("\r\n"):
                 self.newline = "\r\n"
@@ -114,7 +114,7 @@ class PropertiesFile:
         self._parse()
 
     @classmethod
-    def load(cls, path, missing_ok: bool = False) -> "PropertiesFile":
+    def load(cls, path: Union[str, Path], missing_ok: bool = False) -> "PropertiesFile":
         path = Path(path)
         try:
             data = path.read_bytes()
@@ -183,7 +183,7 @@ class PropertiesFile:
         try:
             os.write(fd, data)
             os.fchmod(fd, mode)
-            if uid is not None:
+            if uid is not None and gid is not None:  # both come from one stat, or neither
                 try:
                     os.fchown(fd, uid, gid)
                 except PermissionError:

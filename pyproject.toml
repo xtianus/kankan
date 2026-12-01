@@ -32,7 +32,8 @@ files = ["kankan"]
 ignore_missing_imports = false
 warn_unused_ignores = true
 
-# Modules with type errors not fixed yet (spec §18.1); each leaves this list once mypy passes on it.
+# Fully annotated modules (spec §18.1, developer manual §7): an unannotated function in them is an error. A module
+# joins this list once converted and never leaves it.
 [[tool.mypy.overrides]]
 module = [
     "kankan.agentcmds",
@@ -57,7 +58,8 @@ module = [
     "kankan.trello",
     "kankan.workflow",
 ]
-ignore_errors = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
