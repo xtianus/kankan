@@ -643,7 +643,7 @@ def _blocks(ctx: Ctx, seat_names: List[str]) -> List[Block]:
     return found
 
 
-def _is_lock(parts: tuple[Any, ...]) -> bool:
+def _is_lock(parts: tuple[str, ...]) -> bool:
     """kankan's own lock files, which destroy keeps: ``*.lock`` directly in ``<gcd>/kankan/``, ``seats/`` and
     ``attachment-locks/``, and ``qa/<conversation>/op.lock``."""
     name = parts[-1]
@@ -843,7 +843,7 @@ def _valid_ref_name(repo: Path, ref: str) -> bool:
     return bool(_KANKAN_REF.fullmatch(ref)) or gitutil.run(repo, ["check-ref-format", ref], check=False).returncode == 0
 
 
-def _config_env() -> dict[str, Any]:
+def _config_env() -> dict[str, str]:
     """The environment without ``GIT_CONFIG``, which would make ``git config --file``/``--local`` refuse to run."""
     return {key: value for key, value in os.environ.items() if key != "GIT_CONFIG"}
 
@@ -871,14 +871,14 @@ def _ref_format(paths: Paths) -> str:
     return proc.stdout.decode("utf-8", "replace").strip().lower()
 
 
-def _read_git_config(paths: Paths) -> subprocess.CompletedProcess:
+def _read_git_config(paths: Paths) -> subprocess.CompletedProcess[bytes]:
     """``git config --get kankan.integrationBranch`` of the repository's own configuration file: ``--file`` with
     ``GIT_CONFIG`` removed, so neither that variable nor the global configuration changes the answer."""
     return gitutil.run_bytes(paths.repo, ["config", "--file", str(paths.gcd / "config"), "--get",
                                           "kankan.integrationBranch"], check=False, env=_config_env())
 
 
-def _config_value(paths: Paths, proc: subprocess.CompletedProcess) -> str:
+def _config_value(paths: Paths, proc: subprocess.CompletedProcess[bytes]) -> str:
     """The value read by ``_read_git_config``, decoded strictly: a lossy decoding could name another branch."""
     value = proc.stdout[:-1] if proc.stdout.endswith(b"\n") else proc.stdout
     try:
@@ -900,7 +900,7 @@ def _git_config(paths: Paths) -> Optional[str]:
     return _git_config_result(paths, _read_git_config(paths))
 
 
-def _git_config_result(paths: Paths, proc: subprocess.CompletedProcess) -> Optional[str]:
+def _git_config_result(paths: Paths, proc: subprocess.CompletedProcess[bytes]) -> Optional[str]:
     if proc.returncode == 1:
         return None
     if proc.returncode != 0:

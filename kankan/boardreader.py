@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from kankan.config import atomic_write_json, file_lock
 from kankan.errors import KankanError, Status
@@ -389,7 +389,7 @@ class BoardReader:
             kept = self._immutable().get("me", {}).get(key)
             if isinstance(kept, dict):
                 return kept
-        member = self.client.read_me().payload
+        member = cast(dict[str, Any], self.client.read_me().payload)
         self._remember("me", key, member)
         return member
 

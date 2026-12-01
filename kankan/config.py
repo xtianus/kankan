@@ -14,17 +14,20 @@ import tempfile
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterator, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, Iterator, Optional, Tuple
 
 from kankan import clock, faults, gitutil
 from kankan.errors import KankanError, Status
 from kankan.properties import PropertiesFile
 
+if TYPE_CHECKING:
+    from kankan.trello import TList
+
 REGISTRY_START = "--- kankan-registry ---"
 REGISTRY_END = "--- end kankan-registry ---"
 
 
-def atomic_write_json(path: Path, obj, *, sort_keys: bool = True) -> None:
+def atomic_write_json(path: Path, obj: object, *, sort_keys: bool = True) -> None:
     """Write JSON to a temp file in the same directory, fsync, then rename over ``path``."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -43,7 +46,7 @@ def atomic_write_json(path: Path, obj, *, sort_keys: bool = True) -> None:
             os.unlink(tmp)
 
 
-def read_json(path: Path, default):
+def read_json(path: Path, default: object) -> Any:
     try:
         with open(path) as handle:
             return json.load(handle)
@@ -60,7 +63,7 @@ class Paths:
     worktree_root: Path
 
     @classmethod
-    def discover(cls, cwd, raw: Optional[dict] = None) -> "Paths":
+    def discover(cls, cwd: gitutil.PathLike, raw: dict[str, Any] | None = None) -> "Paths":
         proc = gitutil.run(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"], check=False)
         if proc.returncode != 0:
             raise KankanError(Status.CONFIG_ERROR, f"{cwd} is not inside a Git repository")
@@ -139,7 +142,7 @@ class Config:
     qa_prefix_warm: str = "\U0001F7E2"  # the title prefix of a Q&A card whose agent's cache is warm (qapool T§29.2)
     qa_prefix_cold: str = "\u26AA"  # … whose agent's cache is presumed expired
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         data = dataclasses.asdict(self)
         data["credentials_keys"] = list(self.credentials_keys)
         for seat in data["seats"].values():  # only a seat being removed carries these
@@ -149,7 +152,7 @@ class Config:
         return data
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Config":
+    def from_dict(cls, data: dict[str, Any]) -> "Config":
         data = dict(data)
         if "main_branch" in data:  # pre-1.2 key: the agents integrated into this branch
             data.setdefault("integration_branch", data["main_branch"])
@@ -250,7 +253,7 @@ def load_credentials(paths: Paths, cfg: Optional[Config]) -> Tuple[str, str]:
     raise CredentialsNotFound(Status.CONFIG_ERROR, "Trello credentials not found: run `kankan init --reauth`")
 
 
-_LOCK_DEPTH: Dict[str, list] = {}
+_LOCK_DEPTH: Dict[str, list[int]] = {}
 _LOCK_GUARD = threading.Lock()
 
 
@@ -327,11 +330,11 @@ def open_nofollow(path: Path, flags: int) -> int:
     return fd
 
 
-def project_lock(paths: Paths, timeout: float = 60, nofollow: bool = False):
+def project_lock(paths: Paths, timeout: float = 60, nofollow: bool = False) -> ContextManager[None]:
     return file_lock(paths.kankan_dir / "project.lock", timeout, "project lock", nofollow=nofollow)
 
 
-def registry_block(desc: str) -> Optional[dict]:
+def registry_block(desc: str) -> dict[str, str] | None:
     match = re.search(re.escape(REGISTRY_START) + r"\n(.*?)\n?" + re.escape(REGISTRY_END), desc or "", re.S)
     if not match:
         return None
@@ -343,7 +346,7 @@ def registry_block(desc: str) -> Optional[dict]:
     return result
 
 
-def write_registry_block(desc: str, fields: dict) -> str:
+def write_registry_block(desc: str, fields: dict[str, str]) -> str:
     """Replace (or append) only the delimited registry block in a board description."""
     block = REGISTRY_START + "\n" + "".join(f"{k}: {v}\n" for k, v in fields.items()) + REGISTRY_END
     pattern = re.compile(re.escape(REGISTRY_START) + r".*?" + re.escape(REGISTRY_END), re.S)
@@ -397,7 +400,7 @@ def check_registry(cfg: Config, desc: str) -> None:
                           {"board_registry": block.get("registry-id")})
 
 
-def check_lists(cfg: Config, lists: dict) -> None:
+def check_lists(cfg: Config, lists: dict[str, TList]) -> None:
     for list_id, name in cfg.required_lists().items():
         lst = lists.get(list_id)
         if lst is None or lst.closed:
@@ -405,22 +408,24 @@ def check_lists(cfg: Config, lists: dict) -> None:
                               {"list": list_id})
 
 
-def qa_list_open(cfg: Config, lists: dict) -> bool:
+def qa_list_open(cfg: Config, lists: dict[str, TList]) -> bool:
     """Whether ``qa_list`` is configured and open on the board (``lists``: id -> TList)."""
     lst = lists.get(cfg.qa_list) if cfg.qa_list else None
     return lst is not None and not lst.closed
 
 
-def _check_fields(raw: dict) -> None:
+def _check_fields(raw: dict[str, Any]) -> None:
     """Reject wrong types in the fields ``try_load`` consumes before any of them is acted on."""
     from kankan import messages
 
-    def number(value):
+    def number(value: object) -> bool:
         return isinstance(value, (int, float)) and not isinstance(value, bool)
 
-    checks = {"board_id": lambda v: isinstance(v, str), "trello_base_url": lambda v: isinstance(v, str),
-              "trello_timeout": number, "worktree_root": lambda v: v is None or isinstance(v, str),
-              "project_name": lambda v: v is None or isinstance(v, str)}
+    checks: dict[str, Callable[[object], bool]] = {
+        "board_id": lambda v: isinstance(v, str), "trello_base_url": lambda v: isinstance(v, str),
+        "trello_timeout": number, "worktree_root": lambda v: v is None or isinstance(v, str),
+        "project_name": lambda v: v is None or isinstance(v, str),
+    }
     for field, valid in checks.items():
         if field in raw and not valid(raw[field]):
             if field == "board_id":
@@ -443,11 +448,11 @@ def _check_fields(raw: dict) -> None:
                 raise ValueError(messages.CONFIG_FIELD_INVALID.format(field=f"seats.{name}.{key}"))
 
 
-def _optional_str(value) -> bool:
+def _optional_str(value: object) -> bool:
     return value is None or isinstance(value, str)
 
 
-def try_load(cwd) -> Tuple[Paths, Optional[Config], Optional[str]]:
+def try_load(cwd: gitutil.PathLike) -> tuple[Paths, Config | None, str | None]:
     """Paths and configuration of the repository at ``cwd`` without ever failing on ``config.json``.
 
     Returns ``(paths, cfg, reason)``: ``cfg`` is None with the reason when the file is missing, unreadable,

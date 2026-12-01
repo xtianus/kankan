@@ -4,10 +4,12 @@ A description is the card's specification, followed by agent sections that each 
 (``## agent: <target> [<phase>]``). Pure functions only: no I/O.
 """
 
+from __future__ import annotations
+
 import hashlib
 import re
 from dataclasses import dataclass
-from typing import Any, Iterable, Optional
+from typing import Iterable
 
 PHASES = ("implementation", "review")
 RESERVED = "all"
@@ -29,7 +31,7 @@ class Problem:
 @dataclass(frozen=True)
 class Section:
     target: str
-    phase: Optional[str]
+    phase: str | None
     heading: str
     body: str
     line: int
@@ -38,15 +40,15 @@ class Section:
 @dataclass(frozen=True)
 class Parsed:
     spec: str
-    sections: tuple
-    problems: tuple
+    sections: tuple[Section, ...]
+    problems: tuple[Problem, ...]
 
     @property
     def valid(self) -> bool:
         return not self.problems
 
 
-def _render(heading: str, body_lines: list) -> str:
+def _render(heading: str, body_lines: list[str]) -> str:
     while body_lines and not body_lines[0].strip():
         body_lines.pop(0)
     while body_lines and not body_lines[-1].strip():
@@ -59,7 +61,7 @@ def _quote(word: str, limit: int = 40) -> str:
     return f"`{word if len(word) <= limit else word[:limit - 1] + '…'}`"
 
 
-def _target_phase(rest: str, types: set):
+def _target_phase(rest: str, types: set[str]) -> tuple[tuple[str, str | None] | None, str | None]:
     """The (target, phase) of a candidate's text after ``agent:``, or the reason it is invalid."""
     rest = _CLOSING_HASHES.sub("", rest.rstrip())
     words = rest.lower().split()
@@ -79,11 +81,11 @@ def parse(desc: str, agent_types: Iterable[str]) -> Parsed:
     spec_end = None
     offset = 0
     fence = None  # (character, length) of the open fenced code block
-    sections: list[Any]
-    seen: dict[Any, Any]
-    sections, problems, seen = [], [], {}
-    current = None  # [target, phase, heading, body lines, line number] of the open section
-    def close():
+    sections: list[Section] = []
+    problems: list[Problem] = []
+    seen: dict[tuple[str, str | None], int] = {}
+    current: tuple[str, str | None, str, list[str], int] | None = None  # target, phase, heading, body lines, line
+    def close() -> None:
         if current:
             sections.append(Section(current[0], current[1], current[2], _render(current[2], current[3]), current[4]))
     for number, raw in enumerate((part for part in _LINE_END.split(desc) if part), start=1):
@@ -120,13 +122,14 @@ def parse(desc: str, agent_types: Iterable[str]) -> Parsed:
         if reason:
             problems.append(Problem(number, heading.strip(), reason))
             continue
+        assert scope is not None
         seen[scope] = number
-        current = [scope[0], scope[1], heading, [], number]
+        current = (scope[0], scope[1], heading, [], number)
     close()
     return Parsed(desc if spec_end is None else desc[:spec_end], tuple(sections), tuple(problems))
 
 
-def for_seat(parsed: Parsed, agent_type: str, phase: str) -> Optional[str]:
+def for_seat(parsed: Parsed, agent_type: str, phase: str) -> str | None:
     """The sections for a seat of ``agent_type`` in ``phase``, in description order; None when none matches."""
     agent_type = agent_type.lower()  # targets are lowercased by ``parse``
     matching = [section.body for section in parsed.sections
@@ -140,7 +143,7 @@ def fingerprint(desc: str, agent_types: Iterable[str]) -> str:
     return hashlib.sha1(data.encode()).hexdigest()[:12]
 
 
-def problems_text(problems) -> str:
+def problems_text(problems: Iterable[Problem]) -> str:
     return "; ".join(f"line {problem.line}: {problem.reason}" for problem in problems)
 
 

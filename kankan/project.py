@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from os import PathLike
 from pathlib import Path
+from typing import Any
 
 from kankan import auditlog
 from kankan.boardreader import BoardReader
@@ -21,7 +23,7 @@ class Project:
     board: BoardReader  # every Trello read goes through it (board reader technical §28.1)
 
     @classmethod
-    def open(cls, cwd) -> "Project":
+    def open(cls, cwd: str | PathLike[str]) -> "Project":
         paths = Paths.discover(Path(cwd))
         cfg = load_config(paths)
         key, token = load_credentials(paths, cfg)
@@ -34,5 +36,5 @@ class Project:
         self.cfg = load_config(self.paths)
         return self.cfg
 
-    def log(self, event: str, /, **fields) -> None:
+    def log(self, event: str, /, **fields: Any) -> None:
         auditlog.append(self.paths, event, **fields)

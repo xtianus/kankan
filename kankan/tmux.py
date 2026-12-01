@@ -27,15 +27,15 @@ def _pane(pane: Optional[str]) -> str:
 
 
 class Tmux:
-    def __init__(self, socket: Optional[str] = None):
+    def __init__(self, socket: str | None = None) -> None:
         # KANKAN_TMUX_SOCKET selects a private server (tests); inside a pane $TMUX is used.
         import os
-        self.socket = socket or os.environ.get("KANKAN_TMUX_SOCKET") or None
+        self.socket: str | None = socket or os.environ.get("KANKAN_TMUX_SOCKET") or None
 
     def _base(self) -> List[str]:
         return ["tmux"] + (["-L", self.socket] if self.socket else [])
 
-    def run(self, args: List[str], input: Optional[str] = None, check: bool = True) -> subprocess.CompletedProcess:
+    def run(self, args: List[str], input: Optional[str] = None, check: bool = True) -> subprocess.CompletedProcess[str]:
         proc = subprocess.run(self._base() + args, input=input, capture_output=True, text=True)
         if check and proc.returncode != 0:
             raise KankanError(Status.INTERNAL_ERROR, f"tmux {args[0]} failed: {proc.stderr.strip()}")

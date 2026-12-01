@@ -9,7 +9,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Optional, Union
+from typing import TYPE_CHECKING, Any, Optional, Union, cast
 
 from kankan import messages
 from kankan.adapters import ROLES, WORK_ROLES, Adapter, ModelEffort, adapter_types, combinations, load_adapter
@@ -408,4 +408,5 @@ def load(paths: Paths) -> SettingsState:
 def effective(paths: Paths, key: str) -> dict[str, ModelEffort]:
     """The effective value of the role key: agent type → model/effort."""
     adapters = {name: load_adapter(paths, name, read_only=True) for name in adapter_types(paths)}
-    return _values(load(paths), schema(adapters, ROLES))[key]
+    # This schema has only checklist roles, which _values decodes into model/effort maps.
+    return cast(dict[str, ModelEffort], _values(load(paths), schema(adapters, ROLES))[key])

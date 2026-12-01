@@ -10,7 +10,7 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple, cast
 
 from kankan.boardreader import LIVE
 from kankan import agents_cmd, auditlog, clock, gitutil, labels, messages, seats, worktrees
@@ -265,7 +265,7 @@ def last_report(project: Project, seat: str) -> Optional[dict[str, Any]]:
     """The report of the latest completed removal of ``seat`` (log entry ``seat_removed``)."""
     for entry in reversed(auditlog.read(project.paths)):
         if entry.get("event") == "seat_removed" and entry.get("seat") == seat and entry.get("report"):
-            return entry["report"]
+            return cast("dict[str, Any]", entry["report"])
     return None
 
 

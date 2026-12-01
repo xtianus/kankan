@@ -7,13 +7,17 @@ written by kankan's account is an answer for the agent.
 
 from __future__ import annotations
 
-from typing import List, Set, Tuple
+from typing import TYPE_CHECKING, Iterable
 
-from kankan.boardreader import LIVE, max_age
+from kankan.boardreader import LIVE, Freshness, max_age
 from kankan.errors import KankanError
+from kankan.trello import Comment
+
+if TYPE_CHECKING:
+    from kankan.project import Project
 
 
-def kankan_member_id(project) -> str:
+def kankan_member_id(project: Project) -> str:
     """The id of kankan's own Trello account (recorded by init; read from Trello for older configurations)."""
     if not project.cfg.kankan_member_id:
         me = project.board.me(max_age(86400))  # the token's member, kept per credentials
@@ -21,7 +25,7 @@ def kankan_member_id(project) -> str:
     return project.cfg.kankan_member_id
 
 
-def recipients(project, card_id: str) -> List[Tuple[str, str]]:
+def recipients(project: Project, card_id: str) -> list[tuple[str, str]]:
     """(id, username) of the people to notify about a card."""
     me = kankan_member_id(project)
     creator = project.board.card_creator(card_id)
@@ -30,7 +34,7 @@ def recipients(project, card_id: str) -> List[Tuple[str, str]]:
     return [a for a in project.board.admins(max_age(project.cfg.poll_seconds)) if a[0] != me]
 
 
-def mention(project, card_id: str) -> str:
+def mention(project: Project, card_id: str) -> str:
     """``@user`` mentions for a card ('' if nobody can be found: the comment is still written)."""
     try:
         people = recipients(project, card_id)
@@ -40,14 +44,14 @@ def mention(project, card_id: str) -> str:
     return " ".join(f"@{username}" for _, username in people if username)
 
 
-def input_members(project, fresh=None) -> Set[str]:
+def input_members(project: Project, fresh: Freshness | None = None) -> set[str]:
     """Ids of the board members whose comments and card attachments reach the agent: every member but kankan's
     own account (spec §13.3, §14.3)."""
     members = {member_id for member_id, _, _ in project.board.members(fresh or LIVE)}  # pollers pass their interval
     return members - {kankan_member_id(project)}
 
 
-def answers(project, comments, fresh=None) -> list:
+def answers(project: Project, comments: Iterable[Comment], fresh: Freshness | None = None) -> list[Comment]:
     """Comments the agent should receive: written by a board member other than kankan's account, without kankan's
     marker. Comments by people outside the board are never forwarded (open commenting would let anyone type into
     the agent's terminal)."""

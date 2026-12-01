@@ -73,9 +73,10 @@ def user_command(cwd: str) -> Optional[str]:
         except (OSError, ValueError):
             continue
         line = data.get("statusLine") if isinstance(data, dict) else None
-        if isinstance(line, dict) and line.get("type") == "command" and isinstance(line.get("command"), str) \
-                and line["command"].strip():
-            return line["command"]
+        if isinstance(line, dict) and line.get("type") == "command":
+            command = line.get("command")
+            if isinstance(command, str) and command.strip():
+                return command
     return None
 
 

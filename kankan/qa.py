@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, Iterator, List, Optional, Set, Tuple, TypeGuard
+from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, Iterator, List, Optional, Set, Tuple, TypeGuard, cast
 
 from kankan.boardreader import LIVE, Freshness
 from kankan import attachments, auditlog, clock, deps, faults, gitutil, messages, notify, worktrees
@@ -200,7 +200,7 @@ def discard_conversation(paths: Paths, conversation: str) -> bool:
 
 def read_turn(paths: Paths, conversation: str) -> Optional[dict[str, Any]]:
     """The current turn of a conversation (``turn.json``), or None before the first turn."""
-    return read_json(conversation_dir(paths, conversation) / "turn.json", None)
+    return cast("dict[str, Any] | None", read_json(conversation_dir(paths, conversation) / "turn.json", None))
 
 
 def new_conversation() -> str:
