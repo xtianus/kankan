@@ -7,7 +7,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from kankan.boardreader import LIVE
 from kankan import attachments, cards, cardsections, messages, notify, qa, qapool, worktrees
@@ -143,7 +143,7 @@ def _thread(project, comments: List[Comment], new: Optional[set] = None) -> List
             role = "user"
         else:
             continue
-        entry = {"id": comment.id, "author": comment.username, "date": comment.date, "text": comment.text,
+        entry: dict[str, Any] = {"id": comment.id, "author": comment.username, "date": comment.date, "text": comment.text,
                  "role": role}
         if new is not None:
             entry["new"] = comment.id in new

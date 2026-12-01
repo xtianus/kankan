@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set
 
 from kankan.boardreader import LIVE, max_age
 from kankan import (boardconfig, boardsettings, cardsections, cardsections_feedback, gitutil, labels, messages, modelcheck,
@@ -506,8 +506,8 @@ def waiting_reasons(project, snap: Snapshot, refs: Dict[str, RefValue], types: O
     implemented_lists = {sc.implemented for sc in project.cfg.work_seats().values()}
     types = active_types(project) if types is None else types
     qa_alive = None
-    known = []
-    qa_record = []
+    known: list[Any] = []
+    qa_record: list[Any] = []
     def qa_waits_for_description(card, value):
         from kankan import qapool
         if not no_description(card) or (value is not None and value.meta.get("phase") == Phase.QA.value):

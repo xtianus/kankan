@@ -10,7 +10,7 @@ import signal
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from kankan.boardreader import LIVE
 from kankan import clock, faults, gitutil, labels, messages, qapool, worktrees
@@ -222,9 +222,9 @@ def integrate(ctx, tested: str) -> dict:
                               "and run `kankan yield`")
         if cfg.label_hold in card.label_ids:
             raise KankanError(Status.ON_HOLD, "the card is on HOLD: commit WIP and run `kankan yield`")
-        for merge in merges_on_main(repo, cfg.integration_branch):
-            if merge["card"] == short and merge["tested"] == tested:
-                return _record_integrated(ctx, value, merge["merge"], tested, repaired=True)
+        for found in merges_on_main(repo, cfg.integration_branch):
+            if found["card"] == short and found["tested"] == tested:
+                return _record_integrated(ctx, value, found["merge"], tested, repaired=True)
         branch = meta["branch"]
         problems = []
         if gitutil.rev(repo, f"refs/heads/{branch}") != tested:
@@ -607,7 +607,7 @@ def resolve_help(project, short: str, blocked: Path, remaining: List[str]) -> st
     return messages.RESOLVE_HELP.format(short=short, path=blocked, files=files)
 
 
-def resolve(project, short: str, done: bool, tmux=None) -> dict:
+def resolve(project, short: str, done: bool, tmux=None) -> Tuple[dict, str]:
     from kankan.cards import AdminActor, implemented_destination, transition
     value = find_card_ref(project, short)
     if value is None or value.meta.get("phase") != Phase.PARKED.value:

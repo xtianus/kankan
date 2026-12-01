@@ -11,7 +11,7 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import List, Optional, Sequence
+from typing import Any, List, Optional, Sequence
 
 from kankan.boardreader import LIVE
 from kankan import build, gitutil
@@ -95,6 +95,7 @@ def _adapter(paths, agent_type: str):
 
 
 def check_agents(paths, types: Sequence[str]) -> List[Check]:
+    present: dict[Any, Any]
     checks, present = [], {}
     for agent_type in types:
         try:

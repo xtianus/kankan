@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import enum
 from dataclasses import asdict, dataclass, field, fields
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from kankan.boardreader import LIVE, max_age
 from kankan import attachments, clock, faults, labels
@@ -150,7 +150,7 @@ def transition(project, actor: Actor, card: Card, expect: Optional[RefValue], ne
             # §14.6: the user moved, archived or deleted a held card; only the suspension path may park it
             raise KankanError(Status.INELIGIBLE, f"card {card.short or card.id} was moved, archived or deleted "
                               "by the user: commit WIP and run `kankan yield`")
-        ops = []
+        ops: List[Any] = []
         if isinstance(actor, Lease):
             ops.append(Verify(seat_ref(actor.seat), actor.seat_oid))
         ref = card_ref(card.id)

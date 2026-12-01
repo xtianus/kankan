@@ -12,7 +12,7 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-xdist", "setuptools", "wheel"]
+dev = ["mypy", "pytest", "pytest-xdist", "setuptools", "wheel"]
 
 [project.scripts]
 kankan = "kankan.cli:main"
@@ -25,6 +25,39 @@ version = { file = "kankan/VERSION" }
 
 [tool.setuptools.package-data]
 kankan = ["VERSION", "adapters_default.json", "skill/SKILL.md", "hooks/pre-push", "systemd/*.service"]
+
+[tool.mypy]
+python_version = "3.10"
+files = ["kankan"]
+ignore_missing_imports = false
+warn_unused_ignores = true
+
+# Modules with type errors not fixed yet (spec §18.1); each leaves this list once mypy passes on it.
+[[tool.mypy.overrides]]
+module = [
+    "kankan.agentcmds",
+    "kankan.agents_cmd",
+    "kankan.attachments",
+    "kankan.boardconfig",
+    "kankan.boardreader",
+    "kankan.cards",
+    "kankan.destroy",
+    "kankan.forward",
+    "kankan.integrate",
+    "kankan.launcher",
+    "kankan.properties",
+    "kankan.qa",
+    "kankan.qa_answer",
+    "kankan.qa_launcher",
+    "kankan.qapool",
+    "kankan.seatremove",
+    "kankan.seats",
+    "kankan.settings_setup",
+    "kankan.statusline",
+    "kankan.trello",
+    "kankan.workflow",
+]
+ignore_errors = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

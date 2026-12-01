@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from collections import deque
 from dataclasses import dataclass, field
-from typing import BinaryIO, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, BinaryIO, Callable, Dict, List, Optional, Tuple, Union
 
 from kankan import clock, messages
 from kankan.errors import KankanError, Status
@@ -409,8 +409,8 @@ class TrelloClient:
         _BUCKET.take()
         try:
             with _OPENER.open(request, timeout=self.timeout) as response:
-                raw = response.read()
-                return Response(response.status, json.loads(raw) if raw else None, _date(response.headers.get("Date")))
+                payload = response.read()
+                return Response(response.status, json.loads(payload) if payload else None, _date(response.headers.get("Date")))
         except urllib.error.HTTPError as err:
             text = err.read().decode("utf-8", "replace")[:200]
             if err.code == 429:
@@ -610,7 +610,7 @@ class TrelloClient:
             raise KankanError(Status.TRELLO_ERROR, "Trello archived cards: a malformed page")
         if len(rows) >= limit:
             raise KankanError(Status.NEEDS_ACTION, messages.TOO_MANY_ARCHIVED_CARDS.format(limit=limit))
-        seen = {}
+        seen: dict[Any, Any] = {}
         for row in rows:
             # compared before deduplicating: two different rows under one ID make the card's place unknown
             place = (row["idList"], frozenset(row["idLabels"]))

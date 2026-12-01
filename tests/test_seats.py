@@ -232,7 +232,10 @@ def test_prefers_free_seat_owning_cards(project):
     assert seats.acquire(project, "claude").seat == "claude-2"
 
 
-def test_agent_env_missing():
+def test_agent_env_missing(tmp_path, monkeypatch):
+    monkeypatch.delenv("KANKAN_SEAT", raising=False)
+    monkeypatch.delenv("KANKAN_SESSION", raising=False)
+    monkeypatch.chdir(tmp_path)
     with pytest.raises(KankanError) as exc:
         seats.AgentEnv.from_environ()
     assert exc.value.status == Status.USAGE_ERROR

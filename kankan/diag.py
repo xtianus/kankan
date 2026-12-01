@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import time
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from kankan.boardreader import LIVE
 from kankan import boardconfig, boardsettings, cardsections, cardsections_feedback, clock, messages, modelcheck, qapool, seats, workflow
@@ -53,12 +53,12 @@ def status(project) -> dict:
             parsed = cardsections.parse(snap.cards[row["card"]].desc, adapter_types(project.paths))
             row["problems"] = cardsections.problems_text(parsed.problems)
     adapters = boardsettings.adapters_for(project.paths)
-    state = boardconfig.load(project.paths)
-    values = boardconfig._values(state, boardconfig.schema(adapters, boardconfig.roles(project.paths)))
+    settings_state = boardconfig.load(project.paths)
+    values = boardconfig._values(settings_state, boardconfig.schema(adapters, boardconfig.roles(project.paths)))
     settings = {}
     for role, value in values.items():
-        record = state.settings.get(role, {})
-        card_record = state.cards.get(record.get('card_id'), {})
+        record = settings_state.settings.get(role, {})
+        card_record = settings_state.cards.get(record.get('card_id'), {})
         checks = {}
         for name, pair in value.items():
             if name in adapters:
@@ -78,7 +78,7 @@ def status(project) -> dict:
             'settings_warning': None if available else messages.SETTINGS_MISSING_LIST,
             'settings_errors': [{'card_id': ident, 'name': record.get('key'), 'structural': record.get('structural', []),
                                  'probe_failures': record.get('probes', {})}
-                                for ident, record in state.cards.items() if record.get('invalid')]}
+                                for ident, record in settings_state.cards.items() if record.get('invalid')]}
 
 
 def _qa_status(project, seat_rows: List[dict], snap, refs, reasons: Dict[str, str]) -> Optional[dict]:
@@ -373,7 +373,7 @@ def reconcile(project, fix: bool = False, *, record: bool = True) -> List[Issue]
     # card refs against lists
     memory = _mismatch_memory(project)
     seen_now = {}
-    fetched = {}
+    fetched: dict[Any, Any] = {}
     qa_ended = set()
     for card_id, value in refs.items():
         meta = value.meta
@@ -474,10 +474,10 @@ def reconcile(project, fix: bool = False, *, record: bool = True) -> List[Issue]
                     if card is None or label_id not in card.label_ids:
                         continue
                     issues.append(Issue("old_label", card_id, f"{entry.get('cause')} since {entry.get('at')}"))
-    for card_id, record in cardsections_feedback.load(project.paths)["cards"].items():
-        written = record.get("error_write_started") or record.get("error_confirmed")
-        if record.get("owned_error") and written and _age(record.get("at", "")) > limit:
-            issues.append(Issue("old_label", card_id, f"sections since {record.get('at')}"))
+    for card_id, feedback in cardsections_feedback.load(project.paths)["cards"].items():
+        written = feedback.get("error_write_started") or feedback.get("error_confirmed")
+        if feedback.get("owned_error") and written and _age(feedback.get("at", "")) > limit:
+            issues.append(Issue("old_label", card_id, f"sections since {feedback.get('at')}"))
     # push failures
     if cfg.push_main:
         remote_main = gitutil.rev(project.paths.repo, f"refs/remotes/origin/{cfg.integration_branch}")
