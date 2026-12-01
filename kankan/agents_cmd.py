@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, Union
 
 from kankan.boardreader import LIVE
 from kankan import build, messages, qapool, seats, worktrees
@@ -19,6 +19,10 @@ from kankan.adapters import WORK_ROLES
 from kankan.config import file_lock
 from kankan.errors import KankanError, Status
 from kankan.tmux import Tmux, sanitize, session_name
+
+if TYPE_CHECKING:
+    from kankan.config import Config, Paths
+    from kankan.project import Project
 
 UP_WAIT_SECONDS = 30
 QA_ROLES = ("questions",)  # the Q&A agent needs only the questions seed (board settings F§21.3)
@@ -44,7 +48,7 @@ def parse_wanted(items: List[str]) -> Tuple[Dict[str, int], Optional[str]]:
     return wanted, qa
 
 
-def registered_args(cfg) -> str:
+def registered_args(cfg: Config) -> str:
     """``<type>=<n> … [qa=<type>]`` for every seat registered in the project (empty when there is none): what
     ``kankan up`` without arguments starts and what ``kankan start`` without a stop record suggests."""
     counts: Dict[str, int] = {}
@@ -61,7 +65,7 @@ def registered_args(cfg) -> str:
     return " ".join([f"{t}={n}" for t, n in sorted(counts.items())] + ([f"qa={qa}"] if qa else []))
 
 
-def start_help(cwd, intro: str) -> str:
+def start_help(cwd: Union[str, Path], intro: str) -> str:
     """``intro``, then what to run to start agents: ``init`` first for an unbound clone, then ``up``/``autostart``
     with the registered seats' counts (placeholders when none is registered)."""
     from kankan.config import Paths, load_config
@@ -79,7 +83,7 @@ def start_help(cwd, intro: str) -> str:
     return "\n".join(lines)
 
 
-def registered_up_args(cwd) -> str:
+def registered_up_args(cwd: Union[str, Path]) -> str:
     """The ``up`` arguments of the seats registered in the clone at ``cwd``; empty when unbound or without seats."""
     from kankan.config import Paths, load_config
     try:
@@ -89,7 +93,7 @@ def registered_up_args(cwd) -> str:
     return registered_args(cfg) if cfg.board_id else ""
 
 
-def _check_collision(project, tmux: Tmux) -> None:
+def _check_collision(project: Project, tmux: Tmux) -> None:
     """Another repository whose sanitized project name is the same would share session names."""
     prefix = f"ai-{sanitize(project.paths.project)}-"
     mine = str(project.paths.repo)
@@ -101,14 +105,14 @@ def _check_collision(project, tmux: Tmux) -> None:
                                   "set \"project_name\" in this clone's <git dir>/kankan/config.json")
 
 
-def _check_qa_list(project) -> None:
+def _check_qa_list(project: Project) -> None:
     cfg = project.reload_config()
     info = project.board.list_info(cfg.qa_list, LIVE) if cfg.qa_list else None
     if info is None or info.closed:
         raise KankanError(Status.CONFIG_ERROR, messages.QA_LIST_UNAVAILABLE)
 
 
-def _register_qa_seat(project, agent_type: str, change: bool = True) -> None:
+def _register_qa_seat(project: Project, agent_type: str, change: bool = True) -> None:
     """The ``Q&A`` list check, then the type change of a Q&A pool of another type (qapool T§29.9: stopped at once and
     removed, its cut-short answers completed) and the registration of ``<type>-qa`` under ``up.lock``, before the
     ``questions`` seed preflight: a start refused for a missing seed leaves the router registered, so
@@ -130,7 +134,7 @@ def supervisor_argv(agent_type: str, seat: Optional[str]) -> List[str]:
     return argv
 
 
-def agent_path(path: Optional[str], paths) -> str:
+def agent_path(path: Optional[str], paths: Paths) -> str:
     """PATH for agents: a private directory holding only a ``kankan`` wrapper for this installation comes first,
     so agents run the launcher's kankan without seeing its interpreter's python, pip or pytest."""
     path = os.environ.get("PATH", "/usr/bin:/bin") if path is None else path
@@ -147,7 +151,7 @@ def agent_path(path: Optional[str], paths) -> str:
     return os.pathsep.join([here] + [p for p in path.split(os.pathsep) if p and p != here])
 
 
-def agent(project, agent_type: str, seat: Optional[str] = None, attach: bool = False,
+def agent(project: Project, agent_type: str, seat: Optional[str] = None, attach: bool = False,
           tmux: Optional[Tmux] = None, preflight: bool = True, qa: bool = False, create: bool = True) -> str:
     """Create a tmux session running the supervisor; the launcher renames it to ai-<project>-<seat>.
 
@@ -187,7 +191,7 @@ def agent(project, agent_type: str, seat: Optional[str] = None, attach: bool = F
     return name
 
 
-def start_member(project, seat: str, tmux: Optional[Tmux] = None) -> str:
+def start_member(project: Project, seat: str, tmux: Optional[Tmux] = None) -> str:
     """qapool T§29.2: start the supervisor of the registered pool member ``seat`` under its exact name in a new tmux
     session (the launcher renames it to ai-<project>-<seat>) and return the session's name at once. It registers
     nothing and runs no preflight (the router's); the launcher occupies only the registered seat, also after its
@@ -204,12 +208,12 @@ def start_member(project, seat: str, tmux: Optional[Tmux] = None) -> str:
     return name
 
 
-def warnings_for(project) -> List[str]:
+def warnings_for(project: Project) -> List[str]:
     return [f"{project.cfg.integration_branch} is checked out in {path}; only kankan moves it: switch that worktree "
             "to one of your branches" for path in worktrees.main_checked_out(project.paths.repo, project.cfg.integration_branch)]
 
 
-def live_counts(project) -> Dict[str, int]:
+def live_counts(project: Project) -> Dict[str, int]:
     cfg = project.reload_config()
     counts: Dict[str, int] = {}
     for name, seat_cfg in cfg.work_seats().items():
@@ -218,7 +222,7 @@ def live_counts(project) -> Dict[str, int]:
     return counts
 
 
-def _wait_started(project, session: str, what: str, started) -> None:
+def _wait_started(project: Project, session: str, what: str, started: Callable[[], bool]) -> None:
     deadline = time.monotonic() + UP_WAIT_SECONDS
     while time.monotonic() < deadline and not started():
         time.sleep(0.3)
@@ -227,7 +231,7 @@ def _wait_started(project, session: str, what: str, started) -> None:
                                                                                seconds=UP_WAIT_SECONDS))
 
 
-def resume_removals(project, tmux: Optional[Tmux] = None, only: Optional[str] = None, strict: bool = False) -> dict:
+def resume_removals(project: Project, tmux: Optional[Tmux] = None, only: Optional[str] = None, strict: bool = False) -> dict[str, Any]:
     """seat T§27.5: the only code restarting or completing seats being removed. A graceful one that is not running and
     has work left is started (existing seat only) and awaited; a graceful one without work, and an immediate one
     (running or not: its confirmed stop is replayed), is completed. The starts happen under ``up.lock``, the
@@ -276,7 +280,7 @@ def resume_removals(project, tmux: Optional[Tmux] = None, only: Optional[str] = 
     return {"acted": acted, "failed": failed}
 
 
-def up(project, wanted: Dict[str, int], tmux: Optional[Tmux] = None, qa: Optional[str] = None) -> List[str]:
+def up(project: Project, wanted: Dict[str, int], tmux: Optional[Tmux] = None, qa: Optional[str] = None) -> List[str]:
     """Start only the missing agents, and the Q&A agent of type ``qa`` if it does not run (replacing a Q&A seat of
     another type); serialized by ``up.lock`` so concurrent calls never over-start. Seats being removed are
     restarted or completed first (seat T§27.5)."""
@@ -294,7 +298,7 @@ def up(project, wanted: Dict[str, int], tmux: Optional[Tmux] = None, qa: Optiona
         from kankan import doctor
         if missing:
             doctor.preflight(missing, project.paths)
-        if qa_missing:
+        if qa_missing and qa is not None:  # qa_missing implies qa
             _register_qa_seat(project, qa, change=False)  # before starting anything
             doctor.preflight([qa], project.paths, roles=QA_ROLES)
         for agent_type, count in wanted.items():
@@ -303,7 +307,7 @@ def up(project, wanted: Dict[str, int], tmux: Optional[Tmux] = None, qa: Optiona
                 started.append(agent(project, agent_type, tmux=tmux, preflight=False))
                 _wait_started(project, started[-1], agent_type,
                               lambda: live_counts(project).get(agent_type, 0) > before)
-        if qa_missing:
+        if qa_missing and qa is not None and qa_seat is not None:  # qa_missing implies both
             qapool.clear_for_start(project)  # qapool T§29.9: cleared just before the router starts
             # registered above: the launcher occupies only the registered router (no second type change)
             started.append(agent(project, qa, tmux=tmux, preflight=False, qa=True, create=False))
@@ -311,11 +315,11 @@ def up(project, wanted: Dict[str, int], tmux: Optional[Tmux] = None, qa: Optiona
     return started
 
 
-def unit_name(project) -> str:
+def unit_name(project: Any) -> str:  # a Project, or anything with its paths (doctor)
     return f"kankan-up@{sanitize(project.paths.project)}.service"
 
 
-def unit_path(project) -> Path:
+def unit_path(project: Any) -> Path:  # as unit_name
     return Path(os.path.expanduser("~")) / ".config" / "systemd" / "user" / unit_name(project)
 
 
@@ -335,7 +339,7 @@ def unit_legacy(text: str) -> bool:
     return match is not None and " -m kankan up " in match.group(0)
 
 
-def unit_content(project, wanted: Dict[str, int], qa: Optional[str] = None) -> str:
+def unit_content(project: Any, wanted: Dict[str, int], qa: Optional[str] = None) -> str:
     args = " ".join([f"{t}={n}" for t, n in wanted.items()] + ([f"qa={qa}"] if qa else []))
     return (f"[Unit]\nDescription=kankan agents for {project.paths.project}\nAfter=network-online.target\n\n"
             f"[Service]\nType=oneshot\nRemainAfterExit=yes\nWorkingDirectory={project.paths.repo}\n"
@@ -349,7 +353,7 @@ def _systemctl(*args: str) -> None:
         raise KankanError(Status.CONFIG_ERROR, f"systemctl --user {' '.join(args)} failed: {proc.stderr.strip()}")
 
 
-def autostart_enable(project, wanted: Dict[str, int], qa: Optional[str] = None) -> List[str]:
+def autostart_enable(project: Project, wanted: Dict[str, int], qa: Optional[str] = None) -> List[str]:
     path = unit_path(project)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(unit_content(project, wanted, qa))
@@ -366,7 +370,7 @@ def autostart_enable(project, wanted: Dict[str, int], qa: Optional[str] = None) 
     return warnings
 
 
-def autostart_disable(project) -> None:
+def autostart_disable(project: Project) -> None:
     path = unit_path(project)
     if path.exists():
         _systemctl("disable", unit_name(project))

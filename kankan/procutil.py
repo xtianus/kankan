@@ -128,7 +128,7 @@ def reap_adopted(own: Set[int]) -> List[int]:
     return _reap(pid for pid in all_pids() if pid not in own and parent_pid(pid) == os.getpid())
 
 
-def agent_tree(agent_pid: int, started: int, *, keep: List[str], own: Set[int]) -> List[tuple]:
+def agent_tree(agent_pid: int, started: Optional[int], *, keep: List[str], own: Set[int]) -> List[tuple]:
     """Snapshot identities in the agent tree and adopted orphans, excluding shared services and owned probes."""
     pids = all_pids()
     parents = {pid: parent_pid(pid) for pid in pids}
@@ -158,7 +158,7 @@ def agent_tree(agent_pid: int, started: int, *, keep: List[str], own: Set[int]) 
             and pid not in ancestors(os.getpid()) and alive(pid, start_time(pid))]
 
 
-def terminate_agent_tree(agent_pid: int, started: int, *, grace: float, keep: List[str], own: Set[int]) -> List[int]:
+def terminate_agent_tree(agent_pid: int, started: Optional[int], *, grace: float, keep: List[str], own: Set[int]) -> List[int]:
     targets = agent_tree(agent_pid, started, keep=keep, own=own)
     _signal_all([pid for pid, _ in targets], signal.SIGTERM)
     deadline = time.monotonic() + grace

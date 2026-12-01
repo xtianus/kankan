@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, BinaryIO, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, BinaryIO, Callable, Dict, Iterator, List, Optional, Tuple, Union
 
 from kankan import clock, messages
 from kankan.errors import KankanError, Status
@@ -61,15 +61,15 @@ class Checklist:
 @dataclass(frozen=True)
 class Response:
     status: int
-    payload: object
+    payload: Any
     response_date: Optional[datetime] = None
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[Any]:
         yield self.status
         yield self.payload
 
 
-def _date(value) -> Optional[datetime]:
+def _date(value: Any) -> Optional[datetime]:
     try:
         result = parsedate_to_datetime(value)
         return result.astimezone(timezone.utc) if result.tzinfo is not None else None
@@ -141,7 +141,7 @@ class Comment:
 class Read:
     """A raw read for the board reader: the undecoded payload (None when the object is gone), the local time taken
     just before the request was first sent, and Trello's ``Date`` header (board reader technical §28.3)."""
-    payload: object
+    payload: Any
     sent_at: float
     response_date: Optional[datetime] = None
 
@@ -183,7 +183,8 @@ class DownloadTooLarge(Exception):
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """Turn every 3xx into an ``HTTPError``: redirects are never followed automatically."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+    def redirect_request(self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any,
+                         newurl: str) -> None:
         return None
 
 
@@ -222,19 +223,20 @@ def _redirect_auth(base_url: str, new_url: str) -> Optional[bool]:
 
 
 class _Transient(Exception):
-    def __init__(self, reason: str, retry_after: Optional[float] = None):
+    def __init__(self, reason: str, retry_after: Optional[float] = None) -> None:
         super().__init__(reason)
-        self.reason = reason
-        self.retry_after = retry_after
+        self.reason: str = reason
+        self.retry_after: Optional[float] = retry_after
 
 
 class _RateBucket:
     """Per-process sliding window: at most ``limit`` requests per ``window`` seconds."""
 
-    def __init__(self, limit: int = 90, window: float = 10.0):
-        self.limit, self.window = limit, window
-        self.times: deque = deque()
-        self.lock = threading.Lock()
+    def __init__(self, limit: int = 90, window: float = 10.0) -> None:
+        self.limit: int = limit
+        self.window: float = window
+        self.times: deque[float] = deque()
+        self.lock: threading.Lock = threading.Lock()
 
     def take(self) -> None:
         while True:
@@ -252,7 +254,7 @@ class _RateBucket:
 _BUCKET = _RateBucket()
 
 
-def _card(data: dict) -> Card:
+def _card(data: dict[str, Any]) -> Card:
     raw_attachments = sorted(data.get("attachments", []), key=lambda a: a.get("pos") or 0)
     items = [_attachment(a) for a in raw_attachments] if all("id" in a for a in raw_attachments) else []
     return Card(id=data["id"], short=data.get("shortLink", ""), board_id=data.get("idBoard", ""),
@@ -263,12 +265,12 @@ def _card(data: dict) -> Card:
                 checklists=[_checklist(c, data["id"]) for c in data.get("checklists", [])], attachment_items=items)
 
 
-def decode_card(payload) -> Optional[Card]:
+def decode_card(payload: Any) -> Optional[Card]:
     """A single-card read (C1) or a board-nested card, as ``TrelloClient.card`` returns it; None when gone."""
     return None if payload is None else _card(payload)
 
 
-def decode_snapshot(data: dict, response_date: Optional[datetime], board_id: str) -> "Snapshot":
+def decode_snapshot(data: Any, response_date: Optional[datetime], board_id: Optional[str]) -> "Snapshot":
     """A nested board read, as ``TrelloClient.snapshot`` returns it."""
     snap = Snapshot(board_id=data.get("id", board_id), desc=data.get("desc", ""), response_date=response_date)
     snap.lists = {l["id"]: _tlist(l) for l in data.get("lists", [])}
@@ -283,27 +285,27 @@ def decode_snapshot(data: dict, response_date: Optional[datetime], board_id: str
     return snap
 
 
-def decode_comment(data: dict) -> "Comment":
+def decode_comment(data: dict[str, Any]) -> "Comment":
     return _comment(data)
 
 
-def comment_order(comment) -> Tuple[str, str]:
+def comment_order(comment: Any) -> Tuple[str, str]:
     """Comments are ordered by their action date (milliseconds), never by ID: Trello's IDs of one second are not in
     creation order (board reader technical §28.3). The ID only breaks a tie of equal dates."""
     return (comment.date, comment.id) if isinstance(comment, Comment) else (comment.get("date", ""), comment["id"])
 
 
-def _valid_closed_row(row) -> bool:
+def _valid_closed_row(row: Any) -> bool:
     return (isinstance(row, dict) and isinstance(row.get("id"), str) and bool(row["id"])
             and isinstance(row.get("idList"), str) and bool(row["idList"]) and isinstance(row.get("idLabels"), list)
             and all(isinstance(label, str) for label in row["idLabels"]))
 
 
-def _checkitem(data: dict) -> CheckItem:
+def _checkitem(data: dict[str, Any]) -> CheckItem:
     return CheckItem(data["id"], data.get("name", ""), data.get("state", "incomplete"), data.get("pos", 0))
 
 
-def _checklist(data: dict, card_id: str = "") -> Checklist:
+def _checklist(data: dict[str, Any], card_id: str = "") -> Checklist:
     return Checklist(data["id"], data.get("idCard", card_id), data.get("name", ""), data.get("pos", 0),
                      sorted((_checkitem(item) for item in data.get("checkItems", [])), key=lambda item: item.pos))
 
@@ -322,15 +324,15 @@ def pos_after(lists: Dict[str, TList], list_id: str) -> Union[str, float]:
     return (ordered[index].pos + ordered[index + 1].pos) / 2
 
 
-def _tlist(data: dict) -> TList:
+def _tlist(data: dict[str, Any]) -> TList:
     return TList(id=data["id"], name=data.get("name", ""), closed=bool(data.get("closed", False)), pos=data.get("pos", 0))
 
 
-def _label(data: dict) -> Label:
+def _label(data: dict[str, Any]) -> Label:
     return Label(id=data["id"], name=data.get("name", ""), color=data.get("color"))
 
 
-def _attachment(data: dict) -> Attachment:
+def _attachment(data: dict[str, Any]) -> Attachment:
     size = data.get("bytes")
     return Attachment(id=data["id"], name=data.get("name") or "", file_name=data.get("fileName") or "",
                       url=data.get("url") or "", bytes=size if isinstance(size, int) and not isinstance(size, bool) else None,
@@ -353,22 +355,22 @@ _CARD_PARAMS = {"attachments": "true", "attachment_fields": CARD_ATTACHMENT_FIEL
 _COMMENT_PARAMS = {"filter": "commentCard", "fields": "idMemberCreator,data,date,type", "memberCreator_fields": "username"}
 
 
-def _comment(data: dict) -> Comment:
+def _comment(data: dict[str, Any]) -> Comment:
     member = data.get("memberCreator") or {}
     inner = data.get("data") or {}
     return Comment(id=data["id"], member_id=data.get("idMemberCreator", ""), username=member.get("username", ""),
                    date=data.get("date", ""), text=inner.get("text", ""), card_id=(inner.get("card") or {}).get("id"))
 
 
-def _reports(kind: str, card: Optional[str] = None, list_: Optional[str] = None):
+def _reports(kind: str, card: Optional[str] = None, list_: Optional[str] = None) -> Callable[[Any], Any]:
     """Report a write method's effect to ``on_write`` after it returns or raises (a raised write may have happened:
     a timeout leaves its outcome uncertain, and an extra mark only costs one more read). ``card``/``list_`` name the
     arguments holding the IDs; kind ``card_or_board`` is ``card`` when the card is known, else ``board``."""
-    def wrap(method):
+    def wrap(method: Any) -> Any:
         signature = inspect.signature(method)
 
         @functools.wraps(method)
-        def reporting(self, *args, **kwargs):
+        def reporting(self: TrelloClient, *args: Any, **kwargs: Any) -> Any:
             try:
                 return method(self, *args, **kwargs)
             finally:
@@ -383,17 +385,17 @@ def _reports(kind: str, card: Optional[str] = None, list_: Optional[str] = None)
 
 class TrelloClient:
     def __init__(self, key: str, token: str, base_url: str = "https://api.trello.com", timeout: float = 5.0,
-                 max_retries: int = 4, budget: float = 15.0):
-        self._auth = f'OAuth oauth_consumer_key="{key}", oauth_token="{token}"'
-        self.base_url = base_url.rstrip("/")
-        self.timeout = timeout
-        self.max_retries = max_retries
-        self.budget = budget
+                 max_retries: int = 4, budget: float = 15.0) -> None:
+        self._auth: str = f'OAuth oauth_consumer_key="{key}", oauth_token="{token}"'
+        self.base_url: str = base_url.rstrip("/")
+        self.timeout: float = timeout
+        self.max_retries: int = max_retries
+        self.budget: float = budget
         self.on_write: Optional[Callable[[WriteEffect], None]] = None  # installed by the board reader
 
     # ------------------------------------------------------------------ transport
-    def _once(self, method: str, path: str, params: Optional[dict], body: Optional[dict],
-              raw: Optional[Tuple[bytes, str]] = None):
+    def _once(self, method: str, path: str, params: Optional[Dict[str, Any]], body: Optional[Dict[str, Any]],
+              raw: Optional[Tuple[bytes, str]] = None) -> Response:
         url = self.base_url + path
         if params:
             url += "?" + urllib.parse.urlencode(params)
@@ -425,8 +427,8 @@ class TrelloClient:
         except ValueError:
             raise KankanError(Status.TRELLO_ERROR, f"{method} {path}: response is not JSON")
 
-    def _request(self, method: str, path: str, params: Optional[dict] = None, body: Optional[dict] = None,
-                 retry: bool = True, ok_codes=(200,), raw: Optional[Tuple[bytes, str]] = None):
+    def _request(self, method: str, path: str, params: Optional[Dict[str, Any]] = None, body: Optional[Dict[str, Any]] = None,
+                 retry: bool = True, ok_codes: Tuple[int, ...] = (200,), raw: Optional[Tuple[bytes, str]] = None) -> Response:
         """Send a request, retrying transient failures (if ``retry``) within the time budget.
 
         Returns ``(status, payload)`` for status codes in ``ok_codes`` or 404/400; maps the
@@ -452,15 +454,15 @@ class TrelloClient:
                 raise KankanError(Status.CONFIG_ERROR, f"Trello refused the credentials ({status}) on {method} {path}")
             return response
 
-    def _ok(self, method: str, path: str, params: Optional[dict] = None, body: Optional[dict] = None, retry: bool = True,
-            raw: Optional[Tuple[bytes, str]] = None):
+    def _ok(self, method: str, path: str, params: Optional[Dict[str, Any]] = None, body: Optional[Dict[str, Any]] = None,
+            retry: bool = True, raw: Optional[Tuple[bytes, str]] = None) -> Any:
         status, payload = self._request(method, path, params, body, retry, raw=raw)
         if status != 200:
             raise KankanError(Status.TRELLO_ERROR, f"Trello {method} {path}: HTTP {status}: {str(payload)[:120]}",
                               {"status": status})
         return payload
 
-    def _write_once(self, do: Callable[[], object], find: Callable[[], object]):
+    def _write_once(self, do: Callable[[], Any], find: Callable[[], Any]) -> Any:
         """Non-idempotent write: never retry blindly; after a transient failure reread first."""
         deadline = clock.monotonic() + self.budget
         attempt = 0
@@ -479,10 +481,10 @@ class TrelloClient:
                 clock.sleep(min(0.5 * 2 ** (attempt - 1), 4.0))
 
     # ------------------------------------------------------------------ reads
-    def me(self) -> dict:
+    def me(self) -> dict[str, Any]:
         return self._ok("GET", "/1/members/me", {"fields": "id,username,fullName"})
 
-    def member(self, username: str) -> Optional[dict]:
+    def member(self, username: str) -> Optional[dict[str, Any]]:
         status, payload = self._request("GET", f"/1/members/{urllib.parse.quote(username)}", {"fields": "id,username"})
         if status in (400, 404):
             return None
@@ -498,7 +500,7 @@ class TrelloClient:
         if not actions:
             return None
         oldest = min(actions, key=lambda a: a["id"])
-        member = oldest.get("memberCreator") or {}
+        member: Any = oldest.get("memberCreator") or {}
         return (oldest.get("idMemberCreator") or member.get("id"), member.get("username", ""))
 
     def board_members(self, board_id: str) -> List[Tuple[str, str, str]]:
@@ -512,10 +514,10 @@ class TrelloClient:
         """(member id, username) of the board's admins."""
         return [(i, u) for i, u, kind in self.board_members(board_id) if kind == "admin"]
 
-    def board(self, short_or_id: str) -> dict:
+    def board(self, short_or_id: str) -> dict[str, Any]:
         return self._ok("GET", f"/1/boards/{urllib.parse.quote(short_or_id)}", {"fields": "id,name,desc,shortLink,url"})
 
-    def _board_read(self, board_id: str) -> Tuple[object, Optional[datetime]]:
+    def _board_read(self, board_id: str) -> Tuple[Any, Optional[datetime]]:
         """The nested board read behind ``snapshot``, with every label when the first page is full."""
         params = {"fields": "name,desc", "lists": "all", "list_fields": "name,closed,pos", "cards": "open",
                   "card_fields": "name,desc,idBoard,idList,pos,idLabels,url,shortLink,closed,dateLastActivity",
@@ -529,7 +531,7 @@ class TrelloClient:
             data = dict(data, labels=self._all_labels(board_id))
         return data, response.response_date
 
-    def board_payload(self, board_id: str) -> object:
+    def board_payload(self, board_id: str) -> Any:
         """The raw payload of ``snapshot``'s read, undecoded and unvalidated, for callers that check each field."""
         return self._board_read(board_id)[0]
 
@@ -583,7 +585,7 @@ class TrelloClient:
         sent_at = time.time()
         return Read(self.me(), sent_at)
 
-    def _comment_pages(self, path: str, since: Optional[str], page_size: int) -> list:
+    def _comment_pages(self, path: str, since: Optional[str], page_size: int) -> list[Any]:
         result, before = [], None
         while True:
             params = dict(_COMMENT_PARAMS, limit=str(page_size))
@@ -634,7 +636,7 @@ class TrelloClient:
             raise KankanError(Status.TRELLO_ERROR, "Trello GET card: a malformed answer")
         return payload["idList"], payload["closed"]
 
-    def _all_labels(self, board_id: str) -> list:
+    def _all_labels(self, board_id: str) -> list[Any]:
         result, before = [], None
         while True:
             params = {"limit": "1000", "fields": "name,color"}
@@ -664,7 +666,7 @@ class TrelloClient:
 
     @_reports("card", card="card_id")
     def create_checklist(self, card_id: str, name: str) -> Checklist:
-        def find():
+        def find() -> Optional[Checklist]:
             card = self.card(card_id)
             return next((c for c in card.checklists if c.name == name), None) if card else None
         return self._write_once(lambda: _checklist(self._ok("POST", f"/1/cards/{card_id}/checklists",
@@ -673,7 +675,7 @@ class TrelloClient:
     @_reports("card_or_board", card="card_id")
     def create_check_item(self, checklist_id: str, name: str, checked: bool, pos: float, *,
                           card_id: Optional[str] = None) -> CheckItem:
-        def find():
+        def find() -> Optional[CheckItem]:
             data = self._ok("GET", f"/1/checklists/{checklist_id}", {"checkItems": "all"})
             return next((_checkitem(item) for item in data.get("checkItems", []) if item["name"] == name), None)
         return self._write_once(lambda: _checkitem(self._ok("POST", f"/1/checklists/{checklist_id}/checkItems",
@@ -769,7 +771,7 @@ class TrelloClient:
         raise KankanError(Status.TRELLO_ERROR, "too many redirects")
 
     @staticmethod
-    def _stream(response, out: BinaryIO, max_bytes: int, deadline: float) -> int:
+    def _stream(response: Any, out: BinaryIO, max_bytes: int, deadline: float) -> int:
         length = response.headers.get("Content-Length")
         expected = int(length) if length and length.strip().isdigit() else None
         if expected is not None and expected > max_bytes:
@@ -806,10 +808,11 @@ class TrelloClient:
 
     # ------------------------------------------------------------------ writes
     @_reports("board")
-    def create_list(self, board_id: str, name: str, pos: Union[str, float] = "bottom", exclude=()) -> TList:
+    def create_list(self, board_id: str, name: str, pos: Union[str, float] = "bottom",
+                    exclude: Tuple[str, ...] = ()) -> TList:
         """``pos``: ``top``, ``bottom`` or a number; ``exclude``: IDs of lists that existed before this call, never
         taken for the one it creates."""
-        def find():
+        def find() -> Optional[TList]:
             board = self._ok("GET", f"/1/boards/{board_id}", {"lists": "open", "list_fields": "name,closed,pos", "fields": "id"})
             matches = [l for l in board.get("lists", []) if l["name"] == name and not l.get("closed") and l["id"] not in exclude]
             return _tlist(matches[-1]) if matches else None
@@ -847,7 +850,7 @@ class TrelloClient:
 
     @_reports("board")
     def create_label(self, board_id: str, name: str, color: Optional[str]) -> Label:
-        def find():
+        def find() -> Optional[Label]:
             labels = self._ok("GET", f"/1/boards/{board_id}/labels", {"limit": "1000", "fields": "name,color"})
             matches = [l for l in labels if l["name"] == name]
             return _label(matches[0]) if matches else None
@@ -869,7 +872,7 @@ class TrelloClient:
         """Comment ending with the op-id marker; after a timeout an existing marker means success."""
         full = comment_text(text, op_id)
 
-        def find():
+        def find() -> Optional[Comment]:
             for comment in reversed(self.comments(card_id)):
                 if comment.text.rstrip().endswith(marker(op_id)) and (member_id is None or comment.member_id == member_id):
                     return comment

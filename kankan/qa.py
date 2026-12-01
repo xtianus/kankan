@@ -14,16 +14,23 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, Iterator, List, Optional, Set, Tuple, TypeGuard
 
-from kankan.boardreader import LIVE
+from kankan.boardreader import LIVE, Freshness
 from kankan import attachments, auditlog, clock, deps, faults, gitutil, messages, notify, worktrees
 from kankan.cards import CardMeta, Phase, no_description, parse_refs
 from kankan.config import Paths, atomic_write_json, project_lock, read_json
 from kankan.errors import KankanError, Status
-from kankan.refstore import CARD_PREFIX, Create, Delete, RefValue, Update, Verify, card_ref, seat_ref
+from kankan.refstore import CARD_PREFIX, Create, Delete, Op, RefValue, Update, Verify, card_ref, seat_ref
 from kankan.seatstate import load_state, update_state
 from kankan.trello import MARKER_PREFIX, Card, Comment, Snapshot
+
+if TYPE_CHECKING:
+    from kankan.adapters import ModelEffort
+    from kankan.seats import Lease
+    from kankan.seatstate import SeatState
+    from kankan.config import Config
+    from kankan.project import Project
 
 # A conversation ID is lowercase hex (e.g. ``uuid.uuid4().hex[:16]``): it names a directory and is part of
 # the comment markers ``kankan:qa-<conversation>-<turn>-<i>``, so it never contains a separator.
@@ -62,7 +69,7 @@ def record_remove(paths: Paths, card_id: str) -> None:
 
 # ---------------------------------------------------------------------- conversation directories (T§22.5)
 
-def valid_conversation(conversation) -> bool:
+def valid_conversation(conversation: Any) -> TypeGuard[str]:
     return isinstance(conversation, str) and _CONVERSATION.fullmatch(conversation) is not None
 
 
@@ -80,7 +87,7 @@ def conversation_dir(paths: Paths, conversation: str) -> Path:
 class LockBusy(KankanError):
     """The conversation lock was not taken in time: another operation of the conversation holds it."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path) -> None:
         super().__init__(Status.INTERNAL_ERROR, messages.QA_LOCK_TIMEOUT.format(path=path))
 
 
@@ -191,7 +198,7 @@ def discard_conversation(paths: Paths, conversation: str) -> bool:
     return False
 
 
-def read_turn(paths: Paths, conversation: str) -> Optional[dict]:
+def read_turn(paths: Paths, conversation: str) -> Optional[dict[str, Any]]:
     """The current turn of a conversation (``turn.json``), or None before the first turn."""
     return read_json(conversation_dir(paths, conversation) / "turn.json", None)
 
@@ -212,14 +219,14 @@ class Inputs:
     attachments: List[str] = field(default_factory=list)
     dates: Dict[str, str] = field(default_factory=dict, compare=False)
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         data: Dict[str, Any] = {"comments": list(self.comments), "attachments": list(self.attachments)}
         if self.dates:
             data["dates"] = dict(self.dates)
         return data
 
     @classmethod
-    def from_dict(cls, data: Optional[dict]) -> "Inputs":
+    def from_dict(cls, data: Optional[dict[str, Any]]) -> "Inputs":
         data = data or {}
         dates = data.get("dates")
         return cls(list(data.get("comments") or []), list(data.get("attachments") or []),
@@ -232,7 +239,7 @@ CHUNK_PREFIX = re.compile(r"^([0-9]+)/([0-9]+)\n\n")  # "k/n" before each part o
 QA_MARKER = re.compile("`" + re.escape(MARKER_PREFIX) + r"(q[ah])-([0-9a-f]{8,64})-([0-9a-f]+)-([0-9]+)`")
 
 
-def by_date(comment: Comment):
+def by_date(comment: Comment) -> Tuple[datetime, int, str]:
     """Sort key of comments by Trello date (an unreadable date first), then ID."""
     return (_when(comment.date) or _FLOOR, len(comment.id), comment.id)
 
@@ -244,12 +251,12 @@ def input_comments(comments: List[Comment], members: Set[str]) -> List[Comment]:
     return [c for c in sorted(comments, key=by_date) if c.member_id in members and marker not in c.text]
 
 
-def input_attachments(items: list, members: Set[str]) -> list:
+def input_attachments(items: list[Any], members: Set[str]) -> list[Any]:
     """The card attachments that can reach the agent: by ``members``, without dependency attachments."""
     return [a for a in items if a.member_id in members and not deps.attachment_short(a.url)]
 
 
-def candidates(project, card: Card, comments: List[Comment], fresh=None) -> Inputs:
+def candidates(project: Project, card: Card, comments: List[Comment], fresh: Optional[Freshness] = None) -> Inputs:
     """The items that can reach the agent: comments and attachments by board members other than kankan's
     account (``notify.input_members``), without comments carrying any kankan marker and without dependency
     attachments (``task`` does not list them). ``card`` comes from ``board.card`` (``attachment_items``). Comments
@@ -262,11 +269,11 @@ def candidates(project, card: Card, comments: List[Comment], fresh=None) -> Inpu
 
 def _dated(comment_ids: List[str], dates: Optional[Dict[str, str]]) -> bool:
     """Every one of ``comment_ids`` has a readable date: they are compared by date, otherwise by ID."""
-    return bool(dates) and all(_when(dates.get(c) or "") is not None for c in comment_ids)
+    return dates is not None and bool(dates) and all(_when(dates.get(c) or "") is not None for c in comment_ids)
 
 
-def _order(comment_id: str, dates: Optional[Dict[str, str]], dated: bool):
-    if dated:
+def _order(comment_id: str, dates: Optional[Dict[str, str]], dated: bool) -> Tuple[Any, ...]:
+    if dated and dates is not None:  # dated implies dates
         return (_when(dates[comment_id]), len(comment_id), comment_id)
     return (len(comment_id), comment_id)  # files of earlier versions: Trello action IDs grow with time
 
@@ -279,7 +286,7 @@ def _comment_covered(comment_id: str, covered_comment: Optional[str], dates: Opt
     return _order(comment_id, dates, dated) <= _order(covered_comment, dates, dated)
 
 
-def uncovered(cands: Inputs, covered: Optional[dict]) -> Inputs:
+def uncovered(cands: Inputs, covered: Optional[dict[str, Any]]) -> Inputs:
     """The candidates not covered, with the dates of those and of the covered comment."""
     covered = covered or {}
     seen = set(covered.get("attachments") or [])
@@ -289,7 +296,7 @@ def uncovered(cands: Inputs, covered: Optional[dict]) -> Inputs:
                   {c: cands.dates[c] for c in named if c in cands.dates})
 
 
-def to_deliver(cands: Inputs, covered: Optional[dict], delivered: Inputs) -> Optional[Inputs]:
+def to_deliver(cands: Inputs, covered: Optional[dict[str, Any]], delivered: Inputs) -> Optional[Inputs]:
     """None when every candidate is covered by the ref's ``covered`` or was delivered in this launcher run;
     otherwise every uncovered candidate, so the inputs of a failed turn come again with the follow-up."""
     pending = uncovered(cands, covered)
@@ -308,7 +315,7 @@ def newest(comment_ids: List[str], dates: Optional[Dict[str, str]] = None) -> Op
     return max(comment_ids, key=lambda c: _order(c, dates, dated))
 
 
-def coverage(previous: Optional[dict], inputs: Inputs, context: Optional[Inputs] = None) -> dict:
+def coverage(previous: Optional[dict[str, Any]], inputs: Inputs, context: Optional[Inputs] = None) -> dict[str, Any]:
     """The ``covered`` value after an answer: the newest comment (by the dates the inputs carry) among the turn's
     inputs, its context and the previous ``covered``, and the union of the attachments."""
     previous = previous or {}
@@ -320,7 +327,7 @@ def coverage(previous: Optional[dict], inputs: Inputs, context: Optional[Inputs]
     return {"comment": newest(comments, {**context.dates, **inputs.dates}), "attachments": sorted(seen)}
 
 
-def effective_covered(ref_covered: Optional[dict], turn: Optional[dict]) -> Optional[dict]:
+def effective_covered(ref_covered: Optional[dict[str, Any]], turn: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
     """What ``to_deliver`` treats as covered: the ref's ``covered`` once an answer completed; before that the
     first turn's context saved in ``turn.json`` (the old thread of a re-taken card), else None."""
     if ref_covered:
@@ -348,7 +355,7 @@ def _complete(comment: Comment) -> bool:
     return match is None or match.group(1) == match.group(2)
 
 
-def first_turn(project, card: Card, comments: List[Comment]) -> Tuple[Inputs, Inputs, bool]:
+def first_turn(project: Project, card: Card, comments: List[Comment]) -> Tuple[Inputs, Inputs, bool]:
     """``(inputs, context, answered)`` of a new conversation's first turn. When an earlier conversation answered
     the card (a comment by kankan's account carrying an answer or handoff marker), the inputs are the candidates
     dated after the latest such comment by Trello's dates, never the local clock (an unreadable date counts as
@@ -384,7 +391,7 @@ def first_turn(project, card: Card, comments: List[Comment]) -> Tuple[Inputs, In
     return inputs, context, _complete(latest)
 
 
-def record_covered(project, lease, task: dict, context: Inputs) -> None:
+def record_covered(project: Project, lease: Lease, task: dict[str, Any], context: Inputs) -> None:
     """seat T§27.8: a conversation started without a prompt records its old thread as covered, as an answer would,
     so later follow-ups are the only new inputs. ``NOT_OWNER`` when the conversation is no longer the seat's."""
     conversation = task["conversation"]
@@ -412,7 +419,7 @@ def claimable(value: Optional[RefValue]) -> bool:
     return value.meta.get("phase") == Phase.PARKED.value and not value.meta.get("from_list")
 
 
-def eligible(project, snap: Snapshot, refs: Dict[str, RefValue]) -> Optional[Card]:
+def eligible(project: Project, snap: Snapshot, refs: Dict[str, RefValue]) -> Optional[Card]:
     """The top open card of ``Q&A`` without ``HOLD`` whose ref is absent or a finished ``parked``; card links
     (dependencies) are ignored (questions F§22.2). A card whose ref is malformed (left out of ``refs`` by
     ``workflow.card_refs``, or given as a ``KankanError``) is skipped: ``reconcile`` reports it, and the cards
@@ -430,23 +437,23 @@ def eligible(project, snap: Snapshot, refs: Dict[str, RefValue]) -> Optional[Car
     return None
 
 
-def card_state(project, card_id: str, fresh=None) -> Optional[Card]:
+def card_state(project: Project, card_id: str, fresh: Optional[Freshness] = None) -> Optional[Card]:
     """One card (C1, with the attachment fields), live unless ``fresh`` allows older data; None when deleted."""
     return project.board.card(card_id, fresh or LIVE)
 
 
-def active_ended(cfg, card: Optional[Card]) -> bool:
+def active_ended(cfg: Config, card: Optional[Card]) -> bool:
     """The conversation of ``card`` is over: deleted, archived, out of ``Q&A`` or on ``HOLD`` (questions F§22.3.6)."""
     return card is None or card.closed or not cfg.qa_list or card.list_id != cfg.qa_list \
         or cfg.label_hold in card.label_ids
 
 
-def ours(value: Optional[RefValue], seat: str, conversation: Optional[str]) -> bool:
+def ours(value: Optional[RefValue], seat: str, conversation: Optional[str]) -> TypeGuard[RefValue]:
     return value is not None and value.meta.get("phase") == Phase.QA.value and value.meta.get("owner") == seat \
         and conversation is not None and value.meta.get("conversation") == conversation
 
 
-def handed_off(value: Optional[RefValue], conversation: Optional[str], posted: Optional[list] = None) -> bool:
+def handed_off(value: Optional[RefValue], conversation: Optional[str], posted: Optional[list[Any]] = None) -> bool:
     """The handoff transition of ``conversation`` happened: the ref is ``parked`` by a handoff carrying its summary
     comments, or since claimed for implementation (``impl``). With ``posted``, the summary must be those comments."""
     return value is not None and value.meta.get("phase") in (Phase.PARKED.value, Phase.IMPL.value) \
@@ -455,13 +462,13 @@ def handed_off(value: Optional[RefValue], conversation: Optional[str], posted: O
         and bool(value.meta.get("handoff")) and (posted is None or value.meta.get("handoff") == posted)
 
 
-def check_seat(project, lease) -> None:
+def check_seat(project: Project, lease: Lease) -> None:
     current = project.refs.read(seat_ref(lease.seat))
     if current is None or current.oid != lease.seat_oid:
         raise KankanError(Status.NOT_OWNER, messages.SEAT_NOT_HELD.format(seat=lease.seat))
 
 
-def _integration_tip(project) -> str:
+def _integration_tip(project: Project) -> str:
     tip = gitutil.rev(project.paths.repo, f"refs/heads/{project.cfg.integration_branch}")
     if tip is None:
         raise KankanError(Status.INTERNAL_ERROR,
@@ -469,14 +476,14 @@ def _integration_tip(project) -> str:
     return tip
 
 
-def _store(project, lease, card_id: str, short: str, conversation: str, pair, base: str, reflog: int,
-           turn: Optional[str] = None) -> dict:
+def _store(project: Project, lease: Lease, card_id: str, short: str, conversation: Optional[str], pair: Optional[ModelEffort],
+           base: str, reflog: int, turn: Optional[str] = None) -> Dict[str, Any]:
     task = {"id": uuid.uuid4().hex[:12], "kind": "qa", "card": card_id, "short": short,
             "conversation": conversation, "turn": turn, "role": "questions",
             "model": pair.model if pair else None, "effort": pair.effort if pair else None,
             "base": base, "reflog": reflog, "ended": False}
 
-    def store(state):
+    def store(state: SeatState) -> None:
         state.task = task
         state.signal = None
     update_state(project.paths, lease.seat, store)
@@ -484,7 +491,7 @@ def _store(project, lease, card_id: str, short: str, conversation: str, pair, ba
     return task
 
 
-def claim(project, lease, card: Card, pair) -> Optional[dict]:
+def claim(project: Project, lease: Lease, card: Card, pair: Optional[ModelEffort]) -> Optional[Dict[str, Any]]:
     """Claim a ``Q&A`` card for the seat (none/finished ``parked`` → ``qa``) and store the seat task.
 
     Under the project lock: one card read (still in ``Q&A``, open, no ``HOLD``), the ``qa.json`` entry, then
@@ -502,7 +509,7 @@ def claim(project, lease, card: Card, pair) -> Optional[dict]:
             project.log("qa_claim_skipped", card=card.id, reason="the seat is being removed")
             return None
         fresh = project.board.card(card.id, LIVE)
-        if active_ended(cfg, fresh):
+        if fresh is None or active_ended(cfg, fresh):
             project.log("qa_claim_skipped", card=card.id, reason="card left Q&A, closed or on HOLD")
             return None
         try:
@@ -510,7 +517,7 @@ def claim(project, lease, card: Card, pair) -> Optional[dict]:
         except KankanError as err:  # a malformed ref: reconcile reports it
             project.log("qa_claim_skipped", card=card.id, reason=err.message)
             return None
-        if not claimable(current):
+        if current is not None and not claimable(current):
             project.log("qa_claim_skipped", card=card.id, reason=f"ref in phase {current.meta.get('phase')}")
             return None
         from kankan import qapool  # qapool imports this module
@@ -522,7 +529,7 @@ def claim(project, lease, card: Card, pair) -> Optional[dict]:
                         session=lease.session, target_list=cfg.qa_list, conversation=conversation)
         oid = project.refs.write_blob(meta.to_dict())
         record_add(project.paths, card.id)  # T§22.2: before the claim's transaction
-        ops = [Verify(seat_ref(lease.seat), lease.seat_oid),
+        ops: List[Op] = [Verify(seat_ref(lease.seat), lease.seat_oid),
                Update(ref, oid, current.oid) if current is not None else Create(ref, oid)]
         if not project.refs.transaction(ops):
             check_seat(project, lease)
@@ -539,7 +546,7 @@ def claim(project, lease, card: Card, pair) -> Optional[dict]:
     return _store(project, lease, card.id, meta.short, conversation, pair, base, reflog)
 
 
-def take_over(project, lease, value: RefValue, pair) -> dict:
+def take_over(project: Project, lease: Lease, value: RefValue, pair: Optional[ModelEffort]) -> Dict[str, Any]:
     """Take up the seat's active conversation (``value``, phase ``qa``) after a restart or a seat replacement,
     with a new task ID and ``pair``. The base commit and reflog length of a task of the same conversation are
     kept; without them the seat resets its own worktree first."""
@@ -561,7 +568,7 @@ def take_over(project, lease, value: RefValue, pair) -> dict:
 
 # ---------------------------------------------------------------------- turns (T§22.4–T§22.5)
 
-def drop_orphan(project, card_id: str, conversation: str) -> None:
+def drop_orphan(project: Project, card_id: str, conversation: str) -> None:
     """Delete a conversation directory re-created by a lock taken after the end (no ref names it)."""
     current = project.refs.read(card_ref(card_id))
     if current is None or current.meta.get("conversation") != conversation:
@@ -569,7 +576,7 @@ def drop_orphan(project, card_id: str, conversation: str) -> None:
 
 
 @contextlib.contextmanager
-def card_conversation_lock(project, card_id: str, conversation: str, timeout: float) -> Iterator[None]:
+def card_conversation_lock(project: Project, card_id: str, conversation: str, timeout: float) -> Iterator[None]:
     """``conversation_lock`` for an operation on the conversation of ``card_id``. On release it deletes the
     directory when no ref names the conversation any more: an end while the lock was held could not delete it
     (``discard_conversation`` only tries the lock), and the operation may have re-created files in it."""
@@ -583,7 +590,7 @@ def card_conversation_lock(project, card_id: str, conversation: str, timeout: fl
                 project.log("qa_drop_orphan_failed", card=card_id, conversation=conversation, error=err.message)
 
 
-def start_turn(project, lease, task: dict, inputs: Inputs, context: Optional[Inputs] = None) -> str:
+def start_turn(project: Project, lease: Lease, task: dict[str, Any], inputs: Inputs, context: Optional[Inputs] = None) -> str:
     """Start a turn: under the conversation lock, re-validate the ref and the seat, write ``turn.json`` (token,
     inputs, the first turn's context, the launcher run), then the seat task's ``turn``. The caller writes the
     prompt only afterwards. Raises ``NOT_OWNER`` when the conversation ended or the task was replaced."""
@@ -608,7 +615,7 @@ def start_turn(project, lease, task: dict, inputs: Inputs, context: Optional[Inp
         atomic_write_json(conversation_dir(project.paths, conversation) / "turn.json", data)
         faults.point("qa_after_turn_saved")
 
-        def set_turn(state) -> bool:
+        def set_turn(state: SeatState) -> bool:
             if state.task and state.task.get("id") == task["id"] and not state.task.get("ended"):
                 state.task["turn"] = token
                 return True
@@ -622,7 +629,7 @@ def start_turn(project, lease, task: dict, inputs: Inputs, context: Optional[Inp
 
 # ---------------------------------------------------------------------- handoff (T§22.3, T§22.6)
 
-def handoff_transition(project, lease, task: dict, comment_ids: List[str]) -> None:
+def handoff_transition(project: Project, lease: Lease, task: dict[str, Any], comment_ids: List[str]) -> None:
     """``qa`` → ``parked`` (``cause: handoff``) and the move to the bottom of ``Backlog``, in one project lock
     hold: one card read (still in ``Q&A``, open, no ``HOLD``, else ``NOT_OWNER``), the blob with ``from_list``
     and ``pos: bottom``, the transaction verifying the seat ref and the ``qa`` ref, the move with its
@@ -662,7 +669,7 @@ def handoff_transition(project, lease, task: dict, comment_ids: List[str]) -> No
 
 # ---------------------------------------------------------------------- end (T§22.3)
 
-def _discard_card_files(project, short: str, conversation: Optional[str]) -> None:
+def _discard_card_files(project: Project, short: str, conversation: Optional[str]) -> None:
     """The attachment and conversation directories of an ended conversation (best effort, under the project
     lock with the ref gone; the attachment and conversation locks are only tried)."""
     if short:
@@ -671,14 +678,14 @@ def _discard_card_files(project, short: str, conversation: Optional[str]) -> Non
         discard_conversation(project.paths, conversation)
 
 
-def _mark_ended(project, seat: str, match) -> None:
-    def mark(state):
+def _mark_ended(project: Project, seat: str, match: Callable[..., bool]) -> None:
+    def mark(state: SeatState) -> None:
         if state.task and match(state.task):
             state.task["ended"] = True
     update_state(project.paths, seat, mark)
 
 
-def end(project, lease, task: dict, *, handed_off: bool = False) -> bool:
+def end(project: Project, lease: Lease, task: dict[str, Any], *, handed_off: bool = False) -> bool:
     """End the seat's conversation: delete its ``qa`` ref in a transaction verifying the seat ref (so a command
     of a turn still running gets ``not_owner``), delete the card's attachment directory and the conversation
     directory, and mark the seat task ``ended``. After ``handoff`` (``handed_off``) the ref is already
@@ -704,13 +711,13 @@ def end(project, lease, task: dict, *, handed_off: bool = False) -> bool:
     return ended
 
 
-def _owned(project, seat: str) -> List[RefValue]:
+def _owned(project: Project, seat: str) -> List[RefValue]:
     """The well-formed ``qa`` refs owned by ``seat``."""
     return [value for value in parse_refs(project).values() if isinstance(value, RefValue)
             and value.meta.get("phase") == Phase.QA.value and value.meta.get("owner") == seat]
 
 
-def _read_owned(project, card_id: str, seat: str) -> Optional[RefValue]:
+def _read_owned(project: Project, card_id: str, seat: str) -> Optional[RefValue]:
     try:
         value = project.refs.read(card_ref(card_id))
     except KankanError:  # malformed meanwhile: reconcile reports it
@@ -720,7 +727,7 @@ def _read_owned(project, card_id: str, seat: str) -> Optional[RefValue]:
     return value
 
 
-def end_admin(project, seat: str) -> bool:
+def end_admin(project: Project, seat: str) -> bool:
     """End the conversations held by a free seat (``seat remove``): for each ``qa`` ref it owns, one project lock
     hold deletes the ref in a transaction verifying that the seat has no seat ref, then the card's directories.
     Nothing is ended while the seat ref exists (the seat runs or is dead: ``seat recover`` frees it)."""
@@ -741,7 +748,7 @@ def end_admin(project, seat: str) -> bool:
 
 # ---------------------------------------------------------------------- Q&A lifecycle lock
 
-def lifecycle_lock(paths: Paths):
+def lifecycle_lock(paths: Paths) -> ContextManager[None]:
     """The Q&A lifecycle lock (``qa-lifecycle.lock``): the routing choice, the stopping mark, the router's start and
     ``seat remove <type>-qa``. Lock order (qapool T§29.4): seat-removal lock → ``up.lock`` → lifecycle lock → pool lock
     → conversation lock → project lock → seat-state lock → answer-record lock; nothing takes ``up.lock`` while

@@ -9,11 +9,14 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Optional, Union
+from typing import TYPE_CHECKING, Any, Optional, Union
 
 from kankan import messages
 from kankan.adapters import ROLES, WORK_ROLES, Adapter, ModelEffort, adapter_types, combinations, load_adapter
-from kankan.trello import SettingsRead
+from kankan.trello import Card, SettingsRead
+
+if TYPE_CHECKING:
+    from kankan.config import Paths
 
 SettingValue = Union[str, int, dict[str, ModelEffort]]
 
@@ -23,7 +26,7 @@ class SettingSpec:
     kind: str
     help: str = ''
     default: object = None
-    allowed: list = field(default_factory=list)
+    allowed: list[Any] = field(default_factory=list)
     minimum: Optional[int] = None
     maximum: Optional[int] = None
     adapters: dict[str, Adapter] = field(default_factory=dict)
@@ -49,19 +52,19 @@ class CheckRequest:
 
 @dataclass
 class SettingsState:
-    settings: dict = field(default_factory=dict)
-    cards: dict = field(default_factory=dict)
-    pending: list = field(default_factory=list)
+    settings: dict[str, Any] = field(default_factory=dict)
+    cards: dict[str, Any] = field(default_factory=dict)
+    pending: list[dict[str, Any]] = field(default_factory=list)
     last_date: Optional[str] = None
     last_fast_read: Optional[float] = None
-    construction: dict = field(default_factory=dict)
+    construction: dict[str, dict[str, Any]] = field(default_factory=dict)
     list_available: bool = True
 
-    def to_dict(self):
+    def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
 
     @classmethod
-    def from_dict(cls, value):
+    def from_dict(cls, value: Any) -> SettingsState:
         if not isinstance(value, dict):
             raise ValueError('settings state must be an object')
         state = cls(**{k: v for k, v in value.items() if k in {f.name for f in dataclasses.fields(cls)}})
@@ -113,7 +116,7 @@ from kankan.cardsections import INSTRUCTIONS_TITLE  # noqa: E402
 INSTRUCTIONS_KEY = "instructions"
 
 
-def roles(paths) -> tuple[str, ...]:
+def roles(paths: Paths) -> tuple[str, ...]:
     """The active roles (seeds, preflight, setting cards created, probes): ``questions`` only while a ``qa`` seat is
     registered in the project configuration. The evaluation uses ``ROLES``, so removing the Q&A seat never turns
     the ``questions`` card into an unknown setting. An unreadable configuration counts as no ``qa`` seat, and is
@@ -145,11 +148,11 @@ def title(key: str, spec: Optional[SettingSpec] = None) -> str:
     return (spec.title if spec is not None else '') or ROLE_TITLES.get(key, key)
 
 
-def fingerprint(value) -> str:
+def fingerprint(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, default=str, separators=(',', ':')).encode()).hexdigest()[:24]
 
 
-def activity(value) -> Optional[datetime]:
+def activity(value: Any) -> Optional[datetime]:
     try:
         parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
         return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
@@ -157,7 +160,7 @@ def activity(value) -> Optional[datetime]:
         return None
 
 
-def encode(value):
+def encode(value: Any) -> Any:
     if isinstance(value, ModelEffort):
         return value.to_dict()
     if isinstance(value, dict):
@@ -165,14 +168,14 @@ def encode(value):
     return value
 
 
-def display(value) -> str:
+def display(value: Any) -> str:
     if isinstance(value, dict):
         return ', '.join(f'{agent_type} {pair.model}/{pair.effort}' for agent_type, pair in value.items())
     return str(value)
 
 
-def _values(state, specs):
-    values = {}
+def _values(state: SettingsState, specs: dict[str, SettingSpec]) -> dict[str, Any]:
+    values: dict[str, Any] = {}
     for key, spec in specs.items():
         stored = state.settings.get(key, {}).get('value')
         if spec.kind == 'description':
@@ -186,12 +189,12 @@ def _values(state, specs):
     return values
 
 
-def _inputs(card, kind=None):
+def _inputs(card: Card, kind: Optional[str] = None) -> list[Any]:
     return [card.id, card.name, card.desc if kind != 'checklist' else '', [[c.name, c.pos, [[i.name, i.state, i.pos] for i in sorted(c.items, key=lambda i: i.pos)]]
                                           for c in sorted(card.checklists, key=lambda c: c.pos)]]
 
 
-def _schema(spec):
+def _schema(spec: SettingSpec) -> list[Any]:
     return [spec.kind, spec.default, spec.allowed, spec.minimum, spec.maximum,
             [[name, [pair.name for pair in combinations(adapter)]] for name, adapter in spec.adapters.items()]]
 
@@ -200,7 +203,7 @@ def item_name(value: str) -> str:
     return re.sub(r'\s+', '', value)
 
 
-def _validate(card, spec):
+def _validate(card: Card, spec: SettingSpec) -> tuple[Any, list[str], bool]:
     if spec.kind == 'description':
         text = card.desc.strip()
         if not text:
@@ -217,8 +220,9 @@ def _validate(card, spec):
             return value, [], False
         except ValueError:
             return None, [f'`{text}` is not a valid bounded integer'], False
-    problems, value = [], {}
-    groups = {}
+    problems: list[str] = []
+    chosen: dict[str, ModelEffort] = {}
+    groups: dict[str, list[Any]] = {}
     for checklist in card.checklists:
         groups.setdefault(checklist.name, []).append(checklist)
     for name in groups:
@@ -238,8 +242,8 @@ def _validate(card, spec):
         if pair is None:
             problems.append(f'{name}: unknown ticked combination `{selected[0].name}`')
         else:
-            value[name] = pair
-    return value, problems, False
+            chosen[name] = pair
+    return chosen, problems, False
 
 
 def evaluate(cards: SettingsRead, state: SettingsState, schema: dict[str, SettingSpec]) -> Evaluation:
@@ -248,7 +252,7 @@ def evaluate(cards: SettingsRead, state: SettingsState, schema: dict[str, Settin
     actions: list[Any]
     values, actions = _values(state, schema), []
 
-    def result():
+    def result() -> Evaluation:
         checks = [CheckRequest(key, name, pair, state.settings.get(key, {}).get('revision', 0))
                   for key, value in values.items() if isinstance(value, dict) for name, pair in value.items() if name in schema[key].adapters]
         return Evaluation(values, state, actions, checks)
@@ -289,7 +293,7 @@ def evaluate(cards: SettingsRead, state: SettingsState, schema: dict[str, Settin
             if old_key:
                 unsettled.add(old_key)
 
-    def action(kind, card_id, record, text=''):
+    def action(kind: str, card_id: str, record: dict[str, Any], text: str = '') -> None:
         revision = record.get('revision', 0)
         ident = fingerprint([card_id, record.get('fingerprint'), revision, kind, text])
         entry = SettingsAction(ident, kind, card_id, revision, text)
@@ -297,7 +301,8 @@ def evaluate(cards: SettingsRead, state: SettingsState, schema: dict[str, Settin
             state.pending.append(dataclasses.asdict(entry))
             actions.append(entry)
 
-    def card_error(card, key, problems, fp, revision, feedback=None):
+    def card_error(card: Card, key: str, problems: list[str], fp: Optional[str], revision: int,
+                   feedback: Optional[str] = None) -> None:
         record = state.cards.setdefault(card.id, {})
         was_invalid = record.get('invalid', False)
         old_fp = record.get('fingerprint')
@@ -362,17 +367,17 @@ def evaluate(cards: SettingsRead, state: SettingsState, schema: dict[str, Settin
     if (help_cards or INSTRUCTIONS_KEY in state.settings) and INSTRUCTIONS_TITLE not in unsettled_names:
         record = state.settings.setdefault(INSTRUCTIONS_KEY, {})
         # An empty group is recorded too, so a card renamed away and back is evaluated again.
-        fp = fingerprint(sorted(c.id for c in help_cards)) if help_cards else None
+        help_fp = fingerprint(sorted(c.id for c in help_cards)) if help_cards else None
         stale_role = any(state.cards.get(c.id, {}).get('key') != INSTRUCTIONS_KEY for c in help_cards)
         if not help_cards:
             record.update(fingerprint=None, invalid=False)
-        elif record.get('fingerprint') != fp or stale_role:
+        elif record.get('fingerprint') != help_fp or stale_role:
             revision = record.get('revision', 0) + 1
-            record.update(fingerprint=fp, revision=revision, invalid=len(help_cards) > 1)
+            record.update(fingerprint=help_fp, revision=revision, invalid=len(help_cards) > 1)
             for help_card in help_cards:
                 state.cards.setdefault(help_card.id, {})['probes'] = {}
                 problems = [messages.SETTINGS_DUPLICATE.format(name=INSTRUCTIONS_TITLE)] if len(help_cards) > 1 else []
-                card_error(help_card, INSTRUCTIONS_KEY, problems, fp, revision)
+                card_error(help_card, INSTRUCTIONS_KEY, problems, help_fp, revision)
     for name, matches in unknown.items():
         if name in unsettled_names:
             continue
@@ -392,7 +397,7 @@ def evaluate(cards: SettingsRead, state: SettingsState, schema: dict[str, Settin
     return result()
 
 
-def load(paths) -> SettingsState:
+def load(paths: Paths) -> SettingsState:
     from kankan.config import read_json
     try:
         return SettingsState.from_dict(read_json(paths.kankan_dir / 'board-settings.json', {}))
@@ -400,6 +405,7 @@ def load(paths) -> SettingsState:
         return SettingsState()
 
 
-def effective(paths, key: str) -> SettingValue:
+def effective(paths: Paths, key: str) -> dict[str, ModelEffort]:
+    """The effective value of the role key: agent type → model/effort."""
     adapters = {name: load_adapter(paths, name, read_only=True) for name in adapter_types(paths)}
     return _values(load(paths), schema(adapters, ROLES))[key]

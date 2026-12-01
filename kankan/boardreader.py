@@ -16,12 +16,12 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from kankan.config import atomic_write_json, file_lock
 from kankan.errors import KankanError, Status
-from kankan.trello import (Card, Comment, Read, SettingsRead, Snapshot, TList, WriteEffect, decode_card, decode_comment,
-                           decode_snapshot)
+from kankan.trello import (Card, Comment, Read, SettingsRead, Snapshot, TList, TrelloClient, WriteEffect, decode_card,
+                           decode_comment, decode_snapshot)
 
 FORMAT = 1
 STORE_LOCK = "board-store.lock"
@@ -48,7 +48,7 @@ class Freshness:
         return self.age is None or self.age <= 0
 
     def not_before(self, called_at: float) -> float:
-        return called_at if self.live else called_at - self.age
+        return called_at if self.live or self.age is None else called_at - self.age  # live when age is None
 
 
 LIVE = Freshness(None)
@@ -88,20 +88,29 @@ def _effect_keys(effect: WriteEffect) -> List[str]:
 
 
 class BoardReader:
-    def __init__(self, state_dir: Optional[Path], client, board_id: Optional[str]):
-        self.state_dir = Path(state_dir) if state_dir is not None else None
-        self.client = client
-        self.board_id = board_id
+    def __init__(self, state_dir: Optional[Path], client: TrelloClient, board_id: Optional[str]) -> None:
+        self.state_dir: Optional[Path] = Path(state_dir) if state_dir is not None else None
+        self.client: TrelloClient = client
+        self.board_id: Optional[str] = board_id
 
     @classmethod
-    def unbound(cls, client, board_id: Optional[str] = None) -> "BoardReader":
+    def unbound(cls, client: TrelloClient, board_id: Optional[str] = None) -> "BoardReader":
         """A reader without a cache (``kankan init`` before the binding exists, ``kankan destroy``): every read live,
         nothing stored or marked; ``board_id`` is the board found by ``board_info``, when known."""
         return cls(None, client, board_id)
 
+    @property
+    def _bound_board_id(self) -> str:
+        """The board's ID, for the reads of the whole board: a reader without one never makes them."""
+        if self.board_id is None:
+            raise KankanError(Status.INTERNAL_ERROR, "the board reader is not bound to a board")
+        return self.board_id
+
     # ------------------------------------------------------------------ files
     @property
     def _cache(self) -> Path:
+        if self.state_dir is None:  # only a reader with a state directory has a cache
+            raise KankanError(Status.INTERNAL_ERROR, "the board reader has no cache")
         return self.state_dir / CACHE
 
     def _ensure_cache(self) -> None:
@@ -190,13 +199,13 @@ class BoardReader:
         if self.state_dir is None or fresh.live:
             return self._fetch(key, fetch)
         cached = self._load(key)
-        if self._usable(cached, key, not_before, self._marks()):
+        if cached is not None and self._usable(cached, key, not_before, self._marks()):
             return cached
         try:
             with file_lock(self.state_dir / f"board-{_lock_kind(key)}.fetch.lock",
                            timeout=getattr(self.client, "budget", 15.0) + FETCH_WAIT_EXTRA, what="board fetch lock"):
                 cached = self._load(key)  # another process may have fetched while this one waited
-                if self._usable(cached, key, not_before, self._marks()):
+                if cached is not None and self._usable(cached, key, not_before, self._marks()):
                     return cached
                 return self._fetch(key, fetch)
         except KankanError as err:
@@ -214,12 +223,15 @@ class BoardReader:
 
     # ------------------------------------------------------------------ board view (technical §28.3)
     def _fetch_board(self) -> Read:
-        read = self.client.read_board(self.board_id)
+        read = self.client.read_board(self._bound_board_id)
         if self.state_dir is not None:
             self._prune(read.payload)
         return read
 
-    def _prune(self, payload) -> None:
+    def _prune(self, payload: Any) -> None:
+        state_dir = self.state_dir
+        if state_dir is None:  # called only for a reader with a state directory
+            return
         present = {c.get("id") for c in (payload or {}).get("cards", []) if isinstance(c, dict)}
         limit = time.time() - PRUNE_AGE
         for sub in ("cards", "threads"):
@@ -232,14 +244,14 @@ class BoardReader:
                 if path.stem in present:
                     continue
                 try:
-                    with file_lock(self.state_dir / STORE_LOCK, what="board cache store lock"):
+                    with file_lock(state_dir / STORE_LOCK, what="board cache store lock"):
                         if path.stat().st_mtime < limit:  # checked under the lock: never a file just replaced
                             path.unlink()
                 except OSError:
                     pass
 
     @staticmethod
-    def _nested_card(payload: dict, card_id: str) -> Optional[dict]:
+    def _nested_card(payload: dict[str, Any], card_id: str) -> Optional[dict[str, Any]]:
         """A card of a board read with its checklists (the board read gives them in a top-level array)."""
         raw = next((c for c in payload.get("cards", []) if isinstance(c, dict) and c.get("id") == card_id), None)
         if raw is None:
@@ -312,7 +324,7 @@ class BoardReader:
                     self._usable(board, "board", not_before, marks):
                 return decode_card(nested)
             contradicted = board_newer and nested is None and unit is not None and _open_here(unit, self.board_id)
-            if not contradicted and self._usable(unit, key, not_before, marks):
+            if not contradicted and unit is not None and self._usable(unit, key, not_before, marks):
                 return decode_card(unit.payload)  # a newer board read without an open cached card needs C1
         return decode_card(self._card_read(card_id).payload)
 
@@ -343,23 +355,23 @@ class BoardReader:
         read = self._read(f"thread:{card_id}", _fresh(fresh), lambda: self.client.read_comments(card_id))
         return [decode_comment(raw) for raw in read.payload]
 
-    def members(self, fresh: Freshness):
+    def members(self, fresh: Freshness) -> List[Tuple[str, str, str]]:
         """(member id, username, member type) of the board's members."""
-        read = self._read("members", _fresh(fresh), lambda: self.client.read_members(self.board_id))
+        read = self._read("members", _fresh(fresh), lambda: self.client.read_members(self._bound_board_id))
         return [(m["idMember"], (m.get("member") or {}).get("username", ""), m.get("memberType", ""))
                 for m in read.payload]
 
-    def admins(self, fresh: Freshness):
+    def admins(self, fresh: Freshness) -> List[Tuple[str, str]]:
         return [(i, u) for i, u, kind in self.members(fresh) if kind == "admin"]
 
     def _token_key(self) -> str:
         return hashlib.sha256(self.client._auth.encode()).hexdigest()[:24]
 
-    def _immutable(self) -> dict:
+    def _immutable(self) -> Dict[str, Any]:
         read = self._load("immutable")
         return read.payload if read is not None and isinstance(read.payload, dict) else {}
 
-    def _remember(self, section: str, key: str, value) -> None:
+    def _remember(self, section: str, key: str, value: Any) -> None:
         if self.state_dir is None:
             return
         with file_lock(self.state_dir / STORE_LOCK, what="board cache store lock"):
@@ -370,7 +382,7 @@ class BoardReader:
                                                                      "sent_at": time.time(), "response_date": None,
                                                                      "payload": data}, sort_keys=False)
 
-    def me(self, fresh: Freshness) -> dict:
+    def me(self, fresh: Freshness) -> Dict[str, Any]:
         """The token's member, kept per credentials; ``LIVE`` always asks Trello (revoked credentials fail)."""
         key = self._token_key()
         if not _fresh(fresh).live:
@@ -381,7 +393,7 @@ class BoardReader:
         self._remember("me", key, member)
         return member
 
-    def card_creator(self, card_id: str):
+    def card_creator(self, card_id: str) -> Optional[Tuple[str, str]]:
         """(member id, username) of the card's creator, kept forever once known."""
         kept = self._immutable().get("creators", {}).get(card_id)
         if isinstance(kept, list) and len(kept) == 2:
@@ -392,19 +404,19 @@ class BoardReader:
         return creator
 
     # ------------------------------------------------------------------ always live, never stored
-    def closed_cards(self, *, limit: int = 1000):
-        return self.client.closed_cards(self.board_id, limit=limit)
+    def closed_cards(self, *, limit: int = 1000) -> List[Card]:
+        return self.client.closed_cards(self._bound_board_id, limit=limit)
 
-    def board_payload(self):
-        return self.client.board_payload(self.board_id)
+    def board_payload(self) -> Any:
+        return self.client.board_payload(self._bound_board_id)
 
-    def card_place(self, card_id: str):
+    def card_place(self, card_id: str) -> Optional[Tuple[str, bool]]:
         return self.client.card_place(card_id)
 
-    def board_info(self, short_or_id: str) -> dict:
+    def board_info(self, short_or_id: str) -> Dict[str, Any]:
         return self.client.board(short_or_id)
 
-    def member(self, username: str):
+    def member(self, username: str) -> Optional[Dict[str, Any]]:
         return self.client.member(username)
 
     # ------------------------------------------------------------------ comment log (technical §28.7)
@@ -419,14 +431,14 @@ class BoardReader:
             return Read(log, sent_at)  # M7 refused: probed again once a day
         try:
             if log is None or log.get("unsupported"):
-                page = self.client.read_board_comments(self.board_id, limit=1).payload
+                page = self.client.read_board_comments(self._bound_board_id, limit=1).payload
                 cursor = page[0]["date"] if page else ""
                 log = {"cursor": cursor, "horizon": cursor or ORIGIN, "entries": []}
             else:
                 fetched: list[Any]
                 cursor, fetched, before = log["cursor"], [], None
                 while True:
-                    page = self.client.read_board_comments(self.board_id, since=cursor or None, before=before,
+                    page = self.client.read_board_comments(self._bound_board_id, since=cursor or None, before=before,
                                                            limit=LOG_PAGE).payload
                     fetched.extend(a for a in page if not cursor or a["date"] > cursor)
                     if len(page) < LOG_PAGE:
@@ -450,7 +462,7 @@ class BoardReader:
         log["entries"].sort(key=lambda a: (a["date"], a["id"]))
         return Read(log, sent_at)
 
-    def new_comments(self, card_id: str, after: str, fresh: Freshness):
+    def new_comments(self, card_id: str, after: str, fresh: Freshness) -> Tuple[List[Comment], str]:
         """``(comments, point)``: the card's comments dated after ``after``, oldest first, and the completeness
         point (a comment date) up to which the answer is complete, never before ``after``. Served by the log when it
         reaches back to ``after``; otherwise the log is brought to ``fresh`` and the card's comments are read."""
@@ -470,7 +482,7 @@ class BoardReader:
         return comments, max([cursor, after] + [c.date for c in comments])
 
 
-def _write_cache_file(path: Path, document: dict) -> None:
+def _write_cache_file(path: Path, document: Dict[str, Any]) -> None:
     """Write a cache file through a temporary file and a rename, without fsync: a cache file lost by a crash is
     only read from Trello again, and an fsync per read slowed every poll."""
     import tempfile
@@ -489,9 +501,9 @@ def _lock_kind(key: str) -> str:
     return {"card": "cards", "thread": "threads"}.get(kind, kind)
 
 
-def _oldest(dates):
+def _oldest(dates: List[Optional[datetime]]) -> Optional[datetime]:
     """The oldest response date of a view's parts; unknown when any part has none."""
-    return None if not dates or any(d is None for d in dates) else min(dates)
+    return None if not dates or any(d is None for d in dates) else min(d for d in dates if d is not None)
 
 
 def _open_here(read: Read, board_id: Optional[str]) -> bool:
