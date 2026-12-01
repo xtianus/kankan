@@ -140,7 +140,7 @@ class Comment:
 @dataclass(frozen=True)
 class Read:
     """A raw read for the board reader: the undecoded payload (None when the object is gone), the local time taken
-    just before the request was first sent, and Trello's ``Date`` header (board reader technical §3)."""
+    just before the request was first sent, and Trello's ``Date`` header (board reader technical §28.3)."""
     payload: object
     sent_at: float
     response_date: Optional[datetime] = None
@@ -148,7 +148,7 @@ class Read:
 
 @dataclass(frozen=True)
 class WriteEffect:
-    """What a write changed, reported to ``TrelloClient.on_write`` (board reader technical §4): ``card`` (one card's
+    """What a write changed, reported to ``TrelloClient.on_write`` (board reader technical §28.4): ``card`` (one card's
     fields, labels, attachments or checklists), ``comment`` (a new comment of ``card_id``), ``comment_edit`` (a comment of
     ``card_id`` edited or deleted), ``card_set`` (a card created, deleted, archived or restored), ``board`` (lists,
     board description, labels, or a checklist write whose card is not known)."""
@@ -289,7 +289,7 @@ def decode_comment(data: dict) -> "Comment":
 
 def comment_order(comment) -> Tuple[str, str]:
     """Comments are ordered by their action date (milliseconds), never by ID: Trello's IDs of one second are not in
-    creation order (board reader technical §3). The ID only breaks a tie of equal dates."""
+    creation order (board reader technical §28.3). The ID only breaks a tie of equal dates."""
     return (comment.date, comment.id) if isinstance(comment, Comment) else (comment.get("date", ""), comment["id"])
 
 
@@ -889,12 +889,12 @@ class TrelloClient:
 
     @_reports("card", card="card_id")
     def set_card_desc(self, card_id: str, desc: str) -> Card:
-        """C9: update a card's description (the `Instructions` card, card instructions T§6)."""
+        """C9: update a card's description (the `Instructions` card, card instructions T§23.6)."""
         return _card(self._ok("PUT", f"/1/cards/{card_id}", body={"desc": desc}))
 
     @_reports("card", card="card_id")
     def set_card_name(self, card_id: str, name: str) -> Card:
-        """C11: update a card's title (the Q&A title prefix, qapool T§8). Not conditional: a concurrent user edit
+        """C11: update a card's title (the Q&A title prefix, qapool T§29.8). Not conditional: a concurrent user edit
         can be overwritten, or overwrite it (G8)."""
         return _card(self._ok("PUT", f"/1/cards/{card_id}", body={"name": name}))
 

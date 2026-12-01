@@ -1,4 +1,4 @@
-"""Threads, members, the token's member, card creators and the always-live reads (board reader technical §2)."""
+"""Threads, members, the token's member, card creators and the always-live reads (board reader technical §28.2)."""
 import pytest
 
 from kankan.boardreader import LIVE, BoardReader, max_age

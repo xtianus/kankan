@@ -54,7 +54,7 @@ def clear_label(project, card_id: str, label_id: str, cause: Optional[str], seat
 
 
 def clear_causes(project, seat: str, card_id: str, label_ids) -> None:
-    """Remove the labels a seat set on a card (seat T§4.1: its state, which records why, is about to go); a
+    """Remove the labels a seat set on a card (seat T§27.4.1: its state, which records why, is about to go); a
     Trello failure is logged. HOLD is never among them: kankan never sets it."""
     for label_id in label_ids:
         try:

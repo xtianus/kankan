@@ -18,7 +18,7 @@ from kankan.errors import KankanError, Status
 from kankan.refstore import RefValue, validate_seat
 
 
-# ---------------------------------------------------------------------- names (T§2)
+# ---------------------------------------------------------------------- names (T§29.2)
 
 def member_number(seat: str) -> int:
     """1 for the router ``<type>-qa``, N for a member ``<type>-qaN``."""
@@ -60,7 +60,7 @@ def next_member_name(cfg, agent_type: str) -> str:
     return f"{agent_type}-qa{number}"
 
 
-# ---------------------------------------------------------------------- prompt cache (T§3)
+# ---------------------------------------------------------------------- prompt cache (T§29.3)
 
 def lifetime_seconds(project, seat: str) -> float:
     """The estimated cache lifetime of the seat's agent type (``prompt_cache.lifetime_minutes``)."""
@@ -110,7 +110,7 @@ def warm(project, seat: str, now: Optional[float] = None) -> bool:
     return when is not None and when > (time.time() if now is None else now)
 
 
-# ---------------------------------------------------------------------- expiry note (T§7)
+# ---------------------------------------------------------------------- expiry note (T§29.7)
 
 _ZONE_FILES = ("/etc/timezone", "/etc/localtime")
 
@@ -153,7 +153,7 @@ def note_text(project, seat: str, now: Optional[float] = None) -> str:
     return template.format(time=time.strftime("%H:%M", time.localtime(when)), zone=zone_name())
 
 
-# ---------------------------------------------------------------------- routing choice (T§5 steps 4–5)
+# ---------------------------------------------------------------------- routing choice (T§29.5 steps 4–5)
 
 IDLE_STATES = ("idle", "qa_waiting", "closing")  # not answering, not limited, not starting (closing: on its way to idle)
 
@@ -196,7 +196,7 @@ class Decision:
 
 def choose(needing: List[Tuple[str, str]], seats: List[SeatView], *, stopping: bool = False,
            any_limited: bool = False, opening_failed: bool = False) -> Decision:
-    """The round's choice (T§5 step 4–5): ``needing`` lists ``(card, wait key)`` of the cards needing an agent.
+    """The round's choice (T§29.5 step 4–5): ``needing`` lists ``(card, wait key)`` of the cards needing an agent.
 
     Cards with an outstanding offer are skipped; the others, oldest wait key first, go to the available seat with
     the lowest number (free, and cold or with an ended card), else to a new member (never while a seat is limited
@@ -234,7 +234,7 @@ def choose(needing: List[Tuple[str, str]], seats: List[SeatView], *, stopping: b
     return decision
 
 
-# ---------------------------------------------------------------------- locks and offers (T§4)
+# ---------------------------------------------------------------------- locks and offers (T§29.4)
 
 def pool_lock(paths):
     """The pool lock (``qa-pool.lock``), after the Q&A lifecycle lock and before the conversation lock; held only to
@@ -287,7 +287,7 @@ def clear_offer(project, seat: str, offer_id: Optional[str] = None) -> None:
     update_state(project.paths, seat, clear)
 
 
-# ---------------------------------------------------------------------- title prefixes (T§8)
+# ---------------------------------------------------------------------- title prefixes (T§29.8)
 
 
 def _prefixes_path(paths) -> Path:
@@ -321,7 +321,7 @@ def prefix_value(cfg, kind: str) -> str:
 
 
 def desired_prefix(held: bool, warm: bool, ended_in_qa: bool, in_qa: bool) -> Optional[str]:
-    """The prefix a card should carry (T§8 "Desired prefix"): none once it left ``Q&A`` (or is archived); ``warm``
+    """The prefix a card should carry (T§29.8 "Desired prefix"): none once it left ``Q&A`` (or is archived); ``warm``
     or ``cold`` while a seat of the pool holds it, by that seat's cache; ``cold`` once its conversation ended by a
     switch or a closing; none when it was never held."""
     if not in_qa:
@@ -379,7 +379,7 @@ def _write_each(project, targets: Dict[str, Optional[str]]) -> Dict[str, str]:
 
 
 def clear_all(project) -> Dict[str, str]:
-    """Remove every recorded prefix (router start, T§9): per card what ``write_prefix`` did, or ``"failed"``."""
+    """Remove every recorded prefix (router start, T§29.9): per card what ``write_prefix`` did, or ``"failed"``."""
     return _write_each(project, {card_id: None for card_id in recorded(project.paths)})
 
 
@@ -395,7 +395,7 @@ def plain_title(paths, card) -> str:
     base = _base(card.name, recorded(paths).get(card.id))
     return card.name if base is None else base
 
-# ---------------------------------------------------------------------- answer record (T§5 step 3)
+# ---------------------------------------------------------------------- answer record (T§29.5 step 3)
 #
 # ``<gcd>/kankan/qa-answered.json``: ``{"cards": {<card ID>: entry}}``, each entry
 #   ``delivered``: ``{"description": bool, "comment": <date of the newest comment given> | None,
@@ -404,7 +404,7 @@ def plain_title(paths, card) -> str:
 #   ``checked``: the comment date up to which the card's comments are known (None before any);
 #   ``inputs``: ``[{"id", "kind": "comment" | "attachment", "date"}]`` found and not yet delivered.
 # Rewritten atomically under the answer-record lock, which is held only to read and rewrite the file (never across
-# a Trello request) and taken after every other lock but the board-cache locks (T§4).
+# a Trello request) and taken after every other lock but the board-cache locks (T§29.4).
 
 RECORD_LOCK_TIMEOUT = 60
 
@@ -597,14 +597,23 @@ def _parked_handoff(value) -> bool:
         and value.meta.get("cause", "handoff") == "handoff" and bool(value.meta.get("handoff"))
 
 
-def needs_agent(entry: Optional[dict], ref_value, holder_alive: bool) -> bool:
+def waits_for_description(entry: Optional[dict], ref_value, blank: bool) -> bool:
+    """F§9.2: a new conversation (description never delivered, no ``parked`` handoff ref) on a card whose
+    description is ``blank`` waits until the user writes it."""
+    entry = entry or blank_entry()
+    return blank and not entry["delivered"].get("description") and not _parked_handoff(ref_value)
+
+
+def needs_agent(entry: Optional[dict], ref_value, holder_alive: bool, blank: bool = False) -> bool:
     """A card of ``Q&A`` without ``HOLD`` (the caller's check) whose ``qa`` ref names no alive seat of the pool
     (``holder_alive`` false) needs an agent when it has inputs, or when its description was never delivered and it
     has no ``parked`` handoff ref (a new card: its description is the question). A card not in the record counts as
-    never delivered."""
+    never delivered. A new card whose description is still ``blank`` waits for it (F§9.2), inputs or not."""
     if holder_alive:
         return False
     entry = entry or blank_entry()
+    if waits_for_description(entry, ref_value, blank):
+        return False
     if entry.get("inputs"):
         return True
     return not entry["delivered"].get("description") and not _parked_handoff(ref_value)
@@ -638,7 +647,7 @@ def drop(project, card_ids: Iterable[str]) -> List[str]:
     _change(project.paths, change)
     return removed
 
-# ---------------------------------------------------------------------- gone members (T§5 step 2)
+# ---------------------------------------------------------------------- gone members (T§29.5 step 2)
 
 # Margin added to the adapter's start and model-check timeouts for the startup deadline of an opening: the tmux
 # session, the supervisor, the launcher's board read and its seat occupation come before the agent's own start.
@@ -655,7 +664,7 @@ def startup_deadline_seconds(project, seat: str) -> float:
 
 
 def gone(project, seat: str, opened_at: Optional[float] = None, now: Optional[float] = None) -> bool:
-    """A member that will not come back by itself (T§5 step 2): its seat is ``dead`` and its supervisor does not run
+    """A member that will not come back by itself (T§29.5 step 2): its seat is ``dead`` and its supervisor does not run
     (exited, gave up, or of another boot), or it is ``free`` past the startup deadline of its opening.
 
     ``opened_at`` and ``now`` are wall-clock times (``time.time()``), so the opening time can be persisted (an
@@ -677,7 +686,7 @@ def gone(project, seat: str, opened_at: Optional[float] = None, now: Optional[fl
 
 
 def mark_gone(project, seat: str, opened_at: Optional[float] = None, now: Optional[float] = None) -> bool:
-    """Mark a gone member for graceful removal (``removing: graceful``, the closing mark of T§6) after checking again,
+    """Mark a gone member for graceful removal (``removing: graceful``, the closing mark of T§29.6) after checking again,
     under the project lock, that it is a registered member, not marked yet and gone. Returns whether it marked."""
     from kankan.config import project_lock, save_config
     with project_lock(project.paths):
@@ -694,7 +703,7 @@ def mark_gone(project, seat: str, opened_at: Optional[float] = None, now: Option
     return True
 
 
-# ---------------------------------------------------------------------- stopping mark (T§9)
+# ---------------------------------------------------------------------- stopping mark (T§29.9)
 
 def _pool_path(paths) -> Path:
     return paths.kankan_dir / "qa-pool.json"
@@ -714,7 +723,7 @@ def stopping(paths) -> bool:
 
 
 def set_stopping(project, value: bool) -> None:
-    """Write the stopping mark under the Q&A lifecycle lock, then the pool lock (T§4)."""
+    """Write the stopping mark under the Q&A lifecycle lock, then the pool lock (T§29.4)."""
     from kankan import qa
     from kankan.config import atomic_write_json
     with qa.lifecycle_lock(project.paths), pool_lock(project.paths):
@@ -729,7 +738,7 @@ def clear_for_start(project) -> None:
         set_stopping(project, False)
 
 
-# ---------------------------------------------------------------------- routing round (T§5, T§6)
+# ---------------------------------------------------------------------- routing round (T§29.5, T§29.6)
 
 def _owned_pending(project, seat: str, refs) -> bool:
     """A conversation of ``seat`` has a pending answer or handoff."""
@@ -749,7 +758,7 @@ def _held(refs, seat: str) -> Optional[str]:
 
 
 class Router:
-    """The routing round of the router's launcher (T§5): reads, ended cards and gone members, the answer record, the
+    """The routing round of the router's launcher (T§29.5): reads, ended cards and gone members, the answer record, the
     choice under the lifecycle and pool locks, then openings, closings and removals after them, then the prefixes.
     It keeps what must outlive one round: the openings' times and whether the last opening failed."""
 
@@ -814,7 +823,7 @@ class Router:
             holder = value.meta.get("owner") if value is not None and value.meta.get("phase") == Phase.QA.value \
                 else None
             entry = record.get(card_id)
-            if needs_agent(entry, value, holder_alive=holder in alive):
+            if needs_agent(entry, value, holder_alive=holder in alive, blank=workflow.no_description(qa_cards[card_id])):
                 needing.append((card_id, wait_key(card_id, entry)))
         decision = self.decide(needing, views)
         self.after_locks(decision, views)
@@ -862,7 +871,7 @@ class Router:
                 self.open_failed(name, err.message)
         gone_now = {view.name for view in views if view.gone}
         for name in decision.closings:
-            if name in gone_now:  # T§5 step 2: marked only once its liveness is checked again under the lock
+            if name in gone_now:  # T§29.5 step 2: marked only once its liveness is checked again under the lock
                 mark_gone(self.project, name, self.opened.get(name))
             else:
                 self.close(name)
@@ -870,7 +879,7 @@ class Router:
 
     def open_failed(self, name: str, error: str) -> None:
         """The opening failed: the member is closed and its offer dropped at once, so the next round can give the
-        card to a warm seat (T§5 step 4) without waiting for the member's removal."""
+        card to a warm seat (T§29.5 step 4) without waiting for the member's removal."""
         self.log("qa_open_failed", member=name, error=error)
         self.opening_failed = True
         self.opened.pop(name, None)
@@ -977,7 +986,7 @@ def remove_member_main(cwd: str, seat: str) -> int:
     return 0
 
 
-# ---------------------------------------------------------------------- start, stop and type change (T§9)
+# ---------------------------------------------------------------------- start, stop and type change (T§29.9)
 
 def mark_closing(project, seat: str) -> bool:
     """Mark a member for graceful removal (the closing mark: ``removing: graceful``); never the router, never a seat
@@ -1021,7 +1030,7 @@ def remove_members(project, only_removable: bool = True) -> Dict[str, str]:
 
 
 def router_start(project, lease) -> None:
-    """The router's start (T§9), once it occupies its seat: (1) under the lifecycle lock, complete the pending answer
+    """The router's start (T§29.9), once it occupies its seat: (1) under the lifecycle lock, complete the pending answer
     or handoff of its own conversations with its own lease (no signal) and end them, the cards staying in ``Q&A``
     (one whose completion fails is kept: its launcher takes it up again); (2) drop a seat replacement record of an
     earlier version and end the conversations of unregistered Q&A seats; (3) with the lifecycle lock released,
@@ -1102,7 +1111,7 @@ def other_type_seats(cfg, agent_type: str) -> List[str]:
 
 
 def change_type(project, agent_type: str) -> List[str]:
-    """The type change (T§9): with a pool of another type, under ``up.lock`` set the stopping mark and kill every
+    """The type change (T§29.9): with a pool of another type, under ``up.lock`` set the stopping mark and kill every
     seat of that pool; then, with ``up.lock`` released, remove them all with ``seatremove.complete``, members first
     and the old router last, each completing the answer it was posting. A failure stops with ``needs_action`` naming
     the seat, the mark staying set: a rerun resumes. The caller registers the new router under ``up.lock``, checks

@@ -160,7 +160,7 @@ class FakeTrello:
             self.state["labels"][label["id"]] = label
             return label
 
-    def add_card(self, list_id: str, name: str = "card", desc: str = "", pos: float = None, creator: str = None) -> dict:
+    def add_card(self, list_id: str, name: str = "card", desc: str = "Card specification.", pos: float = None, creator: str = None) -> dict:
         with self.lock:
             lst = self.state["lists"][list_id]
             short = _short()

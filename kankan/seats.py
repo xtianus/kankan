@@ -39,7 +39,7 @@ def seat_type(seat: str) -> str:
 
 
 def is_qa(seat: str) -> bool:
-    """The Q&A pool's router ``<type>-qa`` or one of its members ``<type>-qaN`` (qapool T§2)."""
+    """The Q&A pool's router ``<type>-qa`` or one of its members ``<type>-qaN`` (qapool T§29.2)."""
     return validate_seat(seat).rsplit("-", 1)[1].startswith("qa")
 
 
@@ -120,7 +120,7 @@ def owned_cards(project, seat: str, phases=("impl", "review")) -> List[RefValue]
 
 
 # Set on an agent's tmux session by `kankan seat start` and by restarts of seats being removed: the launcher then
-# occupies only a registered seat and never re-creates one removed meanwhile (seat T§5).
+# occupies only a registered seat and never re-creates one removed meanwhile (seat T§27.5).
 EXISTING_ONLY_ENV = "KANKAN_SEAT_EXISTING_ONLY"
 
 
@@ -134,7 +134,7 @@ def _refuse_unregistered(project, seat: str) -> None:
 
 
 def _refuse_completing(project, seat: str) -> None:
-    """seat T§5: a seat whose removal is completing (``immediate``) is never occupied again."""
+    """seat T§27.5: a seat whose removal is completing (``immediate``) is never occupied again."""
     seat_cfg = project.cfg.seats.get(seat)
     if seat_cfg is not None and seat_cfg.removing == "immediate":
         raise KankanError(Status.USAGE_ERROR, messages.SEAT_START_REMOVING.format(seat=seat))
@@ -152,7 +152,7 @@ def _candidates(project, agent_type: str) -> List[str]:
 def acquire(project, agent_type: str, seat: Optional[str] = None, pids: Optional[dict] = None,
             create: bool = True) -> Lease:
     """Occupy a seat (§7.1–7.3) under the project lock and return its lease. A seat being removed is occupied
-    only when named; with ``create`` false only a registered seat is (seat T§5)."""
+    only when named; with ``create`` false only a registered seat is (seat T§27.5)."""
     validate_type(agent_type)
     if seat is not None and seat_type(seat) != agent_type:
         raise KankanError(Status.USAGE_ERROR, f"seat {seat} is not of type {agent_type}")
@@ -186,21 +186,21 @@ def acquire(project, agent_type: str, seat: Optional[str] = None, pids: Optional
 
 
 # A refusal the pool expects (stopping, a closed member): the launcher exits cleanly, so the supervisor and its tmux
-# session go at once instead of keeping a fatal error on screen (qapool T§2, T§9).
+# session go at once instead of keeping a fatal error on screen (qapool T§29.2, T§29.9).
 POOL_REFUSED = {"qa_pool_refused": True}
 
 
 def acquire_qa(project, agent_type: str, pids: Optional[dict] = None, create: bool = True,
                seat: Optional[str] = None) -> Lease:
     """Occupy the Q&A seat ``seat`` (default the router ``<type>-qa``), the router registering itself when no Q&A
-    seat exists (spec questions T§2, qapool T§2).
+    seat exists (spec questions T§22.2, qapool T§29.2).
 
     Refuses (config_error, which the supervisor treats as fatal) without an open ``Q&A`` list, while the pool is
-    stopping (qapool T§9), and for the router when another type's Q&A seat is the registered one: replacing it is a
-    separate, explicit operation (the type change, qapool T§9). A member ``<type>-qaN`` is registered by the router only: it
+    stopping (qapool T§29.9), and for the router when another type's Q&A seat is the registered one: replacing it is a
+    separate, explicit operation (the type change, qapool T§29.9). A member ``<type>-qaN`` is registered by the router only: it
     is refused when it is not registered or is marked for removal, so the supervisor of a closed member never
     brings it back. The list is read before the project lock and the recovery comment is posted after it, so the
-    lock hold makes no Trello call and one transaction (questions T§3).
+    lock hold makes no Trello call and one transaction (questions T§22.3).
     """
     from kankan import qapool
     router = qa_seat_name(agent_type)
@@ -238,7 +238,7 @@ def acquire_qa(project, agent_type: str, pids: Optional[dict] = None, create: bo
 
 
 def _refuse_member(cfg, seat: str, router: str) -> None:
-    """qapool T§2: a member starts only while registered and not marked for removal (any mode)."""
+    """qapool T§29.2: a member starts only while registered and not marked for removal (any mode)."""
     seat_cfg = cfg.seats.get(seat)
     if seat_cfg is None or seat_cfg.role != "qa":
         raise KankanError(Status.CONFIG_ERROR, messages.QA_MEMBER_NOT_REGISTERED.format(seat=seat, router=router),
@@ -283,7 +283,7 @@ def _occupy(project, seat: str, agent_type: str, pids: Optional[dict], comment: 
 
 
 def occupy_admin(project, seat: str) -> Lease:
-    """A temporary lease of a stopped seat for an administrative completion (qapool T§14, seat §6): under the project
+    """A temporary lease of a stopped seat for an administrative completion (seat T§27.6): under the project
     lock, the seat flock and a fresh seat ref, without ``ensure_created`` or a recovery comment. Its process record
     holds the boot ID only (no launcher pid, no pane session), so a crash during the completion leaves nothing that
     a later ``recover_dead`` of the seat would kill outside it. ``NEEDS_ACTION`` while the seat runs or its seat ref
@@ -337,7 +337,7 @@ def ensure_created(project, seat: str, agent_type: str) -> SeatConfig:
         existing = cfg.seats.get(seat)
         snap_lists = None
         if existing is not None and existing.removing and not _lists_open(project, existing):
-            # seat T§5: lists archived by a removal are never re-created, nor its entry rewritten without its flag
+            # seat T§27.5: lists archived by a removal are never re-created, nor its entry rewritten without its flag
             raise KankanError(Status.USAGE_ERROR, messages.SEAT_START_REMOVING.format(seat=seat))
         if existing is None or not _lists_open(project, existing):
             snap_lists = project.board.snapshot(LIVE).lists
@@ -357,7 +357,7 @@ def ensure_created(project, seat: str, agent_type: str) -> SeatConfig:
 
 def _ensure_qa_seat(project, seat: str, agent_type: str) -> SeatConfig:
     """Register the Q&A router (no lists) and create its worktree; a member (registered by the router only,
-    qapool T§2) gets only its worktree."""
+    qapool T§29.2) gets only its worktree."""
     from kankan import qapool
     with project_lock(project.paths):
         cfg = project.reload_config()
@@ -470,7 +470,7 @@ def recover_dead(project, seat: str, kill_alive: bool = False) -> List[int]:
 
 
 def supervisor_running(project, seat: str) -> bool:
-    """The seat's recorded supervisor runs (qapool T§5 step 2): its pid is alive with the recorded start time, the
+    """The seat's recorded supervisor runs (qapool T§29.5 step 2): its pid is alive with the recorded start time, the
     record is of the current boot, and the supervisor has not given up restarting the launcher (``gave_up``)."""
     proc = read_proc(project, seat)
     if not isinstance(proc, dict) or proc.get("boot_id") != procutil.boot_id() or proc.get("gave_up"):

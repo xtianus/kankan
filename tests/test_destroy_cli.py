@@ -1,4 +1,4 @@
-"""``kankan destroy`` on the command line (destroy spec F§3 and F§5, T§5)."""
+"""``kankan destroy`` on the command line (destroy spec F§26.3 and F§26.5, T§26.5)."""
 
 import builtins
 import json

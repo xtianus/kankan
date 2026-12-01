@@ -187,7 +187,7 @@ def for_task(project, card: Card, still_held: Callable[[], Hold]) -> List[dict]:
     listed = project.board.card(card.id, LIVE)  # after ``listed_at``: copies published later are never pruned
     if listed is None:
         raise KankanError(Status.INELIGIBLE, messages.NOT_HELD)  # the card was deleted since the task's read
-    for att in listed.attachment_items:  # the card's order (board reader T§9)
+    for att in listed.attachment_items:  # the card's order (board reader T§28.9)
         if deps.attachment_short(att.url):
             continue
         entry = {"id": att.id, "name": att.name, "kind": "file" if att.is_upload else "link", "url": att.url}

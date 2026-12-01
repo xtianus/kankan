@@ -24,7 +24,7 @@ class Inventory:
     unit: bool
     unit_args: Optional[str] = None
     alive: List[str] = field(default_factory=list)
-    members: List[str] = field(default_factory=list)  # the Q&A pool's members still registered (qapool T§9)
+    members: List[str] = field(default_factory=list)  # the Q&A pool's members still registered (qapool T§29.9)
 
     def nothing_to_stop(self) -> bool:
         return not self.alive and not self.sessions and not self.unit and not self.members \
@@ -63,9 +63,9 @@ def _args_from_seats(project, alive: List[str]) -> str:
     qa = None
     for name in alive:
         seat_cfg = cfg.seats.get(name)
-        if seat_cfg is None or seat_cfg.removing:  # seat T§5: never restarted for its count
+        if seat_cfg is None or seat_cfg.removing:  # seat T§27.5: never restarted for its count
             continue
-        if seat_cfg.role == "qa":  # qapool T§9: any running seat of the pool restores its router only
+        if seat_cfg.role == "qa":  # qapool T§29.9: any running seat of the pool restores its router only
             qa = seat_cfg.type
         else:
             counts[seat_cfg.type] = counts.get(seat_cfg.type, 0) + 1
@@ -147,7 +147,7 @@ def _launcher_code(project, seat: str) -> Optional[dict]:
 
 def refuse_other_code(project, alive: List[str], template: str = messages.GRACEFUL_OTHER_CODE) -> None:
     """A stop that waits for the agents of ``alive`` to finish their task never ends when a different kankan
-    refuses their commands: ``usage_error`` naming those seats (stopall F§1, F§2)."""
+    refuses their commands: ``usage_error`` naming those seats (stopall F§24.1, F§24.2)."""
     from kankan.build import identity
     mine = identity()
     others = [rec for seat in alive if (rec := _launcher_code(project, seat)) and rec["code"] != mine["code"]]
@@ -219,7 +219,7 @@ def stop_all(project, *, graceful: bool = False, confirm: Callable[[str], bool],
         return {"cancelled": True}
     report = dict(base)
     pool = bool(qapool.pool_seats(project.reload_config()))
-    if pool:  # qapool T§9: the pool opens no member and no Q&A launcher starts until a start command
+    if pool:  # qapool T§29.9: the pool opens no member and no Q&A launcher starts until a start command
         qapool.set_stopping(project, True)
         inv = _with_new_members(project, tmux, inv)
     args = inv.unit_args or _args_from_seats(project, inv.alive)
@@ -282,7 +282,7 @@ def stop_all(project, *, graceful: bool = False, confirm: Callable[[str], bool],
 
 def _with_new_members(project, tmux: Tmux, inv: Inventory) -> Inventory:
     """The inventory taken again once the stopping mark is set: a member the router registered after the first one
-    is stopped too (qapool T§9). It only adds seats: one that stopped in between (a router between two supervisor
+    is stopped too (qapool T§29.9). It only adds seats: one that stopped in between (a router between two supervisor
     restarts) keeps its place in the restart record."""
     again = inventory(project, tmux)
     alive = sorted(set(inv.alive) | set(again.alive))
@@ -335,7 +335,7 @@ def start_all(project, say: Callable[[str], None] = lambda text: None) -> dict:
         raise KankanError(Status.NEEDS_ACTION, no_record_help(project.paths.repo))
     wanted, qa = agents_cmd.parse_wanted(record["up"].split())
     if qa:
-        qapool.clear_for_start(project)  # qapool T§9: `kankan start` starts the pool's router again
+        qapool.clear_for_start(project)  # qapool T§29.9: `kankan start` starts the pool's router again
     started = agents_cmd.up(project, wanted, qa=qa)
     warnings: List[str] = []
     autostart = "unchanged"

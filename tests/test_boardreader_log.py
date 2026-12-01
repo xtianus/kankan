@@ -1,4 +1,4 @@
-"""The comment log and ``new_comments`` (board reader technical §7). Comment points are dates; the fake gives
+"""The comment log and ``new_comments`` (board reader technical §28.7). Comment points are dates; the fake gives
 comment IDs of one second out of creation order, so no test passes by comparing IDs."""
 import time
 

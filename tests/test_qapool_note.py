@@ -1,4 +1,4 @@
-"""The prompt cache expiry note at the end of answers (qapool T§7, F§5; F test 7)."""
+"""The prompt cache expiry note at the end of answers (qapool T§29.7, F§29.5; F test 7)."""
 
 import os
 import time

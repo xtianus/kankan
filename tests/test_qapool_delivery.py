@@ -1,4 +1,4 @@
-"""Delivery from the answer record, reconciliation and turn ends in the Q&A launcher (qapool T§5 step 3, F§4.2; F
+"""Delivery from the answer record, reconciliation and turn ends in the Q&A launcher (qapool T§29.5 step 3, F§29.4.2; F
 test 24)."""
 
 from kankan import qa, qapool

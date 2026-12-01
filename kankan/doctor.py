@@ -397,7 +397,7 @@ def _online_checks(cwd: Path, paths, cfg, fix: bool) -> List[Check]:
     issues = diag.reconcile(project, record=fix)
     stranded = [i for i in issues if i.kind in ("card_without_ref", "blocked_without_ref")]
     step = "kankan reconcile, then kankan reconcile --fix if appropriate"
-    if stranded:  # takeover F§3
+    if stranded:  # takeover F§25.3
         step = (f"kankan reconcile --fix moves the {len(stranded)} card(s) left without a claim back to Backlog; "
                 "kankan reconcile shows the other issues")
     checks.append(Check("reconcile", WARN, f"{len(issues)} issue(s)", step) if issues
@@ -469,7 +469,7 @@ def settings_checks(project, *, fix: bool, online: bool) -> List[Check]:
                 checks.extend(Check("settings-created", FIXED, report) for report in reports)
             else:
                 report = settings_setup.ensure_instructions_card(project, adapter_types(project.paths), write=False)
-                if report:  # card instructions T§6
+                if report:  # card instructions T§23.6
                     checks.append(Check("instructions-card", WARN, report, "kankan doctor (without --no-fix)"))
             read = boardsettings.from_snapshot(project, project.board.snapshot(LIVE))
             result = boardsettings.apply_read(project, read, adapters, write=fix)

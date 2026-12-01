@@ -1,4 +1,4 @@
-"""Stop and start of the Q&A pool (qapool F§7, T§9; acceptance tests F§8 12, 13, 15, 16, 18, 21, 23): the stopping
+"""Stop and start of the Q&A pool (qapool F§29.7, T§29.9; acceptance tests F§29.8 12, 13, 15, 16, 18, 21, 23): the stopping
 mark, the members removed as they stop (their cut-short answers completed, or at the next start when Trello cannot be
 reached), the router's start, the stop record and the seat commands on the pool."""
 
@@ -121,7 +121,7 @@ def test_immediate_stop_trello_unreachable_leaves_member_then_start_completes(kp
 
 
 def test_router_start_completes_a_member_left_registered(kproject, fake_trello, monkeypatch, qa_list):
-    """T§9: a member whose removal failed at the stop is completed and removed by the next router start."""
+    """T§29.9: a member whose removal failed at the stop is completed and removed by the next router start."""
     project, fake = kproject, fake_trello
     _register(project, ROUTER)
     env = _cut_short(project, fake, monkeypatch, qa_list, seat=MEMBER)
@@ -159,7 +159,7 @@ def test_router_start_completes_its_own_cut_short_answer(kproject, fake_trello, 
 # ---------------------------------------------------------------------- unit: registration and stop
 
 def test_stop_between_member_registration_and_start(kproject, fake_trello, monkeypatch, qa_list, holders):
-    """T§12 Stop: the router registers a member under its locks; a stop comes before the member is started. The stop
+    """T§29.12 Stop: the router registers a member under its locks; a stop comes before the member is started. The stop
     removes the registered member, and its launcher, started afterwards, is refused: no member registered or running."""
     project, fake = kproject, fake_trello
     _register(project, ROUTER)
@@ -189,7 +189,7 @@ def test_stop_between_member_registration_and_start(kproject, fake_trello, monke
 
 
 def test_router_start_leaves_alive_members_alone(kproject, fake_trello, monkeypatch, qa_list):
-    """T§9: the router's start removes the members whose launcher is gone (a gone one and a marked one) and leaves a
+    """T§29.9: the router's start removes the members whose launcher is gone (a gone one and a marked one) and leaves a
     running member's conversation alone."""
     project, fake = kproject, fake_trello
     _register(project, ROUTER)
@@ -235,7 +235,7 @@ def test_router_restart_keeps_same_seat_take_over(kproject, fake_trello, monkeyp
 
 
 def test_stop_record_keeps_qa_type_with_router_between_restarts(kproject, fake_trello, qa_list, holders):
-    """T§9: with the router between two supervisor restarts (dead), a live member and no autostart unit, the stop
+    """T§29.9: with the router between two supervisor restarts (dead), a live member and no autostart unit, the stop
     record still restores ``qa=claude`` (the router only), never the member."""
     project = kproject
     seats._release_fd(seats.acquire_qa(project, "claude", None).fd)  # the router's launcher died: seat ref kept
@@ -293,7 +293,7 @@ def test_seat_remove_router_removes_the_whole_pool(in_repo, fake_trello, monkeyp
 
 
 def test_seat_stop_router_stops_the_pool(in_repo, fake_trello, qa_list, holders, capsys):
-    """F§7: ``kankan seat stop claude-qa`` sets the stopping mark, marks the members for graceful removal and asks
+    """F§29.7: ``kankan seat stop claude-qa`` sets the stopping mark, marks the members for graceful removal and asks
     every seat of the pool to stop; a member already stopped is removed at once."""
     project = in_repo
     _register(project, ROUTER, MEMBER, THIRD)

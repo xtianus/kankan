@@ -642,7 +642,7 @@ def resolve(project, short: str, done: bool, tmux=None) -> dict:
     if card is None:
         raise KankanError(Status.INELIGIBLE, f"card {short} no longer exists")
     implementer = value.meta.get("implementer")
-    with project_lock(project.paths):  # seat T§3: an existing seat's Implemented when the implementer's seat is gone
+    with project_lock(project.paths):  # seat T§27.3: an existing seat's Implemented when the implementer's seat is gone
         cfg = project.reload_config()
         phase, target, cause = implemented_destination(cfg, implementer)
         new = CardMeta.from_dict(value.meta).evolve(phase=phase, owner=None, session=None, cause=cause,

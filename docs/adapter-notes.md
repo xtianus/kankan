@@ -17,7 +17,7 @@ Observations made on 2026-11-08 on the development server with Claude Code 2.1.3
 ## Codex 0.167.0
 
 - **Trust window:** "Folder access … Trust this folder? … › 1. Trust and continue". Digits do not select; the first option is preselected. Answer: `Enter`.
-- **Ready:** `› Ask Codex to do anything` with the footer `? for shortcuts`. The same footer stays visible while Codex works, so *working* must take precedence over *ready* (it does, [spec §8.6](../aispecs/initial_spec_technical.md#86-pane-observation-and-writes)).
+- **Ready:** `› Ask Codex to do anything` with the footer `? for shortcuts`. The same footer stays visible while Codex works, so *working* must take precedence over *ready* (it does, [spec §8.6](../aispecs/spec_technical.md#86-pane-observation-and-writes)).
 - **Working:** `• Working (3s • esc to interrupt)`.
 - **New conversation:** `/new` opens the dialog "Where should the new conversation run? › 1. Use current Git worktree / 2. Create new Git worktree"; it is a known dialog answered with `Enter` (keeps the seat worktree).
 - **Queueing while working:** a message typed and submitted while Codex was working stayed in the composer and was not sent, so `queue_while_working: false`: the launcher waits for *ready* before sending a suspension request.
@@ -75,5 +75,5 @@ Live agents run of 2026-11-15 (`tests/live/agents_e2e.py`, run `ke-1794762085-71
 
 ## Unexpected screens (live agents run of 2026-11-26)
 
-- **Codex 0.172.0 model retirement notice:** after starting with a retiring model (`gpt-5.6-sol`), Codex shows a full-screen dialog a few seconds after first looking ready: "GPT-5.6 Sol retires on December 23, 2026. Switch to GPT-6.2 Sol to continue working in Codex. › 1. Try new model 2. Use existing model". kankan classifies it as unknown, so the seat waited with its prompt unsent and no `Error`. The key `2` alone selects and confirms "Use existing model"; Codex then returns to its prompt. Handling is specified in [the dialogs specification](../aispecs/dialogs_spec_functional.md).
+- **Codex 0.172.0 model retirement notice:** after starting with a retiring model (`gpt-5.6-sol`), Codex shows a full-screen dialog a few seconds after first looking ready: "GPT-5.6 Sol retires on December 23, 2026. Switch to GPT-6.2 Sol to continue working in Codex. › 1. Try new model 2. Use existing model". kankan classifies it as unknown, so the seat waited with its prompt unsent and no `Error`. The key `2` alone selects and confirms "Use existing model"; Codex then returns to its prompt. Handling is specified in [the dialogs specification](../aispecs/spec_functional.md#31-unexpected-agent-dialogs-and-logged-out-agents-not-implemented).
 - **Claude Code advance login warning:** before its login expires Claude Code prints, at the bottom of its screen, `⚠ Your login expires in 1 day · run /login to renew` (reported by the user); the agent keeps working.

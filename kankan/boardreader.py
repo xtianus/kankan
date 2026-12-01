@@ -28,7 +28,7 @@ STORE_LOCK = "board-store.lock"
 MARKS = "board-marks.json"
 CACHE = "board-cache"
 REFETCH_LIMIT = 3  # a fetch overtaken by writes this many times in a row is returned as it is
-BOARD_PATCH_MAX = 3  # at most this many stale cards of the board view are read one by one (technical §3)
+BOARD_PATCH_MAX = 3  # at most this many stale cards of the board view are read one by one (technical §28.3)
 PRUNE_AGE = 86400  # card and thread files of cards absent from a board read are deleted after a day
 LOG_PAGE = 1000  # M7's largest page
 LOG_KEEP = 86400  # the comment log keeps a day of comments
@@ -74,7 +74,7 @@ def _unit_path(cache: Path, key: str) -> Path:
 
 
 def _effect_keys(effect: WriteEffect) -> List[str]:
-    """The units through which a reader could see a write (technical §4)."""
+    """The units through which a reader could see a write (technical §28.4)."""
     card = effect.card_id
     if effect.kind == "card":
         return [f"card:{card}"] if card else ["board"]
@@ -184,7 +184,7 @@ class BoardReader:
     def _read(self, key: str, fresh: Freshness, fetch: Callable[[], Read]) -> Read:
         """One unit read: from the cache when it satisfies ``fresh`` and its mark, otherwise fetched; a fetch
         overtaken by a write to the unit is fetched again, so a result predating a write is returned only to a
-        read called before that write (technical §4)."""
+        read called before that write (technical §28.4)."""
         called_at = time.time()
         not_before = fresh.not_before(called_at)
         if self.state_dir is None or fresh.live:
@@ -205,14 +205,14 @@ class BoardReader:
             raise
 
     def _fetch(self, key: str, fetch: Callable[[], Read]) -> Read:
-        """Fetch until a result is not overtaken by a write to the unit; never return one that is (technical §4)."""
+        """Fetch until a result is not overtaken by a write to the unit; never return one that is (technical §28.4)."""
         for _ in range(REFETCH_LIMIT + 1):
             read = fetch()
             if self._store(key, read):
                 return read
         raise KankanError(Status.TRELLO_ERROR, f"the board changed during every read of {key}; try again")
 
-    # ------------------------------------------------------------------ board view (technical §3)
+    # ------------------------------------------------------------------ board view (technical §28.3)
     def _fetch_board(self) -> Read:
         read = self.client.read_board(self.board_id)
         if self.state_dir is not None:
@@ -337,7 +337,7 @@ class BoardReader:
         cards = sorted((c for c in snap.cards.values() if c.list_id == list_id), key=lambda c: c.pos)
         return SettingsRead(cards, snap.response_date, True)
 
-    # ------------------------------------------------------------------ threads, members, immutable (technical §2)
+    # ------------------------------------------------------------------ threads, members, immutable (technical §28.2)
     def thread(self, card_id: str, fresh: Freshness) -> List[Comment]:
         """Every comment of the card (M2, all pages), oldest first by date."""
         read = self._read(f"thread:{card_id}", _fresh(fresh), lambda: self.client.read_comments(card_id))
@@ -407,7 +407,7 @@ class BoardReader:
     def member(self, username: str):
         return self.client.member(username)
 
-    # ------------------------------------------------------------------ comment log (technical §7)
+    # ------------------------------------------------------------------ comment log (technical §28.7)
     def _refresh_log(self) -> Read:
         """Start or refresh the log from the stored one: newest first by date, ``since`` the cursor (exclusive),
         pages ``before`` the oldest date of a full page; entries older than a day pruned into the horizon. M7

@@ -1,4 +1,4 @@
-"""The Q&A launcher (questions T§4–T§5, F§3; acceptance tests F§8 1, 2, 3, 6, 7, 8, 12, 14): the conversation loop,
+"""The Q&A launcher (questions T§22.4–T§22.5, F§22.3; acceptance tests F§22.8 1, 2, 3, 6, 7, 8, 12, 14): the conversation loop,
 the delivery of follow-ups, signals per turn and the ends of a conversation, with the real supervisor → launcher →
 fake agent chain in a private tmux server."""
 
@@ -62,7 +62,7 @@ def ref_meta(env, card):
 
 
 def model_args(argv):
-    """The model and effort arguments, without the cache reporter's ``--settings`` (qapool T§3)."""
+    """The model and effort arguments, without the cache reporter's ``--settings`` (qapool T§29.3)."""
     if "--settings" in argv:
         index = argv.index("--settings")
         argv = argv[:index] + argv[index + 2:]
@@ -124,7 +124,7 @@ def wait_card_polls(env, card, cycles=2, timeout=15):
 
 
 def wait_polls(env, kind, cycles=2, timeout=15):
-    """Wait for ``cycles`` more polls of ``kind`` (``route``: the router's routing rounds, qapool T§5)."""
+    """Wait for ``cycles`` more polls of ``kind`` (``route``: the router's routing rounds, qapool T§29.5)."""
     _wait_polls(env, kind, cycles, timeout)
 
 
@@ -285,7 +285,7 @@ def test_card_moved_to_done_while_working_ends_at_once(chain):
     assert pane_writes(env).count("/clear") == 1  # the clear waits for "ready"
     assert wait_for(lambda: out.exists() and "not_owner" in out.read_text(), timeout=15)
     assert wait_for(lambda: state(env) == "idle", timeout=15)
-    # qapool F§4.2: a card created now goes to claude-qa, whose card ended (no member opens)
+    # qapool F§29.4.2: a card created now goes to claude-qa, whose card ended (no member opens)
     second = env.fake.add_card(env.qa_list, "second", desc="question two")
     assert wait_for(lambda: with_text(env, second, "second card answer"), timeout=30)
     assert not with_text(env, first, "late answer")
@@ -815,9 +815,9 @@ def restart_followups(log):
 
 
 def test_router_launcher_restart_ends_its_conversation_and_a_comment_starts_a_new_one(chain):
-    """qapool T§9 router start: a restarted router (its own agent cold) completes and ends its own conversation, the
+    """qapool T§29.9 router start: a restarted router (its own agent cold) completes and ends its own conversation, the
     card staying in ``Q&A``; nothing new means no prompt; the next comment starts a new conversation over the whole
-    thread (qapool F§4.2 rule 2)."""
+    thread (qapool F§29.4.2 rule 2)."""
     env = chain
     card = env.fake.add_card(env.qa_list, "how", desc="how does it work?")
     log = start(env, [answer("first answer")])
@@ -849,7 +849,7 @@ def test_comment_added_while_the_answer_was_written_is_new_after_a_restart(chain
     rewrite_steps(log, [{"shell": f"kankan task --json > {out} && kankan answer --turn {{turn}} --file {{file}}",
                          "text": "second answer"}])
     kill_launcher(env)  # the agent is still busy: the comment was never delivered
-    # qapool F§4.2 accepted limitation: a comment posted while an answer was written, followed by a restart, counts
+    # qapool F§29.4.2 accepted limitation: a comment posted while an answer was written, followed by a restart, counts
     # as seen: the restarted router is not prompted; the next comment is answered, the late one shown as not new
     assert wait_for(lambda: ref_meta(env, card) is None and state(env) == "idle", timeout=40)
     wait_polls(env, "route")
@@ -951,7 +951,7 @@ def test_stop_in_qa_waiting_keeps_the_conversation_until_the_next_start(chain, m
     start(env, [])  # a launcher restarted while the pool is stopped is refused (qapool F test 23)
     assert wait_for(lambda: any(e["event"] == "launcher_error" for e in audit(env, "launcher_error")), timeout=40)
     assert ref_meta(env, card)["conversation"] == conversation
-    # qapool T§9: `kankan seat start` reopens the pool; the router's start ends the conversation and the comment
+    # qapool T§29.9: `kankan seat start` reopens the pool; the router's start ends the conversation and the comment
     # written meanwhile makes the card need an agent: answered once, in a new conversation
     scenario_dir = env.tmp / "seat-start"
     scenario_dir.mkdir()
@@ -987,7 +987,7 @@ def test_usage_limit_sets_resume_and_follow_ups_wait_for_the_resumption(chain):
     assert not resume_labels()
 
 
-# ---------------------------------------------------------------------- seat T§5: the Q&A seat removed gracefully
+# ---------------------------------------------------------------------- seat T§27.5: the Q&A seat removed gracefully
 
 def _mark_removing(env, mode="graceful"):
     from kankan.config import save_config
@@ -1039,7 +1039,7 @@ def test_graceful_removal_exits_after_the_current_turn(chain):
     assert ref_meta(env, card) is None and env.fake.card_list(card["id"]) == env.qa_list
 
 
-# ---------------------------------------------------------------------- seat F§4: a card taken again with nothing new
+# ---------------------------------------------------------------------- questions F§22.3.1: a card taken again with nothing new
 
 OP = "qa-0123456789abcdef-0123456789abcdef-{n}"
 

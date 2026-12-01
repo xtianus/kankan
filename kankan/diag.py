@@ -49,7 +49,7 @@ def status(project) -> dict:
                 "title": qapool.plain_title(project.paths, snap.cards[card_id]),
                 "reason": reason} for card_id, reason in sorted(reasons.items(), key=lambda i: snap.cards[i[0]].pos)]
     for row in waiting:
-        if row["reason"] == "invalid_headings":  # card instructions T§3
+        if row["reason"] == "invalid_headings":  # card instructions T§23.3
             parsed = cardsections.parse(snap.cards[row["card"]].desc, adapter_types(project.paths))
             row["problems"] = cardsections.problems_text(parsed.problems)
     adapters = boardsettings.adapters_for(project.paths)
@@ -82,7 +82,7 @@ def status(project) -> dict:
 
 
 def _qa_status(project, seat_rows: List[dict], snap, refs, reasons: Dict[str, str]) -> Optional[dict]:
-    """The Q&A seat, its active card and turn, the number of other cards in ``Q&A`` and a warning (questions F§2);
+    """The Q&A seat, its active card and turn, the number of other cards in ``Q&A`` and a warning (questions F§22.2);
     None when no Q&A seat and no ``Q&A`` list are configured."""
     cfg = project.cfg
     seat = cfg.qa_seat()
@@ -111,7 +111,7 @@ def _qa_status(project, seat_rows: List[dict], snap, refs, reasons: Dict[str, st
 
 
 def _pool_row(project, seat: str, row: dict, snap, refs) -> dict:
-    """A seat of the Q&A pool: its card (``qa`` ref), launcher state and prompt cache (qapool T§11)."""
+    """A seat of the Q&A pool: its card (``qa`` ref), launcher state and prompt cache (qapool T§29.11)."""
     value = next((v for v in refs.values() if v.meta.get("phase") == "qa" and v.meta.get("owner") == seat), None)
     card_id = value.meta.get("card") if value else None
     card = snap.cards.get(card_id) if card_id else None
@@ -125,7 +125,7 @@ def _pool_row(project, seat: str, row: dict, snap, refs) -> dict:
 
 
 def _qa_waiting_cards(project, snap, refs, rows: Dict[str, dict]) -> List[dict]:
-    """The open cards of ``Q&A`` without ``HOLD`` needing an agent, in wait-key order (qapool T§5 step 3)."""
+    """The open cards of ``Q&A`` without ``HOLD`` needing an agent, in wait-key order (qapool T§29.5 step 3)."""
     cfg = project.cfg
     if not cfg.qa_list:
         return []
@@ -139,7 +139,7 @@ def _qa_waiting_cards(project, snap, refs, rows: Dict[str, dict]) -> List[dict]:
         owner = value.meta.get("owner") if value is not None and value.meta.get("phase") == "qa" else None
         holder_alive = owner in pool and (rows.get(owner) or {}).get("liveness") == "alive"
         entry = record.get(card.id) or qapool.blank_entry()
-        if qapool.needs_agent(entry, value, holder_alive):
+        if qapool.needs_agent(entry, value, holder_alive, blank=workflow.no_description(card)):
             result.append({"card": card.id, "short": card.short, "title": qapool.plain_title(project.paths, card),
                            "wait_key": qapool.wait_key(card.id, entry)})
     return sorted(result, key=lambda item: (qa._when(item["wait_key"]), item["card"]))
@@ -264,7 +264,7 @@ SEAT_LIST_RE = re.compile(r"^([a-z]+-[0-9]+) · (In Progress|Implemented|Review)
 
 
 def stranded_lists(cfg, snap) -> Dict[str, str]:
-    """Open seat lists (registered, or named like one: takeover T§2) by list id, with their seat name."""
+    """Open seat lists (registered, or named like one: takeover T§25.2) by list id, with their seat name."""
     result = {}
     for list_id, seat in cfg.seat_lists().items():
         lst = snap.lists.get(list_id)
@@ -288,7 +288,7 @@ def _blocked_worktree_shorts(project) -> set:
 
 def stranded_cards(project, snap, refs, liveness, *, alive_too: bool = False) -> List[tuple]:
     """Open cards without a ref left in the list of a seat that is not alive (any seat with ``alive_too``, for the
-    report), or in ``Blocked`` without a ``blocked-`` worktree (takeover F§3): ``(card, list name, issue kind)``."""
+    report), or in ``Blocked`` without a ``blocked-`` worktree (takeover F§25.3): ``(card, list name, issue kind)``."""
     cfg = project.cfg
     lists = stranded_lists(cfg, snap)
     blocked = _blocked_worktree_shorts(project)
@@ -381,10 +381,10 @@ def reconcile(project, fix: bool = False, *, record: bool = True) -> List[Issue]
         if card is None:
             card = fetched.setdefault(card_id, project.board.card(card_id, LIVE))
         if meta.get("phase") == cards.Phase.QA.value:
-            if meta.get("owner") not in cfg.seats:  # an unfinished replacement whose new seat was removed (T§2)
+            if meta.get("owner") not in cfg.seats:  # a seat removed while it held the conversation (questions T§22.2)
                 issues.append(Issue("qa_owner_unregistered", card_id,
                                     messages.QA_OWNER_UNREGISTERED.format(owner=meta.get("owner"))))
-            # questions T§3: a conversation whose card left Q&A ends at its seat; reported only without one
+            # questions T§22.3: a conversation whose card left Q&A ends at its seat; reported only without one
             if (card is None or card.closed or card.list_id != cfg.qa_list) \
                     and liveness.get(meta.get("owner")) != "alive":
                 qa_ended.add(card_id)
@@ -487,7 +487,7 @@ def reconcile(project, fix: bool = False, *, record: bool = True) -> List[Issue]
                     issues.append(Issue("push_failed", event["merge"], "the merge is not on origin"))
     for path in worktrees.main_checked_out(project.paths.repo, cfg.integration_branch):
         issues.append(Issue("main_checked_out", str(path), f"{cfg.integration_branch} is checked out"))
-    # answer-record entries of archived or deleted cards (qapool T§5 step 3), read outside every lock
+    # answer-record entries of archived or deleted cards (qapool T§29.5 step 3), read outside every lock
     answer_gone = _answer_record_gone(project, snap, fetched)
     for card_id, detail in answer_gone.items():
         issues.append(Issue("qa_answer_record_stale", card_id, detail))
@@ -542,7 +542,7 @@ def _fix(project, snap, refs, liveness, qa_ended=frozenset(), answer_gone: Optio
         fixed += _fix_attachment_dirs(project)
         fixed += _fix_qa_record(project, gone)
         answer_gone = answer_gone or {}
-        for card_id in qapool.drop(project, answer_gone):  # the answer-record lock after the project lock (T§4)
+        for card_id in qapool.drop(project, answer_gone):  # the answer-record lock after the project lock (T§29.4)
             fixed.append(Issue("qa_answer_record_entry_removed", card_id, answer_gone[card_id], True))
         fixed += _fix_conversation_dirs(project)
         for label_id in labels.gc_resume_labels(project):
@@ -597,7 +597,7 @@ def _qa_record_gone(project, snap) -> Dict[str, tuple]:
 def _fix_qa_record(project, gone: Dict[str, tuple]) -> List[Issue]:
     """Under the project lock: drop the ``qa.json`` entries of cards claimed for implementation since (an
     ``impl``, ``implemented``, ``review`` or ``integrated`` ref), and of the archived or deleted cards found by
-    ``_qa_record_gone`` whose card ref did not change since (questions T§2)."""
+    ``_qa_record_gone`` whose card ref did not change since (questions T§22.2)."""
     current = workflow.card_refs(project)
     claimed = {"impl", "implemented", "review", "integrated"}
     fixed = []
@@ -673,7 +673,7 @@ def release_force(project, card: str) -> dict:
 def seat_recover(project, seat: str, kill: bool, comment: Optional[str] = None) -> dict:
     """Recover a seat that is alive but stuck: its session loses ownership (and is killed with ``kill``).
 
-    ``comment`` replaces the default card comment template (``kankan stop --force``: stopall T§5)."""
+    ``comment`` replaces the default card comment template (``kankan stop --force``: stopall T§24.5)."""
     validate_seat(seat)
     with project_lock(project.paths):
         value = project.refs.read(seat_ref(seat))

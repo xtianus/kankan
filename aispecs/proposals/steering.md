@@ -6,7 +6,7 @@
 
 ## Idea
 
-A comment that a board member writes on a card held by an agent would be sent to the agent at once, also while it is working, so that it could change the course of the running task ("steer" it). Today a comment reaches a working agent only when its turn ends: on a Q&A card it is the next follow-up ([questions §3.3](../questions_spec_functional.md#33-follow-ups)), on an implementation or review card it is forwarded only while the agent waits after `ask` or `fail` ([initial §14.3](../initial_spec_functional.md#143-answers-through-comments)).
+A comment that a board member writes on a card held by an agent would be sent to the agent at once, also while it is working, so that it could change the course of the running task ("steer" it). Today a comment reaches a working agent only when its turn ends: on a Q&A card it is the next follow-up ([questions §22.3.3](../spec_functional.md#2233-follow-ups)), on an implementation or review card it is forwarded only while the agent waits after `ask` or `fail` ([initial §14.3](../spec_functional.md#143-answers-through-comments)).
 
 ## Decision
 

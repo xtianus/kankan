@@ -536,7 +536,7 @@ def test_verify_run_attachment_dir_left(run):
     assert any("attachment directory" in p for p in problems), problems
 
 
-# ---------------------------------------------------------------- Q&A dialogue (questions F§8)
+# ---------------------------------------------------------------- Q&A dialogue (questions F§22.8)
 
 def _qa_comment(fake, card_id, kind, conversation, turn, index, text):
     return fake._comment(card_id, f"{text}\n\n`kankan:{kind}-{conversation}-{turn}-{index}`", fake.me["id"])

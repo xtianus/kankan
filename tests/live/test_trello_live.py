@@ -123,7 +123,7 @@ def test_live_qa_capabilities(live_board, run_prefix):
 
 
 def test_card_desc_update_round_trip(live_board, run_prefix):
-    """C9 (card instructions T§8): a description written with set_card_desc reads back unchanged."""
+    """C9 (card instructions T§23.8): a description written with set_card_desc reads back unchanged."""
     client, board, created = live_board
     lst = client.create_list(board["id"], f"{run_prefix} desc")
     created["lists"].append(lst.id)
@@ -135,7 +135,7 @@ def test_card_desc_update_round_trip(live_board, run_prefix):
 
 
 def _actions(client, board_id, **params):
-    """M7: the board's comment actions, newest first (board reader technical §9)."""
+    """M7: the board's comment actions, newest first (board reader technical §28.9)."""
     query = {"filter": "commentCard", "limit": "1000", **{k: str(v) for k, v in params.items()}}
     return client._ok("GET", f"/1/boards/{board_id}/actions", query)
 

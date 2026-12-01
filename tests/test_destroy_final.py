@@ -1,4 +1,4 @@
-"""``kankan destroy``: regressions of the final whole-branch review (destroy spec F§5, T§2–§7)."""
+"""``kankan destroy``: regressions of the final whole-branch review (destroy spec F§26.5, T§26.2–§26.7)."""
 
 import json
 import os

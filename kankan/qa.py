@@ -1,4 +1,4 @@
-"""Q&A seat policy (questions spec T§2–T§6): the Q&A record, the conversation directories and their lock, the
+"""Q&A seat policy (questions spec T§22.2–T§22.6): the Q&A record, the conversation directories and their lock, the
 candidates and what is new, eligibility, claim, take-over, turns and the end of a conversation."""
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from typing import Dict, Iterator, List, Optional, Set, Tuple
 
 from kankan.boardreader import LIVE
 from kankan import attachments, auditlog, clock, deps, faults, gitutil, messages, notify, worktrees
-from kankan.cards import CardMeta, Phase, parse_refs
+from kankan.cards import CardMeta, Phase, no_description, parse_refs
 from kankan.config import Paths, atomic_write_json, project_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import CARD_PREFIX, Create, Delete, RefValue, Update, Verify, card_ref, seat_ref
@@ -30,7 +30,7 @@ from kankan.trello import MARKER_PREFIX, Card, Comment, Snapshot
 _CONVERSATION = re.compile(r"^[0-9a-f]{8,64}$")
 
 
-# ---------------------------------------------------------------------- Q&A record (T§2)
+# ---------------------------------------------------------------------- Q&A record (T§22.2)
 
 def _record_path(paths: Paths) -> Path:
     return paths.kankan_dir / "qa.json"
@@ -60,7 +60,7 @@ def record_remove(paths: Paths, card_id: str) -> None:
         _write(paths, cards - {card_id})
 
 
-# ---------------------------------------------------------------------- conversation directories (T§5)
+# ---------------------------------------------------------------------- conversation directories (T§22.5)
 
 def valid_conversation(conversation) -> bool:
     return isinstance(conversation, str) and _CONVERSATION.fullmatch(conversation) is not None
@@ -200,7 +200,7 @@ def new_conversation() -> str:
     return uuid.uuid4().hex[:16]
 
 
-# ---------------------------------------------------------------------- candidates and what is new (T§5)
+# ---------------------------------------------------------------------- candidates and what is new (T§22.5)
 
 @dataclass
 class Inputs:
@@ -228,7 +228,7 @@ class Inputs:
 
 # the marker of an answer or handoff chunk: ``kankan:qa-<conversation>-<turn>-<i>`` or ``kankan:qh-…``;
 # groups: kind (``qa``/``qh``), conversation, turn, chunk index
-CHUNK_PREFIX = re.compile(r"^([0-9]+)/([0-9]+)\n\n")  # "k/n" before each part of a split answer (T§6)
+CHUNK_PREFIX = re.compile(r"^([0-9]+)/([0-9]+)\n\n")  # "k/n" before each part of a split answer (T§22.6)
 QA_MARKER = re.compile("`" + re.escape(MARKER_PREFIX) + r"(q[ah])-([0-9a-f]{8,64})-([0-9a-f]+)-([0-9]+)`")
 
 
@@ -354,7 +354,7 @@ def first_turn(project, card: Card, comments: List[Comment]) -> Tuple[Inputs, In
     dated after the latest such comment by Trello's dates, never the local clock (an unreadable date counts as
     after), and the others are context: the newest such comment (it covers the older ones) and every such
     attachment; otherwise every candidate is an input. ``answered``: the latest such comment completes its
-    answer (seat F§4: with nothing new, the agent is not prompted)."""
+    answer (questions F§22.3.1: with nothing new, the agent is not prompted)."""
     cands = candidates(project, card, comments)
     me = notify.kankan_member_id(project)
     answers = [c for c in comments if c.member_id == me and QA_MARKER.search(c.text)]
@@ -385,7 +385,7 @@ def first_turn(project, card: Card, comments: List[Comment]) -> Tuple[Inputs, In
 
 
 def record_covered(project, lease, task: dict, context: Inputs) -> None:
-    """seat T§8: a conversation started without a prompt records its old thread as covered, as an answer would,
+    """seat T§27.8: a conversation started without a prompt records its old thread as covered, as an answer would,
     so later follow-ups are the only new inputs. ``NOT_OWNER`` when the conversation is no longer the seat's."""
     conversation = task["conversation"]
     ended = KankanError(Status.NOT_OWNER, messages.QA_ENDED.format(short=task.get("short") or task["card"]))
@@ -403,7 +403,7 @@ def record_covered(project, lease, task: dict, context: Inputs) -> None:
             project.log("qa_covered_without_answer", card=task["card"], conversation=conversation, covered=covered)
 
 
-# ---------------------------------------------------------------------- eligibility, claim, take-over (T§2–T§3)
+# ---------------------------------------------------------------------- eligibility, claim, take-over (T§22.2–T§22.3)
 
 def claimable(value: Optional[RefValue]) -> bool:
     """No ref, or a ``parked`` one whose move is done (an unfinished handoff still has ``from_list``)."""
@@ -414,7 +414,7 @@ def claimable(value: Optional[RefValue]) -> bool:
 
 def eligible(project, snap: Snapshot, refs: Dict[str, RefValue]) -> Optional[Card]:
     """The top open card of ``Q&A`` without ``HOLD`` whose ref is absent or a finished ``parked``; card links
-    (dependencies) are ignored (questions F§2). A card whose ref is malformed (left out of ``refs`` by
+    (dependencies) are ignored (questions F§22.2). A card whose ref is malformed (left out of ``refs`` by
     ``workflow.card_refs``, or given as a ``KankanError``) is skipped: ``reconcile`` reports it, and the cards
     below it are not kept waiting."""
     cfg = project.cfg
@@ -436,7 +436,7 @@ def card_state(project, card_id: str, fresh=None) -> Optional[Card]:
 
 
 def active_ended(cfg, card: Optional[Card]) -> bool:
-    """The conversation of ``card`` is over: deleted, archived, out of ``Q&A`` or on ``HOLD`` (questions F§3.6)."""
+    """The conversation of ``card`` is over: deleted, archived, out of ``Q&A`` or on ``HOLD`` (questions F§22.3.6)."""
     return card is None or card.closed or not cfg.qa_list or card.list_id != cfg.qa_list \
         or cfg.label_hold in card.label_ids
 
@@ -498,7 +498,7 @@ def claim(project, lease, card: Card, pair) -> Optional[dict]:
     conversation = new_conversation()
     with project_lock(project.paths):
         seat_cfg = project.reload_config().seats.get(lease.seat)
-        if seat_cfg is not None and seat_cfg.removing:  # seat T§5: a seat being removed takes no new card
+        if seat_cfg is not None and seat_cfg.removing:  # seat T§27.5: a seat being removed takes no new card
             project.log("qa_claim_skipped", card=card.id, reason="the seat is being removed")
             return None
         fresh = project.board.card(card.id, LIVE)
@@ -513,10 +513,15 @@ def claim(project, lease, card: Card, pair) -> Optional[dict]:
         if not claimable(current):
             project.log("qa_claim_skipped", card=card.id, reason=f"ref in phase {current.meta.get('phase')}")
             return None
+        from kankan import qapool  # qapool imports this module
+        if qapool.waits_for_description(qapool.load_record(project.paths).get(card.id), current,
+                                        no_description(fresh)):
+            project.log("qa_claim_skipped", card=card.id, reason="the card has no description")
+            return None
         meta = CardMeta(phase=Phase.QA.value, card=card.id, short=fresh.short or card.short, owner=lease.seat,
                         session=lease.session, target_list=cfg.qa_list, conversation=conversation)
         oid = project.refs.write_blob(meta.to_dict())
-        record_add(project.paths, card.id)  # T§2: before the claim's transaction
+        record_add(project.paths, card.id)  # T§22.2: before the claim's transaction
         ops = [Verify(seat_ref(lease.seat), lease.seat_oid),
                Update(ref, oid, current.oid) if current is not None else Create(ref, oid)]
         if not project.refs.transaction(ops):
@@ -554,7 +559,7 @@ def take_over(project, lease, value: RefValue, pair) -> dict:
                   turn=old.get("turn") if same else None)
 
 
-# ---------------------------------------------------------------------- turns (T§4–T§5)
+# ---------------------------------------------------------------------- turns (T§22.4–T§22.5)
 
 def drop_orphan(project, card_id: str, conversation: str) -> None:
     """Delete a conversation directory re-created by a lock taken after the end (no ref names it)."""
@@ -615,7 +620,7 @@ def start_turn(project, lease, task: dict, inputs: Inputs, context: Optional[Inp
     return token
 
 
-# ---------------------------------------------------------------------- handoff (T§3, T§6)
+# ---------------------------------------------------------------------- handoff (T§22.3, T§22.6)
 
 def handoff_transition(project, lease, task: dict, comment_ids: List[str]) -> None:
     """``qa`` → ``parked`` (``cause: handoff``) and the move to the bottom of ``Backlog``, in one project lock
@@ -655,7 +660,7 @@ def handoff_transition(project, lease, task: dict, comment_ids: List[str]) -> No
         confirm_move(project, ref, project.refs.read_blob(oid))
 
 
-# ---------------------------------------------------------------------- end (T§3)
+# ---------------------------------------------------------------------- end (T§22.3)
 
 def _discard_card_files(project, short: str, conversation: Optional[str]) -> None:
     """The attachment and conversation directories of an ended conversation (best effort, under the project
@@ -738,7 +743,7 @@ def end_admin(project, seat: str) -> bool:
 
 def lifecycle_lock(paths: Paths):
     """The Q&A lifecycle lock (``qa-lifecycle.lock``): the routing choice, the stopping mark, the router's start and
-    ``seat remove <type>-qa``. Lock order (qapool T§4): seat-removal lock → ``up.lock`` → lifecycle lock → pool lock
+    ``seat remove <type>-qa``. Lock order (qapool T§29.4): seat-removal lock → ``up.lock`` → lifecycle lock → pool lock
     → conversation lock → project lock → seat-state lock → answer-record lock; nothing takes ``up.lock`` while
     holding the lifecycle lock or a lock after it, and ``seatremove.complete`` is never called with it held."""
     from kankan.config import file_lock

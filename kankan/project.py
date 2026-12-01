@@ -18,7 +18,7 @@ class Project:
     cfg: Config
     refs: RefStore
     trello: TrelloClient
-    board: BoardReader  # every Trello read goes through it (board reader technical §1)
+    board: BoardReader  # every Trello read goes through it (board reader technical §28.1)
 
     @classmethod
     def open(cls, cwd) -> "Project":

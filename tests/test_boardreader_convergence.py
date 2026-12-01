@@ -1,4 +1,4 @@
-"""The work cycle on the board reader (board reader technical §8, plan Task 10): convergence decides from a
+"""The work cycle on the board reader (board reader technical §28.8, plan Task 10): convergence decides from a
 snapshot that may be old and reads a card live before any step; comment forwarding follows the comment log."""
 import types
 

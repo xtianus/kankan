@@ -1,4 +1,4 @@
-"""seat F§2: `kankan seat start` and `kankan seat stop`; `kankan stop` takes no seat any more; flag combinations."""
+"""seat F§27.2: `kankan seat start` and `kankan seat stop`; `kankan stop` takes no seat any more; flag combinations."""
 
 import json
 

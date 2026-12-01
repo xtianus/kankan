@@ -1,4 +1,4 @@
-"""Stranded cards: reported by reconcile and moved back to Backlog by reconcile --fix (takeover F§3)."""
+"""Stranded cards: reported by reconcile and moved back to Backlog by reconcile --fix (takeover F§25.3)."""
 
 from kankan import diag, seats
 from tests.conftest import git

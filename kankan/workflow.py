@@ -10,7 +10,8 @@ from kankan.boardreader import LIVE, max_age
 from kankan import (boardconfig, boardsettings, cardsections, cardsections_feedback, gitutil, labels, messages, modelcheck,
                     qa, worktrees)
 from kankan.adapters import adapter_types
-from kankan.cards import CardMeta, Phase, converge, implemented_destination, parse_refs, target_list_for, transition
+from kankan.cards import (CardMeta, Phase, converge, implemented_destination, no_description, parse_refs,
+                          target_list_for, transition)
 from kankan.config import check_lists, check_registry, project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import CARD_PREFIX, RefValue
@@ -107,6 +108,8 @@ def backlog_candidates(project, snap: Snapshot, refs: Dict[str, RefValue]) -> Li
         value = refs.get(card.id)
         if value is not None and value.meta.get("phase") != Phase.PARKED.value:
             continue
+        if no_description(card) and not _handoff_fields(value):
+            continue
         if not deps_satisfied(project, snap, card):
             continue
         result.append(Choice("impl", card, value))
@@ -116,7 +119,7 @@ def backlog_candidates(project, snap: Snapshot, refs: Dict[str, RefValue]) -> Li
 def choose(project, lease: Lease, snap: Snapshot, refs: Dict[str, RefValue], skip: Optional[Set[str]] = None
            ) -> Optional[Choice]:
     """Priority (§9.1): own work, then review, then Backlog from the top; a seat being removed takes only its own
-    work (seat T§5)."""
+    work (seat T§27.5)."""
     skip = skip or set()
     groups = [lambda: _own_choices(project, lease, snap, refs)]
     if not _removing(project.cfg, lease.seat):
@@ -134,7 +137,7 @@ def _removing(cfg, seat: str) -> bool:
 
 
 def _check_sections(project, card: Card) -> None:
-    """card instructions T§3: refuse a card whose agent headings are invalid; clear a fixed card's report.
+    """card instructions T§23.3: refuse a card whose agent headings are invalid; clear a fixed card's report.
 
     Runs inside the project lock of the claim, on the card of the claim's fresh board read."""
     types = adapter_types(project.paths)
@@ -174,7 +177,7 @@ def claim_impl(project, lease: Lease, choice: Choice, pair=None) -> Optional[Cla
         result = transition(project, lease, card, choice.ref, meta,
                             messages.CLAIMED.format(seat=lease.seat, branch=branch) + _claim_selection(lease, pair, "implementation"))
         try:
-            qa.record_remove(project.paths, card.id)  # questions T§2: right after the claim's transaction
+            qa.record_remove(project.paths, card.id)  # questions T§22.2: right after the claim's transaction
         except OSError as err:  # the claim stands: a stale entry only makes reconcile report the card
             project.log("qa_record_remove_failed", card=card.id, error=str(err))
     fresh = project.board.card(card.id, LIVE)
@@ -189,7 +192,7 @@ def claim_impl(project, lease: Lease, choice: Choice, pair=None) -> Optional[Cla
 
 
 def _handoff_fields(value: Optional[RefValue]) -> dict:
-    """questions T§7: a claim from a parked ref carrying a handoff keeps its summary's comment IDs and its
+    """questions T§22.7: a claim from a parked ref carrying a handoff keeps its summary's comment IDs and its
     conversation, so ``task`` gives the same handoff after a restart."""
     meta = value.meta if value is not None else {}
     if meta.get("phase") != Phase.PARKED.value or not meta.get("handoff"):
@@ -233,7 +236,7 @@ def claim_review(project, lease: Lease, choice: Choice, pair=None) -> Optional[C
         seat=lease.seat, branch=meta.branch, implementer=meta.implementer) + _claim_selection(lease, pair, "review"))
     fresh = project.board.card(card.id, LIVE)
     if fresh is not None and has_hold(project, fresh):
-        with project_lock(project.paths):  # seat T§3: the destination of this moment
+        with project_lock(project.paths):  # seat T§27.3: the destination of this moment
             phase, target, cause = implemented_destination(project.reload_config(), meta.implementer)
             back = CardMeta.from_dict(result.ref.meta).evolve(phase=phase, owner=None, session=None, cause=cause,
                                                                target_list=target)
@@ -269,7 +272,7 @@ def tick(project, lease: Lease, *, defer_assignment: bool = False) -> Optional[d
     Returns the task dict stored in seat state, or None when nothing was assigned.
     """
     cfg = project.reload_config()
-    snap = project.board.snapshot(max_age(cfg.poll_seconds))  # before the lock (board reader T§8)
+    snap = project.board.snapshot(max_age(cfg.poll_seconds))  # before the lock (board reader T§28.8)
     check_registry(cfg, snap.desc)
     check_lists(cfg, snap.lists)
     if converge(project, lease, snap):
@@ -306,7 +309,7 @@ def tick(project, lease: Lease, *, defer_assignment: bool = False) -> Optional[d
                 check_registry(cfg, fresh.desc)
                 current_refs = card_refs(project)
                 # Recheck eligibility after any outside-lock model check; the flag of a removal is written by
-                # another process, so the configuration is read again here (seat T§5).
+                # another process, so the configuration is read again here (seat T§27.5).
                 candidates = _own_choices(project, lease, fresh, current_refs)
                 if not _removing(project.reload_config(), lease.seat):
                     candidates += review_candidates(project, lease, fresh, current_refs) + backlog_candidates(project, fresh, current_refs)
@@ -432,7 +435,7 @@ def refresh_task(project, lease: Lease, task: dict) -> Optional[dict]:
 
 
 def release_unsent(project, lease: Lease, prepared: dict) -> bool:
-    """A stop arrived between a fresh claim and its prompt: give the untouched card back (T§3 Restart step 6).
+    """A stop arrived between a fresh claim and its prompt: give the untouched card back (board settings T§21.3 Restart step 6).
 
     Resumed work, a WIP-only task, a dirty worktree, a changed ref or a card no longer where the claim put it
     stay as they are: the seat keeps them for its next start (or the user-move path handles them).
@@ -504,6 +507,14 @@ def waiting_reasons(project, snap: Snapshot, refs: Dict[str, RefValue], types: O
     types = active_types(project) if types is None else types
     qa_alive = None
     known = []
+    qa_record = []
+    def qa_waits_for_description(card, value):
+        from kankan import qapool
+        if not no_description(card) or (value is not None and value.meta.get("phase") == Phase.QA.value):
+            return False
+        if not qa_record:
+            qa_record.append(qapool.load_record(project.paths))
+        return qapool.waits_for_description(qa_record[0].get(card.id), value, True)
     def heading_types():
         if not known:
             known.append(adapter_types(project.paths))
@@ -512,12 +523,14 @@ def waiting_reasons(project, snap: Snapshot, refs: Dict[str, RefValue], types: O
         value = refs.get(card.id)
         phase = value.meta.get("phase") if value else None
         if project.cfg.qa_list and card.list_id == project.cfg.qa_list:
-            # questions F§2–3: an unfinished handoff (parked, move pending) is not taken either
+            # questions F§22.2–22.3: an unfinished handoff (parked, move pending) is not taken either
             if has_hold(project, card):
                 reasons[card.id] = "hold"
             elif phase not in (None, Phase.PARKED.value, Phase.QA.value) or \
                     (phase == Phase.PARKED.value and value.meta.get("from_list")):
                 reasons[card.id] = "ineligible_phase"
+            elif qa_waits_for_description(card, value):
+                reasons[card.id] = "no_description"
             else:
                 if qa_alive is None:
                     from kankan import seats
@@ -530,6 +543,8 @@ def waiting_reasons(project, snap: Snapshot, refs: Dict[str, RefValue], types: O
                 reasons[card.id] = "hold"
             elif phase not in (None, Phase.PARKED.value):
                 reasons[card.id] = "ineligible_phase"
+            elif no_description(card) and not _handoff_fields(value):
+                reasons[card.id] = "no_description"
             elif not cardsections.parse(card.desc, heading_types()).valid:
                 reasons[card.id] = "invalid_headings"
             elif not deps_satisfied(project, snap, card):

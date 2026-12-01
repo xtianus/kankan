@@ -1,4 +1,4 @@
-"""Gone members (qapool T§5 step 2, F test 22): a member is gone when its seat is ``dead`` and its supervisor no longer
+"""Gone members (qapool T§29.5 step 2, F test 22): a member is gone when its seat is ``dead`` and its supervisor no longer
 runs or gave up, or ``free`` past the startup deadline of its opening; the supervisor records ``gave_up``."""
 
 import os

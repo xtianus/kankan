@@ -511,7 +511,7 @@ class Launcher:
                 self.complete_removal(seat)
 
     def complete_removal(self, seat: str) -> None:
-        """seat T§5: after releasing the seat, complete its graceful removal when no work is left. An immediate
+        """seat T§27.5: after releasing the seat, complete its graceful removal when no work is left. An immediate
         removal is completed by the command that killed this launcher; a failure is saved as ``remove_error``."""
         from kankan import seatremove
         try:
@@ -532,7 +532,7 @@ class Launcher:
         return seat_cfg.removing if seat_cfg is not None else None
 
     def drained(self) -> bool:
-        """seat T§5: a seat being removed gracefully exits once it holds no card."""
+        """seat T§27.5: a seat being removed gracefully exits once it holds no card."""
         from kankan import seatremove
         return self.removing_mode() == "graceful" and not seatremove.has_work(self.project, self.lease.seat)
 
@@ -626,7 +626,7 @@ class Launcher:
             return self.exit_now
         now = clock.monotonic()
         if self.cfg.idle_exit_minutes and now - self.idle_since >= self.cfg.idle_exit_minutes * 60 \
-                and not self.removing_mode():  # seat T§5: a seat being removed stays until it has finished
+                and not self.removing_mode():  # seat T§27.5: a seat being removed stays until it has finished
             self.log("idle_exit")
             return True
         if now < self.next_tick:
@@ -865,7 +865,7 @@ class Launcher:
             self.request_suspend("hold")
         if self.state in ("working", "suspending", "limited", "waiting_human"):
             self.check_user_move(snap)
-        try:  # card instructions T§3; after HOLD and user moves, which a failure here must never skip
+        try:  # card instructions T§23.3; after HOLD and user moves, which a failure here must never skip
             cardsections_feedback.sweep(self.project, snap)
             cardsections_feedback.drain(self.project)
         except KankanError as err:
@@ -963,7 +963,7 @@ class Launcher:
 def poll_done(launcher, kind: str) -> None:
     """Test hook (``KANKAN_TEST_READS=1``): an audit entry when one of the launcher's polls completed, so tests wait
     for polls instead of counting Trello requests, which another process's shared read may answer (board reader
-    technical §10)."""
+    technical §28.10)."""
     if os.environ.get("KANKAN_TEST_READS") == "1":
         launcher.log("poll_done", kind=kind)  # ``log`` adds the seat
 
@@ -974,7 +974,7 @@ def main(agent_type: str, seat: Optional[str]) -> int:
     project = Project.open(os.getcwd())
     adapter = load_adapter(project.paths, agent_type)
     kind = Launcher
-    if seat and seats.is_qa(seat):  # the Q&A router and the pool's members (qapool T§2)
+    if seat and seats.is_qa(seat):  # the Q&A router and the pool's members (qapool T§29.2)
         from kankan.qa_launcher import QaLauncher
         kind = QaLauncher
     launcher = kind(project, adapter, Tmux(), agent_type, seat)

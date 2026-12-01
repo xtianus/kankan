@@ -1,4 +1,4 @@
-"""Feedback on invalid agent headings: the project-level record ``card-sections.json`` (card instructions T§3).
+"""Feedback on invalid agent headings: the project-level record ``card-sections.json`` (card instructions T§23.3).
 
 No seat holds a card refused for its headings, so the report lives here, not in a seat state. Every Trello write is
 a pending action performed by ``drain``: the reads it needs (the card, its comments, the mention) happen first,
@@ -91,7 +91,7 @@ def _seat_cause(project, card_id: str) -> bool:
 
 def _hand_over_to_settings(project, card_id: str) -> bool:
     """A refused card moved into the ``kankan`` list and invalid there: the board settings take over kankan's
-    ``Error`` and remove it when the card becomes valid or leaves the list (card instructions T§3, T§10).
+    ``Error`` and remove it when the card becomes valid or leaves the list (card instructions T§23.3, board settings T§21.2).
     Saves ``board-settings.json`` before the caller drops the record, so a crash in between repeats the handover.
     The caller holds the project lock. True when the label was handed over."""
     state = boardconfig.load(project.paths)

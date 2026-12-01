@@ -1,4 +1,4 @@
-"""Board reader core (board reader technical §2–§6): freshness, cache files, write marks, newest wins, in-flight
+"""Board reader core (board reader technical §28.2–§28.6): freshness, cache files, write marks, newest wins, in-flight
 fetches. Driven through the reader's generic unit read with a counting fetch; the typed reads are tested elsewhere."""
 import json
 import shutil

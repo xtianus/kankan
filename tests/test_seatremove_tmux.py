@@ -1,4 +1,4 @@
-"""seat F§3.3 with real launchers in a private tmux server: a seat removed gracefully finishes its card, then
+"""seat F§27.3.3 with real launchers in a private tmux server: a seat removed gracefully finishes its card, then
 removes itself; after a stop it is restarted by `kankan up`; Ctrl-C of the wait leaves the removal to the launcher."""
 
 import json

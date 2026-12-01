@@ -93,8 +93,8 @@ class SeatConfig:
     implemented: str = ""
     review: str = ""
     role: str = "work"  # "work", or "qa" for the Q&A seat (it has no lists)
-    removing: Optional[str] = None  # "graceful" or "immediate" while `kankan seat remove` runs (seat T§5)
-    remove_error: Optional[str] = None  # why the last completion of that removal stopped (seat T§6)
+    removing: Optional[str] = None  # "graceful" or "immediate" while `kankan seat remove` runs (seat T§27.5)
+    remove_error: Optional[str] = None  # why the last completion of that removal stopped (seat T§27.6)
 
 
 @dataclass
@@ -136,7 +136,7 @@ class Config:
     attachment_max_bytes: int = 26214400  # per downloaded card attachment (spec §13.3)
     qa_list: Optional[str] = None  # the `Q&A` list; missing or archived is never a config_error
     qa_poll_seconds: int = 30
-    qa_prefix_warm: str = "\U0001F7E2"  # the title prefix of a Q&A card whose agent's cache is warm (qapool T§2)
+    qa_prefix_warm: str = "\U0001F7E2"  # the title prefix of a Q&A card whose agent's cache is warm (qapool T§29.2)
     qa_prefix_cold: str = "\u26AA"  # … whose agent's cache is presumed expired
 
     def to_dict(self) -> dict:
@@ -185,7 +185,7 @@ class Config:
 
     def qa_seat(self) -> Optional[str]:
         """Name of the registered Q&A router ``<type>-qa``, if any; the pool's members ``<type>-qaN`` are never it
-        (qapool T§2: ``qapool.members``)."""
+        (qapool T§29.2: ``qapool.members``)."""
         return next((name for name, seat in self.seats.items() if seat.role == "qa" and name.endswith("-qa")), None)
 
     def workflow_lists(self) -> Dict[str, str]:
@@ -426,7 +426,7 @@ def _check_fields(raw: dict) -> None:
             if field == "board_id":
                 raise ValueError(messages.CONFIG_BOARD_ID_TYPE)
             raise ValueError(messages.CONFIG_FIELD_INVALID.format(field=field))
-    # every list ID destroy deletes cards from or archives (destroy T§3): a string, or absent/null
+    # every list ID destroy deletes cards from or archives (destroy T§26.3): a string, or absent/null
     for field in ("backlog", "done", "blocked", "qa_list", "settings_list"):
         if field in raw and not _optional_str(raw[field]):
             raise ValueError(messages.CONFIG_FIELD_INVALID.format(field=field))

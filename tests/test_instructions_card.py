@@ -1,4 +1,4 @@
-"""The `Instructions` help card of the `kankan` list (card instructions F§6, T§6)."""
+"""The `Instructions` help card of the `kankan` list (card instructions F§23.6, T§23.6)."""
 
 from kankan import boardsettings, settings_setup
 from kankan.cardsections import INSTRUCTIONS_TITLE, help_text, parse

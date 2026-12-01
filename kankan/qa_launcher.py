@@ -1,4 +1,4 @@
-"""``QaLauncher``: the launcher of the Q&A seat ``<type>-qa`` (questions T§4–T§5, F§3).
+"""``QaLauncher``: the launcher of the Q&A seat ``<type>-qa`` (questions T§22.4–T§22.5, F§22.3).
 
 A task is a conversation on the active card of ``Q&A``; it is made of turns, each started by a prompt written to the
 agent (the first prompt, a delivery of follow-ups, or the user typing in the pane) with its own turn token. ``answer``
@@ -27,11 +27,11 @@ from kankan.seatstate import load_state, update_state
 
 QA_STATES = ("starting", "idle", "working", "qa_waiting", "limited", "closing")
 CLOSING_TIMEOUT = 60  # seconds closing waits for a "ready" pane before going idle without the clear
-ERROR_CAUSES = ("fail", "inactivity")  # the Error label causes a delivery removes (questions F§3.4)
+ERROR_CAUSES = ("fail", "inactivity")  # the Error label causes a delivery removes (questions F§22.3.4)
 
 
 class QaListUnavailable(KankanError):
-    """The ``Q&A`` list is missing or archived: the launcher exits with ``FATAL_EXIT`` (questions F§8.14)."""
+    """The ``Q&A`` list is missing or archived: the launcher exits with ``FATAL_EXIT`` (questions F§22.8.14)."""
 
     def __init__(self):
         super().__init__(Status.CONFIG_ERROR, messages.QA_LIST_UNAVAILABLE)
@@ -47,14 +47,14 @@ class QaLauncher(Launcher):
         self.pair_wait_logged = None
         self.held_logged = False
         self.next_list_check = 0.0
-        self.router: Optional[qapool.Router] = None  # the routing round, for the router ``<type>-qa`` (qapool T§5)
+        self.router: Optional[qapool.Router] = None  # the routing round, for the router ``<type>-qa`` (qapool T§29.5)
         self.next_route = 0.0
         self.reset_conversation()
 
     def reset_conversation(self) -> None:
         """Forget the per-conversation state (a new claim, or after closing)."""
         self.turn: Optional[str] = None  # the token of the turn this launcher started last
-        self.delivered = qa.Inputs()  # what this launcher run delivered in this conversation (T§5)
+        self.delivered = qa.Inputs()  # what this launcher run delivered in this conversation (T§22.5)
         self.thread = {}  # comment id -> Comment, read from the conversation's start
         self.cursor: Optional[str] = None
         self.card = None  # the active card at the last poll
@@ -69,13 +69,13 @@ class QaLauncher(Launcher):
         self.end_pending: Optional[str] = None  # a handoff/yield signal whose end failed: retried
         self.next_end_retry = 0.0
         self.restart_wording = False  # taken up without a prompt: the next delivery uses QA_RESTART_FOLLOWUP
-        self.clear_before_followup = False  # seat F§4: a silent start could not clear the agent's conversation
+        self.clear_before_followup = False  # questions F§22.3.1: a silent start could not clear the agent's conversation
 
     # ------------------------------------------------------------------ hooks
     def acquire(self, pids: dict):
-        """Occupy this launcher's own seat, the router or a member (qapool T§2): a closed member and any Q&A seat
+        """Occupy this launcher's own seat, the router or a member (qapool T§29.2): a closed member and any Q&A seat
         while the pool is stopping are refused by ``acquire_qa`` (``FATAL_EXIT``). The router then runs its start
-        (qapool T§9): its own conversations completed and ended, the members whose launcher is gone removed, the
+        (qapool T§29.9): its own conversations completed and ended, the members whose launcher is gone removed, the
         title prefixes removed."""
         lease = seats.acquire_qa(self.project, self.type, pids, create=not seats.existing_only(),
                                  seat=self.wanted_seat)
@@ -91,7 +91,7 @@ class QaLauncher(Launcher):
         return ('questions',)
 
     def agent_command(self, pair: ModelEffort) -> list:
-        """qapool T§3: with the ``claude_status_line`` reporter, Claude Code's status line is ``kankan statusline``,
+        """qapool T§29.3: with the ``claude_status_line`` reporter, Claude Code's status line is ``kankan statusline``,
         which records the cache expiry and shows the user's own status line."""
         command = super().agent_command(pair)
         if (self.adapter.prompt_cache or {}).get("reporter") == "claude_status_line":
@@ -101,13 +101,13 @@ class QaLauncher(Launcher):
         return command
 
     def spawn_agent(self, pair: ModelEffort) -> None:
-        """A new agent process starts cold (qapool T§3): its last turn's end is forgotten."""
+        """A new agent process starts cold (qapool T§29.3): its last turn's end is forgotten."""
         update_state(self.project.paths, self.lease.seat, lambda state: setattr(state, "turn_ended_at", None))
         super().spawn_agent(pair)
 
     def record_turn_end(self) -> None:
         """The end of a turn (a signal accepted, or the agent ready again without one): ``turn_ended_at`` for the
-        estimated cache expiry (qapool T§3), and the answer record gets the turn's inputs as delivered (T§5 step 3;
+        estimated cache expiry (qapool T§29.3), and the answer record gets the turn's inputs as delivered (T§29.5 step 3;
         inputs that arrived during the turn stay listed). A turn cut short by a killed agent never gets here."""
         now = time.time()
         update_state(self.project.paths, self.lease.seat, lambda state: setattr(state, "turn_ended_at", now))
@@ -122,7 +122,7 @@ class QaLauncher(Launcher):
             self.log("qa_record_failed", card=task["card"], error=err.message)
 
     def startup_roles(self):
-        return ['questions']  # no fallback to another role's pair (questions T§11)
+        return ['questions']  # no fallback to another role's pair (board settings T§21.3)
 
     def release_on_stop(self, prepared: Optional[dict]) -> None:
         self.prepared = None  # the conversation is kept: it continues when the seat starts again
@@ -180,12 +180,12 @@ class QaLauncher(Launcher):
         return self.exit_now
 
     def stop_requested(self) -> bool:
-        """A stop request of the seat, or the pool's stopping mark (qapool T§9): ``Launcher.start`` clears a stale
+        """A stop request of the seat, or the pool's stopping mark (qapool T§29.9): ``Launcher.start`` clears a stale
         request, the mark stays until a start command."""
         return super().stop_requested() or qapool.stopping(self.project.paths)
 
     def start(self) -> None:
-        """A stopped pool refuses the launcher on its local mark before any Trello read (qapool T§9); the occupation
+        """A stopped pool refuses the launcher on its local mark before any Trello read (qapool T§29.9); the occupation
         checks it again under the project lock."""
         if qapool.stopping(self.project.paths):
             router = seats.qa_seat_name(self.type)
@@ -194,7 +194,7 @@ class QaLauncher(Launcher):
         super().start()
 
     def shutdown(self) -> None:
-        """A graceful stop of the router writes the cold prefix on every card it recorded warm (qapool T§8); an
+        """A graceful stop of the router writes the cold prefix on every card it recorded warm (qapool T§29.8); an
         immediate stop does not, and the next start removes the prefixes."""
         if self.is_router() and self.stop_requested():
             try:
@@ -211,7 +211,7 @@ class QaLauncher(Launcher):
 
     def route_step(self) -> None:
         """The router runs the routing round every ``qa_poll_seconds`` in every state, also while its own agent
-        answers or is limited (qapool T§5); a failure is logged and the round runs again at the next interval."""
+        answers or is limited (qapool T§29.5); a failure is logged and the round runs again at the next interval."""
         if not self.is_router() or self.running_pair is None:
             return  # the first round waits for the router's own agent: a cold router takes the first card
         now = clock.monotonic()
@@ -228,7 +228,7 @@ class QaLauncher(Launcher):
             poll_done(self, "route")
 
     def removal_drained(self) -> bool:
-        """seat T§5: a Q&A seat being removed gracefully exits once no turn runs and no answer is pending; a pending
+        """seat T§27.5: a Q&A seat being removed gracefully exits once no turn runs and no answer is pending; a pending
         answer is completed first (the take-up of ``idle`` does it), also after a launcher restart."""
         from kankan import seatremove
         if self.state not in ("idle", "qa_waiting", "limited") or self.removing_mode() != "graceful":
@@ -269,7 +269,7 @@ class QaLauncher(Launcher):
                              effort=pair.effort if pair else None)
                     self.pair_wait_logged = pair
                 return False
-            if self.take_offer(cls):  # qapool T§4
+            if self.take_offer(cls):  # qapool T§29.4
                 return self.exit_now
             if not self.is_router():
                 return False  # a member never scans Q&A: it takes the cards offered to it
@@ -295,9 +295,9 @@ class QaLauncher(Launcher):
 
     def tick(self) -> Optional[dict]:
         """One board read (B3) of the idle router: checks, settings and the unfinished handoff moves; the cards are
-        given out by the routing round (qapool T§5), never claimed here."""
+        given out by the routing round (qapool T§29.5), never claimed here."""
         cfg = self.cfg
-        snap = self.project.board.snapshot(max_age(cfg.qa_poll_seconds))  # the claim re-reads live (board reader T§8)
+        snap = self.project.board.snapshot(max_age(cfg.qa_poll_seconds))  # the claim re-reads live (board reader T§28.8)
         check_registry(cfg, snap.desc)
         self.check_qa_list(qa_list_open(cfg, snap.lists))
         boardsettings.apply_read(self.project, boardsettings.from_snapshot(self.project, snap),
@@ -305,7 +305,7 @@ class QaLauncher(Launcher):
         boardsettings.drain_actions(self.project)
         refs = workflow.card_refs(self.project)
         self.converge_handoffs(refs)
-        return None  # qapool T§5: the routing round gives the cards out, through offers
+        return None  # qapool T§29.5: the routing round gives the cards out, through offers
 
     def track_idle_pane(self, cls: Classification) -> None:
         """The clear sent by ``closing`` holds only while the idle pane stays "ready": once it leaves it (the user
@@ -318,7 +318,7 @@ class QaLauncher(Launcher):
             self.cleared = False
             self.idle_saw_ready = False
 
-    # ------------------------------------------------------------------ offers (qapool T§4)
+    # ------------------------------------------------------------------ offers (qapool T§29.4)
     def take_offer(self, cls: Classification) -> bool:
         """Take the card the router offered this seat, between turns and once no answer is pending: an offer of the
         card it holds is dropped (its polling delivers the input); otherwise its conversation ends (the card stays in
@@ -386,7 +386,7 @@ class QaLauncher(Launcher):
         self.pending_writes = []
         self.reset_conversation()
 
-    # ------------------------------------------------------------------ restarts (T§4 Restart, board settings T§11)
+    # ------------------------------------------------------------------ restarts (T§22.4 Restart, board settings T§21.3)
     def questions_pair(self) -> Optional[ModelEffort]:
         """The verified ``questions`` pair of this seat's type; None while it is missing or unverified (there is no
         fallback to another role's pair)."""
@@ -432,7 +432,7 @@ class QaLauncher(Launcher):
         """Take up the seat's conversation after a launcher start or an agent restart: a new task ID (``take_over``,
         which keeps this seat's base and reflog length), the pending answer or handoff completed first, then either
         a turn with the ``QA_RESTART`` prompt or, when the latest answer covers everything, ``qa_waiting`` without a
-        prompt (questions T§4 Restart)."""
+        prompt (questions T§22.4 Restart)."""
         try:
             task = qa.take_over(self.project, self.lease, value, self.running_pair)
         except KankanError as err:
@@ -471,7 +471,7 @@ class QaLauncher(Launcher):
 
     def converge_handoffs(self, refs) -> None:
         """Complete the moves of handed-off cards (``parked`` refs still holding ``from_list``), one ref per
-        project lock hold: one card read, the move and its verification read (T§3)."""
+        project lock hold: one card read, the move and its verification read (T§22.3)."""
         from kankan import cards
         from kankan.config import project_lock
         for card_id, value in refs.items():
@@ -496,9 +496,9 @@ class QaLauncher(Launcher):
         the new-conversation command (unless just cleared) and the prompt. With ``restart`` (a taken-up
         conversation, in a fresh agent), the turn's inputs are the uncovered candidates (those of a first turn when
         neither ``turn.json`` nor ``covered`` exists) and the prompt is ``QA_RESTART``; when an answer completed and
-        nothing is uncovered, the launcher waits for follow-ups without a prompt (questions T§4 Restart)."""
+        nothing is uncovered, the launcher waits for follow-ups without a prompt (questions T§22.4 Restart)."""
         task = self.task
-        listed = self.listed_inputs(task["card"])  # before the live reads (qapool T§5 step 3, reconciling)
+        listed = self.listed_inputs(task["card"])  # before the live reads (qapool T§29.5 step 3, reconciling)
         try:
             card = qa.card_state(self.project, task["card"])
             if qa.active_ended(self.cfg, card):
@@ -512,7 +512,7 @@ class QaLauncher(Launcher):
                 self.task = None  # taken up again at the next tick
             return  # retried at the next tick
         self.thread = {c.id: c for c in comments}
-        self.cursor = max((c.date for c in comments), default="")  # a comment point: a date (board reader T§3)
+        self.cursor = max((c.date for c in comments), default="")  # a comment point: a date (board reader T§28.3)
         self.card = card
         self.seen_attachments = frozenset(a.id for a in card.attachment_items)
         if restart:
@@ -552,7 +552,7 @@ class QaLauncher(Launcher):
 
     def turn_ended_before(self, card_id: str) -> bool:
         """The answer record has a turn on the card that ended (its description delivered), as opposed to a turn cut
-        short by a killed agent, which updated nothing (qapool T§5 step 3)."""
+        short by a killed agent, which updated nothing (qapool T§29.5 step 3)."""
         entry = qapool.load_record(self.project.paths).get(card_id) or {}
         return bool((entry.get("delivered") or {}).get("description"))
 
@@ -561,7 +561,7 @@ class QaLauncher(Launcher):
         return {item["id"] for item in (qapool.load_record(self.project.paths).get(card_id) or {}).get("inputs") or []}
 
     def reconcile_record(self, card, comments, listed: set, cands: qa.Inputs, inputs: qa.Inputs) -> None:
-        """qapool T§5 step 3: the entries listed before the live reads that the reads no longer have (deleted by
+        """qapool T§29.5 step 3: the entries listed before the live reads that the reads no longer have (deleted by
         the user) leave the record, and so do those the first turn counts as context, never delivered by a turn."""
         context = [c for c in cands.comments if c not in inputs.comments] \
             + [a for a in cands.attachments if a not in inputs.attachments]
@@ -575,7 +575,7 @@ class QaLauncher(Launcher):
             self.log("qa_record_reconciled", card=card.id, dropped=dropped)
 
     def start_silently(self, cls: Classification, task: dict, context: qa.Inputs) -> None:
-        """seat F§4: a card taken again whose latest answer is complete and has nothing new waits without a
+        """questions F§22.3.1: a card taken again whose latest answer is complete and has nothing new waits without a
         prompt, as after a restart; its old thread is recorded as covered, and the agent's previous conversation is
         cleared now, or before the next follow-up when the pane cannot be written yet."""
         try:
@@ -641,7 +641,7 @@ class QaLauncher(Launcher):
         return token
 
     def take_signal(self) -> Optional[dict]:
-        """The signal of the current task and turn; a signal of an older turn is dropped (T§4)."""
+        """The signal of the current task and turn; a signal of an older turn is dropped (T§22.4)."""
         sig = super().take_signal()
         if sig is None:
             return None
@@ -742,7 +742,7 @@ class QaLauncher(Launcher):
             self.turn_over()
 
     def settle_pending(self) -> Optional[str]:
-        """Complete the current turn's pending answer or handoff that its command left unfinished (questions T§4):
+        """Complete the current turn's pending answer or handoff that its command left unfinished (questions T§22.4):
         ``"answer"`` (the turn is answered: ``qa_waiting``), ``"handoff"`` (the conversation is over), ``"busy"`` (a
         command still holds the conversation lock and is posting: check again later), ``"ended"`` (the conversation
         ended meanwhile), ``"failed"`` (retried later), or None when nothing was pending."""
@@ -791,7 +791,7 @@ class QaLauncher(Launcher):
             if pair is not None and pair != self.running_pair and self.agent is not None:
                 self.plan_restart(pair)
                 return
-            # qapool T§4: a known follow-up of the held card is delivered before any offer is taken
+            # qapool T§29.4: a known follow-up of the held card is delivered before any offer is taken
             if pair == self.running_pair and self.followups is None and self.take_offer(cls):
                 return
         if cls.state == "ready":
@@ -818,7 +818,7 @@ class QaLauncher(Launcher):
 
     def deliver(self, cls: Classification) -> None:
         """Deliver the follow-ups: the base pane write rules, the turn saved before the prompt, then ``FORWARDED``
-        and the removal of the ``Error`` of the conversation's ``fail`` or inactivity (T§5)."""
+        and the removal of the ``Error`` of the conversation's ``fail`` or inactivity (T§22.5)."""
         inputs = self.followups
         if inputs is None or not self.can_write(cls):
             return
@@ -828,7 +828,7 @@ class QaLauncher(Launcher):
             self.recompute = True
         if settled is not None:
             return  # what was completed changes the follow-ups: recomputed at the next poll, or still posting
-        if self.clear_before_followup:  # seat F§4: the previous card's conversation goes first
+        if self.clear_before_followup:  # questions F§22.3.1: the previous card's conversation goes first
             self.paste(self.adapter.new_conversation)
             self.clear_before_followup = False
             self.waiting_saw_ready = False  # the pane working on the clear is not the user typing a turn
@@ -853,7 +853,7 @@ class QaLauncher(Launcher):
                  attachments=len(inputs.attachments))
 
     def live_followups(self, inputs: qa.Inputs) -> Optional[qa.Inputs]:
-        """qapool T§5 step 3, reconciling before a follow-up: the card and its thread read live; the comments and
+        """qapool T§29.5 step 3, reconciling before a follow-up: the card and its thread read live; the comments and
         attachments deleted since they were found (the comment log keeps them) leave the follow-ups, this run's
         thread and the answer record. None when nothing remains (no follow-up is sent) or the reads failed (the
         follow-ups are recomputed at the next poll)."""
@@ -944,7 +944,7 @@ class QaLauncher(Launcher):
         self.card = card
         for comment in new:
             self.thread[comment.id] = comment
-        self.cursor = point  # also with no comment of this card: served by the comment log (board reader T§7)
+        self.cursor = point  # also with no comment of this card: served by the comment log (board reader T§28.7)
         attachments = frozenset(a.id for a in card.attachment_items)
         recorded = self.recorded_followups(task["card"])
         if not (new or attachments != self.seen_attachments or self.recompute or recorded):
@@ -967,7 +967,7 @@ class QaLauncher(Launcher):
         self.followups = qa.to_deliver(cands, covered, self.delivered)
 
     def recorded_followups(self, card_id: str) -> bool:
-        """qapool T§5 step 3, holder delivery: inputs of the card the answer record lists and this run has not
+        """qapool T§29.5 step 3, holder delivery: inputs of the card the answer record lists and this run has not
         delivered, whatever the cursor's position (found by a round while this seat restarted or answered); a listed
         comment missing from the thread read so far brings the thread in."""
         listed = self.listed_inputs(card_id)
