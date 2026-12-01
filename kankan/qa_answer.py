@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, cast
 
 from kankan import faults, gitutil, labels, messages, notify, qa, qapool, worktrees
 from kankan.agentcmds import write_signal
@@ -138,7 +138,7 @@ def read_pending(paths: Paths, conversation: str) -> Optional[dict[str, Any]]:
     """``pending.json``: ``kind``, ``turn``, ``hash``, the turn's ``inputs`` and ``context``, the ``chunks``,
     their ``ops``, the comment IDs already ``posted`` and their ``dates`` (by ID; absent in files of earlier
     versions); None when no operation is pending."""
-    return read_json(_pending_path(paths, conversation), None)
+    return cast("dict[str, Any] | None", read_json(_pending_path(paths, conversation), None))
 
 
 def _save_pending(paths: Paths, pending: dict[str, Any]) -> None:
@@ -154,7 +154,8 @@ def _drop_pending(paths: Paths, conversation: str) -> None:
 
 def _completed(turn_data: dict[str, Any], kind: Optional[str]) -> Optional[dict[str, Any]]:
     """The operation of ``kind`` completed in the current turn (recorded in ``turn.json``), if any."""
-    for entry in turn_data.get("completed") or []:
+    entries: list[dict[str, Any]] = turn_data.get("completed") or []
+    for entry in entries:
         if entry.get("kind") == kind:
             return entry
     return None
@@ -460,4 +461,4 @@ def _complete_locked(project: Project, lease: Lease, task: dict[str, Any], pendi
     _finish(project, lease, task, pending, admin)
     project.log("qa_pending_completed", seat=lease.seat, card=task["card"], conversation=conversation,
                 kind=pending["kind"], turn=pending["turn"], admin=admin)
-    return pending["kind"]
+    return cast(str, pending["kind"])

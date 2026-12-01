@@ -335,7 +335,7 @@ def tick(project: Project, lease: Lease, *, defer_assignment: bool = False) -> O
                     continue
                 if not cleanup:
                     current_pair = boardconfig.effective(project.paths, role).get(lease.type)
-                    if current_pair != pair or boardsettings.role_block(project, lease.type, role, pair):
+                    if pair is None or current_pair != pair or boardsettings.role_block(project, lease.type, role, pair):
                         continue
                 task = _prepare(project, lease, updated, pair=pair)
         except KankanError as err:
@@ -526,8 +526,8 @@ def waiting_reasons(project: Project, snap: Snapshot, refs: Dict[str, RefValue],
     implemented_lists = {sc.implemented for sc in project.cfg.work_seats().values()}
     types = active_types(project) if types is None else types
     qa_alive = None
-    known: list[Any] = []
-    qa_record: list[Any] = []
+    known: list[list[str]] = []
+    qa_record: list[dict[str, dict[str, Any]]] = []
     def qa_waits_for_description(card: Card, value: Optional[RefValue]) -> bool:
         from kankan import qapool
         if not no_description(card) or (value is not None and value.meta.get("phase") == Phase.QA.value):

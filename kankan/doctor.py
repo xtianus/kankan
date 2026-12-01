@@ -11,12 +11,18 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, List, Optional, Sequence
+from typing import TYPE_CHECKING, List, Optional, Sequence, cast
 
 from kankan.boardreader import LIVE
 from kankan import build, gitutil
-from kankan.adapters import WORK_ROLES, adapter_types
+from kankan.adapters import WORK_ROLES, Adapter, ModelEffort, adapter_types
+from kankan.config import Paths
 from kankan.errors import KankanError, Status
+
+if TYPE_CHECKING:
+    from kankan.config import Config
+    from kankan.project import Project
+    from kankan.trello import Snapshot
 
 OK, FIXED, MANUAL, WARN, SKIPPED = "ok", "fixed", "manual", "warn", "skipped"
 MIN_GIT, MIN_TMUX = (2, 38), (3, 2)
@@ -29,16 +35,16 @@ AGENT_NAMES = {"claude": "Claude Code", "codex": "Codex CLI"}
 class Check:
     name: str
     status: str
-    detail: str
+    detail: str | None
     action: Optional[str] = None
 
 
-def _version(text: str) -> Optional[tuple]:
+def _version(text: str) -> tuple[int, int] | None:
     match = re.search(r"(\d+)\.(\d+)", text)
     return (int(match.group(1)), int(match.group(2))) if match else None
 
 
-def _run(argv: List[str], timeout: float = 10) -> Optional[subprocess.CompletedProcess]:
+def _run(argv: list[str], timeout: float = 10) -> subprocess.CompletedProcess[str] | None:
     try:
         return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
@@ -89,14 +95,15 @@ def check_kankan_path() -> Check:
     return Check("kankan-path", OK, found)
 
 
-def _adapter(paths, agent_type: str):
+def _adapter(paths: Paths | None, agent_type: str) -> Adapter:
     from kankan.adapters import load_adapter
     return load_adapter(paths, agent_type)
 
 
-def check_agents(paths, types: Sequence[str]) -> List[Check]:
-    present: dict[Any, Any]
-    checks, present = [], {}
+def check_agents(paths: Paths | None, types: Sequence[str]) -> list[Check]:
+    checks: list[Check] = []
+    present: dict[str, Adapter | None] = {}
+    adapter: Adapter | None
     for agent_type in types:
         try:
             adapter = _adapter(paths, agent_type)
@@ -203,14 +210,14 @@ def check_linger() -> Check:
                  "loginctl enable-linger (or sudo loginctl enable-linger $USER)")
 
 
-def machine_checks(fix: bool, types: Sequence[str], paths=None) -> List[Check]:
+def machine_checks(fix: bool, types: Sequence[str], paths: Paths | None = None) -> list[Check]:
     return [check_git(), check_tmux(), check_kankan_path(), *check_agents(paths, types), check_skill(fix),
             check_logind(), check_linger()]
 
 
 # ------------------------------------------------------------------ project checks
 def _project_checks(cwd: Path, fix: bool, online: bool, types: Sequence[str]) -> List[Check]:
-    from kankan.config import Paths, load_config
+    from kankan.config import load_config
     try:
         paths = Paths.discover(cwd)
     except KankanError:
@@ -229,7 +236,7 @@ def _project_checks(cwd: Path, fix: bool, online: bool, types: Sequence[str]) ->
     return checks + _online_checks(cwd, paths, cfg, fix)
 
 
-def _check_adapters(paths, types) -> Check:
+def _check_adapters(paths: Paths, types: Sequence[str]) -> Check:
     for agent_type in types:
         try:
             _adapter(paths, agent_type)
@@ -238,7 +245,7 @@ def _check_adapters(paths, types) -> Check:
     return Check("adapters", OK, "valid")
 
 
-def _check_hook(paths, fix: bool) -> Check:
+def _check_hook(paths: Paths, fix: bool) -> Check:
     from kankan.init import HOOK_MARKER, hook_content, hook_path, install_hook
     hook = hook_path(paths)
     current = hook.read_text(errors="replace") if hook.exists() else None
@@ -253,7 +260,7 @@ def _check_hook(paths, fix: bool) -> Check:
     return Check("hook", FIXED, str(hook))
 
 
-def _check_exclude(paths, fix: bool) -> Check:
+def _check_exclude(paths: Paths, fix: bool) -> Check:
     from kankan.init import add_excludes
     exclude = paths.gcd / "info" / "exclude"
     if exclude.exists() and "/.kankan/" in exclude.read_text().splitlines():
@@ -264,7 +271,7 @@ def _check_exclude(paths, fix: bool) -> Check:
     return Check("exclude", FIXED, str(exclude))
 
 
-def _check_branches(paths, cfg, fix: bool) -> List[Check]:
+def _check_branches(paths: Paths, cfg: Config, fix: bool) -> list[Check]:
     from kankan import diag, worktrees
     repo, branch = paths.repo, cfg.integration_branch
     if not gitutil.rev(repo, f"refs/heads/{branch}"):
@@ -307,7 +314,7 @@ def _check_branches(paths, cfg, fix: bool) -> List[Check]:
     return checks
 
 
-def _check_autostart(paths, fix: bool, types: Sequence[str]) -> Check:
+def _check_autostart(paths: Paths, fix: bool, types: Sequence[str]) -> Check:
     from kankan import agents_cmd
     holder = SimpleNamespace(paths=paths)
     unit = agents_cmd.unit_path(holder)
@@ -342,7 +349,7 @@ def _check_autostart(paths, fix: bool, types: Sequence[str]) -> Check:
     return Check("autostart", FIXED, f"{unit}: {', '.join(done)} (enabled state unchanged)")
 
 
-def _online_checks(cwd: Path, paths, cfg, fix: bool) -> List[Check]:
+def _online_checks(cwd: Path, paths: Paths, cfg: Config, fix: bool) -> list[Check]:
     from kankan import diag
     from kankan.config import project_lock, registry_block, save_config
     from kankan.init import ensure_labels
@@ -406,7 +413,7 @@ def _online_checks(cwd: Path, paths, cfg, fix: bool) -> List[Check]:
     return checks
 
 
-def _check_qa_list(paths, project, cfg, snap, fix: bool) -> Check:
+def _check_qa_list(paths: Paths, project: Project, cfg: Config, snap: Snapshot, fix: bool) -> Check:
     """The ``Q&A`` list: added when missing from the configuration, unarchived or recreated when gone."""
     from kankan.config import load_config, project_lock, qa_list_open, save_config
     from kankan.init import ensure_qa_list
@@ -428,7 +435,6 @@ def run(cwd: Optional[Path], fix: bool = True, online: bool = True,
         types: Sequence[str] = ("claude", "codex")) -> List[Check]:
     paths = None
     if cwd is not None:
-        from kankan.config import Paths
         try:
             paths = Paths.discover(cwd)
         except KankanError:
@@ -438,7 +444,6 @@ def run(cwd: Optional[Path], fix: bool = True, online: bool = True,
         checks += _project_checks(Path(cwd), fix, online, types)
     if paths is not None and not online:
         try:
-            from kankan.project import Project
             from kankan.config import load_config
             checks += settings_checks(SimpleNamespace(paths=paths, cfg=load_config(paths)), fix=False, online=False)
         except KankanError as err:
@@ -446,64 +451,68 @@ def run(cwd: Optional[Path], fix: bool = True, online: bool = True,
     return checks
 
 
-def settings_checks(project, *, fix: bool, online: bool) -> List[Check]:
+def settings_checks(project: Project | SimpleNamespace, *, fix: bool, online: bool) -> list[Check]:
     from kankan import boardconfig, boardsettings, model_catalog, seeds, settings_setup
     from kankan.adapters import adapter_types
-    types = adapter_types(project.paths)
-    roles = boardconfig.roles(project.paths)
+    paths: Paths = project.paths
+    # The offline caller supplies only local configuration. Online checks have a bound project.
+    board_project = cast("Project", project) if online else None
+    types = adapter_types(paths)
+    roles = boardconfig.roles(paths)
     checks = []
     try:
         if online and fix:
             for agent_type in types:
-                catalog = model_catalog.refresh(project.paths, agent_type, force=True)
+                catalog = model_catalog.refresh(paths, agent_type, force=True)
                 checks.append(Check(f"catalog:{agent_type}", OK if catalog['source'] in ('command', 'override') else WARN, catalog['source']))
-        adapters = seeds.ensure(project.paths, types, interactive=online and fix, say=lambda text: print(text, file=sys.stderr), roles=roles)
+        adapters = seeds.ensure(paths, types, interactive=online and fix, say=lambda text: print(text, file=sys.stderr), roles=roles)
     except KankanError as err:
         checks.append(Check("settings", MANUAL, err.message, "kankan doctor in a terminal, or set seeds in agents.json"))
         if err.status != Status.NEEDS_ACTION:
             return checks
-        adapters = boardsettings.adapters_for(project.paths)
-    if online:
+        adapters = boardsettings.adapters_for(paths)
+    if board_project is not None:
         try:
             if fix:
-                reports = settings_setup.ensure(project, adapters, say=lambda text: None)
+                reports = settings_setup.ensure(board_project, adapters, say=lambda text: None)
                 checks.extend(Check("settings-created", FIXED, report) for report in reports)
             else:
-                report = settings_setup.ensure_instructions_card(project, adapter_types(project.paths), write=False)
+                report = settings_setup.ensure_instructions_card(board_project, adapter_types(paths), write=False)
                 if report:  # card instructions T§23.6
                     checks.append(Check("instructions-card", WARN, report, "kankan doctor (without --no-fix)"))
-            read = boardsettings.from_snapshot(project, project.board.snapshot(LIVE))
-            result = boardsettings.apply_read(project, read, adapters, write=fix)
+            read = boardsettings.from_snapshot(board_project, board_project.board.snapshot(LIVE))
+            evaluation = boardsettings.apply_read(board_project, read, adapters, write=fix)
             if fix:
-                boardsettings.drain_actions(project)
-            values = result.values
+                boardsettings.drain_actions(board_project)
+            values = evaluation.values
         except KankanError as err:
             if err.status == Status.TRELLO_ERROR and (err.data or {}).get('status') in (400, 404):
                 checks.append(Check("settings-backend", WARN, "backend lacks settings checklists; using seeds"))
-                values = boardconfig._values(boardconfig.load(project.paths), boardconfig.schema(adapters, roles))
+                values = boardconfig._values(boardconfig.load(paths), boardconfig.schema(adapters, roles))
             else:
                 raise
     else:
-        values = boardconfig._values(boardconfig.load(project.paths), boardconfig.schema(adapters, roles))
+        values = boardconfig._values(boardconfig.load(paths), boardconfig.schema(adapters, roles))
     from kankan import modelcheck
     for role, value in values.items():
         if role not in roles:
             continue  # evaluated (never an unknown setting) but inactive: no check and no probe
         checks.append(Check(f"settings:{role}", OK, boardconfig.display(value)))
-        for agent_type, pair in value.items():
+        pairs = cast(dict[str, ModelEffort], value)  # Only role settings hold model/effort pairs.
+        for agent_type, pair in pairs.items():
             result = modelcheck.check(adapters[agent_type], pair, read_only=not (online and fix))
             checks.append(Check(f"model:{role}:{agent_type}", OK if result.status == 'passed' else WARN,
                                 f"{pair.name}: {result.status}" + (f" ({result.message})" if result.message else '')))
-            if online and fix:
-                state = boardconfig.load(project.paths)
+            if board_project is not None and fix:
+                state = boardconfig.load(paths)
                 request = boardconfig.CheckRequest(role, agent_type, pair, state.settings.get(role, {}).get('revision', 0))
-                boardsettings.record_check(project, request, result)
-    if online and fix:
-        boardsettings.drain_actions(project)
+                boardsettings.record_check(board_project, request, result)
+    if board_project is not None and fix:
+        boardsettings.drain_actions(board_project)
     return checks
 
 
-def preflight(types: Sequence[str], paths=None, roles: Sequence[str] = WORK_ROLES) -> None:
+def preflight(types: Sequence[str], paths: Paths | None = None, roles: Sequence[str] = WORK_ROLES) -> None:
     """Offline checks before starting agents of ``types``: a missing CLI, kankan or skill stops the start."""
     from kankan import seeds
     seeds.preflight(paths, types, roles)

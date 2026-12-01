@@ -10,7 +10,7 @@ import subprocess
 import sys
 from importlib import resources
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 from kankan.boardreader import LIVE, BoardReader
 from kankan import auditlog, clock, gitutil, messages, seats, worktrees
@@ -19,8 +19,7 @@ from kankan.config import (Config, CredentialsNotFound, Paths, load_config, load
                            user_credentials_path, write_registry_block)
 from kankan.errors import KankanError, Status
 from kankan.properties import PropertiesFile
-from kankan.trello import pos_after
-from kankan.trello import TrelloClient
+from kankan.trello import Snapshot, TrelloClient, pos_after
 
 DEFAULT_URL = "https://api.trello.com"
 LIST_NAMES = (("backlog", "Backlog"), ("done", "Done"), ("blocked", "Blocked"))
@@ -50,7 +49,7 @@ def _credentials_target(paths: Paths, cfg_path: Optional[str]) -> Tuple[Path, Tu
 
 
 def acquire_credentials(paths: Paths, cfg: Config, base_url: str, prompt: Callable[[str], str],
-                        say: Callable[[str], None], force: bool) -> Tuple[TrelloClient, dict, List[str]]:
+                        say: Callable[[str], None], force: bool) -> Tuple[TrelloClient, dict[str, Any], List[str]]:
     """Check the credentials (§6.2); if missing or invalid, guide the user and save them."""
     warnings: List[str] = []
     if not force:
@@ -129,8 +128,9 @@ def add_excludes(paths: Paths) -> None:
         exclude.write_text(text + "# kankan\n/.kankan/\n")
 
 
-def init(cwd, url: Optional[str], credentials: Optional[Path] = None, takeover: bool = False, reauth: bool = False, prompt: Callable[[str], str] = input,
-         say: Callable[[str], None] = _say, base_url: Optional[str] = None) -> Tuple[Config, List[str]]:
+def init(cwd: str | Path, url: Optional[str], credentials: Optional[Path] = None, takeover: bool = False,
+         reauth: bool = False, prompt: Callable[[str], str] = input, say: Callable[[str], None] = _say,
+         base_url: Optional[str] = None) -> Tuple[Config, List[str]]:
     """Run the §6.1 steps under the project lock; returns the configuration and warnings."""
     paths = Paths.discover(Path(cwd))
     try:
@@ -282,7 +282,7 @@ def set_hook_branch(paths: Paths, cfg: Config) -> None:
         gitutil.run(paths.repo, ["config", "--unset", "kankan.integrationBranch"], check=False)
 
 
-def takeover_problems(paths: Paths, cfg_old: Optional[Config], snap) -> Tuple[List[str], int]:
+def takeover_problems(paths: Paths, cfg_old: Optional[Config], snap: Snapshot) -> Tuple[List[str], int]:
     """What a takeover would strand (takeover F§25.2): text lines and the number of stranded cards."""
     from kankan.diag import SEAT_LIST_RE
     lines: List[str] = []
@@ -317,7 +317,7 @@ def takeover_problems(paths: Paths, cfg_old: Optional[Config], snap) -> Tuple[Li
     return lines, count
 
 
-def _bind_registry(paths: Paths, cfg: Config, client: TrelloClient, board: dict, takeover: bool,
+def _bind_registry(paths: Paths, cfg: Config, client: TrelloClient, board: dict[str, Any], takeover: bool,
                    say: Callable[[str], None], prompt: Callable[[str], str] = input,
                    cfg_old: Optional[Config] = None) -> int:
     """Bind the board to this clone; returns the number of stranded cards a takeover accepted."""
@@ -353,7 +353,8 @@ def _bind_registry(paths: Paths, cfg: Config, client: TrelloClient, board: dict,
     return stranded
 
 
-def _ensure_lists(cfg: Config, cfg_old: Optional[Config], client: TrelloClient, snap, prompt) -> None:
+def _ensure_lists(cfg: Config, cfg_old: Optional[Config], client: TrelloClient, snap: Snapshot,
+                  prompt: Callable[[str], str]) -> None:
     for attr, name in LIST_NAMES:
         current = getattr(cfg, attr)
         if current:
@@ -369,15 +370,16 @@ def _ensure_lists(cfg: Config, cfg_old: Optional[Config], client: TrelloClient, 
             setattr(cfg, attr, client.create_list(cfg.board_id, name).id)
 
 
-def ensure_qa_list(cfg: Config, client: TrelloClient, snap, prompt: Optional[Callable[[str], str]] = None) -> Optional[str]:
+def ensure_qa_list(cfg: Config, client: TrelloClient, snap: Snapshot,
+                   prompt: Optional[Callable[[str], str]] = None) -> Optional[str]:
     """Find, adopt, restore or create the ``Q&A`` list; returns what was done, or None when it was open.
 
     Unlike the other workflow lists, an archived or deleted ``Q&A`` list is never a ``config_error``: an
     archived one is unarchived, a deleted one is replaced. Without ``prompt`` (``doctor``) an open list
     named ``Q&A`` is adopted without asking.
     """
-    configured = bool(cfg.qa_list)
-    current = snap.lists.get(cfg.qa_list) if configured else None
+    configured_id = cfg.qa_list
+    current = snap.lists.get(configured_id) if configured_id else None
     if current is not None and not current.closed:
         return None
     if current is not None:
@@ -389,11 +391,11 @@ def ensure_qa_list(cfg: Config, client: TrelloClient, snap, prompt: Optional[Cal
         return "adopted"
     cfg.qa_list = client.create_list(cfg.board_id, "Q&A", pos=pos_after(snap.lists, cfg.blocked),
                                      exclude={l.id for l in snap.lists.values()}).id
-    return "recreated" if configured else "created"
+    return "recreated" if configured_id else "created"
 
 
 
-def ensure_labels(cfg: Config, client: TrelloClient, snap) -> None:
+def ensure_labels(cfg: Config, client: TrelloClient, snap: Snapshot) -> None:
     for attr, name, color in LABELS:
         current = getattr(cfg, attr)
         if current and current in snap.labels:

@@ -5,15 +5,16 @@ import sys
 import termios
 import tty
 from pathlib import Path
+from typing import Callable, Iterable, Mapping, Sequence, TextIO
 
 from kankan import messages
-from kankan.adapters import WORK_ROLES, ModelEffort, _read, combinations, load_adapter
-from kankan.config import atomic_write_json, file_lock, read_json
+from kankan.adapters import WORK_ROLES, Adapter, ModelEffort, _read, combinations, load_adapter
+from kankan.config import Paths, atomic_write_json, file_lock, read_json
 from kankan.errors import KankanError, Status
 
 KEYS = '123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
 
-def read_key(stream=None) -> str:
+def read_key(stream: TextIO | None = None) -> str:
     stream = stream or sys.stdin
     fd = stream.fileno()
     attributes = termios.tcgetattr(fd)
@@ -27,7 +28,7 @@ def read_key(stream=None) -> str:
         termios.tcsetattr(fd, termios.TCSANOW, attributes)
 
 
-def validate(adapters: dict, roles, *, require_all: bool) -> None:
+def validate(adapters: Mapping[str, Adapter], roles: Sequence[str], *, require_all: bool) -> None:
     for agent_type, adapter in adapters.items():
         for role in roles:
             value = adapter.seed.get(role)
@@ -38,7 +39,8 @@ def validate(adapters: dict, roles, *, require_all: bool) -> None:
                 raise KankanError(Status.CONFIG_ERROR, messages.SEEDS_INVALID.format(type=agent_type, role=role))
 
 
-def save(paths, agent_type: str, role: str, pair: dict, stale=None, target=None) -> Path:
+def save(paths: Paths | None, agent_type: str, role: str, pair: dict[str, str],
+         stale: dict[str, str] | None = None, target: str | Path | None = None) -> Path:
     """Add a seed, keeping one another process saved meanwhile; ``stale`` (dropped from the catalog) is replaced.
 
     ``target`` is the file holding the stale seed (it would otherwise keep winning the override merge).
@@ -56,7 +58,8 @@ def save(paths, agent_type: str, role: str, pair: dict, stale=None, target=None)
     return target
 
 
-def ensure(paths, types: list[str], *, interactive: bool, say, roles=WORK_ROLES) -> dict:
+def ensure(paths: Paths | None, types: Iterable[str], *, interactive: bool, say: Callable[[str], None],
+           roles: Sequence[str] = WORK_ROLES) -> dict[str, Adapter]:
     adapters = {agent_type: load_adapter(paths, agent_type, read_only=True) for agent_type in types}
     validate(adapters, roles, require_all=False)
     for agent_type, adapter in list(adapters.items()):
@@ -90,7 +93,7 @@ def ensure(paths, types: list[str], *, interactive: bool, say, roles=WORK_ROLES)
     return adapters
 
 
-def preflight(paths, types, roles) -> None:
+def preflight(paths: Paths | None, types: Iterable[str], roles: Sequence[str]) -> None:
     adapters = {agent_type: load_adapter(paths, agent_type, read_only=True) for agent_type in types}
     validate(adapters, roles, require_all=False)
     try:

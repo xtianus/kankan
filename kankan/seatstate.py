@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass, field
-from typing import Callable, Dict, Optional, TypeVar
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional, TypeVar
 
 from kankan.config import Paths, atomic_write_json, file_lock, read_json
 
@@ -17,31 +18,31 @@ T = TypeVar("T")
 
 @dataclass
 class SeatState:
-    task: Optional[dict] = None
-    running_selection: Optional[dict] = None
-    planned_restart: Optional[dict] = None
+    task: dict[str, Any] | None = None
+    running_selection: dict[str, Any] | None = None
+    planned_restart: dict[str, Any] | None = None
     launcher_state: str = "stopped"
     convergence_failures: Dict[str, int] = field(default_factory=dict)
-    pending_forward: Optional[dict] = None
-    block_journal: Optional[dict] = None
-    signal: Optional[dict] = None
-    label_causes: Dict[str, dict] = field(default_factory=dict)
+    pending_forward: dict[str, Any] | None = None
+    block_journal: dict[str, Any] | None = None
+    signal: dict[str, Any] | None = None
+    label_causes: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
     comment_cursor: Dict[str, str] = field(default_factory=dict)
-    verifications: Dict[str, dict] = field(default_factory=dict)
+    verifications: dict[str, dict[str, Any]] = field(default_factory=dict)
     stop_requested: bool = False
     main_moved_count: int = 0
-    suspend_requested: Optional[dict] = None
+    suspend_requested: dict[str, Any] | None = None
     notes: Dict[str, str] = field(default_factory=dict)
     turn_ended_at: Optional[float] = None  # Q&A pool: wall time of the agent's last turn end (qapool T§29.3)
-    qa_offer: Optional[dict] = None  # Q&A pool: the card the router offers this seat (qapool T§29.4)
+    qa_offer: dict[str, Any] | None = None  # Q&A pool: the card the router offers this seat (qapool T§29.4)
 
     @classmethod
-    def from_dict(cls, data: dict) -> "SeatState":
+    def from_dict(cls, data: dict[str, Any] | None) -> "SeatState":
         known = {f.name for f in dataclasses.fields(cls)}
         return cls(**{k: v for k, v in (data or {}).items() if k in known})
 
 
-def _path(paths: Paths, seat: str):
+def _path(paths: Paths, seat: str) -> Path:
     return paths.seats_dir / f"{seat}.state.json"
 
 

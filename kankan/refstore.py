@@ -106,9 +106,9 @@ def _check_ref(ref: str) -> str:
 
 
 class RefStore:
-    def __init__(self, repo: Path, integration_branch: str):
-        self.repo = Path(repo)
-        self.integration_branch = integration_branch
+    def __init__(self, repo: Path, integration_branch: str) -> None:
+        self.repo: Path = Path(repo)
+        self.integration_branch: str = integration_branch
 
     def write_blob(self, meta: dict) -> str:
         meta = dict(meta)

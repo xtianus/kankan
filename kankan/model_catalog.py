@@ -7,18 +7,30 @@ import os
 import subprocess
 import time
 from pathlib import Path
+from typing import BinaryIO, TypedDict, cast
 
-from kankan.config import atomic_write_json, file_lock
+from kankan.adapters import Adapter, ModelDefinition
+from kankan.config import Paths, atomic_write_json, file_lock
+
+
+class _CatalogObservation(TypedDict, total=False):
+    observed_at: int
+
+
+class Catalog(_CatalogObservation):
+    version: str
+    source: str
+    models: dict[str, ModelDefinition]
 
 
 def cache_path(agent_type: str) -> Path:
     return Path.home() / '.cache' / 'kankan' / f'{agent_type}-models.json'
 
 
-def parse_catalog(data: object) -> dict:
+def parse_catalog(data: object) -> dict[str, ModelDefinition]:
     if not isinstance(data, dict) or not isinstance(data.get('models'), list):
         raise ValueError('missing models array')
-    ordered = []
+    ordered: list[tuple[int | float, str, list[str]]] = []
     for entry in data['models']:
         if not isinstance(entry, dict) or not all(key in entry for key in ('slug', 'visibility', 'priority', 'supported_reasoning_levels')):
             raise ValueError('malformed catalog entry')
@@ -33,16 +45,18 @@ def parse_catalog(data: object) -> dict:
         if not all(isinstance(e, str) and e.strip() and not any(c in e for c in '\r\n\x00') for e in efforts) or len(set(efforts)) != len(efforts):
             raise ValueError('invalid effort')
         if entry['visibility'] == 'list':
-            ordered.append((priority, slug, list(reversed(efforts))))
-    result = {slug: {'efforts': efforts} for _, slug, efforts in sorted(ordered, key=lambda row: row[0])}
+            ordered.append((priority, slug, list(reversed(cast(list[str], efforts)))))
+    result: dict[str, ModelDefinition] = {
+        slug: {'efforts': efforts} for _, slug, efforts in sorted(ordered, key=lambda row: row[0])
+    }
     if not result or len(result) != len(ordered) or sum(len(v['efforts']) for v in result.values()) > 61:
         raise ValueError('empty, duplicate or oversized catalog')
     return result
 
 
-def cached(agent_type: str):
+def cached(agent_type: str) -> Catalog | None:
     try:
-        data = json.loads(cache_path(agent_type).read_text())
+        data: Catalog = json.loads(cache_path(agent_type).read_text())
         # Validate cached normalized models through the same strict input parser.
         parse_catalog({'models': [{'slug': model, 'visibility': 'list', 'priority': index,
                                    'supported_reasoning_levels': list(reversed(value['efforts']))}
@@ -53,7 +67,7 @@ def cached(agent_type: str):
         return None
 
 
-def refresh(paths, agent_type: str, *, force: bool = False) -> dict:
+def refresh(paths: Paths | None, agent_type: str, *, force: bool = False) -> Catalog:
     observed_at = time.time_ns()
     from kankan.adapters import _read, _sources, load_adapter
     adapter = load_adapter(paths, agent_type, read_only=True)
@@ -69,7 +83,8 @@ def refresh(paths, agent_type: str, *, force: bool = False) -> dict:
     if old and version and old['version'] == version and not force:
         return old
     # No project or user lock is held while running discovery.
-    models, source = None, 'shipped'
+    models: dict[str, ModelDefinition] | None = None
+    source = 'shipped'
     try:
         proc = subprocess.run(adapter.models_from['command'], capture_output=True, text=True,
                               stdin=subprocess.DEVNULL, timeout=adapter.model_check_timeout_seconds)
@@ -87,7 +102,7 @@ def refresh(paths, agent_type: str, *, force: bool = False) -> dict:
     return _save(agent_type, {'version': version, 'source': source, 'models': models, 'observed_at': observed_at})
 
 
-def _save(agent_type, entry):
+def _save(agent_type: str, entry: Catalog) -> Catalog:
     target = cache_path(agent_type)
     with file_lock(target.with_suffix('.lock'), what='model catalog lock'):
         old = cached(agent_type)
@@ -99,26 +114,32 @@ def _save(agent_type, entry):
 
 class PendingCatalog:
     """Polled catalog discovery carrying the ordering of its CLI-version observation."""
-    def __init__(self, paths, agent_type, version):
+    def __init__(self, paths: Paths | None, agent_type: str, version: str) -> None:
         from kankan import modelcheck
         from kankan.adapters import load_adapter
-        self.adapter = load_adapter(paths, agent_type, read_only=True)
-        self.agent_type, self.version = agent_type, version
+        self.adapter: Adapter = load_adapter(paths, agent_type, read_only=True)
+        self.agent_type: str = agent_type
+        self.version: str = version
         data = modelcheck._read()
         version_key = modelcheck._version_key(self.adapter)
-        self.observed_at = data.get('version_observed', {}).get(version_key, time.time_ns())
-        self.child = modelcheck.PolledCommand(self.adapter.models_from['command'], self.adapter.model_check_timeout_seconds)
-        self.process, self.output, self.deadline = self.child.process, self.child.output, self.child.deadline
-        self.done = False
+        self.observed_at: int = data.get('version_observed', {}).get(version_key, time.time_ns())
+        self.child: modelcheck.PolledCommand = modelcheck.PolledCommand(
+            self.adapter.models_from['command'], self.adapter.model_check_timeout_seconds
+        )
+        self.process: subprocess.Popen[bytes] | None = self.child.process
+        self.output: BinaryIO = self.child.output
+        self.deadline: float = self.child.deadline
+        self.done: bool = False
 
-    def poll(self):
+    def poll(self) -> bool:
         if self.done:
             return True
         self.child.deadline = self.deadline
         finished, code = self.child.poll_exit()
         if not finished:
             return False
-        models, source = None, 'shipped'
+        models: dict[str, ModelDefinition] | None = None
+        source = 'shipped'
         if code == 0 and not self.child.timed_out:
             try:
                 self.output.seek(0)
@@ -137,12 +158,12 @@ class PendingCatalog:
         self.done = True
         return True
 
-    def cancel(self):
+    def cancel(self) -> None:
         self.child.cancel_child()
         self.done = True
 
 
-def start_refresh(paths, agent_type, version):
+def start_refresh(paths: Paths | None, agent_type: str, version: str) -> PendingCatalog | None:
     from kankan.adapters import _read, _sources, load_adapter
     adapter = load_adapter(paths, agent_type, read_only=True)
     if not adapter.models_from or any('models' in _read(p).get(agent_type, {}) for p in _sources(paths)):

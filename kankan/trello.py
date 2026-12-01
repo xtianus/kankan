@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, BinaryIO, Callable, Dict, Iterator, List, Optional, Tuple, Union
+from typing import Any, BinaryIO, Callable, Collection, Dict, Iterator, List, Optional, Tuple, TypeVar, Union, cast
 
 from kankan import clock, messages
 from kankan.errors import KankanError, Status
@@ -362,15 +362,19 @@ def _comment(data: dict[str, Any]) -> Comment:
                    date=data.get("date", ""), text=inner.get("text", ""), card_id=(inner.get("card") or {}).get("id"))
 
 
-def _reports(kind: str, card: Optional[str] = None, list_: Optional[str] = None) -> Callable[[Any], Any]:
+_WriteMethod = TypeVar("_WriteMethod", bound=Callable[..., object])
+_WriteResult = TypeVar("_WriteResult")
+
+
+def _reports(kind: str, card: Optional[str] = None, list_: Optional[str] = None) -> Callable[[_WriteMethod], _WriteMethod]:
     """Report a write method's effect to ``on_write`` after it returns or raises (a raised write may have happened:
     a timeout leaves its outcome uncertain, and an extra mark only costs one more read). ``card``/``list_`` name the
     arguments holding the IDs; kind ``card_or_board`` is ``card`` when the card is known, else ``board``."""
-    def wrap(method: Any) -> Any:
+    def wrap(method: _WriteMethod) -> _WriteMethod:
         signature = inspect.signature(method)
 
         @functools.wraps(method)
-        def reporting(self: TrelloClient, *args: Any, **kwargs: Any) -> Any:
+        def reporting(self: TrelloClient, *args: Any, **kwargs: Any) -> object:
             try:
                 return method(self, *args, **kwargs)
             finally:
@@ -379,7 +383,8 @@ def _reports(kind: str, card: Optional[str] = None, list_: Optional[str] = None)
                     card_id = given.get(card) if card else None
                     effect_kind = ("card" if card_id else "board") if kind == "card_or_board" else kind
                     self.on_write(WriteEffect(effect_kind, card_id, given.get(list_) if list_ else None))
-        return reporting
+        # The wrapper forwards the original arguments unchanged and returns the original result.
+        return cast(_WriteMethod, reporting)
     return wrap
 
 
@@ -462,7 +467,7 @@ class TrelloClient:
                               {"status": status})
         return payload
 
-    def _write_once(self, do: Callable[[], Any], find: Callable[[], Any]) -> Any:
+    def _write_once(self, do: Callable[[], _WriteResult], find: Callable[[], _WriteResult | None]) -> _WriteResult:
         """Non-idempotent write: never retry blindly; after a transient failure reread first."""
         deadline = clock.monotonic() + self.budget
         attempt = 0
@@ -482,7 +487,7 @@ class TrelloClient:
 
     # ------------------------------------------------------------------ reads
     def me(self) -> dict[str, Any]:
-        return self._ok("GET", "/1/members/me", {"fields": "id,username,fullName"})
+        return cast(dict[str, Any], self._ok("GET", "/1/members/me", {"fields": "id,username,fullName"}))
 
     def member(self, username: str) -> Optional[dict[str, Any]]:
         status, payload = self._request("GET", f"/1/members/{urllib.parse.quote(username)}", {"fields": "id,username"})
@@ -490,7 +495,7 @@ class TrelloClient:
             return None
         if status != 200:
             raise KankanError(Status.TRELLO_ERROR, f"Trello GET member: HTTP {status}")
-        return payload
+        return cast(dict[str, Any], payload)
 
     def card_creator(self, card_id: str) -> Optional[Tuple[str, str]]:
         """(member id, username) of whoever created the card, or None if Trello no longer has that action."""
@@ -515,7 +520,8 @@ class TrelloClient:
         return [(i, u) for i, u, kind in self.board_members(board_id) if kind == "admin"]
 
     def board(self, short_or_id: str) -> dict[str, Any]:
-        return self._ok("GET", f"/1/boards/{urllib.parse.quote(short_or_id)}", {"fields": "id,name,desc,shortLink,url"})
+        return cast(dict[str, Any], self._ok("GET", f"/1/boards/{urllib.parse.quote(short_or_id)}",
+                                             {"fields": "id,name,desc,shortLink,url"}))
 
     def _board_read(self, board_id: str) -> Tuple[Any, Optional[datetime]]:
         """The nested board read behind ``snapshot``, with every label when the first page is full."""
@@ -809,7 +815,7 @@ class TrelloClient:
     # ------------------------------------------------------------------ writes
     @_reports("board")
     def create_list(self, board_id: str, name: str, pos: Union[str, float] = "bottom",
-                    exclude: Tuple[str, ...] = ()) -> TList:
+                    exclude: Collection[str] = ()) -> TList:
         """``pos``: ``top``, ``bottom`` or a number; ``exclude``: IDs of lists that existed before this call, never
         taken for the one it creates."""
         def find() -> Optional[TList]:

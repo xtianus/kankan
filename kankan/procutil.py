@@ -128,7 +128,7 @@ def reap_adopted(own: Set[int]) -> List[int]:
     return _reap(pid for pid in all_pids() if pid not in own and parent_pid(pid) == os.getpid())
 
 
-def agent_tree(agent_pid: int, started: Optional[int], *, keep: List[str], own: Set[int]) -> List[tuple]:
+def agent_tree(agent_pid: int, started: Optional[int], *, keep: List[str], own: Set[int]) -> list[tuple[int, int | None]]:
     """Snapshot identities in the agent tree and adopted orphans, excluding shared services and owned probes."""
     pids = all_pids()
     parents = {pid: parent_pid(pid) for pid in pids}
@@ -175,7 +175,7 @@ def terminate_agent_tree(agent_pid: int, started: Optional[int], *, grace: float
 
 def terminate_session(sid: int, exclude: Set[int], grace: float = 5.0) -> List[int]:
     """SIGTERM every process of session ``sid`` (except ``exclude``), then SIGKILL; return survivors."""
-    def targets():
+    def targets() -> list[int]:
         return [pid for pid in pids_in_session(sid) if pid not in exclude]
 
     pending = targets()
@@ -198,7 +198,7 @@ def terminate_session(sid: int, exclude: Set[int], grace: float = 5.0) -> List[i
     return targets()
 
 
-def terminate_pids(pids: Iterable[tuple], grace: float = 5.0) -> List[int]:
+def terminate_pids(pids: Iterable[tuple[int, int | None]], grace: float = 5.0) -> List[int]:
     """SIGTERM then SIGKILL individual ``(pid, start_time)`` processes still matching; return survivors."""
     targets = [(pid, start) for pid, start in pids if alive(pid, start)]
     _signal_all([pid for pid, _ in targets], signal.SIGTERM)

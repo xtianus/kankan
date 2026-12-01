@@ -7,7 +7,7 @@ import os
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union, cast
 
 from kankan.boardreader import LIVE
 from kankan import clock, faults, gitutil, procutil
@@ -401,7 +401,7 @@ def ensure_worktree(project: Project, seat: str) -> Path:
 
 def read_proc(project: Project, seat: str) -> Optional[dict[str, Any]]:
     try:
-        return read_json(_proc_path(project, seat), None)
+        return cast("dict[str, Any] | None", read_json(_proc_path(project, seat), None))
     except ValueError:
         return None
 
