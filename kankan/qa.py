@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 from kankan.boardreader import LIVE
 from kankan import attachments, auditlog, clock, deps, faults, gitutil, messages, notify, worktrees
@@ -213,7 +213,7 @@ class Inputs:
     dates: Dict[str, str] = field(default_factory=dict, compare=False)
 
     def to_dict(self) -> dict:
-        data = {"comments": list(self.comments), "attachments": list(self.attachments)}
+        data: Dict[str, Any] = {"comments": list(self.comments), "attachments": list(self.attachments)}
         if self.dates:
             data["dates"] = dict(self.dates)
         return data

@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from kankan.config import atomic_write_json, file_lock
 from kankan.errors import KankanError, Status
@@ -423,6 +423,7 @@ class BoardReader:
                 cursor = page[0]["date"] if page else ""
                 log = {"cursor": cursor, "horizon": cursor or ORIGIN, "entries": []}
             else:
+                fetched: list[Any]
                 cursor, fetched, before = log["cursor"], [], None
                 while True:
                     page = self.client.read_board_comments(self.board_id, since=cursor or None, before=before,

@@ -13,12 +13,12 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from kankan.adapters import Adapter, ModelEffort, expand
 from kankan.config import atomic_write_json, file_lock
 
-_RETIRED = []
+_RETIRED: list[Any] = []
 
 
 @dataclass(frozen=True)

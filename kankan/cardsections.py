@@ -7,7 +7,7 @@ A description is the card's specification, followed by agent sections that each 
 import hashlib
 import re
 from dataclasses import dataclass
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
 PHASES = ("implementation", "review")
 RESERVED = "all"
@@ -79,6 +79,8 @@ def parse(desc: str, agent_types: Iterable[str]) -> Parsed:
     spec_end = None
     offset = 0
     fence = None  # (character, length) of the open fenced code block
+    sections: list[Any]
+    seen: dict[Any, Any]
     sections, problems, seen = [], [], {}
     current = None  # [target, phase, heading, body lines, line number] of the open section
     def close():

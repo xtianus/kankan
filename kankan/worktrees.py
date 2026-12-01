@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 from kankan import clock, gitutil
 from kankan.errors import KankanError, Status
@@ -77,6 +77,7 @@ def detach(worktree) -> None:
 
 
 def worktree_list(repo) -> List[dict]:
+    current: dict[Any, Any]
     result, current = [], {}
     for line in gitutil.out(repo, ["worktree", "list", "--porcelain"]).splitlines() + [""]:
         if not line:

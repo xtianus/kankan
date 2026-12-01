@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Set, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from kankan.boardreader import BoardReader
 from kankan import agents_cmd, auditlog, gitutil, init, messages, seats, stopall, worktrees
@@ -299,7 +299,7 @@ def _unreadable(path, err: OSError) -> KankanError:
 
 def _admin_dirs(gcd: Path) -> Dict[str, Path]:
     """Registered worktree path → its ``<gcd>/worktrees/<id>``, from each ``gitdir`` file (``<path>/.git``)."""
-    result = {}
+    result: dict[Any, Any] = {}
     base = gcd / "worktrees"
     try:
         entries = sorted(base.iterdir()) if base.is_dir() else []
@@ -1027,7 +1027,7 @@ def _strict_read(data) -> _BoardRead:
 
 def _by_id(pairs) -> dict:
     """Index rows by ID: identical duplicate rows collapse, two different rows under one ID stop the read."""
-    indexed = {}
+    indexed: dict[Any, Any] = {}
     for ident, value in pairs:
         if indexed.setdefault(ident, value) != value:
             raise _incomplete()
@@ -1101,7 +1101,7 @@ def board_plan(ctx: Ctx) -> Tuple[Optional[BoardPlan], Optional[str]]:
         raise KankanError(Status.NEEDS_ACTION, messages.DESTROY_BOARD_NO_SHORT_LINK)
     plan = BoardPlan(board_id=cfg.board_id, short=short, name=data["name"], has_block=state == "valid",
                      targets=targets, desc=read.desc)
-    outside = set()
+    outside: set[Any] = set()
     for card_id, (list_id, label_ids) in observed.items():
         if list_id in targets:
             plan.cards.setdefault(list_id, []).append(card_id)

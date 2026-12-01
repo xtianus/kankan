@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from kankan import agents_cmd, clock, messages, qapool, seats
 from kankan.config import atomic_write_json, read_json
@@ -208,7 +208,7 @@ def stop_all(project, *, graceful: bool = False, confirm: Callable[[str], bool],
     tmux = tmux or Tmux()
     inv = inventory(project, tmux)
     already = [name for name, state in inv.liveness.items() if state in ("dead", "free")]
-    base = {"stopped": [], "already_stopped": already, "graceful": graceful, "sessions_closed": [],
+    base: Dict[str, Any] = {"stopped": [], "already_stopped": already, "graceful": graceful, "sessions_closed": [],
             "autostart": "already disabled", "restart": [], "remaining": [], "interrupted": False}
     if inv.nothing_to_stop():
         project.log("stop_all", nothing=True)

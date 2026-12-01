@@ -12,7 +12,7 @@ import signal
 import subprocess
 import time
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from kankan.boardreader import LIVE, max_age
 from kankan import boardconfig, boardsettings, cards, cardsections_feedback, clock, labels, messages, model_catalog, modelcheck, procutil, seats, workflow
@@ -54,7 +54,7 @@ def _supervisor_pid() -> Optional[int]:
 
 
 class Launcher:
-    PLANNED_RESTART_STATES = ('idle',)  # states in which a changed pair gets a fresh CLI version for a restart
+    PLANNED_RESTART_STATES: tuple[str, ...] = ('idle',)  # states in which a changed pair gets a fresh CLI version for a restart
 
     def __init__(self, project: Project, adapter: Adapter, tmux: Tmux, agent_type: str, seat: Optional[str] = None):
         self.project = project
@@ -82,24 +82,24 @@ class Launcher:
         self.resume_label: Optional[str] = None
         self.last_screen = ""
         self.next_lease_check = 0.0
-        self.adapters = {}
-        self.versions = {}
-        self.version_due = {}
-        self.version_known = set()
-        self.catalogs = {}
-        self.probes = {}
+        self.adapters: dict[Any, Any] = {}
+        self.versions: dict[Any, Any] = {}
+        self.version_due: dict[Any, Any] = {}
+        self.version_known: set[Any] = set()
+        self.catalogs: dict[Any, Any] = {}
+        self.probes: dict[Any, Any] = {}
         self.restart = None
-        self.running_pair = None
-        self.spawning_pair = None
-        self.start_deadline = None
+        self.running_pair: Optional[ModelEffort] = None
+        self.spawning_pair: Optional[ModelEffort] = None
+        self.start_deadline: Optional[float] = None
         self.unsafe = False
         self.assignment_version_pair = None
-        self.prepared = None  # claimed task whose activation has not succeeded yet (keeps its pinned pair)
+        self.prepared: Optional[dict] = None  # claimed task whose activation has not succeeded yet (keeps its pinned pair)
         self.next_activation = 0.0
         self.next_flush = 0.0
         self.exit_now = False
-        self.refresh_error = None
-        self.recorded_checks = {}
+        self.refresh_error: Optional[tuple[Status, str]] = None
+        self.recorded_checks: dict[Any, Any] = {}
 
     # ------------------------------------------------------------------ helpers
     @property

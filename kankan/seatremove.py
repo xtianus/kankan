@@ -715,7 +715,7 @@ def request_graceful(project, seat: str, *, say: Callable[[str], None], poll: fl
     return report
 
 
-def _wait(project, seat: str, say: Callable[[str], None], poll: float, start_grace: float = None) -> dict:
+def _wait(project, seat: str, say: Callable[[str], None], poll: float, start_grace: Optional[float] = None) -> dict:
     """Show the seat's state until its removal completed; ``needs_action`` when it failed, when the agent stopped
     with work left (after a start grace), or on Ctrl-C (the removal stays requested)."""
     grace = agents_cmd.UP_WAIT_SECONDS if start_grace is None else start_grace

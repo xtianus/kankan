@@ -9,7 +9,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Optional, Union
+from typing import Any, Optional, Union
 
 from kankan import messages
 from kankan.adapters import ROLES, WORK_ROLES, Adapter, ModelEffort, adapter_types, combinations, load_adapter
@@ -245,6 +245,7 @@ def _validate(card, spec):
 def evaluate(cards: SettingsRead, state: SettingsState, schema: dict[str, SettingSpec]) -> Evaluation:
     """Evaluate only settled edits; no I/O or local clock is consulted."""
     state = copy.deepcopy(state)
+    actions: list[Any]
     values, actions = _values(state, schema), []
 
     def result():
@@ -262,6 +263,8 @@ def evaluate(cards: SettingsRead, state: SettingsState, schema: dict[str, Settin
     state.last_date = date.isoformat()
     # Setting cards are grouped by key (found through their title); any other card by its name, in ``unknown``.
     keys = {title(key, spec): key for key, spec in schema.items()}
+    groups: dict[Any, Any]
+    unknown: dict[Any, Any]
     groups, unknown, unsettled, unsettled_names = {}, {}, set(), set()
     help_cards = []
     for card in cards.cards:

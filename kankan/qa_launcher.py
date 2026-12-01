@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import shlex
 import time
-from typing import Optional
+from typing import Any, Optional
 
 from kankan.boardreader import LIVE, max_age
 from kankan import boardconfig, boardsettings, clock, faults, labels, messages, procutil, qa, qa_answer, seats, workflow
@@ -55,10 +55,10 @@ class QaLauncher(Launcher):
         """Forget the per-conversation state (a new claim, or after closing)."""
         self.turn: Optional[str] = None  # the token of the turn this launcher started last
         self.delivered = qa.Inputs()  # what this launcher run delivered in this conversation (T§22.5)
-        self.thread = {}  # comment id -> Comment, read from the conversation's start
+        self.thread: dict[Any, Any] = {}  # comment id -> Comment, read from the conversation's start
         self.cursor: Optional[str] = None
         self.card = None  # the active card at the last poll
-        self.seen_attachments = frozenset()
+        self.seen_attachments: frozenset[Any] = frozenset()
         self.recompute = True  # recompute the candidates at the next poll
         self.followups: Optional[qa.Inputs] = None  # what a delivery would deliver now (qa.to_deliver)
         self.current = qa.Inputs()  # the uncovered candidates at the last poll (a turn typed in the pane)
@@ -898,7 +898,7 @@ class QaLauncher(Launcher):
             parts.append(messages.QA_COUNT_COMMENTS[n != 1].format(n=n))
         if inputs.attachments:
             n = len(inputs.attachments)
-            by_id = {a.id: a for a in (self.card.attachment_items if self.card else [])}
+            by_id: dict[Any, Any] = {a.id: a for a in (self.card.attachment_items if self.card else [])}
             names = ", ".join(f"`{_safe_name(by_id[a].name or by_id[a].file_name)}`" if a in by_id else f"`{a}`"
                               for a in inputs.attachments)
             parts.append(messages.QA_COUNT_ATTACHMENTS[n != 1].format(n=n, names=names))

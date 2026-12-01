@@ -9,6 +9,7 @@ python -m venv .venv && .venv/bin/pip install -e '.[dev]'
 setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal  # everything, in parallel (about 1.5 min on 8 cores); the live Trello tests skip without a test board (§3.3)
 .venv/bin/python -m pytest -q -m trello_live  # live Trello tests only (§3)
 .venv/bin/python -m tests.live.agents_e2e     # live run with real agents, manual (§3.5)
+.venv/bin/mypy                                # type check of the kankan package (section 7)
 ```
 
 Runtime code uses the Python standard library only (Python ≥ 3.10); pytest is a dev dependency. Test markers (`pyproject.toml`):
@@ -161,4 +162,4 @@ Conventions for annotating kankan's Python code. They prevail over any skill or 
 - **Keep annotations plain**: use `Any`, or a small `TypedDict` where JSON from Trello or the output of a subprocess enters the program. No elaborate generics, `TypeVar` machinery or `Protocol` classes unless a concrete type error cannot be fixed otherwise (for example a `Protocol` for the part of `TrelloClient` that the tests' fake Trello server also implements). The code is synchronous: no async or database patterns.
 - **Narrow, do not silence**: narrow types with `if x is None: raise ...` or an early return. Never write a bare `# type: ignore`: write `# type: ignore[error-code]  # reason`, and prefer fixing the code.
 - **Annotations never change behaviour**: a commit that only adds annotations changes no logic, and the tests pass unchanged. A real bug found while annotating is fixed in a separate commit with a test; that commit changes the installed program, so it increments [`kankan/VERSION`](../kankan/VERSION) (see [`AGENTS.md`](../AGENTS.md)).
-- **Type checker**: mypy with `python_version = "3.10"` is not set up yet; its configuration and the plan for converting the existing code will be added to this section when they exist.
+- **Type checker**: mypy (a dev dependency) is configured in `pyproject.toml` under `[tool.mypy]`: `python_version = "3.10"`, `files = ["kankan"]`, a lenient start (functions without annotations are not checked inside and are not reported), `warn_unused_ignores = true`. Run `.venv/bin/mypy`; it must exit 0 ([spec §18.1](../aispecs/spec_technical.md#181-strategy)). The modules that still have errors are listed in a `[[tool.mypy.overrides]]` block with `ignore_errors = true`; [`aiplans/2026-12-01-mypy.md`](../aiplans/2026-12-01-mypy.md) counts their errors. To convert one, remove it from that list, fix what mypy reports, and keep the list from growing: a commit never adds a module to it.
