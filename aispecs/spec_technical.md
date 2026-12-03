@@ -349,6 +349,8 @@ The defaults were set from observations of the real agents, recorded with their 
 - what each CLI prints and returns when the model check is given a combination it rejects (a failure is any non-zero exit, so the exact text matters only for the comment);
 - whether Codex's shared `app-server --managed-daemon` started by an agent of a seat becomes a child of that seat's launcher once the launcher is a subreaper, and the exact command line that `restart_keep` must match (until observed, the shipped pattern follows the command line recorded in [`docs/adapter-notes.md`](../docs/adapter-notes.md)).
 
+- the login of each agent CLI completed from another machine ([agentlogin technical §10](agentlogin_spec_technical.md#10-tests)): the page Claude Code's sign-in shows at the end (the code to paste back), the outputs of a completed and of a refused `claude auth login` and `codex login --device-auth`, whether a running agent uses credentials another process renewed (the `login_restart` default), Claude Code's real server-side expiry messages, and the harness prompt's screen during and after its countdown (patterns and the stop rule of [agentlogin technical §7](agentlogin_spec_technical.md#7-harness-prompts)).
+
 **Outstanding release checks.** Board settings: execution under Python 3.10. Live agents runs ([developer manual §3.5](../docs/developer-manual.md#35-live-run-with-real-agents)) still to be done for: the Q&A dialogue and the Q&A pool ([§29.12](#2912-tests)), card instructions (functional §23.9 test 11), the board reader. Destroy: the final review fixes are not yet re-run on a disposable board.
 ## 21. Board settings
 

@@ -128,7 +128,35 @@
       "--disable-slash-commands",
       "--exclude-dynamic-system-prompt-sections",
       "Reply OK"
-    ]
+    ],
+    "logged_out": [
+      "please run /login",
+      "login expired",
+      "not logged in",
+      "select login method:",
+      "oauth token (has )?expired",
+      "invalid api key"
+    ],
+    "login_expiring": [
+      "your login expires in (?P<left>[^·\\n]+?)\\s*·\\s*run /login to renew"
+    ],
+    "login_check_confirms": true,
+    "login_command": [
+      "claude",
+      "auth",
+      "login",
+      "--claudeai"
+    ],
+    "login_url": "https://claude\\.ai/oauth/authorize\\S+",
+    "login_code_prompt": "paste code here if prompted",
+    "login_files": [
+      "${CLAUDE_CONFIG_DIR:-~/.claude}/.credentials.json"
+    ],
+    "harness_prompt": [
+      "will automatically block this request",
+      "do you want to proceed"
+    ],
+    "harness_operation": "^\\s*(?P<op>\\S.*operation.+)$"
   },
   "codex": {
     "command": [
@@ -330,6 +358,28 @@
     },
     "restart_keep": [
       "\\bcodex\\s+app-server\\b.*--managed-daemon\\b"
+    ],
+    "logged_out": [
+      "sign in with chatgpt",
+      "finish signing in via your browser",
+      "please (sign|log) in again",
+      "you.?ve been signed out",
+      "(access|refresh) token.{0,30}(expired|revoked|invalid)"
+    ],
+    "logged_out_layout": [
+      "welcome to codex",
+      "^\\s*press (enter to continue|esc to cancel)\\s*$"
+    ],
+    "login_check_confirms": false,
+    "login_command": [
+      "codex",
+      "login",
+      "--device-auth"
+    ],
+    "login_url": "https://auth\\.openai\\.com/codex/device\\S*",
+    "login_user_code": "one-time code[^\\n]*\\n\\s*(?P<code>[A-Z0-9]{4}-[A-Z0-9]{4,})",
+    "login_files": [
+      "${CODEX_HOME:-~/.codex}/auth.json"
     ]
   }
 }

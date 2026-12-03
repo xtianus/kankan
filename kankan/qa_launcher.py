@@ -15,7 +15,7 @@ import time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 from kankan.boardreader import LIVE, max_age
-from kankan import boardconfig, boardsettings, clock, faults, labels, messages, procutil, qa, qa_answer, seats, workflow
+from kankan import boardconfig, boardsettings, clock, faults, labels, login, messages, procutil, qa, qa_answer, seats, workflow
 from kankan import qapool
 from kankan.qapool import clear_offer
 from kankan.adapters import Classification, ModelEffort
@@ -157,6 +157,9 @@ class QaLauncher(Launcher):
         if self.state == 'starting' and self.stop_requested():
             return True
         cls = self.screen() if self.agent is not None or self.state != 'starting' else Classification('unknown')
+        cls, held = self.login_step(cls)
+        if held is not None:
+            return held
         dialog = self.answer_dialogs(cls)
         if self.state == "starting":
             if self.restart:
@@ -175,6 +178,8 @@ class QaLauncher(Launcher):
             return True
         if self.state == "idle":
             return self.idle(cls)
+        if self.state == "logged_out":
+            return self.exit_now
         self.periodic_board_check()
         if self.state == "working":
             self.working(cls)
@@ -219,6 +224,8 @@ class QaLauncher(Launcher):
         answers or is limited (qapool T§29.5); a failure is logged and the round runs again at the next interval."""
         if not self.is_router() or self.running_pair is None:
             return  # the first round waits for the router's own agent: a cold router takes the first card
+        if login.paused(self.project.paths):
+            return  # agentlogin T§3: no conversation opens during the login pause; the comments are read after it
         now = clock.monotonic()
         if now < self.next_route:
             return
@@ -416,6 +423,15 @@ class QaLauncher(Launcher):
         self.log("qa_restart_planned", model=pair.model, effort=pair.effort,
                  card=self.held_task["card"] if self.task else None)
         self.begin_restart(prepared)
+
+    def login_restart(self) -> None:
+        """agentlogin T§5: a Q&A seat restarts as for a change of pair and takes up its conversation again."""
+        if self.running_pair is None:
+            return
+        self.login_restarting = True
+        self.plan_restart(self.running_pair)
+        if self.restart is not None:
+            self.restart["force"] = True
 
     def after_restart_ready(self, cls: Classification) -> None:
         """The replacement agent is ready: take up the held conversation, if any, with the new pair."""
@@ -643,6 +659,7 @@ class QaLauncher(Launcher):
                                    old.attachments + [a for a in inputs.attachments if a not in old.attachments])
         self.followups = None
         self.inactivity_reported = False
+        self.harness = None
         self.ready_since = self.unknown_since = None
         return token
 
@@ -657,8 +674,18 @@ class QaLauncher(Launcher):
             return None
         return sig
 
+    def harness_question(self, episode: dict[str, Any]) -> None:
+        """agentlogin F§7.2: on a Q&A card the comment without the label; the user's reply is the next turn."""
+        task = self.held_task
+        self.project.trello.comment_once(task["card"], self.harness_text(episode),
+                                         f"harness-{task['id']}-{self.turn}-{int(episode['seen_at'])}")
+        self.log("harness_question", card=task["card"], op=episode.get("op"))
+        self.record_turn_end()
+        self.turn_over()
+
     def on_signal(self, sig: dict[str, Any]) -> None:
         kind = sig["kind"]
+        self.harness_passed()
         self.log("signal_received", kind=kind, turn=self.turn)
         self.record_turn_end()
         if kind in ("answer", "fail") and not self.ended:
@@ -706,6 +733,8 @@ class QaLauncher(Launcher):
             return
         if self.ended:
             self.finish_ended_turn(cls)
+            return
+        if self.harness_step(cls):
             return
         self.check_inactivity(cls)
 

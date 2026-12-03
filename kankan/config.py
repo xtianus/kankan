@@ -155,6 +155,11 @@ class Config:
     qa_prefix_warm: str = "\U0001F7E2"  # the title prefix of a Q&A card whose agent's cache is warm (qapool T§29.2)
     qa_prefix_cold: str = "\u26AA"  # … whose agent's cache is presumed expired
     list_prefix: str = DEFAULT_LIST_PREFIX
+    login_poll_minutes: int = 2  # T§31.11: the login check of a logged-out type
+    login_attempt_minutes: int = 15  # agentlogin T§4: the lifetime of a login attempt started from the board
+    login_probe_seconds: int = 20  # agentlogin T§5: a probe start of a type whose login check cannot confirm
+    harness_ready_seconds: int = 30  # agentlogin T§7: a ready screen after a harness prompt that is a stop
+    ready_settle_seconds: int = 10  # agentlogin T§13: ready time before the first write after a login restart
     applied_list_prefix: str = ""  # the prefix used before a change to list_prefix
     list_prefix_update: Optional[ListPrefixUpdate] = None  # work to resume after an interrupted rename
 
@@ -195,6 +200,11 @@ class Config:
             raise ValueError("settings_poll_seconds must be a positive integer")
         if isinstance(cfg.qa_poll_seconds, bool) or not isinstance(cfg.qa_poll_seconds, int) or cfg.qa_poll_seconds <= 0:
             raise ValueError("qa_poll_seconds must be a positive integer")
+        for key in ("login_poll_minutes", "login_attempt_minutes", "login_probe_seconds", "harness_ready_seconds",
+                    "ready_settle_seconds"):
+            value = getattr(cfg, key)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError(f"{key} must be a positive integer")
         for key in ("qa_prefix_warm", "qa_prefix_cold"):
             value = getattr(cfg, key)
             if not isinstance(value, str) or not value or any(ch.isspace() for ch in value):

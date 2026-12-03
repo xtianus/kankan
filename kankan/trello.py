@@ -937,6 +937,11 @@ class TrelloClient:
         """C9: update a card's description (the `Instructions` card, card instructions T§23.6)."""
         return _card(self._ok("PUT", f"/1/cards/{card_id}", body={"desc": desc}))
 
+    @_reports("card_set", card="card_id")
+    def archive_card(self, card_id: str) -> Card:
+        """C10: archive a card (``closed=true``): the `Login` card once the login pause is over (agentlogin T§6)."""
+        return _card(self._ok("PUT", f"/1/cards/{card_id}", body={"closed": "true"}))
+
     @_reports("card", card="card_id")
     def set_card_name(self, card_id: str, name: str) -> Card:
         """C11: update a card's title (the Q&A title prefix, qapool T§29.8). Not conditional: a concurrent user edit

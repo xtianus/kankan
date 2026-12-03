@@ -1,4 +1,4 @@
-# Agent login and harness prompts (not implemented) — functional specification
+# Agent login and harness prompts — functional specification
 
 **Companion:** [`agentlogin_spec_technical.md`](agentlogin_spec_technical.md) — how kankan implements it. **Main specification:** [`spec_functional.md`](spec_functional.md); this file is consolidated into it only when the user asks. It builds on [§31](spec_functional.md#31-unexpected-agent-dialogs-and-logged-out-agents-not-implemented) (not implemented either), and changes it as stated in [§10](#10-changes-to-chapter-31).
 
