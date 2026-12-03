@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from kankan.project import Project
 
 from kankan.boardreader import LIVE
-from kankan import boardconfig, boardsettings, cardsections, messages
+from kankan import boardconfig, boardsettings, cardsections, listnames, messages
 from kankan.adapters import adapter_types, combinations
 from kankan.config import file_lock, load_config, project_lock, save_config
 from kankan.errors import KankanError, Status
@@ -25,8 +25,9 @@ def ensure(project: Project, adapters: dict[str, Any], *, say: Callable[[str], N
             project.trello.unarchive_list(existing.id)
         elif existing is None:
             # An interrupted create is adopted by name before making another object.
-            matches = [lst for lst in snap.lists.values() if lst.name == 'kankan' and not lst.closed]
-            ident = matches[0].id if matches else project.trello.create_list(cfg.board_id, 'kankan').id
+            match = listnames.find_for_adoption(cfg, snap.lists.values(), 'kankan')
+            ident = match.id if match else project.trello.create_list(
+                cfg.board_id, cfg.list_prefix + 'kankan', exclude=snap.lists.keys()).id
             with project_lock(project.paths):
                 fresh = load_config(project.paths)
                 fresh.settings_list = ident

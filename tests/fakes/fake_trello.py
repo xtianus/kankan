@@ -550,6 +550,9 @@ class FakeTrello:
             if len(parts) == 3 and parts[2] == "closed" and method == "PUT":
                 lst["closed"] = str(p.get("value")).lower() == "true"
                 return 200, lst
+            if len(parts) == 3 and parts[2] == "name" and method == "PUT":
+                lst["name"] = p["value"]
+                return 200, lst
         if parts[0] == "labels":
             if len(parts) == 1 and method == "POST":
                 return 200, self.add_label(p["idBoard"], p["name"], p.get("color"))

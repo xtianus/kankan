@@ -214,12 +214,12 @@ def test_full_destroy(full_project):
     assert board["url"] == f"https://trello.com/b/{cfg.board_short}"
     assert board["registry_removed"] and sum(board["cards_deleted"].values()) >= 7
     assert board["labels_deleted"] == [RESUME]
-    assert sorted(board["lists_archived"]) == sorted(f"claude-1 · {step}" for step in SEAT_STEPS)
+    assert sorted(board["lists_archived"]) == sorted(f"kk: claude-1 · {step}" for step in SEAT_STEPS)
     assert report["board_skipped"] is None and report["manual_board_cleanup"] is None
     assert sorted(report["worktrees_removed"]) == sorted([str(full.seat_wt), str(full.blocked_wt)])
     assert report["refs_deleted"] == 2 and report["hook"] == "removed"
     assert report["git_config"] and report["exclude"] and report["state_removed"]
-    assert sorted(item["name"] for item in report["kept_lists"]) == sorted(COMMON)
+    assert sorted(item["name"] for item in report["kept_lists"]) == sorted(f"kk: {name}" for name in COMMON)
     assert report["next"] == f"kankan init https://trello.com/b/{cfg.board_short}"
     text = destroy.report_text(report)
     assert RESUME_OUTSIDE in text and "kankan init https://trello.com/b/" in text

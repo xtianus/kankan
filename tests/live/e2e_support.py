@@ -15,7 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from kankan.config import (REGISTRY_END, REGISTRY_START, Config, Paths, load_config, registry_block, save_config)
+from kankan.config import (DEFAULT_LIST_PREFIX, REGISTRY_END, REGISTRY_START, Config, Paths, load_config, registry_block,
+                           save_config)
 from kankan.init import init
 from kankan.trello import Card, TrelloClient
 
@@ -253,8 +254,11 @@ def _client_for(credentials: Path) -> Optional[TrelloClient]:
 def blocking_cards(client: TrelloClient, board_id: str) -> List[Card]:
     """Open cards in workflow lists (found by name): agents would take them or reconcile would report them."""
     snap = client.snapshot(board_id)
-    lists = {l.id for l in snap.lists.values()
-             if not l.closed and (l.name in WORKFLOW_LISTS or SEAT_LIST.match(l.name))}
+    lists = set()
+    for lst in snap.lists.values():
+        name = lst.name.removeprefix(DEFAULT_LIST_PREFIX)
+        if not lst.closed and (name in WORKFLOW_LISTS or SEAT_LIST.match(name)):
+            lists.add(lst.id)
     return [c for c in snap.cards.values() if c.list_id in lists and not c.closed]
 
 

@@ -828,6 +828,10 @@ class TrelloClient:
                                                          retry=False)), find)
 
     @_reports("board")
+    def rename_list(self, list_id: str, name: str) -> None:
+        self._ok("PUT", f"/1/lists/{list_id}/name", body={"value": name})
+
+    @_reports("board")
     def archive_list(self, list_id: str) -> None:
         self._ok("PUT", f"/1/lists/{list_id}/closed", body={"value": True})
 
