@@ -21,7 +21,7 @@ Two situations stop an agent in a way the board does not show today.
 > ❯ 1. Yes
 >   2. No
 
-Nobody can answer from the board within 30 seconds, and chapter 31 reports an unrecognized screen only after `screen_blocked_minutes`, when the prompt is long gone. After the block the agent usually ends its turn without a kankan signal, and the card waits for the inactivity time to get "agent stopped without a signal". This feature turns such a stop into a question on the card, in the usual question workflow ([§13](spec_functional.md#13-interaction-with-the-agent)), and lets the user's "yes" reach the prompt the next time the agent asks.
+Nobody can answer from the board within 30 seconds, and chapter 31 reports an unrecognized screen only after `screen_blocked_minutes`, when the prompt is long gone. After the block the agent usually ends its turn without a kankan signal, and the card waits for the inactivity time to get "agent stopped without a signal". This feature turns such a stop into a question on the card, in the usual question workflow ([§13](spec_functional.md#13-interaction-with-the-agent)), and forwards the user’s instructions to the agent.
 
 ## 2. Terms
 
@@ -38,9 +38,7 @@ Nobody can answer from the board within 30 seconds, and chapter 31 reports an un
 - no seat claims a card: implementation, review and merge-request cards stay in `Backlog` and in the review lists;
 - the Q&A pool opens no new conversation; new comments on Q&A cards without a conversation wait, as they do when every agent is busy.
 
-**What goes on.** A task or Q&A conversation held by an agent of a logged-in type goes on until it ends by itself: interrupting it would save nothing and would leave a half-done step. Its follow-ups (answers forwarded after `ask`, new turns of a conversation it holds) are delivered as usual.
-
-**What waits.** A seat of a logged-out type that holds a task or a conversation keeps it: the card stays in its list with its labels; kankan adds no label and no comment, and the inactivity rule ("agent stopped without a signal") does not run while the seat waits. Comments the user adds to that card meanwhile are kept and delivered after the login, as answers or turns.
+**Held work.** Every seat retains its task, worktree and conversation. Active agents suspend at the pause boundary. Kankan holds task signals, follow-ups and card updates until every affected type recovers. User comments accumulate in order. Only login handling and operator controls continue. Inactivity deadlines exclude the pause.
 
 **Startup.** An agent that starts logged out ([§31.8](spec_functional.md#318-logged-out-agent), "Startup") is not a failed start: its launcher waits with the agent running and the project is in the login pause.
 
@@ -56,7 +54,7 @@ kankan creates a card named **`Login`** at the **top of the `kankan` list** when
 
 kankan keeps the description current, rewriting it on every change of the pause:
 1. the state: "Agents paused: claude is logged out on `<host>` since 2026-12-03 10:15 UTC. No card is started until every agent type is logged in." (one line per logged-out type), or, with only an advance warning, "Nothing is paused: claude's login on `<host>` expires in 1 day (seen 2026-12-03 10:15 UTC).";
-2. the tasks that wait, as links to their cards (none when no seat of a logged-out type held one);
+2. the tasks that wait, as links to their cards (none when no seat held one);
 3. how to log in, per logged-out type:
    - **from the board:** reply `login claude` on this card (`login` alone when only one type is concerned); kankan answers with a sign-in link ([§4.4](#44-login-from-the-board));
    - **in a terminal of `<host>`:** `claude auth login` (Codex: `codex login --device-auth`), or `/login` in an agent's session (`tmux attach -t ai-<project>-claude-1`);
@@ -98,7 +96,7 @@ A type is logged in again when one of these happens:
 
 kankan checks 2 and 3 every `login_poll_minutes` ([§31.8](spec_functional.md#318-logged-out-agent)), once for the project.
 
-**The waiting seats.** Each seat of the type that was logged out restarts its agent, as for a change of model ([§21.3](spec_functional.md#213-model-and-effort)), so the new login is used whatever the agent CLI keeps in memory, and then sends the task prompt again in the new conversation (`Run the current kankan task`); the agent reads the task's state with `kankan task` as usual, so committed and uncommitted work on the branch is kept. A Q&A agent gets the conversation's thread again in the same way. The comments the user added meanwhile are delivered. Whether a running agent can go on without a restart is an observation gate ([technical §5](agentlogin_spec_technical.md#5-recovery)): when it can, the prompt is sent in the same conversation instead.
+**The waiting seats.** After the final type recovers, each seat of a type that was logged out restarts its agent, as for a change of model ([§21.3](spec_functional.md#213-model-and-effort)), so the new login is used whatever the agent CLI keeps in memory, and then sends the task prompt again in the new conversation (`Run the current kankan task`); the agent reads the task's state with `kankan task` as usual, so committed and uncommitted work on the branch is kept. A Q&A agent gets the conversation's thread again in the same way. The comments the user added meanwhile are delivered. Whether a running agent can go on without a restart is an observation gate ([technical §5](agentlogin_spec_technical.md#5-recovery)): when it can, the prompt is sent in the same conversation instead.
 
 **No loop.** If a type is found logged out again within 5 minutes of its recovery, kankan does not restart its seats again by itself: the `Login` card's comment says "kankan: claude refused its login again right after signing in; reply `login claude` to sign in again, or `resume` to retry with the current login." A `resume` by a board admin restarts the waiting seats once more.
 
@@ -112,7 +110,7 @@ Claude Code's advance warning `⚠ Your login expires in 1 day · run /login to 
 
 A harness prompt is a new screen state of the adapter, recognized by its texts all together (Claude Code: `will automatically block this request` and `do you want to proceed`; known only from the user's report, to be confirmed on a captured screen). It comes after known dialogs and before usage limits in the precedence of [technical §8.6](spec_technical.md#86-pane-observation-and-writes). It is not an unrecognized screen: chapter 31's screen watch does not count it.
 
-kankan never answers a harness prompt by itself. It writes to it only to deliver an answer the user gave for that same operation ([§7.3](#73-the-users-answer)).
+kankan never answers a harness prompt by itself. The user can inspect and answer the live prompt in the terminal ([§7.3](#73-the-users-answer)).
 
 Excluded: Claude Code's bypass-mode confirmation at start (`WARNING: Claude Code running in Bypass Permissions mode … No, exit / Yes, I accept`) has no countdown and appears only at startup; it stays an unrecognized screen of the startup ([§31.3.1](spec_functional.md#3131-startup)).
 
@@ -127,15 +125,13 @@ kankan records each harness prompt with its text (the operation and the choices)
 > Dangerous rm operation on '*': Claude Code can't follow the directory changes in this command, so it can't tell what that would remove
 > Do you want to proceed? 1. Yes 2. No
 > ```
-> Reply `yes` to allow this operation: kankan tells the agent to run it again and confirms the prompt for it. Any other reply is passed to the agent as your instructions.
+> Reply with instructions for continuing, or inspect and answer a new prompt in the live terminal.
 
 The mention follows [§14.2](spec_functional.md#142-notifications). On a Q&A card the comment is the same, without the label: the user's reply is the next turn.
 
 ### 7.3 The user's answer
 
-The reply is forwarded as for any question ([§14.3](spec_functional.md#143-answers-through-comments)), and `Question` is removed. When its first word is `yes` (any case), kankan also:
-- tells the agent, before the user's text: "The user allowed the blocked operation (`Dangerous rm operation on '*'`). Run it again; kankan confirms the CLI's prompt for it.";
-- answers **Yes** to the next harness prompt of that seat with the same operation text, within 30 minutes and in the same task, once. A prompt with another operation text is not answered and follows [§7.2](#72-the-agent-stops) again.
+The reply is forwarded as for any question ([§14.3](spec_functional.md#143-answers-through-comments)), and `Question` is removed. The agent receives the reply as instructions for continuing. A user who wants to approve a particular command inspects its command and working directory in the live terminal and answers the CLI there. The reported prompt names only a wildcard, so matching its text cannot establish which files a retry would remove.
 
 ### 7.4 Out of scope for harness prompts
 
@@ -153,7 +149,7 @@ The reply is forwarded as for any question ([§14.3](spec_functional.md#143-answ
 Once implemented, this feature changes chapters 1–20 as follows.
 
 - **§13.2 Signals:** a harness prompt followed by the end of the agent's turn is treated as `ask` ([§7.2](#72-the-agent-stops)).
-- **§14.3 Answers through comments:** a `yes` answering a harness-prompt question also confirms the next identical prompt ([§7.3](#73-the-users-answer)).
+- **§14.3 Answers through comments:** a reply to a harness-prompt question is forwarded as instructions ([§7.3](#73-the-users-answer)).
 - **§15.2 Situations and behaviour:** new row "Agent logged out": the project pauses, cards stay as they are, the `Login` card explains how to sign in, kankan resumes after the login ([§3](#3-login-pause)). New row "Harness prompt blocks an operation and the agent stops": `Question` with the operation ([§7](#7-harness-prompts)).
 - **§15.5 `kankan doctor`:** reports a `Login` card left without a reason.
 - **§16.1 User commands:** `kankan stop` also ends a login attempt; `status` as in [§8](#8-status-and-doctor).
@@ -182,7 +178,7 @@ Chapter 31 stays the base for detection, confirmation and the rest of its rules.
 
 ## 11. Acceptance tests
 
-1. A fake agent shows a login error after its prompt and its login check fails: no label and no comment on its card; a `Login` card appears at the top of the `kankan` list with the pause, the waiting card and the login steps; no seat, of any type, claims a card; a seat of another type holding a task finishes it.
+1. A fake agent shows a login error after its prompt and its login check fails: no label and no comment on its card; a `Login` card appears at the top of the `kankan` list with the pause, the waiting card and the login steps; no seat, of any type, claims a card; a seat of another type holding a task waits with its card unchanged, including after partial recovery, then resumes once after final recovery.
 2. During the pause a Q&A comment on a new card opens no conversation; after the login the pool opens it.
 3. `login claude` by a board admin starts the attempt; kankan comments the link; `code: X` types `X` and Enter into the attempt; the attempt's success comments, the agents of the type restart, the prompt is sent once to each waiting seat, the pause ends and the `Login` card is archived.
 4. `login codex` comments the link and the one-time code; the attempt's success ends the pause with no reply on the card.
@@ -196,7 +192,7 @@ Chapter 31 stays the base for detection, confirmation and the rest of its rules.
 12. An agent that starts on a login screen: its launcher stays, the project is paused; after the login the start completes and the seat claims cards (chapter 31's test 16).
 13. Two seats of a logged-out type, and a seat of another type: one login check per `login_poll_minutes` for the project, run by one launcher (chapter 31's test 17).
 14. A harness prompt after which the agent goes on working and signals `done`: audit entry only, nothing on the card.
-15. A harness prompt after which the agent prints a short message and ends its turn: `Question` and the comment with the operation after `harness_ready_seconds`, before the inactivity time; `yes` removes `Question`, forwards the reply with the "run it again" preface, and the next identical prompt of that seat is answered Yes once; a different prompt is not answered.
+15. A harness prompt after which the agent prints a short message and ends its turn: `Question` and the comment with the operation after `harness_ready_seconds`, before the inactivity time; `yes` removes `Question`, forwards the reply as instructions and sends no confirmation key to a subsequent prompt.
 16. The bypass-mode confirmation at start is not a harness prompt.
 
 ## 12. Out of scope

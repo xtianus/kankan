@@ -119,4 +119,4 @@ Do you want to proceed?
   2. No
 ```
 
-After the block the agent may end its turn without a kankan signal. kankan classifies the prompt as unknown today. The handling (a question on the card, and the user's `yes` confirming the next identical prompt) is specified in the [agent login specification](../aispecs/agentlogin_spec_functional.md#7-harness-prompts). To be captured: the screen during the countdown and after the block, and the version of Claude Code that shows it.
+After the block the agent may end its turn without a kankan signal. kankan classifies the prompt as unknown today. The handling (a question on the card, and the user's reply forwarded as instructions) is specified in the [agent login specification](../aispecs/agentlogin_spec_functional.md#7-harness-prompts). To be captured: the screen during the countdown and after the block, and the version of Claude Code that shows it.
