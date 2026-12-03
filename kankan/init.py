@@ -283,13 +283,13 @@ def set_hook_branch(paths: Paths, cfg: Config) -> None:
 
 def takeover_problems(paths: Paths, cfg_old: Optional[Config], snap: Snapshot) -> Tuple[List[str], int]:
     """What a takeover would strand (takeover F§25.2): text lines and the number of stranded cards."""
-    from kankan.diag import SEAT_LIST_RE
+    from kankan.diag import seat_list_match
     lines: List[str] = []
     count = 0
     blocked_ids = {cfg_old.blocked} if cfg_old is not None and cfg_old.blocked else \
-        {lst.id for lst in snap.lists.values() if lst.name == "Blocked"}
+        {lst.id for lst in snap.lists.values() if "Blocked" in listnames.base_names(None, lst.name)}
     for lst in sorted(snap.lists.values(), key=lambda l: l.pos):
-        if lst.closed or not (SEAT_LIST_RE.match(lst.name) or lst.id in blocked_ids):
+        if lst.closed or not (seat_list_match(cfg_old, lst.name) or lst.id in blocked_ids):
             continue
         open_cards = [c for c in snap.cards.values() if c.list_id == lst.id and not c.closed]
         if open_cards:

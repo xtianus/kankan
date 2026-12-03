@@ -6,12 +6,19 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Iterable, Optional
 
 from kankan.boardreader import LIVE
-from kankan.config import ListPrefixUpdate, ListRename, check_registry, project_lock, save_config
+from kankan.config import DEFAULT_LIST_PREFIX, ListPrefixUpdate, ListRename, check_registry, project_lock, save_config
 
 if TYPE_CHECKING:
     from kankan.config import Config
     from kankan.project import Project
     from kankan.trello import TList
+
+
+def base_names(cfg: Optional[Config], name: str) -> list[str]:
+    """``name`` without each prefix a managed list may have (this clone's current and previous ones, the default
+    one used by another clone, none), for recognizing lists by name (takeover T§25.2)."""
+    prefixes = (DEFAULT_LIST_PREFIX, "") if cfg is None else (cfg.list_prefix, cfg.applied_list_prefix, DEFAULT_LIST_PREFIX, "")
+    return list(dict.fromkeys(name[len(prefix):] for prefix in prefixes if name.startswith(prefix)))
 
 
 def find_for_adoption(cfg: Config, lists: Iterable[TList], base: str) -> Optional[TList]:
