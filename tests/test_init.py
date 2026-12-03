@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from kankan import seats, seeds, workflow
+from kankan import cli, seats, seeds, workflow
 from kankan.config import Paths, load_config, registry_block, save_config
 from kankan.errors import KankanError, Status
 from kankan.init import init, parse_board_url
@@ -52,11 +52,22 @@ def test_parse_board_url():
         parse_board_url("https://example.com/b/x")
 
 
+def test_init_without_board_url_prints_usage_before_prompting(git_repo, monkeypatch, capsys):
+    monkeypatch.chdir(git_repo)
+
+    code = cli.main(["init"])
+
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert code == Status.USAGE_ERROR.exit_code
+    assert "usage: kankan init <board-url>" in output.err
+
+
 def test_init_idempotent(git_repo, env, monkeypatch):
     fake, board = env
     monkeypatch.setattr("kankan.config.Config.settle_seconds", 0, raising=False)
     cfg1, _ = run_init(git_repo, board, prompt=answers("make test"))
-    cfg2, _ = run_init(git_repo, board)
+    cfg2, _ = init(git_repo, None, prompt=answers(), say=quiet)
     for attr in ("backlog", "done", "blocked", "label_hold", "label_question", "label_error", "registry_id"):
         assert getattr(cfg1, attr) == getattr(cfg2, attr)
     assert cfg2.test_command == "make test"
