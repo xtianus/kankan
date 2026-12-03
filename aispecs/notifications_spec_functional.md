@@ -25,7 +25,7 @@ kankan adds the members to add to a card **without members that has never had me
 
 A card that has members keeps them: kankan never adds members to it, never removes any, and never changes its members in any other way. A card that has had members and has none any more (the user removed them all, for example themselves to stop the card's notifications) never gets members from kankan again.
 
-When adding the members fails (Trello unreachable or refusing), kankan goes on as if the card had no members: the work is not delayed, and the next moment of the list above tries again.
+When adding the members fails (Trello unreachable or refusing), kankan goes on as if the card had no members: the work is not delayed, and the next moment of the list above tries again. When only some of them could be added, the card has members: the others are not added later.
 
 ## 4. Notifying
 

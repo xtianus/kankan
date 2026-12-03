@@ -114,3 +114,33 @@ def test_kankan_list_cards_get_members_once_and_a_failure_retries(env):
     fake.user_move(first["id"], project.cfg.backlog)
     boardsettings.ensure_list_members(project, project.trello.settings_cards(lst["id"]))
     assert boardconfig.load(project.paths).members_done == [second["id"]]  # left the list: forgotten
+
+
+def test_one_refused_member_does_not_stop_the_others(env):
+    project, fake = env
+    card = fake.add_card(project.cfg.backlog, "c")
+    real = project.trello.add_card_member
+
+    def add(card_id, member_id):
+        if member_id == fake.owner["id"]:
+            raise KankanError(Status.TRELLO_ERROR, "refused")
+        real(card_id, member_id)
+    project.trello.add_card_member = add
+    assert notify.ensure_members(project, card["id"]) is False
+    assert _members(fake, card["id"]) == [COLLEAGUE["id"]]
+
+
+def test_setting_card_comment_after_members_from_any_drain(env):
+    project, fake = env
+    lst = fake.add_list(project.cfg.board_id, "kankan")
+    card = fake.add_card(lst["id"], "implementation")
+    with project_lock(project.paths):
+        state = boardconfig.load(project.paths)
+        state.cards[card["id"]] = {"invalid": True}
+        state.pending.append({"id": "c1", "kind": "comment", "card_id": card["id"], "text": "bad value",
+                              "revision": 1})
+        boardsettings._save(project, state)
+    boardsettings.drain_actions(project)  # as the claim path does, before any ensure_list_members
+    assert fake.owner["id"] in _members(fake, card["id"])
+    posted = [c.text for c in project.trello.comments(card["id"]) if "bad value" in c.text]
+    assert len(posted) == 1 and "@" not in posted[0]

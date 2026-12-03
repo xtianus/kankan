@@ -452,9 +452,12 @@ class FakeTrello:
                     return candidate
         return obj
 
-    def _card_out(self, card: dict, attachments: bool, checklists: bool = True, attachment_fields: str = "") -> dict:
-        out = {k: v for k, v in card.items() if k != "attachments"}
-        out["idMembers"] = list(card.get("idMembers", []))
+    def _card_out(self, card: dict, attachments: bool, checklists: bool = True, attachment_fields: str = "",
+                  fields: str = "") -> dict:
+        # idMembers only when the read asks for it, as on Trello: a read without it must never mean "no members"
+        out = {k: v for k, v in card.items() if k not in ("attachments", "idMembers")}
+        if "idMembers" in fields.split(","):
+            out["idMembers"] = list(card.get("idMembers", []))
         if attachments:
             fields = [f for f in attachment_fields.split(",") if f]
             out["attachments"] = [{k: v for k, v in a.items() if not fields or k == "id" or k in fields}
@@ -488,7 +491,7 @@ class FakeTrello:
                                     for l in st["lists"].values() if l["idBoard"] == board["id"]
                                     and (p["lists"] == "all" or not l["closed"])]
                 if p.get("cards"):
-                    out["cards"] = [self._card_out(c, p.get("card_attachments") == "true", checklists=False,
+                    out["cards"] = [self._card_out(c, p.get("card_attachments") == "true", checklists=False, fields=p.get("card_fields", ""),
                                                    attachment_fields=p.get("card_attachment_fields", ""))
                                     for c in st["cards"].values() if c["idBoard"] == board["id"] and not c["closed"]]
                 if p.get("checklists"):
@@ -582,7 +585,8 @@ class FakeTrello:
             if card is None:
                 return 404, "The requested resource was not found."
             if len(parts) == 2 and method == "GET":
-                return 200, self._card_out(card, p.get("attachments") == "true", attachment_fields=p.get("attachment_fields", ""))
+                return 200, self._card_out(card, p.get("attachments") == "true", attachment_fields=p.get("attachment_fields", ""),
+                                           fields=p.get("fields", ""))
             if len(parts) == 2 and method == "PUT":
                 if "idList" in p:
                     card["idList"] = p["idList"]

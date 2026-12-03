@@ -66,10 +66,16 @@ def ensure_members(project: Project, card_id: str) -> bool:
         people = [(member_id, username) for member_id, username, kind
                   in project.board.members(max_age(project.cfg.poll_seconds))
                   if kind in ("admin", "normal") and member_id != me]
-        for member_id, _ in people:
-            project.trello.add_card_member(card_id, member_id)
-        project.log("card_members_added", card=card_id, members=[username for _, username in people])
-        return True
+        failed: list[str] = []
+        for member_id, username in people:  # each one tried: one refusal does not stop the others
+            try:
+                project.trello.add_card_member(card_id, member_id)
+            except KankanError as err:
+                failed.append(username)
+                project.log("card_member_failed", card=card_id, member=username, error=err.message)
+        project.log("card_members_added", card=card_id,
+                    members=[username for _, username in people if username not in failed])
+        return not failed
     except KankanError as err:
         project.log("card_members_failed", card=card_id, error=err.message)
         return False

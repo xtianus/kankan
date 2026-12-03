@@ -141,6 +141,7 @@ def test_answer_posts_updates_covered_and_signals(conv):
     result = qa_answer.answer(conv.ctx, "It works like this.", conv.token)
     comments = marked(conv)
     assert len(comments) == 1 and comments[0].startswith("It works like this.\n\n") and "@" not in comments[0]
+    assert conv.fake.state["cards"][conv.card["id"]]["idMembers"] == [conv.fake.owner["id"]]  # F§3 2: added at the claim
     assert comments[0].endswith(f"`kankan:qa-{conv.task['conversation']}-{conv.token}-1`")
     assert result["comments"] and result["card"] == conv.card["id"]
     assert meta(conv)["covered"] == {"comment": conv.question, "attachments": []}

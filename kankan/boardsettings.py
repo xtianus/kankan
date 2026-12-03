@@ -64,7 +64,12 @@ def drain_actions(project: Project) -> None:
     """Serialize writers, ack each completed intent; one failed action never blocks the others."""
     with file_lock(project.paths.kankan_dir / 'settings-feedback.lock', what='settings feedback lock'):
         with project_lock(project.paths):
-            ids = [a['id'] for a in boardconfig.load(project.paths).pending]
+            pending = boardconfig.load(project.paths).pending
+            ids = [a['id'] for a in pending]
+        # notifications T§3: a setting card gets members before kankan's comment on it, whichever caller drains
+        # first; outside the project lock (network writes)
+        for card_id in dict.fromkeys(a['card_id'] for a in pending if a['kind'] == 'comment'):
+            notify.ensure_members(project, card_id)
         for ident in ids:
             try:
                 with project_lock(project.paths):
