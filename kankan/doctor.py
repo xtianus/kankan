@@ -354,7 +354,7 @@ def _check_autostart(paths: Paths, fix: bool, types: Sequence[str]) -> Check:
 
 
 def _online_checks(cwd: Path, paths: Paths, cfg: Config, fix: bool) -> list[Check]:
-    from kankan import diag
+    from kankan import diag, listnames
     from kankan.config import project_lock, registry_block, save_config
     from kankan.init import ensure_labels
     from kankan.project import Project
@@ -407,6 +407,12 @@ def _online_checks(cwd: Path, paths: Paths, cfg: Config, fix: bool) -> list[Chec
                             "does not restore which cards were held",
                             "restart the agents (kankan seat stop <seat>, then kankan seat start <seat>)"))
     checks += settings_checks(project, fix=fix, online=True)
+    if fix:
+        if listnames.synchronize(project):
+            checks.append(Check("list-prefix", FIXED, "applied the configured list prefix"))
+    elif listnames.needs_update(cfg, snap.lists):
+        checks.append(Check("list-prefix", MANUAL, "list names need the configured prefix",
+                            "kankan doctor (without --no-fix)"))
     issues = diag.reconcile(project, record=fix)
     stranded = [i for i in issues if i.kind in ("card_without_ref", "blocked_without_ref")]
     step = "kankan reconcile, then kankan reconcile --fix if appropriate"

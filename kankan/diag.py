@@ -6,10 +6,10 @@ import re
 import time
 from datetime import datetime
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, AbstractSet, Any, Collection, Dict, List
+from typing import TYPE_CHECKING, AbstractSet, Any, Collection, Dict, List, Optional
 
 from kankan.boardreader import LIVE
-from kankan import boardconfig, boardsettings, cardsections, cardsections_feedback, clock, messages, modelcheck, qapool, seats, workflow
+from kankan import boardconfig, boardsettings, cardsections, cardsections_feedback, clock, listnames, messages, modelcheck, qapool, seats, workflow
 from kankan.adapters import ModelEffort, adapter_types
 from kankan.config import qa_list_open
 from kankan.seatstate import load_state
@@ -273,6 +273,11 @@ class Issue:
 SEAT_LIST_RE = re.compile(r"^([a-z]+-[0-9]+) · (In Progress|Implemented|Review)$")
 
 
+def seat_list_match(cfg: Optional[Config], name: str) -> Optional[re.Match[str]]:
+    """Match a seat list's name with any known prefix (``listnames.base_names``)."""
+    return next((m for base in listnames.base_names(cfg, name) if (m := SEAT_LIST_RE.match(base))), None)
+
+
 def stranded_lists(cfg: Config, snap: Snapshot) -> dict[str, str]:
     """Open seat lists (registered, or named like one: takeover T§25.2) by list id, with their seat name."""
     result = {}
@@ -281,7 +286,7 @@ def stranded_lists(cfg: Config, snap: Snapshot) -> dict[str, str]:
         if lst is not None and not lst.closed:
             result[list_id] = seat
     for lst in snap.lists.values():
-        match = SEAT_LIST_RE.match(lst.name)
+        match = seat_list_match(cfg, lst.name)
         if match and not lst.closed and lst.id not in result:
             result[lst.id] = match.group(1)
     return result

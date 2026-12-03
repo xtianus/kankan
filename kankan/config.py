@@ -14,7 +14,7 @@ import tempfile
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, Iterator, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, Iterator, NamedTuple, Optional, Tuple
 
 from kankan import clock, faults, gitutil
 from kankan.errors import KankanError, Status
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 REGISTRY_START = "--- kankan-registry ---"
 REGISTRY_END = "--- end kankan-registry ---"
+DEFAULT_LIST_PREFIX = "kk: "
 
 
 def atomic_write_json(path: Path, obj: object, *, sort_keys: bool = True) -> None:
@@ -100,6 +101,18 @@ class SeatConfig:
     remove_error: Optional[str] = None  # why the last completion of that removal stopped (seat T§27.6)
 
 
+class ListRename(NamedTuple):
+    before: str
+    after: str
+    suffix: str
+
+
+@dataclass
+class ListPrefixUpdate:
+    prefix: str
+    renames: dict[str, ListRename]
+
+
 @dataclass
 class Config:
     board_id: str
@@ -141,6 +154,9 @@ class Config:
     qa_poll_seconds: int = 20
     qa_prefix_warm: str = "\U0001F7E2"  # the title prefix of a Q&A card whose agent's cache is warm (qapool T§29.2)
     qa_prefix_cold: str = "\u26AA"  # … whose agent's cache is presumed expired
+    list_prefix: str = DEFAULT_LIST_PREFIX
+    applied_list_prefix: str = ""  # the prefix used before a change to list_prefix
+    list_prefix_update: Optional[ListPrefixUpdate] = None  # work to resume after an interrupted rename
 
     def to_dict(self) -> dict[str, Any]:
         data = dataclasses.asdict(self)
@@ -161,7 +177,20 @@ class Config:
         data["seats"] = {name: SeatConfig(**seat) for name, seat in (data.get("seats") or {}).items()}
         if "credentials_keys" in data:
             data["credentials_keys"] = tuple(data["credentials_keys"])
+        update = data.get("list_prefix_update")
+        if update is not None:
+            if not isinstance(update, dict) or not isinstance(update.get("prefix"), str) \
+                    or not isinstance(update.get("renames"), dict):
+                raise ValueError("invalid list_prefix_update")
+            renames = {ident: ListRename(*names) for ident, names in update["renames"].items()}
+            if any(not isinstance(name, str) for rename in renames.values() for name in rename):
+                raise ValueError("invalid list names in list_prefix_update")
+            data["list_prefix_update"] = ListPrefixUpdate(update["prefix"], renames)
         cfg = cls(**data)
+        if not isinstance(cfg.list_prefix, str):
+            raise ValueError("list_prefix must be a string")
+        if not isinstance(cfg.applied_list_prefix, str):
+            raise ValueError("applied_list_prefix must be a string")
         if isinstance(cfg.settings_poll_seconds, bool) or not isinstance(cfg.settings_poll_seconds, int) or cfg.settings_poll_seconds <= 0:
             raise ValueError("settings_poll_seconds must be a positive integer")
         if isinstance(cfg.qa_poll_seconds, bool) or not isinstance(cfg.qa_poll_seconds, int) or cfg.qa_poll_seconds <= 0:

@@ -134,7 +134,7 @@ Note: for claude models, the version number is not shown and the latest one will
 
 `init` is idempotent. `kankan init --reauth` only replaces the credentials. A board already bound to another git clone (of this project or any other repository) is refused; to move a board to another clone, see [section 9.5](#95-moving-a-board-to-another-clone).
 
-You may rename and reorder the workflow lists and create your own lists and labels: kankan recognizes its lists and labels by ID. Archiving a workflow list stops kankan with `config_error`, except the `Q&A` list: without it only the Q&A agent stops (after its current turn), `kankan status` warns and `kankan doctor` restores it.
+Managed lists have a `kk: ` prefix by default, for example `kk: Backlog` and `kk: Q&A`. You may rename and reorder the workflow lists and create your own lists and labels. kankan recognizes its lists and labels by ID. Archiving a workflow list stops kankan with `config_error`, except the `Q&A` list. Without it only the Q&A agent stops (after its current turn), `kankan status` warns and `kankan doctor` restores it.
 
 ## 4. Controlling agents
 
@@ -519,7 +519,7 @@ After a takeover that left cards behind, run `kankan reconcile --fix` in the new
 **What it keeps**
 
 - the default agents (seed) in `~/.config/kankan/agents.json` and everything else in the kankan user config folder because these are shared by all user projects. You can delete the folder manually if nothing else uses it.
-- The lists `Backlog`, `Done`, `Blocked`, `Q&A` and `kankan` (empty) and the labels `HOLD`, `Question` and `Error`: the next `kankan init` adopts them by name. If you renamed a list, `init` does not find it and creates a new one unless you rename it back first.
+- The lists `Backlog`, `Done`, `Blocked`, `Q&A` and `kankan` (empty, with their current names) and the labels `HOLD`, `Question` and `Error`. The next `kankan init` looks for the standard names with the configured prefix or without a prefix. If you customized those names, rename them back first for `init` to find them.
 - Everything on the board that kankan does not know: your own lists, cards and labels, and `Resume…` labels that are not kankan's.
 - A `pre-push` hook in a hooks directory shared with other repositories (a global `core.hooksPath`), even kankan's own: the other repositories may still use it.
 - Every git branch, including the agents' integration branch, which holds the work merged so far; other worktrees you created; your credentials, `~/.config/kankan/` and `~/.cache/kankan/`; kankan's empty lock files in `<git dir>/kankan/`, which a finished cleanup leaves there.
@@ -713,6 +713,10 @@ Edit the file only with no agent running (`kankan stop`, edit, `kankan start`): 
 - `idle_exit_minutes` (minutes, default none): if set, an agent with nothing to do exits after this long, freeing its seat. Leave unset to keep agents waiting for work.
 - `write_quiet_seconds` (seconds, default `20`): how long you must have stopped typing in an agent's pane before kankan types into it.
 - `tail_lines` (number, default `30`): how many lines at the bottom of an agent's screen kankan reads to tell its state. Raise it only if `kankan adapter check` shows it misreads the screen ([section 9.7](#97-adapters)).
+
+**Board**
+
+- `list_prefix` (text, default `"kk: "`): the prefix for all managed lists. Use `""` for no prefix. Run `kankan doctor` or `kankan init` to apply a changed prefix to the existing lists. kankan keeps the list IDs and the rest of each title.
 
 **Board polling**
 
