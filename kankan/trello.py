@@ -861,12 +861,23 @@ class TrelloClient:
     def card_member_history(self, card_id: str) -> List[str]:
         """The member IDs of every ``addMemberToCard``/``removeMemberFromCard`` action of the card (notifications
         T§1): any member the card ever had, whoever added or removed them."""
-        actions = self._ok("GET", f"/1/cards/{card_id}/actions",
-                           {"filter": "addMemberToCard,removeMemberFromCard", "fields": "type,data", "limit": "1000"})
-        if not isinstance(actions, list):
-            raise KankanError(Status.TRELLO_ERROR, "Trello card member actions: a malformed answer")
-        return [a["data"]["idMember"] for a in actions
-                if isinstance(a, dict) and isinstance(a.get("data"), dict) and isinstance(a["data"].get("idMember"), str)]
+        params = {"filter": "addMemberToCard,removeMemberFromCard", "fields": "type,data", "limit": "1000"}
+        members: List[str] = []
+        while True:
+            actions = self._ok("GET", f"/1/cards/{card_id}/actions", params)
+            if not isinstance(actions, list):
+                raise KankanError(Status.TRELLO_ERROR, "Trello card member actions: a malformed answer")
+            for action in actions:
+                data = action.get("data") if isinstance(action, dict) else None
+                if not isinstance(data, dict) or not isinstance(data.get("idMember"), str):
+                    raise KankanError(Status.TRELLO_ERROR, "Trello card member action: missing member")
+                members.append(data["idMember"])
+            if len(actions) < 1000:
+                return members
+            cursor = actions[-1].get("id")
+            if not isinstance(cursor, str) or not cursor or ("before" in params and cursor >= params["before"]):
+                raise KankanError(Status.TRELLO_ERROR, "Trello card member actions: invalid page cursor")
+            params["before"] = cursor
 
     @_reports("card", card="card_id")
     def remove_label(self, card_id: str, label_id: str) -> None:

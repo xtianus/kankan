@@ -37,6 +37,8 @@ Every comment that notifies someone today (`Question`, `Error` and `Blocked`, Q&
 | is without members and has had members | written without a mention; nobody is notified, as the user chose by removing the members |
 | is without members and has never had members (adding them failed, or the card reached a notifying moment by another path, for example moved by the user directly into a seat's list) | written with the mention of [§14.2](spec_functional.md#142-notifications): the card's creator, or the board's admins other than kankan's account when kankan created the card or Trello no longer knows the creator |
 
+If Trello cannot report current or past membership, kankan uses the creator or board-admin fallback for a notifying comment. If it cannot identify a recipient, it still posts the comment.
+
 No other kankan comment carries a mention.
 
 ## 5. What the user sees

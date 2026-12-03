@@ -144,3 +144,16 @@ def test_setting_card_comment_after_members_from_any_drain(env):
     assert fake.owner["id"] in _members(fake, card["id"])
     posted = [c.text for c in project.trello.comments(card["id"]) if "bad value" in c.text]
     assert len(posted) == 1 and "@" not in posted[0]
+
+
+def test_old_human_membership_survives_a_full_page_of_bot_actions(env):
+    project, fake = env
+    card = fake.add_card(project.cfg.backlog, "c")
+    fake.user_add_card_member(card["id"], fake.owner["id"])
+    fake.user_remove_card_member(card["id"], fake.owner["id"])
+    for _ in range(500):
+        fake.user_add_card_member(card["id"], fake.me["id"])
+        fake.user_remove_card_member(card["id"], fake.me["id"])
+    assert notify.ensure_members(project, card["id"])
+    assert _members(fake, card["id"]) == []
+    assert notify.mention(project, card["id"]) == ""

@@ -657,7 +657,9 @@ class FakeTrello:
                     or parts[2:] == ["actions"] and method == "GET" and "MemberFromCard" in p.get("filter", ""):
                 kinds = set(p["filter"].split(","))
                 rows = [a for a in st.get("member_actions", {}).get(card["id"], []) if a["type"] in kinds]
-                return 200, copy.deepcopy(rows[::-1])
+                if p.get("before"):
+                    rows = [action for action in rows if action["id"] < p["before"]]
+                return 200, copy.deepcopy(rows[::-1][:int(p["limit"])])
             if parts[2:] == ["actions", "comments"] and method == "POST":
                 if len(p["text"]) > 16384:
                     return 400, "invalid value for text"

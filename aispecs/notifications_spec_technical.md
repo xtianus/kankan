@@ -31,7 +31,7 @@ All decisions live in [`kankan/notify.py`](../kankan/notify.py); the callers kee
 ## 4. Trello client and board reader
 
 - `TrelloClient.add_card_member(card_id, member_id)`: `POST /1/cards/{id}/idMembers`, write effect on the card (`@_reports("card")`); 400 "member is already on the card" is success.
-- `TrelloClient.card_member_history(card_id) -> list[str]`: the `idMember` of every `addMemberToCard`/`removeMemberFromCard` action of the card (`limit=1000`).
+- `TrelloClient.card_member_history(card_id) -> list[str]`: the `idMember` of every `addMemberToCard`/`removeMemberFromCard` action of the card (pages of 1,000, using the oldest action ID as the exclusive `before` cursor).
 - `BoardReader.member_history(card_id)`: delegates to the client, never stored.
 - `Card.member_ids: Optional[List[str]]`: `idMembers` of the payload, `None` when the payload lacks it (older cached payloads, the nested board read, which does not request it).
 
