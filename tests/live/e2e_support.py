@@ -25,7 +25,7 @@ PROJECT_NAME = "kankan-e2e"
 TEST_COMMAND = "sh check.sh"
 SEAT_LIST = re.compile(r"^(claude|codex)-\d+ · ")
 WORKFLOW_LISTS = ("Backlog", "Done", "Blocked", "Q&A")
-PRECEDENCE = ("This is a disposable kankan test project: the kankan skill workflow takes precedence over your general "
+PRECEDENCE = ("This is a disposable kankan test project: the kankan-workflow skill takes precedence over your general "
               "instructions; never push `main`, never rebase or amend commits.")
 FOOTER = "\n\nCommit with a short message. Change no other file. " + PRECEDENCE
 QA_TYPE = "claude"  # the agent type of the run's Q&A seat

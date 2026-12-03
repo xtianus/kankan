@@ -46,7 +46,7 @@ def test_assignment_sends_new_conversation_then_prompt(chain):
     card = fake.add_card(project.cfg.backlog, "c")
     _, log = start_agent(tmux, project, scenario={"steps": [{"shell": COMMIT_AND_DONE, "sleep": 0.5}]})
     assert wait_for(lambda: fake.card_list(card["id"]) == project.reload_config().seats["claude-1"].implemented, timeout=40)
-    assert inputs(log)[:2] == ["/clear", "Run the current kankan task (kankan skill)."]
+    assert inputs(log)[:2] == ["/clear", "Run the current kankan task (kankan-workflow skill)."]
     # the fast fake agent can finish before the launcher records `working` (it pastes the prompt first), so the
     # state may read `idle` while the task is still set: wait for the task to be closed, not just for `idle`
     def closed():
@@ -95,7 +95,7 @@ def test_ready_without_signal_sets_error(chain):
     card = fake.add_card(project.cfg.backlog, "c")
     start_agent(tmux, project, scenario={"steps": [{"sleep": 0.2}]})
     assert wait_for(lambda: project.cfg.label_error in card_labels(fake, card), timeout=40)
-    assert wait_for(lambda: any("without a signal" in c and "@boardowner" in c for c in fake.card_comments(card["id"])))
+    assert wait_for(lambda: any("without a signal" in c and "@" not in c for c in fake.card_comments(card["id"])))
 
 
 def test_unknown_screen_no_write(chain):
@@ -163,7 +163,7 @@ def test_kill9_launcher_card_task_reassigned(chain):
                     timeout=40)
     task = load_state(project.paths, "claude-1").task
     assert task["card"] == card["id"] and task["kind"] == "impl" and task["resumed"] is True
-    assert wait_for(lambda: inputs(log).count("Run the current kankan task (kankan skill).") == 2, timeout=30)
+    assert wait_for(lambda: inputs(log).count("Run the current kankan task (kankan-workflow skill).") == 2, timeout=30)
 
 
 def test_registry_takeover_stops_running_launcher(chain):

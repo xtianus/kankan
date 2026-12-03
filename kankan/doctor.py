@@ -153,31 +153,35 @@ def check_agents(paths: Paths | None, types: Sequence[str]) -> list[Check]:
 
 
 def check_skill(fix: bool) -> Check:
-    from kankan.skill_install import skill_dir, skill_install, targets
-    source = str(skill_dir())
-    real_dirs = [t for t in targets() if t.exists() and not t.is_symlink()]
-    if real_dirs:
-        return Check("skill", MANUAL, f"{real_dirs[0]} is a real directory, not kankan's link",
-                     f"move {real_dirs[0]} away, then run `kankan doctor`")
-    stale = [t for t in targets() if not t.is_symlink() or os.readlink(t) != source]
-    if not stale:
-        return Check("skill", OK, f"linked to {source}")
+    from kankan.skill_install import legacy_links, link_points_to, skill_install, skill_links
+    links = skill_links()
+    for _, target in links:
+        if target.exists() and not target.is_symlink():
+            return Check("skill", MANUAL, f"{target} occupies a skill link's destination",
+                         f"move {target} away, then run `kankan doctor`")
+    stale = [target for source, target in links if not link_points_to(target, source)]
+    old = legacy_links(links)
+    detail = f"{len(links)} links to bundled skills"
+    if not stale and not old:
+        return Check("skill", OK, detail)
     if not fix:
-        return Check("skill", MANUAL, f"not installed or stale: {', '.join(map(str, stale))}", "kankan skill install --force")
-    skill_install(force=True)
-    return Check("skill", FIXED, f"linked to {source}")
+        paths = ", ".join(map(str, stale + old))
+        return Check("skill", MANUAL, f"skill links need updating: {paths}", "kankan skill install")
+    skill_install()
+    return Check("skill", FIXED, detail)
 
 
 def _ensure_skill_links(types: Sequence[str]) -> Check:
-    """Preflight: link the skill only where it is missing for the types being started; never re-point a link."""
-    from kankan.skill_install import skill_dir, targets
-    by_type = dict(zip(("claude", "codex"), targets()))
+    """Preflight: create missing skill links for the agent types being started."""
+    from kankan.skill_install import skill_links
     created = []
-    for agent_type in types:
-        target = by_type.get(agent_type)
-        if target is not None and not target.exists() and not target.is_symlink():
+    for source, target in skill_links(types):
+        if not target.exists() and not target.is_symlink():
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.symlink_to(skill_dir(), target_is_directory=True)
+            try:
+                target.symlink_to(source, target_is_directory=True)
+            except FileExistsError:
+                continue  # Another preflight already created the link.
             created.append(str(target))
     return Check("skill", FIXED if created else OK, f"linked {', '.join(created)}" if created else "present")
 
@@ -371,8 +375,9 @@ def _online_checks(cwd: Path, paths: Paths, cfg: Config, fix: bool) -> list[Chec
                             "give kankan its own Trello account (user manual §1.3), invite it to the board, then "
                             "kankan init --reauth"))
     else:
-        checks.append(Check("notifications", OK, f"kankan acts as @{cfg.kankan_username}; it mentions each card's "
-                            "creator, or the board's admins"))
+        checks.append(Check("notifications", OK, f"kankan acts as @{cfg.kankan_username}; Trello notifies each card's "
+                            "members, and cards that never had members get a mention of their creator or the "
+                            "board's admins"))
     snap = project.board.snapshot(LIVE)
     block = registry_block(snap.desc) or {}
     if block.get("registry-id") != cfg.registry_id:

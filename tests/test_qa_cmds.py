@@ -153,7 +153,7 @@ def test_fail_sets_error_mentions_and_keeps_cursor_and_covered(conv):
     card = conv.fake.state["cards"][conv.card["id"]]
     assert conv.project.cfg.label_error in card["idLabels"]
     posted = comments_with(conv, "the attachment cannot be downloaded")
-    assert len(posted) == 1 and "@" in posted[0]
+    assert len(posted) == 1 and "@" not in posted[0]  # notifications F§4: the card's members are notified
     state = load_state(conv.project.paths, conv.lease.seat)
     assert state.comment_cursor == before.comment_cursor
     assert state.label_causes[conv.card["id"]][conv.project.cfg.label_error]["cause"] == "fail"

@@ -534,7 +534,7 @@ def test_no_signal_after_a_partly_posted_answer_completes_it_without_error(unit)
     launcher.report_inactivity(messages.NO_SIGNAL)
     chunks = answer_chunks(env, card)
     assert [c.split("\n", 1)[0] for c in chunks] == ["1/3", "2/3", "3/3"]
-    assert sum("@" in c for c in chunks) == 1  # one mention, on the last chunk
+    assert sum("@" in c for c in chunks) == 0  # notifications F§4: the card has members, no mention
     assert env.project.cfg.label_error not in env.fake.state["cards"][card["id"]]["idLabels"]
     assert not [t for t in env.fake.card_comments(card["id"]) if "without a signal" in t]
     assert unit_meta(env, card)["covered"]["comment"] == question

@@ -170,7 +170,7 @@ class FakeTrello:
                     "pos": pos, "idLabels": [], "shortLink": short,
                     "url": f"https://trello.com/c/{short}/1-{re.sub('[^a-z0-9]+', '-', name.lower())}",
                     "closed": False, "dateLastActivity": self._now(), "attachments": [],
-                    "idMemberCreator": creator or self.owner["id"]}
+                    "idMemberCreator": creator or self.owner["id"], "idMembers": []}
             self.state["cards"][card["id"]] = card
             return card
 
@@ -224,6 +224,30 @@ class FakeTrello:
             memberships = self.state["boards"][board_id]["memberships"]
             if all(m["idMember"] != member_id for m in memberships):
                 memberships.append({"idMember": member_id, "memberType": "normal"})
+
+    def add_board_member(self, board_id: str, member: dict, member_type: str = "normal") -> None:
+        """A person joining the board as ``member_type`` (admin, normal, observer)."""
+        with self.lock:
+            self.members[member["id"]] = member
+            self.state["boards"][board_id]["memberships"].append({"idMember": member["id"], "memberType": member_type})
+
+    def _member_action(self, card: dict, kind: str, member_id: str, by: str) -> None:
+        self.state.setdefault("member_actions", {}).setdefault(card["id"], []).append(
+            {"id": self.new_id(), "type": kind, "idMemberCreator": by, "date": self._now(),
+             "data": {"idMember": member_id, "card": {"id": card["id"]}}})
+
+    def user_add_card_member(self, card_id: str, member_id: str) -> None:
+        """A person adding a member to a card in the Trello UI."""
+        with self.lock:
+            card = self.state["cards"][card_id]
+            card.setdefault("idMembers", []).append(member_id)
+            self._member_action(card, "addMemberToCard", member_id, self.owner["id"])
+
+    def user_remove_card_member(self, card_id: str, member_id: str) -> None:
+        with self.lock:
+            card = self.state["cards"][card_id]
+            card["idMembers"] = [m for m in card.get("idMembers", []) if m != member_id]
+            self._member_action(card, "removeMemberFromCard", member_id, self.owner["id"])
 
     def leave_board(self, board_id: str, member_id: str) -> None:
         with self.lock:
@@ -428,8 +452,12 @@ class FakeTrello:
                     return candidate
         return obj
 
-    def _card_out(self, card: dict, attachments: bool, checklists: bool = True, attachment_fields: str = "") -> dict:
-        out = {k: v for k, v in card.items() if k != "attachments"}
+    def _card_out(self, card: dict, attachments: bool, checklists: bool = True, attachment_fields: str = "",
+                  fields: str = "") -> dict:
+        # idMembers only when the read asks for it, as on Trello: a read without it must never mean "no members"
+        out = {k: v for k, v in card.items() if k not in ("attachments", "idMembers")}
+        if "idMembers" in fields.split(","):
+            out["idMembers"] = list(card.get("idMembers", []))
         if attachments:
             fields = [f for f in attachment_fields.split(",") if f]
             out["attachments"] = [{k: v for k, v in a.items() if not fields or k == "id" or k in fields}
@@ -463,7 +491,7 @@ class FakeTrello:
                                     for l in st["lists"].values() if l["idBoard"] == board["id"]
                                     and (p["lists"] == "all" or not l["closed"])]
                 if p.get("cards"):
-                    out["cards"] = [self._card_out(c, p.get("card_attachments") == "true", checklists=False,
+                    out["cards"] = [self._card_out(c, p.get("card_attachments") == "true", checklists=False, fields=p.get("card_fields", ""),
                                                    attachment_fields=p.get("card_attachment_fields", ""))
                                     for c in st["cards"].values() if c["idBoard"] == board["id"] and not c["closed"]]
                 if p.get("checklists"):
@@ -557,7 +585,8 @@ class FakeTrello:
             if card is None:
                 return 404, "The requested resource was not found."
             if len(parts) == 2 and method == "GET":
-                return 200, self._card_out(card, p.get("attachments") == "true", attachment_fields=p.get("attachment_fields", ""))
+                return 200, self._card_out(card, p.get("attachments") == "true", attachment_fields=p.get("attachment_fields", ""),
+                                           fields=p.get("fields", ""))
             if len(parts) == 2 and method == "PUT":
                 if "idList" in p:
                     card["idList"] = p["idList"]
@@ -607,6 +636,30 @@ class FakeTrello:
                         return 400, "that label is not on the card"
                     card["idLabels"].remove(parts[3])
                     return 200, card["idLabels"]
+            if parts[2] == "idMembers":
+                ids = card.setdefault("idMembers", [])
+                if method == "POST":
+                    board = st["boards"][card["idBoard"]]
+                    if all(m["idMember"] != p["value"] for m in board["memberships"]):
+                        return 400, "member not found"
+                    if p["value"] in ids:
+                        return 400, "member is already on the card"
+                    ids.append(p["value"])
+                    self._member_action(card, "addMemberToCard", p["value"], self.me["id"])
+                    return 200, [{"id": m} for m in ids]
+                if method == "DELETE":
+                    if parts[3] not in ids:
+                        return 400, "member is not on the card"
+                    ids.remove(parts[3])
+                    self._member_action(card, "removeMemberFromCard", parts[3], self.me["id"])
+                    return 200, [{"id": m} for m in ids]
+            if parts[2:] == ["actions"] and method == "GET" and "MemberToCard" in p.get("filter", "") \
+                    or parts[2:] == ["actions"] and method == "GET" and "MemberFromCard" in p.get("filter", ""):
+                kinds = set(p["filter"].split(","))
+                rows = [a for a in st.get("member_actions", {}).get(card["id"], []) if a["type"] in kinds]
+                if p.get("before"):
+                    rows = [action for action in rows if action["id"] < p["before"]]
+                return 200, copy.deepcopy(rows[::-1][:int(p["limit"])])
             if parts[2:] == ["actions", "comments"] and method == "POST":
                 if len(p["text"]) > 16384:
                     return 400, "invalid value for text"

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 from kankan.boardreader import LIVE, max_age
 from kankan import (boardconfig, boardsettings, cardsections, cardsections_feedback, gitutil, labels, messages, modelcheck,
-                    qa, worktrees)
+                    notify, qa, worktrees)
 from kankan.adapters import ModelEffort, adapter_types
 from kankan.cards import (CardMeta, Phase, converge, implemented_destination, no_description, parse_refs,
                           target_list_for, transition)
@@ -317,6 +317,9 @@ def tick(project: Project, lease: Lease, *, defer_assignment: bool = False) -> O
                     modelcheck.check(adapters[lease.type], pair)
                 if boardsettings.role_block(project, lease.type, role, pair):
                     continue
+            if choice.kind == "impl":
+                # notifications T§3: before the claim and its comment, outside the project lock (network writes)
+                notify.ensure_members(project, choice.card.id)
             with project_lock(project.paths):
                 from kankan import seats
                 seats.verify_owner(project, lease.seat, lease.session)

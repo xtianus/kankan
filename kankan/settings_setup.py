@@ -101,7 +101,9 @@ def ensure(project: Project, adapters: dict[str, Any], *, say: Callable[[str], N
         if card_report:
             reports.append(card_report)
             say(card_report)
-        result = boardsettings.apply_read(project, project.board.settings_cards(settings_list, LIVE), adapters)
+        read = project.board.settings_cards(settings_list, LIVE)
+        result = boardsettings.apply_read(project, read, adapters)
+        boardsettings.ensure_list_members(project, read)
         boardsettings.drain_actions(project)
     return reports
 

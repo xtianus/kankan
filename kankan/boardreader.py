@@ -404,6 +404,10 @@ class BoardReader:
         return creator
 
     # ------------------------------------------------------------------ always live, never stored
+    def member_history(self, card_id: str) -> List[str]:
+        """Member IDs the card's member actions name (notifications T§4)."""
+        return self.client.card_member_history(card_id)
+
     def closed_cards(self, *, limit: int = 1000) -> List[Card]:
         return self.client.closed_cards(self._bound_board_id, limit=limit)
 

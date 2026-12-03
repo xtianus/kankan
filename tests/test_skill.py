@@ -1,11 +1,15 @@
 import re
+from pathlib import Path
+from types import SimpleNamespace
 
-from kankan.skill_install import skill_dir, skill_install
+from kankan import skill_install
+
+WORKFLOW = Path(skill_install.__file__).parent / "skills" / "kankan-workflow" / "SKILL.md"
 
 
 def test_skill_mentions_every_agent_command():
-    text = (skill_dir() / "SKILL.md").read_text()
-    assert text.startswith("---\nname: kankan\n")
+    text = WORKFLOW.read_text()
+    assert text.startswith("---\nname: kankan-workflow\n")
     for command in "task note sync verify integrate done ask fail block yield".split():
         assert re.search(rf"kankan {command}\b", text), command
     assert re.search(r"Never.*refs/agent-", text, re.S)
@@ -15,7 +19,7 @@ def test_skill_mentions_every_agent_command():
 
 def test_skill_has_the_qa_section():
     """questions F§22.4.3: the Q&A section and the implementation addition for handed-off cards."""
-    text = (skill_dir() / "SKILL.md").read_text()
+    text = WORKFLOW.read_text()
     qa = text[text.index("## 5. Q&A"):]
     qa = qa[:qa.index("\n## ", 1)]
     for command in ("answer", "handoff", "fail"):
@@ -31,17 +35,40 @@ def test_skill_has_the_qa_section():
     assert "handoff" in impl and "comments" in impl and "prevails" in impl
 
 
-def test_skill_install_symlinks(isolated_home):
-    blocker = isolated_home / ".codex" / "skills" / "kankan"
+def test_skill_install_symlinks(isolated_home, tmp_path, monkeypatch):
+    package = tmp_path / "kankan"
+    for name in ("kankan-workflow", "kankan-another"):
+        source = package / "skills" / name
+        source.mkdir(parents=True)
+        (source / "SKILL.md").write_text(f"name: {name}\n")
+    (package / "skills" / "incomplete").mkdir()
+    monkeypatch.setattr(skill_install, "resources", SimpleNamespace(files=lambda _: package))
+    blocker = isolated_home / ".codex" / "skills" / "kankan-workflow"
     blocker.mkdir(parents=True)
-    messages = skill_install()
-    claude = isolated_home / ".claude" / "skills" / "kankan"
-    assert claude.is_symlink() and (claude / "SKILL.md").exists()
+    messages = skill_install.skill_install()
+    claude = isolated_home / ".claude" / "skills"
+    for target in (claude / "kankan-workflow", claude / "kankan-another", blocker.parent / "kankan-another"):
+        assert target.is_symlink() and (target / "SKILL.md").is_file()
+    assert not (claude / "incomplete").exists()
+    assert blocker.is_dir() and not blocker.is_symlink()
     assert any("not a symlink" in m for m in messages)
-    assert any("already installed" in m for m in skill_install())
+    assert any("already installed" in m for m in skill_install.skill_install())
+
+
+def test_skill_install_migrates_only_its_legacy_link(isolated_home):
+    old_claude = isolated_home / ".claude" / "skills" / "kankan"
+    old_claude.parent.mkdir(parents=True)
+    old_claude.symlink_to(WORKFLOW.parents[2] / "skill")
+    old_codex = isolated_home / ".codex" / "skills" / "kankan"
+    old_codex.parent.mkdir(parents=True)
+    old_codex.symlink_to(isolated_home / "custom-skill")
+    skill_install.skill_install()
+    assert not old_claude.is_symlink()
+    assert old_codex.readlink() == isolated_home / "custom-skill"
+    assert (old_claude.with_name("kankan-workflow") / "SKILL.md").samefile(WORKFLOW)
 
 
 def test_skill_has_card_instructions():
-    text = (skill_dir() / "SKILL.md").read_text()
+    text = WORKFLOW.read_text()
     assert "card_instructions" in text and "card_instructions_error" in text
     assert "Card instructions" in text
