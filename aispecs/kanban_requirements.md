@@ -22,7 +22,7 @@ Requirement levels:
 | G3 | MUST | Every object (board, list, card, label, comment, member) has a stable, immutable ID that survives renames and moves. |
 | G4 | MUST | Successful writes return the updated object, and a subsequent read returns the written state (read-your-writes consistency for the same credential). |
 | G5 | MUST | Distinguishable error classes: authentication, not found, validation, rate limiting (with a retry hint such as HTTP 429 and `Retry-After`) and server errors. |
-| G6 | MUST | A documented rate limit high enough for ~10 agents polling every 2 minutes plus bursts of a few dozen requests (Trello: about 100 requests per 10 seconds per token). |
+| G6 | MUST | A documented rate limit high enough for the polls of ~10 agents plus bursts of a few dozen requests (Trello: about 100 requests per 10 seconds per token). The agents of a project share their reads ([board reader functional §28.4](spec_functional.md#284-trello-requests)): with the default settings, at most a board read, a board-wide comment read and a settings list read every 20 seconds, plus a card read every 20 seconds per open Q&A conversation, fewer than 10 requests per 10 seconds for ten agents in the worst case. |
 | G7 | SHOULD | Writes are idempotent or can carry a client-supplied idempotency key, so a retry after a timeout cannot duplicate a comment or a label. kankan's workaround: read back before retrying and embed an operation marker in comment text. |
 | G8 | MAY | Conditional updates (ETag/`If-Match`, a version number or "move only if still in list X"). Trello lacks them; with them, kankan could guarantee that a human's concurrent move is never overwritten (see [spec §14.5](spec_functional.md#145-precedence-of-human-changes)). |
 | G9 | MAY | Webhooks or an event stream for card moves, label changes and new comments, to replace polling. |
@@ -50,7 +50,7 @@ Requirement levels:
 | L3 | MUST | Detect that a configured list was archived or deleted. | `GET /1/lists/{id}` (`closed`, or 404) |
 | L4 | MUST | Unlimited, or at least several dozen, lists per board, and lists created by humans that kankan ignores. | — |
 | L5 | MUST | Ordered cards within a list, readable as a position value. kankan treats the top card of Backlog as highest priority. | card `pos` field |
-| L6 | SHOULD | Read the open cards of one list with name, description, labels, last activity and checklists (items, their state and position), and the server's time of the response. The settings list is read every 30 seconds ([board settings §21.2](spec_functional.md#212-board-settings)). Required, with C7 and C8, for the model and effort settings; without them the agents run with the seeds and `doctor` reports it. | `GET /1/lists/{id}/cards?fields=name,desc,idLabels,dateLastActivity&checklists=all`, `Date` response header |
+| L6 | SHOULD | Read the open cards of one list with name, description, labels, last activity and checklists (items, their state and position), and the server's time of the response. The settings list is read every 20 seconds ([board settings §21.2](spec_functional.md#212-board-settings)). Required, with C7 and C8, for the model and effort settings; without them the agents run with the seeds and `doctor` reports it. | `GET /1/lists/{id}/cards?fields=name,desc,idLabels,dateLastActivity&checklists=all`, `Date` response header |
 
 ## 5. Cards
 

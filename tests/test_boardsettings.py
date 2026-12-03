@@ -63,10 +63,11 @@ def test_shared_poll_and_no_fix_are_read_only(kproject, fake_trello, monkeypatch
     boardsettings.poll(kproject, adapters)
     count = sum(path == f'/1/boards/{kproject.cfg.board_id}' and method == 'GET' for method, path in fake_trello.requests)
     boardsettings.poll(kproject, adapters)
-    now[0] = 29
+    interval = kproject.cfg.settings_poll_seconds
+    now[0] = interval - 1
     boardsettings.poll(kproject, adapters)
     assert sum(path == f'/1/boards/{kproject.cfg.board_id}' and method == 'GET' for method, path in fake_trello.requests) == count
-    now[0] = 30
+    now[0] = interval
     boardsettings.poll(kproject, adapters)
     assert sum(path == f'/1/boards/{kproject.cfg.board_id}' and method == 'GET' for method, path in fake_trello.requests) == count+1
 

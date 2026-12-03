@@ -589,7 +589,7 @@ kankan creates the list and the cards ([6.1](#61-kankan-init-board-url), [15.5](
 
 **Description values.** The value is the whole description with surrounding whitespace removed. Each such setting has a fixed set of allowed values or a bounded number; matching ignores case. An empty description means the default.
 
-**When a change applies.** kankan reads the setting cards every 30 seconds (`settings_poll_seconds`) while at least one launcher runs, besides every board read of a launcher and `kankan doctor`; while no launcher runs, an edit waits for the next start or `doctor`. A card is judged only when its last activity on Trello is at least **10 seconds** old (by Trello's clock): until then the user is still editing it, and neither a valid nor an invalid state is acted on. Feedback therefore arrives 10–40 seconds after the last change. A new value applies from the next task start; a task already running keeps the value it started with.
+**When a change applies.** kankan reads the setting cards every 20 seconds (`settings_poll_seconds`) while at least one launcher runs, besides every board read of a launcher and `kankan doctor`; while no launcher runs, an edit waits for the next start or `doctor`. A card is judged only when its last activity on Trello is at least **10 seconds** old (by Trello's clock): until then the user is still editing it, and neither a valid nor an invalid state is acted on. Feedback therefore arrives 10–30 seconds after the last change. A new value applies from the next task start; a task already running keeps the value it started with.
 
 | Case | Behaviour |
 |---|---|
@@ -635,7 +635,7 @@ For an agent of the Q&A pool a change applies between its turns: the launcher ne
 2. A valid edit applies from the next task start, not to the running task, with one "applied" comment; an invalid edit keeps the last valid value, sets `Error` with one comment and a mention, and fixing the card removes the `Error`; an `Error` set by the user stays.
 3. For a description value, empty description, deleted card and card moved out of the list reset the setting to its default (for a checklist value they keep the last valid value); an unknown name and duplicate keys get `Error`; an archived `kankan` list does not stop the agents.
 4. After more than 10 kankan comments on a setting card, the older ones are deleted; the help comment and comments by people stay. Several launchers on the same edit produce one comment.
-5. A card edited less than 10 seconds before the read is not judged; the settings are read every 30 seconds while a launcher runs, once per project however many launchers run.
+5. A card edited less than 10 seconds before the read is not judged; the settings are read every 20 seconds while a launcher runs, once per project however many launchers run.
 6. Model and effort checklists: they offer only the adapter's combinations; exactly one ticked combination per agent is valid; none, two, an unknown item, a missing or duplicated checklist are invalid with a comment naming the problem; `doctor` adds new adapter items unticked, and a removed ticked item makes the card invalid.
 7. Seeds: `init`/`doctor` ask for each missing seed with one keystroke, listing the combinations most powerful first, save it in `~/.config/kankan/agents.json` keeping the file's other content, and stop without a terminal; the cards are created with the seeds and `init`/`doctor` print them; an invalid seed is refused; a card invalid from the start runs with the seeds and keeps `Error`; `agent`/`up` refuse a missing seed only when no valid value was ever recorded for that type and role.
 8. A task whose role needs other values than the running agent's: the agent exits with the adapter's exit command (or signals if it ignores it), restarts with the new flags, keeps the seat and its cards, then gets the task; equal values cause no restart; the claim comment and `status` show the model and effort.
@@ -1279,7 +1279,7 @@ A removal that was confirmed without `--graceful` and interrupted (a crash, a su
 
 ### 28.1 Scope
 
-Every kankan process needs board data: each agent's launcher watches the board at every poll, the Q&A agents watch their cards and comments, the setting cards are read every 30 seconds, and every command reads what it needs. So that the same data is not requested once per agent, and the requests do not grow with the number of agents, kankan has a single way of reading the board, the **board reader**, shared by every kankan process of the project on the machine. It keeps what it read together with the time it was read. Every read states how old the data it needs may be: when the kept copy is recent enough it is used, otherwise Trello is asked and the answer is kept for the others. Data read for one agent serves all the others.
+Every kankan process needs board data: each agent's launcher watches the board at every poll, the Q&A agents watch their cards and comments, the setting cards are read every 20 seconds, and every command reads what it needs. So that the same data is not requested once per agent, and the requests do not grow with the number of agents, kankan has a single way of reading the board, the **board reader**, shared by every kankan process of the project on the machine. It keeps what it read together with the time it was read. Every read states how old the data it needs may be: when the kept copy is recent enough it is used, otherwise Trello is asked and the answer is kept for the others. Data read for one agent serves all the others.
 
 The reader changes nothing the user does or what commands print. Its visible effects are bounded Trello requests ([§28.4](#284-trello-requests)), the meaning of the three poll settings ([§28.3](#283-poll-settings)) and a cache in the project's state directory ([§28.6](#286-local-state)).
 
@@ -1293,11 +1293,11 @@ The reader changes nothing the user does or what commands print. Its visible eff
 
 ### 28.3 Poll settings
 
-`poll_seconds` (default 120), `qa_poll_seconds` (default 30) and `settings_poll_seconds` (default 30) mean **how old the data an agent acts on may be**: each launcher wakes at that interval, but it reaches Trello only when no other kankan process has read the same data recently enough.
+`poll_seconds` (default 60), `qa_poll_seconds` (default 20) and `settings_poll_seconds` (default 20) mean **how old the data an agent acts on may be**: each launcher wakes at that interval, but it reaches Trello only when no other kankan process has read the same data recently enough.
 
-The setting bounds the age of the data, not the delay of a reaction. A poll can use a read another process made just before the user's change, so the change is seen at the following poll: a reaction takes at most about twice the setting (one minute for a Q&A comment, four minutes for a work card). Most changes are seen within one interval, because the shared reads come more often than each launcher's own.
+The setting bounds the age of the data, not the delay of a reaction. A poll can use a read another process made just before the user's change, so the change is seen at the following poll: a reaction takes at most about twice the setting (40 seconds for a Q&A comment, two minutes for a work card). Most changes are seen within one interval, because the shared reads come more often than each launcher's own.
 
-A smaller value still means faster reactions. It costs Trello requests only when no other agent reads the same data more often: while the Q&A agent watches the board every 30 seconds, the work agents' 120-second board checks are answered from its reads and never reach Trello.
+A smaller value still means faster reactions. It costs Trello requests only when no other agent reads the same data more often: while the Q&A agent watches the board every 20 seconds, the work agents' 60-second board checks are answered from its reads and never reach Trello.
 
 ### 28.4 Trello requests
 
@@ -1318,7 +1318,7 @@ The cache is kept in the project's state directory (`<gcd>/kankan/board-cache/`)
 1. Two work agents and a Q&A agent idle on a board with no work: the board is read from Trello about once per `qa_poll_seconds`, not once per agent per interval; the work agents still take a card added to `Backlog` within twice `poll_seconds`.
 2. A user comment answering an `ask` and a Q&A follow-up on another card are both found by one board-wide comment read and delivered.
 3. A card moved by the user is seen by a command (`status`, `task`, a claim) at once, even when a launcher read the board a moment before the move.
-4. After kankan moves a card, no launcher reading the board with a 120-second freshness is given the card's former list.
+4. After kankan moves a card, no launcher reading the board with a 60-second freshness is given the card's former list.
 5. Two launchers polling the board at the same moment make one Trello request; a claim under the project lock while another launcher's board read is slow does not wait for it.
 6. With Trello unreachable, a launcher's poll fails and is retried; with the cache deleted while agents run, they keep working.
 7. An edited comment is shown edited by the next `kankan task` and is not delivered as a new comment.
@@ -1380,7 +1380,7 @@ While an agent of the pool is stopped by a usage limit, kankan opens no new agen
 
 When several cards need an agent at the same time, the card whose oldest unanswered input is oldest goes first; the order of the `Q&A` list does not matter.
 
-Routing happens every `qa_poll_seconds` (default 30) of data freshness ([§28.3](#283-poll-settings)).
+Routing happens every `qa_poll_seconds` (default 20) of data freshness ([§28.3](#283-poll-settings)).
 
 #### 29.4.3 Closing agents
 
