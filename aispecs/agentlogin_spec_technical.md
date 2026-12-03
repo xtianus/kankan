@@ -1,0 +1,103 @@
+# Agent login and harness prompts (not implemented) — technical specification
+
+**Companion:** [`agentlogin_spec_functional.md`](agentlogin_spec_functional.md) — what users observe. **Main specification:** [`spec_technical.md`](spec_technical.md); this file is consolidated into it only when the user asks. `F§n` below names section n of the companion file. It builds on [technical §31](spec_technical.md#31-unexpected-agent-dialogs-and-logged-out-agents-not-implemented) and changes [§31.11](spec_technical.md#3111-logged-out-agent) as stated in [§9](#9-changes-to-technical-chapter-31).
+
+## 1. Evidence
+
+Observed on 2026-12-03 with Claude Code 2.1.336 and codex-cli 0.173.0, each in a private tmux server (120×40), with a clean environment and a temporary configuration home (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), so the real login was untouched; the attempts were ended before signing in ([adapter notes](../docs/adapter-notes.md#login-commands-2026-12-03)):
+
+- `claude auth login` (with `BROWSER` set to a command that fails) prints `Opening browser to sign in…`, `If the browser didn't open, visit:`, the authorize URL on one logical line (it wraps in the pane; `capture-pane -J` joins it) and the input `Paste code here if prompted > `. It does not exit while it waits.
+- `codex login --device-auth` prints the device URL `https://auth.openai.com/codex/device` and `Enter this one-time code (expires in 15 minutes)` followed by the code (`XXXX-XXXXX`), and polls without input. It needs no local callback, unlike *Sign in with ChatGPT*, which listens on `127.0.0.1:1455` and cannot be completed from another machine.
+- Not observed: the outputs of a completed or refused login; whether a running agent uses credentials renewed by another process. Both are gates for the implementation ([§5](#5-recovery), [§10](#10-tests)).
+- The harness prompt is known only from the user's report (card `Km64egcX`); its screen after the countdown is not known.
+
+## 2. Modules
+
+`kankan/login.py` (new in chapter 31) holds the record, the pause, the attempts and the `Login` card; `kankan/launcher.py`, `kankan/qa_launcher.py`, `kankan/qa.py` (the pool's router), `kankan/adapters.py` with `adapters_default.json`, `kankan/forward.py`, `kankan/messages.py`, `kankan/config.py`, `kankan/boardsettings.py` (reserved name), `kankan/notify.py` (members of the new card), `kankan/doctor.py`, the `status` and `stop` commands, and the fake agent of the tests.
+
+## 3. Pause
+
+**Record.** `agent-login.json` of [technical §31.11](spec_technical.md#3111-logged-out-agent) gets, at the top level, `login_card = {id, created_at}` and `attempts = {<type>: {...}}` ([§4](#4-login-attempts)), and per type `stored_login_mtime` (the modification time of the adapter's `login_files` when the episode started, [§5](#5-recovery)) and `warning_card_day`. The project is paused while any type has `since`. `login.paused(project) -> list[str]` returns the logged-out types from the record (a local read, done by every launcher on each pass).
+
+**Launchers.** Before claiming, `Launcher.idle()` and the router of the Q&A pool ([technical §29.5](spec_technical.md#295-routing-round)) skip the claim while `paused` is not empty (the tick is skipped, `next_tick` unchanged; the router keeps the comment in its wait queue). Held tasks and conversations of logged-in types are not touched. A launcher of a logged-out type enters `logged_out` as in §31.11, **without** `labels.set_label` and without comment; its inactivity check is off; `QaLauncher` holds the turn it had and the comments arriving meanwhile stay unread (its cursor does not move), so they become turns after the recovery.
+
+**Coordinator.** One launcher of the project performs the card and attempt duties: the one whose PID is `coordinator_pid` in the record, taken over under `agent-login.lock` by any launcher that finds it absent or dead (procutil liveness), whatever its type. It also runs the login checks of §31.11, replacing `checker_pid`.
+
+## 4. Login attempts
+
+**Adapter.** New keys per agent type, overridable like the others in `agents.json`:
+- `login_command`: list of arguments (defaults: Claude `["claude", "auth", "login", "--claudeai"]`, Codex `["codex", "login", "--device-auth"]`), run with the environment of the type's agents (so `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, when set, point to the same login) plus `BROWSER=/bin/false`, so no browser opens on the machine;
+- `login_url`: regular expression of the sign-in link (Claude `https://claude\.ai/oauth/authorize\S+`, Codex `https://auth\.openai\.com/codex/device\S*`);
+- `login_user_code`: regular expression with a group `code` for a code the user enters in the browser (Codex `one-time code[^\n]*\n\s*(?P<code>[A-Z0-9]{4}-[A-Z0-9]{4,})`), absent for Claude;
+- `login_code_prompt`: regular expression of the request for a code the user pastes back (Claude `paste code here if prompted`), absent for Codex;
+- `login_files`: paths of the stored login (Claude `~/.claude/.credentials.json`, Codex `~/.codex/auth.json`, both following the configuration home variables).
+
+**Session.** An attempt runs in a tmux session `kk-<project>-login-<type>` (not `ai-`, so `airesumer.sh` never takes it for an agent), started by the coordinator with `tmux new-session -d -x 200 -y 50` and the command wrapped so that its exit status is written to `<gcd>/kankan/login-<type>.status`. Record: `attempts[type] = {session, pid, started_at, expires_at, comment_id, command_action_id, code_sent}`.
+
+**Reading the link.** The coordinator captures the pane with `capture-pane -p -J` (joined lines, **raw**: not through `adapters.clean`, which removes URLs) every second for at most 30 s, until `login_url` (and `login_user_code` when configured) match. It posts `messages.LOGIN_LINK_CLAUDE` or `LOGIN_LINK_DEVICE` (op id `login-link-{type}-{started_at}`) and stores its action ID. No match in 30 s: the attempt is ended and `LOGIN_ATTEMPT_FAILED` is posted with the last non-blank line. The link and the code are written only to Trello, never to the audit log (the log records `login_attempt_started` with type and session).
+
+**Commands.** The coordinator polls the `Login` card's comments at `qa_poll_seconds` freshness through the board reader ([technical §28.7](spec_technical.md#287-comment-log)) while the card exists, from `login_card.created_at`, skipping kankan's own comments. A comment is a command when its first line matches `^\s*(login(\s+\S+)?|code:\s*\S+|resume)\s*$` (case-insensitive). The author's board role comes from `BoardReader.members` (cached up to `poll_seconds`): only `admin` is accepted. Each used command's action ID goes into `commands_done` (record) before it is acted on, so a crash loses a command rather than running it twice.
+- `login <type>`: kill a running attempt of that type (`tmux kill-session`), start a new one.
+- `code: <code>`: with an attempt whose pane matches `login_code_prompt` and `code_sent` false, paste the code through a named tmux buffer (as in [technical §8.6](spec_technical.md#86-pane-observation-and-writes)), then `Enter`, and set `code_sent`. The code is never logged.
+- `resume`: see [§5](#5-recovery), "No loop".
+
+**Outcome.** On each pass the coordinator reads the status file: exit 0 → `LOGIN_ATTEMPT_OK`, recovery of the type; another exit → `LOGIN_ATTEMPT_FAILED` with the last non-blank line of the pane (captured before the session closes: the wrapper keeps the pane for 5 s after the command exits). At `expires_at` (`started_at + login_attempt_minutes`) without a status: kill the session, `LOGIN_ATTEMPT_EXPIRED`. `kankan stop` and `kankan destroy` kill the `kk-<project>-login-*` sessions.
+
+## 5. Recovery
+
+The coordinator, every `login_poll_minutes`, for each logged-out type:
+1. `login_check_confirms` true: run the login check as in §31.11; `in` recovers the type.
+2. `login_check_confirms` false: when the modification time of a `login_files` entry differs from `stored_login_mtime`, probe: ask one waiting seat of the type (or, with none, a seat of the type through its launcher) to restart its agent and observe its screen for `login_probe_seconds` (default 20, longer than the 10 s after which Codex shows its sign-in screen on an expired login); ready for the whole time recovers the type; a sign-in screen updates `stored_login_mtime` and the type stays out.
+3. A successful attempt ([§4](#4-login-attempts)) recovers the type at once.
+
+**Recovering a type.** Under the lock: `recovered_at = now`, clear `since` (log `agent_logged_in` with the means: `attempt`, `check` or `probe`). Each launcher of the type in `logged_out` performs a planned restart of its agent ([technical §21.3](spec_technical.md#213-model-and-effort)): the exit command when the screen is ready, otherwise the agent process is terminated as at seat stop; then the start, the settle time of [technical §31.7](spec_technical.md#317-settle-before-the-first-write), and, holding a task, `messages.PROMPT` as the pending write (a Q&A seat sends its conversation prompt). Gate: if live observation shows that a running agent of a type uses credentials renewed by another process, its adapter gets `login_restart: false` and the launcher only queues the prompt in the same conversation.
+
+When `paused` becomes empty: `LOGIN_RESUMED` on the card, then the card is archived (`closed=true`), unless an advance warning keeps it ([F§6](agentlogin_spec_functional.md#6-advance-warning)); `login_card` is cleared.
+
+**No loop.** A new episode of a type whose `recovered_at` is less than 5 minutes old sets `resend_blocked` (as in §31.11) and comments `LOGIN_REFUSED_AGAIN` on the card; recovery by check or probe then records the type as logged in but restarts nothing; a successful attempt or a `resume` command clears `resend_blocked` and runs the restarts once.
+
+## 6. The card
+
+**Creation.** `login.ensure_card` (coordinator, under the project lock for the read and the create): find an open card named `Login` in the `kankan` list (the upper one when there are two; `boardsettings` reports the duplicate with `Error` as for setting cards); otherwise create it with `pos=top`, then `notify.ensure_members`. The description is generated by `messages.LOGIN_CARD_DESC` and rewritten (`PUT /1/cards/{id}` `desc`) whenever its text differs from the generated one. A card found archived or deleted when a comment is due is created again.
+
+**Comments.** `LOGIN_PAUSED`, `LOGIN_LINK_CLAUDE`, `LOGIN_LINK_DEVICE`, `LOGIN_ATTEMPT_OK`, `LOGIN_ATTEMPT_FAILED`, `LOGIN_ATTEMPT_EXPIRED`, `LOGIN_NOT_ADMIN`, `LOGIN_NO_ATTEMPT`, `LOGIN_WHICH_TYPE`, `LOGIN_REFUSED_AGAIN`, `LOGIN_RESUMED`, `LOGIN_EXPIRING` in `messages.py`, with the texts of [F§4](agentlogin_spec_functional.md#4-the-login-card), [F§5](agentlogin_spec_functional.md#5-recovery) and [F§6](agentlogin_spec_functional.md#6-advance-warning). No mention: the card has members.
+
+**Advance warning.** The `login_expiring` match of §31.11 writes `expiring` as there; the coordinator, once per type and UTC day (`warning_card_day`), ensures the card and posts `LOGIN_EXPIRING`. An attempt started from a warning is not a recovery: no restart. The card is archived when no type has `since` and every `expiring` is older than an hour.
+
+**Board settings.** `Login` joins `Instructions` among the reserved names of the `kankan` list, never parsed as a setting.
+
+## 7. Harness prompts
+
+**Adapter.** New pattern group `harness_prompt` (all patterns must match) with `operation` (a regular expression whose group `op` extracts the operation line) and `yes` (the key that selects Yes). Default Claude: patterns `will automatically block this request`, `do you want to proceed`; `operation` `^\s*(?P<op>.+operation.+)$` refined on the first captured screen; `yes` `1`. Codex: empty. `classify()` returns `Classification("harness_prompt", pattern)` after known dialogs and before limits.
+
+**Episode.** In `working` (and the Q&A seat's turn), a `harness_prompt` classification opens `harness = {op, excerpt, seen_at}` in the launcher (the excerpt from `adapters.clean`, at most 15 lines, the countdown line removed so two captures compare equal) and logs `harness_prompt`. Writes are suspended while it shows. If `approved = {op, task_id, until}` matches the operation, the task, and `until` is in the future, the launcher sends `yes` with `tmux.send_keys` (bypassing the ready rule: the user asked for it), logs `harness_prompt_confirmed` and clears `approved`.
+
+**Stop.** While `harness` is set, the next classification decides: `working` clears it (log `harness_prompt_passed`); `ready` without a signal of the task triggers `Launcher.harness_question()`, which performs the effects of `ask` ([functional §13.2](spec_functional.md#132-signals)): `labels.set_label(..., cfg.label_question, "harness", seat, comment=messages.HARNESS_QUESTION, op_id=f"harness-{task_id}-{seen_at}")` and the state `waiting_human` with the comment cursor at the comment's date. The Q&A launcher posts the same comment without label and ends the turn as `answer` does.
+
+**Answer.** `forward` delivers the reply as for `ask`. When the question's cause is `harness` and the reply's first word is `yes`, the forwarded text is prefixed with `messages.HARNESS_ALLOWED` and the launcher sets `approved = {op, task_id, until: now + 30 min}` in the seat state (so a restarted launcher keeps it).
+
+## 8. Configuration
+
+`config.py`, project configuration: `login_attempt_minutes: int = 15`, `login_probe_seconds: int = 20`, positive integers validated like `poll_seconds`; `login_poll_minutes` as in §31.
+
+## 9. Changes to technical chapter 31
+
+- **§31.11 "Launcher"**, second bullet (`labels.set_label` with cause `login`) is removed; recovery's "clears its `Error` … comments `AGENT_LOGGED_IN`" is replaced by [§5](#5-recovery).
+- **§31.11 "Launcher"**, checker: `checker_pid` is replaced by `coordinator_pid` ([§3](#3-pause)).
+- **§31.11 "No loop"** is replaced by [§5](#5-recovery), "No loop".
+- **§31.11 "Q&A seat"**: the router skips every type during the pause, not only the logged-out one; the conversation card gets no `Error`.
+- **§31.11 "Advance warning"**: posting becomes [F§6](agentlogin_spec_functional.md#6-advance-warning); A9 and the comment on the working card are removed.
+- **§31.11 "Alerts"**: removed (no A8).
+- **§31.11 "Configuration and messages"**: `AGENT_LOGGED_OUT`, `AGENT_LOGGED_IN`, `AGENT_LOGIN_DISAGREES`, `AGENT_LOGIN_EXPIRING` are replaced by the messages of [§6](#6-the-card).
+- **§31.12**, "Alerts technical": A8 and A9 removed.
+
+## 10. Tests
+
+- **Fake agent and login:** the fake agent's `logged_out` step and fake login check of §31.11; a fake login command (a script) that prints a URL, optionally a device code and the code prompt, then exits 0, 1 or never, driven by a file the test writes.
+- **Integration (real tmux, fake Trello):** [F§11](agentlogin_spec_functional.md#11-acceptance-tests) tests 1–13, with `login_poll_minutes`, `login_attempt_minutes` and `login_probe_seconds` lowered.
+- **Unit:** command parsing on the `Login` card; link and code extraction from the captured outputs of [§1](#1-evidence) (fixtures with placeholder URLs and codes); `harness_prompt` classification of a fixture built from the user's report, and of `unknown__claude_bypass_confirm.txt` (not a harness prompt); excerpt comparison ignoring the countdown.
+- **Observation gates before release** (to add to [technical §20](spec_technical.md#20-behaviour-not-yet-observed) when implemented): a completed `claude auth login` and `codex login --device-auth` (their success and failure outputs); whether a running agent recovers after another process renewed the login; the harness prompt's screen during and after the countdown.
+
+## 11. Changes to the board requirements
+
+At implementation, [`kanban_requirements.md`](kanban_requirements.md) is revised: C6 gains the `Login` card created at the top of the `kankan` list; archiving a card (`PUT /1/cards/{id}` `closed=true`), today only a MAY of the live tests (B9), becomes a SHOULD for the `Login` card (without it, kankan deletes the card instead); updating a card's description (`PUT /1/cards/{id}` `desc`) is listed for the `Login` card if not already covered by the `Instructions` card's capability. This specification alone changes no call.
