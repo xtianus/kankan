@@ -15,7 +15,7 @@ Each step leaves the suite green. Steps 1 and 2 fix the observed case on their o
 
 1. `Launcher`: `fresh_agent` is set by `spawn_agent` and cleared by the first `paste`. `assign()` queues `[PROMPT]` while it is set, otherwise `[new_conversation, PROMPT]`.
 2. `QaLauncher.spawn_agent` sets `cleared = True` and `idle_saw_ready = False`, so `track_idle_pane` cannot reset `cleared` before the first conversation. The `clear_before_followup` and `closing` paths keep their command.
-3. Tests that expect `/new` or `/clear` after a start: `test_launcher_loop.py`, `test_qa*.py`, `test_qapool*.py`, `test_adapters.py`. Adjust their expectations. Move `test_codex_new_conversation_dialog_answered` to a second task on a warm agent so it still exercises the dialog. Add a unit test of `assign()` with and without `fresh_agent`.
+3. Tests that expect `/new` or `/clear` after a start: `test_launcher_loop.py`, `test_qa*.py`, `test_qapool*.py`, `test_adapters.py`. Adjust their expectations. Move `test_codex_new_conversation_dialog_answered` to a second task on a warm agent so it still exercises the dialog. Add a unit test of `assign()` with and without `fresh_agent`, and F§9 test 7 (a Claude Code seat gets no `/clear` right after its start).
 
 ## 3. Channel core, no I/O: `kankan/agentstatus.py` (T§2, T§4.3)
 
@@ -66,7 +66,7 @@ The `/new` handling also states `idle`, then `working` and `idle` around its dia
 1. `spawn_agent`, when the adapter has `status` and the agent is not `status_silent`:
    - open a start period before `Popen`, with hard deadline `start_timeout_seconds + 10`;
    - start the reader after `Popen`;
-   - reset `status_silent` and `fresh_agent`.
+   - set `fresh_agent`, and reset `status_silent` (a new agent process listens again).
 2. `startup_step` and `restart_step` (phase `ready`) call one helper, `status_gate(cls) -> bool`, before `agent_ready()`.
    - It drains `events()` and opens when the latest event is `ready` and `settle_seconds` have passed after it.
    - It declares the channel silent after `silent_seconds` of ready screen without any event, or on an unknown value. That logs `status_channel_silent` (and `status_value_unknown`) and sets `status_silent`.
@@ -97,8 +97,9 @@ The `/new` handling also states `idle`, then `working` and `idle` around its dia
 
 1. While `delivery.failed`:
    - a `working` screen drops the pending writes, enters `working`, clears the label for cause `delivery`, comments `DELIVERY_RECOVERED` (op id `delivery-ok-{task_id}-{n}`) and logs `delivery_recovered`;
-   - the work launcher's `idle` calls `periodic_board_check`. When `label_set` is set and the card no longer has `label_error`, `delivery` is reset and `delivery_retry_requested` is logged.
-2. Tests: F§9 test 4, second half: typing the prompt in the session recovers the task, and removing the label makes kankan try twice again.
+   - the work launcher's `idle` calls `periodic_board_check`. When `label_set` is set and the card no longer has `label_error`, `delivery` is reset and `delivery_retry_requested` is logged;
+   - a stop exits the launcher, keeping the claim and the seat task for a resume. In `idle`, the stop check must come before the `pending_writes` branch returns.
+2. Tests: F§9 test 4, second half: typing the prompt in the session recovers the task, and removing the label makes kankan try twice again. A stop after a failed delivery keeps the claim, and the next start resumes the task.
 
 ## 9. Q&A seats (T§5.3 Q&A, F§4 Q&A)
 
@@ -108,7 +109,11 @@ The `/new` handling also states `idle`, then `working` and `idle` around its dia
    - `typed_turn`, `take_offer`, `plan_restart` and a member's graceful removal wait;
    - `qapool`'s availability treats the seat as held;
    - recovery by label removal uses the active-card poll in `poll_active`.
-4. Tests: F§9 test 8; a dropped follow-up gets `Error` and no `Forwarded`; a pool member awaiting a delivery is not offered a card.
+4. Code facts to handle:
+   - `QaLauncher.step` is a full override: call `check_delivery` there too, before its dialog and state dispatch.
+   - `QaLauncher.flush_assignment` checks for a stop before calling `super()`. Move that check after the confirmation match, so a pasted, awaited prompt is not dropped as "stop before prompt".
+   - The base `flush_assignment` is reached only from `idle` and reads `held_task`. Retries of `deliver`'s prompt run from `qa_waiting`. Retries of the cardless `closing` and `start_silently` clears run from `closing` and `idle` through a cardless variant of `check_delivery` that never labels.
+5. Tests: F§9 test 8; a dropped follow-up gets `Error` and no `Forwarded`; a pool member awaiting a delivery is not offered a card.
 
 ## 10. `kankan status` and `adapter check` (T§5.5, F§7)
 
