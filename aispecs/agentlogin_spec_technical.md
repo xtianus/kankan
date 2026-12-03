@@ -6,9 +6,9 @@
 
 Observed on 2026-12-03 with Claude Code 2.1.336 and codex-cli 0.173.0, each in a private tmux server (120×40), with a clean environment and a temporary configuration home (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), so the real login was untouched; the attempts were ended before signing in ([adapter notes](../docs/adapter-notes.md#login-commands-2026-12-03)):
 
-- `claude auth login` (with `BROWSER` set to a command that fails) prints `Opening browser to sign in…`, `If the browser didn't open, visit:`, the authorize URL on one logical line (it wraps in the pane; `capture-pane -J` joins it) and the input `Paste code here if prompted > `. It does not exit while it waits.
+- `claude auth login` (with `BROWSER` set to a command that fails) prints `Opening browser to sign in…`, `If the browser didn't open, visit:`, the authorize URL (about 80 characters, one opaque parameter) and the input `Paste code here if prompted > `. In a 60-column pane the URL wraps with `capture-pane -p` and is whole with `capture-pane -p -J`. It does not exit while it waits and listens on a random `127.0.0.1` port, presumably for a browser on the same machine; that a browser elsewhere shows a code to paste is not verified.
 - `codex login --device-auth` prints the device URL `https://auth.openai.com/codex/device` and `Enter this one-time code (expires in 15 minutes)` followed by the code (`XXXX-XXXXX`), and polls without input. It needs no local callback, unlike *Sign in with ChatGPT*, which listens on `127.0.0.1:1455` and cannot be completed from another machine.
-- Not observed: the outputs of a completed or refused login; whether a running agent uses credentials renewed by another process. Both are gates for the implementation ([§5](#5-recovery), [§10](#10-tests)).
+- Not observed: the page a browser on another machine shows at the end of Claude's sign-in (the code to paste is expected); the outputs of a completed or refused login; whether a running agent uses credentials renewed by another process. Both are gates for the implementation ([§5](#5-recovery), [§10](#10-tests)).
 - The harness prompt is known only from the user's report (card `Km64egcX`); its screen after the countdown is not known.
 
 ## 2. Modules
@@ -72,13 +72,13 @@ When `paused` becomes empty: `LOGIN_RESUMED` on the card, then the card is archi
 
 **Episode.** In `working` (and the Q&A seat's turn), a `harness_prompt` classification opens `harness = {op, excerpt, seen_at}` in the launcher (the excerpt from `adapters.clean`, at most 15 lines, the countdown line removed so two captures compare equal) and logs `harness_prompt`. Writes are suspended while it shows. If `approved = {op, task_id, until}` matches the operation, the task, and `until` is in the future, the launcher sends `yes` with `tmux.send_keys` (bypassing the ready rule: the user asked for it), logs `harness_prompt_confirmed` and clears `approved`.
 
-**Stop.** While `harness` is set, the next classification decides: `working` clears it (log `harness_prompt_passed`); `ready` without a signal of the task triggers `Launcher.harness_question()`, which performs the effects of `ask` ([functional §13.2](spec_functional.md#132-signals)): `labels.set_label(..., cfg.label_question, "harness", seat, comment=messages.HARNESS_QUESTION, op_id=f"harness-{task_id}-{seen_at}")` and the state `waiting_human` with the comment cursor at the comment's date. The Q&A launcher posts the same comment without label and ends the turn as `answer` does.
+**Stop.** After the CLI blocks the operation the agent usually writes a closing message (classified `working`) before its turn ends, so `working` does not close the episode. `harness` stays set until a signal of the task (log `harness_prompt_passed`) or the end of the task. While it is set, a `ready` screen without a signal that lasts `harness_ready_seconds` (default 30, so a short pause between two steps of the agent is not a stop) triggers `Launcher.harness_question()`, which performs the effects of `ask` ([functional §13.2](spec_functional.md#132-signals)): `labels.set_label(..., cfg.label_question, "harness", seat, comment=messages.HARNESS_QUESTION, op_id=f"harness-{task_id}-{seen_at}")` and the state `waiting_human` with the comment cursor at the comment's date. The Q&A launcher posts the same comment without label and ends the turn as `answer` does. The rule is confirmed on the first captured prompt, as are the patterns ([§10](#10-tests)).
 
 **Answer.** `forward` delivers the reply as for `ask`. When the question's cause is `harness` and the reply's first word is `yes`, the forwarded text is prefixed with `messages.HARNESS_ALLOWED` and the launcher sets `approved = {op, task_id, until: now + 30 min}` in the seat state (so a restarted launcher keeps it).
 
 ## 8. Configuration
 
-`config.py`, project configuration: `login_attempt_minutes: int = 15`, `login_probe_seconds: int = 20`, positive integers validated like `poll_seconds`; `login_poll_minutes` as in §31.
+`config.py`, project configuration: `login_attempt_minutes: int = 15`, `login_probe_seconds: int = 20`, `harness_ready_seconds: int = 30`, positive integers validated like `poll_seconds`; `login_poll_minutes` as in §31.
 
 ## 9. Changes to technical chapter 31
 
@@ -89,15 +89,22 @@ When `paused` becomes empty: `LOGIN_RESUMED` on the card, then the card is archi
 - **§31.11 "Advance warning"**: posting becomes [F§6](agentlogin_spec_functional.md#6-advance-warning); A9 and the comment on the working card are removed.
 - **§31.11 "Alerts"**: removed (no A8).
 - **§31.11 "Configuration and messages"**: `AGENT_LOGGED_OUT`, `AGENT_LOGGED_IN`, `AGENT_LOGIN_DISAGREES`, `AGENT_LOGIN_EXPIRING` are replaced by the messages of [§6](#6-the-card).
+- **§31.11 "Tests"**: acceptance tests 12–17 of chapter 31 become tests 1–13 of [F§11](agentlogin_spec_functional.md#11-acceptance-tests) ([§10](#10-tests)); the fake agent and fake login check stay.
 - **§31.12**, "Alerts technical": A8 and A9 removed.
 
 ## 10. Tests
 
 - **Fake agent and login:** the fake agent's `logged_out` step and fake login check of §31.11; a fake login command (a script) that prints a URL, optionally a device code and the code prompt, then exits 0, 1 or never, driven by a file the test writes.
-- **Integration (real tmux, fake Trello):** [F§11](agentlogin_spec_functional.md#11-acceptance-tests) tests 1–13, with `login_poll_minutes`, `login_attempt_minutes` and `login_probe_seconds` lowered.
+- **Integration (real tmux, fake Trello):** [F§11](agentlogin_spec_functional.md#11-acceptance-tests) tests 1–15, with `login_poll_minutes`, `login_attempt_minutes` and `login_probe_seconds` lowered.
 - **Unit:** command parsing on the `Login` card; link and code extraction from the captured outputs of [§1](#1-evidence) (fixtures with placeholder URLs and codes); `harness_prompt` classification of a fixture built from the user's report, and of `unknown__claude_bypass_confirm.txt` (not a harness prompt); excerpt comparison ignoring the countdown.
 - **Observation gates before release** (to add to [technical §20](spec_technical.md#20-behaviour-not-yet-observed) when implemented): a completed `claude auth login` and `codex login --device-auth` (their success and failure outputs); whether a running agent recovers after another process renewed the login; the harness prompt's screen during and after the countdown.
 
-## 11. Changes to the board requirements
+## 11. Documentation
+
+At implementation:
+- **User manual:** the login pause and the `Login` card (what is paused, `login <type>`, `code:`, `resume`, who may use them and the warning about who completes a sign-in), the `yes` answer to a harness-prompt question, and in §9.7 Adapters the new keys (`login_command`, `login_url`, `login_user_code`, `login_code_prompt`, `login_files`, `login_restart`, the `harness_prompt` group) with the defaults and how to override them; the new configuration keys among the project settings.
+- **[`docs/adapter-notes.md`](../docs/adapter-notes.md):** the outputs of a completed and a refused login of each login command, whether a running agent survives a renewed login (the `login_restart` default), and the captured harness prompt with its screen after the countdown.
+
+## 12. Changes to the board requirements
 
 At implementation, [`kanban_requirements.md`](kanban_requirements.md) is revised: C6 gains the `Login` card created at the top of the `kankan` list; archiving a card (`PUT /1/cards/{id}` `closed=true`), today only a MAY of the live tests (B9), becomes a SHOULD for the `Login` card (without it, kankan deletes the card instead); updating a card's description (`PUT /1/cards/{id}` `desc`) is listed for the `Login` card if not already covered by the `Instructions` card's capability. This specification alone changes no call.
