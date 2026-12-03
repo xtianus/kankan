@@ -401,7 +401,7 @@ A Q&A card leaving `Q&A` is not a safety-net case: it is the normal end of its c
 
 By default report only:
 - card refs whose phase has not matched the list for more than one cycle;
-- cards in seat lists without a ref (`card_without_ref`, also for lists named like a seat list of an unregistered seat), cards in `Blocked` without a ref and without a `blocked-<shortLink>` worktree (`blocked_without_ref`) ([§25.3](#253-stranded-cards)); refs of deleted cards; malformed blobs;
+- cards in seat lists without a ref (`card_without_ref`, also for lists named like a seat list of an unregistered seat), cards in `Blocked` without a ref and without a `blocked-<shortLink>` worktree (`blocked_without_ref`) ([§25.3](#253-stranded-cards)); refs of deleted cards (`ref_of_deleted_card`) and of archived cards (`ref_of_archived_card`); malformed blobs;
 - cards in `Done` without a matching merge in the integration branch (`Kankan-Card` trailer), except cards that were Q&A cards and never claimed for implementation afterwards;
 - registered dead seats; seats without their lists; seats unavailable because of surviving processes;
 - unsatisfiable dependencies; more than one `??kankan-<shortLink>` branch for the same card; `blocked-…` worktrees of cards no longer in `Blocked`;
@@ -409,7 +409,7 @@ By default report only:
 - the integration branch checked out in a worktree; invalid board↔registry binding;
 - attachment directories ([13.3](#133-card-attachments)) of cards without a ref.
 
-With `--fix`, under the project lock and skipping cards whose holder is alive, it repairs only the certain cases: deletes `integrated` refs of cards already in `Done`, deletes unused or expired `Resume` labels, removes kankan labels from cards in `Done`, deletes attachment directories of cards without a ref, moves stranded cards to the top of `Backlog` with a comment ([§25.3](#253-stranded-cards)), and accepts where the user put a `parked` card: a card nobody holds whose move is done, whatever the cause it was given back with, and that the user then moved elsewhere keeps its ref without an expected list, so the mismatch is no longer reported (a card moved into a seat list, `Blocked` or `Done` stays reported). Convergence ([10.4](spec_technical.md#104-convergence)) does the same on every cycle.
+With `--fix`, under the project lock and skipping cards whose holder is alive, it repairs only the certain cases: deletes `integrated` refs of cards already in `Done`, deletes `parked` refs of archived cards (the user's archiving is final for kankan: unarchived later, the card is a new card with no history, and its `kankan-<shortLink>` branch stays in Git), deletes unused or expired `Resume` labels, removes kankan labels from cards in `Done`, deletes attachment directories of cards without a ref, moves stranded cards to the top of `Backlog` with a comment ([§25.3](#253-stranded-cards)), and accepts where the user put a `parked` card: a card nobody holds whose move is done, whatever the cause it was given back with, and that the user then moved elsewhere keeps its ref without an expected list, so the mismatch is no longer reported (a card moved into a seat list, `Blocked` or `Done` stays reported). Convergence ([10.4](spec_technical.md#104-convergence)) does the same on every cycle.
 
 ### 15.4 Administration commands
 

@@ -480,3 +480,19 @@ def test_fix_leaves_parked_ref_with_pending_move(board):
     value = project.refs.read(card_ref(card["id"]))
     assert not find(diag.reconcile(project, fix=True), "parked_target_cleared")
     assert project.refs.read(card_ref(card["id"])).oid == value.oid
+
+
+def test_fix_deletes_parked_ref_of_archived_card(board):
+    project, fake, lease = board
+    card = _parked_elsewhere(project, fake, project.cfg.backlog, from_list=project.cfg.blocked)
+    attachments.card_dir(project.paths, card["shortLink"]).mkdir(parents=True)
+    held = fake.add_card(project.cfg.backlog, "held")
+    put_card_ref(project, held["id"], held["shortLink"], phase="impl", owner="claude-1")
+    fake.user_archive(card["id"])
+    fake.user_archive(held["id"])
+    issue = find(diag.reconcile(project, fix=True), "archived_card_ref_deleted")
+    assert [i.subject for i in issue] == [card["id"]] and issue[0].fixed
+    assert project.refs.read(card_ref(card["id"])) is None
+    assert card["shortLink"] not in attachments.directories(project.paths)
+    assert project.refs.read(card_ref(held["id"])) is not None
+    assert [i.subject for i in find(diag.reconcile(project), "ref_of_archived_card")] == [held["id"]]

@@ -287,7 +287,7 @@ This way crashes between the Git transition and the Trello move (claim, `done`, 
 - **Intermediate Git/Trello state:** resolved by convergence ([10.4](#104-convergence)).
 - **Unexpected Git errors:** fail closed, `Error`, comment.
 
-`reconcile`: the check of old labels also reads `card-sections.json` ([§23.3](#233-check-at-claim)); stranded cards are a certain case of `reconcile --fix` ([§25.4](#254-reconcile)).
+`reconcile`: the check of old labels also reads `card-sections.json` ([§23.3](#233-check-at-claim)); stranded cards are a certain case of `reconcile --fix` ([§25.4](#254-reconcile)). A `parked` ref of an archived card is another: under the project lock `reconcile --fix` reads the card live (the snapshot holds only open cards), and when it is still archived deletes the ref conditional on the value read, whatever its `target_list` and `from_list` (convergence takes no step for an archived card), then the card's attachment directory and Q&A conversation directory (`cards.delete_card_ref`); the `qa.json` entry goes with the existing rule for archived cards.
 
 ## 16. CLI
 
