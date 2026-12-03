@@ -247,7 +247,7 @@ The `pre-push` hook enforces the single writer only for pushes from the kankan c
 
 ### 13.1 Skill
 
-The [`SKILL.md`](../kankan/skill/SKILL.md) skill instructs the agent to:
+The [`kankan-workflow`](../kankan/skills/kankan-workflow/SKILL.md) skill instructs the agent to:
 1. read the task with `kankan task --json`, including the card's attachments ([13.3](#133-card-attachments)), which are part of the card's specification, its comments and, for a card coming from Q&A, the handoff summary, which prevails over the description ([§22.3.5](#2235-handoff-to-implementation));
    1a. treat `desc` as the specification and `card_instructions` as instructions on how to work, ranked as in [§23.5](#235-precedence);
 2. implementation: work on the prepared branch, commit, run the tests, close with `done`;
@@ -401,7 +401,7 @@ A Q&A card leaving `Q&A` is not a safety-net case: it is the normal end of its c
 
 By default report only:
 - card refs whose phase has not matched the list for more than one cycle;
-- cards in seat lists without a ref (`card_without_ref`, also for lists named like a seat list of an unregistered seat), cards in `Blocked` without a ref and without a `blocked-<shortLink>` worktree (`blocked_without_ref`) ([§25.3](#253-stranded-cards)); refs of deleted cards; malformed blobs;
+- cards in seat lists without a ref (`card_without_ref`, also for lists named like a seat list of an unregistered seat), cards in `Blocked` without a ref and without a `blocked-<shortLink>` worktree (`blocked_without_ref`) ([§25.3](#253-stranded-cards)); refs of deleted cards (`ref_of_deleted_card`) and of archived cards (`ref_of_archived_card`); malformed blobs;
 - cards in `Done` without a matching merge in the integration branch (`Kankan-Card` trailer), except cards that were Q&A cards and never claimed for implementation afterwards;
 - registered dead seats; seats without their lists; seats unavailable because of surviving processes;
 - unsatisfiable dependencies; more than one `??kankan-<shortLink>` branch for the same card; `blocked-…` worktrees of cards no longer in `Blocked`;
@@ -409,7 +409,7 @@ By default report only:
 - the integration branch checked out in a worktree; invalid board↔registry binding;
 - attachment directories ([13.3](#133-card-attachments)) of cards without a ref.
 
-With `--fix`, under the project lock and skipping cards whose holder is alive, it repairs only the certain cases: deletes `integrated` refs of cards already in `Done`, deletes unused or expired `Resume` labels, removes kankan labels from cards in `Done`, deletes attachment directories of cards without a ref, moves stranded cards to the top of `Backlog` with a comment ([§25.3](#253-stranded-cards)), and accepts where the user put a `parked` card: a card nobody holds whose move is done, whatever the cause it was given back with, and that the user then moved elsewhere keeps its ref without an expected list, so the mismatch is no longer reported (a card moved into a seat list, `Blocked` or `Done` stays reported). Convergence ([10.4](spec_technical.md#104-convergence)) does the same on every cycle.
+With `--fix`, under the project lock and skipping cards whose holder is alive, it repairs only the certain cases: deletes `integrated` refs of cards already in `Done`, deletes `parked` refs of archived cards (the user's archiving is final for kankan: unarchived later, the card is a new card with no history, and its `kankan-<shortLink>` branch stays in Git), deletes unused or expired `Resume` labels, removes kankan labels from cards in `Done`, deletes attachment directories of cards without a ref, moves stranded cards to the top of `Backlog` with a comment ([§25.3](#253-stranded-cards)), and accepts where the user put a `parked` card: a card nobody holds whose move is done, whatever the cause it was given back with, and that the user then moved elsewhere keeps its ref without an expected list, so the mismatch is no longer reported (a card moved into a seat list, `Blocked` or `Done` stays reported). Convergence ([10.4](spec_technical.md#104-convergence)) does the same on every cycle.
 
 ### 15.4 Administration commands
 
@@ -430,7 +430,7 @@ Checks the machine and, inside a clone, the project; fixes what is safe and prin
 - **Project:** binding (`kankan init` if missing), adapters, `pre-push` hook (installed or made executable), `info/exclude`, integration branch (exists, not checked out), divergence from the user branch, autostart unit (a generated unit whose `PATH` lacks `kankan` or an agent, or written before 0.1.7 with `-m kankan`, is rewritten keeping its enabled state; an edited unit is reported).
 - **Online:** credentials (`kankan init --reauth`), kankan's account (manual step when the token's owner is an admin of the board: that is a person's token, and that person's answers would be ignored and never notified), board binding (`--takeover`; no board repair on a board bound to another clone), workflow lists (unarchive), the `kankan` list (unarchived or recreated) and its setting cards (missing ones created with the current value and help text; changed descriptions and checklists applied as in [§21.2](#212-board-settings); checklist items synchronized with the adapters' lists, missing seeds asked (in a terminal, without `--no-fix` and `--offline`), seeds validated, ticked combinations checked (not with `--offline`), and the effective model and effort per role and agent type printed, from the last board read (refreshed first when online), [§21.3](#213-model-and-effort)), the `Instructions` card (created, rewritten when outdated and moved back to the top of the list, [§23.6](#236-the-instructions-card)), labels (recreated; running launchers must be restarted, and a recreated `HOLD` does not restore which cards were held), `reconcile` issues (warning; stranded cards are named with `kankan reconcile --fix` as the step that returns them to `Backlog`, [§25.3](#253-stranded-cards)).
 
-`--no-fix` changes nothing: it asks no question and writes nothing, on the board or locally, and only reports what it would fix. **Preflight:** `kankan up` (once, before starting anything, for the types that need a new agent), `kankan agent` and `kankan seat start` run the offline checks for the requested types and refuse with the manual steps if an agent CLI is missing or kankan cannot be imported; they create a missing skill link for the requested types but never re-point an existing one; the login check never blocks. When the integration branch is also the user branch (pre-1.2 setup) `kankan.integrationBranch` is not set, so the hook never blocks the user's own pushes.
+`--no-fix` changes nothing: it asks no question and writes nothing, on the board or locally, and only reports what it would fix. **Preflight:** `kankan up` (once, before starting anything, for the types that need a new agent), `kankan agent` and `kankan seat start` run the offline checks for the requested types and refuse with the manual steps if an agent CLI is missing or kankan cannot be imported. They create missing links for the bundled skills for the requested types and keep existing entries. The login check never blocks. When the integration branch is also the user branch (pre-1.2 setup) `kankan.integrationBranch` is not set, so the hook never blocks the user's own pushes.
 
 ## 16. CLI
 
@@ -455,7 +455,7 @@ Checks the machine and, inside a clone, the project; fixes what is safe and prin
 | `kankan doctor [--no-fix] [--offline]` | Checks the installation and the project, fixes what is safe, lists manual steps ([15.5](#155-kankan-doctor---no-fix---offline)). |
 | `kankan merge-request [<branch>] [--remote] [--bottom]` | Asks the agents to merge a snapshot of a user branch into the integration branch ([12.5](#125-integration-branch-and-user-branches)). |
 | `kankan adapter check <seat>\|<file> [--type <type>]` | Screen classification ([8.7](spec_technical.md#87-adapters)); `--type` gives the agent type of a screen file. |
-| `kankan skill install [--force]` | Links the shared kankan skill into `~/.claude/skills` and `~/.codex/skills`, from any folder; a link to another location is replaced, a real file or folder in its place is left alone with a warning (`doctor` does the same, [15.5](#155-kankan-doctor---no-fix---offline)). |
+| `kankan skill install [--force]` | Links each bundled skill, including `kankan-workflow`, by name into `~/.claude/skills` and `~/.codex/skills`, from any folder. It replaces stale links and warns about real files or directories occupying a destination. Once `kankan-workflow` is linked for an agent type, it removes that type's old `kankan` symlink if it points to this installation's former skill directory. `doctor` performs the same repairs ([15.5](#155-kankan-doctor---no-fix---offline)). |
 | `kankan release <card> --force`, `kankan seat recover <s> [--kill]`, `kankan purge-remote [--remote <name>]` | [15.4](#154-administration-commands). |
 | `kankan destroy [--confirm <phrase>]…` | Brings the project back to the state before `kankan init` ([§26](#26-destroy)). |
 
@@ -589,7 +589,7 @@ kankan creates the list and the cards ([6.1](#61-kankan-init-board-url), [15.5](
 
 **Description values.** The value is the whole description with surrounding whitespace removed. Each such setting has a fixed set of allowed values or a bounded number; matching ignores case. An empty description means the default.
 
-**When a change applies.** kankan reads the setting cards every 30 seconds (`settings_poll_seconds`) while at least one launcher runs, besides every board read of a launcher and `kankan doctor`; while no launcher runs, an edit waits for the next start or `doctor`. A card is judged only when its last activity on Trello is at least **10 seconds** old (by Trello's clock): until then the user is still editing it, and neither a valid nor an invalid state is acted on. Feedback therefore arrives 10–40 seconds after the last change. A new value applies from the next task start; a task already running keeps the value it started with.
+**When a change applies.** kankan reads the setting cards every 20 seconds (`settings_poll_seconds`) while at least one launcher runs, besides every board read of a launcher and `kankan doctor`; while no launcher runs, an edit waits for the next start or `doctor`. A card is judged only when its last activity on Trello is at least **10 seconds** old (by Trello's clock): until then the user is still editing it, and neither a valid nor an invalid state is acted on. Feedback therefore arrives 10–30 seconds after the last change. A new value applies from the next task start; a task already running keeps the value it started with.
 
 | Case | Behaviour |
 |---|---|
@@ -635,7 +635,7 @@ For an agent of the Q&A pool a change applies between its turns: the launcher ne
 2. A valid edit applies from the next task start, not to the running task, with one "applied" comment; an invalid edit keeps the last valid value, sets `Error` with one comment and a mention, and fixing the card removes the `Error`; an `Error` set by the user stays.
 3. For a description value, empty description, deleted card and card moved out of the list reset the setting to its default (for a checklist value they keep the last valid value); an unknown name and duplicate keys get `Error`; an archived `kankan` list does not stop the agents.
 4. After more than 10 kankan comments on a setting card, the older ones are deleted; the help comment and comments by people stay. Several launchers on the same edit produce one comment.
-5. A card edited less than 10 seconds before the read is not judged; the settings are read every 30 seconds while a launcher runs, once per project however many launchers run.
+5. A card edited less than 10 seconds before the read is not judged; the settings are read every 20 seconds while a launcher runs, once per project however many launchers run.
 6. Model and effort checklists: they offer only the adapter's combinations; exactly one ticked combination per agent is valid; none, two, an unknown item, a missing or duplicated checklist are invalid with a comment naming the problem; `doctor` adds new adapter items unticked, and a removed ticked item makes the card invalid.
 7. Seeds: `init`/`doctor` ask for each missing seed with one keystroke, listing the combinations most powerful first, save it in `~/.config/kankan/agents.json` keeping the file's other content, and stop without a terminal; the cards are created with the seeds and `init`/`doctor` print them; an invalid seed is refused; a card invalid from the start runs with the seeds and keeps `Error`; `agent`/`up` refuse a missing seed only when no valid value was ever recorded for that type and role.
 8. A task whose role needs other values than the running agent's: the agent exits with the adapter's exit command (or signals if it ignores it), restarts with the new flags, keeps the seat and its cards, then gets the task; equal values cause no restart; the claim comment and `status` show the model and effort.
@@ -1279,7 +1279,7 @@ A removal that was confirmed without `--graceful` and interrupted (a crash, a su
 
 ### 28.1 Scope
 
-Every kankan process needs board data: each agent's launcher watches the board at every poll, the Q&A agents watch their cards and comments, the setting cards are read every 30 seconds, and every command reads what it needs. So that the same data is not requested once per agent, and the requests do not grow with the number of agents, kankan has a single way of reading the board, the **board reader**, shared by every kankan process of the project on the machine. It keeps what it read together with the time it was read. Every read states how old the data it needs may be: when the kept copy is recent enough it is used, otherwise Trello is asked and the answer is kept for the others. Data read for one agent serves all the others.
+Every kankan process needs board data: each agent's launcher watches the board at every poll, the Q&A agents watch their cards and comments, the setting cards are read every 20 seconds, and every command reads what it needs. So that the same data is not requested once per agent, and the requests do not grow with the number of agents, kankan has a single way of reading the board, the **board reader**, shared by every kankan process of the project on the machine. It keeps what it read together with the time it was read. Every read states how old the data it needs may be: when the kept copy is recent enough it is used, otherwise Trello is asked and the answer is kept for the others. Data read for one agent serves all the others.
 
 The reader changes nothing the user does or what commands print. Its visible effects are bounded Trello requests ([§28.4](#284-trello-requests)), the meaning of the three poll settings ([§28.3](#283-poll-settings)) and a cache in the project's state directory ([§28.6](#286-local-state)).
 
@@ -1293,11 +1293,11 @@ The reader changes nothing the user does or what commands print. Its visible eff
 
 ### 28.3 Poll settings
 
-`poll_seconds` (default 120), `qa_poll_seconds` (default 30) and `settings_poll_seconds` (default 30) mean **how old the data an agent acts on may be**: each launcher wakes at that interval, but it reaches Trello only when no other kankan process has read the same data recently enough.
+`poll_seconds` (default 60), `qa_poll_seconds` (default 20) and `settings_poll_seconds` (default 20) mean **how old the data an agent acts on may be**: each launcher wakes at that interval, but it reaches Trello only when no other kankan process has read the same data recently enough.
 
-The setting bounds the age of the data, not the delay of a reaction. A poll can use a read another process made just before the user's change, so the change is seen at the following poll: a reaction takes at most about twice the setting (one minute for a Q&A comment, four minutes for a work card). Most changes are seen within one interval, because the shared reads come more often than each launcher's own.
+The setting bounds the age of the data, not the delay of a reaction. A poll can use a read another process made just before the user's change, so the change is seen at the following poll: a reaction takes at most about twice the setting (40 seconds for a Q&A comment, two minutes for a work card). Most changes are seen within one interval, because the shared reads come more often than each launcher's own.
 
-A smaller value still means faster reactions. It costs Trello requests only when no other agent reads the same data more often: while the Q&A agent watches the board every 30 seconds, the work agents' 120-second board checks are answered from its reads and never reach Trello.
+A smaller value still means faster reactions. It costs Trello requests only when no other agent reads the same data more often: while the Q&A agent watches the board every 20 seconds, the work agents' 60-second board checks are answered from its reads and never reach Trello.
 
 ### 28.4 Trello requests
 
@@ -1318,7 +1318,7 @@ The cache is kept in the project's state directory (`<gcd>/kankan/board-cache/`)
 1. Two work agents and a Q&A agent idle on a board with no work: the board is read from Trello about once per `qa_poll_seconds`, not once per agent per interval; the work agents still take a card added to `Backlog` within twice `poll_seconds`.
 2. A user comment answering an `ask` and a Q&A follow-up on another card are both found by one board-wide comment read and delivered.
 3. A card moved by the user is seen by a command (`status`, `task`, a claim) at once, even when a launcher read the board a moment before the move.
-4. After kankan moves a card, no launcher reading the board with a 120-second freshness is given the card's former list.
+4. After kankan moves a card, no launcher reading the board with a 60-second freshness is given the card's former list.
 5. Two launchers polling the board at the same moment make one Trello request; a claim under the project lock while another launcher's board read is slow does not wait for it.
 6. With Trello unreachable, a launcher's poll fails and is retried; with the cache deleted while agents run, they keep working.
 7. An edited comment is shown edited by the next `kankan task` and is not delivered as a new comment.
@@ -1380,7 +1380,7 @@ While an agent of the pool is stopped by a usage limit, kankan opens no new agen
 
 When several cards need an agent at the same time, the card whose oldest unanswered input is oldest goes first; the order of the `Q&A` list does not matter.
 
-Routing happens every `qa_poll_seconds` (default 30) of data freshness ([§28.3](#283-poll-settings)).
+Routing happens every `qa_poll_seconds` (default 20) of data freshness ([§28.3](#283-poll-settings)).
 
 #### 29.4.3 Closing agents
 

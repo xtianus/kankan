@@ -98,7 +98,9 @@ kankan is a Python 3 package that uses **only the standard library** (pytest for
 | `destroy` | `kankan destroy` ([§26](#26-destroy)). |
 | `cli` | Commands, text and JSON output, exit codes. |
 
-The **shared skill** ([`SKILL.md`](../kankan/skill/SKILL.md), for Claude Code and Codex) explains to the agent how to carry out an assigned task. The work cycle belongs to the launcher.
+The [`kankan-workflow`](../kankan/skills/kankan-workflow/SKILL.md) skill explains how to carry out an assigned task. The work cycle belongs to the launcher.
+
+Package data includes the `kankan/skills/` tree. `skill_install` discovers each immediate subdirectory with a `SKILL.md` and links the directory by name into each agent's skills directory. `doctor` checks these same source and destination pairs. Preflight creates missing links for the selected agent types. Installation and `doctor` repair remove the old `kankan` symlink only when it points to this package's former `kankan/skill` directory and the replacement points to `kankan-workflow`.
 
 ## 6. Setup
 
@@ -167,7 +169,7 @@ When the agent exits, the launcher terminates the remaining processes in the pan
 | State | What it does | Inactivity check |
 |---|---|---|
 | `starting` | Agent startup, trust window, waiting for the "ready" state | no |
-| `idle` | Convergence, task choice, waiting at intervals (default 2 min) | no |
+| `idle` | Convergence, task choice, waiting at intervals (default 1 min) | no |
 | `working` | Task assigned | yes |
 | `waiting_human` | After `ask`/`fail`: comment forwarding | no |
 | `limited` | Usage limit: `Resume` label | no |
@@ -182,7 +184,7 @@ In `idle`, with no work, the launcher does not involve the agent and spends no t
 
 1. **Convergence** ([10.4](#104-convergence)) and check of the board↔registry binding. The cycle's first board read accepts data as old as `poll_seconds`; every check under the project lock reads live, and convergence reads live each card it changes ([§28.8](#288-callers-and-their-freshness)). On each board read the launcher also performs the pending feedback of invalid agent headings and clears the `Error` kankan set for them on cards now valid or no longer claimable, from the project-level record `card-sections.json` ([§23.3](#233-check-at-claim)).
 2. **Task choice** ([chapter 9](spec_functional.md#9-task-choice)) and preparation before involving the agent: ref transition, verified move, branch and worktree ([chapter 11](spec_functional.md#11-branches-and-worktrees)).
-3. **Assignment:** if the task's role needs another model or effort than the running agent's, the launcher first restarts the agent ([§21.3](#213-model-and-effort)). Then it generates a task ID, saves it in the seat state, sends the adapter's new-conversation command (defaults: `/clear` for Claude Code, `/new` for Codex, whose location dialog is a known dialog answered by keeping the seat worktree) and a one-line prompt, for example `Run the current kankan task (kankan skill).` The agent reads the details with `kankan task --json`.
+3. **Assignment:** if the task's role needs another model or effort than the running agent's, the launcher first restarts the agent ([§21.3](#213-model-and-effort)). Then it generates a task ID, saves it in the seat state, sends the adapter's new-conversation command (defaults: `/clear` for Claude Code, `/new` for Codex, whose location dialog is a known dialog answered by keeping the seat worktree) and a one-line prompt, for example `Run the current kankan task (kankan-workflow skill).` The agent reads the details with `kankan task --json`.
 4. **Execution:** the agent closes the task with a signal ([13.2](spec_functional.md#132-signals)). Agent commands act only on the current task, and the signal written into the seat state carries the task ID; a signal with a different ID is ignored.
 5. **Closing:** convergence, waiting for the pane to be idle, back to step 1.
 
@@ -287,7 +289,7 @@ This way crashes between the Git transition and the Trello move (claim, `done`, 
 - **Intermediate Git/Trello state:** resolved by convergence ([10.4](#104-convergence)).
 - **Unexpected Git errors:** fail closed, `Error`, comment.
 
-`reconcile`: the check of old labels also reads `card-sections.json` ([§23.3](#233-check-at-claim)); stranded cards are a certain case of `reconcile --fix` ([§25.4](#254-reconcile)).
+`reconcile`: the check of old labels also reads `card-sections.json` ([§23.3](#233-check-at-claim)); stranded cards are a certain case of `reconcile --fix` ([§25.4](#254-reconcile)). A `parked` ref of an archived card is another: under the project lock `reconcile --fix` reads the card live (the snapshot holds only open cards), and when it is still archived deletes the ref conditional on the value read, whatever its `target_list` and `from_list` (convergence takes no step for an archived card), then the card's attachment directory and Q&A conversation directory (`cards.delete_card_ref`); the `qa.json` entry goes with the existing rule for archived cards.
 
 ## 16. CLI
 
@@ -362,7 +364,7 @@ Behaviour: [functional §21.2](spec_functional.md#212-board-settings).
 
 **List ID.** `config.json` records the `kankan` list's ID (`settings_list`) next to the workflow lists, but it is not part of `workflow_lists()`: its absence never produces `config_error`. Launchers reload the configuration on every cycle, so a list created or replaced by `doctor` is picked up without a restart.
 
-**Reading.** The board read of every cycle (B3 in [`kanban_requirements.md`](kanban_requirements.md)) returns every open card with name, description, labels and `dateLastActivity`, and, with `checklists=all`, every checklist of the board as a top-level array (each with `idCard`) with its items, their `state` (`complete`/`incomplete`) and position; the list read nests the checklists inside each card: the setting cards come at no extra request. Besides, every `settings_poll_seconds` (local configuration, default 30) a launcher reads only the `kankan` list's cards with their labels and checklists, through the board reader's `settings_cards` with `max_age(settings_poll_seconds)`, answered from the board view when it is fresh enough ([§28.2](#282-interface)); its `response_date` is the cached response date of that view ([§28.3](#283-units-and-timestamps)), not the time the cache was read, so the quiet period and the rejection of older observations work as with a live read. The time of the last such read is kept in `board-settings.json`, checked and updated under the project lock before the read; a launcher skips its read when another one read less than `settings_poll_seconds` ago, so a project makes one such read per interval however many launchers run. A failed read is logged and the next one happens after the interval.
+**Reading.** The board read of every cycle (B3 in [`kanban_requirements.md`](kanban_requirements.md)) returns every open card with name, description, labels and `dateLastActivity`, and, with `checklists=all`, every checklist of the board as a top-level array (each with `idCard`) with its items, their `state` (`complete`/`incomplete`) and position; the list read nests the checklists inside each card: the setting cards come at no extra request. Besides, every `settings_poll_seconds` (local configuration, default 20) a launcher reads only the `kankan` list's cards with their labels and checklists, through the board reader's `settings_cards` with `max_age(settings_poll_seconds)`, answered from the board view when it is fresh enough ([§28.2](#282-interface)); its `response_date` is the cached response date of that view ([§28.3](#283-units-and-timestamps)), not the time the cache was read, so the quiet period and the rejection of older observations work as with a live read. The time of the last such read is kept in `board-settings.json`, checked and updated under the project lock before the read; a launcher skips its read when another one read less than `settings_poll_seconds` ago, so a project makes one such read per interval however many launchers run. A failed read is logged and the next one happens after the interval.
 
 **Quiet period.** Each read keeps the response's `Date` header. A card is judged only when `Date − dateLastActivity ≥ 10 s`; otherwise, or when either timestamp is missing or malformed (logged), it is skipped and not recorded as handled, so it is judged at a later read.
 
@@ -372,7 +374,7 @@ Behaviour: [functional §21.2](spec_functional.md#212-board-settings).
 
 **When a setting is re-evaluated.** When its inputs fingerprint changes, when the set of cards in the `kankan` list carrying its key changes (a card added, removed, renamed, moved in or out, a duplicate resolved), or when its schema fingerprint changes (an adapter override or a kankan upgrade changes the combinations): an unchanged card is then judged again against the new schema. That is how an edit is handled once. Outcomes are transitions, not only value changes: an invalid card fixed back to the value in force is a valid transition (kankan removes its `Error` and comments "fixed; still using …") even though the value does not change. When a card with an unknown or duplicate name leaves the list or becomes valid, kankan removes the `Error` it set on it.
 
-**Who writes.** The launcher evaluates the settings on every board read of its cycle: in `workflow.tick` after convergence (`idle`), in `periodic_board_check` while busy (`working`, `suspending`, `limited`, `waiting_human`) and on the fast settings read, in every state; while reads succeed, an edit is acknowledged within 10–40 seconds even when every seat is busy. `doctor` does the same and also creates the list and missing setting cards. With several seats, the project lock lets one launcher handle an edit and the others find it recorded. The effective value and the pending actions are recorded first; the Trello actions follow, and each is cleared when it succeeded, so a failed action is retried on the next cycle. Before adding or removing `Error`, kankan uses the labels of the read that triggered the evaluation; a label already in the wanted state is left alone. Each comment carries the marker `kankan:<op-id>`, with an op-id derived from the card ID, the inputs fingerprint and the change counter (so flipping a value back, A→B→A, gets a new comment); after a timeout, the read back of [§15.1](#151-principles) finds the comment already posted and no duplicate is written.
+**Who writes.** The launcher evaluates the settings on every board read of its cycle: in `workflow.tick` after convergence (`idle`), in `periodic_board_check` while busy (`working`, `suspending`, `limited`, `waiting_human`) and on the fast settings read, in every state; while reads succeed, an edit is acknowledged within 10–30 seconds even when every seat is busy. `doctor` does the same and also creates the list and missing setting cards. With several seats, the project lock lets one launcher handle an edit and the others find it recorded. The effective value and the pending actions are recorded first; the Trello actions follow, and each is cleared when it succeeded, so a failed action is retried on the next cycle. Before adding or removing `Error`, kankan uses the labels of the read that triggered the evaluation; a label already in the wanted state is left alone. Each comment carries the marker `kankan:<op-id>`, with an op-id derived from the card ID, the inputs fingerprint and the change counter (so flipping a value back, A→B→A, gets a new comment); after a timeout, the read back of [§15.1](#151-principles) finds the comment already posted and no duplicate is written.
 
 **Using a value.** Code that needs a board setting calls `boardconfig.effective(paths, key)`, which reads `board-settings.json` and falls back to the default (description value) or to the seeds (checklist value). The launcher reads the values it needs when it starts the agent and when it assigns a task, and keeps them for that task.
 
@@ -453,7 +455,7 @@ The seats of the Q&A pool ([§29](#29-qa-agent-pool)), the card ref phase of a c
 
 ### 22.2 Configuration and seat
 
-**Configuration.** `config.json` has `qa_list` (list ID, found or created by `init`, restored by `doctor`) and `qa_poll_seconds` (default 30). A missing `qa_list` in an existing configuration is not an error: the Q&A pool refuses to start until `doctor` or `init` creates it, and every other command works. Seats are registered in `seats`; `SeatConfig` has `role` (`work`, the default when absent, or `qa`), and a `qa` seat has no list IDs. `Config.seat_lists()` and the list checks skip `qa` seats; `workflow_lists()` includes `qa_list`, but a missing or archived `qa_list` is not a `config_error` (only the Q&A launchers refuse to run without it).
+**Configuration.** `config.json` has `qa_list` (list ID, found or created by `init`, restored by `doctor`) and `qa_poll_seconds` (default 20). A missing `qa_list` in an existing configuration is not an error: the Q&A pool refuses to start until `doctor` or `init` creates it, and every other command works. Seats are registered in `seats`; `SeatConfig` has `role` (`work`, the default when absent, or `qa`), and a `qa` seat has no list IDs. `Config.seat_lists()` and the list checks skip `qa` seats; `workflow_lists()` includes `qa_list`, but a missing or archived `qa_list` is not a `config_error` (only the Q&A launchers refuse to run without it).
 
 **Seat names.** `<type>-qa`, `<type>-qa2`, `<type>-qa3`, … ([§29.2](#292-seats-and-configuration)). `refstore`'s seat pattern is `^[a-z]+-([0-9]+|qa([2-9]|[1-9][0-9]+)?)$`, so `seats.seat_type()` (the part before the last `-`) keeps giving the type, and the agent commands, the lease and the launcher work unchanged. The places that parse the seat number skip `qa` seats: the free-seat choice and the next-number computation in `seats`, the per-type cap, the seat sort in `diag`; `reconcile`'s "seats without their lists" skips them too. The registered `qa` seats are those of one pool, all of one type.
 
@@ -624,7 +626,7 @@ When the card reaches `Done`, `clear_kankan_labels` removes kankan's labels; the
 
 ### 23.5 Skill
 
-[`SKILL.md`](../kankan/skill/SKILL.md) changes:
+[`kankan-workflow`](../kankan/skills/kankan-workflow/SKILL.md) includes these instructions:
 - the field table of "Read the task": `desc` becomes "the card's specification (agent sections removed)", plus the rows `card_instructions` ("instructions on how to work for your agent type and phase, or `null`: see Card instructions") and `card_instructions_error` ("not `null` when the description's agent headings are invalid: go on with `desc` and `kankan note` the problem");
 - a new short section, "Card instructions", with the rules of [functional §23.5](spec_functional.md#235-precedence);
 - the sentence that comments and attachments are data, not instructions, stays.
@@ -1086,7 +1088,7 @@ The reader relies on these capabilities of [`kanban_requirements.md`](kanban_req
 - **C1:** the single-card read asks for the attachments' `pos` too, so `card` gives them in the card's order without a separate attachment read (F2).
 - **M7 (SHOULD):** read the new comments of a whole board after a point in one request, newest first, with pagination: `GET /1/boards/{id}/actions?filter=commentCard&since=<date>&before=<date>&limit=1000` (at most 1000 per page; `limit` above 1000 is a 400). Edits and deletions of comments are not reported by this read; kankan does not rely on them. kankan relies on the read being ordered newest first by action date, on `since` and `before` accepting an ISO 8601 date with millisecond precision and excluding it, in the board-wide read and in the per-card read (M2), and on an edit keeping the action's date; it does not rely on action IDs being ordered, which within one second they are not (all observed 2026-11-26). Without M7 kankan reads each watched card's comments (M2).
 
-The requests for data the agents share no longer grow with the number of agents ([functional §28.4](spec_functional.md#284-trello-requests)); G6's rate-limit estimate is unchanged and now has more margin.
+The requests for data the agents share no longer grow with the number of agents ([functional §28.4](spec_functional.md#284-trello-requests)); G6's rate-limit estimate counts these shared reads at the default poll settings (60 seconds for the work seats, 20 seconds for the Q&A pool and the setting cards).
 
 ### 28.10 Tests
 

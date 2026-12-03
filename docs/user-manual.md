@@ -99,17 +99,17 @@ mkdir -p ~/tools
 git clone https://github.com/xtianus/kankan.git ~/tools/kankan
 ```
 
-Install from that clone, then install the shared agent skill and check the setup:
+Install from that clone, then install the bundled agent skills and check the setup:
 
 ```bash
 pipx install ~/tools/kankan            # puts kankan in ~/.local/bin; then `pipx ensurepath` if needed
-kankan skill install                   # links the shared skill into ~/.claude/skills and ~/.codex/skills
-kankan doctor                          # checks git, tmux, the agents and their login, the skill, PATH; fixes what it can
+kankan skill install                   # links kankan-workflow into ~/.claude/skills and ~/.codex/skills
+kankan doctor                          # checks git, tmux, the agents and their login, skill links and PATH
 ```
 
 Replace `~/tools/kankan` with your chosen clone path if different. This is the source of the kankan tool, separate from the project repository you want the agents to work on. That project can also live anywhere; run `kankan init` inside its clone (for example `~/work/myproject`, as in [section 3.1](#31-kankan-init)).
 
-`kankan doctor` is the first thing to run when something does not start: it fixes what is safe (skill links, the `pre-push` hook, missing labels, the PATH of a generated autostart unit) and prints numbered manual steps for the rest (exit 14 while any remain). `kankan up` and `kankan agent` refuse to start an agent type whose CLI is missing; they create a missing skill link but never change an existing one; a failed login check is only a warning.
+`kankan doctor` is the first thing to run when something does not start. It fixes what is safe (skill links, the `pre-push` hook, missing labels, the PATH of a generated autostart unit) and prints numbered manual steps for the rest (exit 14 while any remain). `kankan up` and `kankan agent` refuse to start an agent type whose CLI is missing. They create missing skill links and keep existing entries. A failed login check is only a warning.
 
 ## 3. Binding a project to a board
 
@@ -177,7 +177,7 @@ In `agents.json` (the seeds), `kankan status` and `kankan doctor` the three role
 
 Each card has one checklist per agent type (`claude`, `codex`) listing every **combination** of model and effort that agent accepts, for example `sonnet · high` or `opus · max` (not every model accepts every effort, so only valid pairs are listed). **Tick exactly one item in each checklist.** There is no default: no tick, two ticks or an unknown item is an error. Trello does not untick the old item for you, so switch by ticking the new item and unticking the old one.
 
-kankan waits until a card has not been touched for 10 seconds and responds within about 10–40 seconds while agents run (otherwise at the next `kankan up` or `kankan doctor`):
+kankan waits until a card has not been touched for 10 seconds and responds within about 10–30 seconds while agents run (otherwise at the next `kankan up` or `kankan doctor`):
 
 - **valid:** it comments "applied: …" and the new values are used from the **next task**; a task already running keeps its values. When a task needs other values than the agent was started with, kankan restarts the agent with them before giving it the task; nothing of the task is lost.
 - **invalid:** the card gets `Error` and a comment saying what is wrong; the **previous values stay in use** until you fix the card, then kankan removes the `Error` it set. An `Error` that you added stays.
@@ -269,7 +269,7 @@ Ask the agents about the code without asking for a change: create a card in the 
 - **Which agent answers.** An agent that has just answered a card keeps that conversation in a prompt cache that makes its next answer faster and cheaper; the cache expires some time after the agent's last answer (about one hour for Claude, 30 minutes for Codex). While it is warm, your comments on the card go to that same agent, in the same conversation. Once it is cold, a comment still goes to that agent if it holds the card; otherwise the card goes to an idle agent whose cache is cold (it clears its conversation and reads the card's whole comment thread), or to a new agent. kankan closes idle agents with a cold cache when it looks for an agent for a card, and an agent whose card left `Q&A`; it never closes `claude-qa`.
 - **The expiry note.** Every answer ends with the time its agent's cache expires, for example `Prompt cache expires at 14:32 (Europe/Rome).` A comment written before that time is answered by the same agent in the same conversation. With "may expire", the time is an estimate (Codex, or a Claude version that does not report it).
 - **The title prefix.** kankan writes 🟢 before the title of a card whose agent's cache is warm (also while it answers) and ⚪ once the cache is presumed expired, the agent took another card or closed. A card no agent took has no prefix. The prefix goes when the card leaves `Q&A` and from every `Q&A` card when the Q&A agents start. kankan removes or replaces only the prefix it wrote: if you edit the title so that it no longer starts with it, kankan leaves your title alone until the card's next change of state. The task given to agents, merge commit messages and `kankan status` show the title without the prefix. The prefixes can be changed with `qa_prefix_warm` and `qa_prefix_cold` ([Appendix B](#appendix-b-configuration-reference)). A title edit made in the same second as a prefix change can overwrite it, or be overwritten.
-- **Follow-ups.** Continue the dialogue with a comment, an attachment (file or link), or both. What you add is forwarded to the card's agent within about 30 seconds after it finished its previous answer, all together, in the same agent conversation; kankan replies "forwarded to the agent". What you add while the agent is still answering is forwarded after that answer. You can also type in the agent's tmux session.
+- **Follow-ups.** Continue the dialogue with a comment, an attachment (file or link), or both. What you add is forwarded to the card's agent within about 20 seconds after it finished its previous answer, all together, in the same agent conversation; kankan replies "forwarded to the agent". What you add while the agent is still answering is forwarded after that answer. You can also type in the agent's tmux session.
 - **Long answers** are split into numbered comments (`1/3`, `2/3`, …); each one notifies the card's members.
 - **Errors.** When the agent cannot answer because something needs you (for example an attachment it cannot download), the card gets `Error` with a comment; so does an agent that stops without answering. Add a comment (or fix the attachment): the next follow-up removes the `Error` label and the conversation goes on.
 - **Asking for a change.** Write "now implement it" (or similar): the agent does not change the code itself. It posts a summary of what to implement as a comment and moves the card to the **bottom** of `Backlog`, where you can still reorder it, put it on `HOLD` or move it elsewhere. From there it is a normal card: an agent implements it following the summary (which prevails over the description, since the description was a question) and the comments, another reviews and integrates it. When your request is ambiguous, the agent asks you to confirm first. If the summary is wrong, drag the card back into `Q&A` and continue the dialogue.
@@ -560,6 +560,33 @@ Codex normally discovers its account model catalog through the installed CLI, ca
 
 See [`docs/adapter-notes.md`](adapter-notes.md) for what was observed on the installed agent versions.
 
+### 9.8 Board polling
+
+While agents run, kankan checks the board at regular intervals. Three settings in `config.json` ([Appendix B](#appendix-b-configuration-reference)) set how often:
+
+| Setting | Default | What it checks |
+|---|---|---|
+| `poll_seconds` | 60 s | New cards for the implementation and review agents; cards you moved, archived or put on `HOLD` while an agent works on them; your answer comments on a card waiting for you. |
+| `qa_poll_seconds` | 20 s | New `Q&A` cards to give to a Q&A agent; your follow-up comments and attachments on a `Q&A` card. |
+| `settings_poll_seconds` | 20 s | Changes to the model and effort setting cards ([section 4.2](#42-model-and-effort)). |
+
+**Changing the values.** `kankan init` writes the three values into the clone's `<git dir>/kankan/config.json`, and kankan uses what the file says: a new default does not reach a clone set up earlier (a clone made before kankan 0.1.28 has 120, 30 and 30 seconds). To change them:
+
+1. Stop the agents: `kankan stop`.
+2. Edit `<git dir>/kankan/config.json` (usually `.git/kankan/config.json` in the project clone) and set the values as whole numbers of seconds, for example `"poll_seconds": 60`, `"qa_poll_seconds": 20`, `"settings_poll_seconds": 20`. Removing a key gives it the default.
+3. Start the agents again: `kankan start`. Each agent reads the file when it starts; a malformed value stops every command with `config_error` and the reason.
+
+**Reads are shared.** A setting says how old the board data an agent acts on may be, not how often Trello is asked. kankan keeps what it reads in a cache shared by all the agents of the project. When an agent checks the board and another agent read the same data recently enough, the cache answers and no request is sent to Trello. The new comments of every card come from a single read of the whole board, so watching comments costs the same for one card or many. In practice, the board is read about as often as the shortest setting in use, however many agents run. Commands (`status`, `task`, a claim, …) always ask Trello directly.
+
+**Shorter intervals:**
+
+- Faster reactions: kankan sees a change within one to two intervals, so a reply to an agent's question arrives within about two minutes with the 60-second default and a `Q&A` follow-up within about 40 seconds.
+- More Trello requests, but only when the new value is the shortest in use; a shorter `poll_seconds` costs nothing while a Q&A agent already reads the board every 20 seconds. Each board read downloads the whole board, which matters on a large board or a slow link.
+- More work on your machine: an agent with nothing to do checks the board at every interval.
+- Trello allows about 100 requests every 10 seconds per account token, shared by every project that uses that token. At the defaults kankan uses a small part of it; intervals of a few seconds, with several projects on the same account, can reach it, and Trello then refuses requests for a while.
+
+**Longer intervals** save requests and work, but only if no other agent reads more often, and every reaction is slower: new cards wait longer to be taken, and your answers to agents arrive later.
+
 ## 10. Limits
 
 - The agents run in full-access mode: no permission prompts and no sandbox, with all the rights of the user running kankan. Use a dedicated user or machine (a VM or a container) if that is too much for your environment.
@@ -571,13 +598,13 @@ See [`docs/adapter-notes.md`](adapter-notes.md) for what was observed on the ins
 
 ## Appendix A. Command reference
 
-The commands you run yourself, in the project clone unless stated otherwise. The commands the agents run (`task`, `done`, `sync`, `verify`, `integrate`, `note`, `ask`, `fail`, `block`, `yield` and the Q&A answer commands) are left out: the agents learn them from the kankan skill.
+The commands you run yourself, in the project clone unless stated otherwise. Agents learn their commands (`task`, `done`, `sync`, `verify`, `integrate`, `note`, `ask`, `fail`, `block`, `yield` and the Q&A answer commands) from the `kankan-workflow` skill.
 
 Every command accepts `--json`, which prints the result as the envelope `{"ok", "status", "message", "data"}` instead of text; the exit codes are listed in [section 7](#7-diagnostics). `kankan --help` and `kankan <command> --help` print the same options.
 
 ### Setup
 
-**`kankan skill install [--force]`**: links the shared kankan skill into `~/.claude/skills` and `~/.codex/skills` ([section 2](#2-installation)). Can be run from any folder. A link to another location is replaced; a real file or folder in its place is left alone with a warning.
+**`kankan skill install [--force]`** links each bundled skill by name into `~/.claude/skills` and `~/.codex/skills`. Run it from any folder. It replaces stale links and warns about real files or directories occupying a destination. After upgrading, run it to install `kankan-workflow` and remove an old `kankan` symlink pointing to this installation's former skill directory. See [section 2](#2-installation).
 - `--force`: recreate the links even when they are already correct.
 
 **`kankan init [<board-url>] [--credentials <file>] [--reauth] [--takeover]`**: binds this clone to a Trello board ([section 3.1](#31-kankan-init)). Safe to run again: it keeps what is already set up and offers to change the test command ([section 9.4](#94-the-test-command)).
@@ -689,12 +716,12 @@ Edit the file only with no agent running (`kankan stop`, edit, `kankan start`): 
 
 **Board polling**
 
-- `poll_seconds` (seconds, default `120`): how old the board data an idle or waiting agent acts on may be, when it checks the board for work and comments. Lower means faster reactions; it costs Trello requests only when no other agent reads the same data more often, since the agents of a project share their reads.
-- `qa_poll_seconds` (seconds, default `30`): the same for the Q&A agents, and how often kankan looks for an agent for the `Q&A` cards ([section 5.3](#53-questions-qa-cards)).
+- `poll_seconds` (seconds, default `60`): how old the board data an idle or waiting agent acts on may be, when it checks the board for work and comments. Lower means faster reactions; it costs Trello requests only when no other agent reads the same data more often, since the agents of a project share their reads.
+- `qa_poll_seconds` (seconds, default `20`): the same for the Q&A agents, and how often kankan looks for an agent for the `Q&A` cards ([section 5.3](#53-questions-qa-cards)).
 - `qa_prefix_warm` and `qa_prefix_cold` (default `🟢` and `⚪`): the title prefixes of `Q&A` cards whose agent's prompt cache is warm or presumed expired; one or more characters, no spaces ([section 5.3](#53-questions-qa-cards)).
-- `settings_poll_seconds` (seconds, default `30`): how old the board's setting cards may be when they are read ([section 4.2](#42-model-and-effort)).
+- `settings_poll_seconds` (seconds, default `20`): how old the board's setting cards may be when they are read ([section 4.2](#42-model-and-effort)).
 
-A reaction to your change can take up to about twice the setting: an agent may use a read another agent made just before your change, and sees it at its following check. Commands (`status`, `task`, a claim, …) always read Trello as it is. kankan keeps the data it read in `.git/kankan/board-cache/`, private to the clone; deleting it is harmless.
+A reaction to your change can take up to about twice the setting: an agent may use a read another agent made just before your change, and sees it at its following check. Commands (`status`, `task`, a claim, …) always read Trello as it is. kankan keeps the data it read in `.git/kankan/board-cache/`, private to the clone; deleting it is harmless. What each setting checks, and what changing it costs: [section 9.8](#98-board-polling).
 - `trello_timeout` (seconds, default `5.0`): how long one Trello request may take before it counts as a network error.
 
 **Branches and integration**

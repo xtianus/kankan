@@ -119,7 +119,7 @@ class Config:
     credentials_path: Optional[str] = None
     credentials_keys: Tuple[str, str] = ("kankan.trello.key", "kankan.trello.token")
     seat_cap: int = 4
-    poll_seconds: int = 120
+    poll_seconds: int = 60
     tail_lines: int = 30
     idle_ready_minutes: int = 10
     write_quiet_seconds: int = 20
@@ -135,10 +135,10 @@ class Config:
     kankan_member_id: str = ""  # kankan's own Trello account (the token owner)
     kankan_username: str = ""
     settings_list: Optional[str] = None
-    settings_poll_seconds: int = 30
+    settings_poll_seconds: int = 20
     attachment_max_bytes: int = 26214400  # per downloaded card attachment (spec §13.3)
     qa_list: Optional[str] = None  # the `Q&A` list; missing or archived is never a config_error
-    qa_poll_seconds: int = 30
+    qa_poll_seconds: int = 20
     qa_prefix_warm: str = "\U0001F7E2"  # the title prefix of a Q&A card whose agent's cache is warm (qapool T§29.2)
     qa_prefix_cold: str = "\u26AA"  # … whose agent's cache is presumed expired
 

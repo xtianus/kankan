@@ -552,6 +552,12 @@ def _fix(project: Project, snap: Snapshot, refs: dict[str, RefValue], liveness: 
             if meta.get("phase") == "integrated" and card is not None and card.list_id == cfg.done:
                 if cards.delete_integrated_ref(project, f"{CARD_PREFIX}{card_id}", value):
                     fixed.append(Issue("integrated_ref_deleted", card_id, "card already in Done", True))
+            elif meta.get("phase") == cards.Phase.PARKED.value and card is None:
+                # F§15.3: the snapshot holds only open cards; read live under the lock (T§28.8)
+                live = project.board.card(card_id, LIVE)
+                if live is not None and live.closed \
+                        and cards.delete_card_ref(project, f"{CARD_PREFIX}{card_id}", value):
+                    fixed.append(Issue("archived_card_ref_deleted", card_id, "parked ref of an archived card", True))
         fixed += _fix_parked(project)
         fixed += _fix_stranded(project)
         fixed += _fix_attachment_dirs(project)

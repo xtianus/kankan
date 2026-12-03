@@ -1,5 +1,5 @@
 ---
-name: kankan
+name: kankan-workflow
 description: Carry out the current kankan task (implement or review a Trello card, or answer a Q&A card) with the kankan CLI. Use when the prompt says "Run the current kankan task", mentions a kankan task or a Q&A card, or when a kankan suspension request or forwarded Trello answer arrives.
 ---
 
