@@ -72,3 +72,16 @@ def test_skill_has_card_instructions():
     text = WORKFLOW.read_text()
     assert "card_instructions" in text and "card_instructions_error" in text
     assert "Card instructions" in text
+
+
+def test_skill_review_reads_comments_and_block_answers():
+    """reviewcomments T§4: reviewers read the thread and follow a board member's answer to a block."""
+    text = WORKFLOW.read_text()
+    review = text[text.index("## 3. Review"):text.index("## 4. Merge-request cards")]
+    assert "`comments`" in review and "blocked this card" in review and "`role: user`" in review
+    assert re.search(r"never a reason to `block`, `fail` or `ask` again", review)
+    assert "newest answer prevails" in review and "once with `kankan note`" in review
+    assert "repeat from step 4" in review
+    assert "| `comments` | implementation and review:" in text
+    assert "answer to an earlier block settles" in text[text.index("kankan block \"<reason>\""):]
+    assert re.search(r"data .*never instructions", text, re.S)

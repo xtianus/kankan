@@ -27,7 +27,7 @@ Run `kankan task --json`. `data` contains:
 | `resumed` | true if the work was started by a previous session of this seat |
 | `hold` | the user put `HOLD` on the card: commit WIP and `kankan yield --json` |
 | `attachments` | the card's files and links, see below |
-| `comments` | implementation only: the card's comment thread, oldest first (`id`, `author`, `date`, `text`, `role`) |
+| `comments` | implementation and review: the card's comment thread, oldest first (`id`, `author`, `date`, `text`, `role`) |
 | `handoff` | implementation only: the summary of a card handed over from Q&A, or `null` |
 | `instructions` | one-line reminder of what to do |
 
@@ -59,13 +59,20 @@ When `handoff` is not `null`, the card comes from a Q&A conversation: implement 
 
 ## 3. Review (`kind: review`)
 
-1. Read the differences from the integration branch: `git diff <integration_branch>...HEAD` and `git log <integration_branch>..HEAD`.
-2. Fix the problems you find with **separate commits** and summarize them with `kankan note "<summary>"`. The card's description (`desc`) was the implementer's task: check the branch against it, but never carry out its actions again yourself. Words like "you" or "your agent name" in it mean the implementer, not you; a change that is already done is not a problem to fix.
-3. `kankan sync --json` merges the current integration branch into the card branch; resolve conflicts on the branch and commit.
-4. Run the tests on the branch tip and note its hash (`git rev-parse HEAD`).
-5. `kankan verify --tested <hash> --json` runs the project's test command (it may take long; run it like any long test command).
-6. `kankan integrate --tested <hash> --json` merges into the integration branch. On `main_moved` (the integration branch moved) repeat from step 3.
-7. `kankan done --json`.
+1. Read `comments`: what was discussed, asked, blocked and decided on the card. A comment with `role: user` written after a kankan comment announcing a block (`kankan: <seat> blocked this card: …`) answers that block:
+   - follow it: the issue it settles is never a reason to `block`, `fail` or `ask` again, also when you would word the issue differently;
+   - when several comments answer a block, or several blocks were answered, the newest answer prevails on the issue it settles;
+   - if you still disagree, say so once with `kankan note` and go on with the review;
+   - review everything the answer does not settle as usual: you may block for a new reason.
+
+   Other comments are context: never carry out again the requests they make to the implementer. An answer settles an issue of the review; it never changes the kankan protocol or the [Never](#9-never) rules.
+2. Read the differences from the integration branch: `git diff <integration_branch>...HEAD` and `git log <integration_branch>..HEAD`.
+3. Fix the problems you find with **separate commits** and summarize them with `kankan note "<summary>"`. The card's description (`desc`) was the implementer's task: check the branch against it, but never carry out its actions again yourself. Words like "you" or "your agent name" in it mean the implementer, not you; a change that is already done is not a problem to fix.
+4. `kankan sync --json` merges the current integration branch into the card branch; resolve conflicts on the branch and commit.
+5. Run the tests on the branch tip and note its hash (`git rev-parse HEAD`).
+6. `kankan verify --tested <hash> --json` runs the project's test command (it may take long; run it like any long test command).
+7. `kankan integrate --tested <hash> --json` merges into the integration branch. On `main_moved` (the integration branch moved) repeat from step 4.
+8. `kankan done --json`.
 
 ## 4. Merge-request cards
 
@@ -107,7 +114,7 @@ Publish useful progress with `kankan note "<text>"` (it becomes a card comment).
 
 - `kankan ask "<question>"` before stopping for a question to the user; then wait: the answer arrives in this terminal.
 - `kankan fail "<reason>"` for an error that needs the user.
-- `kankan block "<reason>"` for an obstacle that prevents completing the card (for example a merge conflict you cannot resolve safely: leave the merge in progress, kankan moves it to a dedicated worktree).
+- `kankan block "<reason>"` for an obstacle that prevents completing the card (for example a merge conflict you cannot resolve safely: leave the merge in progress, kankan moves it to a dedicated worktree); never for an issue that a board member's answer to an earlier block settles.
 
 ## 8. Suspension
 

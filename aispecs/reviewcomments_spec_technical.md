@@ -1,4 +1,4 @@
-# Comments for reviewers (not implemented) — technical specification
+# Comments for reviewers — technical specification
 
 **Companion:** [`reviewcomments_spec_functional.md`](reviewcomments_spec_functional.md) — what users observe. **Main specification:** [`spec_technical.md`](spec_technical.md); this file is consolidated into it only when the user asks. `F§n` below names section n of the companion file.
 

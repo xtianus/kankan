@@ -262,10 +262,13 @@ def task(ctx: AgentContext) -> dict[str, Any]:
     if card is None or card.closed:
         raise KankanError(Status.INELIGIBLE, "the card was deleted or archived")
     inputs = attachments.for_task(ctx.project, card, still_held=lambda: _hold(ctx, phases))
-    extra = {}
-    if current["kind"] == "impl":
+    extra: dict[str, Any] = {}
+    if current["kind"] in ("impl", "review"):
+        # comments for reviewers T§1: review tasks get the thread too; handoff stays an implementation field
         thread = ctx.project.board.thread(card.id, LIVE)
-        extra = {"comments": _thread(ctx.project, thread), "handoff": _handoff(ctx.project, value.meta, thread)}
+        extra["comments"] = _thread(ctx.project, thread)
+        if current["kind"] == "impl":
+            extra["handoff"] = _handoff(ctx.project, value.meta, thread)
     parsed = cardsections.parse(card.desc, adapter_types(ctx.project.paths))
     if current["kind"] in ("impl", "review"):
         # card instructions T§23.4: the seat's sections, or the problems of a description broken during the task
