@@ -1,6 +1,6 @@
-# Notifications through card members — functional specification (not implemented)
+# Notifications through card members — functional specification
 
-**Companion:** the technical specification of this feature is not written yet. **Main specification:** [`spec_functional.md`](spec_functional.md); this file is consolidated into it only when the user asks.
+**Companion:** [`notifications_spec_technical.md`](notifications_spec_technical.md) — how kankan implements it. **Main specification:** [`spec_functional.md`](spec_functional.md); this file is consolidated into it only when the user asks.
 
 ## 1. Scope
 
@@ -54,7 +54,7 @@ Agents see no difference: the agent commands are unchanged, and the comments the
 
 ## 7. Changes to the initial specification
 
-Once implemented, this feature changes chapters 1–20 of the main specification as follows; until then those chapters describe notifications through mentions.
+This feature changes chapters 1–20 of the main specification as follows; the changes are folded into it when this file is consolidated, and they prevail over the text they replace until then.
 
 **§6.2 Credentials.** Replace "so that kankan's mentions notify the user" with "so that Trello notifies the user about kankan's comments ([§14.2](spec_functional.md#142-notifications))".
 

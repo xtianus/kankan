@@ -59,6 +59,7 @@ class SettingsState:
     last_fast_read: Optional[float] = None
     construction: dict[str, dict[str, Any]] = field(default_factory=dict)
     list_available: bool = True
+    members_done: list[str] = field(default_factory=list)  # notifications T§3: kankan-list cards handled
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)

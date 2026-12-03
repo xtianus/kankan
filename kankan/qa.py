@@ -542,6 +542,7 @@ def claim(project: Project, lease: Lease, card: Card, pair: Optional[ModelEffort
                     old=current.oid if current else None, new=oid)
     with card_conversation_lock(project, card.id, conversation, CONVERSATION_LOCK_TIMEOUT):
         pass  # creates the conversation directory, now that the ref names it
+    notify.ensure_members(project, card.id)  # notifications T§3: before the agent's first answer
     base, reflog = worktrees.reset_detached(project.paths.seat_worktree(lease.seat), _integration_tip(project))
     return _store(project, lease, card.id, meta.short, conversation, pair, base, reflog)
 

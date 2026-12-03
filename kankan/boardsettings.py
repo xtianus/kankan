@@ -124,6 +124,21 @@ def drain_actions(project: Project) -> None:
                 project.log('settings_prune_failed', card=action['card_id'], error=err.message)
 
 
+def ensure_list_members(project: Project, read: SettingsRead) -> None:
+    """Notifications T§3: each open card of the kankan list gets members once (``ensure_members``); a card is
+    recorded in ``members_done`` only when nothing more is due, so a Trello failure retries at the next read."""
+    if not read.list_available:
+        return
+    present = {card.id for card in read.cards if not card.closed}
+    done = set(boardconfig.load(project.paths).members_done)
+    handled = {card_id for card_id in sorted(present - done) if notify.ensure_members(project, card_id)}
+    if handled or done - present:
+        with project_lock(project.paths):
+            state = boardconfig.load(project.paths)
+            state.members_done = sorted((set(state.members_done) | handled) & present)
+            _save(project, state)
+
+
 def poll(project: Project, adapters: dict[str, Adapter]) -> list[boardconfig.CheckRequest]:
     if project.cfg.settings_list:
         # Lock-free pre-check: launchers call this every second, the reservation below is rarely due.
@@ -141,8 +156,9 @@ def poll(project: Project, adapters: dict[str, Adapter]) -> list[boardconfig.Che
         state.last_fast_read = now
         _save(project, state)
     try:
-        result = apply_read(project, project.board.settings_cards(cfg.settings_list, max_age(cfg.settings_poll_seconds)),
-                            adapters)
+        read = project.board.settings_cards(cfg.settings_list, max_age(cfg.settings_poll_seconds))
+        result = apply_read(project, read, adapters)
+        ensure_list_members(project, read)  # before drain_actions: its comments then need no mention
         drain_actions(project)
         return result.checks
     except KankanError as err:

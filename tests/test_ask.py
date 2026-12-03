@@ -64,7 +64,9 @@ def test_ask_forward_once(waiting):
     project, fake, card, launcher, tmux = waiting
     assert project.cfg.label_question in labels_of(fake, card)
     question = [c for c in fake.card_comments(card["id"]) if "Which database?" in c]
-    assert question and "@boardowner" in question[0] and "@kankanbot" not in question[0]
+    # notifications F§4: the claim made the owner a member, so Trello notifies them; no mention
+    assert question and "@" not in question[0]
+    assert fake.state["cards"][card["id"]]["idMembers"] == [fake.owner["id"]]
     fake.user_comment(card["id"], "Use PostgreSQL.")
     launcher.step()
     launcher.step()

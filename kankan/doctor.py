@@ -371,8 +371,9 @@ def _online_checks(cwd: Path, paths: Paths, cfg: Config, fix: bool) -> list[Chec
                             "give kankan its own Trello account (user manual §1.3), invite it to the board, then "
                             "kankan init --reauth"))
     else:
-        checks.append(Check("notifications", OK, f"kankan acts as @{cfg.kankan_username}; it mentions each card's "
-                            "creator, or the board's admins"))
+        checks.append(Check("notifications", OK, f"kankan acts as @{cfg.kankan_username}; Trello notifies each card's "
+                            "members, and cards that never had members get a mention of their creator or the "
+                            "board's admins"))
     snap = project.board.snapshot(LIVE)
     block = registry_block(snap.desc) or {}
     if block.get("registry-id") != cfg.registry_id:

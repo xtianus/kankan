@@ -140,7 +140,7 @@ def long_text(paragraphs=40):
 def test_answer_posts_updates_covered_and_signals(conv):
     result = qa_answer.answer(conv.ctx, "It works like this.", conv.token)
     comments = marked(conv)
-    assert len(comments) == 1 and comments[0].startswith("It works like this.\n\n@")
+    assert len(comments) == 1 and comments[0].startswith("It works like this.\n\n") and "@" not in comments[0]
     assert comments[0].endswith(f"`kankan:qa-{conv.task['conversation']}-{conv.token}-1`")
     assert result["comments"] and result["card"] == conv.card["id"]
     assert meta(conv)["covered"] == {"comment": conv.question, "attachments": []}
@@ -200,7 +200,7 @@ def test_crash_after_chunk_one_resumes_with_the_remaining_chunks(conv, monkeypat
     comments = marked(conv)
     assert posts == 2 and len(comments) == 3
     assert [c.split("\n", 1)[0] for c in comments] == ["1/3", "2/3", "3/3"]
-    assert sum("\n\n@" in c for c in comments) == 1 and "\n\n@" in comments[-1]  # the mention, then the cache note
+    assert not any("\n\n@" in c for c in comments)  # notifications F§4: the card has members, no mention
 
 
 def test_another_text_for_the_same_turn_while_pending_gives_needs_action(conv, monkeypatch):
@@ -471,7 +471,7 @@ def test_handoff_posts_the_summary_and_moves_the_card_to_the_bottom_of_backlog(c
     other = conv.fake.add_card(conv.project.cfg.backlog, "already there")
     result = qa_answer.handoff(conv.ctx, "Implement X as discussed.", conv.token)
     summary = marked(conv, "qh")
-    assert len(summary) == 1 and summary[0].startswith("Implement X as discussed.\n\n@")
+    assert len(summary) == 1 and summary[0].startswith("Implement X as discussed.\n\n") and "@" not in summary[0]
     assert summary[0].endswith(f"`kankan:qh-{conv.task['conversation']}-{conv.token}-1`")
     backlog = sorted((c for c in conv.fake.state["cards"].values() if c["idList"] == conv.project.cfg.backlog),
                      key=lambda c: c["pos"])
