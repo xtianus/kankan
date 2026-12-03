@@ -136,6 +136,9 @@ def init(cwd, url: Optional[str], credentials: Optional[Path] = None, takeover: 
         cfg_old: Optional[Config] = load_config(paths)
     except KankanError:
         cfg_old = None
+    url = url or (cfg_old.board_short if cfg_old is not None else "")
+    if not url and not reauth:
+        raise KankanError(Status.USAGE_ERROR, "the board URL is required\nusage: kankan init <board-url>")
     cfg = _blank_config(cfg_old)
     base_url = base_url or os.environ.get("KANKAN_TRELLO_URL") or (cfg_old.trello_base_url if cfg_old else DEFAULT_URL)
     cfg.trello_base_url = base_url
@@ -149,10 +152,6 @@ def init(cwd, url: Optional[str], credentials: Optional[Path] = None, takeover: 
             if cfg_old is not None:
                 save_config(paths, cfg)
             return cfg, warnings
-        if not url:
-            if cfg_old is None:
-                raise KankanError(Status.USAGE_ERROR, "the board URL is required: kankan init <board-url>")
-            url = cfg_old.board_short
         short = parse_board_url(url)
         board = client.board(short)
         if cfg_old is not None and cfg_old.board_id and cfg_old.board_id != board["id"]:
