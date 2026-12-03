@@ -97,3 +97,26 @@ Observed with Claude Code 2.1.335 and codex-cli 0.173.0 for the logged-out agent
 - `auth.json` is left as it was, so `codex login status` keeps printing `Logged in using ChatGPT` with exit 0 while the agent shows the sign-in screen: for Codex the login check cannot confirm a logout.
 - Like for the model checks, each isolated `CODEX_HOME` starts its own `codex app-server … --managed-daemon` and a `codex app-server daemon pid-update-loop`; they were terminated by PID afterwards.
 
+
+## Login commands (2026-12-03)
+
+Observed with Claude Code 2.1.336 and codex-cli 0.173.0 for the login from the board of the [agent login specification](../aispecs/agentlogin_spec_functional.md#44-login-from-the-board), in the same isolated setup as above (private tmux server 120×40, clean environment, temporary `CLAUDE_CONFIG_DIR` and `CODEX_HOME`); each attempt was ended before signing in, so no account was touched.
+
+- `claude auth login` (subcommands of `claude auth`: `login`, `logout`, `status`; `login` options `--claudeai` (default), `--console`, `--sso`, `--email`), with `BROWSER=/bin/false`: `Opening browser to sign in…`, `If the browser didn't open, visit:`, then `https://claude.ai/oauth/authorize?<one opaque parameter>` (about 80 characters) on one logical line, then the input `Paste code here if prompted > `. In a 60-column pane the URL wraps onto two lines with `tmux capture-pane -p`; `capture-pane -p -J` gives it whole on one line. The command keeps waiting and listens on a random `127.0.0.1` port (`ss -ltnp`), presumably the callback of a browser on the same machine; a browser elsewhere is expected to show the code to paste, which is not verified.
+- `codex login --device-auth`: `Follow these steps to sign in with ChatGPT using device code authorization:`, `1. Open this link in your browser and sign in to your account` with `https://auth.openai.com/codex/device`, `2. Enter this one-time code (expires in 15 minutes)` with a code shaped `XXXX-XXXXX`, and a warning to continue only if the login was started by oneself. It polls without input. In a temporary `CODEX_HOME` under `/tmp` it also prints a warning that it does not create its helper binaries there. Unlike *Sign in with ChatGPT* (local callback on `127.0.0.1:1455`), it can be completed from another machine. Its other non-browser options are `--with-api-key` and `--with-access-token` (read from stdin).
+- Not observed yet: the output of a completed or refused login of either command, and whether a running agent uses a login renewed by another process.
+
+## Harness prompts (reported 2026-12)
+
+Even with `--dangerously-skip-permissions`, Claude Code can ask to confirm an operation it cannot analyse, and answers by itself after a countdown. Reported by the user on card `Km64egcX` (not captured as a screen):
+
+```
+Dangerous rm operation on '*': Claude Code can't follow the directory changes in this command, so it can't tell what that would remove
+⚠ Claude Code will automatically block this request in 0:27, to avoid holding up an unattended session
+
+Do you want to proceed?
+❯ 1. Yes
+  2. No
+```
+
+After the block the agent may end its turn without a kankan signal. kankan classifies the prompt as unknown today. The handling (a question on the card, and the user's reply forwarded as instructions) is specified in the [agent login specification](../aispecs/agentlogin_spec_functional.md#7-harness-prompts). To be captured: the screen during the countdown and after the block, and the version of Claude Code that shows it.
