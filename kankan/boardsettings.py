@@ -4,31 +4,37 @@ from __future__ import annotations
 import dataclasses
 import re
 import time
+from typing import TYPE_CHECKING
 
 from kankan.boardreader import LIVE, max_age
 from kankan import boardconfig, messages, notify
-from kankan.adapters import adapter_types, load_adapter
-from kankan.config import atomic_write_json, file_lock, project_lock
+from kankan.adapters import Adapter, ModelEffort, adapter_types, load_adapter
+from kankan.config import Paths, atomic_write_json, file_lock, project_lock
 from kankan.errors import KankanError
-from kankan.trello import SettingsRead, marker
+from kankan.trello import SettingsRead, Snapshot, marker
+
+if TYPE_CHECKING:
+    from kankan.modelcheck import CheckResult
+    from kankan.project import Project
 
 
-def adapters_for(paths):
+def adapters_for(paths: Paths) -> dict[str, Adapter]:
     return {name: load_adapter(paths, name, read_only=True) for name in adapter_types(paths)}
 
 
-def _save(project, state):
+def _save(project: Project, state: boardconfig.SettingsState) -> None:
     atomic_write_json(project.paths.kankan_dir / 'board-settings.json', state.to_dict())
 
 
-def from_snapshot(project, snap) -> SettingsRead:
+def from_snapshot(project: Project, snap: Snapshot) -> SettingsRead:
     ident = project.cfg.settings_list
     available = bool(ident and ident in snap.lists and not snap.lists[ident].closed)
     return SettingsRead([c for c in snap.cards.values() if c.list_id == ident], snap.response_date, available)
 
 
-def apply_read(project, read: SettingsRead, adapters: dict, *, write: bool = True):
-    def evaluate():
+def apply_read(project: Project, read: SettingsRead, adapters: dict[str, Adapter], *,
+               write: bool = True) -> boardconfig.Evaluation:
+    def evaluate() -> boardconfig.Evaluation:
         state = boardconfig.load(project.paths)
         previous = boardconfig.activity(state.last_date) if state.last_date else None
         trusted = read.list_available and read.response_date is not None and (previous is None or read.response_date >= previous)
@@ -46,7 +52,7 @@ def apply_read(project, read: SettingsRead, adapters: dict, *, write: bool = Tru
         return evaluate()
 
 
-def _prune(project, card_id):
+def _prune(project: Project, card_id: str) -> None:
     comments = project.board.thread(card_id, LIVE)
     me = notify.kankan_member_id(project)
     eligible = [c for c in comments if c.member_id == me and re.search(r'`kankan:(?!help`)[^`]+`\s*$', c.text)]
@@ -54,7 +60,7 @@ def _prune(project, card_id):
         project.trello.delete_comment(card_id, comment.id)
 
 
-def drain_actions(project) -> None:
+def drain_actions(project: Project) -> None:
     """Serialize writers, ack each completed intent; one failed action never blocks the others."""
     with file_lock(project.paths.kankan_dir / 'settings-feedback.lock', what='settings feedback lock'):
         with project_lock(project.paths):
@@ -118,7 +124,7 @@ def drain_actions(project) -> None:
                 project.log('settings_prune_failed', card=action['card_id'], error=err.message)
 
 
-def poll(project, adapters: dict) -> list:
+def poll(project: Project, adapters: dict[str, Adapter]) -> list[boardconfig.CheckRequest]:
     if project.cfg.settings_list:
         # Lock-free pre-check: launchers call this every second, the reservation below is rarely due.
         last = boardconfig.load(project.paths).last_fast_read
@@ -144,7 +150,7 @@ def poll(project, adapters: dict) -> list:
         return []
 
 
-def record_check(project, request, result) -> None:
+def record_check(project: Project, request: boardconfig.CheckRequest, result: CheckResult) -> None:
     """A probe belongs to its original pair/revision; stale completions only populate the user cache."""
     with project_lock(project.paths):
         state = boardconfig.load(project.paths)
@@ -191,7 +197,7 @@ def record_check(project, request, result) -> None:
         _save(project, state)
 
 
-def role_block(project, agent_type, role, pair):
+def role_block(project: Project, agent_type: str, role: str, pair: ModelEffort) -> str | None:
     from kankan import modelcheck
     adapter = load_adapter(project.paths, agent_type, read_only=True)
     result = modelcheck.cached(adapter, pair)

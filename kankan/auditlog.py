@@ -5,11 +5,15 @@ from __future__ import annotations
 import errno
 import json
 import os
+from typing import TYPE_CHECKING, Any
 
 from kankan import clock
 
+if TYPE_CHECKING:
+    from kankan.config import Paths
 
-def append(paths, event: str, /, *, follow: bool = True, **fields) -> None:
+
+def append(paths: Paths, event: str, /, *, follow: bool = True, **fields: object) -> None:
     """Append one record. With ``follow=False`` (``kankan destroy``) the file must be a regular file reached
     without a symbolic link, neither at ``log.jsonl`` nor at ``<gcd>/kankan``: a link, a FIFO or a file with several
     hard links raises ``OSError`` and nothing is written anywhere."""
@@ -30,7 +34,7 @@ def append(paths, event: str, /, *, follow: bool = True, **fields) -> None:
         os.close(fd)
 
 
-def read(paths) -> list:
+def read(paths: Paths) -> list[dict[str, Any]]:
     path = paths.kankan_dir / "log.jsonl"
     if not path.exists():
         return []

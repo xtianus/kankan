@@ -323,6 +323,8 @@ The user commands added by the features are described in their chapters: `stop` 
 - **Fault injection** at every boundary between one effect and the next (simulated crash between Git transaction and Trello move, between advancing the integration branch and `done`, during seat creation, during comment forwarding).
 - **On real Trello:** tests marked `trello_live` on a dedicated test board, including creating and deleting a comment (M6).
 
+- **Type checking** uses mypy, a dev dependency, with Python 3.10 as the target and `files = ["kankan"]` in `[tool.mypy]` in `pyproject.toml`. The default check covers the whole package and excludes `tests/`. `disallow_untyped_defs`, `disallow_incomplete_defs`, `warn_return_any`, `warn_unused_ignores` and `no_implicit_optional` apply to every package module. `.venv/bin/mypy` must exit 0 for each commit. The full pytest suite enforces this through `tests/test_typecheck.py`, which runs mypy with pytest's Python interpreter. This check also runs when the project's `kankan verify` command invokes the full suite. Keep every module under the global checks and include an error code and a reason on any `# type: ignore`.
+
 The tests of each feature are listed in its chapter of this file: [§21.5](#215-tests), [§22.9](#229-tests), [§23.11](#2311-tests), [§26.8](#268-tests), [§27.9](#279-tests), [§28.10](#2810-tests), [§29.12](#2912-tests).
 
 ### 18.2 Test board

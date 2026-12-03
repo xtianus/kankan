@@ -9,17 +9,18 @@ python -m venv .venv && .venv/bin/pip install -e '.[dev]'
 setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal  # everything, in parallel (about 1.5 min on 8 cores); the live Trello tests skip without a test board (§3.3)
 .venv/bin/python -m pytest -q -m trello_live  # live Trello tests only (§3)
 .venv/bin/python -m tests.live.agents_e2e     # live run with real agents, manual (§3.5)
+.venv/bin/mypy                                # type check of the kankan package (section 7)
 ```
 
 Runtime code uses the Python standard library only (Python ≥ 3.10); pytest is a dev dependency. Test markers (`pyproject.toml`):
 
 - `tmux`: needs a real tmux server;
-- `slow`: slow tests;
+- `slow`: slow tests (the tmux process-chain tests and the mypy check in `tests/test_typecheck.py`);
 - `trello_live`: runs against a real Trello test board; part of the default run when a test board is configured ([section 3.3](#33-configure-the-tests)), skipped otherwise. `-m 'not trello_live'` leaves them out, `-m trello_live` runs only them.
 
 The local tests use a fake Trello server, real Git in temporary directories, real tmux and a fake agent ([spec §18.1](../aispecs/spec_technical.md#181-strategy)).
 
-The process tests (markers `tmux` and `slow`) mostly wait for launchers running as real processes, so the full run uses more workers than cores (`-n 16`) and `--dist worksteal` to spread the long tests; a single file runs quickly without `-n`. For speed, the tests set `KANKAN_SCREEN_POLL=0.5`, which makes launchers read the screen every 0.5 s instead of every second (values from 0.05 to 1 are accepted, anything else is ignored); `tests/test_e2e.py::test_card_goes_from_backlog_to_done` unsets it to keep one flow at the real pace. In the pytest process `os.fsync` does nothing, and each test copies one session-wide template Git repository instead of creating its own.
+The process tests (marker `tmux`, and the `slow` tests other than the mypy check) mostly wait for launchers running as real processes, so the full run uses more workers than cores (`-n 16`) and `--dist worksteal` to spread the long tests; a single file runs quickly without `-n`. For speed, the tests set `KANKAN_SCREEN_POLL=0.5`, which makes launchers read the screen every 0.5 s instead of every second (values from 0.05 to 1 are accepted, anything else is ignored); `tests/test_e2e.py::test_card_goes_from_backlog_to_done` unsets it to keep one flow at the real pace. In the pytest process `os.fsync` does nothing, and each test copies one session-wide template Git repository instead of creating its own.
 
 Every Trello read goes through the board reader (`kankan/boardreader.py`); `tests/test_static_reads.py` fails when another module calls a read method of `TrelloClient`. Tests change the fake board directly, which sets no write mark, so an autouse fixture sets `KANKAN_TEST_NO_CACHE=1` (every polling read live) and `KANKAN_TEST_READS=1` (each launcher logs a `poll_done` audit entry when a poll completes; wait for those, not for Trello request counts, which another process's shared read may answer). Tests of the cache itself unset `KANKAN_TEST_NO_CACHE`; tests of comment order set `FakeTrello.shuffled_comment_ids` so that comment IDs of one second come out of creation order, as on Trello.
 
@@ -150,3 +151,15 @@ The fake Trello server's `delay` fault (`fake.inject(method, path_regex, "delay"
 Members of the pool are started by the router, not by the test, so they cannot get a scenario through `FAKE_AGENT_SCENARIO` on their session: the fake agent reads `<FAKE_AGENT_SCENARIO_DIR>/<KANKAN_SEAT>.json` when that variable is set, and tests set it on the private tmux server's global environment (`tmux set-environment -g`). Any test calling the CLI or `agents_cmd` must set `KANKAN_TMUX_SOCKET` to the private server, or the sessions land on your own tmux server; when every session may close (a stop), keep a placeholder session so the server keeps the test's environment.
 
 The fake agent, when started with `--settings` naming a status line command (kankan's prompt cache reporter for Claude), runs it before and after each step as Claude Code does, with `prompt_cache.expires_at` set to now plus the scenario's `cache_seconds` (default 3600; `null` reports no cache). Tests make agents cold within seconds with a small `cache_seconds`, or with a small `prompt_cache.lifetime_minutes` (a float) in the adapter overrides for estimated expiries. The router's routing rounds log `poll_done` with kind `route` under `KANKAN_TEST_READS=1`.
+
+## 7. Type annotations
+
+Conventions for annotating kankan's Python code. They prevail over any skill or general guide about Python typing.
+
+- **Target Python 3.10**, the project's minimum. Modules use `from __future__ import annotations` and write unions as `X | None`. Never use PEP 695 syntax (`type X = ...`, `def f[T]`, `class C[T]`): it is a `SyntaxError` on 3.10 and would break kankan at import; use `TypeAlias` and `TypeVar` where needed.
+- **Standard library only**: no pydantic, `typing_extensions` or other typing libraries in code under `kankan/`.
+- **What to annotate**: every function signature, parameters and return type, public or not, and the class attributes assigned in `__init__`. Annotate variables only where a type checker asks for it. Use parameterised collections (`list[str]`, `dict[str, Any]`), never bare `list` or `dict`.
+- **Keep annotations plain**: use `Any`, or a small `TypedDict` where JSON from Trello or the output of a subprocess enters the program. No elaborate generics, `TypeVar` machinery or `Protocol` classes unless a concrete type error cannot be fixed otherwise (for example a `Protocol` for the part of `TrelloClient` that the tests' fake Trello server also implements). The code is synchronous: no async or database patterns.
+- **Narrow, do not silence**: narrow types with `if x is None: raise ...` or an early return. Never write a bare `# type: ignore`: write `# type: ignore[error-code]  # reason`, and prefer fixing the code.
+- **Annotations never change behaviour**: a commit that only adds annotations changes no logic, and the tests pass unchanged. A real bug found while annotating is fixed in a separate commit with a test; that commit changes the installed program, so it increments [`kankan/VERSION`](../kankan/VERSION) (see [`AGENTS.md`](../AGENTS.md)).
+- **Run `.venv/bin/mypy`** before committing. The settings in `pyproject.toml` apply to all of `kankan/` and target Python 3.10. Mypy requires complete function annotations, reports implicit optional parameters, `Any` returned from a concretely typed function, and unused ignores. The default check excludes `tests/`. `tests/test_typecheck.py` runs mypy with pytest's Python interpreter, so the full test suite enforces the check, including when `kankan verify` runs that suite. See [technical §18.1](../aispecs/spec_technical.md#181-strategy).

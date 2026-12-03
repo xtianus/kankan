@@ -12,17 +12,20 @@ import signal
 import subprocess
 import time
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Dict, List, NoReturn, Optional, Set, Tuple
 
+from kankan.boardconfig import CheckRequest
 from kankan.boardreader import LIVE, max_age
 from kankan import boardconfig, boardsettings, cards, cardsections_feedback, clock, labels, messages, model_catalog, modelcheck, procutil, seats, workflow
 from kankan.adapters import Adapter, Classification, ModelEffort, classify, load_adapter, start_command
-from kankan.config import check_lists, check_registry
+from kankan.config import Config, check_lists, check_registry
 from kankan.errors import KankanError, Status
+from kankan.modelcheck import CheckResult
 from kankan.project import Project
 from kankan.seats import Lease
-from kankan.seatstate import load_state, update_state
+from kankan.seatstate import SeatState, load_state, update_state
 from kankan.tmux import Tmux, session_name
+from kankan.trello import Snapshot
 
 STATES = ("starting", "idle", "working", "waiting_human", "limited", "suspending", "closing", "stopping")
 
@@ -54,59 +57,74 @@ def _supervisor_pid() -> Optional[int]:
 
 
 class Launcher:
-    PLANNED_RESTART_STATES = ('idle',)  # states in which a changed pair gets a fresh CLI version for a restart
+    PLANNED_RESTART_STATES: tuple[str, ...] = ('idle',)  # states in which a changed pair gets a fresh CLI version for a restart
+    next_comment_poll: float  # set by forward.step (read with a default until then)
 
-    def __init__(self, project: Project, adapter: Adapter, tmux: Tmux, agent_type: str, seat: Optional[str] = None):
-        self.project = project
-        self.adapter = adapter
-        self.tmux = tmux
-        self.type = agent_type
-        self.wanted_seat = seat
+    def __init__(self, project: Project, adapter: Adapter, tmux: Tmux, agent_type: str, seat: Optional[str] = None) -> None:
+        self.project: Project = project
+        self.adapter: Adapter = adapter
+        self.tmux: Tmux = tmux
+        self.type: str = agent_type
+        self.wanted_seat: Optional[str] = seat
         self.lease: Optional[Lease] = None
         self.agent: Optional[subprocess.Popen] = None
         self.pane: Optional[str] = os.environ.get("TMUX_PANE")
         self.session: Optional[str] = None
-        self.state = "starting"
+        self.state: str = "starting"
         self.prev_state: Optional[str] = None
-        self.task: Optional[dict] = None
-        self.pending_writes: list = []  # texts to paste, in order, for the current assignment
-        self.next_tick = 0.0
-        self.next_board_check = 0.0
+        self.task: Optional[dict[str, Any]] = None
+        self.pending_writes: list[Any] = []  # texts to paste, in order, for the current assignment
+        self.next_tick: float = 0.0
+        self.next_board_check: float = 0.0
         self.ready_since: Optional[float] = None
         self.unknown_since: Optional[float] = None
-        self.inactivity_reported = False
+        self.inactivity_reported: bool = False
         self.known_answered: Optional[str] = None
-        self.trust_warned = False
-        self.stop_after_task = False
-        self.idle_since = clock.monotonic()
+        self.trust_warned: bool = False
+        self.stop_after_task: bool = False
+        self.idle_since: float = clock.monotonic()
         self.resume_label: Optional[str] = None
-        self.last_screen = ""
-        self.next_lease_check = 0.0
-        self.adapters = {}
-        self.versions = {}
-        self.version_due = {}
-        self.version_known = set()
-        self.catalogs = {}
-        self.probes = {}
-        self.restart = None
-        self.running_pair = None
-        self.spawning_pair = None
-        self.start_deadline = None
-        self.unsafe = False
-        self.assignment_version_pair = None
-        self.prepared = None  # claimed task whose activation has not succeeded yet (keeps its pinned pair)
-        self.next_activation = 0.0
-        self.next_flush = 0.0
-        self.exit_now = False
-        self.refresh_error = None
-        self.recorded_checks = {}
+        self.last_screen: str = ""
+        self.next_lease_check: float = 0.0
+        self.adapters: dict[Any, Any] = {}
+        self.versions: dict[Any, Any] = {}
+        self.version_due: dict[Any, Any] = {}
+        self.version_known: set[Any] = set()
+        self.catalogs: dict[Any, Any] = {}
+        self.probes: dict[Any, Any] = {}
+        self.restart: Optional[Dict[str, Any]] = None  # the phases of a planned restart (``restart_step``)
+        self.running_pair: Optional[ModelEffort] = None
+        self.spawning_pair: Optional[ModelEffort] = None
+        self.start_deadline: Optional[float] = None
+        self.unsafe: bool = False
+        self.assignment_version_pair: Optional[Tuple[Tuple[str, str, str], ...]] = None
+        self.prepared: Optional[dict[str, Any]] = None  # claimed task whose activation has not succeeded yet (keeps its pinned pair)
+        self.next_activation: float = 0.0
+        self.next_flush: float = 0.0
+        self.exit_now: bool = False
+        self.refresh_error: Optional[tuple[Status, str]] = None
+        self.recorded_checks: dict[Any, Any] = {}
 
     # ------------------------------------------------------------------ helpers
     @property
-    def cfg(self):
+    def cfg(self) -> Config:
         return self.project.cfg
 
-    def log(self, event: str, /, **fields) -> None:
+    @property
+    def held_lease(self) -> Lease:
+        """The seat's lease, held from start to shutdown."""
+        if self.lease is None:
+            raise KankanError(Status.INTERNAL_ERROR, messages.INTERNAL_STATE.format(what="the launcher holds no seat"))
+        return self.lease
+
+    @property
+    def held_task(self) -> Dict[str, Any]:
+        """The assigned task, in the states that have one."""
+        if self.task is None:
+            raise KankanError(Status.INTERNAL_ERROR, messages.INTERNAL_STATE.format(what="the launcher has no task"))
+        return self.task
+
+    def log(self, event: str, /, **fields: Any) -> None:
         self.project.log(event, seat=self.lease.seat if self.lease else None, **fields)
 
     def set_state(self, state: str) -> None:
@@ -114,7 +132,7 @@ class Launcher:
             self.log("launcher_state", old=self.state, new=state)
         self.state = state
         if self.lease:
-            update_state(self.project.paths, self.lease.seat, lambda s: setattr(s, "launcher_state", state))
+            update_state(self.project.paths, self.held_lease.seat, lambda s: setattr(s, "launcher_state", state))
 
     def screen(self) -> Classification:
         text = self.tmux.capture(self.pane) if self.pane else ""
@@ -150,14 +168,14 @@ class Launcher:
         self.project.reload_config()
         # A stale stop of a previous run is cleared before `starting` is published: a stop requested once the seat
         # shows `starting` must never be erased (`kankan seat stop <seat>` during startup).
-        update_state(self.project.paths, self.lease.seat, lambda s: setattr(s, "stop_requested", False))
+        update_state(self.project.paths, self.held_lease.seat, lambda s: setattr(s, "stop_requested", False))
         self.set_state('starting')
         if main_wts:
             self.log("main_checked_out", paths=[str(p) for p in main_wts])
         self._resume_block_journal()
         if self.pane:
             current = self.tmux.run(["display-message", "-p", "-t", self.pane, "#{session_name}"]).stdout.strip()
-            wanted = session_name("ai-", self.project.paths.project, self.lease.seat)
+            wanted = session_name("ai-", self.project.paths.project, self.held_lease.seat)
             if current != wanted:
                 if self.tmux.has_session(wanted):
                     owner = self.tmux.get_option(wanted, "@kankan_repo")
@@ -167,47 +185,49 @@ class Launcher:
             self.session = wanted
             self.tmux.set_option(wanted, "@kankan_repo", str(self.project.paths.repo))
         self._drop_interrupted_forward()
-        update_state(self.project.paths, self.lease.seat, lambda state: (
-            setattr(state, 'planned_restart', None), setattr(state, 'running_selection', None)))
+        def clear_restart(state: SeatState) -> None:
+            state.planned_restart = None
+            state.running_selection = None
+        update_state(self.project.paths, self.held_lease.seat, clear_restart)
         self.check_start_deadline = clock.monotonic() + self.adapter.model_check_timeout_seconds
         boardsettings.apply_read(self.project, boardsettings.from_snapshot(self.project, snap), boardsettings.adapters_for(self.project.paths))
         self.settings_step()
 
-    def acquire(self, pids: dict) -> Lease:
+    def acquire(self, pids: Dict[str, Optional[int]]) -> Lease:
         """Occupy the seat (hook: the Q&A launcher occupies its ``<type>-qa`` seat)."""
         return seats.acquire(self.project, self.type, self.wanted_seat, pids=pids, create=not seats.existing_only())
 
     def _resume_block_journal(self) -> None:
-        state = load_state(self.project.paths, self.lease.seat)
+        state = load_state(self.project.paths, self.held_lease.seat)
         if state.block_journal:
             try:
                 from kankan import integrate
-                integrate.resume_block(self.project, self.lease)
+                integrate.resume_block(self.project, self.held_lease)
             except KankanError as err:
                 self.log("block_resume_failed", error=err.message)
 
     def _drop_interrupted_forward(self) -> None:
         """A forward recorded as ``sending`` may have reached the agent: never send it twice (§14.3)."""
-        def drop(state):
+        def drop(state: SeatState) -> bool:
             if state.pending_forward and state.pending_forward.get("status") == "sending":
                 state.pending_forward = None
                 return True
             return False
-        if update_state(self.project.paths, self.lease.seat, drop):
+        if update_state(self.project.paths, self.held_lease.seat, drop):
             self.log("forward_dropped")
 
     def spawn_agent(self, pair: ModelEffort) -> None:
-        worktree = self.project.paths.seat_worktree(self.lease.seat)
-        seats.write_agent_file(self.project, self.lease.seat, self.lease.session, worktree)
+        worktree = self.project.paths.seat_worktree(self.held_lease.seat)
+        seats.write_agent_file(self.project, self.held_lease.seat, self.held_lease.session, worktree)
         env = dict(os.environ)
-        env.update(KANKAN_SEAT=self.lease.seat, KANKAN_SESSION=self.lease.session,
+        env.update(KANKAN_SEAT=self.held_lease.seat, KANKAN_SESSION=self.held_lease.session,
                    KANKAN_PROJECT=self.project.paths.project)
         from kankan.agents_cmd import agent_path
         env["PATH"] = agent_path(env.get("PATH", "/usr/bin:/bin"), self.project.paths)
         env.pop("KANKAN_SUPERVISOR_PID", None)
         launcher_pid = os.getpid()
 
-        def child_setup():
+        def child_setup() -> None:
             procutil.set_pdeathsig(signal.SIGKILL)
             if os.getppid() != launcher_pid:
                 os._exit(1)
@@ -224,23 +244,23 @@ class Launcher:
         self.ready_since = self.unknown_since = None
         self.known_answered = None
         self.inactivity_reported = False
-        seats.write_proc(self.project, self.lease.seat, agent=self.agent.pid)
+        seats.write_proc(self.project, self.held_lease.seat, agent=self.agent.pid)
         self.log("agent_started", pid=self.agent.pid, command=command)
 
-    def agent_command(self, pair: ModelEffort) -> list:
+    def agent_command(self, pair: ModelEffort) -> List[str]:
         """The agent's command line (hook: Q&A seats add the cache reporter's settings)."""
         return start_command(self.adapter, pair)
 
-    def own_children(self):
+    def own_children(self) -> Set[int]:
         objects = [self.agent, *(p.process for p in self.versions.values()), *(p.process for p in self.catalogs.values()),
                    *(p.process for _, p in self.probes.values())]
         return {p.pid for p in objects if p is not None} | modelcheck.poll_retired()
 
-    def own_roles(self):
+    def own_roles(self) -> Tuple[str, ...]:
         """The board-settings roles whose pairs this seat runs; the others never start a check or a restart."""
         return ('implementation', 'review')
 
-    def settings_step(self):
+    def settings_step(self) -> None:
         self.adapters = boardsettings.adapters_for(self.project.paths)
         self.adapter = self.adapters[self.type]
         requests = boardsettings.poll(self.project, self.adapters)
@@ -304,7 +324,7 @@ class Launcher:
         if state.pending:
             boardsettings.drain_actions(self.project)
 
-    def record_cached(self, request, result, now):
+    def record_cached(self, request: CheckRequest, result: CheckResult, now: float) -> None:
         """Record an unchanged cached result at most once per settings poll interval (each record takes the project lock)."""
         key = (request.role, request.agent_type, request.pair, request.revision)
         value = (result.status, result.version, result.message)
@@ -328,15 +348,15 @@ class Launcher:
             return
         self.refresh_error = None
 
-    def startup_roles(self):
+    def startup_roles(self) -> List[str]:
         """The roles whose pairs may start the agent, in order (hook): the held card's role, else both."""
         refs = workflow.card_refs(self.project)
-        held = [v.meta.get('phase') for v in refs.values() if v.meta.get('owner') == self.lease.seat and v.meta.get('phase') in ('impl', 'review')]
+        held = [v.meta.get('phase') for v in refs.values() if v.meta.get('owner') == self.held_lease.seat and v.meta.get('phase') in ('impl', 'review')]
         if held:
             return ['review' if 'review' in held else 'implementation']
         return ['implementation', 'review']
 
-    def startup_step(self, cls):
+    def startup_step(self, cls: Classification) -> None:
         if self.agent is None:
             roles = self.startup_roles()
             if self.type in self.version_known and self.type not in self.versions and self.type not in self.catalogs:
@@ -356,21 +376,26 @@ class Launcher:
         if cls.state == 'ready':
             self.agent_ready()
 
-    def agent_ready(self):
-        self.running_pair = self.spawning_pair
-        update_state(self.project.paths, self.lease.seat, lambda state: (
-            setattr(state, 'running_selection', self.running_pair.to_dict()), setattr(state, 'planned_restart', None)))
-        state = load_state(self.project.paths, self.lease.seat)
+    def agent_ready(self) -> None:
+        running = self.running_pair = self.spawning_pair
+        if running is None:  # set by spawn_agent before the agent can be ready
+            raise KankanError(Status.INTERNAL_ERROR, messages.INTERNAL_STATE.format(what="no agent was spawned"))
+
+        def record_running(state: SeatState) -> None:
+            state.running_selection = running.to_dict()
+            state.planned_restart = None
+        update_state(self.project.paths, self.held_lease.seat, record_running)
+        state = load_state(self.project.paths, self.held_lease.seat)
         for card_id, causes in state.label_causes.items():
             if causes.get(self.cfg.label_error, {}).get('cause') == 'startup':
                 try:
-                    labels.clear_label(self.project, card_id, self.cfg.label_error, 'startup', self.lease.seat)
+                    labels.clear_label(self.project, card_id, self.cfg.label_error, 'startup', self.held_lease.seat)
                 except KankanError as err:
                     self.log("label_failed", error=err.message)
         self.set_state('idle')
         self.next_tick = 0.0
 
-    def failed_start(self, reason, survivors=None):
+    def failed_start(self, reason: str, survivors: Optional[List[int]] = None) -> NoReturn:
         if survivors:
             self.mark_unavailable(survivors)
         prepared = self.prepared
@@ -382,7 +407,7 @@ class Launcher:
                 if card:
                     text = messages.MODEL_START_FAILED.format(type=self.type, model=pair.model, effort=pair.effort, reason=reason)
                     if self.cfg.label_error not in card.label_ids:
-                        labels.set_label(self.project, card.id, self.cfg.label_error, 'startup', self.lease.seat,
+                        labels.set_label(self.project, card.id, self.cfg.label_error, 'startup', self.held_lease.seat,
                                          comment=text, op_id='startup-' + prepared['ref_oid'])
                     else:
                         self.project.trello.comment_once(card.id, text, 'startup-' + prepared['ref_oid'])
@@ -390,21 +415,26 @@ class Launcher:
                 self.log("label_failed", error=err.message)
         raise KankanError(Status.NEEDS_ACTION, messages.MODEL_START_UNAVAILABLE.format(reason=reason))
 
-    def begin_restart(self, prepared):
+    def begin_restart(self, prepared: Dict[str, Any]) -> None:
         self.prepared = prepared
-        self.restart = {'phase': 'exit', 'pid': self.agent.pid, 'start': procutil.start_time(self.agent.pid),
-                        'targets': procutil.agent_tree(self.agent.pid, procutil.start_time(self.agent.pid),
+        agent = self.agent
+        if agent is None:  # a restart replaces a running agent
+            raise KankanError(Status.INTERNAL_ERROR, messages.INTERNAL_STATE.format(what="no agent to restart"))
+        self.restart = {'phase': 'exit', 'pid': agent.pid, 'start': procutil.start_time(agent.pid),
+                        'targets': procutil.agent_tree(agent.pid, procutil.start_time(agent.pid),
                             keep=self.adapter.restart_keep, own=self.own_children())}
-        update_state(self.project.paths, self.lease.seat, lambda state: setattr(state, 'planned_restart', dict(prepared)))
+        update_state(self.project.paths, self.held_lease.seat, lambda state: setattr(state, 'planned_restart', dict(prepared)))
         self.set_state('starting')
 
-    def restart_step(self, cls):
-        restart = self.restart
+    def restart_step(self, cls: Classification) -> bool:
+        restart, agent, prepared = self.restart, self.agent, self.prepared
+        if restart is None or agent is None or prepared is None:  # set by begin_restart, then spawn_agent
+            raise KankanError(Status.INTERNAL_ERROR, messages.INTERNAL_STATE.format(what="no restart in progress"))
         now = clock.monotonic()
         if restart['phase'] == 'ready':
-            if self.agent.poll() is not None:
+            if agent.poll() is not None:
                 self.failed_start('replacement agent exited before readiness')
-            if now >= self.start_deadline:
+            if self.start_deadline is not None and now >= self.start_deadline:  # set by spawn_agent
                 self.failed_start('replacement agent did not become ready before its startup deadline')
             if cls.state == 'ready':
                 self.agent_ready()
@@ -412,7 +442,7 @@ class Launcher:
                 self.after_restart_ready(cls)
                 return True
             return False
-        if self.agent.poll() is None:
+        if agent.poll() is None:
             if restart['phase'] == 'exit':
                 if self.can_write(cls):
                     self.paste(self.adapter.exit_command)
@@ -442,7 +472,7 @@ class Launcher:
                 procutil._signal_all([pid for pid, _ in live], signal.SIGKILL)
                 restart.update(phase='cleanup_kill', deadline=now+2)
             return False
-        pair = ModelEffort(self.prepared['model'], self.prepared['effort'])
+        pair = ModelEffort(prepared['model'], prepared['effort'])
         self.log("agent_restart", old_pid=restart['pid'], ended=restart['ended'], model=pair.model, effort=pair.effort)
         self.spawn_agent(pair)
         restart['phase'] = 'ready'
@@ -453,7 +483,7 @@ class Launcher:
         self.activate(cls)  # a transient failure keeps self.prepared; idle() retries it
 
     def trust_allowed(self) -> bool:
-        worktree = os.path.realpath(self.project.paths.seat_worktree(self.lease.seat))
+        worktree = os.path.realpath(self.project.paths.seat_worktree(self.held_lease.seat))
         root = os.path.realpath(self.project.paths.worktree_root)
         return worktree.startswith(root + os.sep)
 
@@ -471,15 +501,15 @@ class Launcher:
         finally:
             self.shutdown()
 
-    def mark_unavailable(self, survivors):
+    def mark_unavailable(self, survivors: List[int]) -> None:
         from kankan.config import atomic_write_json
-        data = seats.read_proc(self.project, self.lease.seat) or {}
+        data = seats.read_proc(self.project, self.held_lease.seat) or {}
         # A survivor without a start time has exited: recording it would let pid reuse pass for it.
         entries = [{'pid': pid, 'start': start} for pid in set(survivors) if (start := procutil.start_time(pid)) is not None]
         if not entries:
             return
         data['unavailable'] = entries
-        atomic_write_json(self.project.paths.seats_dir / f'{self.lease.seat}.proc.json', data)
+        atomic_write_json(self.project.paths.seats_dir / f'{self.held_lease.seat}.proc.json', data)
         self.unsafe = True
 
     def shutdown(self) -> None:
@@ -501,11 +531,11 @@ class Launcher:
                 self.mark_unavailable(survivors)
             try:
                 self.set_state("stopped")
-                update_state(self.project.paths, self.lease.seat, lambda state: setattr(state, 'running_selection', None))
+                update_state(self.project.paths, self.held_lease.seat, lambda state: setattr(state, 'running_selection', None))
             except Exception:  # noqa: BLE001 - shutdown must release the seat flock
                 pass
-            seat, retained = self.lease.seat, self.unsafe
-            seats.release(self.project, self.lease, retain=retained)
+            seat, retained = self.held_lease.seat, self.unsafe
+            seats.release(self.project, self.held_lease, retain=retained)
             self.lease = None
             if not retained:
                 self.complete_removal(seat)
@@ -526,7 +556,7 @@ class Launcher:
     def removing_mode(self) -> Optional[str]:
         """The seat's removal mode, read again from ``config.json`` (another process writes it)."""
         try:
-            seat_cfg = self.project.reload_config().seats.get(self.lease.seat)
+            seat_cfg = self.project.reload_config().seats.get(self.held_lease.seat)
         except KankanError:
             return None
         return seat_cfg.removing if seat_cfg is not None else None
@@ -534,7 +564,7 @@ class Launcher:
     def drained(self) -> bool:
         """seat T§27.5: a seat being removed gracefully exits once it holds no card."""
         from kankan import seatremove
-        return self.removing_mode() == "graceful" and not seatremove.has_work(self.project, self.lease.seat)
+        return self.removing_mode() == "graceful" and not seatremove.has_work(self.project, self.held_lease.seat)
 
 
     def step(self) -> bool:
@@ -580,7 +610,7 @@ class Launcher:
             return False
         self.next_lease_check = now + self.cfg.poll_seconds
         try:
-            seats.verify_owner(self.project, self.lease.seat, self.lease.session)
+            seats.verify_owner(self.project, self.held_lease.seat, self.held_lease.session)
         except KankanError:
             self.log("lease_revoked")
             return True
@@ -590,7 +620,7 @@ class Launcher:
         if cls.state == "trust":
             if not self.trust_allowed():
                 if not self.trust_warned:
-                    self.log("trust_not_answered", worktree=str(self.project.paths.seat_worktree(self.lease.seat)))
+                    self.log("trust_not_answered", worktree=str(self.project.paths.seat_worktree(self.held_lease.seat)))
                     self.trust_warned = True
                 return True
             if self.quiet() and self.known_answered != "trust":
@@ -608,7 +638,7 @@ class Launcher:
         return False
 
     def stop_requested(self) -> bool:
-        return self.stop_after_task or load_state(self.project.paths, self.lease.seat).stop_requested
+        return self.stop_after_task or load_state(self.project.paths, self.held_lease.seat).stop_requested
 
     # ------------------------------------------------------------------ idle
     def idle(self, cls: Classification) -> bool:
@@ -637,7 +667,7 @@ class Launcher:
                 self.next_tick = now  # Check again after the nonblocking preparation completes.
                 return False
             try:
-                task = workflow.tick(self.project, self.lease, defer_assignment=True)
+                task = workflow.tick(self.project, self.held_lease, defer_assignment=True)
             finally:
                 poll_done(self, "board")
         except KankanError as err:
@@ -666,8 +696,10 @@ class Launcher:
     def activate(self, cls: Classification) -> None:
         """Activate ``self.prepared``, with the error handling of a tick (retry, exit on NOT_OWNER/CONFIG_ERROR)."""
         prepared = self.prepared
+        if prepared is None:  # called with a claimed task only
+            raise KankanError(Status.INTERNAL_ERROR, messages.INTERNAL_STATE.format(what="no claimed task to activate"))
         try:
-            task = workflow.activate_task(self.project, self.lease, prepared)
+            task = workflow.activate_task(self.project, self.held_lease, prepared)
         except KankanError as err:
             self.log("activation_failed", status=err.status.value, error=err.message)
             if err.status in (Status.CONFIG_ERROR, Status.NOT_OWNER):
@@ -683,22 +715,22 @@ class Launcher:
         elif self.stop_requested():
             self.release_on_stop(prepared)
 
-    def release_on_stop(self, prepared: Optional[dict]) -> None:
+    def release_on_stop(self, prepared: Optional[dict[str, Any]]) -> None:
         """A stop arrived before the prompt (hook): give back a fresh claim."""
         self.release_unsent(prepared)
 
-    def release_unsent(self, prepared: Optional[dict]) -> None:
+    def release_unsent(self, prepared: Optional[dict[str, Any]]) -> None:
         """A stop arrived before the prompt: give back a fresh, untouched claim (others stay held for a resume)."""
         self.prepared = None
         if not prepared:
             return
         try:
-            if workflow.release_unsent(self.project, self.lease, prepared):
+            if workflow.release_unsent(self.project, self.held_lease, prepared):
                 self.log("stop_yield", card=prepared.get('card'))
         except KankanError as err:
             self.log("stop_yield_failed", status=err.status.value, error=err.message)
 
-    def assign(self, task, cls):
+    def assign(self, task: Dict[str, Any], cls: Classification) -> None:
         self.task = task
         self.ready_since = None
         self.unknown_since = None
@@ -715,7 +747,7 @@ class Launcher:
             return
         stopping = self.stop_requested()
         try:
-            active = None if stopping else self.refresh_assignment(self.task)
+            active = None if stopping else self.refresh_assignment(self.held_task)
         except KankanError as err:
             self.log('assignment_recheck_failed', error=err.message)
             if err.status not in (Status.CONFIG_ERROR, Status.NOT_OWNER):
@@ -727,11 +759,11 @@ class Launcher:
             if stopping:
                 self.release_on_stop(self.task)
             task_id = self.task.get('id') if self.task else None
-            def cancel(state):
+            def cancel(state: SeatState) -> None:
                 if state.task and state.task.get('id') == task_id:
                     state.task = None
                     state.signal = None
-            update_state(self.project.paths, self.lease.seat, cancel)
+            update_state(self.project.paths, self.held_lease.seat, cancel)
             self.pending_writes = []
             self.task = None
             self.state = 'idle'
@@ -746,19 +778,19 @@ class Launcher:
         else:
             clock.sleep(1.0)
 
-    def refresh_assignment(self, task: dict) -> Optional[dict]:
+    def refresh_assignment(self, task: dict[str, Any]) -> Optional[dict[str, Any]]:
         """Revalidate an unsent assignment before each write (hook); None cancels it."""
-        return workflow.refresh_task(self.project, self.lease, task)
+        return workflow.refresh_task(self.project, self.held_lease, task)
 
     # ------------------------------------------------------------------ working
-    def take_signal(self) -> Optional[dict]:
-        def take(state):
+    def take_signal(self) -> Optional[dict[str, Any]]:
+        def take(state: SeatState) -> Optional[Dict[str, Any]]:
             sig = state.signal
             if sig is None:
                 return None
             state.signal = None
             return sig
-        sig = update_state(self.project.paths, self.lease.seat, take)
+        sig = update_state(self.project.paths, self.held_lease.seat, take)
         if sig is None:
             return None
         if not self.task or sig.get("task_id") != self.task["id"]:
@@ -804,7 +836,7 @@ class Launcher:
         if self.ready_since and now - self.ready_since >= limit:
             message = messages.NO_SIGNAL
         elif self.unknown_since and now - self.unknown_since >= limit:
-            message = messages.UNKNOWN_SCREEN.format(seat=self.lease.seat)
+            message = messages.UNKNOWN_SCREEN.format(seat=self.held_lease.seat)
         if message:
             self.report_inactivity(message)
 
@@ -812,33 +844,33 @@ class Launcher:
         """The agent stopped without a signal or shows an unknown screen (hook): ``Error`` once per task."""
         self.inactivity_reported = True
         try:
-            labels.set_label(self.project, self.task["card"], self.cfg.label_error, "inactivity", self.lease.seat,
-                             comment=message, op_id=f"inactive-{self.task['id']}")
+            labels.set_label(self.project, self.held_task["card"], self.cfg.label_error, "inactivity", self.held_lease.seat,
+                             comment=message, op_id=f"inactive-{self.held_task['id']}")
         except KankanError as err:
             self.log("label_failed", error=err.message)
 
     # suspension requests are recorded in seat state by HOLD/user-move detection
     def suspend_pending(self) -> bool:
-        return bool(load_state(self.project.paths, self.lease.seat).suspend_requested)
+        return bool(load_state(self.project.paths, self.held_lease.seat).suspend_requested)
 
     def clear_suspend_request(self) -> None:
         """The request was pasted: remember its cause on the task (yield reads it) and clear it."""
-        def clear(state):
+        def clear(state: SeatState) -> None:
             reason = (state.suspend_requested or {}).get("reason")
             if state.task is not None and reason:
                 state.task["suspend_cause"] = reason
             state.suspend_requested = None
-        update_state(self.project.paths, self.lease.seat, clear)
+        update_state(self.project.paths, self.held_lease.seat, clear)
 
     def request_suspend(self, reason: str) -> None:
         if self.state not in ("working", "limited", "waiting_human"):
             return
         task_id = self.task["id"] if self.task else None
 
-        def mark(state):
+        def mark(state: SeatState) -> None:
             if not state.suspend_requested:
                 state.suspend_requested = {"task_id": task_id, "reason": reason}
-        update_state(self.project.paths, self.lease.seat, mark)
+        update_state(self.project.paths, self.held_lease.seat, mark)
         self.log("suspend_requested", reason=reason)
 
     # ------------------------------------------------------------------ board checks while busy
@@ -871,18 +903,18 @@ class Launcher:
         except KankanError as err:
             self.log("sections_action_failed", error=err.message)
 
-    def check_user_move(self, snap) -> None:
+    def check_user_move(self, snap: Snapshot) -> None:
         """§14.6: an in-progress card moved out of the seat's lists, archived or deleted by the user."""
         from kankan.refstore import card_ref
-        value = self.project.refs.read(card_ref(self.task["card"]))
-        if value is None or value.meta.get("owner") != self.lease.seat:
+        value = self.project.refs.read(card_ref(self.held_task["card"]))
+        if value is None or value.meta.get("owner") != self.held_lease.seat:
             return
-        card = snap.cards.get(self.task["card"])
+        card = snap.cards.get(self.held_task["card"])
         meta = value.meta
         if card is not None and card.list_id in (meta.get("target_list"), meta.get("from_list")):
             return
         if card is None:
-            card = self.project.board.card(self.task["card"], max_age(self.cfg.poll_seconds))
+            card = self.project.board.card(self.held_task["card"], max_age(self.cfg.poll_seconds))
             if card is not None and not card.closed and card.list_id in (meta.get("target_list"), meta.get("from_list")):
                 return
         self.request_suspend("user_moved")
@@ -894,7 +926,7 @@ class Launcher:
         self.log("registry_lost")
         if self.task:
             try:
-                self.project.trello.add_comment(self.task["card"], messages.REGISTRY_LOST.format(seat=self.lease.seat),
+                self.project.trello.add_comment(self.task["card"], messages.REGISTRY_LOST.format(seat=self.held_lease.seat),
                                                 f"registry-lost-{self.task['id']}")
             except KankanError as err:
                 self.log("comment_failed", error=err.message)
@@ -912,7 +944,7 @@ class Launcher:
             if self.task and cls.resume_at is not None:
                 try:
                     self.resume_label = labels.resume_label(self.project, cls.resume_at)
-                    labels.set_label(self.project, self.task["card"], self.resume_label, "limit", self.lease.seat)
+                    labels.set_label(self.project, self.task["card"], self.resume_label, "limit", self.held_lease.seat)
                 except KankanError as err:
                     self.log("label_failed", error=err.message)
         elif cls.state in ("working", "ready") and self.state == "limited":
@@ -920,7 +952,7 @@ class Launcher:
             self.set_state(self.prev_state or "working")
             if self.task and self.resume_label:
                 try:
-                    labels.clear_label(self.project, self.task["card"], self.resume_label, "limit", self.lease.seat)
+                    labels.clear_label(self.project, self.task["card"], self.resume_label, "limit", self.held_lease.seat)
                 except KankanError as err:
                     self.log("label_failed", error=err.message)
             self.resume_label = None
@@ -944,14 +976,14 @@ class Launcher:
     # ------------------------------------------------------------------ closing
     def closing(self, cls: Classification) -> None:
         if self.task is not None:
-            def clear(state):
+            def clear(state: SeatState) -> None:
                 state.task = None
                 state.pending_forward = None
                 state.suspend_requested = None
-            update_state(self.project.paths, self.lease.seat, clear)
+            update_state(self.project.paths, self.held_lease.seat, clear)
             self.task = None
             try:
-                cards.converge(self.project, self.lease)
+                cards.converge(self.project, self.held_lease)
             except KankanError as err:
                 self.log("converge_failed", error=err.message)
         if cls.state in ("ready", "unknown") or clock.monotonic() - self.closing_since > 60:
@@ -960,7 +992,7 @@ class Launcher:
             self.set_state("idle")
 
 
-def poll_done(launcher, kind: str) -> None:
+def poll_done(launcher: Launcher, kind: str) -> None:
     """Test hook (``KANKAN_TEST_READS=1``): an audit entry when one of the launcher's polls completed, so tests wait
     for polls instead of counting Trello requests, which another process's shared read may answer (board reader
     technical §28.10)."""

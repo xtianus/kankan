@@ -7,7 +7,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional, Tuple, Union
 
 from kankan.boardreader import LIVE
 from kankan import attachments, cards, cardsections, messages, notify, qa, qapool, worktrees
@@ -19,7 +19,7 @@ from kankan.project import Project
 from kankan.refstore import RefValue, card_ref
 from kankan.seats import AgentEnv, Lease, seat_type, verify_owner
 from kankan.seatstate import SeatState, load_state, update_state
-from kankan.trello import Comment
+from kankan.trello import Card, Comment
 
 QA_PHASES = (Phase.QA.value,)
 _MENTIONS = re.compile(r"\n\n@\S+(?: @\S+)*$")
@@ -39,13 +39,13 @@ class AgentContext:
         return self.project.paths.seat_worktree(self.seat)
 
     @property
-    def task(self) -> dict:
+    def task(self) -> dict[str, Any]:
         if not self.state.task:
             raise KankanError(Status.NO_WORK, "no task is assigned to this seat")
         return self.state.task
 
 
-def context(cwd=None) -> AgentContext:
+def context(cwd: Optional[Union[str, Path]] = None) -> AgentContext:
     seat, session, _ = AgentEnv.from_environ(cwd)
     _check_code(cwd, seat, session)
     project = Project.open(cwd or os.getcwd())
@@ -54,7 +54,7 @@ def context(cwd=None) -> AgentContext:
     return AgentContext(project, seat, session, load_state(project.paths, seat), lease)
 
 
-def _check_code(cwd, seat: str, session: str) -> None:
+def _check_code(cwd: Optional[Union[str, Path]], seat: str, session: str) -> None:
     """Refuse when this command runs different kankan code than the seat's launcher (an upgrade or an edit since,
     or another copy of kankan): the hash compares, the versions and package directories explain."""
     from kankan.build import identity
@@ -65,7 +65,7 @@ def _check_code(cwd, seat: str, session: str) -> None:
         return
     theirs = {"code": recorded, "version": data.get("version") or "?", "package": data.get("package") or "?"}
 
-    def side(info: dict) -> str:
+    def side(info: dict[str, Any]) -> str:
         text = messages.CODE_SIDE.format(**info)
         return text + f" (code {info['code']})" if theirs["version"] == mine["version"] else text
     raise KankanError(Status.CONFIG_ERROR, messages.CODE_MISMATCH.format(seat=seat, launcher=side(theirs),
@@ -77,12 +77,12 @@ def _card_ref(ctx: AgentContext) -> Optional[RefValue]:
     return ctx.project.refs.read(card_ref(ctx.task["card"]))
 
 
-def _owns(ctx: AgentContext, value: Optional[RefValue], phases) -> bool:
+def _owns(ctx: AgentContext, value: Optional[RefValue], phases: Tuple[str, ...]) -> bool:
     """The ownership rule of the agent commands: the card ref exists, names this seat and is in ``phases``."""
     return value is not None and value.meta.get("owner") == ctx.seat and value.meta.get("phase") in phases
 
 
-def _phases(ctx: AgentContext):
+def _phases(ctx: AgentContext) -> Tuple[str, ...]:
     """The phases a command of the current task may hold: ``qa`` for a Q&A task, else impl/review."""
     return QA_PHASES if ctx.task.get("kind") == "qa" else cards.OWNED_PHASES
 
@@ -104,20 +104,20 @@ def _qa_owns(ctx: AgentContext, value: Optional[RefValue]) -> bool:
     return not ctx.task.get("ended") and qa.ours(value, ctx.seat, ctx.task.get("conversation"))
 
 
-def _own_ref(ctx: AgentContext, phases) -> RefValue:
+def _own_ref(ctx: AgentContext, phases: Tuple[str, ...]) -> RefValue:
     """The task's card ref when this seat holds it in ``phases``. With ``QA_PHASES`` (a Q&A task) every failure,
     an ended task included, is ``not_owner`` (questions F§22.4.2); otherwise ``ineligible``."""
     value = _card_ref(ctx)
     if phases == QA_PHASES:
-        if not _qa_owns(ctx, value):
+        if value is None or not _qa_owns(ctx, value):
             raise _qa_ended(ctx)
         return value
-    if not _owns(ctx, value, phases):
+    if value is None or not _owns(ctx, value, phases):
         raise KankanError(Status.INELIGIBLE, messages.NOT_HELD, {"phase": value.meta.get("phase") if value else None})
     return value
 
 
-def _hold(ctx: AgentContext, phases) -> attachments.Hold:
+def _hold(ctx: AgentContext, phases: Tuple[str, ...]) -> attachments.Hold:
     """``_owns`` for ``attachments.for_task``, without raising: ``OTHER`` also when the ref cannot be read."""
     try:
         value = _card_ref(ctx)
@@ -129,7 +129,7 @@ def _hold(ctx: AgentContext, phases) -> attachments.Hold:
     return attachments.Hold.HELD if held else attachments.Hold.OTHER
 
 
-def _thread(project, comments: List[Comment], new: Optional[set] = None) -> List[dict]:
+def _thread(project: Project, comments: List[Comment], new: Optional[set[Any]] = None) -> List[dict[str, Any]]:
     """The ``comments`` field of ``task``, oldest first: ``role`` is ``agent`` for kankan's Q&A answers and
     handoff summaries, ``kankan`` for its other comments, ``user`` for board members; comments by people outside
     the board are omitted. With ``new`` (a Q&A task) each entry gets ``new``."""
@@ -143,7 +143,7 @@ def _thread(project, comments: List[Comment], new: Optional[set] = None) -> List
             role = "user"
         else:
             continue
-        entry = {"id": comment.id, "author": comment.username, "date": comment.date, "text": comment.text,
+        entry: dict[str, Any] = {"id": comment.id, "author": comment.username, "date": comment.date, "text": comment.text,
                  "role": role}
         if new is not None:
             entry["new"] = comment.id in new
@@ -164,7 +164,7 @@ def _summary(chunks: List[Comment]) -> str:
     return "\n\n".join(bodies)
 
 
-def _handoff(project, meta: dict, comments: List[Comment]) -> Optional[str]:
+def _handoff(project: Project, meta: dict[str, Any], comments: List[Comment]) -> Optional[str]:
     """The handoff summary of an implementation task (questions T§22.5, T§22.7): the comments listed in the ref's
     ``handoff`` field; otherwise the latest summary kankan posted (every chunk of it); otherwise None."""
     by_id = {comment.id: comment for comment in comments}
@@ -185,11 +185,11 @@ def _handoff(project, meta: dict, comments: List[Comment]) -> Optional[str]:
     return _summary([comment for _, comment in group])
 
 
-def _qa_card(ctx: AgentContext):
+def _qa_card(ctx: AgentContext) -> Card:
     """One card read (C1) for a Q&A command: ``not_owner`` when the conversation is over (the card left ``Q&A``,
     was archived or deleted, or got ``HOLD``), even before the launcher's poll has deleted the ref."""
     card = ctx.project.board.card(ctx.task["card"], LIVE)
-    if qa.active_ended(ctx.project.cfg, card):
+    if card is None or qa.active_ended(ctx.project.cfg, card):
         raise _qa_ended(ctx)
     return card
 
@@ -219,7 +219,7 @@ def _discard_ended_files(ctx: AgentContext, short: str) -> None:
         project.log("qa_task_files_kept", card=ctx.task["card"], error=err.message)
 
 
-def _qa_task_data(ctx: AgentContext) -> dict:
+def _qa_task_data(ctx: AgentContext) -> dict[str, Any]:
     """``task`` of a Q&A task (questions F§22.4.1, T§22.5): ``new`` comes from ``turn.json``, so repeated calls in a turn
     agree. A conversation that ended, before, during or after the attachment download and the thread read, gives
     ``not_owner``; the card read last then also deletes the downloaded files (as ``Hold.GONE`` does) unless a newer
@@ -252,7 +252,7 @@ def _qa_task_data(ctx: AgentContext) -> dict:
     }
 
 
-def task(ctx: AgentContext) -> dict:
+def task(ctx: AgentContext) -> dict[str, Any]:
     current = ctx.task
     if current.get("kind") == "qa":
         return _qa_task_data(ctx)
@@ -284,7 +284,7 @@ def task(ctx: AgentContext) -> dict:
     }
 
 
-def note(ctx: AgentContext, text: str) -> dict:
+def note(ctx: AgentContext, text: str) -> dict[str, Any]:
     current = ctx.task
     _own_ref(ctx, _phases(ctx))
     if current.get("kind") == "qa":
@@ -294,21 +294,21 @@ def note(ctx: AgentContext, text: str) -> dict:
     return {"card": current["card"]}
 
 
-def signal(ctx: AgentContext, kind: str, payload: Optional[dict] = None) -> None:
+def signal(ctx: AgentContext, kind: str, payload: Optional[dict[str, Any]] = None) -> None:
     write_signal(ctx.project, ctx.seat, ctx.task["id"], kind, payload)
 
 
-def write_signal(project, seat: str, task_id: str, kind: str, payload: Optional[dict] = None) -> None:
+def write_signal(project: Project, seat: str, task_id: str, kind: str, payload: Optional[dict[str, Any]] = None) -> None:
     """Record the agent's signal for the launcher in the seat state. Q&A signals carry ``turn`` in ``payload``
     (questions T§22.5), so the launcher drops a signal of an older turn."""
-    def write(state):
+    def write(state: SeatState) -> None:
         state.signal = {"task_id": task_id, "kind": kind, "payload": payload or {}}
     update_state(project.paths, seat, write)
     turn = {"turn": payload["turn"]} if payload and payload.get("turn") else {}
     project.log("signal", seat=seat, task=task_id, kind=kind, **turn)
 
 
-def require_clean(worktree) -> None:
+def require_clean(worktree: Union[str, Path]) -> None:
     dirty = worktrees.dirty_files(worktree)
     if dirty:
         raise KankanError(Status.NEEDS_ACTION, "the worktree is not clean: commit or remove these files: "
@@ -322,7 +322,7 @@ def _converge_quietly(ctx: AgentContext) -> None:
         ctx.project.log("converge_failed", error=err.message)
 
 
-def done(ctx: AgentContext) -> dict:
+def done(ctx: AgentContext) -> dict[str, Any]:
     refuse_qa(ctx, "done")
     current = ctx.task
     if current["kind"] == "review":
@@ -358,7 +358,7 @@ def done(ctx: AgentContext) -> dict:
     return {"card": current["card"], "phase": phase, "branch": branch}
 
 
-def _trello_card(ctx: AgentContext):
+def _trello_card(ctx: AgentContext) -> Card:
     card = ctx.project.board.card(ctx.task["card"], LIVE)
     if card is None:
         from kankan.trello import Card
@@ -367,23 +367,23 @@ def _trello_card(ctx: AgentContext):
     return card
 
 
-def block(ctx: AgentContext, reason: str) -> dict:
+def block(ctx: AgentContext, reason: str) -> dict[str, Any]:
     from kankan import integrate
     return integrate.block(ctx, reason)
 
 
-def _yield_meta(project, value: RefValue, cause: str = "yield", current_list: Optional[str] = None) -> CardMeta:
+def _yield_meta(project: Project, value: RefValue, cause: str = "yield", current_list: Optional[str] = None) -> CardMeta:
     meta = CardMeta.from_dict(value.meta)
     if cause != "yield":
         return meta.evolve(phase=Phase.PARKED.value, owner=None, session=None, cause=cause, target_list=current_list)
     if value.meta.get("phase") == Phase.REVIEW.value:
-        phase, target, cause = implemented_destination(project.reload_config(), meta.implementer)
-        return meta.evolve(phase=phase, owner=None, session=None, cause=cause, target_list=target)
+        phase, target, implemented_cause = implemented_destination(project.reload_config(), meta.implementer)
+        return meta.evolve(phase=phase, owner=None, session=None, cause=implemented_cause, target_list=target)
     return meta.evolve(phase=Phase.PARKED.value, owner=None, session=None, cause="yield",
                        target_list=project.cfg.backlog)
 
 
-def kankan_yield(project, lease: Lease, card, value: RefValue, cause: str = "yield") -> str:
+def kankan_yield(project: Project, lease: Lease, card: Optional[Card], value: RefValue, cause: str = "yield") -> str:
     """Give the card back (§10.3): impl → Backlog top, review → implementer's Implemented.
 
     With a user-move cause (§14.6) the ref is parked where the user put the card, without a move.
@@ -409,7 +409,7 @@ def kankan_yield(project, lease: Lease, card, value: RefValue, cause: str = "yie
     return new.phase
 
 
-def _qa_yield(ctx: AgentContext) -> dict:
+def _qa_yield(ctx: AgentContext) -> dict[str, Any]:
     """``yield`` in a Q&A task: end the conversation, the card stays in ``Q&A`` (questions F§22.4.2). On a task
     already marked ``ended`` it only signals; a ref gone or another conversation's otherwise is ``not_owner``."""
     current = ctx.task
@@ -421,14 +421,14 @@ def _qa_yield(ctx: AgentContext) -> dict:
     return {"card": current["card"], "phase": None}
 
 
-def yield_(ctx: AgentContext) -> dict:
+def yield_(ctx: AgentContext) -> dict[str, Any]:
     """Agent ``yield``: commit WIP first; idempotent after the transition happened."""
     current = ctx.task
     if current.get("kind") == "qa":
         return _qa_yield(ctx)
     value = _card_ref(ctx)
     meta = value.meta if value else {}
-    if not _owns(ctx, value, cards.OWNED_PHASES):
+    if value is None or not _owns(ctx, value, cards.OWNED_PHASES):
         if value is not None and meta.get("owner") is None and meta.get("phase") in (Phase.PARKED.value,
                                                                                      Phase.IMPLEMENTED.value):
             if worktrees.current_branch(ctx.worktree) is not None and not worktrees.dirty_files(ctx.worktree):
@@ -460,7 +460,7 @@ def _qa_turn(ctx: AgentContext, turn: Optional[str]) -> str:
 
 
 def _ask_or_fail(ctx: AgentContext, text: str, label_id: str, cause: str, template: str,
-                 turn: Optional[str] = None) -> dict:
+                 turn: Optional[str] = None) -> dict[str, Any]:
     """``ask`` or ``fail``. In a Q&A task (``fail`` only) the op-id and the signal carry the turn token and the
     comment cursor stays: the failed turn's inputs are delivered again with the follow-up (questions T§22.5)."""
     project = ctx.project
@@ -481,7 +481,7 @@ def _ask_or_fail(ctx: AgentContext, text: str, label_id: str, cause: str, templa
 
 
 def _label_and_comment(ctx: AgentContext, text: str, label_id: str, cause: str, template: str,
-                       token: Optional[str]) -> dict:
+                       token: Optional[str]) -> dict[str, Any]:
     from kankan import clock
     project = ctx.project
     current = ctx.task
@@ -494,7 +494,7 @@ def _label_and_comment(ctx: AgentContext, text: str, label_id: str, cause: str, 
     op_id = f"{cause}-" + hashlib.sha1(key.encode()).hexdigest()[:16]
     comment = project.trello.comment_once(card_id, template.format(seat=ctx.seat, text=text) + mention, op_id)
 
-    def record(state):
+    def record(state: SeatState) -> None:
         state.label_causes.setdefault(card_id, {})[label_id] = {"cause": cause, "at": clock.iso(clock.now())}
         if not in_qa:
             state.comment_cursor[card_id] = comment.date or comment.id  # a comment point: its date (board reader T§28.3)
@@ -504,11 +504,11 @@ def _label_and_comment(ctx: AgentContext, text: str, label_id: str, cause: str, 
     return {"card": card_id, "comment": comment.id}
 
 
-def ask(ctx: AgentContext, question: str) -> dict:
+def ask(ctx: AgentContext, question: str) -> dict[str, Any]:
     refuse_qa(ctx, "ask")
     return _ask_or_fail(ctx, question, ctx.project.cfg.label_question, "ask", messages.ASK)
 
 
-def fail(ctx: AgentContext, reason: str, turn: Optional[str] = None) -> dict:
+def fail(ctx: AgentContext, reason: str, turn: Optional[str] = None) -> dict[str, Any]:
     """``fail``; in a Q&A task an optional ``turn`` refuses a delayed call of an older turn (``needs_action``)."""
     return _ask_or_fail(ctx, reason, ctx.project.cfg.label_error, "fail", messages.FAIL, turn)

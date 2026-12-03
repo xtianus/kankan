@@ -13,12 +13,12 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, BinaryIO, Iterable, Mapping, Optional, Sequence, TypedDict
 
 from kankan.adapters import Adapter, ModelEffort, expand
 from kankan.config import atomic_write_json, file_lock
 
-_RETIRED = []
+_RETIRED: list[subprocess.Popen[bytes]] = []
 
 
 @dataclass(frozen=True)
@@ -29,13 +29,19 @@ class CheckResult:
     retry_at: Optional[float] = None
 
 
-def cache_path():
+class _CheckCache(TypedDict, total=False):
+    results: dict[str, dict[str, Any]]
+    versions: dict[str, str]
+    version_observed: dict[str, int]
+
+
+def cache_path() -> Path:
     return Path.home() / '.cache/kankan/model-checks.json'
 
 
-def _read():
+def _read() -> _CheckCache:
     try:
-        data = json.loads(cache_path().read_text())
+        data: _CheckCache = json.loads(cache_path().read_text())
         if not isinstance(data, dict) or not isinstance(data.get('results', {}), dict) or not isinstance(data.get('versions', {}), dict):
             return {}
         observations = data.get('version_observed', {})
@@ -46,32 +52,35 @@ def _read():
         return {}
 
 
-def _version_key(adapter):
+def _version_key(adapter: Adapter) -> str:
     return hashlib.sha256(json.dumps([adapter.type, adapter.version_command]).encode()).hexdigest()
 
 
-def _version(adapter):
+def _version(adapter: Adapter) -> str:
     versions = _read().get('versions', {})
-    return versions.get(_version_key(adapter), getattr(adapter, '_check_version', ''))
+    key = _version_key(adapter)
+    fallback: str = getattr(adapter, '_check_version', '')
+    return versions.get(key, fallback)
 
 
-def _key(adapter, pair, version):
+def _key(adapter: Adapter, pair: ModelEffort, version: str) -> str:
     return hashlib.sha256(json.dumps([adapter.type, version, pair.model, pair.effort]).encode()).hexdigest()
 
 
-def _store(*, version_entry=None, result_entry=None, observed_at=None):
+def _store(*, version_entry: tuple[str, str] | None = None, result_entry: tuple[str, CheckResult] | None = None,
+           observed_at: int | None = None) -> _CheckCache:
     target = cache_path()
     with file_lock(target.with_suffix('.lock'), what='model check cache lock'):
         data = _read()
         if version_entry:
-            key, value = version_entry
+            key, version = version_entry
             observed_at = time.time_ns() if observed_at is None else observed_at
             if observed_at >= data.get('version_observed', {}).get(key, 0):
-                data.setdefault('versions', {})[key] = value
+                data.setdefault('versions', {})[key] = version
                 data.setdefault('version_observed', {})[key] = observed_at
         if result_entry:
-            key, value = result_entry
-            data.setdefault('results', {})[key] = dataclasses.asdict(value)
+            key, result = result_entry
+            data.setdefault('results', {})[key] = dataclasses.asdict(result)
         atomic_write_json(target, data)
         return data
 
@@ -90,7 +99,7 @@ def cached(adapter: Adapter, pair: ModelEffort) -> Optional[CheckResult]:
         return None
 
 
-def _sanitize(text, secrets=()):
+def _sanitize(text: str, secrets: Iterable[str] = ()) -> str:
     for value in sorted(secrets, key=len, reverse=True):
         if len(value) >= 4:
             text = text.replace(value, "[redacted]")
@@ -102,7 +111,7 @@ def _sanitize(text, secrets=()):
     return '\n'.join(text.splitlines()[-8:])[-2000:]
 
 
-def _kill(process):
+def _kill(process: subprocess.Popen[bytes] | None) -> None:
     if process is not None and process.poll() is None:
         try:
             os.killpg(process.pid, signal.SIGKILL)
@@ -110,7 +119,7 @@ def _kill(process):
             pass
 
 
-def _retire(process):
+def _retire(process: subprocess.Popen[bytes] | None) -> None:
     if process is not None and process.poll() is None and process not in _RETIRED:
         _RETIRED.append(process)
 
@@ -122,18 +131,20 @@ def poll_retired() -> set[int]:
 
 
 class PolledCommand:
-    def __init__(self, argv, timeout, *, cwd=None, env=None, output_dir=None):
-        self.output = tempfile.TemporaryFile(dir=output_dir)
-        self.deadline = time.monotonic() + timeout
-        self.kill_deadline = None
-        self.timed_out = False
+    def __init__(self, argv: Sequence[str], timeout: float, *, cwd: str | os.PathLike[str] | None = None,
+                 env: Mapping[str, str] | None = None, output_dir: str | os.PathLike[str] | None = None) -> None:
+        self.output: BinaryIO = tempfile.TemporaryFile(dir=output_dir)
+        self.deadline: float = time.monotonic() + timeout
+        self.kill_deadline: float | None = None
+        self.timed_out: bool = False
+        self.process: subprocess.Popen[bytes] | None
         try:
             self.process = subprocess.Popen(argv, stdout=self.output, stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL, start_new_session=True, cwd=cwd, env=env)
         except OSError:
             self.process = None
 
-    def poll_exit(self):
+    def poll_exit(self) -> tuple[bool, int | None]:
         """No wait(), including after SIGKILL; hand off an unreapable child after a bounded grace."""
         code = self.process.poll() if self.process is not None else 1
         now = time.monotonic()
@@ -151,7 +162,7 @@ class PolledCommand:
         _retire(self.process)
         return True, None
 
-    def cancel_child(self):
+    def cancel_child(self) -> None:
         _kill(self.process)
         _retire(self.process)
         if not self.output.closed:
@@ -159,14 +170,14 @@ class PolledCommand:
 
 
 class PendingVersion(PolledCommand):
-    def __init__(self, adapter):
-        self.adapter = adapter
-        self.observed_at = time.time_ns()
-        self.result = None
-        self.done = False
+    def __init__(self, adapter: Adapter) -> None:
+        self.adapter: Adapter = adapter
+        self.observed_at: int = time.time_ns()
+        self.result: str | None = None
+        self.done: bool = False
         super().__init__(adapter.version_command, adapter.model_check_timeout_seconds)
 
-    def poll(self):
+    def poll(self) -> str | None:
         if self.done:
             return self.result
         finished, code = self.poll_exit()
@@ -182,7 +193,7 @@ class PendingVersion(PolledCommand):
         self.done = True
         return self.result
 
-    def cancel(self):
+    def cancel(self) -> None:
         self.cancel_child()
         self.done, self.result = True, ''
 
@@ -192,24 +203,25 @@ def start_version(adapter: Adapter) -> PendingVersion:
 
 
 class Completed:
-    def __init__(self, result):
-        self.result = result
-        self.process = None
+    def __init__(self, result: CheckResult) -> None:
+        self.result: CheckResult = result
+        self.process: None = None
 
-    def poll(self):
+    def poll(self) -> CheckResult:
         return self.result
 
-    def cancel(self):
+    def cancel(self) -> None:
         pass
 
 
 class Busy:
-    def __init__(self, adapter, pair):
-        self.adapter, self.pair = adapter, pair
-        self.deadline = time.monotonic() + adapter.model_check_timeout_seconds
-        self.process = None
+    def __init__(self, adapter: Adapter, pair: ModelEffort) -> None:
+        self.adapter: Adapter = adapter
+        self.pair: ModelEffort = pair
+        self.deadline: float = time.monotonic() + adapter.model_check_timeout_seconds
+        self.process: None = None
 
-    def poll(self):
+    def poll(self) -> CheckResult | None:
         result = cached(self.adapter, self.pair)
         if result and not (result.status == 'timeout' and result.retry_at and result.retry_at <= time.time()):
             return result
@@ -217,11 +229,11 @@ class Busy:
             return CheckResult('unchecked', _version(self.adapter), 'another model check did not finish')
         return None
 
-    def cancel(self):
+    def cancel(self) -> None:
         pass
 
 
-def _isolated_directory(prefix):
+def _isolated_directory(prefix: str) -> tempfile.TemporaryDirectory[str]:
     """Ignore inherited TMPDIR; reject repository and instruction-file ancestors explicitly."""
     for root in (Path('/tmp'), Path('/var/tmp')):
         root = root.resolve()
@@ -238,13 +250,16 @@ def _isolated_directory(prefix):
 
 
 class PendingCheck(PolledCommand):
-    def __init__(self, adapter, pair, version, lock_fd):
-        self.adapter, self.pair, self.version, self.lock_fd = adapter, pair, version, lock_fd
-        self.result = None
-        self.work = _isolated_directory('kankan-model-check-')
-        self.home = _isolated_directory('kankan-model-home-')
+    def __init__(self, adapter: Adapter, pair: ModelEffort, version: str, lock_fd: int) -> None:
+        self.adapter: Adapter = adapter
+        self.pair: ModelEffort = pair
+        self.version: str = version
+        self.lock_fd: int | None = lock_fd
+        self.result: CheckResult | None = None
+        self.work: tempfile.TemporaryDirectory[str] = _isolated_directory('kankan-model-check-')
+        self.home: tempfile.TemporaryDirectory[str] = _isolated_directory('kankan-model-home-')
         env = dict(os.environ)
-        self.secrets = set()
+        self.secrets: set[str] = set()
         if adapter.model_check_home:
             variable = adapter.model_check_home['env']
             source = Path(env.get(variable, str(Path.home()/'.codex')))
@@ -255,7 +270,7 @@ class PendingCheck(PolledCommand):
                     try:
                         raw = original.read_text()
                         self.secrets.add(raw.strip())
-                        def collect(value):
+                        def collect(value: object) -> None:
                             if isinstance(value, str):
                                 self.secrets.add(value)
                             elif isinstance(value, dict):
@@ -281,7 +296,7 @@ class PendingCheck(PolledCommand):
             self._finish(CheckResult('timeout', version, 'cannot run model check',
                                      retry_at=time.time()+adapter.model_check_retry_seconds))
 
-    def _cleanup(self):
+    def _cleanup(self) -> None:
         self.output.close()
         self.work.cleanup()
         self.home.cleanup()
@@ -289,7 +304,7 @@ class PendingCheck(PolledCommand):
             os.close(self.lock_fd)
             self.lock_fd = None
 
-    def _finish(self, result):
+    def _finish(self, result: CheckResult) -> CheckResult:
         self.result = result
         try:
             _store(result_entry=(_key(self.adapter, self.pair, self.version), result))
@@ -297,7 +312,7 @@ class PendingCheck(PolledCommand):
             self._cleanup()
         return result
 
-    def poll(self):
+    def poll(self) -> CheckResult | None:
         if self.result:
             return self.result
         finished, code = self.poll_exit()
@@ -310,7 +325,7 @@ class PendingCheck(PolledCommand):
         message = _sanitize(self.output.read().decode('utf-8', 'replace'), self.secrets)
         return self._finish(CheckResult('passed' if code == 0 else 'failed', self.version, '' if code == 0 else message))
 
-    def cancel(self):
+    def cancel(self) -> None:
         if self.result:
             return
         self.cancel_child()
@@ -318,7 +333,7 @@ class PendingCheck(PolledCommand):
         self.result = CheckResult('unchecked', self.version, 'canceled')
 
 
-def start(adapter: Adapter, pair: ModelEffort):
+def start(adapter: Adapter, pair: ModelEffort) -> Completed | Busy | PendingCheck | None:
     version = _version(adapter)
     if not version:
         return Completed(CheckResult('unchecked', '', 'CLI version is unavailable'))

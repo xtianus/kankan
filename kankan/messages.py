@@ -237,6 +237,8 @@ QA_SUSPEND = ("kankan: this Q&A conversation has ended (the card left Q&A, was a
               "Post nothing more and run `kankan yield --json`.")
 QA_NO_SIGNAL = ("kankan: agent stopped without a signal (no answer/handoff/fail/yield); it needs a look. "
                 "A new comment wakes it up.")
+# a state the code rules out was found (developer manual §7: narrowing an optional value)
+INTERNAL_STATE = "internal error: {what}"
 
 # card instructions F§23.4: a card refused for its agent headings
 SECTIONS_INVALID = ("kankan: this card is not started: {problems} (valid targets: {targets}; phases: implementation, review). "

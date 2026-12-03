@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Set
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple, cast
 
 from kankan.boardreader import LIVE
 from kankan import agents_cmd, auditlog, clock, gitutil, labels, messages, seats, worktrees
@@ -20,6 +21,12 @@ from kankan.errors import KankanError, Status
 from kankan.refstore import CARD_PREFIX, RefValue, card_ref, seat_ref
 from kankan.seatstate import load_state
 from kankan.trello import Card
+
+if TYPE_CHECKING:
+    from kankan.tmux import Tmux
+    from kankan.seats import Lease
+    from kankan.config import Config, Paths
+    from kankan.project import Project
 
 ACTOR = AdminActor("seat remove")
 
@@ -32,14 +39,14 @@ class Move:
     to: Optional[str]  # destination list; None for a closed card (row 8)
 
 
-def seat_lists(cfg, seat: str) -> Set[str]:
+def seat_lists(cfg: Config, seat: str) -> Set[str]:
     seat_cfg = cfg.seats.get(seat)
     if seat_cfg is None or seat_cfg.role == "qa":
         return set()
     return {lst for lst in (seat_cfg.in_progress, seat_cfg.implemented, seat_cfg.review) if lst}
 
 
-def removing_cfg(project, seat: str):
+def removing_cfg(project: Project, seat: str) -> Config:
     """The configuration as seen by the destinations: the removed seat marked as being removed."""
     cfg = project.reload_config()
     if seat in cfg.seats and not cfg.seats[seat].removing:
@@ -48,12 +55,11 @@ def removing_cfg(project, seat: str):
     return cfg
 
 
-def _row(meta: Optional[dict], card: Optional[Card], lists: Set[str], seat: str, own_implemented: Optional[str]) -> int:
+def _row(meta: Optional[dict[str, Any]], card: Optional[Card], lists: Set[str], seat: str, own_implemented: Optional[str]) -> int:
     """The first matching row of seat T§27.4.1 (row 8, a closed or deleted card, is checked first); 0: nothing to do."""
-    closed = card is None or card.closed
     if meta is not None:
         phase, owner, target = meta.get("phase"), meta.get("owner"), meta.get("target_list")
-        if closed:  # archived or deleted by the user: its claim must stop naming the seat or its lists
+        if card is None or card.closed:  # archived or deleted by the user: its claim must stop naming the seat or its lists
             tied = owner == seat or target in lists or meta.get("from_list") in lists
             return 8 if tied and phase != Phase.INTEGRATED.value else 0
         if phase == Phase.INTEGRATED.value:
@@ -72,21 +78,21 @@ def _row(meta: Optional[dict], card: Optional[Card], lists: Set[str], seat: str,
             return 6 if (card.list_id in lists or target in lists) else 0
         if phase == Phase.PARKED.value and meta.get("implementer") and card.list_id == own_implemented:
             return 6
-    if not closed and card.list_id in lists:
+    if card is not None and not card.closed and card.list_id in lists:
         return 7
     return 0
 
 
-def plan_moves(project, seat: str) -> List[Move]:
+def plan_moves(project: Project, seat: str) -> List[Move]:
     """seat T§27.4 step 1: the cards in the seat's lists, held by the seat, or on their way to its lists."""
     cfg = removing_cfg(project, seat)
     lists = seat_lists(cfg, seat)
     refs: Dict[str, RefValue] = {}
-    for ref, value in parse_refs(project).items():
-        if isinstance(value, KankanError):
+    for ref, parsed in parse_refs(project).items():
+        if isinstance(parsed, KankanError):
             raise KankanError(Status.NEEDS_ACTION, messages.SEAT_REMOVE_MALFORMED.format(
-                seat=seat, card=ref[len(CARD_PREFIX):], error=value.message), {"ref": ref})
-        refs[ref[len(CARD_PREFIX):]] = value
+                seat=seat, card=ref[len(CARD_PREFIX):], error=parsed.message), {"ref": ref})
+        refs[ref[len(CARD_PREFIX):]] = parsed
     snap = project.board.snapshot(LIVE)
     for card_id, value in refs.items():  # before anything is changed: a claim missing a field stops the removal
         meta = value.meta
@@ -101,18 +107,19 @@ def plan_moves(project, seat: str) -> List[Move]:
         meta = value.meta
         if meta.get("owner") == seat or meta.get("target_list") in lists or meta.get("from_list") in lists:
             ids.add(card_id)
-    moves = []
+    moves: List[Move] = []
     for card_id in sorted(ids):
         card = snap.cards.get(card_id) or project.board.card(card_id, LIVE)
-        value = refs.get(card_id)
-        row, to = _classify(cfg, seat, lists, value, card)
+        claim = refs.get(card_id)
+        row, to = _classify(cfg, seat, lists, claim, card)
         if row:
-            moves.append(Move(card_id, (card.short if card else "") or (value.meta.get("short", "") if value else ""),
+            moves.append(Move(card_id, (card.short if card else "") or (claim.meta.get("short", "") if claim else ""),
                               row, to))
     return moves
 
 
-def _classify(cfg, seat: str, lists: Set[str], value: Optional[RefValue], card: Optional[Card]):
+def _classify(cfg: Config, seat: str, lists: Set[str], value: Optional[RefValue], card: Optional[Card]
+              ) -> Tuple[int, Optional[str]]:
     meta = value.meta if value is not None else None
     own_implemented = cfg.seats[seat].implemented if seat in cfg.seats else None
     row = _row(meta, card, lists, seat, own_implemented)
@@ -120,6 +127,10 @@ def _classify(cfg, seat: str, lists: Set[str], value: Optional[RefValue], card: 
         return row, cfg.done
     if row in (2, 7):
         return row, cfg.backlog
+    if meta is None:  # every other row comes from the claim
+        if row:
+            raise KankanError(Status.INTERNAL_ERROR, messages.INTERNAL_STATE.format(what=f"row {row} without a claim"))
+        return row, None
     if row in (3, 6):
         return row, implemented_destination(cfg, meta.get("implementer"))[1]
     if row in (4, 5):
@@ -127,7 +138,7 @@ def _classify(cfg, seat: str, lists: Set[str], value: Optional[RefValue], card: 
     return row, None
 
 
-def apply_move(project, seat: str, move: Move) -> Optional[Move]:
+def apply_move(project: Project, seat: str, move: Move) -> Optional[Move]:
     """Re-read the card and its ref under the project lock, re-classify, move; then comment and clear the labels
     the seat set. Returns the move done, None when nothing was left to do or the Trello move failed."""
     with project_lock(project.paths):
@@ -138,13 +149,17 @@ def apply_move(project, seat: str, move: Move) -> Optional[Move]:
         row, to = _classify(cfg, seat, lists, value, card)
         if not row:
             return None
-        if row == 1:
-            done = _close_integrated(project, seat, value, card)
-        elif row in (4, 5):
-            done = _complete_pending(project, value, card)
+        if row in (1, 4, 5):  # rows of an open card with a claim
+            if value is None or card is None:
+                raise KankanError(Status.INTERNAL_ERROR, messages.INTERNAL_STATE.format(what=f"row {row} without a claim or a card"))
+            done = _close_integrated(project, seat, value, card) if row == 1 else _complete_pending(project, value, card)
         elif row == 7 and value is None:
+            if card is None:  # row 7: an open card in the seat's lists
+                raise KankanError(Status.INTERNAL_ERROR, messages.INTERNAL_STATE.format(what="row 7 without a card"))
             done = _plain_move(project, card, cfg.backlog)
         else:
+            if value is None:  # rows 2, 3, 6, 8 come from the claim, and row 7 here has one
+                raise KankanError(Status.INTERNAL_ERROR, messages.INTERNAL_STATE.format(what=f"row {row} without a claim"))
             done = _transition(project, cfg, seat, row, value, card)
     if not done:
         return None
@@ -155,7 +170,7 @@ def apply_move(project, seat: str, move: Move) -> Optional[Move]:
     return result
 
 
-def _transition(project, cfg, seat: str, row: int, value: RefValue, card: Optional[Card]) -> bool:
+def _transition(project: Project, cfg: Config, seat: str, row: int, value: RefValue, card: Optional[Card]) -> bool:
     meta = CardMeta.from_dict(value.meta)
     if row == 8:
         new = meta.evolve(phase=Phase.PARKED.value, owner=None, session=None, cause="seat_removed", target_list=None)
@@ -174,7 +189,7 @@ def _transition(project, cfg, seat: str, row: int, value: RefValue, card: Option
     return result.moved or row == 8
 
 
-def _complete_pending(project, value: RefValue, card: Card) -> bool:
+def _complete_pending(project: Project, value: RefValue, card: Card) -> bool:
     meta = value.meta
     try:
         project.trello.move_card(card.id, meta["target_list"], pos="bottom" if meta.get("pos") == "bottom" else "top")
@@ -186,7 +201,7 @@ def _complete_pending(project, value: RefValue, card: Card) -> bool:
     return True
 
 
-def _close_integrated(project, seat: str, value: RefValue, card: Card) -> bool:
+def _close_integrated(project: Project, seat: str, value: RefValue, card: Card) -> bool:
     if card.list_id != project.cfg.done:
         try:
             project.trello.move_card(card.id, project.cfg.done)
@@ -199,7 +214,7 @@ def _close_integrated(project, seat: str, value: RefValue, card: Card) -> bool:
     return True
 
 
-def _plain_move(project, card: Card, target: str) -> bool:
+def _plain_move(project: Project, card: Card, target: str) -> bool:
     try:
         project.trello.move_card(card.id, target, pos="top")
     except KankanError as err:
@@ -208,22 +223,22 @@ def _plain_move(project, card: Card, target: str) -> bool:
     return True
 
 
-def _comment(project, cfg, seat: str, move: Move) -> None:
+def _comment(project: Project, cfg: Config, seat: str, move: Move) -> None:
     if move.row == 1:
         text = messages.SEAT_REMOVED_DONE.format(seat=seat)
     elif move.to == cfg.backlog and move.row in (2, 3, 6, 7):
         text = messages.SEAT_REMOVED_BACKLOG.format(seat=seat)
     elif move.row in (3, 6):
-        text = messages.SEAT_REMOVED_IMPLEMENTED.format(seat=seat, list=cfg.workflow_lists().get(move.to, move.to))
+        text = messages.SEAT_REMOVED_IMPLEMENTED.format(seat=seat, list=cfg.workflow_lists().get(move.to, move.to) if move.to is not None else None)
     else:
-        text = messages.SEAT_REMOVED_PENDING.format(seat=seat, list=cfg.workflow_lists().get(move.to, move.to))
+        text = messages.SEAT_REMOVED_PENDING.format(seat=seat, list=cfg.workflow_lists().get(move.to, move.to) if move.to is not None else None)
     try:
         project.trello.comment_once(move.card_id, text, f"seat-remove-{seat}-{move.card_id}")
     except KankanError as err:
         project.log("comment_failed", card=move.card_id, error=err.message)
 
 
-def _clear_seat_labels(project, seat: str, card_id: str) -> None:
+def _clear_seat_labels(project: Project, seat: str, card_id: str) -> None:
     causes = load_state(project.paths, seat).label_causes.get(card_id) or {}
     labels.clear_causes(project, seat, card_id, list(causes))
 
@@ -233,11 +248,11 @@ def _clear_seat_labels(project, seat: str, card_id: str) -> None:
 LOCK_WAIT_SECONDS = 600
 
 
-def _lock_path(paths, seat: str):
+def _lock_path(paths: Paths, seat: str) -> Path:
     return paths.seats_dir / f"{seat}.remove.lock"
 
 
-def _set_error(project, seat: str, error: Optional[str]) -> None:
+def _set_error(project: Project, seat: str, error: Optional[str]) -> None:
     with project_lock(project.paths):
         cfg = project.reload_config()
         if seat in cfg.seats and cfg.seats[seat].remove_error != error:
@@ -246,15 +261,15 @@ def _set_error(project, seat: str, error: Optional[str]) -> None:
             project.reload_config()
 
 
-def last_report(project, seat: str) -> Optional[dict]:
+def last_report(project: Project, seat: str) -> Optional[dict[str, Any]]:
     """The report of the latest completed removal of ``seat`` (log entry ``seat_removed``)."""
     for entry in reversed(auditlog.read(project.paths)):
         if entry.get("event") == "seat_removed" and entry.get("seat") == seat and entry.get("report"):
-            return entry["report"]
+            return cast("dict[str, Any]", entry["report"])
     return None
 
 
-def stop_seat(project, seat: str, *, kill_alive: bool) -> None:
+def stop_seat(project: Project, seat: str, *, kill_alive: bool) -> None:
     """Terminate the seat's processes and free it (as ``seat recover --kill``, without its comment), then mark its
     removal ``immediate`` under the same lock, so no launcher occupies it while the completion runs. A running
     seat is refused unless ``kill_alive``; survivors stop the removal before anything moves."""
@@ -271,7 +286,7 @@ def stop_seat(project, seat: str, *, kill_alive: bool) -> None:
             project.reload_config()
 
 
-def _kill(project, seat: str, state: str) -> None:
+def _kill(project: Project, seat: str, state: str) -> None:
     """Under the project lock: terminate the seat's recorded processes and delete its seat ref."""
     survivors = seats.recover_dead(project, seat, kill_alive=True)
     if survivors:
@@ -283,7 +298,7 @@ def _kill(project, seat: str, state: str) -> None:
     project.log("seat_remove_stopped", seat=seat, liveness=state)
 
 
-def drop_worktree(project, seat: str) -> List[str]:
+def drop_worktree(project: Project, seat: str) -> List[str]:
     """seat T§27.4 step 6: abort an unfinished merge, then remove the worktree with its uncommitted changes, before any
     card moves (no card branch stays checked out). Returns the discarded files."""
     path = project.paths.seat_worktree(seat)
@@ -300,7 +315,7 @@ def drop_worktree(project, seat: str) -> List[str]:
     return discarded
 
 
-def remaining_cards(project, seat: str) -> List[str]:
+def remaining_cards(project: Project, seat: str) -> List[str]:
     """Open cards still in the seat's lists, or refs still targeting them or moving from them (seat T§27.6 step 3)."""
     cfg = project.reload_config()
     lists = seat_lists(cfg, seat)
@@ -311,16 +326,17 @@ def remaining_cards(project, seat: str) -> List[str]:
     for value in parse_refs(project).values():
         if not isinstance(value, RefValue):
             continue
-        card = snap.cards.get(value.meta.get("card"))  # open cards only: a closed card's claim names no list
-        if card is None:
+        card_id = value.meta.get("card")
+        card = snap.cards.get(card_id) if card_id is not None else None  # open cards only: a closed card's claim names no list
+        if card_id is None or card is None:
             continue
         target = value.meta.get("target_list")
         if target in lists or (value.meta.get("from_list") in lists and card.list_id != target):
-            left.add(value.meta.get("short") or value.meta.get("card"))
+            left.add(value.meta.get("short") or card_id)
     return sorted(left)
 
 
-def _sweep_labels(project, seat: str) -> None:
+def _sweep_labels(project: Project, seat: str) -> None:
     """Clear every label cause the seat still records, except on cards in ``Blocked`` and on closed cards."""
     causes = load_state(project.paths, seat).label_causes
     for card_id, by_label in list(causes.items()):
@@ -330,7 +346,7 @@ def _sweep_labels(project, seat: str) -> None:
         labels.clear_causes(project, seat, card_id, list(by_label))
 
 
-def _forget_seat(project, seat: str) -> None:
+def _forget_seat(project: Project, seat: str) -> None:
     """The last steps: reset the seat's state and proc files (lock files stay), then delete the entry."""
     for name in (f"{seat}.state.json", f"{seat}.proc.json"):
         try:
@@ -344,7 +360,7 @@ def _forget_seat(project, seat: str) -> None:
         project.reload_config()
 
 
-def complete(project, seat: str) -> dict:
+def complete(project: Project, seat: str) -> dict[str, Any]:
     """seat T§27.6: finish the removal of ``seat``; serialized by the removal lock, the entry deleted last."""
     with file_lock(_lock_path(project.paths, seat), timeout=LOCK_WAIT_SECONDS, what="seat removal lock"):
         cfg = project.reload_config()
@@ -361,7 +377,7 @@ def complete(project, seat: str) -> dict:
                               err.data) from err
 
 
-def _finish_block(project, seat: str) -> None:
+def _finish_block(project: Project, seat: str) -> None:
     """An interrupted ``block`` of the seat is finished first (its card goes to ``Blocked`` with its blocked
     worktree), so the card is not given to another agent while its branch is checked out there."""
     if load_state(project.paths, seat).block_journal is None:
@@ -377,12 +393,12 @@ def _finish_block(project, seat: str) -> None:
         seats.release(project, lease)
 
 
-def _pending_tasks(project, seat: str) -> List[dict]:
+def _pending_tasks(project: Project, seat: str) -> List[dict[str, Any]]:
     """The conversations of ``seat`` holding ``pending.json``: those of its own ``qa`` refs, and that of its
     persisted task (a handoff whose transition committed before a crash left a ``parked`` ref without owner). One
     task per conversation; another seat's conversation is never listed."""
     from kankan import qa, qa_answer
-    tasks: Dict[str, dict] = {}
+    tasks: Dict[str, dict[str, Any]] = {}
     for value in qa._owned(project, seat):
         meta = value.meta
         conversation = meta.get("conversation")
@@ -392,15 +408,15 @@ def _pending_tasks(project, seat: str) -> List[dict]:
     task = load_state(project.paths, seat).task
     if task and task.get("kind") == "qa" and task.get("card") and qa.valid_conversation(task.get("conversation")) \
             and task["conversation"] not in tasks:
-        value = project.refs.read(card_ref(task["card"]))
-        meta = value.meta if value is not None else {}
+        task_value = project.refs.read(card_ref(task["card"]))
+        meta = task_value.meta if task_value is not None else {}
         if not (meta.get("phase") == Phase.QA.value and meta.get("owner") != seat):  # never another seat's
             tasks[task["conversation"]] = dict(task)
     return [task for conversation, task in tasks.items()
             if qa_answer.read_pending(project.paths, conversation) is not None]
 
 
-def _pending_ended(project, seat: str, lease, task: dict) -> bool:
+def _pending_ended(project: Project, seat: str, lease: Lease, task: dict[str, Any]) -> bool:
     """After ``NOT_OWNER`` from a completion: True when the conversation is over (its card left ``Q&A``, was archived,
     deleted or got ``HOLD``, or its ref is gone or names another conversation), so ``end_admin`` ends it as without
     a pending operation. Raises ``NEEDS_ACTION`` when the lease was revoked meanwhile (``seat recover``)."""
@@ -416,7 +432,7 @@ def _pending_ended(project, seat: str, lease, task: dict) -> bool:
     return qa.active_ended(project.cfg, qa.card_state(project, task["card"]))
 
 
-def complete_qa_pending(project, seat: str) -> None:
+def complete_qa_pending(project: Project, seat: str) -> None:
     """seat T§27.6: complete the pending answer or handoff of each conversation of the stopped Q&A
     ``seat`` with a temporary administrative lease (``seats.occupy_admin``), without a signal, before the worktree
     is dropped and the conversations are ended. Called under the removal lock, never with the Q&A lifecycle lock or
@@ -443,7 +459,7 @@ def complete_qa_pending(project, seat: str) -> None:
         seats.release(project, lease)
 
 
-def _complete(project, seat: str, is_qa: bool) -> dict:
+def _complete(project: Project, seat: str, is_qa: bool) -> dict[str, Any]:
     worktree = project.paths.seat_worktree(seat)
     had_worktree = (worktree / ".git").exists()
     if not is_qa:
@@ -452,13 +468,13 @@ def _complete(project, seat: str, is_qa: bool) -> dict:
     if is_qa:
         complete_qa_pending(project, seat)  # before the worktree goes and the conversations end
     discarded = drop_worktree(project, seat)
-    moved: List[dict] = []
+    moved: List[dict[str, Any]] = []
     if is_qa:
         from kankan import qa
         with qa.lifecycle_lock(project.paths):
             qa.end_admin(project, seat)
             with project_lock(project.paths):
-                owned = [v.meta.get("short") or v.meta.get("card") for v in qa._owned(project, seat)]
+                owned: List[Any] = [v.meta.get("short") or v.meta.get("card") for v in qa._owned(project, seat)]
             if owned:
                 raise KankanError(Status.NEEDS_ACTION, messages.SEAT_REMOVE_QA_OWNED.format(
                     seat=seat, cards=", ".join(owned)), {"cards": owned})
@@ -489,7 +505,7 @@ def _complete(project, seat: str, is_qa: bool) -> dict:
 
 # ---------------------------------------------------------------------- autostart and stop record (seat T§27.7)
 
-def _lowered(args: str, cfg, seat: str) -> str:
+def _lowered(args: str, cfg: Config, seat: str) -> str:
     from kankan import qapool
     if qapool.is_member(seat):  # qapool T§29.2: a member never appears in the unit or the stop record
         return args.strip()
@@ -506,7 +522,7 @@ def _lowered(args: str, cfg, seat: str) -> str:
     return " ".join(parts)
 
 
-def adjust_autostart(project, seat: str, apply: bool = True) -> str:
+def adjust_autostart(project: Project, seat: str, apply: bool = True) -> str:
     """seat T§27.7: lower the unit's and the stop record's count for the seat's type to the seats left (``qa=`` dropped
     with the Q&A seat). Returns "unchanged", the unit's new arguments, "disabled" or "error: <message>"; with
     ``apply`` false nothing is written (the confirmation's preview)."""
@@ -542,13 +558,13 @@ def adjust_autostart(project, seat: str, apply: bool = True) -> str:
 
 # ---------------------------------------------------------------------- immediate removal (seat T§27.4)
 
-def _list_name(cfg, list_id: Optional[str]) -> str:
+def _list_name(cfg: Config, list_id: Optional[str]) -> str:
     if list_id is None:
         return "(stays where it is)"
     return cfg.workflow_lists().get(list_id, list_id)
 
 
-def _mark(project, seat: str, mode: str) -> bool:
+def _mark(project: Project, seat: str, mode: str) -> bool:
     """Record the removal mode; False when the seat was removed meanwhile (by another command or its launcher)."""
     with project_lock(project.paths):
         cfg = project.reload_config()
@@ -561,11 +577,11 @@ def _mark(project, seat: str, mode: str) -> bool:
     return True
 
 
-def _already_removed(project, seat: str) -> dict:
+def _already_removed(project: Project, seat: str) -> dict[str, Any]:
     return last_report(project, seat) or {"seat": seat}
 
 
-def describe(project, seat: str, moves: List[Move], discarded: List[str], autostart: str,
+def describe(project: Project, seat: str, moves: List[Move], discarded: List[str], autostart: str,
              conversation: Optional[str] = None, confirm_text: Optional[str] = None) -> str:
     """The plan shown before an immediate removal (seat F§27.3.2 steps 1–2)."""
     cfg = project.cfg
@@ -582,7 +598,7 @@ def describe(project, seat: str, moves: List[Move], discarded: List[str], autost
     return "\n".join(lines)
 
 
-def _plan(project, seat: str):
+def _plan(project: Project, seat: str) -> Tuple[List[Move], List[str], Optional[str]]:
     cfg = project.reload_config()
     is_qa = cfg.seats[seat].role == "qa"
     worktree = project.paths.seat_worktree(seat)
@@ -594,8 +610,8 @@ def _plan(project, seat: str):
     return plan_moves(project, seat), discarded, None
 
 
-def remove(project, seat: str, *, graceful: bool, confirm: Callable[[str], bool], say: Callable[[str], None],
-           tmux=None, poll: float = 1.0) -> dict:
+def remove(project: Project, seat: str, *, graceful: bool, confirm: Callable[[str], bool], say: Callable[[str], None],
+           tmux: Optional[Tmux] = None, poll: float = 1.0) -> Dict[str, Any]:
     """``kankan seat remove``: the single entry point (seat F§27.3, T§27.4–T§27.5)."""
     cfg = project.reload_config()
     if seat not in cfg.seats:
@@ -630,7 +646,7 @@ def remove(project, seat: str, *, graceful: bool, confirm: Callable[[str], bool]
     return _finish_immediate(project, seat, autostart)
 
 
-def _finish_immediate(project, seat: str, autostart: str) -> dict:
+def _finish_immediate(project: Project, seat: str, autostart: str) -> dict[str, Any]:
     stop_seat(project, seat, kill_alive=True)
     report = dict(complete(project, seat), autostart=autostart)
     if autostart.startswith("error: "):
@@ -639,7 +655,7 @@ def _finish_immediate(project, seat: str, autostart: str) -> dict:
     return report
 
 
-def report_text(report: dict, cfg) -> str:
+def report_text(report: dict[str, Any], cfg: Config) -> str:
     if report.get("cancelled"):
         return messages.SEAT_REMOVE_CANCELLED.format(seat=report["seat"])
     lines = [f"{report['seat']} removed"]
@@ -656,7 +672,7 @@ def report_text(report: dict, cfg) -> str:
 
 # ---------------------------------------------------------------------- graceful removal (seat T§27.5)
 
-def has_work(project, seat: str) -> bool:
+def has_work(project: Project, seat: str) -> bool:
     """A work seat holds an ``impl``/``review`` ref; the Q&A seat has a pending answer or a turn running."""
     if seats.is_qa(seat):
         from kankan import qa
@@ -668,7 +684,7 @@ def has_work(project, seat: str) -> bool:
     return bool(seats.owned_cards(project, seat))
 
 
-def _state_line(project, seat: str) -> str:
+def _state_line(project: Project, seat: str) -> str:
     state = load_state(project.paths, seat)
     if seats.liveness(project, seat) != "alive":
         return messages.SEAT_REMOVE_STATE_STOPPED
@@ -677,7 +693,7 @@ def _state_line(project, seat: str) -> str:
     return f"{state.launcher_state}, {work}"
 
 
-def await_start(project, seat: str, session: str) -> None:
+def await_start(project: Project, seat: str, session: str) -> None:
     """Wait until a restarted seat occupies its seat, or its removal completed meanwhile."""
     deadline = clock.monotonic() + agents_cmd.UP_WAIT_SECONDS
     while clock.monotonic() < deadline:
@@ -688,7 +704,8 @@ def await_start(project, seat: str, session: str) -> None:
                                                                          seconds=agents_cmd.UP_WAIT_SECONDS))
 
 
-def request_graceful(project, seat: str, *, say: Callable[[str], None], poll: float = 1.0, tmux=None) -> dict:
+def request_graceful(project: Project, seat: str, *, say: Callable[[str], None], poll: float = 1.0,
+                     tmux: Optional[Tmux] = None) -> Dict[str, Any]:
     """seat T§27.5 steps 1–4: refuse another kankan, mark the seat, adjust autostart, restart or complete, wait."""
     from kankan import stopall
     if seats.liveness(project, seat) == "alive":
@@ -715,7 +732,7 @@ def request_graceful(project, seat: str, *, say: Callable[[str], None], poll: fl
     return report
 
 
-def _wait(project, seat: str, say: Callable[[str], None], poll: float, start_grace: float = None) -> dict:
+def _wait(project: Project, seat: str, say: Callable[[str], None], poll: float, start_grace: Optional[float] = None) -> dict[str, Any]:
     """Show the seat's state until its removal completed; ``needs_action`` when it failed, when the agent stopped
     with work left (after a start grace), or on Ctrl-C (the removal stays requested)."""
     grace = agents_cmd.UP_WAIT_SECONDS if start_grace is None else start_grace

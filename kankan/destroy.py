@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Set, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, TypeGuard, Union
 
 from kankan.boardreader import BoardReader
 from kankan import agents_cmd, auditlog, gitutil, init, messages, seats, stopall, worktrees
@@ -46,10 +46,12 @@ class Ctx:
     state_error: Optional[KankanError] = None
 
     @classmethod
-    def open(cls, cwd) -> "Ctx":
+    def open(cls, cwd: Union[str, Path]) -> "Ctx":
         """Never raises for configuration or credential problems (only outside a Git repository)."""
         paths = Paths.discover(Path(cwd), raw={})
         state_error = state_root_error(paths)
+        cfg: Optional[Config]
+        reason: Optional[str]
         if state_error is not None:
             cfg, reason = None, state_error.message  # config.json is never read through a link
         else:
@@ -138,7 +140,7 @@ def _check_state_paths(paths: Paths, seat_names: Callable[[], List[str]]) -> Non
     _check_log(paths)
 
 
-def _unsafe(path) -> KankanError:
+def _unsafe(path: Union[str, Path]) -> KankanError:
     return KankanError(Status.NEEDS_ACTION, messages.DESTROY_PATH_UNSAFE.format(path=_show(path), quoted=_q(path)),
                        {"path": str(path)})
 
@@ -171,7 +173,7 @@ def _project_sessions(ctx: Ctx, tmux: Tmux) -> List[str]:
         return []  # an unreachable tmux server has no session
 
 
-def gate(ctx: Ctx, tmux: Tmux) -> List[dict]:
+def gate(ctx: Ctx, tmux: Tmux) -> List[dict[str, Any]]:
     """Running seats, project sessions and the installed unit, each as ``{"what", "remedy"}``; empty when clear.
 
     Creates no file and takes no project lock. The remedies are `kankan stop` when the project can be opened and the
@@ -292,14 +294,14 @@ class LocalPlan:
                     or self.git_config is not None or self.exclude or self.state)
 
 
-def _unreadable(path, err: OSError) -> KankanError:
+def _unreadable(path: Union[str, Path], err: OSError) -> KankanError:
     return KankanError(Status.NEEDS_ACTION, messages.DESTROY_UNREADABLE.format(path=path, error=err.strerror or err),
                        {"path": str(path)})
 
 
 def _admin_dirs(gcd: Path) -> Dict[str, Path]:
     """Registered worktree path → its ``<gcd>/worktrees/<id>``, from each ``gitdir`` file (``<path>/.git``)."""
-    result = {}
+    result: dict[Any, Any] = {}
     base = gcd / "worktrees"
     try:
         entries = sorted(base.iterdir()) if base.is_dir() else []
@@ -320,7 +322,7 @@ def _admin_dirs(gcd: Path) -> Dict[str, Path]:
 _SHORT_LINK = re.compile(r"[A-Za-z0-9]{8}")
 
 
-def _valid_short(value) -> bool:
+def _valid_short(value: Any) -> TypeGuard[str]:
     """A Trello short link, the whole string (``validate_short_link``'s ``$`` would also accept a final newline)."""
     return isinstance(value, str) and _SHORT_LINK.fullmatch(value) is not None
 
@@ -329,7 +331,7 @@ def _target_name(name: str, seat_names: List[str]) -> bool:
     return name in seat_names or (name.startswith("blocked-") and _valid_short(name[len("blocked-"):]))
 
 
-def _git(cwd, args: List[str], where) -> bytes:
+def _git(cwd: Union[str, Path], args: List[str], where: Union[str, Path]) -> bytes:
     """Run a read-only git command for the inventory; a failure means destroy cannot tell what is at risk, so it
     stops before any question (NEEDS_ACTION)."""
     proc = gitutil.run_bytes(cwd, args, check=False)
@@ -340,7 +342,7 @@ def _git(cwd, args: List[str], where) -> bytes:
     return proc.stdout
 
 
-def _unreachable(target: Worktree, cwd, rev: str) -> None:
+def _unreachable(target: Worktree, cwd: Union[str, Path], rev: str) -> None:
     """Commits of a detached ``rev`` that no branch, remote-tracking branch or tag reaches."""
     others = [rev, "--not", "--branches", "--remotes", "--tags"]
     target.unreachable_total = int(_git(cwd, ["rev-list", "--count", *others], target.path).strip() or 0)
@@ -372,7 +374,7 @@ def _status(target: Worktree) -> None:
     target.ignored, target.ignored_examples = len(ignored), ignored[:IGNORED_SHOWN]
 
 
-def _inspect(path: str, admin_dir: Path, entry: dict) -> Worktree:
+def _inspect(path: str, admin_dir: Path, entry: dict[str, Any]) -> Worktree:
     branch = entry.get("branch")
     target = Worktree(path=Path(path), admin_dir=admin_dir,
                       branch=branch[len("refs/heads/"):] if isinstance(branch, str) and
@@ -464,7 +466,7 @@ def _missing_index(target: Worktree, repo: Path) -> None:
                           {"path": str(index)})
     env = {**os.environ, "GIT_INDEX_FILE": str(index)}
     base = ["-c", "core.fsmonitor=false", "--no-optional-locks"]
-    if gitutil.rev(repo, f"{target.head_rev}^{{commit}}") is not None:
+    if target.head_rev is not None and gitutil.rev(repo, f"{target.head_rev}^{{commit}}") is not None:
         args = base + ["diff-index", "--cached", "--no-renames", "--name-only", "-z", target.head_rev, "--"]
     else:
         args = base + ["ls-files", "--cached", "-z"]  # an unborn branch: every entry is staged work
@@ -488,11 +490,12 @@ def _same_git_dir(repo: Path, path: str, admin_dir: Path) -> bool:
     return os.path.realpath(os.fsdecode(proc.stdout.rstrip(b"\n"))) == os.path.realpath(str(admin_dir))
 
 
-def _worktrees(ctx: Ctx, seat_names: List[str]):
+def _worktrees(ctx: Ctx, seat_names: List[str]) -> Tuple[List[Worktree], List[Path]]:
     root = os.path.abspath(str(ctx.paths.worktree_root))
     admin = _admin_dirs(ctx.paths.gcd)
     repo = ctx.paths.repo
-    targets, kept = [], set()
+    targets: List[Worktree] = []
+    kept: Set[str] = set()
     for index, entry in enumerate(worktrees.worktree_list(repo)):
         path = entry.get("worktree")
         if index == 0 or not isinstance(path, str) or not path.startswith(root + os.sep):
@@ -640,7 +643,7 @@ def _blocks(ctx: Ctx, seat_names: List[str]) -> List[Block]:
     return found
 
 
-def _is_lock(parts: tuple) -> bool:
+def _is_lock(parts: tuple[str, ...]) -> bool:
     """kankan's own lock files, which destroy keeps: ``*.lock`` directly in ``<gcd>/kankan/``, ``seats/`` and
     ``attachment-locks/``, and ``qa/<conversation>/op.lock``."""
     name = parts[-1]
@@ -758,7 +761,7 @@ def _origin_has(repo: Path, ref: str) -> Union[bool, str]:
     return any(line.split("\t")[1:2] == [ref] for line in proc.stdout.splitlines())
 
 
-def _probe_env(repo: Path) -> dict:
+def _probe_env(repo: Path) -> dict[str, Any]:
     """The environment of the remote probe: no terminal prompt, an askpass that always fails, and ssh in batch mode
     (the user's ``GIT_SSH_COMMAND`` or ``core.sshCommand`` kept, with ``-o BatchMode=yes`` appended)."""
     ssh = os.environ.get("GIT_SSH_COMMAND")
@@ -840,7 +843,7 @@ def _valid_ref_name(repo: Path, ref: str) -> bool:
     return bool(_KANKAN_REF.fullmatch(ref)) or gitutil.run(repo, ["check-ref-format", ref], check=False).returncode == 0
 
 
-def _config_env() -> dict:
+def _config_env() -> dict[str, str]:
     """The environment without ``GIT_CONFIG``, which would make ``git config --file``/``--local`` refuse to run."""
     return {key: value for key, value in os.environ.items() if key != "GIT_CONFIG"}
 
@@ -868,14 +871,14 @@ def _ref_format(paths: Paths) -> str:
     return proc.stdout.decode("utf-8", "replace").strip().lower()
 
 
-def _read_git_config(paths: Paths) -> subprocess.CompletedProcess:
+def _read_git_config(paths: Paths) -> subprocess.CompletedProcess[bytes]:
     """``git config --get kankan.integrationBranch`` of the repository's own configuration file: ``--file`` with
     ``GIT_CONFIG`` removed, so neither that variable nor the global configuration changes the answer."""
     return gitutil.run_bytes(paths.repo, ["config", "--file", str(paths.gcd / "config"), "--get",
                                           "kankan.integrationBranch"], check=False, env=_config_env())
 
 
-def _config_value(paths: Paths, proc: subprocess.CompletedProcess) -> str:
+def _config_value(paths: Paths, proc: subprocess.CompletedProcess[bytes]) -> str:
     """The value read by ``_read_git_config``, decoded strictly: a lossy decoding could name another branch."""
     value = proc.stdout[:-1] if proc.stdout.endswith(b"\n") else proc.stdout
     try:
@@ -897,7 +900,7 @@ def _git_config(paths: Paths) -> Optional[str]:
     return _git_config_result(paths, _read_git_config(paths))
 
 
-def _git_config_result(paths: Paths, proc: subprocess.CompletedProcess) -> Optional[str]:
+def _git_config_result(paths: Paths, proc: subprocess.CompletedProcess[bytes]) -> Optional[str]:
     if proc.returncode == 1:
         return None
     if proc.returncode != 0:
@@ -992,11 +995,11 @@ def _changed() -> KankanError:
     return KankanError(Status.NEEDS_ACTION, messages.DESTROY_BOARD_CHANGED)
 
 
-def _ident(value) -> bool:
+def _ident(value: Any) -> bool:
     return isinstance(value, str) and bool(value)
 
 
-def _rows(data: dict, key: str, valid) -> list:
+def _rows(data: Dict[str, Any], key: str, valid: Callable[[Dict[str, Any]], bool]) -> List[Dict[str, Any]]:
     rows = data.get(key)
     if not isinstance(rows, list) or not all(isinstance(row, dict) and valid(row) for row in rows):
         raise _incomplete()
@@ -1008,11 +1011,11 @@ class _BoardRead:
     """The nested board read, every field destroy relies on checked (``TrelloClient.snapshot`` fills in defaults)."""
     desc: str
     lists: Dict[str, Tuple[str, bool]]  # list ID -> (name, closed)
-    cards: List[Tuple[str, str, frozenset]]  # open cards: (ID, list ID, label IDs)
+    cards: List[Tuple[str, str, frozenset[Any]]]  # open cards: (ID, list ID, label IDs)
     labels: Dict[str, str]  # label ID -> name
 
 
-def _strict_read(data) -> _BoardRead:
+def _strict_read(data: Any) -> _BoardRead:
     if not isinstance(data, dict) or not isinstance(data.get("desc"), str):
         raise _incomplete()
     lists = _rows(data, "lists", lambda row: _ident(row.get("id")) and isinstance(row.get("name"), str)
@@ -1025,9 +1028,9 @@ def _strict_read(data) -> _BoardRead:
                       labels=_by_id((row["id"], row["name"]) for row in labels))
 
 
-def _by_id(pairs) -> dict:
+def _by_id(pairs: Iterable[Tuple[str, Any]]) -> Dict[str, Any]:
     """Index rows by ID: identical duplicate rows collapse, two different rows under one ID stop the read."""
-    indexed = {}
+    indexed: dict[Any, Any] = {}
     for ident, value in pairs:
         if indexed.setdefault(ident, value) != value:
             raise _incomplete()
@@ -1036,10 +1039,10 @@ def _by_id(pairs) -> dict:
 
 def _target_lists(cfg: Config) -> Tuple[List[str], List[str]]:
     """(kept list IDs, seat list IDs) of the configuration, each only if set, without duplicates."""
-    kept = [cfg.backlog, cfg.done, cfg.blocked, cfg.qa_list, cfg.settings_list]
+    configured = [cfg.backlog, cfg.done, cfg.blocked, cfg.qa_list, cfg.settings_list]
     seat_ids = [list_id for seat in cfg.work_seats().values()  # every seat but the Q&A one, as kankan counts them
                 for list_id in (seat.in_progress, seat.implemented, seat.review)]
-    kept = [list_id for list_id in dict.fromkeys(kept) if isinstance(list_id, str) and list_id]
+    kept = [list_id for list_id in dict.fromkeys(configured) if isinstance(list_id, str) and list_id]
     seat_ids = [list_id for list_id in dict.fromkeys(seat_ids)
                 if isinstance(list_id, str) and list_id and list_id not in kept]
     return kept, seat_ids
@@ -1087,7 +1090,7 @@ def board_plan(ctx: Ctx) -> Tuple[Optional[BoardPlan], Optional[str]]:
     read = _strict_read(payload)
     if registry_state(read.desc) != ownership:
         raise _changed()
-    observed: Dict[str, Tuple[str, frozenset]] = {}
+    observed: Dict[str, Tuple[str, frozenset[Any]]] = {}
     for card_id, list_id, label_ids in read.cards + [(c.id, c.list_id, frozenset(c.label_ids)) for c in archived]:
         if observed.setdefault(card_id, (list_id, label_ids)) != (list_id, label_ids):
             raise _changed()  # e.g. moved out of a target list and archived between the two reads
@@ -1101,7 +1104,7 @@ def board_plan(ctx: Ctx) -> Tuple[Optional[BoardPlan], Optional[str]]:
         raise KankanError(Status.NEEDS_ACTION, messages.DESTROY_BOARD_NO_SHORT_LINK)
     plan = BoardPlan(board_id=cfg.board_id, short=short, name=data["name"], has_block=state == "valid",
                      targets=targets, desc=read.desc)
-    outside = set()
+    outside: set[Any] = set()
     for card_id, (list_id, label_ids) in observed.items():
         if list_id in targets:
             plan.cards.setdefault(list_id, []).append(card_id)
@@ -1130,14 +1133,14 @@ RISK_FILES_SHOWN = 10
 _DISCARD, _MAIN = "discard", "main"
 
 
-def _show(text) -> str:
+def _show(text: Any) -> str:
     """A name or path made printable: bytes that are not UTF-8 and control characters are escaped."""
     decoded = os.fsencode(str(text)).decode("utf-8", "backslashreplace")
     return "".join(char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
                    for char in decoded)
 
 
-def _q(path) -> str:
+def _q(path: Any) -> str:
     return shlex.quote(_show(path))
 
 
@@ -1225,7 +1228,7 @@ def _local_lines(local: LocalPlan) -> List[str]:
     return lines
 
 
-def _worktree_risk(target: Worktree, repo) -> List[str]:
+def _worktree_risk(target: Worktree, repo: Optional[Path]) -> List[str]:
     if not target.at_risk:
         return []
     path = _q(target.path)
@@ -1312,14 +1315,14 @@ def _block_risk(block: Block) -> List[str]:
     return lines
 
 
-def _where(local: bool, origin) -> str:
+def _where(local: bool, origin: Optional[bool]) -> str:
     if local:
-        return {True: messages.DESTROY_WHERE_BOTH, False: messages.DESTROY_WHERE_LOCAL}.get(
-            origin, messages.DESTROY_WHERE_LOCAL_UNKNOWN)
+        both: Dict[Optional[bool], str] = {True: messages.DESTROY_WHERE_BOTH, False: messages.DESTROY_WHERE_LOCAL}
+        return both.get(origin, messages.DESTROY_WHERE_LOCAL_UNKNOWN)
     return messages.DESTROY_WHERE_ORIGIN if origin is True else messages.DESTROY_WHERE_UNKNOWN
 
 
-def _integration_lines(info: Optional[dict], hook_removed: bool) -> List[str]:
+def _integration_lines(info: Optional[dict[str, Any]], hook_removed: bool) -> List[str]:
     """F§26.3.7: the integration branch is kept; how to reuse it or start from a clean one."""
     if not info:
         return []
@@ -1342,7 +1345,7 @@ def _integration_lines(info: Optional[dict], hook_removed: bool) -> List[str]:
     return lines
 
 
-def _integration_info(integration: Optional[Integration]) -> Optional[dict]:
+def _integration_info(integration: Optional[Integration]) -> Optional[dict[str, Any]]:
     if integration is None:
         return None
     return {"name": integration.name, "local": integration.local, "origin": integration.origin,
@@ -1362,7 +1365,7 @@ def describe(board: Optional[BoardPlan], reason: Optional[str], local: LocalPlan
 
 # --- questions ---
 
-def _match_confirm(confirm: List[str], questions: List[Tuple[str, str, str]]) -> set:
+def _match_confirm(confirm: List[str], questions: List[Tuple[str, str, str]]) -> set[Any]:
     """The questions ``--confirm`` answers; a value matching no question, or one already answered, is a usage
     error. The values are never echoed: one could be close to the board name."""
     answered = set()
@@ -1380,13 +1383,13 @@ def _match_confirm(confirm: List[str], questions: List[Tuple[str, str, str]]) ->
     return answered
 
 
-def _gate_error(entries: List[dict]) -> KankanError:
+def _gate_error(entries: List[dict[str, Any]]) -> KankanError:
     lines = [messages.DESTROY_GATE_REFUSED] + [messages.DESTROY_GATE_LINE.format(**entry) for entry in entries]
     return KankanError(Status.NEEDS_ACTION, "\n".join(lines), {"running": entries})
 
 
 def destroy(ctx: Ctx, *, tmux: Tmux, ask: Callable[[str], Optional[str]], say: Callable[[str], None],
-            confirm: List[str]) -> dict:
+            confirm: List[str]) -> dict[str, Any]:
     """``kankan destroy`` (T§26.4): gate, inventory, questions, then destruction under the project lock.
 
     Returns the report, ``{"nothing_to_destroy": True}`` or ``{"cancelled": True}``. Nothing is written before
@@ -1443,11 +1446,13 @@ def destroy(ctx: Ctx, *, tmux: Tmux, ask: Callable[[str], Optional[str]], say: C
 
 # --- execution ---
 
-def _new_report(ctx: Ctx, board: Optional[BoardPlan], reason: Optional[str], local: LocalPlan) -> dict:
+def _new_report(ctx: Ctx, board: Optional[BoardPlan], reason: Optional[str], local: LocalPlan) -> dict[str, Any]:
     cfg = ctx.cfg
     kept = []
     kept_lists = []
     if board is not None:
+        if cfg is None:  # a board plan is made from the configuration
+            raise KankanError(Status.INTERNAL_ERROR, messages.INTERNAL_STATE.format(what="a board plan without a configuration"))
         defaults = {cfg.backlog: "Backlog", cfg.done: "Done", cfg.blocked: "Blocked", cfg.qa_list: "Q&A",
                     cfg.settings_list: "kankan"}
         for list_id, name in board.kept_lists:
@@ -1488,12 +1493,13 @@ def _new_report(ctx: Ctx, board: Optional[BoardPlan], reason: Optional[str], loc
 class _Stop(Exception):
     """A step that cannot complete: ``message`` for the user, ``left`` what the next run still has to do."""
 
-    def __init__(self, message: str, left: List[str]):
+    def __init__(self, message: str, left: List[str]) -> None:
         super().__init__(message)
-        self.message, self.left = message, left
+        self.message: str = message
+        self.left: List[str] = left
 
 
-def _stopped(stop: _Stop, report: dict) -> KankanError:
+def _stopped(stop: _Stop, report: dict[str, Any]) -> KankanError:
     report["left"] = stop.left
     done = report_text(report, partial=True)
     lines = [stop.message, messages.DESTROY_PARTIAL_DONE, done or "-", messages.DESTROY_PARTIAL_LEFT]
@@ -1559,7 +1565,7 @@ def _reinspect(ctx: Ctx, target: Worktree) -> Worktree:
     return _inspect(path, target.admin_dir, {"branch": branch})
 
 
-def _local_changed(path) -> KankanError:
+def _local_changed(path: Union[str, Path]) -> KankanError:
     return KankanError(Status.NEEDS_ACTION, messages.DESTROY_LOCAL_CHANGED.format(path=_show(path)),
                        {"path": str(path)})
 
@@ -1596,7 +1602,7 @@ def _recheck_local(ctx: Ctx, local: LocalPlan, seat_names: List[str], authorised
     return fresh
 
 
-def _block_identity(block: Block) -> tuple:
+def _block_identity(block: Block) -> tuple[Any, ...]:
     """What the user was shown of an interrupted block: its seat (journal), short link, snapshot path, files and
     whether ``files`` is a link. Any difference is unseen work."""
     return (block.seat, block.short, None if block.snapshot is None else str(block.snapshot), tuple(block.files),
@@ -1610,7 +1616,7 @@ def _recheck_config(ctx: Ctx, seat_names: List[str]) -> Ctx:
     changed while the questions were open stops the run before any write. Returns the fresh context."""
     fresh = Ctx.open(ctx.paths.repo)
 
-    def facts(item: Ctx) -> tuple:
+    def facts(item: Ctx) -> tuple[Any, ...]:
         cfg = item.cfg
         binding = None if cfg is None else (cfg.board_id, cfg.registry_id, _target_lists(cfg))
         paths = item.paths
@@ -1623,8 +1629,10 @@ def _recheck_config(ctx: Ctx, seat_names: List[str]) -> Ctx:
     return fresh
 
 
-def _board_step(ctx: Ctx, board: BoardPlan, report: dict, say: Callable[[str], None]) -> None:
+def _board_step(ctx: Ctx, board: BoardPlan, report: dict[str, Any], say: Callable[[str], None]) -> None:
     client, info = ctx.trello, report["board"]
+    if client is None:  # a board plan is made with the client
+        raise KankanError(Status.INTERNAL_ERROR, messages.INTERNAL_STATE.format(what="a board plan without a Trello client"))
     order = [(list_id, card_id) for list_id, cards in board.cards.items() for card_id in cards]
     archived, deleted_labels = [], []
 
@@ -1738,7 +1746,7 @@ def _remove_tree(top: Path) -> None:
         os.rmdir(dirpath)
 
 
-def _rmdir_if_empty(path) -> None:
+def _rmdir_if_empty(path: Union[str, Path]) -> None:
     try:
         os.rmdir(path)
     except OSError as err:
@@ -1781,7 +1789,7 @@ def _remove_exclude(path: Path) -> bool:
     return True
 
 
-def _git_step(ctx: Ctx, local: LocalPlan, report: dict) -> None:
+def _git_step(ctx: Ctx, local: LocalPlan, report: dict[str, Any]) -> None:
     hook = local.hook_path
     if local.hook == "kankan" and _hook_kind(hook) == "kankan" and _hook_owned(ctx.paths, hook):
         os.unlink(hook)
@@ -1830,20 +1838,20 @@ def _remove_state(kankan_dir: Path) -> None:
         _unlink(path)
 
 
-def _unlink(path) -> None:
+def _unlink(path: Union[str, Path]) -> None:
     try:
         os.unlink(path)
     except FileNotFoundError:
         pass
 
 
-def _os_error(path, err: OSError) -> str:
+def _os_error(path: Union[str, Path], err: OSError) -> str:
     return messages.DESTROY_REMOVE_FAILED.format(path=_show(getattr(err, "filename", None) or path),
                                                  error=err.strerror or err)
 
 
 def _execute(ctx: Ctx, tmux: Tmux, say: Callable[[str], None], local: LocalPlan, board: Optional[BoardPlan],
-             reason: Optional[str], seat_names: List[str], discard: bool) -> dict:
+             reason: Optional[str], seat_names: List[str], discard: bool) -> dict[str, Any]:
     """T§26.4.4, under the project lock: re-check, then board → worktrees → refs → hook/config/exclude → state."""
     report = _new_report(ctx, board, reason, local)
     # the only targets git may remove with --force, and the only ones that may have changed since the inventory:
@@ -1906,12 +1914,12 @@ def _execute(ctx: Ctx, tmux: Tmux, say: Callable[[str], None], local: LocalPlan,
         if local.refs:
             try:
                 # one transaction, each ref with its inventoried value as the expected old value, never followed
-                error = ctx.refs.delete_exact(local.refs)
+                refs_error = ctx.refs.delete_exact(local.refs)
             except OSError as err:
                 raise _Stop(messages.DESTROY_REFS_FAILED.format(error=_show(err.strerror or err)),
                             _rest_left([], local.refs)) from None
-            if error is not None:
-                raise _Stop(messages.DESTROY_REFS_CHANGED.format(error=_show(error)), _rest_left([], local.refs))
+            if refs_error is not None:
+                raise _Stop(messages.DESTROY_REFS_CHANGED.format(error=_show(refs_error)), _rest_left([], local.refs))
         report["refs_deleted"] = len(local.refs)
         say(messages.DESTROY_STEP_REFS.format(count=len(local.refs)))
         try:
@@ -1953,7 +1961,7 @@ def _rest_left(targets: List[Worktree], refs: Dict[str, str]) -> List[str]:
 
 # --- report ---
 
-def report_text(report: dict, partial: bool = False) -> str:
+def report_text(report: dict[str, Any], partial: bool = False) -> str:
     """The report (F§26.3.7); with ``partial`` only what was done, for a run that stopped."""
     if report.get("cancelled"):
         return messages.DESTROY_REPORT_CANCELLED

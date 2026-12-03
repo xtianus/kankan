@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import shlex
 import time
-from typing import Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 from kankan.boardreader import LIVE, max_age
 from kankan import boardconfig, boardsettings, clock, faults, labels, messages, procutil, qa, qa_answer, seats, workflow
@@ -23,7 +23,12 @@ from kankan.config import check_registry, qa_list_open
 from kankan.errors import KankanError, Status
 from kankan.launcher import Launcher, poll_done
 from kankan.refstore import RefValue, card_ref
-from kankan.seatstate import load_state, update_state
+from kankan.seatstate import SeatState, load_state, update_state
+from kankan.seats import Lease
+from kankan.trello import Attachment, Card, Comment
+
+if TYPE_CHECKING:
+    from kankan.config import Config
 
 QA_STATES = ("starting", "idle", "working", "qa_waiting", "limited", "closing")
 CLOSING_TIMEOUT = 60  # seconds closing waits for a "ready" pane before going idle without the clear
@@ -33,46 +38,46 @@ ERROR_CAUSES = ("fail", "inactivity")  # the Error label causes a delivery remov
 class QaListUnavailable(KankanError):
     """The ``Q&A`` list is missing or archived: the launcher exits with ``FATAL_EXIT`` (questions F§22.8.14)."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(Status.CONFIG_ERROR, messages.QA_LIST_UNAVAILABLE)
 
 
 class QaLauncher(Launcher):
     PLANNED_RESTART_STATES = ("idle", "qa_waiting")  # a changed pair restarts the agent only between turns
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self.cleared = False  # the agent's conversation was cleared since the last prompt
-        self.idle_saw_ready = False
-        self.pair_wait_logged = None
-        self.held_logged = False
-        self.next_list_check = 0.0
+        self.cleared: bool = False  # the agent's conversation was cleared since the last prompt
+        self.idle_saw_ready: bool = False
+        self.pair_wait_logged: Optional[ModelEffort] = None
+        self.held_logged: bool = False
+        self.next_list_check: float = 0.0
         self.router: Optional[qapool.Router] = None  # the routing round, for the router ``<type>-qa`` (qapool T§29.5)
-        self.next_route = 0.0
+        self.next_route: float = 0.0
         self.reset_conversation()
 
     def reset_conversation(self) -> None:
         """Forget the per-conversation state (a new claim, or after closing)."""
         self.turn: Optional[str] = None  # the token of the turn this launcher started last
-        self.delivered = qa.Inputs()  # what this launcher run delivered in this conversation (T§22.5)
-        self.thread = {}  # comment id -> Comment, read from the conversation's start
+        self.delivered: qa.Inputs = qa.Inputs()  # what this launcher run delivered in this conversation (T§22.5)
+        self.thread: dict[Any, Any] = {}  # comment id -> Comment, read from the conversation's start
         self.cursor: Optional[str] = None
-        self.card = None  # the active card at the last poll
-        self.seen_attachments = frozenset()
-        self.recompute = True  # recompute the candidates at the next poll
+        self.card: Optional[Card] = None  # the active card at the last poll
+        self.seen_attachments: frozenset[Any] = frozenset()
+        self.recompute: bool = True  # recompute the candidates at the next poll
         self.followups: Optional[qa.Inputs] = None  # what a delivery would deliver now (qa.to_deliver)
-        self.current = qa.Inputs()  # the uncovered candidates at the last poll (a turn typed in the pane)
+        self.current: qa.Inputs = qa.Inputs()  # the uncovered candidates at the last poll (a turn typed in the pane)
         self.ended: Optional[str] = None  # why the conversation ended, once it has
-        self.suspend_text_pending = False
-        self.waiting_saw_ready = False
-        self.next_qa_poll = 0.0
+        self.suspend_text_pending: bool = False
+        self.waiting_saw_ready: bool = False
+        self.next_qa_poll: float = 0.0
         self.end_pending: Optional[str] = None  # a handoff/yield signal whose end failed: retried
-        self.next_end_retry = 0.0
-        self.restart_wording = False  # taken up without a prompt: the next delivery uses QA_RESTART_FOLLOWUP
-        self.clear_before_followup = False  # questions F§22.3.1: a silent start could not clear the agent's conversation
+        self.next_end_retry: float = 0.0
+        self.restart_wording: bool = False  # taken up without a prompt: the next delivery uses QA_RESTART_FOLLOWUP
+        self.clear_before_followup: bool = False  # questions F§22.3.1: a silent start could not clear the agent's conversation
 
     # ------------------------------------------------------------------ hooks
-    def acquire(self, pids: dict):
+    def acquire(self, pids: Dict[str, Optional[int]]) -> Lease:
         """Occupy this launcher's own seat, the router or a member (qapool T§29.2): a closed member and any Q&A seat
         while the pool is stopping are refused by ``acquire_qa`` (``FATAL_EXIT``). The router then runs its start
         (qapool T§29.9): its own conversations completed and ended, the members whose launcher is gone removed, the
@@ -87,10 +92,10 @@ class QaLauncher(Launcher):
                 raise
         return lease
 
-    def own_roles(self):
+    def own_roles(self) -> Tuple[str, ...]:
         return ('questions',)
 
-    def agent_command(self, pair: ModelEffort) -> list:
+    def agent_command(self, pair: ModelEffort) -> List[str]:
         """qapool T§29.3: with the ``claude_status_line`` reporter, Claude Code's status line is ``kankan statusline``,
         which records the cache expiry and shows the user's own status line."""
         command = super().agent_command(pair)
@@ -102,7 +107,7 @@ class QaLauncher(Launcher):
 
     def spawn_agent(self, pair: ModelEffort) -> None:
         """A new agent process starts cold (qapool T§29.3): its last turn's end is forgotten."""
-        update_state(self.project.paths, self.lease.seat, lambda state: setattr(state, "turn_ended_at", None))
+        update_state(self.project.paths, self.held_lease.seat, lambda state: setattr(state, "turn_ended_at", None))
         super().spawn_agent(pair)
 
     def record_turn_end(self) -> None:
@@ -110,7 +115,7 @@ class QaLauncher(Launcher):
         estimated cache expiry (qapool T§29.3), and the answer record gets the turn's inputs as delivered (T§29.5 step 3;
         inputs that arrived during the turn stay listed). A turn cut short by a killed agent never gets here."""
         now = time.time()
-        update_state(self.project.paths, self.lease.seat, lambda state: setattr(state, "turn_ended_at", now))
+        update_state(self.project.paths, self.held_lease.seat, lambda state: setattr(state, "turn_ended_at", now))
         task = self.task
         if not task or not self.turn or not qa.valid_conversation(task.get("conversation")):
             return
@@ -121,23 +126,23 @@ class QaLauncher(Launcher):
         except KankanError as err:
             self.log("qa_record_failed", card=task["card"], error=err.message)
 
-    def startup_roles(self):
+    def startup_roles(self) -> List[str]:
         return ['questions']  # no fallback to another role's pair (board settings T§21.3)
 
-    def release_on_stop(self, prepared: Optional[dict]) -> None:
+    def release_on_stop(self, prepared: Optional[dict[str, Any]]) -> None:
         self.prepared = None  # the conversation is kept: it continues when the seat starts again
 
-    def refresh_assignment(self, task: dict) -> Optional[dict]:
+    def refresh_assignment(self, task: dict[str, Any]) -> Optional[dict[str, Any]]:
         """The conversation is still this seat's (no Trello read: the active-card poll sees the card)."""
         current = self.seat_task()
         value = self.project.refs.read(card_ref(task["card"]))
         if current is None or current.get("id") != task["id"] or current.get("ended") \
-                or not qa.ours(value, self.lease.seat, task.get("conversation")):
+                or not qa.ours(value, self.held_lease.seat, task.get("conversation")):
             return None
         return current
 
-    def seat_task(self) -> Optional[dict]:
-        return load_state(self.project.paths, self.lease.seat).task
+    def seat_task(self) -> Optional[dict[str, Any]]:
+        return load_state(self.project.paths, self.held_lease.seat).task
 
     # ------------------------------------------------------------------ main loop
     def step(self) -> bool:
@@ -206,7 +211,7 @@ class QaLauncher(Launcher):
     def is_router(self) -> bool:
         return self.lease is not None and not qapool.is_member(self.lease.seat)
 
-    def own_children(self):
+    def own_children(self) -> Set[int]:
         return super().own_children() | (self.router.children() if self.router else set())
 
     def route_step(self) -> None:
@@ -219,7 +224,7 @@ class QaLauncher(Launcher):
             return
         self.next_route = now + self.cfg.qa_poll_seconds
         if self.router is None:
-            self.router = qapool.Router(self.project, self.lease.seat, self.log)
+            self.router = qapool.Router(self.project, self.held_lease.seat, self.log)
         try:
             self.router.round()
         except KankanError as err:
@@ -233,7 +238,7 @@ class QaLauncher(Launcher):
         from kankan import seatremove
         if self.state not in ("idle", "qa_waiting", "limited") or self.removing_mode() != "graceful":
             return False
-        return not seatremove.has_work(self.project, self.lease.seat)
+        return not seatremove.has_work(self.project, self.held_lease.seat)
 
     # ------------------------------------------------------------------ idle: claim the top card
     def idle(self, cls: Classification) -> bool:
@@ -293,7 +298,7 @@ class QaLauncher(Launcher):
         self.open_conversation(cls)
         return self.exit_now
 
-    def tick(self) -> Optional[dict]:
+    def tick(self) -> Optional[dict[str, Any]]:
         """One board read (B3) of the idle router: checks, settings and the unfinished handoff moves; the cards are
         given out by the routing round (qapool T§29.5), never claimed here."""
         cfg = self.cfg
@@ -324,7 +329,7 @@ class QaLauncher(Launcher):
         card it holds is dropped (its polling delivers the input); otherwise its conversation ends (the card stays in
         ``Q&A``) and it claims the offered card, whose first turn reads the whole thread; an offer that cannot be
         taken (the card left, got ``HOLD`` or another holder) is dropped. True when the offer was handled."""
-        offer = load_state(self.project.paths, self.lease.seat).qa_offer
+        offer = load_state(self.project.paths, self.held_lease.seat).qa_offer
         if offer is None or self.state not in ("idle", "qa_waiting") or self.pending_writes:
             return False
         card_id = offer.get("card")
@@ -333,35 +338,35 @@ class QaLauncher(Launcher):
             return True
         if self.task is not None and not self.ended and self.settle_pending() is not None:
             return False  # completed, still being posted or failed: the follow-ups change, taken at a later step
-        try:
-            card = self.project.board.card(card_id, LIVE)
-            value = self.project.refs.read(card_ref(card_id))
+        try:  # an offer without a card is dropped as unclaimable
+            card = self.project.board.card(card_id, LIVE) if card_id is not None else None
+            value = self.project.refs.read(card_ref(card_id)) if card_id is not None else None
         except KankanError as err:
             self.log("qa_offer_failed", card=card_id, status=err.status.value, error=err.message)
             return False
-        if qa.active_ended(self.cfg, card) or not qa.claimable(value):
+        if card is None or qa.active_ended(self.cfg, card) or not qa.claimable(value):
             self.drop_offer(offer, "unclaimable")
             return True
         if self.task is not None:
-            task = self.task
+            old_task = self.task
             try:
-                qa.end(self.project, self.lease, task, handed_off=self.handoff_done())
+                qa.end(self.project, self.held_lease, old_task, handed_off=self.handoff_done())
             except KankanError as err:
                 self.log("qa_end_failed", status=err.status.value, error=err.message)
                 return False
-            self.log("qa_conversation_ended", card=task["card"], reason="switched", turn=self.turn)
-            self.forget_task(task)
+            self.log("qa_conversation_ended", card=old_task["card"], reason="switched", turn=self.turn)
+            self.forget_task(old_task)
             self.cleared = False
         faults.point("after_old_conversation_ended")
         try:
-            task = qa.claim(self.project, self.lease, card, self.running_pair)
+            task = qa.claim(self.project, self.held_lease, card, self.running_pair)
         except KankanError as err:
             self.log("qa_offer_failed", card=card_id, status=err.status.value, error=err.message)
             return False
         if task is None:
             self.drop_offer(offer, "claim refused")
             return True
-        clear_offer(self.project, self.lease.seat, offer.get("offer_id"))
+        clear_offer(self.project, self.held_lease.seat, offer.get("offer_id"))
         self.log("qa_offer_taken", card=card_id)
         self.reset_conversation()
         self.task = task
@@ -369,19 +374,19 @@ class QaLauncher(Launcher):
         self.open_conversation(cls)
         return True
 
-    def drop_offer(self, offer: dict, reason: str) -> None:
-        clear_offer(self.project, self.lease.seat, offer.get("offer_id"))
+    def drop_offer(self, offer: dict[str, Any], reason: str) -> None:
+        clear_offer(self.project, self.held_lease.seat, offer.get("offer_id"))
         self.log("qa_offer_dropped", card=offer.get("card"), reason=reason)
 
-    def forget_task(self, task: dict) -> None:
+    def forget_task(self, task: dict[str, Any]) -> None:
         """Clear the seat task of an ended conversation and the launcher's conversation state."""
         task_id = task["id"]
 
-        def clear(state):
+        def clear(state: SeatState) -> None:
             if state.task and state.task.get("id") == task_id:
                 state.task = None
             state.suspend_requested = None
-        update_state(self.project.paths, self.lease.seat, clear)
+        update_state(self.project.paths, self.held_lease.seat, clear)
         self.task = None
         self.pending_writes = []
         self.reset_conversation()
@@ -405,11 +410,11 @@ class QaLauncher(Launcher):
         as an agent dying at startup; the conversation is kept."""
         prepared = {"model": pair.model, "effort": pair.effort}
         if self.task:
-            value = self.project.refs.read(card_ref(self.task["card"]))
+            value = self.project.refs.read(card_ref(self.held_task["card"]))
             if value is not None:
-                prepared.update(card=self.task["card"], ref_oid=value.oid)
+                prepared.update(card=self.held_task["card"], ref_oid=value.oid)
         self.log("qa_restart_planned", model=pair.model, effort=pair.effort,
-                 card=self.task["card"] if self.task else None)
+                 card=self.held_task["card"] if self.task else None)
         self.begin_restart(prepared)
 
     def after_restart_ready(self, cls: Classification) -> None:
@@ -424,7 +429,7 @@ class QaLauncher(Launcher):
     def held_conversation(self) -> Optional[RefValue]:
         """The ``qa`` ref this seat owns (its active conversation), if any."""
         for value in workflow.card_refs(self.project).values():
-            if value.meta.get("phase") == "qa" and value.meta.get("owner") == self.lease.seat:
+            if value.meta.get("phase") == "qa" and value.meta.get("owner") == self.held_lease.seat:
                 return value
         return None
 
@@ -434,7 +439,7 @@ class QaLauncher(Launcher):
         a turn with the ``QA_RESTART`` prompt or, when the latest answer covers everything, ``qa_waiting`` without a
         prompt (questions T§22.4 Restart)."""
         try:
-            task = qa.take_over(self.project, self.lease, value, self.running_pair)
+            task = qa.take_over(self.project, self.held_lease, value, self.running_pair)
         except KankanError as err:
             self.log("qa_take_over_failed", status=err.status.value, error=err.message)
             self.task = None  # taken up again at the next tick (NOT_OWNER: the ref changed, the next tick sees it)
@@ -443,7 +448,7 @@ class QaLauncher(Launcher):
         self.task = task
         self.log("qa_resumed", card=task["card"], conversation=task["conversation"], task=task["id"])
         try:
-            kind = qa_answer.complete_pending(self.project, self.lease, task)
+            kind = qa_answer.complete_pending(self.project, self.held_lease, task)
         except KankanError as err:
             self.log("qa_pending_failed", status=err.status.value, error=err.message)
             if err.status == Status.NOT_OWNER:
@@ -458,18 +463,18 @@ class QaLauncher(Launcher):
                 return
         self.open_conversation(cls, restart=True)
 
-    def drop_signal(self, task: dict) -> None:
-        def drop(state):
+    def drop_signal(self, task: dict[str, Any]) -> None:
+        def drop(state: SeatState) -> None:
             if state.signal and state.signal.get("task_id") == task["id"]:
                 state.signal = None
-        update_state(self.project.paths, self.lease.seat, drop)
+        update_state(self.project.paths, self.held_lease.seat, drop)
 
     def check_qa_list(self, open_: bool) -> None:
         if not open_:
             self.log("qa_list_unavailable", list=self.cfg.qa_list)
             raise QaListUnavailable()
 
-    def converge_handoffs(self, refs) -> None:
+    def converge_handoffs(self, refs: Dict[str, RefValue]) -> None:
         """Complete the moves of handed-off cards (``parked`` refs still holding ``from_list``), one ref per
         project lock hold: one card read, the move and its verification read (T§22.3)."""
         from kankan import cards
@@ -484,7 +489,7 @@ class QaLauncher(Launcher):
                     current = self.project.refs.read(ref)
                     if current is None or current.oid != value.oid:
                         continue
-                    event = cards.converge_ref(self.project, self.lease, ref, current,
+                    event = cards.converge_ref(self.project, self.held_lease, ref, current,
                                                self.project.board.card(card_id, LIVE))
                 if event:
                     self.log("qa_handoff_converged", card=card_id, result=event)
@@ -497,15 +502,15 @@ class QaLauncher(Launcher):
         conversation, in a fresh agent), the turn's inputs are the uncovered candidates (those of a first turn when
         neither ``turn.json`` nor ``covered`` exists) and the prompt is ``QA_RESTART``; when an answer completed and
         nothing is uncovered, the launcher waits for follow-ups without a prompt (questions T§22.4 Restart)."""
-        task = self.task
+        task = self.held_task
         listed = self.listed_inputs(task["card"])  # before the live reads (qapool T§29.5 step 3, reconciling)
         try:
             card = qa.card_state(self.project, task["card"])
-            if qa.active_ended(self.cfg, card):
+            if card is None or qa.active_ended(self.cfg, card):
                 self.end_conversation("card_left", turn_running=False)
                 return
             comments = self.project.board.thread(card.id, LIVE)
-            cands = qa.candidates(self.project, card, comments) if restart else None
+            cands = qa.candidates(self.project, card, comments) if restart else qa.Inputs()  # used on restart only
         except KankanError as err:
             self.log("qa_open_failed", status=err.status.value, error=err.message)
             if restart:
@@ -556,11 +561,12 @@ class QaLauncher(Launcher):
         entry = qapool.load_record(self.project.paths).get(card_id) or {}
         return bool((entry.get("delivered") or {}).get("description"))
 
-    def listed_inputs(self, card_id: str) -> set:
+    def listed_inputs(self, card_id: str) -> set[Any]:
         """The IDs the answer record lists as inputs of the card."""
         return {item["id"] for item in (qapool.load_record(self.project.paths).get(card_id) or {}).get("inputs") or []}
 
-    def reconcile_record(self, card, comments, listed: set, cands: qa.Inputs, inputs: qa.Inputs) -> None:
+    def reconcile_record(self, card: Card, comments: List[Comment], listed: Set[str], cands: qa.Inputs,
+                         inputs: qa.Inputs) -> None:
         """qapool T§29.5 step 3: the entries listed before the live reads that the reads no longer have (deleted by
         the user) leave the record, and so do those the first turn counts as context, never delivered by a turn."""
         context = [c for c in cands.comments if c not in inputs.comments] \
@@ -574,12 +580,12 @@ class QaLauncher(Launcher):
         if dropped:
             self.log("qa_record_reconciled", card=card.id, dropped=dropped)
 
-    def start_silently(self, cls: Classification, task: dict, context: qa.Inputs) -> None:
+    def start_silently(self, cls: Classification, task: dict[str, Any], context: qa.Inputs) -> None:
         """questions F§22.3.1: a card taken again whose latest answer is complete and has nothing new waits without a
         prompt, as after a restart; its old thread is recorded as covered, and the agent's previous conversation is
         cleared now, or before the next follow-up when the pane cannot be written yet."""
         try:
-            qa.record_covered(self.project, self.lease, task, context)
+            qa.record_covered(self.project, self.held_lease, task, context)
         except KankanError as err:
             self.log("qa_record_covered_failed", status=err.status.value, error=err.message)
             if err.status == Status.NOT_OWNER:
@@ -595,7 +601,7 @@ class QaLauncher(Launcher):
             else:
                 self.clear_before_followup = True
 
-    def wait_after_restart(self, task: dict) -> None:
+    def wait_after_restart(self, task: dict[str, Any]) -> None:
         """A taken-up conversation whose latest answer covers everything: no prompt and no comment; the next
         delivery tells the fresh agent to read the whole thread (``QA_RESTART_FOLLOWUP``)."""
         self.turn = task.get("turn")
@@ -608,7 +614,7 @@ class QaLauncher(Launcher):
         if self.task is not None and self.stop_requested():
             # A stop before the prompt keeps the conversation and its seat task (base, reflog): the next start
             # takes it up, and its restart turn delivers what this turn would have.
-            self.log("qa_stop_before_prompt", card=self.task["card"])
+            self.log("qa_stop_before_prompt", card=self.held_task["card"])
             self.pending_writes = []
             self.task = None
             self.reset_conversation()
@@ -624,14 +630,14 @@ class QaLauncher(Launcher):
         """Start a turn (``turn.json``, then the seat task's ``turn``) before its prompt is written; None when it
         cannot start (the conversation ended: it is ended here too)."""
         try:
-            token = qa.start_turn(self.project, self.lease, self.task, inputs, context)
+            token = qa.start_turn(self.project, self.held_lease, self.held_task, inputs, context)
         except KankanError as err:
             self.log("qa_turn_failed", status=err.status.value, error=err.message)
             if err.status == Status.NOT_OWNER:
                 self.end_conversation("ended", turn_running=False)
             return None
         self.turn = token
-        self.task = dict(self.task, turn=token)
+        self.task = dict(self.held_task, turn=token)
         old = self.delivered
         self.delivered = qa.Inputs(old.comments + [c for c in inputs.comments if c not in old.comments],
                                    old.attachments + [a for a in inputs.attachments if a not in old.attachments])
@@ -640,7 +646,7 @@ class QaLauncher(Launcher):
         self.ready_since = self.unknown_since = None
         return token
 
-    def take_signal(self) -> Optional[dict]:
+    def take_signal(self) -> Optional[dict[str, Any]]:
         """The signal of the current task and turn; a signal of an older turn is dropped (T§22.4)."""
         sig = super().take_signal()
         if sig is None:
@@ -651,7 +657,7 @@ class QaLauncher(Launcher):
             return None
         return sig
 
-    def on_signal(self, sig: dict) -> None:
+    def on_signal(self, sig: dict[str, Any]) -> None:
         kind = sig["kind"]
         self.log("signal_received", kind=kind, turn=self.turn)
         self.record_turn_end()
@@ -667,6 +673,8 @@ class QaLauncher(Launcher):
         """End the conversation after ``handoff`` or ``yield``; ``closing`` only once the end succeeded (a transient
         failure is retried every ``qa_poll_seconds``)."""
         self.next_end_retry = clock.monotonic() + self.cfg.qa_poll_seconds
+        if self.end_pending is None:  # set by on_signal, checked by retry_end
+            raise KankanError(Status.INTERNAL_ERROR, messages.INTERNAL_STATE.format(what="no end requested"))
         self.end_conversation(self.end_pending, turn_running=False)
         if self.ended:
             self.end_pending = None
@@ -732,9 +740,9 @@ class QaLauncher(Launcher):
             return  # completed (an answer ends the turn, a handoff the conversation), still being posted, or ended
         self.inactivity_reported = True
         try:
-            labels.set_label(self.project, self.task["card"], self.cfg.label_error, "inactivity", self.lease.seat,
+            labels.set_label(self.project, self.held_task["card"], self.cfg.label_error, "inactivity", self.held_lease.seat,
                              comment=messages.QA_NO_SIGNAL if no_signal else message,
-                             op_id=f"inactive-{self.task['id']}-{self.turn}")
+                             op_id=f"inactive-{self.held_task['id']}-{self.turn}")
         except KankanError as err:
             self.log("label_failed", error=err.message)
         if no_signal:
@@ -746,9 +754,9 @@ class QaLauncher(Launcher):
         ``"answer"`` (the turn is answered: ``qa_waiting``), ``"handoff"`` (the conversation is over), ``"busy"`` (a
         command still holds the conversation lock and is posting: check again later), ``"ended"`` (the conversation
         ended meanwhile), ``"failed"`` (retried later), or None when nothing was pending."""
-        task = self.task
+        task = self.held_task
         try:
-            kind = qa_answer.complete_pending(self.project, self.lease, task, lock_timeout=0)
+            kind = qa_answer.complete_pending(self.project, self.held_lease, task, lock_timeout=0)
         except qa.LockBusy:
             return "busy"
         except KankanError as err:
@@ -780,7 +788,7 @@ class QaLauncher(Launcher):
             self.to_closing()
             return
         if self.stop_requested():  # honoured between turns; the conversation is kept
-            self.log("stop_honoured", card=self.task["card"] if self.task else None)
+            self.log("stop_honoured", card=self.held_task["card"] if self.task else None)
             self.exit_now = True
             return
         self.check_list_while_waiting()
@@ -845,11 +853,11 @@ class QaLauncher(Launcher):
         self.set_state("working")
         self.cleared = False
         try:
-            self.project.trello.add_comment(self.task["card"], messages.FORWARDED, f"forwarded-{token}")
+            self.project.trello.add_comment(self.held_task["card"], messages.FORWARDED, f"forwarded-{token}")
         except KankanError as err:
             self.log("comment_failed", error=err.message)
         self.clear_errors()
-        self.log("qa_delivered", card=self.task["card"], turn=token, comments=len(inputs.comments),
+        self.log("qa_delivered", card=self.held_task["card"], turn=token, comments=len(inputs.comments),
                  attachments=len(inputs.attachments))
 
     def live_followups(self, inputs: qa.Inputs) -> Optional[qa.Inputs]:
@@ -857,13 +865,17 @@ class QaLauncher(Launcher):
         attachments deleted since they were found (the comment log keeps them) leave the follow-ups, this run's
         thread and the answer record. None when nothing remains (no follow-up is sent) or the reads failed (the
         follow-ups are recomputed at the next poll)."""
-        card_id = self.task["card"]
+        card_id = self.held_task["card"]
         listed = self.listed_inputs(card_id)
         try:
             card = qa.card_state(self.project, card_id, LIVE)
             comments = self.project.board.thread(card_id, LIVE)
         except KankanError as err:
             self.log("qa_poll_failed", status=err.status.value, error=err.message)
+            self.followups = None
+            self.recompute = True
+            return None
+        if card is None:  # deleted: not reached, the thread read above fails first; handled as a failed read
             self.followups = None
             self.recompute = True
             return None
@@ -889,7 +901,7 @@ class QaLauncher(Launcher):
         self.set_state("working")
         self.cleared = False
         self.clear_errors()
-        self.log("qa_typed_turn", card=self.task["card"], turn=token)
+        self.log("qa_typed_turn", card=self.held_task["card"], turn=token)
 
     def counts(self, inputs: qa.Inputs) -> str:
         parts = []
@@ -898,7 +910,8 @@ class QaLauncher(Launcher):
             parts.append(messages.QA_COUNT_COMMENTS[n != 1].format(n=n))
         if inputs.attachments:
             n = len(inputs.attachments)
-            by_id = {a.id: a for a in (self.card.attachment_items if self.card else [])}
+            items: List[Attachment] = self.card.attachment_items if self.card else []
+            by_id = {a.id: a for a in items}
             names = ", ".join(f"`{_safe_name(by_id[a].name or by_id[a].file_name)}`" if a in by_id else f"`{a}`"
                               for a in inputs.attachments)
             parts.append(messages.QA_COUNT_ATTACHMENTS[n != 1].format(n=n, names=names))
@@ -907,7 +920,7 @@ class QaLauncher(Launcher):
     def clear_errors(self) -> None:
         for cause in ERROR_CAUSES:
             try:
-                labels.clear_label(self.project, self.task["card"], self.cfg.label_error, cause, self.lease.seat)
+                labels.clear_label(self.project, self.held_task["card"], self.cfg.label_error, cause, self.held_lease.seat)
             except KankanError as err:
                 self.log("label_failed", error=err.message)
 
@@ -934,7 +947,7 @@ class QaLauncher(Launcher):
             card = qa.card_state(self.project, task["card"], max_age(self.cfg.qa_poll_seconds))
             if qa.active_ended(self.cfg, card):  # ending deletes the conversation: confirm it live first
                 card = qa.card_state(self.project, task["card"], LIVE)
-            if qa.active_ended(self.cfg, card):
+            if card is None or qa.active_ended(self.cfg, card):
                 self.end_conversation(_end_reason(self.cfg, card), turn_running=self.state != "qa_waiting")
                 return
             new, point = self.project.board.new_comments(card.id, self.cursor or "", max_age(self.cfg.qa_poll_seconds))
@@ -951,7 +964,7 @@ class QaLauncher(Launcher):
             return
         self.seen_attachments = attachments
         value = self.project.refs.read(card_ref(task["card"]))
-        if not qa.ours(value, self.lease.seat, task.get("conversation")):
+        if not qa.ours(value, self.held_lease.seat, task.get("conversation")):
             self.end_conversation("ref_changed", turn_running=self.state != "qa_waiting")
             return
         try:
@@ -987,7 +1000,7 @@ class QaLauncher(Launcher):
         """This conversation's ``handoff`` transition happened (ref ``parked`` with its handoff, or since ``impl``)."""
         if not self.task:
             return False
-        return qa.handed_off(self.project.refs.read(card_ref(self.task["card"])), self.task.get("conversation"))
+        return qa.handed_off(self.project.refs.read(card_ref(self.held_task["card"])), self.task.get("conversation"))
 
     def end_conversation(self, reason: str, turn_running: bool = True) -> None:
         """End the conversation: the ref is deleted at once (a later command of the turn gets ``not_owner``); with
@@ -997,7 +1010,7 @@ class QaLauncher(Launcher):
             return
         handed_off = self.handoff_done()
         try:
-            qa.end(self.project, self.lease, task, handed_off=handed_off)
+            qa.end(self.project, self.held_lease, task, handed_off=handed_off)
         except KankanError as err:
             self.log("qa_end_failed", status=err.status.value, error=err.message)
             if err.status == Status.NOT_OWNER:
@@ -1021,11 +1034,11 @@ class QaLauncher(Launcher):
         if self.task is not None:
             task_id = self.task["id"]
 
-            def clear(state):
+            def clear(state: SeatState) -> None:
                 if state.task and state.task.get("id") == task_id:
                     state.task = None
                 state.suspend_requested = None
-            update_state(self.project.paths, self.lease.seat, clear)
+            update_state(self.project.paths, self.held_lease.seat, clear)
             self.task = None
             self.pending_writes = []
             self.reset_conversation()
@@ -1046,7 +1059,7 @@ def _safe_name(name: str) -> str:
     return " ".join(printable.split()).replace("`", "'")
 
 
-def _end_reason(cfg, card) -> str:
+def _end_reason(cfg: Config, card: Optional[Card]) -> str:
     if card is None:
         return "deleted"
     if card.closed:

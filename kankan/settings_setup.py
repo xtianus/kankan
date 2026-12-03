@@ -1,23 +1,26 @@
 """Recoverable settings-list/card construction, serialized separately from workflow transactions."""
 from __future__ import annotations
 
-from typing import Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
+
+if TYPE_CHECKING:
+    from kankan.project import Project
 
 from kankan.boardreader import LIVE
 from kankan import boardconfig, boardsettings, cardsections, messages
 from kankan.adapters import adapter_types, combinations
 from kankan.config import file_lock, load_config, project_lock, save_config
-from kankan.errors import KankanError
+from kankan.errors import KankanError, Status
 
 
-def ensure(project, adapters: dict, *, say) -> list[str]:
-    reports = []
+def ensure(project: Project, adapters: dict[str, Any], *, say: Callable[[str], None]) -> list[str]:
+    reports: list[str] = []
     with file_lock(project.paths.kankan_dir / 'settings-construction.lock', what='settings construction lock'):
         cfg = project.reload_config()
         snap = project.board.snapshot(LIVE)
         from kankan.config import check_registry
         check_registry(cfg, snap.desc)
-        existing = snap.lists.get(cfg.settings_list)
+        existing = snap.lists.get(cfg.settings_list) if cfg.settings_list else None
         if existing and existing.closed:
             project.trello.unarchive_list(existing.id)
         elif existing is None:
@@ -29,7 +32,10 @@ def ensure(project, adapters: dict, *, say) -> list[str]:
                 fresh.settings_list = ident
                 save_config(project.paths, fresh)
             project.reload_config()
-        read = project.board.settings_cards(project.cfg.settings_list, LIVE)
+        settings_list = project.cfg.settings_list
+        if settings_list is None:  # set just above
+            raise KankanError(Status.INTERNAL_ERROR, "the settings list is not configured")
+        read = project.board.settings_cards(settings_list, LIVE)
         boardsettings.apply_read(project, read, adapters)
         boardsettings.drain_actions(project)
         specs = boardconfig.schema(adapters, boardconfig.roles(project.paths))
@@ -48,8 +54,8 @@ def ensure(project, adapters: dict, *, say) -> list[str]:
                 recorded = state.settings.get(key, {}).get('value')
             try:
                 card = cards[0] if cards else project.trello._write_once(
-                    lambda: project.trello.create_card(project.cfg.settings_list, name, spec.help if spec.kind == 'checklist' else str(values)),
-                    lambda: next((c for c in project.board.settings_cards(project.cfg.settings_list, LIVE).cards if c.name == name), None))
+                    lambda: project.trello.create_card(settings_list, name, spec.help if spec.kind == 'checklist' else str(values)),
+                    lambda: next((c for c in project.board.settings_cards(settings_list, LIVE).cards if c.name == name), None))
                 with project_lock(project.paths):
                     state = boardconfig.load(project.paths)
                     state.construction[key] = {'card_id': card.id, 'creating': creating}
@@ -67,14 +73,14 @@ def ensure(project, adapters: dict, *, say) -> list[str]:
                         if boardconfig.item_name(item.name) not in allowed:
                             project.trello.delete_check_item(checklist.id, item.id, card_id=card.id)
                     for index, pair in enumerate(combinations(adapter), 1):
-                        matches = [i for i in checklist.items if boardconfig.item_name(i.name) == boardconfig.item_name(pair.name)]
-                        if not matches:
+                        same_items = [i for i in checklist.items if boardconfig.item_name(i.name) == boardconfig.item_name(pair.name)]
+                        if not same_items:
                             # Only a new checklist gets a seed/current tick. Existing invalid choices stay invalid.
                             project.trello.create_check_item(checklist.id, pair.name,
                                 bool((new_checklist or creating) and values.get(agent_type) == pair), index * 1024,
                                 card_id=card.id)
                         else:
-                            for item in matches:
+                            for item in same_items:
                                 if item.pos != index * 1024:
                                     project.trello.move_check_item(card.id, item.id, index * 1024)
                 if created:
@@ -91,16 +97,16 @@ def ensure(project, adapters: dict, *, say) -> list[str]:
                     state = boardconfig.load(project.paths)
                     state.construction.pop(key, None)
                     boardsettings._save(project, state)
-        report = ensure_instructions_card(project, adapter_types(project.paths), write=True)
-        if report:
-            reports.append(report)
-            say(report)
-        result = boardsettings.apply_read(project, project.board.settings_cards(project.cfg.settings_list, LIVE), adapters)
+        card_report = ensure_instructions_card(project, adapter_types(project.paths), write=True)
+        if card_report:
+            reports.append(card_report)
+            say(card_report)
+        result = boardsettings.apply_read(project, project.board.settings_cards(settings_list, LIVE), adapters)
         boardsettings.drain_actions(project)
     return reports
 
 
-def ensure_instructions_card(project, agent_types, *, write: bool) -> Optional[str]:
+def ensure_instructions_card(project: Project, agent_types: list[str], *, write: bool) -> Optional[str]:
     """Create or update the `Instructions` card and keep it first in the list (card instructions T§23.6); with ``write``
     false, only report.
 

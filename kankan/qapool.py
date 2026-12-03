@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, Iterable, List, Optional, Set, Tuple
 
 from kankan import faults, notify, qa
 from kankan.boardreader import LIVE
@@ -16,6 +16,16 @@ from kankan.cards import Phase
 from kankan.config import atomic_write_json, file_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import RefValue, validate_seat
+
+if TYPE_CHECKING:
+    import subprocess
+
+    from kankan.boardreader import Freshness
+    from kankan.trello import Attachment, Card, Comment
+    from kankan.seats import Lease
+    from kankan.seatstate import SeatState
+    from kankan.config import Config, Paths
+    from kankan.project import Project
 
 
 # ---------------------------------------------------------------------- names (T§29.2)
@@ -34,24 +44,24 @@ def is_member(seat: str) -> bool:
     return suffix.startswith("qa") and suffix != "qa"
 
 
-def router(cfg) -> Optional[str]:
+def router(cfg: Config) -> Optional[str]:
     """The registered router ``<type>-qa``, if any."""
     return cfg.qa_seat()
 
 
-def members(cfg) -> List[str]:
+def members(cfg: Config) -> List[str]:
     """The registered members, by seat number."""
     return sorted((name for name, seat in cfg.seats.items() if seat.role == "qa" and is_member(name)),
                   key=member_number)
 
 
-def pool_seats(cfg) -> List[str]:
+def pool_seats(cfg: Config) -> List[str]:
     """The router (when registered) and the members, router first."""
     first = router(cfg)
     return ([first] if first else []) + members(cfg)
 
 
-def next_member_name(cfg, agent_type: str) -> str:
+def next_member_name(cfg: Config, agent_type: str) -> str:
     """The lowest free ``<type>-qaN`` (N ≥ 2)."""
     taken = {member_number(name) for name in cfg.seats if name.startswith(f"{agent_type}-qa")}
     number = 2
@@ -62,7 +72,7 @@ def next_member_name(cfg, agent_type: str) -> str:
 
 # ---------------------------------------------------------------------- prompt cache (T§29.3)
 
-def lifetime_seconds(project, seat: str) -> float:
+def lifetime_seconds(project: Project, seat: str) -> float:
     """The estimated cache lifetime of the seat's agent type (``prompt_cache.lifetime_minutes``)."""
     from kankan.adapters import load_adapter
     from kankan.seats import seat_type
@@ -70,7 +80,7 @@ def lifetime_seconds(project, seat: str) -> float:
     return float(adapter.prompt_cache["lifetime_minutes"]) * 60
 
 
-def reading(project, seat: str) -> Optional[dict]:
+def reading(project: Project, seat: str) -> Optional[dict[str, Any]]:
     """The seat's cache reading when it belongs to its current agent process (same pid and start time) and the
     type's expiry is ``exact``; None otherwise."""
     from kankan.adapters import load_adapter
@@ -91,7 +101,7 @@ def reading(project, seat: str) -> Optional[dict]:
     return data
 
 
-def expiry(project, seat: str) -> Tuple[Optional[float], bool]:
+def expiry(project: Project, seat: str) -> Tuple[Optional[float], bool]:
     """``(time, exact)``: the exact expiry reported for the current agent process (a non-null ``expires_at``), else
     the estimate ``turn_ended_at + lifetime``; ``(None, False)`` without a finished turn since the agent started."""
     from kankan.seatstate import load_state
@@ -104,7 +114,7 @@ def expiry(project, seat: str) -> Tuple[Optional[float], bool]:
     return float(ended) + lifetime_seconds(project, seat), False
 
 
-def warm(project, seat: str, now: Optional[float] = None) -> bool:
+def warm(project: Project, seat: str, now: Optional[float] = None) -> bool:
     """The seat's cache expires in the future."""
     when, _ = expiry(project, seat)
     return when is not None and when > (time.time() if now is None else now)
@@ -139,7 +149,7 @@ def zone_name() -> str:
     return time.strftime("%Z")
 
 
-def note_text(project, seat: str, now: Optional[float] = None) -> str:
+def note_text(project: Project, seat: str, now: Optional[float] = None) -> str:
     """The note ending an answer: the exact expiry of the seat's current reading when it is in the future, else
     the estimate ``now + lifetime``, as ``HH:MM`` local time with the zone."""
     from kankan import messages
@@ -236,19 +246,19 @@ def choose(needing: List[Tuple[str, str]], seats: List[SeatView], *, stopping: b
 
 # ---------------------------------------------------------------------- locks and offers (T§29.4)
 
-def pool_lock(paths):
+def pool_lock(paths: Paths) -> ContextManager[None]:
     """The pool lock (``qa-pool.lock``), after the Q&A lifecycle lock and before the conversation lock; held only to
     read or rewrite the pool's files, never across a Trello request, a process start or a seat removal."""
     from kankan.config import file_lock
     return file_lock(paths.kankan_dir / "qa-pool.lock", timeout=60, what="Q&A pool lock")
 
 
-def _offer_of(project, seat: str) -> Optional[dict]:
+def _offer_of(project: Project, seat: str) -> Optional[dict[str, Any]]:
     from kankan.seatstate import load_state
     return load_state(project.paths, seat).qa_offer
 
 
-def outstanding(project) -> dict:
+def outstanding(project: Project) -> dict[str, Any]:
     """``{card: seat}`` of the offers named in the registered pool seats' states."""
     result = {}
     for seat in pool_seats(project.reload_config()):
@@ -258,7 +268,7 @@ def outstanding(project) -> dict:
     return result
 
 
-def write_offer(project, seat: str, card_id: str) -> bool:
+def write_offer(project: Project, seat: str, card_id: str) -> bool:
     """Offer ``card_id`` to ``seat`` (pool lock, then the seat-state lock): False when the card already has an
     outstanding offer or the seat one for another card. The caller holds the lifecycle lock when it routes."""
     import uuid
@@ -269,7 +279,7 @@ def write_offer(project, seat: str, card_id: str) -> bool:
         if card_id in current or _offer_of(project, seat):
             return False
 
-        def put(state):
+        def put(state: SeatState) -> None:
             state.qa_offer = {"card": card_id, "offer_id": uuid.uuid4().hex[:12], "at": clock.iso(clock.now())}
         update_state(project.paths, seat, put)
         project.log("qa_offer", seat=seat, card=card_id)
@@ -277,11 +287,11 @@ def write_offer(project, seat: str, card_id: str) -> bool:
     return True
 
 
-def clear_offer(project, seat: str, offer_id: Optional[str] = None) -> None:
+def clear_offer(project: Project, seat: str, offer_id: Optional[str] = None) -> None:
     """Remove the seat's offer (only ``offer_id`` when given)."""
     from kankan.seatstate import update_state
 
-    def clear(state):
+    def clear(state: SeatState) -> None:
         if state.qa_offer and (offer_id is None or state.qa_offer.get("offer_id") == offer_id):
             state.qa_offer = None
     update_state(project.paths, seat, clear)
@@ -290,11 +300,11 @@ def clear_offer(project, seat: str, offer_id: Optional[str] = None) -> None:
 # ---------------------------------------------------------------------- title prefixes (T§29.8)
 
 
-def _prefixes_path(paths) -> Path:
+def _prefixes_path(paths: Paths) -> Path:
     return paths.kankan_dir / "title-prefixes.json"
 
 
-def recorded(paths) -> Dict[str, str]:
+def recorded(paths: Paths) -> Dict[str, str]:
     """The prefix record: card ID → the prefix kankan wrote before that card's title."""
     data = read_json(_prefixes_path(paths), {})
     if not isinstance(data, dict):
@@ -302,7 +312,7 @@ def recorded(paths) -> Dict[str, str]:
     return {card_id: prefix for card_id, prefix in data.items() if isinstance(prefix, str) and prefix}
 
 
-def _record(paths, card_id: str, prefix: Optional[str]) -> None:
+def _record(paths: Paths, card_id: str, prefix: Optional[str]) -> None:
     data = recorded(paths)
     if prefix:
         data[card_id] = prefix
@@ -311,7 +321,7 @@ def _record(paths, card_id: str, prefix: Optional[str]) -> None:
     atomic_write_json(_prefixes_path(paths), data)
 
 
-def prefix_value(cfg, kind: str) -> str:
+def prefix_value(cfg: Config, kind: str) -> str:
     """The configured characters of a ``warm`` or ``cold`` prefix."""
     if kind == "warm":
         return cfg.qa_prefix_warm
@@ -338,7 +348,7 @@ def _base(name: str, prefix: Optional[str]) -> Optional[str]:
     return None
 
 
-def write_prefix(project, card_id: str, desired: Optional[str]) -> str:
+def write_prefix(project: Project, card_id: str, desired: Optional[str]) -> str:
     """Give the card the ``desired`` prefix (``"warm"``, ``"cold"`` or ``None``). Returns ``"unchanged"`` when the
     record already holds it (the card is neither read nor written: a user's edit stays until the next change of
     state), ``"written"`` after a title write, ``"kept"`` when the live title needed no write, ``"deleted"`` when the
@@ -367,7 +377,7 @@ def write_prefix(project, card_id: str, desired: Optional[str]) -> str:
     return outcome
 
 
-def _write_each(project, targets: Dict[str, Optional[str]]) -> Dict[str, str]:
+def _write_each(project: Project, targets: Dict[str, Optional[str]]) -> Dict[str, str]:
     results = {}
     for card_id, desired in targets.items():
         try:
@@ -378,19 +388,19 @@ def _write_each(project, targets: Dict[str, Optional[str]]) -> Dict[str, str]:
     return results
 
 
-def clear_all(project) -> Dict[str, str]:
+def clear_all(project: Project) -> Dict[str, str]:
     """Remove every recorded prefix (router start, T§29.9): per card what ``write_prefix`` did, or ``"failed"``."""
     return _write_each(project, {card_id: None for card_id in recorded(project.paths)})
 
 
-def cold_all(project) -> Dict[str, str]:
+def cold_all(project: Project) -> Dict[str, str]:
     """Write the cold prefix on every card recorded warm (graceful stop of the router)."""
     warm = prefix_value(project.cfg, "warm")
     return _write_each(project, {card_id: "cold" for card_id, prefix in recorded(project.paths).items()
                                  if prefix == warm})
 
 
-def plain_title(paths, card) -> str:
+def plain_title(paths: Paths, card: Card) -> str:
     """The card's title without the prefix kankan recorded for it; any other title unchanged."""
     base = _base(card.name, recorded(paths).get(card.id))
     return card.name if base is None else base
@@ -409,29 +419,29 @@ def plain_title(paths, card) -> str:
 RECORD_LOCK_TIMEOUT = 60
 
 
-def _record_path(paths):
+def _record_path(paths: Paths) -> Path:
     return paths.kankan_dir / "qa-answered.json"
 
 
-def record_lock(paths):
+def record_lock(paths: Paths) -> ContextManager[None]:
     """The answer-record lock (``qa-answered.lock``)."""
     return file_lock(paths.kankan_dir / "qa-answered.lock", timeout=RECORD_LOCK_TIMEOUT, what="answer-record lock")
 
 
-def blank_entry() -> dict:
+def blank_entry() -> dict[str, Any]:
     """A card never delivered: nothing given, nothing answered, nothing known."""
     return {"delivered": {"description": False, "comment": None, "attachments": []}, "answered": None,
             "checked": None, "inputs": []}
 
 
-def load_record(paths) -> Dict[str, dict]:
+def load_record(paths: Paths) -> Dict[str, dict[str, Any]]:
     """The entries by card ID (none when the file is missing or unreadable)."""
     data = read_json(_record_path(paths), None)
     cards = data.get("cards") if isinstance(data, dict) else None
     return cards if isinstance(cards, dict) else {}
 
 
-def _change(paths, change: Callable[[Dict[str, dict]], bool]) -> Dict[str, dict]:
+def _change(paths: Paths, change: Callable[[Dict[str, dict[str, Any]]], bool]) -> Dict[str, dict[str, Any]]:
     """Under the answer-record lock: ``change`` edits the entries in place and returns whether it changed any; the
     file is then rewritten in one atomic write. Returns the entries."""
     with record_lock(paths):
@@ -452,10 +462,10 @@ def _later(date: Optional[str], floor: Optional[str]) -> bool:
 
 def _max_date(dates: Iterable[Optional[str]]) -> Optional[str]:
     readable = [d for d in dates if d and qa._when(d) is not None]
-    return max(readable, key=qa._when) if readable else None
+    return max(readable, key=lambda d: qa._when(d) or qa._FLOOR) if readable else None  # all readable
 
 
-def seed(project, card) -> dict:
+def seed(project: Project, card: Card) -> Dict[str, Any]:
     """The entry of a card not in the record, from one live read of its thread: ``answered`` is the newest complete
     answer (an answer or handoff comment by kankan's account that ``qa._complete`` accepts), ``delivered`` the
     description, that answer and the attachments dated before it, ``checked`` the newest comment date, ``inputs`` the
@@ -471,20 +481,20 @@ def seed(project, card) -> dict:
     by_id = {c.id: c for c in comments}
     attachments = {a.id: a for a in card.attachment_items}
 
-    def new(comment) -> bool:
+    def new(comment: Comment) -> bool:
         when = qa._when(comment.date)
-        return latest_when is None or when is None \
+        return latest is None or latest_when is None or when is None \
             or (when, len(comment.id), comment.id) > (latest_when, len(latest.id), latest.id)
-    if latest_when is not None:
+    if latest is not None and latest_when is not None:  # latest_when is None whenever latest is
         entry["answered"] = {"id": latest.id, "date": latest.date}
         entry["delivered"] = {"description": True, "comment": latest.date, "attachments": sorted(
-            a.id for a in card.attachment_items if qa._when(a.date) is not None and qa._when(a.date) <= latest_when)}
+            a.id for a in card.attachment_items if (when := qa._when(a.date)) is not None and when <= latest_when)}
     delivered = set(entry["delivered"]["attachments"])
     entry["inputs"] = [{"id": c, "kind": "comment", "date": by_id[c].date} for c in cands.comments if new(by_id[c])] \
         + [{"id": a, "kind": "attachment", "date": attachments[a].date} for a in cands.attachments if a not in delivered]
     entry["checked"] = _max_date(c.date for c in comments)
 
-    def store(cards) -> bool:
+    def store(cards: Dict[str, Dict[str, Any]]) -> bool:
         if card.id in cards:
             return False
         cards[card.id] = entry
@@ -495,8 +505,8 @@ def seed(project, card) -> dict:
     return stored
 
 
-def observe(project, card_id: str, comments: list, point: Optional[str], attachments: list,
-            fresh=None) -> Optional[dict]:
+def observe(project: Project, card_id: str, comments: List[Comment], point: Optional[str], attachments: List[Attachment],
+            fresh: Optional[Freshness] = None) -> Optional[Dict[str, Any]]:
     """A routing round's findings for a card of the record: the comments by input members dated after
     ``delivered.comment`` and the attachments (the card's ``attachment_items``) not in ``delivered.attachments`` are
     listed in ``inputs`` (once each), and ``checked`` becomes ``point``, in one atomic write. ``fresh`` is passed to
@@ -506,7 +516,7 @@ def observe(project, card_id: str, comments: list, point: Optional[str], attachm
     found_attachments = qa.input_attachments(attachments, members)
     result = {}
 
-    def change(cards) -> bool:
+    def change(cards: Dict[str, Dict[str, Any]]) -> bool:
         entry = cards.get(card_id)
         if entry is None:
             return False
@@ -528,7 +538,7 @@ def observe(project, card_id: str, comments: list, point: Optional[str], attachm
     return result.get("entry")
 
 
-def turn_ended(project, card_id: str, given: "qa.Inputs", answered: Optional[dict] = None) -> dict:
+def turn_ended(project: Project, card_id: str, given: "qa.Inputs", answered: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """A turn on the card ended (a signal accepted, or the agent ready again without one), or ``qa_answer`` completed
     an answer: exactly the ``given`` inputs leave ``inputs``; ``delivered`` gets the description, the newest given
     comment by date (from ``given.dates``, else the date of its input entry; it never moves back) and the given
@@ -537,7 +547,7 @@ def turn_ended(project, card_id: str, given: "qa.Inputs", answered: Optional[dic
     given_ids = set(given.comments) | set(given.attachments)
     result = {}
 
-    def change(cards) -> bool:
+    def change(cards: Dict[str, Dict[str, Any]]) -> bool:
         entry = cards.setdefault(card_id, blank_entry())
         listed = {item["id"]: item.get("date") for item in entry["inputs"]}
         delivered = entry["delivered"]
@@ -557,7 +567,7 @@ def turn_ended(project, card_id: str, given: "qa.Inputs", answered: Optional[dic
     return result["entry"]
 
 
-def reconcile(project, card_id: str, listed_before: Iterable[str], thread_comment_ids: Iterable[str],
+def reconcile(project: Project, card_id: str, listed_before: Iterable[str], thread_comment_ids: Iterable[str],
               card_attachment_ids: Iterable[str], context_ids: Iterable[str] = ()) -> List[str]:
     """Before a pool seat prompts a turn on the card, with its live reads: the entries listed before the reads were
     sent (``listed_before``, IDs snapshotted then) that the reads no longer have (a comment missing from the thread,
@@ -567,14 +577,14 @@ def reconcile(project, card_id: str, listed_before: Iterable[str], thread_commen
     attached, context = set(card_attachment_ids), set(context_ids)
     dropped: List[str] = []
 
-    def gone(item) -> bool:
+    def gone(item: Dict[str, Any]) -> bool:
         if item["id"] in context:
             return True
         if item["id"] not in before:
             return False
         return item["id"] not in (thread if item.get("kind") == "comment" else attached)
 
-    def change(cards) -> bool:
+    def change(cards: Dict[str, Dict[str, Any]]) -> bool:
         entry = cards.get(card_id)
         if entry is None:
             return False
@@ -592,19 +602,19 @@ def reconcile(project, card_id: str, listed_before: Iterable[str], thread_commen
     return dropped
 
 
-def _parked_handoff(value) -> bool:
+def _parked_handoff(value: Optional[RefValue]) -> bool:
     return isinstance(value, RefValue) and value.meta.get("phase") == Phase.PARKED.value \
         and value.meta.get("cause", "handoff") == "handoff" and bool(value.meta.get("handoff"))
 
 
-def waits_for_description(entry: Optional[dict], ref_value, blank: bool) -> bool:
+def waits_for_description(entry: Optional[Dict[str, Any]], ref_value: Optional[RefValue], blank: bool) -> bool:
     """F§9.2: a new conversation (description never delivered, no ``parked`` handoff ref) on a card whose
     description is ``blank`` waits until the user writes it."""
     entry = entry or blank_entry()
     return blank and not entry["delivered"].get("description") and not _parked_handoff(ref_value)
 
 
-def needs_agent(entry: Optional[dict], ref_value, holder_alive: bool, blank: bool = False) -> bool:
+def needs_agent(entry: Optional[Dict[str, Any]], ref_value: Optional[RefValue], holder_alive: bool, blank: bool = False) -> bool:
     """A card of ``Q&A`` without ``HOLD`` (the caller's check) whose ``qa`` ref names no alive seat of the pool
     (``holder_alive`` false) needs an agent when it has inputs, or when its description was never delivered and it
     has no ``parked`` handoff ref (a new card: its description is the question). A card not in the record counts as
@@ -625,21 +635,21 @@ def created(card_id: str) -> str:
     return when.strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
-def wait_key(card_id: str, entry: Optional[dict]) -> str:
+def wait_key(card_id: str, entry: Optional[dict[str, Any]]) -> str:
     """The routing order of a card needing an agent: the date of its oldest input, or the card's creation."""
     oldest = [item["date"] for item in (entry or {}).get("inputs") or []
               if item.get("date") and qa._when(item["date"]) is not None]
     if not ((entry or {}).get("delivered") or {}).get("description"):
         oldest.append(created(card_id))  # the description, never answered, waits since the card's creation
-    return min(oldest, key=qa._when) if oldest else created(card_id)
+    return min(oldest, key=lambda d: qa._when(d) or qa._FLOOR) if oldest else created(card_id)  # all readable
 
 
-def drop(project, card_ids: Iterable[str]) -> List[str]:
+def drop(project: Project, card_ids: Iterable[str]) -> List[str]:
     """Remove the entries of ``card_ids`` (``reconcile --fix``: archived or deleted cards). Returns those removed."""
     wanted = set(card_ids)
     removed: List[str] = []
 
-    def change(cards) -> bool:
+    def change(cards: Dict[str, Dict[str, Any]]) -> bool:
         for card_id in sorted(wanted & set(cards)):
             del cards[card_id]
             removed.append(card_id)
@@ -654,7 +664,7 @@ def drop(project, card_ids: Iterable[str]) -> List[str]:
 STARTUP_MARGIN_SECONDS = 60
 
 
-def startup_deadline_seconds(project, seat: str) -> float:
+def startup_deadline_seconds(project: Project, seat: str) -> float:
     """How long after its opening a member may still be ``free`` (its launcher has not occupied the seat yet): the
     adapter's ``start_timeout_seconds`` and ``model_check_timeout_seconds`` plus ``STARTUP_MARGIN_SECONDS``."""
     from kankan.adapters import load_adapter
@@ -663,7 +673,7 @@ def startup_deadline_seconds(project, seat: str) -> float:
     return adapter.start_timeout_seconds + adapter.model_check_timeout_seconds + STARTUP_MARGIN_SECONDS
 
 
-def gone(project, seat: str, opened_at: Optional[float] = None, now: Optional[float] = None) -> bool:
+def gone(project: Project, seat: str, opened_at: Optional[float] = None, now: Optional[float] = None) -> bool:
     """A member that will not come back by itself (T§29.5 step 2): its seat is ``dead`` and its supervisor does not run
     (exited, gave up, or of another boot), or it is ``free`` past the startup deadline of its opening.
 
@@ -685,7 +695,7 @@ def gone(project, seat: str, opened_at: Optional[float] = None, now: Optional[fl
     return False
 
 
-def mark_gone(project, seat: str, opened_at: Optional[float] = None, now: Optional[float] = None) -> bool:
+def mark_gone(project: Project, seat: str, opened_at: Optional[float] = None, now: Optional[float] = None) -> bool:
     """Mark a gone member for graceful removal (``removing: graceful``, the closing mark of T§29.6) after checking again,
     under the project lock, that it is a registered member, not marked yet and gone. Returns whether it marked."""
     from kankan.config import project_lock, save_config
@@ -705,12 +715,12 @@ def mark_gone(project, seat: str, opened_at: Optional[float] = None, now: Option
 
 # ---------------------------------------------------------------------- stopping mark (T§29.9)
 
-def _pool_path(paths) -> Path:
+def _pool_path(paths: Paths) -> Path:
     return paths.kankan_dir / "qa-pool.json"
 
 
 
-def stopping(paths) -> bool:
+def stopping(paths: Paths) -> bool:
     """The stopping mark is set: neither the router's nor a member's launcher starts, and no member opens. A lock-free
     read of the atomically written file (launchers check it under the project lock, which comes after the pool
     lock); an unreadable mark counts as set (a start command rewrites it)."""
@@ -722,7 +732,7 @@ def stopping(paths) -> bool:
     return not isinstance(data, dict) or data.get("stopping") is True
 
 
-def set_stopping(project, value: bool) -> None:
+def set_stopping(project: Project, value: bool) -> None:
     """Write the stopping mark under the Q&A lifecycle lock, then the pool lock (T§29.4)."""
     from kankan import qa
     from kankan.config import atomic_write_json
@@ -731,7 +741,7 @@ def set_stopping(project, value: bool) -> None:
     project.log("qa_pool_stopping", stopping=bool(value))
 
 
-def clear_for_start(project) -> None:
+def clear_for_start(project: Project) -> None:
     """Clear the stopping mark before a start command starts the router (``kankan start``, ``kankan up``,
     ``kankan agent <type> --qa``, ``kankan seat start <type>-qa``); nothing is written when it is not set."""
     if stopping(project.paths):
@@ -740,7 +750,7 @@ def clear_for_start(project) -> None:
 
 # ---------------------------------------------------------------------- routing round (T§29.5, T§29.6)
 
-def _owned_pending(project, seat: str, refs) -> bool:
+def _owned_pending(project: Project, seat: str, refs: Dict[str, RefValue]) -> bool:
     """A conversation of ``seat`` has a pending answer or handoff."""
     for value in refs.values():
         meta = value.meta
@@ -752,7 +762,7 @@ def _owned_pending(project, seat: str, refs) -> bool:
     return False
 
 
-def _held(refs, seat: str) -> Optional[str]:
+def _held(refs: Dict[str, RefValue], seat: str) -> Optional[str]:
     return next((value.meta.get("card") for value in refs.values()
                  if value.meta.get("phase") == Phase.QA.value and value.meta.get("owner") == seat), None)
 
@@ -762,13 +772,13 @@ class Router:
     choice under the lifecycle and pool locks, then openings, closings and removals after them, then the prefixes.
     It keeps what must outlive one round: the openings' times and whether the last opening failed."""
 
-    def __init__(self, project, seat: str, log: Callable[..., None]):
-        self.project = project
-        self.seat = seat
-        self.log = log
+    def __init__(self, project: Project, seat: str, log: Callable[..., None]) -> None:
+        self.project: Project = project
+        self.seat: str = seat
+        self.log: Callable[..., None] = log
         self.opened: Dict[str, float] = {}  # member -> wall time of its opening
-        self.opening_failed = False
-        self.removals: Dict[str, object] = {}  # member -> Popen of its background removal
+        self.opening_failed: bool = False
+        self.removals: Dict[str, subprocess.Popen[bytes]] = {}  # member -> Popen of its background removal
 
     # ---------------------------------------------------------------- one round
     def round(self) -> None:
@@ -830,7 +840,7 @@ class Router:
         self.prefixes(qa_cards, open_cards, refs, views, now)
 
     # ---------------------------------------------------------------- choice (step 4)
-    def decide(self, needing, views) -> Decision:
+    def decide(self, needing: List[Tuple[str, str]], views: List[SeatView]) -> Decision:
         """Under the lifecycle lock and the pool lock: the choice, the members' registrations and the offers; no
         Trello request and no process start while they are held."""
         from kankan.config import SeatConfig, project_lock, save_config
@@ -862,7 +872,7 @@ class Router:
         return decision
 
     # ---------------------------------------------------------------- after the locks (step 5)
-    def after_locks(self, decision: Decision, views) -> None:
+    def after_locks(self, decision: Decision, views: List[SeatView]) -> None:
         from kankan import agents_cmd
         for name in decision.openings:
             try:
@@ -886,7 +896,7 @@ class Router:
         clear_offer(self.project, name)
         self.close(name)
 
-    def check_openings(self, views, now: float) -> None:
+    def check_openings(self, views: List[SeatView], now: float) -> None:
         """An opened member whose launcher did not reach ``idle`` within the startup deadline failed to open."""
         for view in views:
             opened = self.opened.get(view.name)
@@ -937,11 +947,12 @@ class Router:
                                                    stderr=subprocess.DEVNULL, start_new_session=True)
             self.log("qa_member_removing", member=name, pid=self.removals[name].pid)
 
-    def children(self) -> set:
+    def children(self) -> Set[int]:
         return {process.pid for process in self.removals.values()}
 
     # ---------------------------------------------------------------- prefixes (step 6)
-    def prefixes(self, qa_cards, open_cards, refs, views, now: float) -> None:
+    def prefixes(self, qa_cards: Dict[str, Card], open_cards: Set[str], refs: Dict[str, RefValue],
+                 views: List[SeatView], now: float) -> None:
         project = self.project
         by_seat = {v.name: v for v in views}
         wanted: Dict[str, Optional[str]] = {}
@@ -949,9 +960,9 @@ class Router:
             value = refs.get(card_id)
             holder = value.meta.get("owner") if value is not None and value.meta.get("phase") == Phase.QA.value \
                 else None
-            view = by_seat.get(holder)
+            view = by_seat.get(holder) if holder is not None else None
             held = view is not None and view.state != "stopped"
-            warm_now = held and (view.warm or view.state == "working")
+            warm_now = held and view is not None and (view.warm or view.state == "working")  # held implies view
             wanted[card_id] = desired_prefix(held, warm_now, card_id in recorded(project.paths), card_id in open_cards)
         for card_id in recorded(project.paths):
             wanted.setdefault(card_id, None)  # left Q&A, archived or deleted
@@ -988,7 +999,7 @@ def remove_member_main(cwd: str, seat: str) -> int:
 
 # ---------------------------------------------------------------------- start, stop and type change (T§29.9)
 
-def mark_closing(project, seat: str) -> bool:
+def mark_closing(project: Project, seat: str) -> bool:
     """Mark a member for graceful removal (the closing mark: ``removing: graceful``); never the router, never a seat
     already marked. True when it marked."""
     from kankan.config import project_lock, save_config
@@ -1005,14 +1016,14 @@ def mark_closing(project, seat: str) -> bool:
     return True
 
 
-def removable(project, seat: str) -> bool:
+def removable(project: Project, seat: str) -> bool:
     """A member whose launcher is gone for good: not alive, and not between two restarts by its supervisor."""
     from kankan.seats import liveness, supervisor_running
     live = liveness(project, seat)
     return live in ("free", "dead") and not supervisor_running(project, seat)
 
 
-def remove_members(project, only_removable: bool = True) -> Dict[str, str]:
+def remove_members(project: Project, only_removable: bool = True) -> Dict[str, str]:
     """``seatremove.complete`` each registered member (only those whose launcher is gone, with ``only_removable``):
     each completes its pending answer first. Returns ``{member: error}`` of the failures (the member stays registered
     and marked). Never called with the lifecycle lock or the pool lock held."""
@@ -1029,7 +1040,7 @@ def remove_members(project, only_removable: bool = True) -> Dict[str, str]:
     return failed
 
 
-def router_start(project, lease) -> None:
+def router_start(project: Project, lease: Lease) -> None:
     """The router's start (T§29.9), once it occupies its seat: (1) under the lifecycle lock, complete the pending answer
     or handoff of its own conversations with its own lease (no signal) and end them, the cards staying in ``Q&A``
     (one whose completion fails is kept: its launcher takes it up again); (2) drop a seat replacement record of an
@@ -1080,7 +1091,7 @@ def router_start(project, lease) -> None:
     clear_all(project)
 
 
-def _end_unregistered(project) -> None:
+def _end_unregistered(project: Project) -> None:
     """End the conversations whose owner is a Q&A seat no longer registered (an unfinished seat replacement of an
     earlier version, or a removal interrupted after the entry went): its seat ref goes first when it does not run."""
     from kankan.config import project_lock
@@ -1104,13 +1115,13 @@ def _end_unregistered(project) -> None:
             project.log("qa_unregistered_ended", owner=owner)
 
 
-def other_type_seats(cfg, agent_type: str) -> List[str]:
+def other_type_seats(cfg: Config, agent_type: str) -> List[str]:
     """The registered Q&A seats of another type than ``agent_type``: members first, the router last."""
     seats_ = [name for name, sc in cfg.seats.items() if sc.role == "qa" and name.rsplit("-", 1)[0] != agent_type]
     return sorted(seats_, key=lambda name: (not is_member(name), name))
 
 
-def change_type(project, agent_type: str) -> List[str]:
+def change_type(project: Project, agent_type: str) -> List[str]:
     """The type change (T§29.9): with a pool of another type, under ``up.lock`` set the stopping mark and kill every
     seat of that pool; then, with ``up.lock`` released, remove them all with ``seatremove.complete``, members first
     and the old router last, each completing the answer it was posting. A failure stops with ``needs_action`` naming
@@ -1137,7 +1148,7 @@ def change_type(project, agent_type: str) -> List[str]:
     return olds
 
 
-def check_no_other_type(project, agent_type: str) -> None:
+def check_no_other_type(project: Project, agent_type: str) -> None:
     """Under ``up.lock``, before the new router is registered: no seat of another type's pool is left."""
     from kankan import messages
     left = other_type_seats(project.reload_config(), agent_type)

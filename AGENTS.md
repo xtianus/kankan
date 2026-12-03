@@ -5,6 +5,8 @@
 - Kanban backend requirements: `aispecs/kanban_requirements.md`.
 - Implementation plans: `aiplans/`. Project knowledge base: `aiknowledge/index.md`, which lists its topic files.
 - Python code uses 4-space indentation (PEP 8), overriding the global tabs rule (see `.editorconfig`).
+- Annotate Python code as described in [developer manual §7](docs/developer-manual.md#7-type-annotations); if another skill about Python typing is used, this file and that section prevail over it.
+- Type-check with `.venv/bin/mypy` (configured in `pyproject.toml`). It must exit 0 with the global checks applied to all of `kankan/`. Keep every module under those checks and include an error code and a reason on any `# type: ignore`. See [developer manual §7](docs/developer-manual.md#7-type-annotations) and [technical §18.1](aispecs/spec_technical.md#181-strategy).
 - Runtime code uses the Python standard library only (Python >= 3.10); pytest is a dev dependency.
 - Run the full test suite in parallel: `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal` (about 2 min); single files or single tests can run serially. See [developer manual §1](docs/developer-manual.md#1-setup-and-tests).
 - Every commit that adds, changes or removes something kankan requires from the board revises `aispecs/kanban_requirements.md` in the same commit: a Trello endpoint call, and also behaviour of the board product outside the API that kankan relies on (for example how its editor stores what users type).

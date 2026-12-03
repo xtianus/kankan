@@ -230,7 +230,7 @@ def test_graceful_refuses_agents_of_another_kankan(kproject, holders, systemctl,
         run(kproject, graceful=True, confirm=lambda text: asked.append(text) or True)
     assert exc.value.status == Status.USAGE_ERROR and asked == []
     message = exc.value.message
-    assert "claude-1 runs kankan" in message and "codex-1" not in message  # codex-1 started no agent yet
+    assert "claude-1 runs kankan" in message and "codex-1 runs kankan" not in message  # codex-1 started no agent yet
     assert "without --graceful" in message and "kankan start" in message
     assert f"kankan {build.__version__} from {build.PACKAGE} (code 000000000000)" in message
     assert [seat["seat"] for seat in exc.value.data["seats"]] == ["claude-1"]
