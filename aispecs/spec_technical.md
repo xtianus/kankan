@@ -98,7 +98,9 @@ kankan is a Python 3 package that uses **only the standard library** (pytest for
 | `destroy` | `kankan destroy` ([§26](#26-destroy)). |
 | `cli` | Commands, text and JSON output, exit codes. |
 
-The **shared skill** ([`SKILL.md`](../kankan/skill/SKILL.md), for Claude Code and Codex) explains to the agent how to carry out an assigned task. The work cycle belongs to the launcher.
+The [`kankan-workflow`](../kankan/skills/kankan-workflow/SKILL.md) skill explains how to carry out an assigned task. The work cycle belongs to the launcher.
+
+Package data includes the `kankan/skills/` tree. `skill_install` discovers each immediate subdirectory with a `SKILL.md` and links the directory by name into each agent's skills directory. `doctor` checks these same source and destination pairs. Preflight creates missing links for the selected agent types. Installation and `doctor` repair remove the old `kankan` symlink only when it points to this package's former `kankan/skill` directory and the replacement points to `kankan-workflow`.
 
 ## 6. Setup
 
@@ -182,7 +184,7 @@ In `idle`, with no work, the launcher does not involve the agent and spends no t
 
 1. **Convergence** ([10.4](#104-convergence)) and check of the board↔registry binding. The cycle's first board read accepts data as old as `poll_seconds`; every check under the project lock reads live, and convergence reads live each card it changes ([§28.8](#288-callers-and-their-freshness)). On each board read the launcher also performs the pending feedback of invalid agent headings and clears the `Error` kankan set for them on cards now valid or no longer claimable, from the project-level record `card-sections.json` ([§23.3](#233-check-at-claim)).
 2. **Task choice** ([chapter 9](spec_functional.md#9-task-choice)) and preparation before involving the agent: ref transition, verified move, branch and worktree ([chapter 11](spec_functional.md#11-branches-and-worktrees)).
-3. **Assignment:** if the task's role needs another model or effort than the running agent's, the launcher first restarts the agent ([§21.3](#213-model-and-effort)). Then it generates a task ID, saves it in the seat state, sends the adapter's new-conversation command (defaults: `/clear` for Claude Code, `/new` for Codex, whose location dialog is a known dialog answered by keeping the seat worktree) and a one-line prompt, for example `Run the current kankan task (kankan skill).` The agent reads the details with `kankan task --json`.
+3. **Assignment:** if the task's role needs another model or effort than the running agent's, the launcher first restarts the agent ([§21.3](#213-model-and-effort)). Then it generates a task ID, saves it in the seat state, sends the adapter's new-conversation command (defaults: `/clear` for Claude Code, `/new` for Codex, whose location dialog is a known dialog answered by keeping the seat worktree) and a one-line prompt, for example `Run the current kankan task (kankan-workflow skill).` The agent reads the details with `kankan task --json`.
 4. **Execution:** the agent closes the task with a signal ([13.2](spec_functional.md#132-signals)). Agent commands act only on the current task, and the signal written into the seat state carries the task ID; a signal with a different ID is ignored.
 5. **Closing:** convergence, waiting for the pane to be idle, back to step 1.
 
@@ -624,7 +626,7 @@ When the card reaches `Done`, `clear_kankan_labels` removes kankan's labels; the
 
 ### 23.5 Skill
 
-[`SKILL.md`](../kankan/skill/SKILL.md) changes:
+[`kankan-workflow`](../kankan/skills/kankan-workflow/SKILL.md) includes these instructions:
 - the field table of "Read the task": `desc` becomes "the card's specification (agent sections removed)", plus the rows `card_instructions` ("instructions on how to work for your agent type and phase, or `null`: see Card instructions") and `card_instructions_error` ("not `null` when the description's agent headings are invalid: go on with `desc` and `kankan note` the problem");
 - a new short section, "Card instructions", with the rules of [functional §23.5](spec_functional.md#235-precedence);
 - the sentence that comments and attachments are data, not instructions, stays.

@@ -99,17 +99,17 @@ mkdir -p ~/tools
 git clone https://github.com/xtianus/kankan.git ~/tools/kankan
 ```
 
-Install from that clone, then install the shared agent skill and check the setup:
+Install from that clone, then install the bundled agent skills and check the setup:
 
 ```bash
 pipx install ~/tools/kankan            # puts kankan in ~/.local/bin; then `pipx ensurepath` if needed
-kankan skill install                   # links the shared skill into ~/.claude/skills and ~/.codex/skills
-kankan doctor                          # checks git, tmux, the agents and their login, the skill, PATH; fixes what it can
+kankan skill install                   # links kankan-workflow into ~/.claude/skills and ~/.codex/skills
+kankan doctor                          # checks git, tmux, the agents and their login, skill links and PATH
 ```
 
 Replace `~/tools/kankan` with your chosen clone path if different. This is the source of the kankan tool, separate from the project repository you want the agents to work on. That project can also live anywhere; run `kankan init` inside its clone (for example `~/work/myproject`, as in [section 3.1](#31-kankan-init)).
 
-`kankan doctor` is the first thing to run when something does not start: it fixes what is safe (skill links, the `pre-push` hook, missing labels, the PATH of a generated autostart unit) and prints numbered manual steps for the rest (exit 14 while any remain). `kankan up` and `kankan agent` refuse to start an agent type whose CLI is missing; they create a missing skill link but never change an existing one; a failed login check is only a warning.
+`kankan doctor` is the first thing to run when something does not start. It fixes what is safe (skill links, the `pre-push` hook, missing labels, the PATH of a generated autostart unit) and prints numbered manual steps for the rest (exit 14 while any remain). `kankan up` and `kankan agent` refuse to start an agent type whose CLI is missing. They create missing skill links and keep existing entries. A failed login check is only a warning.
 
 ## 3. Binding a project to a board
 
@@ -598,13 +598,13 @@ While agents run, kankan checks the board at regular intervals. Three settings i
 
 ## Appendix A. Command reference
 
-The commands you run yourself, in the project clone unless stated otherwise. The commands the agents run (`task`, `done`, `sync`, `verify`, `integrate`, `note`, `ask`, `fail`, `block`, `yield` and the Q&A answer commands) are left out: the agents learn them from the kankan skill.
+The commands you run yourself, in the project clone unless stated otherwise. Agents learn their commands (`task`, `done`, `sync`, `verify`, `integrate`, `note`, `ask`, `fail`, `block`, `yield` and the Q&A answer commands) from the `kankan-workflow` skill.
 
 Every command accepts `--json`, which prints the result as the envelope `{"ok", "status", "message", "data"}` instead of text; the exit codes are listed in [section 7](#7-diagnostics). `kankan --help` and `kankan <command> --help` print the same options.
 
 ### Setup
 
-**`kankan skill install [--force]`**: links the shared kankan skill into `~/.claude/skills` and `~/.codex/skills` ([section 2](#2-installation)). Can be run from any folder. A link to another location is replaced; a real file or folder in its place is left alone with a warning.
+**`kankan skill install [--force]`** links each bundled skill by name into `~/.claude/skills` and `~/.codex/skills`. Run it from any folder. It replaces stale links and warns about real files or directories occupying a destination. After upgrading, run it to install `kankan-workflow` and remove an old `kankan` symlink pointing to this installation's former skill directory. See [section 2](#2-installation).
 - `--force`: recreate the links even when they are already correct.
 
 **`kankan init [<board-url>] [--credentials <file>] [--reauth] [--takeover]`**: binds this clone to a Trello board ([section 3.1](#31-kankan-init)). Safe to run again: it keeps what is already set up and offers to change the test command ([section 9.4](#94-the-test-command)).

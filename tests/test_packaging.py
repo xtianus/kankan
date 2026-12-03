@@ -1,7 +1,8 @@
+import shutil
 import subprocess
 import sys
 import venv
-from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
@@ -10,13 +11,24 @@ from tests.conftest import ROOT
 pytestmark = pytest.mark.slow
 
 
-def test_wheel_installs_and_runs_outside_source_tree(tmp_path):
+def test_wheel_installs_and_runs_outside_source_tree(tmp_path, isolated_home):
     pytest.importorskip("setuptools")
+    source = tmp_path / "source"
+    shutil.copytree(ROOT / "kankan", source / "kankan", ignore=shutil.ignore_patterns("__pycache__"))
+    for name in ("pyproject.toml", "README.md", "LICENSE", "NOTICE"):
+        shutil.copyfile(ROOT / name, source / name)
+    another = source / "kankan" / "skills" / "kankan-another"
+    reference = another / "references" / "guide.md"
+    reference.parent.mkdir(parents=True)
+    reference.write_text("Example skill reference.\n")
+    (another / "SKILL.md").write_text("---\nname: kankan-another\ndescription: Example bundled skill.\n---\n")
     dist = tmp_path / "dist"
-    build = subprocess.run([sys.executable, "-m", "pip", "wheel", str(ROOT), "-w", str(dist), "--no-deps",
+    build = subprocess.run([sys.executable, "-m", "pip", "wheel", str(source), "-w", str(dist), "--no-deps",
                             "--no-build-isolation", "-q"], capture_output=True, text=True, cwd=tmp_path)
     assert build.returncode == 0, build.stderr
     wheel = next(dist.glob("kankan-*.whl"))
+    with ZipFile(wheel) as archive:
+        assert "kankan/skill/SKILL.md" not in archive.namelist()
     env_dir = tmp_path / "venv"
     venv.create(env_dir, with_pip=True)
     python = env_dir / "bin" / "python"
@@ -38,7 +50,16 @@ def test_wheel_installs_and_runs_outside_source_tree(tmp_path):
                            cwd=tmp_path)
     assert check.returncode == 0 and '"state": "ready"' in check.stdout
     files = subprocess.run([str(python), "-c", "import kankan, pathlib; p = pathlib.Path(kankan.__file__).parent; "
-                            "print(all((p / f).exists() for f in ['adapters_default.json', 'skill/SKILL.md', "
+                            "print(all((p / f).exists() for f in ['adapters_default.json', 'skills/kankan-workflow/SKILL.md', "
                             "'hooks/pre-push', 'systemd/kankan-up@.service']))"], capture_output=True, text=True,
                            cwd=tmp_path)
     assert files.stdout.strip() == "True"
+    skills = subprocess.run([str(kankan), "skill", "install", "--json"], capture_output=True, text=True, cwd=tmp_path)
+    assert skills.returncode == 0, skills.stderr
+    for agent_type in ("claude", "codex"):
+        skills_dir = isolated_home / f".{agent_type}" / "skills"
+        for name in ("kankan-workflow", "kankan-another"):
+            link = skills_dir / name
+            assert link.is_symlink() and (link / "SKILL.md").is_file()
+            assert link.resolve().is_relative_to(env_dir)
+        assert (skills_dir / another.name / "references" / reference.name).read_text() == reference.read_text()
