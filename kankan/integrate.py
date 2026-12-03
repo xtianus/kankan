@@ -603,7 +603,9 @@ def _block_transition(project: Project, lease: Lease, journal: Dict[str, Any]) -
     from kankan import notify
     mention = notify.mention(project, card.id)
     mention = f" {mention}" if mention else ""
-    comment = messages.BLOCKED.format(seat=lease.seat, reason=journal["reason"], files=files, short=journal["short"]) + mention
+    overrule = messages.BLOCK_OVERRULE_MERGE if journal["merging"] else messages.BLOCK_OVERRULE_DRAG
+    comment = messages.BLOCKED.format(seat=lease.seat, reason=journal["reason"], files=files, short=journal["short"],
+                                      overrule=overrule.format(short=journal["short"])) + mention
     transition(project, lease, card, value, new, comment)
 
 

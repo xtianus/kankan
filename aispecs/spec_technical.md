@@ -349,7 +349,7 @@ The defaults were set from observations of the real agents, recorded with their 
 - what each CLI prints and returns when the model check is given a combination it rejects (a failure is any non-zero exit, so the exact text matters only for the comment);
 - whether Codex's shared `app-server --managed-daemon` started by an agent of a seat becomes a child of that seat's launcher once the launcher is a subreaper, and the exact command line that `restart_keep` must match (until observed, the shipped pattern follows the command line recorded in [`docs/adapter-notes.md`](../docs/adapter-notes.md)).
 
-**Outstanding release checks.** Board settings: execution under Python 3.10. Live agents runs ([developer manual §3.5](../docs/developer-manual.md#35-live-run-with-real-agents)) still to be done for: the Q&A dialogue and the Q&A pool ([§29.12](#2912-tests)), card instructions (functional §23.9 test 11), the board reader. Destroy: the final review fixes are not yet re-run on a disposable board.
+**Outstanding release checks.** Board settings: execution under Python 3.10. Live agents runs ([developer manual §3.5](../docs/developer-manual.md#35-live-run-with-real-agents)) still to be done for: the Q&A dialogue and the Q&A pool ([§29.12](#2912-tests)), card instructions (functional §23.9 test 11), the board reader, comments for reviewers ([`reviewcomments_spec_functional.md`](reviewcomments_spec_functional.md) §7 test 6: a block for a design objection, answered by a comment and dragged back, integrated on the next review). Destroy: the final review fixes are not yet re-run on a disposable board.
 ## 21. Board settings
 
 ### 21.1 Scope
