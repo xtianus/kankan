@@ -1014,7 +1014,9 @@ class Launcher:
                 self.pause_begin(cls)
             self.pause_types |= set(out)
             # an agent starts during the pause (no write but its startup dialogs); it claims nothing
-            return cls, (None if self.state == "starting" else False)
+            if self.state == "starting":
+                return cls, None
+            return cls, self.pause_exit()
         if self.pause_since is not None:
             self.pause_end(data)
             return cls, False  # the next pass starts with the resumed state
@@ -1034,7 +1036,7 @@ class Launcher:
         if not own.get("since"):
             now = clock.monotonic()
             if now < self.login_in_until:
-                return Classification("unknown")
+                return self.without_login_words()
             if self.adapter.login_check_confirms and self.adapter.login_check:
                 if self.login_check is None:
                     self.login_check = login.Check(list(self.adapter.login_check))
@@ -1045,7 +1047,7 @@ class Launcher:
                 if result == "in":
                     self.log("login_pattern_unconfirmed", pattern=cls.pattern, excerpt=tail(self.last_screen, 15))
                     self.login_in_until = now + self.cfg.login_poll_minutes * 60
-                    return Classification("unknown")
+                    return self.without_login_words()
         if own.get("since") and self.state == "starting":
             self.start_deadline = None
             return cls
@@ -1058,6 +1060,25 @@ class Launcher:
             self.prev_state = self.state if self.state != "limited" else self.prev_state
             self.set_state("logged_out")
         return cls
+
+    def without_login_words(self) -> Classification:
+        """The screen classified without the ``logged_out`` group: login words the login check contradicts leave the
+        other rules to apply (functional §31.8, agentlogin T§13)."""
+        import dataclasses
+        return classify(dataclasses.replace(self.adapter, logged_out=[]), self.last_screen, self.cfg.tail_lines, clock.now())
+
+    def pause_exit(self) -> bool:
+        """agentlogin F§3: operator controls go on during the pause; a seat holding nothing honours a stop or a
+        graceful removal (hook)."""
+        if self.task or self.prepared or self.pending_writes:
+            return False
+        if self.stop_requested():
+            self.log("stop_honoured")
+            return True
+        if self.drained():
+            self.log("seat_drained")
+            return True
+        return False
 
     def pause_begin(self, cls: Classification) -> None:
         """agentlogin T§13 "Freeze": a seat holding work whose own screen is not logged out stops its agent's tree."""

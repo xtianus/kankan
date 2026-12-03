@@ -309,8 +309,9 @@ def waiting_tasks(project: Project) -> List[Dict[str, str]]:
     for seat in sorted(project.cfg.seats):
         task = load_state(project.paths, seat).task
         if task and task.get("card"):
+            short = task.get("short")
             found.append({"seat": seat, "card": task["card"], "title": str(task.get("title") or ""),
-                          "url": str(task.get("url") or "")})
+                          "url": str(task.get("url") or (f"https://trello.com/c/{short}" if short else ""))})
     return found
 
 
@@ -374,6 +375,7 @@ class Coordinator:
         self.next_check: Dict[str, float] = {}
         self.probes: Dict[str, Dict[str, Any]] = {}
         self.next_card: float = 0.0
+        self.retry_at: float = 0.0
         self.pid: int = os.getpid()
         self.start: Optional[int] = procutil.start_time(self.pid)
 
@@ -420,15 +422,22 @@ class Coordinator:
 
     # ------------------------------------------------------------ one pass
     def step(self) -> None:
-        data = load(self.paths)
-        if not self.needed(data) or not self.elected(data):
+        """One pass; a failure is logged and the duties wait ``qa_poll_seconds``: never the launcher's end."""
+        if clock.monotonic() < self.retry_at:
             return
         try:
+            data = load(self.paths)
+            if not self.needed(data) or not self.elected(data):
+                return
             self.check_types(data)
             self.attempts_step()
             self.card_step()
         except KankanError as err:
             self.log("login_coordinator_failed", status=err.status.value, error=err.message)
+            self.retry_at = clock.monotonic() + self.project.cfg.qa_poll_seconds
+        except Exception as err:  # noqa: BLE001 - a launcher holding a task must survive its login duties
+            self.log("login_coordinator_failed", status="internal_error", error=repr(err))
+            self.retry_at = clock.monotonic() + self.project.cfg.qa_poll_seconds
 
     # ------------------------------------------------------------ checks and probes (agentlogin T§5)
     def check_types(self, data: Dict[str, Any]) -> None:

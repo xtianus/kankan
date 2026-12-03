@@ -424,6 +424,17 @@ class QaLauncher(Launcher):
                  card=self.held_task["card"] if self.task else None)
         self.begin_restart(prepared)
 
+    def pause_exit(self) -> bool:
+        if self.task or self.pending_writes:
+            return False
+        if self.stop_requested():
+            self.log("stop_honoured")
+            return True
+        if self.removal_drained():
+            self.log("seat_drained")
+            return True
+        return False
+
     def login_restart(self) -> None:
         """agentlogin T§5: a Q&A seat restarts as for a change of pair and takes up its conversation again."""
         if self.running_pair is None:

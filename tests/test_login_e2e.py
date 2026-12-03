@@ -122,8 +122,8 @@ def test_harness_prompt_then_stop_is_a_question(chain):
     _, log = start_agent(tmux, project, tmp_path=tmp_path, scenario={"steps": [
         {"screen": "harness", "sleep": 1, "final_screen": "blocked"}, {"shell": COMMIT_AND_DONE}]})
     assert wait_for(lambda: "Question" in names(fake, card["id"]), timeout=40)
-    texts = fake.card_comments(card["id"])
-    assert any("blocked an operation" in t and "Dangerous rm operation on '*'" in t for t in texts)
+    assert wait_for(lambda: any("blocked an operation" in t and "Dangerous rm operation on '*'" in t
+                                for t in fake.card_comments(card["id"])), timeout=10)  # posted after the label
     assert "Error" not in names(fake, card["id"])
     assert wait_for(lambda: launcher_state(project, "claude-1") == "waiting_human", timeout=10)
     fake.user_comment(card["id"], "yes, go on without rm")
@@ -153,3 +153,44 @@ def test_no_conversation_opens_during_the_pause(chain, monkeypatch):
     assert not wait_for(lambda: any("It works like this." in t for t in fake.card_comments(question["id"])), timeout=6)
     (tmp_path / "check-result").write_text("0")
     assert wait_for(lambda: any("It works like this." in t for t in fake.card_comments(question["id"])), timeout=60)
+
+
+def test_login_words_with_a_passing_check_are_no_logout(chain):
+    """F§11 test 11: the other rules apply (here: the stop without a signal)."""
+    project, fake, tmux, tmp_path = chain
+    (tmp_path / "check-result").write_text("0")
+    card = fake.add_card(project.cfg.backlog, "c")
+    start_agent(tmux, project, tmp_path=tmp_path, scenario={"steps": [
+        {"screen": "working", "sleep": 0.5, "final_screen": "logged_out"}]})
+    assert wait_for(lambda: "Error" in names(fake, card["id"]), timeout=60)
+    assert wait_for(lambda: any(t.startswith(messages.NO_SIGNAL) for t in fake.card_comments(card["id"])), timeout=10)
+    assert login.paused(project.paths) == [] and not login_cards(fake, project)
+    assert any(e["event"] == "login_pattern_unconfirmed" for e in map(json.loads, project.paths.kankan_dir.joinpath(
+        "log.jsonl").read_text().splitlines()))
+
+
+def test_stop_of_an_idle_seat_during_the_pause(chain):
+    from kankan.seatstate import update_state
+    project, fake, tmux, tmp_path = chain
+    start_agent(tmux, project, agent_type="codex", tmp_path=tmp_path)
+    assert wait_for(lambda: launcher_state(project, "codex-1") == "idle", timeout=40)
+    login.mark_out(project, "claude", "claude-1", None)
+    update_state(project.paths, "codex-1", lambda state: setattr(state, "stop_requested", True))
+    assert wait_for(lambda: launcher_state(project, "codex-1") == "stopped", timeout=20)
+
+
+def test_harness_prompt_then_done_leaves_the_card_alone(chain):
+    """F§11 test 14: the agent goes on after the prompt and signals: nothing on the card."""
+    project, fake, tmux, tmp_path = chain
+    card = fake.add_card(project.cfg.backlog, "c")
+    start_agent(tmux, project, tmp_path=tmp_path, scenario={"steps": [
+        {"screen": "harness", "sleep": 1, "shell": "sleep 3 && " + COMMIT_AND_DONE}]})
+    assert wait_for(lambda: fake.card_list(card["id"]) == project.reload_config().seats["claude-1"].implemented,
+                    timeout=40)
+    assert "Question" not in names(fake, card["id"])
+    assert not any("blocked an operation" in t for t in fake.card_comments(card["id"]))
+    def events():
+        log = project.paths.kankan_dir.joinpath("log.jsonl").read_text().splitlines()
+        return [json.loads(line)["event"] for line in log]
+    assert wait_for(lambda: "harness_prompt_passed" in events(), timeout=20)
+    assert "harness_prompt" in events() and "harness_question" not in events()
