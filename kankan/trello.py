@@ -93,6 +93,7 @@ class Card:
     last_activity: str
     checklists: list[Checklist] = field(default_factory=list)
     attachment_items: List["Attachment"] = field(default_factory=list)  # filled only by ``card()``
+    member_ids: Optional[List[str]] = None  # ``idMembers``; None when the read did not ask for it
 
 
 @dataclass
@@ -262,7 +263,8 @@ def _card(data: dict[str, Any]) -> Card:
                 list_id=data.get("idList", ""), pos=data.get("pos", 0), label_ids=list(data.get("idLabels", [])),
                 attachments=[a.get("url", "") for a in raw_attachments],
                 closed=bool(data.get("closed", False)), last_activity=data.get("dateLastActivity", ""),
-                checklists=[_checklist(c, data["id"]) for c in data.get("checklists", [])], attachment_items=items)
+                checklists=[_checklist(c, data["id"]) for c in data.get("checklists", [])], attachment_items=items,
+                member_ids=list(data["idMembers"]) if isinstance(data.get("idMembers"), list) else None)
 
 
 def decode_card(payload: Any) -> Optional[Card]:
@@ -351,7 +353,7 @@ def _multipart(file_name: str, content: bytes, mime_type: str) -> Tuple[bytes, s
 
 
 _CARD_PARAMS = {"attachments": "true", "attachment_fields": CARD_ATTACHMENT_FIELDS, "checklists": "all",
-                "fields": "name,desc,idBoard,idList,pos,idLabels,url,shortLink,closed,dateLastActivity"}
+                "fields": "name,desc,idBoard,idList,pos,idLabels,url,shortLink,closed,dateLastActivity,idMembers"}
 _COMMENT_PARAMS = {"filter": "commentCard", "fields": "idMemberCreator,data,date,type", "memberCreator_fields": "username"}
 
 
@@ -846,6 +848,36 @@ class TrelloClient:
             return
         if status != 200:
             raise KankanError(Status.TRELLO_ERROR, f"Trello add label: HTTP {status}: {str(payload)[:120]}")
+
+    @_reports("card", card="card_id")
+    def add_card_member(self, card_id: str, member_id: str) -> None:
+        """Make a board member a member of the card (notifications T§4); already a member is success."""
+        status, payload = self._request("POST", f"/1/cards/{card_id}/idMembers", body={"value": member_id})
+        if status == 400 and "already" in str(payload):
+            return
+        if status != 200:
+            raise KankanError(Status.TRELLO_ERROR, f"Trello add card member: HTTP {status}: {str(payload)[:120]}")
+
+    def card_member_history(self, card_id: str) -> List[str]:
+        """The member IDs of every ``addMemberToCard``/``removeMemberFromCard`` action of the card (notifications
+        T§1): any member the card ever had, whoever added or removed them."""
+        params = {"filter": "addMemberToCard,removeMemberFromCard", "fields": "type,data", "limit": "1000"}
+        members: List[str] = []
+        while True:
+            actions = self._ok("GET", f"/1/cards/{card_id}/actions", params)
+            if not isinstance(actions, list):
+                raise KankanError(Status.TRELLO_ERROR, "Trello card member actions: a malformed answer")
+            for action in actions:
+                data = action.get("data") if isinstance(action, dict) else None
+                if not isinstance(data, dict) or not isinstance(data.get("idMember"), str):
+                    raise KankanError(Status.TRELLO_ERROR, "Trello card member action: missing member")
+                members.append(data["idMember"])
+            if len(actions) < 1000:
+                return members
+            cursor = actions[-1].get("id")
+            if not isinstance(cursor, str) or not cursor or ("before" in params and cursor >= params["before"]):
+                raise KankanError(Status.TRELLO_ERROR, "Trello card member actions: invalid page cursor")
+            params["before"] = cursor
 
     @_reports("card", card="card_id")
     def remove_label(self, card_id: str, label_id: str) -> None:

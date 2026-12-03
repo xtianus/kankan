@@ -65,6 +65,9 @@ def test_init_idempotent(git_repo, env, monkeypatch):
     assert registry_block(desc)["registry-id"] == cfg1.registry_id
     assert len([l for l in fake.state["lists"].values() if l["name"] == "Backlog"]) == 1
     assert cfg1.kankan_username == "kankanbot" and cfg1.kankan_member_id == fake.me["id"]
+    kankan_cards = [c for c in fake.state["cards"].values() if c["idList"] == cfg1.settings_list]
+    # notifications F§3 4: the kankan list's cards (settings, Instructions) get the board's members, not kankan
+    assert kankan_cards and all(c["idMembers"] == [fake.owner["id"]] for c in kankan_cards)
     assert (git_repo / ".git" / "hooks" / "pre-push").exists()
     assert "/.kankan/" in (git_repo / ".git" / "info" / "exclude").read_text()
 

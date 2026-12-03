@@ -112,7 +112,7 @@ def test_question_follow_up_and_handoff_implemented_reviewed_and_integrated(stac
 
     # F§22.8 1: an answer mentioning the creator; the card stays in Q&A without labels; only its card ref is new
     assert wait_for(lambda: comments(env, first, "It works like this."), timeout=60)
-    assert "@boardowner" in comments(env, first, "It works like this.")[0]
+    assert "@" not in comments(env, first, "It works like this.")[0]  # notifications F§4: members notified
     assert env.fake.card_list(first["id"]) == env.qa_list and env.fake.state["cards"][first["id"]]["idLabels"] == []
     card_ref_name = f"refs/agent-cards/{first['id']}"
     assert {line.split()[0] for line in refs(env) ^ before} == {card_ref_name}
@@ -132,7 +132,7 @@ def test_question_follow_up_and_handoff_implemented_reviewed_and_integrated(stac
     assert wait_for(lambda: env.fake.card_list(first["id"]) == cfg.done and ref_meta(env, first) is None,
                     timeout=180)
     summary = comments(env, first, "Create feature.txt")
-    assert len(summary) == 1 and "@boardowner" in summary[0]
+    assert len(summary) == 1 and "@" not in summary[0]
     impl = [t for t in saved_tasks(env, "impl") if t["card_id"] == first["id"]]
     assert impl and impl[0]["handoff"] == "Create feature.txt with the line `feature`."
     assert any(c["text"] == "now implement it" for c in impl[0]["comments"])

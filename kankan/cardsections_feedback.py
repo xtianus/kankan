@@ -258,6 +258,8 @@ def _perform(project: Project, card_id: str, action_id: str) -> None:
     if action["kind"] == "comment":
         me = notify.kankan_member_id(project)
         posted = any(c.member_id == me and c.text.rstrip().endswith(marker(action_id)) for c in project.board.thread(card_id, LIVE))
+        if not posted:
+            notify.ensure_members(project, card_id)  # notifications T§3: before the Error comment
         mention = "" if posted else notify.mention(project, card_id)
         with project_lock(project.paths):
             data, current, _ = _current(project, card_id, report, action_id)
