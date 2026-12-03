@@ -7,6 +7,7 @@ import pytest
 from kankan import cli, faults, seats, workflow
 from kankan.seatstate import load_state
 from tests.conftest import git
+from tests.flow import review_setup
 
 
 @pytest.fixture
@@ -44,6 +45,24 @@ def test_task_fields(agent, capsys):
     assert out["data"]["attachments"] == [] and out["data"]["handoff"] is None
     assert [c["role"] for c in out["data"]["comments"]] == ["kankan"]  # the claim notice
     assert out["data"]["title"] == "Feature" and out["data"]["task_id"] == task["id"]
+
+
+def test_review_task_has_comments_and_no_handoff(kproject, fake_trello, monkeypatch, capsys):
+    """reviewcomments F§2, F§7 test 1: the thread, oldest first, members only; handoff stays an implementation field."""
+    card, codex, ctx = review_setup(kproject, fake_trello, monkeypatch)
+    outsider = fake_trello.add_member("outsider")
+    fake_trello.user_comment(card["id"], "first remark")
+    fake_trello.user_comment(card["id"], "spam", outsider["id"])
+    fake_trello.user_comment(card["id"], "second remark")
+    monkeypatch.chdir(ctx.worktree)
+    code, out = run(capsys, "task")
+    data = out["data"]
+    assert code == 0 and data["kind"] == "review" and "handoff" not in data
+    assert {"comments", "card_instructions", "card_instructions_error"} <= set(data)
+    dates = [c["date"] for c in data["comments"]]
+    assert dates == sorted(dates)
+    users = [c["text"] for c in data["comments"] if c["role"] == "user"]
+    assert users == ["first remark", "second remark"]
 
 
 def test_task_text_lists_attachments(agent, capsys):
