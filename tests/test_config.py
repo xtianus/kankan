@@ -163,7 +163,7 @@ def test_old_config_without_qa_fields_loads(git_repo):
     del data["seats"]["claude-1"]["role"]
     atomic_write_json(paths.kankan_dir / "config.json", data)
     cfg = load_config(paths)
-    assert cfg.qa_list is None and cfg.qa_poll_seconds == 30
+    assert cfg.qa_list is None and cfg.qa_poll_seconds == 20
     assert cfg.seats["claude-1"].role == "work" and cfg.qa_seat() is None
     assert list(cfg.work_seats()) == ["claude-1"]
 

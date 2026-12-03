@@ -266,8 +266,13 @@ def parse_refs(project: Project) -> Dict[str, Union[RefValue, KankanError]]:
 
 
 def delete_integrated_ref(project: Project, ref: str, value: RefValue) -> bool:
-    """Delete the ref of a card that is in Done (conditional on ``value.oid``) and, when that succeeds, its
-    attachment directory and its Q&A conversation directory, if any (best effort: neither discard raises)."""
+    """Delete the ref of a card that is in Done, as ``delete_card_ref``."""
+    return delete_card_ref(project, ref, value)
+
+
+def delete_card_ref(project: Project, ref: str, value: RefValue) -> bool:
+    """Delete a card ref (conditional on ``value.oid``) and, when that succeeds, its attachment directory and its
+    Q&A conversation directory, if any (best effort: neither discard raises)."""
     if not project.refs.delete(ref, value.oid):
         return False
     attachments.discard(project.paths, value.meta.get("short", ""))
