@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=62.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -24,7 +24,7 @@ packages = ["kankan"]
 version = { file = "kankan/VERSION" }
 
 [tool.setuptools.package-data]
-kankan = ["VERSION", "adapters_default.json", "skill/SKILL.md", "hooks/pre-push", "systemd/*.service"]
+kankan = ["VERSION", "adapters_default.json", "skills/**/*", "hooks/pre-push", "systemd/*.service"]
 
 [tool.mypy]
 python_version = "3.10"

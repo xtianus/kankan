@@ -96,7 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--remote", default="origin")
     p = add("reconcile", "report inconsistencies (and repair the certain ones with --fix)")
     p.add_argument("--fix", action="store_true")
-    p = add("skill", "install the shared kankan skill for Claude Code and Codex")
+    p = add("skill", "install the bundled kankan skills for Claude Code and Codex")
     p.add_argument("action", choices=["install"])
     p.add_argument("--force", action="store_true")
     p = add("stop", "stop every agent now and disable autostart (one seat: `kankan seat stop <seat>`)")
