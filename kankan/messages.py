@@ -1,6 +1,6 @@
 """User-facing texts (Trello comments, CLI messages, agent prompts), in one place."""
 
-PROMPT = "Run the current kankan task (kankan skill)."
+PROMPT = "Run the current kankan task (kankan-workflow skill)."
 
 SEAT_RECOVERED = "kankan: seat {seat} was recovered after its previous holder died; the seat keeps this card and work resumes."
 
@@ -221,14 +221,14 @@ QA_TEXT_ARGS = 'give the text either as an argument or with --file <path>, not b
 QA_TEXT_FILE = 'cannot read {path}: {error}'
 
 # Q&A launcher prompts (questions T§22.4–T§22.5): the comment texts are never pasted, the agent reads them with `task`.
-QA_PROMPT = ("Run the current kankan task (kankan skill): a question on a Q&A card, turn `{turn}`. Read it with "
+QA_PROMPT = ("Run the current kankan task (kankan-workflow skill): a question on a Q&A card, turn `{turn}`. Read it with "
              "`kankan task --json` and reply with `kankan answer --turn {turn}`.")
 QA_FOLLOWUP = ("New on the Q&A card: {counts} — turn `{turn}`: run `kankan task --json` and reply with "
                "`kankan answer --turn {turn}`.")
-QA_RESTART = ("Run the current kankan task (kankan skill): this Q&A conversation continues after a restart, turn "
+QA_RESTART = ("Run the current kankan task (kankan-workflow skill): this Q&A conversation continues after a restart, turn "
               "`{turn}`. Read the whole thread with `kankan task --json`, then continue: reply with "
               "`kankan answer --turn {turn}`.")
-QA_RESTART_FOLLOWUP = ("Run the current kankan task (kankan skill): this Q&A conversation continues after a restart. "
+QA_RESTART_FOLLOWUP = ("Run the current kankan task (kankan-workflow skill): this Q&A conversation continues after a restart. "
                        "New on the Q&A card: {counts} — turn `{turn}`: read the whole thread with "
                        "`kankan task --json`, then reply with `kankan answer --turn {turn}`.")
 QA_COUNT_COMMENTS = ("{n} comment", "{n} comments")

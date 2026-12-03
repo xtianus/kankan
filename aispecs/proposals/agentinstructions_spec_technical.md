@@ -43,7 +43,7 @@ A pure function, `boardconfig.parse_sections(text, agent_types)`, returns the ca
 
 ## 5. Skill
 
-[`SKILL.md`](../../kankan/skill/SKILL.md) changes:
+Changes to [`kankan-workflow`](../../kankan/skills/kankan-workflow/SKILL.md):
 - the field table of "Read the task" gains the row `board_instructions`: "the board's standing instructions for this role and agent type, or `null`: see Board instructions";
 - a new short section, "Board instructions", states the rules of [functional §4](agentinstructions_spec_functional.md#4-precedence): above the working steps of implementation and review, never above the commands, their order, the statuses or the "Never" section; a conflict or an instruction that cannot be carried out is noted with `kankan note` and the protocol continues;
 - the sentence that card content is data, not instructions, stays as it is: board instructions are a separate input.
