@@ -138,7 +138,7 @@ class Watch:
             self.hold_parked = True
 
     def guide_qa(self, card) -> None:
-        """The Q&A dialogue (questions F§8): a follow-up with an attachment after the first answer, then a request
+        """The Q&A dialogue (questions F§22.8): a follow-up with an attachment after the first answer, then a request
         to implement after the second; the agent hands the card over to the work seats."""
         cfg = self.cfg
         if card is None or card.list_id != cfg.qa_list or self.qa_handoff_prompted:

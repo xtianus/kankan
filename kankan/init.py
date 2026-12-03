@@ -10,16 +10,16 @@ import subprocess
 import sys
 from importlib import resources
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
-from kankan import auditlog, clock, gitutil, messages, seats, worktrees
+from kankan.boardreader import LIVE, BoardReader
+from kankan import auditlog, clock, gitutil, listnames, messages, seats, worktrees
 from kankan.refstore import CARD_PREFIX, RefStore
 from kankan.config import (Config, CredentialsNotFound, Paths, load_config, load_credentials, project_lock, registry_block, save_config,
                            user_credentials_path, write_registry_block)
 from kankan.errors import KankanError, Status
 from kankan.properties import PropertiesFile
-from kankan.trello import pos_after
-from kankan.trello import TrelloClient
+from kankan.trello import Snapshot, TrelloClient, pos_after
 
 DEFAULT_URL = "https://api.trello.com"
 LIST_NAMES = (("backlog", "Backlog"), ("done", "Done"), ("blocked", "Blocked"))
@@ -49,14 +49,14 @@ def _credentials_target(paths: Paths, cfg_path: Optional[str]) -> Tuple[Path, Tu
 
 
 def acquire_credentials(paths: Paths, cfg: Config, base_url: str, prompt: Callable[[str], str],
-                        say: Callable[[str], None], force: bool) -> Tuple[TrelloClient, dict, List[str]]:
+                        say: Callable[[str], None], force: bool) -> Tuple[TrelloClient, dict[str, Any], List[str]]:
     """Check the credentials (§6.2); if missing or invalid, guide the user and save them."""
     warnings: List[str] = []
     if not force:
         try:
             key, token = load_credentials(paths, cfg)
             client = TrelloClient(key, token, base_url=base_url, timeout=cfg.trello_timeout)
-            return client, client.me(), warnings
+            return client, BoardReader.unbound(client).me(LIVE), warnings
         except CredentialsNotFound:
             pass
         except KankanError as err:
@@ -66,7 +66,7 @@ def acquire_credentials(paths: Paths, cfg: Config, base_url: str, prompt: Callab
     key = prompt("Trello API key (from https://trello.com/apps/admin, logged in as kankan's own Trello account): ").strip()
     token = prompt(f"Trello Token (if needed, get it from {AUTH_URL.format(key=key)}): ").strip()
     client = TrelloClient(key, token, base_url=base_url, timeout=cfg.trello_timeout)
-    me = client.me()
+    me = BoardReader.unbound(client).me(LIVE)
     target = Path(cfg.credentials_path) if cfg.credentials_path else user_credentials_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     props = PropertiesFile.load(target, missing_ok=True)
@@ -128,24 +128,25 @@ def add_excludes(paths: Paths) -> None:
         exclude.write_text(text + "# kankan\n/.kankan/\n")
 
 
-def init(cwd, url: Optional[str], credentials: Optional[Path] = None, takeover: bool = False, reauth: bool = False, prompt: Callable[[str], str] = input,
-         say: Callable[[str], None] = _say, base_url: Optional[str] = None) -> Tuple[Config, List[str]]:
+def init(cwd: str | Path, url: Optional[str], credentials: Optional[Path] = None, takeover: bool = False,
+         reauth: bool = False, prompt: Callable[[str], str] = input, say: Callable[[str], None] = _say,
+         base_url: Optional[str] = None) -> Tuple[Config, List[str]]:
     """Run the §6.1 steps under the project lock; returns the configuration and warnings."""
     paths = Paths.discover(Path(cwd))
-    try:
-        cfg_old: Optional[Config] = load_config(paths)
-    except KankanError:
-        cfg_old = None
-    url = url or (cfg_old.board_short if cfg_old is not None else "")
-    if not url and not reauth:
-        raise KankanError(Status.USAGE_ERROR, "the board URL is required\nusage: kankan init <board-url>")
-    cfg = _blank_config(cfg_old)
-    base_url = base_url or os.environ.get("KANKAN_TRELLO_URL") or (cfg_old.trello_base_url if cfg_old else DEFAULT_URL)
-    cfg.trello_base_url = base_url
-    if credentials is not None:
-        cfg.credentials_path = str(Path(credentials).expanduser().resolve())
     warnings: List[str] = []
     with project_lock(paths):
+        try:
+            cfg_old: Optional[Config] = load_config(paths)
+        except KankanError:
+            cfg_old = None
+        url = url or (cfg_old.board_short if cfg_old is not None else "")
+        if not url and not reauth:
+            raise KankanError(Status.USAGE_ERROR, "the board URL is required\nusage: kankan init <board-url>")
+        cfg = _blank_config(cfg_old)
+        base_url = base_url or os.environ.get("KANKAN_TRELLO_URL") or (cfg_old.trello_base_url if cfg_old else DEFAULT_URL)
+        cfg.trello_base_url = base_url
+        if credentials is not None:
+            cfg.credentials_path = str(Path(credentials).expanduser().resolve())
         client, me, cred_warnings = acquire_credentials(paths, cfg, base_url, prompt, say, force=reauth)
         warnings += cred_warnings
         if reauth:
@@ -153,7 +154,7 @@ def init(cwd, url: Optional[str], credentials: Optional[Path] = None, takeover: 
                 save_config(paths, cfg)
             return cfg, warnings
         short = parse_board_url(url)
-        board = client.board(short)
+        board = BoardReader.unbound(client).board_info(short)
         if cfg_old is not None and cfg_old.board_id and cfg_old.board_id != board["id"]:
             raise KankanError(Status.CONFIG_ERROR, "this clone is already bound to another board")
         cfg.board_id, cfg.board_short = board["id"], board.get("shortLink", short)
@@ -161,8 +162,8 @@ def init(cwd, url: Optional[str], credentials: Optional[Path] = None, takeover: 
         if stranded:
             warnings.append(f"{stranded} card(s) were left without a claim by the other clone: run "
                             "`kankan reconcile --fix` to move them back to Backlog")
-        snap = client.snapshot(cfg.board_id)
-        _ensure_lists(cfg, cfg_old, client, snap, prompt)
+        snap = BoardReader.unbound(client, cfg.board_id).snapshot(LIVE)
+        _ensure_lists(cfg, client, snap, prompt)
         ensure_qa_list(cfg, client, snap, prompt)
         ensure_labels(cfg, client, snap)
         cfg.kankan_member_id, cfg.kankan_username = me["id"], me["username"]
@@ -193,34 +194,33 @@ def init(cwd, url: Optional[str], credentials: Optional[Path] = None, takeover: 
     say(messages.INIT_POPULATING_BOARD)
     project = Project.open(paths.repo)
     if not project.cfg.settings_list:
-        snapshot = client.snapshot(cfg.board_id)
-        matches = [lst for lst in snapshot.lists.values() if lst.name == "kankan" and not lst.closed]
-        if matches and _yes(prompt("A list named 'kankan' exists on the board: adopt it? [Y/n] ")):
+        snapshot = BoardReader.unbound(client, cfg.board_id).snapshot(LIVE)
+        match = listnames.find_for_adoption(project.cfg, snapshot.lists.values(), "kankan")
+        if match:
+            adopt = _yes(prompt(f"A list named {match.name!r} exists on the board: adopt it? [Y/n] "))
             with project_lock(paths):
                 fresh = load_config(paths)
-                fresh.settings_list = matches[0].id
-                save_config(paths, fresh)
-            project.reload_config()
-        elif matches:
-            # Declining adoption creates a distinct list, whose ID is authoritative.
-            ident = client.create_list(cfg.board_id, 'kankan', exclude={lst.id for lst in snapshot.lists.values()}).id
-            with project_lock(paths):
-                fresh = load_config(paths)
-                fresh.settings_list = ident
-                save_config(paths, fresh)
+                if fresh.settings_list is None:
+                    if adopt:
+                        fresh.settings_list = match.id
+                    else:
+                        fresh.settings_list = client.create_list(cfg.board_id, fresh.list_prefix + "kankan",
+                                                                 exclude=snapshot.lists.keys()).id
+                    save_config(paths, fresh)
             project.reload_config()
     settings_setup.ensure(project, adapters, say=say)
+    listnames.synchronize(project)
     return project.reload_config(), warnings
 
 
 def account_warnings(client: TrelloClient, cfg: Config) -> List[str]:
     """kankan must act through its own Trello account, invited to boards that people administer (spec §14.2)."""
-    admins = client.board_admins(cfg.board_id)
+    admins = BoardReader.unbound(client, cfg.board_id).admins(LIVE)
     if any(member_id == cfg.kankan_member_id for member_id, _ in admins):
         u = cfg.kankan_username
         return [f"the Trello token belongs to @{u}, an admin of this board: kankan treats every comment of its token's "
                 f"owner as its own, so @{u}'s answers would never reach the agents and @{u} would get no notifications. "
-                "Give kankan its own Trello account (user manual §3.1), then `kankan init --reauth`"]
+                "Give kankan its own Trello account (user manual §1.3), then `kankan init --reauth`"]
     if not admins:
         return ["the board has no admin other than kankan: nobody is notified about the cards kankan creates"]
     return []
@@ -280,15 +280,15 @@ def set_hook_branch(paths: Paths, cfg: Config) -> None:
         gitutil.run(paths.repo, ["config", "--unset", "kankan.integrationBranch"], check=False)
 
 
-def takeover_problems(paths: Paths, cfg_old: Optional[Config], snap) -> Tuple[List[str], int]:
-    """What a takeover would strand (takeover F§2): text lines and the number of stranded cards."""
-    from kankan.diag import SEAT_LIST_RE
+def takeover_problems(paths: Paths, cfg_old: Optional[Config], snap: Snapshot) -> Tuple[List[str], int]:
+    """What a takeover would strand (takeover F§25.2): text lines and the number of stranded cards."""
+    from kankan.diag import seat_list_match
     lines: List[str] = []
     count = 0
     blocked_ids = {cfg_old.blocked} if cfg_old is not None and cfg_old.blocked else \
-        {lst.id for lst in snap.lists.values() if lst.name == "Blocked"}
+        {lst.id for lst in snap.lists.values() if "Blocked" in listnames.base_names(None, lst.name)}
     for lst in sorted(snap.lists.values(), key=lambda l: l.pos):
-        if lst.closed or not (SEAT_LIST_RE.match(lst.name) or lst.id in blocked_ids):
+        if lst.closed or not (seat_list_match(cfg_old, lst.name) or lst.id in blocked_ids):
             continue
         open_cards = [c for c in snap.cards.values() if c.list_id == lst.id and not c.closed]
         if open_cards:
@@ -315,7 +315,7 @@ def takeover_problems(paths: Paths, cfg_old: Optional[Config], snap) -> Tuple[Li
     return lines, count
 
 
-def _bind_registry(paths: Paths, cfg: Config, client: TrelloClient, board: dict, takeover: bool,
+def _bind_registry(paths: Paths, cfg: Config, client: TrelloClient, board: dict[str, Any], takeover: bool,
                    say: Callable[[str], None], prompt: Callable[[str], str] = input,
                    cfg_old: Optional[Config] = None) -> int:
     """Bind the board to this clone; returns the number of stranded cards a takeover accepted."""
@@ -329,7 +329,7 @@ def _bind_registry(paths: Paths, cfg: Config, client: TrelloClient, board: dict,
                           {"registry": block.get("registry-id")})
     stranded = 0
     if block and block.get("registry-id"):
-        lines, stranded = takeover_problems(paths, cfg_old, client.snapshot(cfg.board_id))
+        lines, stranded = takeover_problems(paths, cfg_old, BoardReader.unbound(client, cfg.board_id).snapshot(LIVE))
         if lines:
             say("\n".join(lines))
             try:
@@ -343,7 +343,7 @@ def _bind_registry(paths: Paths, cfg: Config, client: TrelloClient, board: dict,
     client.set_board_desc(cfg.board_id, write_registry_block(board.get("desc", ""), fields))
     if cfg.settle_seconds:
         clock.sleep(cfg.settle_seconds)
-    reread = registry_block(client.board(cfg.board_id).get("desc", ""))
+    reread = registry_block(BoardReader.unbound(client).board_info(cfg.board_id).get("desc", ""))
     if not reread or reread.get("registry-id") != cfg.registry_id:
         raise KankanError(Status.CONFIG_ERROR, "another kankan init wrote the board registry at the same time; "
                           "stop the other clone and retry")
@@ -351,7 +351,8 @@ def _bind_registry(paths: Paths, cfg: Config, client: TrelloClient, board: dict,
     return stranded
 
 
-def _ensure_lists(cfg: Config, cfg_old: Optional[Config], client: TrelloClient, snap, prompt) -> None:
+def _ensure_lists(cfg: Config, client: TrelloClient, snap: Snapshot,
+                  prompt: Callable[[str], str]) -> None:
     for attr, name in LIST_NAMES:
         current = getattr(cfg, attr)
         if current:
@@ -360,38 +361,39 @@ def _ensure_lists(cfg: Config, cfg_old: Optional[Config], client: TrelloClient, 
                 raise KankanError(Status.CONFIG_ERROR, f"the {name} list ({current}) is archived or deleted: "
                                   "unarchive it on Trello", {"list": current})
             continue
-        matches = sorted((l for l in snap.lists.values() if l.name == name and not l.closed), key=lambda l: l.pos)
-        if matches and _yes(prompt(f"A list named {name!r} exists on the board: adopt it? [Y/n] ")):
-            setattr(cfg, attr, matches[0].id)
+        match = listnames.find_for_adoption(cfg, snap.lists.values(), name)
+        if match and _yes(prompt(f"A list named {match.name!r} exists on the board: adopt it? [Y/n] ")):
+            setattr(cfg, attr, match.id)
         else:
-            setattr(cfg, attr, client.create_list(cfg.board_id, name).id)
+            setattr(cfg, attr, client.create_list(cfg.board_id, cfg.list_prefix + name, exclude=snap.lists.keys()).id)
 
 
-def ensure_qa_list(cfg: Config, client: TrelloClient, snap, prompt: Optional[Callable[[str], str]] = None) -> Optional[str]:
+def ensure_qa_list(cfg: Config, client: TrelloClient, snap: Snapshot,
+                   prompt: Optional[Callable[[str], str]] = None) -> Optional[str]:
     """Find, adopt, restore or create the ``Q&A`` list; returns what was done, or None when it was open.
 
     Unlike the other workflow lists, an archived or deleted ``Q&A`` list is never a ``config_error``: an
     archived one is unarchived, a deleted one is replaced. Without ``prompt`` (``doctor``) an open list
-    named ``Q&A`` is adopted without asking.
+    with a matching name is adopted without asking.
     """
-    configured = bool(cfg.qa_list)
-    current = snap.lists.get(cfg.qa_list) if configured else None
+    configured_id = cfg.qa_list
+    current = snap.lists.get(configured_id) if configured_id else None
     if current is not None and not current.closed:
         return None
     if current is not None:
         client.unarchive_list(current.id)
         return "unarchived"
-    matches = sorted((l for l in snap.lists.values() if l.name == "Q&A" and not l.closed), key=lambda l: l.pos)
-    if matches and (prompt is None or _yes(prompt("A list named 'Q&A' exists on the board: adopt it? [Y/n] "))):
-        cfg.qa_list = matches[0].id
+    match = listnames.find_for_adoption(cfg, snap.lists.values(), "Q&A")
+    if match and (prompt is None or _yes(prompt(f"A list named {match.name!r} exists on the board: adopt it? [Y/n] "))):
+        cfg.qa_list = match.id
         return "adopted"
-    cfg.qa_list = client.create_list(cfg.board_id, "Q&A", pos=pos_after(snap.lists, cfg.blocked),
-                                     exclude={l.id for l in snap.lists.values()}).id
-    return "recreated" if configured else "created"
+    cfg.qa_list = client.create_list(cfg.board_id, cfg.list_prefix + "Q&A", pos=pos_after(snap.lists, cfg.blocked),
+                                     exclude=snap.lists.keys()).id
+    return "recreated" if configured_id else "created"
 
 
 
-def ensure_labels(cfg: Config, client: TrelloClient, snap) -> None:
+def ensure_labels(cfg: Config, client: TrelloClient, snap: Snapshot) -> None:
     for attr, name, color in LABELS:
         current = getattr(cfg, attr)
         if current and current in snap.labels:

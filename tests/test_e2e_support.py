@@ -68,7 +68,7 @@ def test_bind_adopts_existing_lists(board, tmp_path, virtual_time):
     cfg = es.bind(clone, tmp_path, b["url"], creds, lambda s: None)
     assert (cfg.backlog, cfg.done, cfg.blocked) == (existing["Backlog"], existing["Done"], existing["Blocked"])
     assert cfg.label_hold == hold
-    assert all(len(lists_named(fake, b["id"], n)) == 1 for n in existing)
+    assert all(len(lists_named(fake, b["id"], "kk: " + name)) == 1 for name in existing)
     assert cfg.push_main and cfg.project_name == "kankan-e2e" and cfg.test_command == "sh check.sh"
     assert cfg.worktree_root == str(tmp_path / "worktrees") and cfg.poll_seconds == 10
     assert cfg.integration_branch == "kankan-agents"
@@ -86,15 +86,13 @@ def test_bind_takes_over_foreign_registry(board, tmp_path, virtual_time):
     assert any("elsewhere:/x" in s for s in said)
 
 
-def test_blocking_cards(board):
+@pytest.mark.parametrize("prefix", ["", "kk: "])
+def test_blocking_cards(board, prefix):
     fake, b, _ = board
     desc_before = fake.state["boards"][b["id"]]["desc"]
-    backlog, done = fake.add_list(b["id"], "Backlog"), fake.add_list(b["id"], "Done")
-    review = fake.add_list(b["id"], "claude-1 · Review")
-    foreign = fake.add_list(b["id"], "Ideas")
-    questions = fake.add_list(b["id"], "Q&A")
-    expected = {fake.add_card(l["id"], "x")["id"] for l in (backlog, done, review, questions)}
-    fake.add_card(foreign["id"], "y")
+    lists = [fake.add_list(b["id"], prefix + name) for name in ("Backlog", "Done", "claude-1 · Review", "Q&A")]
+    expected = {fake.add_card(lst["id"], "x")["id"] for lst in lists}
+    fake.add_card(fake.add_list(b["id"], prefix + "Ideas")["id"], "y")
     assert {c.id for c in es.blocking_cards(client(fake), b["id"])} == expected
     assert fake.state["boards"][b["id"]]["desc"] == desc_before
 
@@ -536,7 +534,7 @@ def test_verify_run_attachment_dir_left(run):
     assert any("attachment directory" in p for p in problems), problems
 
 
-# ---------------------------------------------------------------- Q&A dialogue (questions F§8)
+# ---------------------------------------------------------------- Q&A dialogue (questions F§22.8)
 
 def _qa_comment(fake, card_id, kind, conversation, turn, index, text):
     return fake._comment(card_id, f"{text}\n\n`kankan:{kind}-{conversation}-{turn}-{index}`", fake.me["id"])

@@ -1,4 +1,4 @@
-"""Stranded cards: reported by reconcile and moved back to Backlog by reconcile --fix (takeover F§3)."""
+"""Stranded cards: reported by reconcile and moved back to Backlog by reconcile --fix (takeover F§25.3)."""
 
 from kankan import diag, seats
 from tests.conftest import git
@@ -25,6 +25,16 @@ def test_stranded_cards_are_reported_and_moved(kproject, fake_trello):
                      key=lambda c: c["pos"])
     assert backlog[-1]["id"] == first["id"]  # stranded cards go to the top
     assert not [i for i in diag.reconcile(project) if i.kind in ("card_without_ref", "blocked_without_ref")]
+
+
+def test_prefixed_seat_lists_of_another_clone_are_recognized(kproject, fake_trello):
+    project, fake = kproject, fake_trello
+    lists = [fake.add_list(project.cfg.board_id, f"{prefix}claude-8 · Review") for prefix in ("kk: ", "")]
+    cards = [fake.add_card(lst["id"], "half done") for lst in lists]
+    other = fake.add_card(fake.add_list(project.cfg.board_id, "mine: claude-8 · Review")["id"], "user's list")
+    found = kinds(diag.reconcile(project))
+    assert {("card_without_ref", card["id"]) for card in cards} <= found
+    assert ("card_without_ref", other["id"]) not in found
 
 
 def test_alive_seat_and_blocked_worktree_are_left_alone(kproject, fake_trello):

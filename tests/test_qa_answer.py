@@ -1,4 +1,4 @@
-"""Q&A posting (questions T§6): chunking, pending operations, `answer`, `handoff`, commit checks."""
+"""Q&A posting (questions T§22.6): chunking, pending operations, `answer`, `handoff`, commit checks."""
 
 import threading
 
@@ -140,7 +140,8 @@ def long_text(paragraphs=40):
 def test_answer_posts_updates_covered_and_signals(conv):
     result = qa_answer.answer(conv.ctx, "It works like this.", conv.token)
     comments = marked(conv)
-    assert len(comments) == 1 and comments[0].startswith("It works like this.\n\n@")
+    assert len(comments) == 1 and comments[0].startswith("It works like this.\n\n") and "@" not in comments[0]
+    assert conv.fake.state["cards"][conv.card["id"]]["idMembers"] == [conv.fake.owner["id"]]  # F§3 2: added at the claim
     assert comments[0].endswith(f"`kankan:qa-{conv.task['conversation']}-{conv.token}-1`")
     assert result["comments"] and result["card"] == conv.card["id"]
     assert meta(conv)["covered"] == {"comment": conv.question, "attachments": []}
@@ -200,7 +201,7 @@ def test_crash_after_chunk_one_resumes_with_the_remaining_chunks(conv, monkeypat
     comments = marked(conv)
     assert posts == 2 and len(comments) == 3
     assert [c.split("\n", 1)[0] for c in comments] == ["1/3", "2/3", "3/3"]
-    assert sum("@" in c.rsplit("\n\n", 2)[-2] for c in comments) == 1
+    assert not any("\n\n@" in c for c in comments)  # notifications F§4: the card has members, no mention
 
 
 def test_another_text_for_the_same_turn_while_pending_gives_needs_action(conv, monkeypatch):
@@ -349,6 +350,25 @@ def test_card_moved_to_done_between_chunks_gives_not_owner(conv, monkeypatch):
     assert signals(conv) == []
 
 
+def test_an_end_while_answer_holds_the_lock_leaves_no_directory(conv, monkeypatch):
+    # the user moves the card as soon as the answer appears: the end cannot delete the directory while `answer`
+    # holds the conversation lock (it only tries it), so `answer` deletes it on releasing the lock
+    real = conv.ctx.project.trello.comment_once
+
+    def comment_once(card_id, text, op_id):
+        comment = real(card_id, text, op_id)
+        ender = threading.Thread(target=qa.end, args=(conv.project, conv.lease, conv.task))
+        ender.start()
+        ender.join()
+        return comment
+    monkeypatch.setattr(conv.ctx.project.trello, "comment_once", comment_once)
+    with pytest.raises(KankanError) as err:
+        qa_answer.answer(conv.ctx, "answer", conv.token)
+    assert err.value.status == Status.NOT_OWNER
+    assert any(e["event"] == "qa_discard_busy" for e in auditlog.read(conv.project.paths))
+    assert qa.conversations(conv.project.paths) == []
+
+
 def test_answer_after_the_end_gives_not_owner_and_leaves_no_directory(conv):
     qa.end(conv.project, conv.lease, conv.task)
     with pytest.raises(KankanError) as err:
@@ -452,7 +472,7 @@ def test_handoff_posts_the_summary_and_moves_the_card_to_the_bottom_of_backlog(c
     other = conv.fake.add_card(conv.project.cfg.backlog, "already there")
     result = qa_answer.handoff(conv.ctx, "Implement X as discussed.", conv.token)
     summary = marked(conv, "qh")
-    assert len(summary) == 1 and summary[0].startswith("Implement X as discussed.\n\n@")
+    assert len(summary) == 1 and summary[0].startswith("Implement X as discussed.\n\n") and "@" not in summary[0]
     assert summary[0].endswith(f"`kankan:qh-{conv.task['conversation']}-{conv.token}-1`")
     backlog = sorted((c for c in conv.fake.state["cards"].values() if c["idList"] == conv.project.cfg.backlog),
                      key=lambda c: c["pos"])

@@ -1,4 +1,4 @@
-"""Agent commands in Q&A tasks (questions F§4, T§5–T§7): refusals, `fail`, `note`, `yield`, `task --json`, and the
+"""Agent commands in Q&A tasks (questions F§22.4, T§22.5–T§22.7): refusals, `fail`, `note`, `yield`, `task --json`, and the
 `comments`/`handoff` fields of implementation tasks."""
 
 import pytest
@@ -153,7 +153,7 @@ def test_fail_sets_error_mentions_and_keeps_cursor_and_covered(conv):
     card = conv.fake.state["cards"][conv.card["id"]]
     assert conv.project.cfg.label_error in card["idLabels"]
     posted = comments_with(conv, "the attachment cannot be downloaded")
-    assert len(posted) == 1 and "@" in posted[0]
+    assert len(posted) == 1 and "@" not in posted[0]  # notifications F§4: the card's members are notified
     state = load_state(conv.project.paths, conv.lease.seat)
     assert state.comment_cursor == before.comment_cursor
     assert state.label_causes[conv.card["id"]][conv.project.cfg.label_error]["cause"] == "fail"
@@ -349,7 +349,7 @@ def test_an_old_task_ending_late_keeps_the_files_of_a_newer_task_of_the_same_sea
     from pathlib import Path
     from kankan.trello import TrelloClient
     conv.fake.upload(conv.card["id"], "a.txt", b"content")
-    real = TrelloClient.comments
+    real = TrelloClient.read_comments  # every thread read goes through it (board reader)
     newer = {}
 
     def comments(self, *args, **kwargs):
@@ -359,7 +359,7 @@ def test_an_old_task_ending_late_keeps_the_files_of_a_newer_task_of_the_same_sea
             qa.claim(conv.project, conv.lease, conv.project.trello.card(conv.card["id"]), PAIR)
             newer["data"] = agentcmds.task(fresh(conv))
         return real(self, *args, **kwargs)
-    monkeypatch.setattr(TrelloClient, "comments", comments)
+    monkeypatch.setattr(TrelloClient, "read_comments", comments)
     assert status_of(lambda: agentcmds.task(conv.ctx)) == Status.NOT_OWNER
     paths = [entry["path"] for entry in newer["data"]["attachments"]]
     assert paths and all(Path(path).exists() for path in paths)

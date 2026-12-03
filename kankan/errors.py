@@ -48,11 +48,11 @@ _EXIT_CODES = {
 class KankanError(Exception):
     """An error with a spec status; ``data`` is optional structured detail."""
 
-    def __init__(self, status: Status, message: str, data: Optional[dict] = None):
+    def __init__(self, status: Status, message: str, data: Optional[dict[str, Any]] = None) -> None:
         super().__init__(message)
-        self.status = status
-        self.message = message
-        self.data = data
+        self.status: Status = status
+        self.message: str = message
+        self.data: Optional[dict[str, Any]] = data
 
 
 def envelope(err_or_data: Any, message: str = "") -> dict:

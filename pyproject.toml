@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=62.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,12 +7,12 @@ name = "kankan"
 dynamic = ["version"]
 description = "Coordinates Claude Code and Codex agents working in parallel on one Git repository through a Trello board"
 readme = "README.md"
-license = { text = "MIT" }
+license = { text = "Apache-2.0" }
 requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-xdist", "setuptools", "wheel"]
+dev = ["mypy", "pytest", "pytest-xdist", "setuptools", "wheel"]
 
 [project.scripts]
 kankan = "kankan.cli:main"
@@ -24,7 +24,17 @@ packages = ["kankan"]
 version = { file = "kankan/VERSION" }
 
 [tool.setuptools.package-data]
-kankan = ["VERSION", "adapters_default.json", "skill/SKILL.md", "hooks/pre-push", "systemd/*.service"]
+kankan = ["VERSION", "adapters_default.json", "skills/**/*", "hooks/pre-push", "systemd/*.service"]
+
+[tool.mypy]
+python_version = "3.10"
+files = ["kankan"]
+ignore_missing_imports = false
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+warn_return_any = true
+warn_unused_ignores = true
+no_implicit_optional = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

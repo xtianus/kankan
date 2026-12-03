@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime
-from typing import Dict, List, Optional
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, AbstractSet, Any, Collection, Dict, List, Optional
 
-from kankan import boardconfig, boardsettings, cardsections, cardsections_feedback, clock, messages, modelcheck, seats, workflow
+from kankan.boardreader import LIVE
+from kankan import boardconfig, boardsettings, cardsections, cardsections_feedback, clock, listnames, messages, modelcheck, qapool, seats, workflow
 from kankan.adapters import ModelEffort, adapter_types
 from kankan.config import qa_list_open
 from kankan.seatstate import load_state
+
+if TYPE_CHECKING:
+    from kankan.config import Config
+    from kankan.project import Project
+    from kankan.trello import Card, Snapshot
 
 
 def _age(created: str) -> int:
@@ -20,41 +28,43 @@ def _age(created: str) -> int:
     return int((clock.now() - then).total_seconds())
 
 
-def _seat_order(name: str) -> tuple:
-    """Seats by type, work seats by number, the Q&A seat after them."""
+def _seat_order(name: str) -> tuple[str, int, int]:
+    """Seats by type, work seats by number, the Q&A pool after them (the router, then the members by number)."""
     agent_type, suffix = name.rsplit("-", 1)
-    return (agent_type, 1, 0) if suffix == "qa" else (agent_type, 0, int(suffix))
+    return (agent_type, 1, qapool.member_number(name)) if suffix.startswith("qa") else (agent_type, 0, int(suffix))
 
 
-def status(project) -> dict:
+def status(project: Project) -> dict[str, Any]:
     cfg = project.reload_config()
-    seat_rows = []
+    seat_rows: list[dict[str, Any]] = []
     for name in sorted(cfg.seats, key=_seat_order):
         state = load_state(project.paths, name)
         seat_rows.append({"seat": name, "type": cfg.seats[name].type, "liveness": seats.liveness(project, name),
                           "launcher_state": state.launcher_state, "task": state.task,
-                          "stop_requested": state.stop_requested, "running_selection": None})
+                          "stop_requested": state.stop_requested, "running_selection": None,
+                          "removing": cfg.seats[name].removing, "remove_error": cfg.seats[name].remove_error})
         # A launcher killed without its shutdown leaves the field behind: only a live seat runs an agent.
         if seat_rows[-1]["liveness"] == "alive":
             seat_rows[-1]["running_selection"] = state.running_selection
     # the Q&A seat implements and reviews nothing: only work seats make a type active
     types = {row["type"] for row in seat_rows if row["liveness"] == "alive" and cfg.seats[row["seat"]].role != "qa"}
-    snap = project.trello.snapshot(cfg.board_id)
+    snap = project.board.snapshot(LIVE)
     refs = workflow.card_refs(project)
     reasons = workflow.waiting_reasons(project, snap, refs, types=types)
-    waiting = [{"card": card_id, "short": snap.cards[card_id].short, "title": snap.cards[card_id].name,
+    waiting: list[dict[str, Any]] = [{"card": card_id, "short": snap.cards[card_id].short,
+                "title": qapool.plain_title(project.paths, snap.cards[card_id]),
                 "reason": reason} for card_id, reason in sorted(reasons.items(), key=lambda i: snap.cards[i[0]].pos)]
     for row in waiting:
-        if row["reason"] == "invalid_headings":  # card instructions T§3
+        if row["reason"] == "invalid_headings":  # card instructions T§23.3
             parsed = cardsections.parse(snap.cards[row["card"]].desc, adapter_types(project.paths))
             row["problems"] = cardsections.problems_text(parsed.problems)
     adapters = boardsettings.adapters_for(project.paths)
-    state = boardconfig.load(project.paths)
-    values = boardconfig._values(state, boardconfig.schema(adapters, boardconfig.roles(project.paths)))
+    settings_state = boardconfig.load(project.paths)
+    values = boardconfig._values(settings_state, boardconfig.schema(adapters, boardconfig.roles(project.paths)))
     settings = {}
     for role, value in values.items():
-        record = state.settings.get(role, {})
-        card_record = state.cards.get(record.get('card_id'), {})
+        record = settings_state.settings.get(role, {})
+        card_record = settings_state.cards.get(record.get('card_id'), {})
         checks = {}
         for name, pair in value.items():
             if name in adapters:
@@ -68,17 +78,19 @@ def status(project) -> dict:
         if row['reason'].startswith('model_check_'):
             role = 'implementation' if snap.cards[row['card']].list_id == cfg.backlog else 'review'
             row['model_checks'] = settings[role]['checks']
-    available = cfg.settings_list in snap.lists and not snap.lists[cfg.settings_list].closed
+    settings_list = cfg.settings_list
+    available = settings_list is not None and settings_list in snap.lists and not snap.lists[settings_list].closed
     return {"seats": seat_rows, "waiting": waiting, "qa": _qa_status(project, seat_rows, snap, refs, reasons),
             "branches": branch_divergence(project), 'settings': settings,
             'settings_warning': None if available else messages.SETTINGS_MISSING_LIST,
             'settings_errors': [{'card_id': ident, 'name': record.get('key'), 'structural': record.get('structural', []),
                                  'probe_failures': record.get('probes', {})}
-                                for ident, record in state.cards.items() if record.get('invalid')]}
+                                for ident, record in settings_state.cards.items() if record.get('invalid')]}
 
 
-def _qa_status(project, seat_rows: List[dict], snap, refs, reasons: Dict[str, str]) -> Optional[dict]:
-    """The Q&A seat, its active card and turn, the number of other cards in ``Q&A`` and a warning (questions F§2);
+def _qa_status(project: Project, seat_rows: list[dict[str, Any]], snap: Snapshot, refs: dict[str, RefValue],
+               reasons: dict[str, str]) -> dict[str, Any] | None:
+    """The Q&A seat, its active card and turn, the number of other cards in ``Q&A`` and a warning (questions F§22.2);
     None when no Q&A seat and no ``Q&A`` list are configured."""
     cfg = project.cfg
     seat = cfg.qa_seat()
@@ -98,16 +110,56 @@ def _qa_status(project, seat_rows: List[dict], snap, refs, reasons: Dict[str, st
         warning = messages.QA_CARDS_WAIT
     else:
         warning = None
+    rows = {r["seat"]: r for r in seat_rows}
+    pool = [_pool_row(project, name, rows.get(name) or {}, snap, refs) for name in qapool.pool_seats(cfg)]
     return {"seat": seat, "liveness": row["liveness"] if row else None,
             "launcher_state": row["launcher_state"] if row else None, "card": card,
-            "short": active.meta.get("short") if active else None, "turn": turn, "queue": queue, "warning": warning}
+            "short": active.meta.get("short") if active else None, "turn": turn, "queue": queue, "warning": warning,
+            "pool": pool, "waiting_cards": _qa_waiting_cards(project, snap, refs, rows)}
 
 
-def branch_divergence(project) -> dict:
+def _pool_row(project: Project, seat: str, row: dict[str, Any], snap: Snapshot,
+              refs: dict[str, RefValue]) -> dict[str, Any]:
+    """A seat of the Q&A pool: its card (``qa`` ref), launcher state and prompt cache (qapool T§29.11)."""
+    value = next((v for v in refs.values() if v.meta.get("phase") == "qa" and v.meta.get("owner") == seat), None)
+    card_id = value.meta.get("card") if value else None
+    card = snap.cards.get(card_id) if card_id else None
+    when, exact = qapool.expiry(project, seat)
+    warm = when is not None and when > time.time()
+    return {"seat": seat, "liveness": row.get("liveness"), "launcher_state": row.get("launcher_state"),
+            "card": card_id, "short": value.meta.get("short") if value else None,
+            "title": qapool.plain_title(project.paths, card) if card else None,
+            "cache": "warm" if warm else "cold", "expires_at": when,
+            "until": time.strftime("%H:%M", time.localtime(when)) if warm else None, "exact": exact}
+
+
+def _qa_waiting_cards(project: Project, snap: Snapshot, refs: dict[str, RefValue],
+                      rows: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """The open cards of ``Q&A`` without ``HOLD`` needing an agent, in wait-key order (qapool T§29.5 step 3)."""
+    cfg = project.cfg
+    if not cfg.qa_list:
+        return []
+    pool = set(qapool.pool_seats(cfg))
+    record = qapool.load_record(project.paths)
+    result = []
+    for card in snap.cards.values():
+        if card.list_id != cfg.qa_list or card.closed or cfg.label_hold in card.label_ids:
+            continue
+        value = refs.get(card.id)
+        owner = value.meta.get("owner") if value is not None and value.meta.get("phase") == "qa" else None
+        holder_alive = owner in pool and (rows.get(owner) or {}).get("liveness") == "alive"
+        entry = record.get(card.id) or qapool.blank_entry()
+        if qapool.needs_agent(entry, value, holder_alive, blank=workflow.no_description(card)):
+            result.append({"card": card.id, "short": card.short, "title": qapool.plain_title(project.paths, card),
+                           "wait_key": qapool.wait_key(card.id, entry)})
+    return sorted(result, key=lambda item: (qa._when(item["wait_key"]), item["card"]))
+
+
+def branch_divergence(project: Project | SimpleNamespace) -> dict[str, Any]:
     """How far the integration branch and the user branch diverge, in commits (spec §12.5)."""
     cfg, repo = project.cfg, project.paths.repo
     integration, user = cfg.integration_branch, cfg.user_branch
-    result = {"integration": integration, "user": None, "ahead": None, "behind": None,
+    result: dict[str, Any] = {"integration": integration, "user": None, "ahead": None, "behind": None,
               "oldest_unmerged_integration": None}
     if integration == user or not gitutil.rev(repo, f"refs/heads/{integration}") or \
             not gitutil.rev(repo, f"refs/heads/{user}"):
@@ -120,7 +172,7 @@ def branch_divergence(project) -> dict:
     return result
 
 
-def status_text(data: dict) -> str:
+def status_text(data: dict[str, Any]) -> str:
     lines = ["Seats:"]
     if not data["seats"]:
         lines.append("  (none)")
@@ -131,7 +183,11 @@ def status_text(data: dict) -> str:
         if running:
             task_text += messages.STATUS_RUNNING.format(**running)
         stop = " (stop requested)" if row["stop_requested"] else ""
+        if row.get("removing"):
+            stop += f" removing ({row['removing']})"
         lines.append(f"  {row['seat']:<10} {row['liveness']:<11} {row['launcher_state']:<13} {task_text}{stop}")
+        if row.get("remove_error"):
+            lines.append(f"    {messages.STATUS_REMOVE_ERROR.format(error=row['remove_error'], seat=row['seat'])}")
     branches = data.get("branches") or {}
     if branches.get("user"):
         lines.append(f"Branches: {branches['integration']} is {branches['ahead']} commits ahead / "
@@ -163,10 +219,23 @@ def status_text(data: dict) -> str:
             lines.append(messages.STATUS_QA_NONE.format(queue=qa_row["queue"]))
         if qa_row["warning"]:
             lines.append(qa_row["warning"])
+        if qa_row.get("pool"):
+            lines.append(messages.STATUS_QA_POOL)
+        for seat in qa_row.get("pool") or []:
+            card = f"{seat['short']} {seat['title']}" if seat["short"] and seat["title"] else seat["short"] or "-"
+            cache = messages.STATUS_QA_WARM.format(time=seat["until"], kind="exact" if seat["exact"] else "estimated") \
+                if seat["cache"] == "warm" else messages.STATUS_QA_COLD
+            lines.append(messages.STATUS_QA_POOL_SEAT.format(seat=seat["seat"], liveness=seat["liveness"] or "-",
+                                                             state=seat["launcher_state"] or "-", card=card,
+                                                             cache=cache))
+        if qa_row.get("waiting_cards"):
+            lines.append(messages.STATUS_QA_WAITING)
+        for card in qa_row.get("waiting_cards") or []:
+            lines.append(messages.STATUS_QA_WAITING_CARD.format(**card))
     return "\n".join(lines)
 
 
-def claims(project) -> List[Dict]:
+def claims(project: Project) -> list[dict[str, Any]]:
     rows = []
     for card_id, value in sorted(workflow.card_refs(project).items()):
         meta = value.meta
@@ -175,7 +244,7 @@ def claims(project) -> List[Dict]:
     return rows
 
 
-def claims_text(rows: List[Dict]) -> str:
+def claims_text(rows: list[dict[str, Any]]) -> str:
     if not rows:
         return "No card refs."
     return "\n".join(f"{r['short']}  {r['phase']:<12} {r['owner'] or '-':<10} {r['age_s']:>7}s  {r['branch']}"
@@ -204,21 +273,26 @@ class Issue:
 SEAT_LIST_RE = re.compile(r"^([a-z]+-[0-9]+) · (In Progress|Implemented|Review)$")
 
 
-def stranded_lists(cfg, snap) -> Dict[str, str]:
-    """Open seat lists (registered, or named like one: takeover T§2) by list id, with their seat name."""
+def seat_list_match(cfg: Optional[Config], name: str) -> Optional[re.Match[str]]:
+    """Match a seat list's name with any known prefix (``listnames.base_names``)."""
+    return next((m for base in listnames.base_names(cfg, name) if (m := SEAT_LIST_RE.match(base))), None)
+
+
+def stranded_lists(cfg: Config, snap: Snapshot) -> dict[str, str]:
+    """Open seat lists (registered, or named like one: takeover T§25.2) by list id, with their seat name."""
     result = {}
     for list_id, seat in cfg.seat_lists().items():
         lst = snap.lists.get(list_id)
         if lst is not None and not lst.closed:
             result[list_id] = seat
     for lst in snap.lists.values():
-        match = SEAT_LIST_RE.match(lst.name)
+        match = seat_list_match(cfg, lst.name)
         if match and not lst.closed and lst.id not in result:
             result[lst.id] = match.group(1)
     return result
 
 
-def _blocked_worktree_shorts(project) -> set:
+def _blocked_worktree_shorts(project: Project) -> set[str]:
     shorts = set()
     for entry in worktrees.worktree_list(project.paths.repo):
         name = entry.get("worktree", "").rsplit("/", 1)[-1]
@@ -227,9 +301,10 @@ def _blocked_worktree_shorts(project) -> set:
     return shorts
 
 
-def stranded_cards(project, snap, refs, liveness, *, alive_too: bool = False) -> List[tuple]:
+def stranded_cards(project: Project, snap: Snapshot, refs: Collection[str], liveness: dict[str, str],
+                   *, alive_too: bool = False) -> list[tuple[Card, str, str]]:
     """Open cards without a ref left in the list of a seat that is not alive (any seat with ``alive_too``, for the
-    report), or in ``Blocked`` without a ``blocked-`` worktree (takeover F§3): ``(card, list name, issue kind)``."""
+    report), or in ``Blocked`` without a ``blocked-`` worktree (takeover F§25.3): ``(card, list name, issue kind)``."""
     cfg = project.cfg
     lists = stranded_lists(cfg, snap)
     blocked = _blocked_worktree_shorts(project)
@@ -246,13 +321,13 @@ def stranded_cards(project, snap, refs, liveness, *, alive_too: bool = False) ->
     return result
 
 
-def _fix_stranded(project) -> List[Issue]:
+def _fix_stranded(project: Project) -> list[Issue]:
     """Move stranded cards to the top of ``Backlog`` with a comment, re-checking refs and seats under the lock."""
     fixed: List[Issue] = []
     # called under the project lock: fresh refs (malformed ones count as present) and lock-free liveness probes
     refs = {ref[len(CARD_PREFIX):]: True for ref in project.refs.list_raw(CARD_PREFIX)}
     liveness = {name: seats._liveness(project, name) for name in project.reload_config().seats}
-    snap = project.trello.snapshot(project.cfg.board_id)
+    snap = project.board.snapshot(LIVE)
     for card, list_name, _ in stranded_cards(project, snap, refs, liveness):
         try:
             project.trello.move_card(card.id, project.cfg.backlog, "top")
@@ -266,15 +341,40 @@ def _fix_stranded(project) -> List[Issue]:
     return fixed
 
 
-def _mismatch_memory(project) -> dict:
-    return read_json(project.paths.kankan_dir / "reconcile.json", {}) or {}
+def _fix_parked(project: Project) -> list[Issue]:
+    """Under the project lock: accept where the user put the ``parked`` cards whose move is done (§10.4), from
+    fresh refs and a live snapshot."""
+    fixed: List[Issue] = []
+    snap = project.board.snapshot(LIVE)
+    for ref, value in cards.parse_refs(project).items():
+        if isinstance(value, KankanError):
+            continue
+        card_id = ref[len(CARD_PREFIX):]
+        card = snap.cards.get(card_id)
+        target = value.meta.get("target_list")
+        if cards.settle_parked(project, ref, value, card):
+            assert card is not None
+            fixed.append(Issue("parked_target_cleared", card_id,
+                               f"{card.short} stays in {_list_name(snap, card.list_id)} (expected {_list_name(snap, target)})",
+                               True))
+    return fixed
 
 
-def reconcile(project, fix: bool = False, *, record: bool = True) -> List[Issue]:
+def _list_name(snap: Snapshot, list_id: str | None) -> str:
+    lst = snap.lists.get(list_id) if list_id else None
+    return lst.name if lst is not None else str(list_id)
+
+
+def _mismatch_memory(project: Project) -> dict[str, str]:
+    memory: dict[str, str] = read_json(project.paths.kankan_dir / "reconcile.json", {}) or {}
+    return memory
+
+
+def reconcile(project: Project, fix: bool = False, *, record: bool = True) -> list[Issue]:
     """Report inconsistencies (§15.3); with ``fix`` repair only the certain cases."""
     cfg = project.reload_config()
     issues: List[Issue] = []
-    snap = project.trello.snapshot(cfg.board_id)
+    snap = project.board.snapshot(LIVE)
     try:
         check_registry(cfg, snap.desc)
     except KankanError as err:
@@ -291,20 +391,21 @@ def reconcile(project, fix: bool = False, *, record: bool = True) -> List[Issue]
     # card refs against lists
     memory = _mismatch_memory(project)
     seen_now = {}
-    fetched = {}
+    fetched: dict[str, Card | None] = {}
     qa_ended = set()
     for card_id, value in refs.items():
         meta = value.meta
         card = snap.cards.get(card_id)
         if card is None:
-            card = fetched.setdefault(card_id, project.trello.card(card_id))
+            card = fetched.setdefault(card_id, project.board.card(card_id, LIVE))
         if meta.get("phase") == cards.Phase.QA.value:
-            if meta.get("owner") not in cfg.seats:  # an unfinished replacement whose new seat was removed (T§2)
+            owner = meta.get("owner")
+            if owner not in cfg.seats:  # a seat removed while it held the conversation (questions T§22.2)
                 issues.append(Issue("qa_owner_unregistered", card_id,
                                     messages.QA_OWNER_UNREGISTERED.format(owner=meta.get("owner"))))
-            # questions T§3: a conversation whose card left Q&A ends at its seat; reported only without one
+            # questions T§22.3: a conversation whose card left Q&A ends at its seat; reported only without one
             if (card is None or card.closed or card.list_id != cfg.qa_list) \
-                    and liveness.get(meta.get("owner")) != "alive":
+                    and (owner is None or liveness.get(owner) != "alive"):
                 qa_ended.add(card_id)
                 issues.append(Issue("qa_conversation_ended", card_id,
                                     f"the card left Q&A and seat {meta.get('owner')} is not alive"))
@@ -380,17 +481,22 @@ def reconcile(project, fix: bool = False, *, record: bool = True) -> List[Issue]
     for name in qa.conversations(project.paths):
         if name not in ref_conversations:
             issues.append(Issue("qa_conversation_dir_without_ref", name, "no card ref names this conversation"))
-    # old Error/Question labels
+    # old Error/Question labels, only while the card still has them: the user may have removed them
     limit = LABEL_AGE_HOURS * 3600
     for name in cfg.seats:
         for card_id, causes in load_state(project.paths, name).label_causes.items():
             for label_id, entry in causes.items():
                 if label_id in (cfg.label_error, cfg.label_question) and _age(entry.get("at", "")) > limit:
+                    card = snap.cards.get(card_id)
+                    if card is None:
+                        card = fetched.setdefault(card_id, project.board.card(card_id, LIVE))
+                    if card is None or label_id not in card.label_ids:
+                        continue
                     issues.append(Issue("old_label", card_id, f"{entry.get('cause')} since {entry.get('at')}"))
-    for card_id, record in cardsections_feedback.load(project.paths)["cards"].items():
-        written = record.get("error_write_started") or record.get("error_confirmed")
-        if record.get("owned_error") and written and _age(record.get("at", "")) > limit:
-            issues.append(Issue("old_label", card_id, f"sections since {record.get('at')}"))
+    for card_id, feedback in cardsections_feedback.load(project.paths)["cards"].items():
+        written = feedback.get("error_write_started") or feedback.get("error_confirmed")
+        if feedback.get("owned_error") and written and _age(feedback.get("at", "")) > limit:
+            issues.append(Issue("old_label", card_id, f"sections since {feedback.get('at')}"))
     # push failures
     if cfg.push_main:
         remote_main = gitutil.rev(project.paths.repo, f"refs/remotes/origin/{cfg.integration_branch}")
@@ -400,17 +506,40 @@ def reconcile(project, fix: bool = False, *, record: bool = True) -> List[Issue]
                     issues.append(Issue("push_failed", event["merge"], "the merge is not on origin"))
     for path in worktrees.main_checked_out(project.paths.repo, cfg.integration_branch):
         issues.append(Issue("main_checked_out", str(path), f"{cfg.integration_branch} is checked out"))
+    # answer-record entries of archived or deleted cards (qapool T§29.5 step 3), read outside every lock
+    answer_gone = _answer_record_gone(project, snap, fetched)
+    for card_id, detail in answer_gone.items():
+        issues.append(Issue("qa_answer_record_stale", card_id, detail))
     if fix:
-        issues += _fix(project, snap, refs, liveness, qa_ended)
+        issues += _fix(project, snap, refs, liveness, qa_ended, answer_gone)
     return issues
 
 
-def _all_merges(project):
+def _answer_record_gone(project: Project, snap: Snapshot, fetched: dict[str, Card | None]) -> dict[str, str]:
+    """The answer-record entries whose card is archived or deleted, one card read each for the cards missing from
+    the board snapshot, as ``{card_id: detail}``."""
+    gone = {}
+    for card_id in sorted(qapool.load_record(project.paths)):
+        card = snap.cards.get(card_id)
+        if card is None:
+            try:
+                card = fetched[card_id] if card_id in fetched else project.board.card(card_id, LIVE)
+            except KankanError as err:
+                project.log("qa_answer_record_read_failed", card=card_id, error=err.message)
+                continue
+            fetched[card_id] = card
+        if card is None or card.closed:
+            gone[card_id] = "the card was deleted" if card is None else "the card is archived"
+    return gone
+
+
+def _all_merges(project: Project) -> list[dict[str, str]]:
     from kankan.integrate import merges_on_main
     return merges_on_main(project.paths.repo, project.cfg.integration_branch, 100000)
 
 
-def _fix(project, snap, refs, liveness, qa_ended=frozenset()) -> List[Issue]:
+def _fix(project: Project, snap: Snapshot, refs: dict[str, RefValue], liveness: dict[str, str],
+         qa_ended: AbstractSet[str] = frozenset(), answer_gone: dict[str, str] | None = None) -> list[Issue]:
     fixed: List[Issue] = []
     cfg = project.cfg
     gone = _qa_record_gone(project, snap)
@@ -428,18 +557,29 @@ def _fix(project, snap, refs, liveness, qa_ended=frozenset()) -> List[Issue]:
             if meta.get("phase") == "integrated" and card is not None and card.list_id == cfg.done:
                 if cards.delete_integrated_ref(project, f"{CARD_PREFIX}{card_id}", value):
                     fixed.append(Issue("integrated_ref_deleted", card_id, "card already in Done", True))
+            elif meta.get("phase") == cards.Phase.PARKED.value and card is None:
+                # F§15.3: the snapshot holds only open cards; read live under the lock (T§28.8)
+                live = project.board.card(card_id, LIVE)
+                if live is not None and live.closed \
+                        and cards.delete_card_ref(project, f"{CARD_PREFIX}{card_id}", value):
+                    fixed.append(Issue("archived_card_ref_deleted", card_id, "parked ref of an archived card", True))
+        fixed += _fix_parked(project)
         fixed += _fix_stranded(project)
         fixed += _fix_attachment_dirs(project)
         fixed += _fix_qa_record(project, gone)
+        answer_gone = answer_gone or {}
+        for card_id in qapool.drop(project, answer_gone):  # the answer-record lock after the project lock (T§29.4)
+            fixed.append(Issue("qa_answer_record_entry_removed", card_id, answer_gone[card_id], True))
         fixed += _fix_conversation_dirs(project)
         for label_id in labels.gc_resume_labels(project):
             fixed.append(Issue("resume_label_deleted", label_id, "unused or expired", True))
-        snap = project.trello.snapshot(cfg.board_id)
+        snap = project.board.snapshot(LIVE)
         for card in snap.cards.values():
             if card.list_id != cfg.done:
                 continue
-            value = refs.get(card.id)
-            if value is not None and value.meta.get("owner") and liveness.get(value.meta["owner"]) == "alive":
+            card_ref_value = refs.get(card.id)
+            if card_ref_value is not None and card_ref_value.meta.get("owner") \
+                    and liveness.get(card_ref_value.meta["owner"]) == "alive":
                 continue
             for label_id in labels.kankan_label_ids(project, card, snap.labels):
                 project.trello.remove_label(card.id, label_id)
@@ -448,7 +588,7 @@ def _fix(project, snap, refs, liveness, qa_ended=frozenset()) -> List[Issue]:
     return fixed
 
 
-def _fix_attachment_dirs(project) -> List[Issue]:
+def _fix_attachment_dirs(project: Project) -> list[Issue]:
     """Under the project lock: delete the attachment directories of cards without a ref. Deletes nothing when a
     ref is malformed or has no valid shortLink (its directory could be wrongly taken for an orphan)."""
     current = cards.parse_refs(project)
@@ -464,14 +604,14 @@ def _fix_attachment_dirs(project) -> List[Issue]:
             if name not in shorts and attachments._valid_short(name) and attachments.discard(project.paths, name)]
 
 
-def _qa_record_gone(project, snap) -> Dict[str, tuple]:
+def _qa_record_gone(project: Project, snap: Snapshot) -> dict[str, tuple[str, str | None]]:
     """Without the project lock: the ``qa.json`` entries whose card is archived or deleted, one card read each for
     the cards missing from the board snapshot, as ``{card_id: (detail, ref oid before the read)}``."""
     gone = {}
     for card_id in sorted(qa.recorded(project.paths) - set(snap.cards)):
         try:
             before = project.refs.read(card_ref(card_id))
-            card = project.trello.card(card_id)
+            card = project.board.card(card_id, LIVE)
         except KankanError as err:
             project.log("qa_record_read_failed", card=card_id, error=err.message)
             continue
@@ -481,10 +621,10 @@ def _qa_record_gone(project, snap) -> Dict[str, tuple]:
     return gone
 
 
-def _fix_qa_record(project, gone: Dict[str, tuple]) -> List[Issue]:
+def _fix_qa_record(project: Project, gone: dict[str, tuple[str, str | None]]) -> list[Issue]:
     """Under the project lock: drop the ``qa.json`` entries of cards claimed for implementation since (an
     ``impl``, ``implemented``, ``review`` or ``integrated`` ref), and of the archived or deleted cards found by
-    ``_qa_record_gone`` whose card ref did not change since (questions T§2)."""
+    ``_qa_record_gone`` whose card ref did not change since (questions T§22.2)."""
     current = workflow.card_refs(project)
     claimed = {"impl", "implemented", "review", "integrated"}
     fixed = []
@@ -507,7 +647,7 @@ def _fix_qa_record(project, gone: Dict[str, tuple]) -> List[Issue]:
     return fixed
 
 
-def _fix_conversation_dirs(project) -> List[Issue]:
+def _fix_conversation_dirs(project: Project) -> list[Issue]:
     """Under the project lock: delete the conversation directories no card ref names. Deletes nothing when a
     ref is malformed (its conversation could be wrongly taken for an orphan)."""
     names = set()
@@ -521,13 +661,13 @@ def _fix_conversation_dirs(project) -> List[Issue]:
             if name not in names and qa.valid_conversation(name) and qa.discard_conversation(project.paths, name)]
 
 
-def issues_text(issues: List[Issue]) -> str:
+def issues_text(issues: list[Issue]) -> str:
     if not issues:
         return "No issues found."
     return "\n".join(f"{'fixed ' if i.fixed else ''}{i.kind}: {i.subject} — {i.detail}" for i in issues)
 
 
-def issues_data(issues: List[Issue]) -> List[dict]:
+def issues_data(issues: list[Issue]) -> list[dict[str, Any]]:
     return [asdict(i) for i in issues]
 
 
@@ -538,18 +678,18 @@ from kankan.errors import Status  # noqa: E402
 from kankan.refstore import seat_ref, validate_seat  # noqa: E402
 
 
-def _find_ref(project, card: str):
+def _find_ref(project: Project, card: str) -> tuple[str, RefValue]:
     for card_id, value in workflow.card_refs(project).items():
         if card in (card_id, value.meta.get("short")):
             return card_id, value
     raise KankanError(Status.INELIGIBLE, f"no card ref for {card}")
 
 
-def release_force(project, card: str) -> dict:
+def release_force(project: Project, card: str) -> dict[str, str]:
     """Bring a card's ref to ``parked`` (cause admin_release); the card stays where it is."""
     with project_lock(project.paths):
         card_id, value = _find_ref(project, card)
-        trello_card = project.trello.card(card_id) or workflow._gone_card(card_id, value.meta)
+        trello_card = project.board.card(card_id, LIVE) or workflow._gone_card(card_id, value.meta)
         new = CardMeta.from_dict(value.meta).evolve(phase=Phase.PARKED.value, owner=None, session=None,
                                                     cause="admin_release", target_list=None)
         transition(project, AdminActor("release --force"), trello_card, value, new, messages.ADMIN_RELEASED)
@@ -557,10 +697,10 @@ def release_force(project, card: str) -> dict:
     return {"card": card_id, "phase": "parked"}
 
 
-def seat_recover(project, seat: str, kill: bool, comment: Optional[str] = None) -> dict:
+def seat_recover(project: Project, seat: str, kill: bool, comment: str | None = None) -> dict[str, str | bool]:
     """Recover a seat that is alive but stuck: its session loses ownership (and is killed with ``kill``).
 
-    ``comment`` replaces the default card comment template (``kankan stop --force``: stopall T§5)."""
+    ``comment`` replaces the default card comment template (``kankan stop --force``: stopall T§24.5)."""
     validate_seat(seat)
     with project_lock(project.paths):
         value = project.refs.read(seat_ref(seat))
@@ -579,79 +719,7 @@ def seat_recover(project, seat: str, kill: bool, comment: Optional[str] = None) 
     return {"seat": seat, "killed": kill}
 
 
-def _remove_worktree(project, seat: str) -> bool:
-    return worktrees.remove_if_clean(project.paths.repo, project.paths.seat_worktree(seat))
-
-
-def _qa_seat_remove(project, seat: str) -> dict:
-    """``seat remove <type>-qa`` (questions F§6 §7.1): refused unless the seat is free; its conversation ends
-    (``qa.end_admin``, one project lock hold per conversation); no list is archived."""
-    def check(cfg) -> None:
-        if seat not in cfg.seats:
-            raise KankanError(Status.USAGE_ERROR, messages.UNKNOWN_SEAT.format(seat=seat))
-        state = seats.liveness(project, seat)
-        if state != "free":
-            template = {"dead": messages.QA_SEAT_REMOVE_DEAD,
-                        "unavailable": messages.QA_SEAT_REMOVE_UNAVAILABLE}.get(state, messages.QA_SEAT_REMOVE_RUNNING)
-            raise KankanError(Status.NEEDS_ACTION, template.format(seat=seat, state=state),
-                              {"blockers": [f"the seat is {state}"]})
-    with qa.lifecycle_lock(project.paths):  # never between the stages of a replacement
-        with project_lock(project.paths):
-            check(project.reload_config())
-        qa.end_admin(project, seat)
-        with project_lock(project.paths):
-            cfg = project.reload_config()
-            check(cfg)
-            held = [v.meta.get("short") for v in workflow.card_refs(project).values() if v.meta.get("owner") == seat]
-            if held:  # a conversation changed meanwhile: end_admin ends it at the next run
-                blocker = messages.SEAT_HOLDS_CARDS.format(cards=", ".join(held))
-                raise KankanError(Status.NEEDS_ACTION, messages.SEAT_REMOVE_BLOCKED.format(seat=seat, blockers=blocker),
-                                  {"blockers": [blocker]})
-            del cfg.seats[seat]
-            from kankan.config import save_config
-            save_config(project.paths, cfg)
-            qa.drop_stale_record(project, None)  # a replacement towards this seat can no longer complete
-            removed = _remove_worktree(project, seat)
-            project.log("seat_removed", seat=seat, worktree_removed=removed)
-    return {"seat": seat, "worktree_removed": removed}
-
-
-def seat_remove(project, seat: str) -> dict:
-    validate_seat(seat)
-    if seats.is_qa(seat):
-        return _qa_seat_remove(project, seat)
-    with project_lock(project.paths):
-        cfg = project.reload_config()
-        if seat not in cfg.seats:
-            raise KankanError(Status.USAGE_ERROR, f"unknown seat {seat}")
-        blockers = []
-        state = seats.liveness(project, seat)
-        if state != "free":
-            blockers.append(f"the seat is {state}")
-        held = [v.meta.get("short") for v in workflow.card_refs(project).values()
-                if seat in (v.meta.get("owner"),) or (v.meta.get("implementer") == seat and v.meta.get("phase") == "implemented")]
-        if held:
-            blockers.append("it holds cards: " + ", ".join(held))
-        snap = project.trello.snapshot(cfg.board_id)
-        seat_cfg = cfg.seats[seat]
-        lists = (seat_cfg.in_progress, seat_cfg.implemented, seat_cfg.review)
-        in_lists = [c.short for c in snap.cards.values() if c.list_id in lists]
-        if in_lists:
-            blockers.append("its lists are not empty: " + ", ".join(in_lists))
-        if blockers:
-            raise KankanError(Status.NEEDS_ACTION, f"cannot remove {seat}: " + "; ".join(blockers),
-                              {"blockers": blockers})
-        for list_id in lists:
-            project.trello.archive_list(list_id)
-        del cfg.seats[seat]
-        from kankan.config import save_config
-        save_config(project.paths, cfg)
-        removed = _remove_worktree(project, seat)
-        project.log("seat_removed", seat=seat, worktree_removed=removed)
-    return {"seat": seat, "worktree_removed": removed}
-
-
-def purge_remote(project, remote: str = "origin") -> dict:
+def purge_remote(project: Project, remote: str = "origin") -> dict[str, str | list[str]]:
     """Delete refs/agent-* published by mistake (bypassing the local pre-push hook)."""
     out = gitutil.out(project.paths.repo, ["ls-remote", remote, "refs/agent-*"], timeout=120)
     deleted = []

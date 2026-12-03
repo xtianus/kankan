@@ -7,13 +7,18 @@ import os
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union, cast
 
-from kankan import clock, faults, gitutil, procutil
+from kankan.boardreader import LIVE
+from kankan import clock, faults, gitutil, listnames, procutil
 from kankan.config import SeatConfig, atomic_write_json, project_lock, read_json, save_config
 from kankan.errors import KankanError, Status
 from kankan.refstore import CARD_PREFIX, Create, RefValue, Update, seat_ref, validate_seat
 from kankan import messages
+
+if TYPE_CHECKING:
+    from kankan.config import Config, Paths
+    from kankan.project import Project
 
 AGENT_TYPES = ("claude", "codex")
 KILL_GRACE = 5.0
@@ -38,7 +43,8 @@ def seat_type(seat: str) -> str:
 
 
 def is_qa(seat: str) -> bool:
-    return validate_seat(seat).endswith("-qa")
+    """The Q&A pool's router ``<type>-qa`` or one of its members ``<type>-qaN`` (qapool T§29.2)."""
+    return validate_seat(seat).rsplit("-", 1)[1].startswith("qa")
 
 
 def qa_seat_name(agent_type: str) -> str:
@@ -68,15 +74,15 @@ def pane_sid() -> Optional[int]:
     return None
 
 
-def _lock_path(project, seat: str) -> Path:
+def _lock_path(project: Project, seat: str) -> Path:
     return project.paths.seats_dir / f"{seat}.lock"
 
 
-def _proc_path(project, seat: str) -> Path:
+def _proc_path(project: Project, seat: str) -> Path:
     return project.paths.seats_dir / f"{seat}.proc.json"
 
 
-def _try_flock(project, seat: str) -> Optional[int]:
+def _try_flock(project: Project, seat: str) -> Optional[int]:
     """Open the seat lock (non-inheritable) and try a non-blocking exclusive flock."""
     path = _lock_path(project, seat)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -89,7 +95,7 @@ def _try_flock(project, seat: str) -> Optional[int]:
     return fd
 
 
-def any_held(paths) -> List[str]:
+def any_held(paths: Paths) -> List[str]:
     """Seats whose liveness lock is currently held by a launcher (no Project needed)."""
     held = []
     for lock in sorted(paths.seats_dir.glob("*.lock")) if paths.seats_dir.exists() else []:
@@ -112,29 +118,56 @@ def _release_fd(fd: int) -> None:
         os.close(fd)
 
 
-def owned_cards(project, seat: str, phases=("impl", "review")) -> List[RefValue]:
+def owned_cards(project: Project, seat: str, phases: Tuple[str, ...] = ("impl", "review")) -> List[RefValue]:
     refs = project.refs.list(CARD_PREFIX)
     return [value for value in refs.values() if value.meta.get("owner") == seat and value.meta.get("phase") in phases]
 
 
-def _candidates(project, agent_type: str) -> List[str]:
-    seats = sorted((name for name, sc in project.cfg.work_seats().items() if sc.type == agent_type),
+# Set on an agent's tmux session by `kankan seat start` and by restarts of seats being removed: the launcher then
+# occupies only a registered seat and never re-creates one removed meanwhile (seat T§27.5).
+EXISTING_ONLY_ENV = "KANKAN_SEAT_EXISTING_ONLY"
+
+
+def existing_only() -> bool:
+    return os.environ.get(EXISTING_ONLY_ENV) == "1"
+
+
+def _refuse_unregistered(project: Project, seat: str) -> None:
+    if seat not in project.cfg.seats:
+        raise KankanError(Status.USAGE_ERROR, messages.SEAT_NOT_REGISTERED.format(seat=seat))
+
+
+def _refuse_completing(project: Project, seat: str) -> None:
+    """seat T§27.5: a seat whose removal is completing (``immediate``) is never occupied again."""
+    seat_cfg = project.cfg.seats.get(seat)
+    if seat_cfg is not None and seat_cfg.removing == "immediate":
+        raise KankanError(Status.USAGE_ERROR, messages.SEAT_START_REMOVING.format(seat=seat))
+
+
+def _candidates(project: Project, agent_type: str) -> List[str]:
+    seats = sorted((name for name, sc in project.cfg.work_seats().items()
+                    if sc.type == agent_type and not sc.removing),
                    key=lambda n: int(n.rsplit("-", 1)[1]))
     holding = {v.meta.get("owner") for v in project.refs.list(CARD_PREFIX).values()
                if v.meta.get("phase") in ("impl", "review")}
     return [s for s in seats if s in holding] + [s for s in seats if s not in holding]
 
 
-def acquire(project, agent_type: str, seat: Optional[str] = None, pids: Optional[dict] = None) -> Lease:
-    """Occupy a seat (§7.1–7.3) under the project lock and return its lease."""
+def acquire(project: Project, agent_type: str, seat: Optional[str] = None, pids: Optional[dict[str, Any]] = None,
+            create: bool = True) -> Lease:
+    """Occupy a seat (§7.1–7.3) under the project lock and return its lease. A seat being removed is occupied
+    only when named; with ``create`` false only a registered seat is (seat T§27.5)."""
     validate_type(agent_type)
     if seat is not None and seat_type(seat) != agent_type:
         raise KankanError(Status.USAGE_ERROR, f"seat {seat} is not of type {agent_type}")
     if seat is not None and is_qa(seat):
-        return acquire_qa(project, agent_type, pids)
+        return acquire_qa(project, agent_type, pids, create=create, seat=seat)
     with project_lock(project.paths):
         project.reload_config()
+        if seat is not None and not create:
+            _refuse_unregistered(project, seat)
         if seat is not None:
+            _refuse_completing(project, seat)
             lease = _occupy(project, seat, agent_type, pids)
             if lease is None:
                 raise KankanError(Status.CONFIG_ERROR, f"seat {seat} is in use or unavailable")
@@ -156,24 +189,49 @@ def acquire(project, agent_type: str, seat: Optional[str] = None, pids: Optional
         return lease
 
 
-def acquire_qa(project, agent_type: str, pids: Optional[dict] = None) -> Lease:
-    """Occupy the Q&A seat ``<type>-qa``, registering it when no Q&A seat exists (spec questions T§2).
+# A refusal the pool expects (stopping, a closed member): the launcher exits cleanly, so the supervisor and its tmux
+# session go at once instead of keeping a fatal error on screen (qapool T§29.2, T§29.9).
+POOL_REFUSED = {"qa_pool_refused": True}
 
-    Refuses (config_error, which the supervisor treats as fatal) without an open ``Q&A`` list, and when
-    another type's Q&A seat is the registered one: replacing it is a separate, explicit operation
-    (``qa.replace_seat``). The list is read before the project lock and the recovery comment is posted after
-    it, so the lock hold makes no Trello call and one transaction (questions T§3).
+
+def acquire_qa(project: Project, agent_type: str, pids: Optional[dict[str, Any]] = None, create: bool = True,
+               seat: Optional[str] = None) -> Lease:
+    """Occupy the Q&A seat ``seat`` (default the router ``<type>-qa``), the router registering itself when no Q&A
+    seat exists (spec questions T§22.2, qapool T§29.2).
+
+    Refuses (config_error, which the supervisor treats as fatal) without an open ``Q&A`` list, while the pool is
+    stopping (qapool T§29.9), and for the router when another type's Q&A seat is the registered one: replacing it is a
+    separate, explicit operation (the type change, qapool T§29.9). A member ``<type>-qaN`` is registered by the router only: it
+    is refused when it is not registered or is marked for removal, so the supervisor of a closed member never
+    brings it back. The list is read before the project lock and the recovery comment is posted after it, so the
+    lock hold makes no Trello call and one transaction (questions T§22.3).
     """
-    name = qa_seat_name(agent_type)
+    from kankan import qapool
+    router = qa_seat_name(agent_type)
+    name = validate_seat(seat) if seat is not None else router
+    if not is_qa(name) or seat_type(name) != agent_type:
+        raise KankanError(Status.USAGE_ERROR, messages.QA_SEAT_NOT_OF_TYPE.format(seat=name, type=agent_type))
+    member = qapool.is_member(name)
+    if qapool.stopping(project.paths):  # checked before the live list read too: a refusal comes at once
+        raise KankanError(Status.CONFIG_ERROR, messages.QA_POOL_STOPPING.format(router=router), POOL_REFUSED)
     cfg = project.reload_config()
-    info = project.trello.list_info(cfg.qa_list) if cfg.qa_list else None
+    info = project.board.list_info(cfg.qa_list, LIVE) if cfg.qa_list else None
     if info is None or info.closed:
         raise KankanError(Status.CONFIG_ERROR, messages.QA_LIST_UNAVAILABLE)
     with project_lock(project.paths):
         cfg = project.reload_config()
-        registered = cfg.qa_seat()
-        if registered is not None and registered != name:
-            raise KankanError(Status.CONFIG_ERROR, messages.QA_SEAT_OTHER.format(seat=name, registered=registered))
+        if qapool.stopping(project.paths):
+            raise KankanError(Status.CONFIG_ERROR, messages.QA_POOL_STOPPING.format(router=router), POOL_REFUSED)
+        if member:
+            _refuse_member(cfg, name, router)
+        else:
+            if not create:
+                _refuse_unregistered(project, name)
+            _refuse_completing(project, name)
+            registered = cfg.qa_seat()
+            if registered is not None and registered != name:
+                raise KankanError(Status.CONFIG_ERROR,
+                                  messages.QA_SEAT_OTHER.format(seat=name, registered=registered))
         recovered = project.refs.read(seat_ref(name)) is not None
         lease = _occupy(project, name, agent_type, pids, comment=False)
         if lease is None:
@@ -183,7 +241,18 @@ def acquire_qa(project, agent_type: str, pids: Optional[dict] = None) -> Lease:
     return lease
 
 
-def _occupy(project, seat: str, agent_type: str, pids: Optional[dict], comment: bool = True) -> Optional[Lease]:
+def _refuse_member(cfg: Config, seat: str, router: str) -> None:
+    """qapool T§29.2: a member starts only while registered and not marked for removal (any mode)."""
+    seat_cfg = cfg.seats.get(seat)
+    if seat_cfg is None or seat_cfg.role != "qa":
+        raise KankanError(Status.CONFIG_ERROR, messages.QA_MEMBER_NOT_REGISTERED.format(seat=seat, router=router),
+                          POOL_REFUSED)
+    if seat_cfg.removing:
+        raise KankanError(Status.CONFIG_ERROR, messages.QA_MEMBER_REMOVING.format(seat=seat, router=router),
+                          POOL_REFUSED)
+
+
+def _occupy(project: Project, seat: str, agent_type: str, pids: Optional[dict[str, Any]], comment: bool = True) -> Optional[Lease]:
     fd = _try_flock(project, seat)
     if fd is None:
         return None
@@ -217,7 +286,32 @@ def _occupy(project, seat: str, agent_type: str, pids: Optional[dict], comment: 
         raise
 
 
-def _comment_recovery(project, seat: str, seat_oid: str) -> None:
+def occupy_admin(project: Project, seat: str) -> Lease:
+    """A temporary lease of a stopped seat for an administrative completion (seat T§27.6): under the project
+    lock, the seat flock and a fresh seat ref, without ``ensure_created`` or a recovery comment. Its process record
+    holds the boot ID only (no launcher pid, no pane session), so a crash during the completion leaves nothing that
+    a later ``recover_dead`` of the seat would kill outside it. ``NEEDS_ACTION`` while the seat runs or its seat ref
+    exists (``stop_seat`` frees it first). Released with ``release``."""
+    with project_lock(project.paths):
+        fd = _try_flock(project, seat)
+        if fd is None:
+            raise KankanError(Status.NEEDS_ACTION, messages.SEAT_REMOVE_ALIVE.format(seat=seat))
+        try:
+            ref = seat_ref(seat)
+            session = secrets.token_hex(16)
+            oid = project.refs.write_blob({"schema": 1, "kind": "seat", "seat": seat, "type": seat_type(seat),
+                                           "session": session, "created": clock.iso(clock.now()), "admin": True})
+            if project.refs.read(ref) is not None or not project.refs.transaction([Create(ref, oid)]):
+                raise KankanError(Status.NEEDS_ACTION, messages.SEAT_ADMIN_OCCUPIED.format(seat=seat))
+            write_proc(project, seat, reset=True)
+            project.log("seat_acquired_admin", seat=seat, session=session)
+            return Lease(seat=seat, type=seat_type(seat), session=session, seat_oid=oid, fd=fd)
+        except BaseException:
+            _release_fd(fd)
+            raise
+
+
+def _comment_recovery(project: Project, seat: str, seat_oid: str) -> None:
     for value in owned_cards(project, seat, ("impl", "review", "qa")):
         try:
             project.trello.add_comment(value.meta["card"], messages.SEAT_RECOVERED.format(seat=seat),
@@ -226,7 +320,7 @@ def _comment_recovery(project, seat: str, seat_oid: str) -> None:
             project.log("comment_failed", card=value.meta.get("card"), error=err.message)
 
 
-def release(project, lease: Lease, *, retain: bool = False) -> None:
+def release(project: Project, lease: Lease, *, retain: bool = False) -> None:
     """Conditionally delete the seat ref, then release the flock."""
     try:
         with project_lock(project.paths):
@@ -237,7 +331,7 @@ def release(project, lease: Lease, *, retain: bool = False) -> None:
         _release_fd(lease.fd)
 
 
-def ensure_created(project, seat: str, agent_type: str) -> SeatConfig:
+def ensure_created(project: Project, seat: str, agent_type: str) -> SeatConfig:
     """Idempotently find or create the seat's lists, register them and create its worktree."""
     validate_seat(seat)
     if is_qa(seat):
@@ -245,14 +339,26 @@ def ensure_created(project, seat: str, agent_type: str) -> SeatConfig:
     with project_lock(project.paths):
         cfg = project.reload_config()
         existing = cfg.seats.get(seat)
-        snap_lists = None
+        if existing is not None and existing.removing and not _lists_open(project, existing):
+            # seat T§27.5: lists archived by a removal are never re-created, nor its entry rewritten without its flag
+            raise KankanError(Status.USAGE_ERROR, messages.SEAT_START_REMOVING.format(seat=seat))
         if existing is None or not _lists_open(project, existing):
-            snap_lists = project.trello.snapshot(cfg.board_id).lists
+            snap_lists = project.board.snapshot(LIVE).lists
             ids = {}
             for attr, suffix in LIST_SUFFIXES:
-                name = list_name(seat, suffix)
-                matches = sorted((l for l in snap_lists.values() if l.name == name and not l.closed), key=lambda l: l.pos)
-                ids[attr] = matches[0].id if matches else project.trello.create_list(cfg.board_id, name).id
+                base = list_name(seat, suffix)
+                desired = cfg.list_prefix + base
+                current = snap_lists.get(getattr(existing, attr)) if existing else None
+                if current is not None and not current.closed:
+                    ids[attr] = current.id
+                    continue
+                match = listnames.find_for_adoption(cfg, snap_lists.values(), base)
+                if match is None:
+                    ids[attr] = project.trello.create_list(cfg.board_id, desired, exclude=snap_lists.keys()).id
+                else:
+                    if match.name != desired:
+                        project.trello.rename_list(match.id, desired)
+                    ids[attr] = match.id
             faults.point("after_seat_lists")
             existing = SeatConfig(type=agent_type, **ids)
             cfg.seats[seat] = existing
@@ -262,11 +368,16 @@ def ensure_created(project, seat: str, agent_type: str) -> SeatConfig:
         return existing
 
 
-def _ensure_qa_seat(project, seat: str, agent_type: str) -> SeatConfig:
-    """Register the Q&A seat (no lists) and create its worktree."""
+def _ensure_qa_seat(project: Project, seat: str, agent_type: str) -> SeatConfig:
+    """Register the Q&A router (no lists) and create its worktree; a member (registered by the router only,
+    qapool T§29.2) gets only its worktree."""
+    from kankan import qapool
     with project_lock(project.paths):
         cfg = project.reload_config()
         existing = cfg.seats.get(seat)
+        if existing is None and qapool.is_member(seat):
+            raise KankanError(Status.CONFIG_ERROR, messages.QA_MEMBER_NOT_REGISTERED.format(
+                seat=seat, router=qa_seat_name(agent_type)))
         if existing is None:
             other = cfg.qa_seat()
             if other is not None:
@@ -279,15 +390,15 @@ def _ensure_qa_seat(project, seat: str, agent_type: str) -> SeatConfig:
         return existing
 
 
-def _lists_open(project, seat_cfg: SeatConfig) -> bool:
+def _lists_open(project: Project, seat_cfg: SeatConfig) -> bool:
     for list_id in (seat_cfg.in_progress, seat_cfg.implemented, seat_cfg.review):
-        info = project.trello.list_info(list_id)
+        info = project.board.list_info(list_id, LIVE)
         if info is None or info.closed:
             return False
     return True
 
 
-def ensure_worktree(project, seat: str) -> Path:
+def ensure_worktree(project: Project, seat: str) -> Path:
     path = project.paths.seat_worktree(seat)
     if path.exists() and (path / ".git").exists():
         return path
@@ -297,14 +408,14 @@ def ensure_worktree(project, seat: str) -> Path:
     return path
 
 
-def read_proc(project, seat: str) -> Optional[dict]:
+def read_proc(project: Project, seat: str) -> Optional[dict[str, Any]]:
     try:
-        return read_json(_proc_path(project, seat), None)
+        return cast("dict[str, Any] | None", read_json(_proc_path(project, seat), None))
     except ValueError:
         return None
 
 
-def write_proc(project, seat: str, reset: bool = False, **pids) -> None:
+def write_proc(project: Project, seat: str, reset: bool = False, **pids: Optional[int]) -> None:
     """Record pids (with start times), the pane session id and the boot id for recovery."""
     data = {} if reset else (read_proc(project, seat) or {})
     data["boot_id"] = procutil.boot_id()
@@ -319,7 +430,7 @@ def write_proc(project, seat: str, reset: bool = False, **pids) -> None:
     atomic_write_json(_proc_path(project, seat), data)
 
 
-def _recorded_alive(proc: dict) -> List[tuple]:
+def _recorded_alive(proc: dict[str, Any]) -> List[tuple[Any, ...]]:
     """Recorded ``(pid, start_time)`` pairs whose process still exists with that start time."""
     result = []
     for name in ("supervisor", "launcher", "agent"):
@@ -334,7 +445,7 @@ def _recorded_alive(proc: dict) -> List[tuple]:
     return result
 
 
-def recover_dead(project, seat: str, kill_alive: bool = False) -> List[int]:
+def recover_dead(project: Project, seat: str, kill_alive: bool = False) -> List[int]:
     """Terminate leftovers of a dead seat's pane session; return survivors (empty = recovered)."""
     proc = read_proc(project, seat)
     own = os.getpid()
@@ -371,7 +482,18 @@ def recover_dead(project, seat: str, kill_alive: bool = False) -> List[int]:
     return survivors
 
 
-def liveness(project, seat: str) -> str:
+def supervisor_running(project: Project, seat: str) -> bool:
+    """The seat's recorded supervisor runs (qapool T§29.5 step 2): its pid is alive with the recorded start time, the
+    record is of the current boot, and the supervisor has not given up restarting the launcher (``gave_up``)."""
+    proc = read_proc(project, seat)
+    if not isinstance(proc, dict) or proc.get("boot_id") != procutil.boot_id() or proc.get("gave_up"):
+        return False
+    entry = proc.get("supervisor")
+    return isinstance(entry, dict) and entry.get("start") is not None \
+        and procutil.alive(entry.get("pid"), entry["start"])
+
+
+def liveness(project: Project, seat: str) -> str:
     """``alive`` (flock held), ``free`` (no ref), ``unavailable`` (survivors recorded) or ``dead``.
 
     Probes run under the project lock: a probe briefly holding a seat flock must never make a
@@ -381,7 +503,7 @@ def liveness(project, seat: str) -> str:
         return _liveness(project, seat)
 
 
-def _liveness(project, seat: str) -> str:
+def _liveness(project: Project, seat: str) -> str:
     fd = _try_flock(project, seat)
     if fd is None:
         return "alive"
@@ -404,7 +526,7 @@ RUNNING_PID_PREFIX = messages.RUNNING_PID_PREFIX
 _ABSENT = object()  # a missing file; JSON null is a malformed record, not an absent one
 
 
-def running(paths, seat: str) -> List[str]:
+def running(paths: Paths, seat: str) -> List[str]:
     """Why ``seat`` counts as running, empty when it is stopped.
 
     The reasons are ``RUNNING_LOCK_HELD``, ``"pid <n>"`` and, when liveness cannot be established, the
@@ -441,8 +563,9 @@ def running(paths, seat: str) -> List[str]:
     elif not isinstance(proc, dict):
         reasons.append(RUNNING_RECORD_UNREADABLE)
     elif proc.get("boot_id") == procutil.boot_id():
-        entries = [proc.get(name) for name in ("supervisor", "launcher", "agent")]
-        entries += proc.get("unavailable") if isinstance(proc.get("unavailable"), list) else []
+        entries: List[Any] = [proc.get(name) for name in ("supervisor", "launcher", "agent")]
+        unavailable = proc.get("unavailable")
+        entries += unavailable if isinstance(unavailable, list) else []
         for entry in entries:
             if not isinstance(entry, dict) or entry.get("start") is None:
                 continue
@@ -454,7 +577,7 @@ def running(paths, seat: str) -> List[str]:
     return reasons
 
 
-def verify_owner(project, seat: str, session: str) -> RefValue:
+def verify_owner(project: Project, seat: str, session: str) -> RefValue:
     value = project.refs.read(seat_ref(seat))
     if value is None or value.meta.get("session") != session:
         raise KankanError(Status.NOT_OWNER, f"this session no longer owns seat {seat}")
@@ -464,29 +587,29 @@ def verify_owner(project, seat: str, session: str) -> RefValue:
 AGENT_FILE = "kankan-agent.json"
 
 
-def _worktree_gitdir(worktree) -> Optional[Path]:
+def _worktree_gitdir(worktree: Union[str, Path]) -> Optional[Path]:
     proc = gitutil.run(worktree, ["rev-parse", "--absolute-git-dir"], check=False)
     return Path(proc.stdout.strip()) if proc.returncode == 0 and proc.stdout.strip() else None
 
 
-def write_agent_file(project, seat: str, session: str, worktree) -> None:
+def write_agent_file(project: Project, seat: str, session: str, worktree: Union[str, Path]) -> None:
     """Seat and session for agents whose commands do not inherit the agent's environment (Codex runs them in a
     shared daemon): kept in the seat worktree's private git directory, never in the working tree."""
     gitdir = _worktree_gitdir(worktree)
     if gitdir is not None:
-        from kankan.build import code_id
+        from kankan.build import identity
         atomic_write_json(gitdir / AGENT_FILE, {"seat": seat, "session": session, "project": project.paths.project,
-                                                "code": code_id()})
+                                                **identity()})
 
 
-def read_agent_file(cwd) -> Optional[dict]:
+def read_agent_file(cwd: Union[str, Path]) -> Optional[Dict[str, Any]]:
     gitdir = _worktree_gitdir(cwd)
     return read_json(gitdir / AGENT_FILE, None) if gitdir is not None else None
 
 
 class AgentEnv:
     @staticmethod
-    def from_environ(cwd=None) -> Tuple[str, str, str]:
+    def from_environ(cwd: Optional[Union[str, Path]] = None) -> Tuple[str, str, str]:
         seat, session = os.environ.get("KANKAN_SEAT"), os.environ.get("KANKAN_SESSION")
         project = os.environ.get("KANKAN_PROJECT", "")
         if not seat or not session:

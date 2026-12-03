@@ -58,7 +58,8 @@ def test_restart_honors_hold_and_stop_before_prompt(git_repo, fake_trello, monke
     else:
         fake_trello.user_label(card['id'], project.cfg.label_hold)
         assert wait_for(lambda: fake_trello.card_list(card['id']) == project.cfg.backlog, timeout=15)
-    assert not any(e['event'] == 'input' and e.get('line') == 'Run the current kankan task (kankan skill).' for e in agent_events(log))
+    assert not any(e['event'] == 'input' and e.get('line') == 'Run the current kankan task (kankan-workflow skill).'
+                   for e in agent_events(log))
 
 
 def test_start_deadline_is_abnormal(git_repo, fake_trello, monkeypatch, agent_path, tmux_server):

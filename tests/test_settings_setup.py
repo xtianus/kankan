@@ -17,9 +17,10 @@ def test_build_and_resume_settings_by_name(kproject, fake_trello):
     settings_setup.ensure(kproject, adapters, say=reports.append)
     cfg = kproject.reload_config()
     assert cfg.settings_list and cfg.settings_list not in cfg.workflow_lists()
+    assert fake_trello.state['lists'][cfg.settings_list]['name'] == 'kk: kankan'
     read = kproject.trello.settings_cards(cfg.settings_list)
     assert [card.name for card in role_cards(read)] == ['Implementation Agents', 'Review Agents']
-    assert [card.name for card in read.cards][0] == 'Instructions'  # the help card, first: card instructions F§6
+    assert [card.name for card in read.cards][0] == 'Instructions'  # the help card, first: card instructions F§23.6
     for card in role_cards(read):
         assert card.desc
         assert [c.name for c in card.checklists] == ['claude', 'codex']
@@ -31,6 +32,17 @@ def test_build_and_resume_settings_by_name(kproject, fake_trello):
     settings_setup.ensure(kproject, adapters, say=reports.append)
     assert kproject.trello.settings_cards(cfg.settings_list).list_available
     assert not __import__('kankan.boardconfig', fromlist=['load']).load(kproject.paths).construction
+
+
+def test_settings_create_retry_does_not_adopt_an_assigned_list(kproject, fake_trello, virtual_time):
+    from kankan import boardsettings, settings_setup
+
+    fake_trello.state['lists'][kproject.cfg.backlog]['name'] = 'kk: kankan'
+    fake_trello.inject('POST', '^/1/lists$', '503')
+    settings_setup.ensure(kproject, boardsettings.adapters_for(kproject.paths), say=lambda text: None)
+    cfg = kproject.reload_config()
+    assert cfg.settings_list != cfg.backlog
+    assert fake_trello.state['lists'][cfg.settings_list]['name'] == 'kk: kankan'
 
 
 def test_sync_never_selects_replacement_for_removed_tick(kproject, fake_trello):

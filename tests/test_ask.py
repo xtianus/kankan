@@ -64,7 +64,9 @@ def test_ask_forward_once(waiting):
     project, fake, card, launcher, tmux = waiting
     assert project.cfg.label_question in labels_of(fake, card)
     question = [c for c in fake.card_comments(card["id"]) if "Which database?" in c]
-    assert question and "@boardowner" in question[0] and "@kankanbot" not in question[0]
+    # notifications F§4: the claim made the owner a member, so Trello notifies them; no mention
+    assert question and "@" not in question[0]
+    assert fake.state["cards"][card["id"]]["idMembers"] == [fake.owner["id"]]
     fake.user_comment(card["id"], "Use PostgreSQL.")
     launcher.step()
     launcher.step()
@@ -157,7 +159,8 @@ def test_work_seat_fail_moves_the_cursor_and_keeps_its_op_id(kproject, fake_trel
     again = agentcmds.fail(agent_ctx(project, lease, monkeypatch), "tests need a database")
     assert first["comment"] == again["comment"]
     state = load_state(project.paths, "claude-1")
-    assert state.comment_cursor[card["id"]] == first["comment"]
+    posted = next(c for c in fake.state["comments"].values() if c["id"] == first["comment"])
+    assert state.comment_cursor[card["id"]] == posted["date"]  # a comment point is a date (board reader T§28.3)
     assert state.signal["payload"] == {}
 
 

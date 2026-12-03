@@ -54,7 +54,7 @@ def test_parallel_acquire_no_duplicates(project, fake, git_repo):
     errors = [r for r in results if r.startswith("config_error")]
     assert sorted(seats_taken) == ["claude-1", "claude-2", "claude-3", "claude-4"]
     assert len(errors) == 6 and all("cap" in e for e in errors)
-    seat_lists = [l for l in fake.state["lists"].values() if l["name"].startswith("claude-")]
+    seat_lists = [l for l in fake.state["lists"].values() if l["name"].startswith("kk: claude-")]
     assert len(seat_lists) == 12
     assert len(load_config(project.paths).seats) == 4
 
@@ -217,8 +217,8 @@ def test_interrupted_seat_creation_completes(project, fake, monkeypatch):
         seats.ensure_created(project, "claude-1", "claude")
     monkeypatch.delenv("KANKAN_FAULT")
     seats.ensure_created(project, "claude-1", "claude")
-    names = sorted(l["name"] for l in fake.state["lists"].values() if l["name"].startswith("claude-1"))
-    assert names == ["claude-1 · Implemented", "claude-1 · In Progress", "claude-1 · Review"]
+    names = sorted(l["name"] for l in fake.state["lists"].values() if l["name"].startswith("kk: claude-1"))
+    assert names == ["kk: claude-1 · Implemented", "kk: claude-1 · In Progress", "kk: claude-1 · Review"]
     assert list(load_config(project.paths).seats) == ["claude-1"]
     assert (project.paths.seat_worktree("claude-1") / ".git").exists()
 
@@ -232,7 +232,10 @@ def test_prefers_free_seat_owning_cards(project):
     assert seats.acquire(project, "claude").seat == "claude-2"
 
 
-def test_agent_env_missing():
+def test_agent_env_missing(tmp_path, monkeypatch):
+    monkeypatch.delenv("KANKAN_SEAT", raising=False)
+    monkeypatch.delenv("KANKAN_SESSION", raising=False)
+    monkeypatch.chdir(tmp_path)
     with pytest.raises(KankanError) as exc:
         seats.AgentEnv.from_environ()
     assert exc.value.status == Status.USAGE_ERROR

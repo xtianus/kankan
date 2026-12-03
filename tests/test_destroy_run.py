@@ -1,4 +1,4 @@
-"""``kankan destroy``: questions and execution (destroy spec F§3–§7, T§4–§5)."""
+"""``kankan destroy``: questions and execution (destroy spec F§26.3–§26.7, T§26.4–§26.5)."""
 
 import fcntl
 import os
@@ -178,7 +178,7 @@ def test_full_destroy(full_project):
     label_ids = {cfg.label_hold, cfg.label_question, cfg.label_error}
     report = destroy_full(full)
     state = fake.state
-    # F§7.3: the board
+    # F§26.7.3: the board
     targets = target_lists(cfg)
     assert not [c for c in state["cards"].values() if c["idList"] in targets]
     seat = cfg.seats["claude-1"]
@@ -192,7 +192,7 @@ def test_full_destroy(full_project):
     assert label_ids <= set(labels)
     assert state["boards"][cfg.board_id]["desc"] == DESC
     assert full.ideas_card in state["cards"] and not state["lists"][full.ideas]["closed"]
-    # F§7.4: the clone
+    # F§26.7.4: the clone
     assert not full.seat_wt.exists() and not full.blocked_wt.exists()
     assert git(full.repo, "worktree", "list", "--porcelain").count("worktree ") == 1
     assert git(full.repo, "for-each-ref", "refs/agent-cards", "refs/agent-seats") == ""
@@ -214,12 +214,12 @@ def test_full_destroy(full_project):
     assert board["url"] == f"https://trello.com/b/{cfg.board_short}"
     assert board["registry_removed"] and sum(board["cards_deleted"].values()) >= 7
     assert board["labels_deleted"] == [RESUME]
-    assert sorted(board["lists_archived"]) == sorted(f"claude-1 · {step}" for step in SEAT_STEPS)
+    assert sorted(board["lists_archived"]) == sorted(f"kk: claude-1 · {step}" for step in SEAT_STEPS)
     assert report["board_skipped"] is None and report["manual_board_cleanup"] is None
     assert sorted(report["worktrees_removed"]) == sorted([str(full.seat_wt), str(full.blocked_wt)])
     assert report["refs_deleted"] == 2 and report["hook"] == "removed"
     assert report["git_config"] and report["exclude"] and report["state_removed"]
-    assert sorted(item["name"] for item in report["kept_lists"]) == sorted(COMMON)
+    assert sorted(item["name"] for item in report["kept_lists"]) == sorted(f"kk: {name}" for name in COMMON)
     assert report["next"] == f"kankan init https://trello.com/b/{cfg.board_short}"
     text = destroy.report_text(report)
     assert RESUME_OUTSIDE in text and "kankan init https://trello.com/b/" in text
@@ -730,7 +730,7 @@ def test_transient_board_read_changes_nothing(full_project, virtual_time):
 def test_full_page_of_archived_cards_asks_and_writes_nothing(full_project, monkeypatch):
     full = full_project
     original = TrelloClient.closed_cards
-    monkeypatch.setattr(TrelloClient, "closed_cards", lambda self, board_id: original(self, board_id, limit=1))
+    monkeypatch.setattr(TrelloClient, "closed_cards", lambda self, board_id, limit=1000: original(self, board_id, limit=1))
     lst = full.fake.add_list(full.cfg.board_id, "Archive")
     full.fake.add_card(lst["id"], "old")["closed"] = True
     before = disk(full.paths)
@@ -775,7 +775,7 @@ def test_integration_branch_report(full_project):
 
 def test_integration_branch_is_user_branch(kproject):
     project = kproject
-    report = run(project.paths.repo, Script(f"destroy {project.board['name']}"))
+    report = run(project.paths.repo, Script(f"destroy {project.fake_board['name']}"))
     integration = report["integration_branch"]
     assert integration["name"] == "main" and integration["is_user_branch"] and integration["commands"] == []
     text = destroy.report_text(report)

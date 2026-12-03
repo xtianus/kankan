@@ -1,6 +1,6 @@
 # kankan developer manual
 
-For using kankan see the [user manual](user-manual.md). The design is in [`aispecs/initial_spec_functional.md`](../aispecs/initial_spec_functional.md) and [`aispecs/initial_spec_technical.md`](../aispecs/initial_spec_technical.md), which share one section numbering; links marked "spec §" point to their sections, links marked "section" to this manual's.
+For using kankan see the [user manual](user-manual.md). The design is in [`aispecs/spec_functional.md`](../aispecs/spec_functional.md) and [`aispecs/spec_technical.md`](../aispecs/spec_technical.md), whose chapters 1–20 share one section numbering; links marked "spec §" point to their sections, links marked "section" to this manual's.
 
 ## 1. Setup and tests
 
@@ -9,17 +9,20 @@ python -m venv .venv && .venv/bin/pip install -e '.[dev]'
 setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal  # everything, in parallel (about 1.5 min on 8 cores); the live Trello tests skip without a test board (§3.3)
 .venv/bin/python -m pytest -q -m trello_live  # live Trello tests only (§3)
 .venv/bin/python -m tests.live.agents_e2e     # live run with real agents, manual (§3.5)
+.venv/bin/mypy                                # type check of the kankan package (section 7)
 ```
 
 Runtime code uses the Python standard library only (Python ≥ 3.10); pytest is a dev dependency. Test markers (`pyproject.toml`):
 
 - `tmux`: needs a real tmux server;
-- `slow`: slow tests;
+- `slow`: slow tests (the tmux process-chain tests and the mypy check in `tests/test_typecheck.py`);
 - `trello_live`: runs against a real Trello test board; part of the default run when a test board is configured ([section 3.3](#33-configure-the-tests)), skipped otherwise. `-m 'not trello_live'` leaves them out, `-m trello_live` runs only them.
 
-The local tests use a fake Trello server, real Git in temporary directories, real tmux and a fake agent ([spec §18.1](../aispecs/initial_spec_technical.md#181-strategy)).
+The local tests use a fake Trello server, real Git in temporary directories, real tmux and a fake agent ([spec §18.1](../aispecs/spec_technical.md#181-strategy)).
 
-The process tests (markers `tmux` and `slow`) mostly wait for launchers running as real processes, so the full run uses more workers than cores (`-n 16`) and `--dist worksteal` to spread the long tests; a single file runs quickly without `-n`. For speed, the tests set `KANKAN_SCREEN_POLL=0.5`, which makes launchers read the screen every 0.5 s instead of every second (values from 0.05 to 1 are accepted, anything else is ignored); `tests/test_e2e.py::test_card_goes_from_backlog_to_done` unsets it to keep one flow at the real pace. In the pytest process `os.fsync` does nothing, and each test copies one session-wide template Git repository instead of creating its own.
+The process tests (marker `tmux`, and the `slow` tests other than the mypy check) mostly wait for launchers running as real processes, so the full run uses more workers than cores (`-n 16`) and `--dist worksteal` to spread the long tests; a single file runs quickly without `-n`. For speed, the tests set `KANKAN_SCREEN_POLL=0.5`, which makes launchers read the screen every 0.5 s instead of every second (values from 0.05 to 1 are accepted, anything else is ignored); `tests/test_e2e.py::test_card_goes_from_backlog_to_done` unsets it to keep one flow at the real pace. In the pytest process `os.fsync` does nothing, and each test copies one session-wide template Git repository instead of creating its own.
+
+Every Trello read goes through the board reader (`kankan/boardreader.py`); `tests/test_static_reads.py` fails when another module calls a read method of `TrelloClient`. Tests change the fake board directly, which sets no write mark, so an autouse fixture sets `KANKAN_TEST_NO_CACHE=1` (every polling read live) and `KANKAN_TEST_READS=1` (each launcher logs a `poll_done` audit entry when a poll completes; wait for those, not for Trello request counts, which another process's shared read may answer). Tests of the cache itself unset `KANKAN_TEST_NO_CACHE`; tests of comment order set `FakeTrello.shuffled_comment_ids` so that comment IDs of one second come out of creation order, as on Trello.
 
 ## 2. Agent adapters
 
@@ -27,9 +30,9 @@ The default adapters are in `kankan/adapters_default.json`; the screens they wer
 
 ## 3. Live Trello test board
 
-The `trello_live` tests (`tests/live/`) create, move and delete lists, cards and labels on a real board ([spec §18.2](../aispecs/initial_spec_technical.md#182-test-board)). Use a **dedicated** board: never point them at a board with real work.
+The `trello_live` tests (`tests/live/`) create, move and delete lists, cards and labels on a real board ([spec §18.2](../aispecs/spec_technical.md#182-test-board)). Use a **dedicated** board: never point them at a board with real work.
 
-Two Trello accounts take part, as in real use: **yours**, which owns the test board, and **the kankan bot account**, a separate Trello account that kankan acts as. Create the bot account as described in [user manual §1.4](user-manual.md#14-a-trello-account-for-kankan) (with an uncommon username such as `kankan-<you>-<random>`, so nobody invites it, or a look-alike, by mistake); the sections below say which account does what.
+Two Trello accounts take part, as in real use: **yours**, which owns the test board, and **the kankan bot account**, a separate Trello account that kankan acts as. Create the bot account as described in [user manual §1.3](user-manual.md#13-a-trello-account-for-kankan) (with an uncommon username such as `kankan-<you>-<random>`, so nobody invites it, or a look-alike, by mistake); the sections below say which account does what.
 
 ### 3.1 Create the board
 
@@ -50,7 +53,7 @@ The key comes from a Trello *app* (formerly "Power-Up"); one app is enough for k
 3. Open the **Trello Auth** tab, press **Generate a new Trello Auth API key for this app** and confirm with **Generate API key**. The tab then shows the **API key** (and a *Secret*, which kankan does not need).
 4. Get a token: on the same **Trello Auth** tab click the **Token** link next to the API key; the page names your app and lists the access it gets (it never expires). Press **Allow** and copy the token. This token also has the `account` scope, which kankan does not need and which is harmless for the dedicated bot account; for the minimal scope open instead `https://trello.com/1/authorize?expiration=never&scope=read,write&response_type=token&name=kankan&key=<key>` (the URL `kankan init` prints).
 
-Because the bot, a member of your test board ([section 3.1](#31-create-the-board)), owns the token, kankan's questions and mentions reach you as notifications, and in the live run of [section 3.5](#35-live-run-with-real-agents) you answer questions as a real user would. Trello does not let you reset an API key, so keep the token private; it stays valid until you revoke it from your Trello account settings.
+Because the bot, a member of your test board ([section 3.1](#31-create-the-board)), owns the token, kankan's comments on the cards you are a member of reach you as notifications, and in the live run of [section 3.5](#35-live-run-with-real-agents) you answer questions as a real user would. Trello does not let you reset an API key, so keep the token private; it stays valid until you revoke it from your Trello account settings.
 
 ### 3.3 Configure the tests
 
@@ -62,7 +65,7 @@ kankan.trello.key=<the bot's key>
 kankan.trello.token=<the bot's token>
 ```
 
-kankan acts as the bot: in the live run of [section 3.5](#35-live-run-with-real-agents) it mentions you as the test board's admin (it creates the run's cards itself) and forwards your answers, since they come from a board member other than the bot.
+kankan acts as the bot: in the live run of [section 3.5](#35-live-run-with-real-agents) it adds you, the test board's admin, to the members of the run's cards when it takes them, so its comments notify you and forwards your answers, since they come from a board member other than the bot.
 
 or set environment variables:
 
@@ -79,7 +82,7 @@ Without a complete configuration the live tests are skipped with "no test board 
 .venv/bin/python -m pytest -q -m trello_live
 ```
 
-The plain `pytest` run includes them too whenever a test board is configured; add `-m 'not trello_live'` to leave them out (offline, or to spare the board).
+The plain `pytest` run includes them too whenever a test board is configured; add `-m 'not trello_live'` to leave them out (offline, or to spare the board). The tests that use the shared test board run one at a time, also in a parallel run and across concurrent runs on one machine: they read the board as a whole (board-wide comment pages, the newest action), so a test writing to it at the same time would break them, and many writers together exceed Trello's rate limit. The tests that create their own board (`destroy`) run alongside.
 
 Each run names its lists, cards and labels with a unique prefix `kt-<timestamp>-<random>`; at the end it deletes the cards and labels and archives the lists. An interrupted run can leave some behind; remove every `kt-` item (and the `ke-` cards and registry block of an interrupted [section 3.5](#35-live-run-with-real-agents) run) from the test board with:
 
@@ -139,8 +142,24 @@ The live checklist/comment round trip creates its own marker-prefixed list and c
 
 ## 6. Q&A tests
 
-The Q&A seat's tests (`tests/test_qa*.py`) use the same fakes. In the fake agent's scenario steps, `{turn}` (in `do` argv items and in `shell`) is replaced by the Q&A turn token named in the received prompt (`` turn `<token>` ``) and `{file}` by a temporary file holding the step's `text`, so a step such as `{"do": [["kankan", "answer", "--turn", "{turn}", "--file", "{file}"]], "text": "…"}` answers the current turn.
+The Q&A pool's tests (`tests/test_qa*.py`, `tests/test_qapool*.py`, `tests/test_statusline.py`, `tests/test_seatremove_qa_pending.py`) use the same fakes. In the fake agent's scenario steps, `{turn}` (in `do` argv items and in `shell`) is replaced by the Q&A turn token named in the received prompt (`` turn `<token>` ``) and `{file}` by a temporary file holding the step's `text`, so a step such as `{"do": [["kankan", "answer", "--turn", "{turn}", "--file", "{file}"]], "text": "…"}` answers the current turn.
 
-Crash points are fault points (`KANKAN_FAULT=<name>[,<name>…]` raises `faults.SimulatedCrash` there): `qa_after_chunk` (after each posted answer or handoff chunk), `qa_before_covered` and `qa_after_covered` (around the `covered` transaction of an answer), `qa_after_signal` (after the signal of an answer or handoff, before its completion is recorded), `qa_after_handoff_summary` (after the summary, before the transition), `qa_after_handoff_tx` and `qa_after_handoff_move` (after the `parked` transaction and after the move to the bottom of `Backlog`), `qa_after_turn_saved` (after saving `turn.json`, before the prompt is written), and `qa_replace_registered`, `qa_replace_ref`, `qa_replace_seatref` (the stages of a Q&A seat replacement).
+Crash points are fault points (`KANKAN_FAULT=<name>[,<name>…]` raises `faults.SimulatedCrash` there): `qa_after_chunk` (after each posted answer or handoff chunk), `qa_before_covered` and `qa_after_covered` (around the `covered` transaction of an answer), `qa_after_signal` (after the signal of an answer or handoff, before its completion is recorded), `qa_after_handoff_summary` (after the summary, before the transition), `qa_after_handoff_tx` and `qa_after_handoff_move` (after the `parked` transaction and after the move to the bottom of `Backlog`), `qa_after_turn_saved` (after saving `turn.json`, before the prompt is written), `after_delivered_recorded` (after the answer record is updated, before `pending.json` is deleted), `after_offer_written` (after the router wrote an offer), `after_old_conversation_ended` (a seat taking an offer, between ending its conversation and claiming the offered card), `after_member_registered` (between registering a member and starting it) and `after_prefix_write` (between a title prefix write and its record).
 
 The fake Trello server's `delay` fault (`fake.inject(method, path_regex, "delay", times)`) serves matching requests normally after `fake.response_delay` seconds. `tests/test_qa_e2e.py` uses it on one card at a time to show that a three-chunk answer and an implementation claim never wait for each other's agent and hold the project lock only for bounded steps, measured from outside by polling the lock file.
+
+Members of the pool are started by the router, not by the test, so they cannot get a scenario through `FAKE_AGENT_SCENARIO` on their session: the fake agent reads `<FAKE_AGENT_SCENARIO_DIR>/<KANKAN_SEAT>.json` when that variable is set, and tests set it on the private tmux server's global environment (`tmux set-environment -g`). Any test calling the CLI or `agents_cmd` must set `KANKAN_TMUX_SOCKET` to the private server, or the sessions land on your own tmux server; when every session may close (a stop), keep a placeholder session so the server keeps the test's environment.
+
+The fake agent, when started with `--settings` naming a status line command (kankan's prompt cache reporter for Claude), runs it before and after each step as Claude Code does, with `prompt_cache.expires_at` set to now plus the scenario's `cache_seconds` (default 3600; `null` reports no cache). Tests make agents cold within seconds with a small `cache_seconds`, or with a small `prompt_cache.lifetime_minutes` (a float) in the adapter overrides for estimated expiries. The router's routing rounds log `poll_done` with kind `route` under `KANKAN_TEST_READS=1`.
+
+## 7. Type annotations
+
+Conventions for annotating kankan's Python code. They prevail over any skill or general guide about Python typing.
+
+- **Target Python 3.10**, the project's minimum. Modules use `from __future__ import annotations` and write unions as `X | None`. Never use PEP 695 syntax (`type X = ...`, `def f[T]`, `class C[T]`): it is a `SyntaxError` on 3.10 and would break kankan at import; use `TypeAlias` and `TypeVar` where needed.
+- **Standard library only**: no pydantic, `typing_extensions` or other typing libraries in code under `kankan/`.
+- **What to annotate**: every function signature, parameters and return type, public or not, and the class attributes assigned in `__init__`. Annotate variables only where a type checker asks for it. Use parameterised collections (`list[str]`, `dict[str, Any]`), never bare `list` or `dict`.
+- **Keep annotations plain**: use `Any`, or a small `TypedDict` where JSON from Trello or the output of a subprocess enters the program. No elaborate generics, `TypeVar` machinery or `Protocol` classes unless a concrete type error cannot be fixed otherwise (for example a `Protocol` for the part of `TrelloClient` that the tests' fake Trello server also implements). The code is synchronous: no async or database patterns.
+- **Narrow, do not silence**: narrow types with `if x is None: raise ...` or an early return. Never write a bare `# type: ignore`: write `# type: ignore[error-code]  # reason`, and prefer fixing the code.
+- **Annotations never change behaviour**: a commit that only adds annotations changes no logic, and the tests pass unchanged. A real bug found while annotating is fixed in a separate commit with a test; that commit changes the installed program, so it increments [`kankan/VERSION`](../kankan/VERSION) (see [`AGENTS.md`](../AGENTS.md)).
+- **Run `.venv/bin/mypy`** before committing. The settings in `pyproject.toml` apply to all of `kankan/` and target Python 3.10. Mypy requires complete function annotations, reports implicit optional parameters, `Any` returned from a concretely typed function, and unused ignores. The default check excludes `tests/`. `tests/test_typecheck.py` runs mypy with pytest's Python interpreter, so the full test suite enforces the check, including when `kankan verify` runs that suite. See [technical §18.1](../aispecs/spec_technical.md#181-strategy).

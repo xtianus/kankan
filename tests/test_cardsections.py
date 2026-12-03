@@ -1,4 +1,4 @@
-"""Agent sections in card descriptions (card instructions F§2, T§2)."""
+"""Agent sections in card descriptions (card instructions F§23.2, T§23.2)."""
 
 from kankan.cardsections import fingerprint, for_seat, parse, problems_text
 

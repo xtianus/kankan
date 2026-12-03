@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from kankan import cli, seats, seeds, workflow
-from kankan.config import Paths, load_config, registry_block
+from kankan.config import Paths, load_config, registry_block, save_config
 from kankan.errors import KankanError, Status
 from kankan.init import init, parse_board_url
 from kankan.project import Project
@@ -74,8 +74,13 @@ def test_init_idempotent(git_repo, env, monkeypatch):
     desc = fake.state["boards"][board["id"]]["desc"]
     assert desc.count("--- kankan-registry ---") == 1 and desc.startswith("Our board.")
     assert registry_block(desc)["registry-id"] == cfg1.registry_id
-    assert len([l for l in fake.state["lists"].values() if l["name"] == "Backlog"]) == 1
+    assert {l["name"] for l in fake.state["lists"].values()} == {
+        "kk: Backlog", "kk: Done", "kk: Blocked", "kk: Q&A", "kk: kankan",
+    }
     assert cfg1.kankan_username == "kankanbot" and cfg1.kankan_member_id == fake.me["id"]
+    kankan_cards = [c for c in fake.state["cards"].values() if c["idList"] == cfg1.settings_list]
+    # notifications F§3 4: the kankan list's cards (settings, Instructions) get the board's members, not kankan
+    assert kankan_cards and all(c["idMembers"] == [fake.owner["id"]] for c in kankan_cards)
     assert (git_repo / ".git" / "hooks" / "pre-push").exists()
     assert "/.kankan/" in (git_repo / ".git" / "info" / "exclude").read_text()
 
@@ -104,6 +109,76 @@ def test_init_adopts_existing_lists_when_confirmed(git_repo, env):
     cfg, _ = run_init(git_repo, board, prompt=answers("y", "n", "", ""))
     assert cfg.backlog == backlog["id"]
     assert cfg.done != done["id"]
+    assert backlog["name"] == "kk: Backlog"
+    assert done["name"] == "Done"
+
+
+def test_init_changes_list_prefix_and_resumes_after_partial_rename(git_repo, env, monkeypatch):
+    fake, board = env
+    cfg, _ = run_init(git_repo, board)
+    project = Project.open(git_repo)
+    seat = seats.ensure_created(project, "codex-1", "codex")
+    custom = fake.state["lists"][cfg.backlog]
+    custom["name"] = "kk: k: Incoming"
+    card = fake.add_card(cfg.backlog, "work")
+    unrelated = fake.add_list(board["id"], "kk: Personal")
+    cfg = project.reload_config()
+    cfg.list_prefix = "kk: k: "
+    save_config(project.paths, cfg)
+
+    rename = type(project.trello).rename_list
+
+    def interrupt(client, list_id, name):
+        rename(client, list_id, name)
+        raise RuntimeError("interrupted rename")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(type(project.trello), "rename_list", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted rename"):
+            run_init(git_repo, board)
+
+    cfg, _ = run_init(git_repo, board)
+    assert fake.state["cards"][card["id"]]["idList"] == cfg.backlog == custom["id"]
+    assert custom["name"] == "kk: k: k: Incoming"
+    assert unrelated["name"] == "kk: Personal"
+    assert fake.state["lists"][cfg.done]["name"] == "kk: k: Done"
+    assert fake.state["lists"][cfg.qa_list]["name"] == "kk: k: Q&A"
+    assert fake.state["lists"][cfg.settings_list]["name"] == "kk: k: kankan"
+    assert fake.state["lists"][seat.review]["name"] == "kk: k: codex-1 · Review"
+
+    cfg.list_prefix = ""
+    save_config(project.paths, cfg)
+    cfg, _ = run_init(git_repo, board)
+    assert custom["name"] == "k: Incoming"
+    assert fake.state["lists"][cfg.done]["name"] == "Done"
+    assert unrelated["name"] == "kk: Personal"
+
+
+def test_init_accepts_a_corrected_prefix_after_a_rename_is_refused(git_repo, env, monkeypatch):
+    fake, board = env
+    cfg, _ = run_init(git_repo, board)
+    project = Project.open(git_repo)
+    cfg.list_prefix = "rejected: "
+    save_config(project.paths, cfg)
+    rename = type(project.trello).rename_list
+
+    def reject_one_list(client, list_id, name):
+        if list_id == cfg.done and name.startswith("rejected: "):
+            raise KankanError(Status.TRELLO_ERROR, "rejected list name")
+        rename(client, list_id, name)
+
+    monkeypatch.setattr(type(project.trello), "rename_list", reject_one_list)
+    with pytest.raises(KankanError, match="rejected list name"):
+        run_init(git_repo, board)
+    assert fake.state["lists"][cfg.backlog]["name"] == "rejected: Backlog"
+    assert fake.state["lists"][cfg.done]["name"] == "kk: Done"
+
+    cfg = project.reload_config()
+    cfg.list_prefix = "project: "
+    save_config(project.paths, cfg)
+    cfg, _ = run_init(git_repo, board)
+    assert fake.state["lists"][cfg.backlog]["name"] == "project: Backlog"
+    assert fake.state["lists"][cfg.done]["name"] == "project: Done"
 
 
 def test_init_announces_board_population_after_seed_selection(git_repo, env, isolated_home, monkeypatch):
@@ -120,13 +195,13 @@ def test_init_announces_board_population_after_seed_selection(git_repo, env, iso
     def say(message):
         if message == "Populating board...":
             assert any("seed saved in" in line for line in said)
-            assert not fake.list_by_name(board["id"], "kankan")
+            assert not fake.list_by_name(board["id"], "kk: kankan")
         said.append(message)
 
     run_init(git_repo, board, say=say)
 
     assert said.count("Populating board...") == 1
-    assert fake.list_by_name(board["id"], "kankan")
+    assert fake.list_by_name(board["id"], "kk: kankan")
 
 
 def test_pre_push_blocks_agent_refs(git_repo, tmp_path, env):
@@ -225,10 +300,10 @@ def test_init_warns_when_the_token_is_a_board_admin(git_repo, env):
 def test_init_creates_qa_list_once(git_repo, env):
     fake, board = env
     cfg1, _ = run_init(git_repo, board)
-    assert cfg1.qa_list and fake.state["lists"][cfg1.qa_list]["name"] == "Q&A"
+    assert cfg1.qa_list and fake.state["lists"][cfg1.qa_list]["name"] == "kk: Q&A"
     cfg2, _ = run_init(git_repo, board)
     assert cfg2.qa_list == cfg1.qa_list
-    assert len([l for l in fake.state["lists"].values() if l["name"] == "Q&A"]) == 1
+    assert len([l for l in fake.state["lists"].values() if l["name"] == "kk: Q&A"]) == 1
 
 
 def test_init_adopts_existing_qa_list_with_its_cards(git_repo, env):
@@ -248,7 +323,7 @@ def test_init_declined_qa_list_creates_another(git_repo, env):
     fake, board = env
     qa = fake.add_list(board["id"], "Q&A")
     cfg, _ = run_init(git_repo, board, prompt=answers("n"))
-    assert cfg.qa_list != qa["id"] and fake.state["lists"][cfg.qa_list]["name"] == "Q&A"
+    assert cfg.qa_list != qa["id"] and fake.state["lists"][cfg.qa_list]["name"] == "kk: Q&A"
 
 
 def test_init_archived_qa_list_is_not_a_config_error(git_repo, env):
@@ -294,10 +369,10 @@ def test_init_creates_the_qa_list_right_after_blocked(git_repo, env):
     lists = sorted((l for l in fake.state["lists"].values() if l["idBoard"] == board["id"] and not l["closed"]),
                    key=lambda l: l["pos"])
     names = [l["name"] for l in lists]
-    assert names[names.index("Blocked") + 1] == "Q&A" and names.index("Ideas") > names.index("Q&A")
+    assert names[names.index("kk: Blocked") + 1] == "kk: Q&A" and names.index("Ideas") > names.index("kk: Q&A")
 
 
-# ---------------------------------------------------------------------- takeover check (takeover F§2)
+# ---------------------------------------------------------------------- takeover check (takeover F§25.2)
 def _bound_twice(git_repo, tmp_path, board):
     run_init(git_repo, board)
     other = tmp_path / "other"
@@ -337,3 +412,23 @@ def test_takeover_warns_when_origin_lacks_the_integration_branch(git_repo, tmp_p
     said = []
     run_init(other, board, takeover=True, prompt=answers("y"), say=said.append)
     assert any("origin has no branch kankan-agents" in line for line in said)
+
+
+def test_init_uses_unbound_reader(git_repo, env, monkeypatch):
+    """Before the binding exists, init reads through a reader without a cache (board reader technical §28.1): every
+    read live, nothing stored."""
+    from kankan import boardreader
+    fake, board = env
+    monkeypatch.delenv("KANKAN_TEST_NO_CACHE")
+    unbound = []
+    real = boardreader.BoardReader.unbound.__func__
+
+    def recording(cls, client, board_id=None):
+        reader = real(cls, client, board_id)
+        unbound.append(reader)
+        return reader
+    monkeypatch.setattr(boardreader.BoardReader, "unbound", classmethod(recording))
+    cfg, _ = run_init(git_repo, board, prompt=answers("make test"))
+    # the credentials check, the board lookup and the reads before the binding: no cache, nothing stored
+    assert len(unbound) >= 3 and all(reader.state_dir is None for reader in unbound)
+    assert any(reader.board_id is None for reader in unbound) and any(reader.board_id == board["id"] for reader in unbound)

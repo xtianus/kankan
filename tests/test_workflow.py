@@ -130,7 +130,7 @@ def test_waiting_reasons_hold(board):
     assert workflow.waiting_reasons(project, snap, {}, types=set()) == {held["id"]: "hold"}
 
 
-# ---------------------------------------------------------------------- Q&A (questions T§2, T§3, T§7)
+# ---------------------------------------------------------------------- Q&A (questions T§22.2, T§22.3, T§22.7)
 from kankan import qa  # noqa: E402
 from kankan.config import project_lock  # noqa: E402
 from tests.helpers import add_qa_list, put_card_ref  # noqa: E402

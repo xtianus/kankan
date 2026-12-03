@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import Any, List, Mapping, Optional, Union
 
 from kankan.errors import KankanError, Status
 
@@ -12,7 +12,8 @@ PathLike = Union[str, Path]
 
 
 def run(repo: PathLike, args: List[str], input: Optional[str] = None, check: bool = True,
-        env: Optional[dict] = None, timeout: Optional[float] = None) -> subprocess.CompletedProcess:
+        env: Mapping[str, str] | Mapping[bytes, bytes] | None = None,
+        timeout: float | None = None) -> subprocess.CompletedProcess[str]:
     """Run ``git -C repo args``; on failure with ``check`` raise INTERNAL_ERROR with git's stderr."""
     proc = subprocess.run(["git", "-C", str(repo), *args], input=input, capture_output=True, text=True,
                           env=env, timeout=timeout)
@@ -22,7 +23,8 @@ def run(repo: PathLike, args: List[str], input: Optional[str] = None, check: boo
     return proc
 
 
-def out(repo: PathLike, args: List[str], **kwargs) -> str:
+def out(repo: PathLike, args: List[str], **kwargs: Any) -> str:
+    """Return the stdout of ``run``, passing through its keyword arguments."""
     return run(repo, args, **kwargs).stdout.strip()
 
 
@@ -36,8 +38,9 @@ def is_ancestor(repo: PathLike, ancestor: str, descendant: str) -> bool:
     return run(repo, ["merge-base", "--is-ancestor", ancestor, descendant], check=False).returncode == 0
 
 
-def run_bytes(repo: PathLike, args: List[str], check: bool = True, env: Optional[dict] = None,
-              timeout: Optional[float] = None) -> subprocess.CompletedProcess:
+def run_bytes(repo: PathLike, args: List[str], check: bool = True,
+              env: Mapping[str, str] | Mapping[bytes, bytes] | None = None,
+              timeout: float | None = None) -> subprocess.CompletedProcess[bytes]:
     """Like ``run`` but with raw bytes output (file names that are not UTF-8, or that hold ``\\r``)."""
     proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=env, timeout=timeout)
     if check and proc.returncode != 0:

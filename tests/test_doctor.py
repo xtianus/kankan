@@ -6,6 +6,7 @@ import re
 import stat
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,17 +40,25 @@ def fakebin(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- machine
 
-def test_skill_missing_is_fixed(tmp_path):
+def test_skill_missing_is_fixed(isolated_home):
+    targets = [isolated_home / f".{agent_type}" / "skills" / "kankan-workflow"
+               for agent_type in ("claude", "codex")]
+    source = Path(skill_install.__file__).parent / "skills" / "kankan-workflow"
+    legacy = targets[0].with_name("kankan")
+    legacy.parent.mkdir(parents=True)
+    legacy.symlink_to(source.parents[1] / "skill")
     check = doctor.check_skill(fix=False)
-    assert check.status == doctor.MANUAL and not any(t.exists() for t in skill_install.targets())
+    assert check.status == doctor.MANUAL and not any(target.exists() for target in targets)
+    assert legacy.is_symlink()
     check = doctor.check_skill(fix=True)
     assert check.status == doctor.FIXED
-    assert all(t.is_symlink() and os.readlink(t) == str(skill_install.skill_dir()) for t in skill_install.targets())
+    assert all(target.is_symlink() and target.readlink() == source for target in targets)
+    assert not legacy.is_symlink()
     assert doctor.check_skill(fix=True).status == doctor.OK
 
 
-def test_skill_real_directory_is_manual():
-    target = skill_install.targets()[0]
+def test_skill_real_directory_is_manual(isolated_home):
+    target = isolated_home / ".claude" / "skills" / "kankan-workflow"
     target.mkdir(parents=True)
     (target / "SKILL.md").write_text("mine")
     check = doctor.check_skill(fix=True)
@@ -82,13 +91,13 @@ def test_login_check(fakebin, monkeypatch):
     assert by_name(doctor.check_agents(None, ("codex",)))["login:codex"].status == doctor.SKIPPED
 
 
-def test_preflight_ignores_login(fakebin, monkeypatch):
+def test_preflight_ignores_login(fakebin, monkeypatch, isolated_home):
     monkeypatch.delenv("KANKAN_SKIP_PREFLIGHT")
     monkeypatch.setattr(doctor, "check_kankan_path", lambda: doctor.Check("kankan-path", doctor.OK, "x"))
     fakebin("codex", 'exit 1')  # logged out
     doctor.preflight(["codex"])
-    assert skill_install.targets()[1].is_symlink()  # the codex link was installed on the way
-    assert not skill_install.targets()[0].exists()  # only for the type being started
+    assert (isolated_home / ".codex" / "skills" / "kankan-workflow").is_symlink()
+    assert not (isolated_home / ".claude" / "skills").exists()
 
 
 # ---------------------------------------------------------------- project
@@ -149,13 +158,15 @@ def test_no_fix_never_mutates(bound, fake_trello, fakebin):
     labels_before = dict(fake_trello.state["labels"])
     def files():
         return {str(path): path.read_bytes() for root in (bound.paths.kankan_dir, Path.home()/'.config', Path.home()/'.cache')
-                if root.exists() for path in root.rglob('*') if path.is_file() and not path.is_symlink()}
+                if root.exists() for path in root.rglob('*') if path.is_file() and not path.is_symlink()
+                and 'board-cache' not in path.parts and not (path.name.startswith('board-') and path.suffix == '.lock')}
+    # reads fill the shared board cache and create its lock files (board reader F§28.6)
     files_before = files()
     checks = by_name(doctor.run(bound.paths.repo, fix=False, online=True))
     assert checks["hook"].status == checks["exclude"].status == checks["labels"].status == doctor.MANUAL
     assert checks["skill"].status == doctor.MANUAL
     assert not hook.exists() and exclude.read_text() == "" and fake_trello.state["labels"] == labels_before
-    assert not any(t.exists() for t in skill_install.targets())
+    assert not any(target.is_symlink() for _, target in skill_install.skill_links())
     assert files() == files_before
 
 
@@ -277,6 +288,26 @@ def test_preflight_skipped_when_running(kproject, monkeypatch, tmux_server):
     assert agents_cmd.up(kproject, {"claude": 1, "codex": 1}, tmux=tmux_server) == []
 
 
+def test_autostart_legacy_unit_rewritten(bound, fakebin, monkeypatch):
+    """A unit generated before 0.1.7 (`-m kankan up`) is rewritten without -m and keeps its PATH."""
+    fakebin("systemctl", "true")
+    fakebin("claude")
+    unit = agents_cmd.unit_path(bound)
+    unit.parent.mkdir(parents=True)
+    path = f"Environment=PATH={os.environ['PATH']}"
+    legacy = agents_cmd.unit_content(bound, {"claude": 1})  # current PATH: nothing missing
+    legacy = legacy.replace(f"{agents_cmd.unit_exec()} up", f"{sys.executable} -m kankan up")
+    unit.write_text(legacy)
+    check = by_name(doctor.run(bound.paths.repo, fix=False, online=False, types=("claude",)))["autostart"]
+    assert check.status == doctor.MANUAL and "-m kankan" in check.detail
+    check = by_name(doctor.run(bound.paths.repo, fix=True, online=False, types=("claude",)))["autostart"]
+    assert check.status == doctor.FIXED and not agents_cmd.unit_legacy(unit.read_text()) and path in unit.read_text()
+    assert by_name(doctor.run(bound.paths.repo, fix=False, online=False, types=("claude",)))["autostart"].status == doctor.OK
+    unit.write_text(legacy + "# mine\n")
+    check = by_name(doctor.run(bound.paths.repo, fix=True, online=False, types=("claude",)))["autostart"]
+    assert check.status == doctor.MANUAL and "-m kankan" in check.action and unit.read_text().endswith("# mine\n")
+
+
 def test_preflight_custom_adapter(kproject, fakebin):
     fakebin("my-codex")
     (kproject.paths.kankan_dir / "agents.json").write_text(json.dumps({"codex": {"command": ["my-codex"]}}))
@@ -335,20 +366,30 @@ def test_old_config_does_not_block_user_push(git_repo, fake_trello, monkeypatch,
     assert checks["branches"].status == doctor.SKIPPED and "does not exist" not in checks["branches"].detail
 
 
-def test_preflight_keeps_existing_skill_links(fakebin, monkeypatch, tmp_path):
+def test_preflight_keeps_existing_skill_links(fakebin, monkeypatch, tmp_path, isolated_home):
     """M2: preflight installs a missing link but never re-points or refuses an existing one."""
     monkeypatch.delenv("KANKAN_SKIP_PREFLIGHT")
     monkeypatch.setattr(doctor, "check_kankan_path", lambda: doctor.Check("kankan-path", doctor.OK, "x"))
     fakebin("claude")
-    claude_target, codex_target = skill_install.targets()
+    package = tmp_path / "kankan"
+    workflow = package / "skills" / "kankan-workflow"
+    another = package / "skills" / "kankan-another"
+    for source in (workflow, another):
+        source.mkdir(parents=True)
+        (source / "SKILL.md").write_text(f"name: {source.name}\n")
+    monkeypatch.setattr(skill_install, "resources", SimpleNamespace(files=lambda _: package))
+    claude_target = isolated_home / ".claude" / "skills" / workflow.name
+    codex_target = isolated_home / ".codex" / "skills" / workflow.name
     claude_target.parent.mkdir(parents=True)
     claude_target.symlink_to(tmp_path)  # a deliberate dev link
     codex_target.mkdir(parents=True)    # a real directory, for the other agent type
     doctor.preflight(["claude"])
-    assert os.readlink(claude_target) == str(tmp_path) and codex_target.is_dir()
+    assert claude_target.readlink() == tmp_path and codex_target.is_dir()
+    assert claude_target.with_name(another.name).readlink() == another
+    assert not codex_target.with_name(another.name).is_symlink()
     claude_target.unlink()
     doctor.preflight(["claude"])
-    assert os.readlink(claude_target) == str(skill_install.skill_dir())
+    assert claude_target.readlink() == workflow
 
 
 def test_label_fix_keeps_concurrent_seat(bound, fake_trello, fakebin, monkeypatch):
@@ -356,15 +397,15 @@ def test_label_fix_keeps_concurrent_seat(bound, fake_trello, fakebin, monkeypatc
     from kankan import seats
     del fake_trello.state["labels"][bound.cfg.label_question]
     from kankan.trello import TrelloClient
-    real_snapshot = TrelloClient.snapshot
+    real_read = TrelloClient.read_board  # every board view goes through it (board reader)
     added = []
 
     def snapshot_and_add_seat(self, board_id):
         if not added:  # a launcher registers a seat after doctor read the configuration
             added.append(True)
             seats.ensure_created(bound, "claude-1", "claude")
-        return real_snapshot(self, board_id)
-    monkeypatch.setattr(TrelloClient, "snapshot", snapshot_and_add_seat)
+        return real_read(self, board_id)
+    monkeypatch.setattr(TrelloClient, "read_board", snapshot_and_add_seat)
     doctor.run(bound.paths.repo, fix=True, online=True)
     assert "claude-1" in load_config(bound.paths).seats
 
@@ -437,14 +478,19 @@ def test_qa_list_missing_added_or_manual(bound, fake_trello, fakebin):
     check = _qa_check(bound, fix=True)
     assert check.status == doctor.FIXED
     cfg = bound.reload_config()
-    assert fake_trello.state["lists"][cfg.qa_list]["name"] == "Q&A"
+    assert fake_trello.state["lists"][cfg.qa_list]["name"] == "kk: Q&A"
     assert _qa_check(bound, fix=True).status == doctor.OK
 
 
 def test_qa_list_adopts_existing_named_list(bound, fake_trello, fakebin):
     existing = fake_trello.add_list(bound.cfg.board_id, "Q&A")
+    checks = by_name(doctor.run(bound.paths.repo, fix=False, online=True))
+    assert checks["list-prefix"].status == doctor.MANUAL
+    assert fake_trello.state["lists"][bound.cfg.backlog]["name"] == "Backlog"
+    assert existing["name"] == "Q&A"
     assert _qa_check(bound, fix=True).status == doctor.FIXED
     assert bound.reload_config().qa_list == existing["id"]
+    assert existing["name"] == "kk: Q&A"
 
 
 def test_qa_list_archived_unarchived_and_deleted_recreated(bound, fake_trello, fakebin):
@@ -458,7 +504,7 @@ def test_qa_list_archived_unarchived_and_deleted_recreated(bound, fake_trello, f
     del fake_trello.state["lists"][ident]
     assert _qa_check(bound, fix=True).status == doctor.FIXED
     new = bound.reload_config().qa_list
-    assert new != ident and fake_trello.state["lists"][new]["name"] == "Q&A"
+    assert new != ident and fake_trello.state["lists"][new]["name"] == "kk: Q&A"
 
 
 def test_lists_check_ignores_qa_list(bound, fake_trello, fakebin):
@@ -507,5 +553,5 @@ def test_qa_list_created_right_after_blocked(bound, fake_trello, fakebin):
     fake_trello.add_list(bound.cfg.board_id, "Ideas")
     assert _qa_check(bound, fix=True).status == doctor.FIXED
     names = _open_list_names(fake_trello, bound.cfg.board_id)
-    assert names[names.index("Blocked") + 1] == "Q&A"
-    assert names[-1] != "Q&A"
+    assert names[names.index("kk: Blocked") + 1] == "kk: Q&A"
+    assert names[-1] != "kk: Q&A"

@@ -21,12 +21,16 @@ import tempfile
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Set
+from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, List, Optional, Set
 
+from kankan.boardreader import LIVE
 from kankan import auditlog, clock, config, deps, messages, notify
 from kankan.config import Paths
 from kankan.errors import KankanError, Status
 from kankan.trello import Attachment, Card, DownloadTooLarge, _origin
+
+if TYPE_CHECKING:
+    from kankan.project import Project
 
 DOWNLOAD_BUDGET_SECONDS = 60  # no download starts later than this after the start of `for_task`
 LOCK_MARGIN_SECONDS = 30  # a waiting call gives up on the card attachment lock after budget + margin
@@ -59,7 +63,7 @@ def root(paths: Paths) -> Path:
     return paths.kankan_dir / "attachments"
 
 
-def _valid_short(short) -> bool:
+def _valid_short(short: Any) -> bool:
     return isinstance(short, str) and _SHORT.fullmatch(short) is not None
 
 
@@ -69,7 +73,7 @@ def card_dir(paths: Paths, short: str) -> Path:
     return root(paths) / short
 
 
-def card_lock(paths: Paths, short: str, timeout: float):
+def card_lock(paths: Paths, short: str, timeout: float) -> ContextManager[None]:
     """The card attachment lock: a context manager; raises ``KankanError`` when not taken within ``timeout``."""
     card_dir(paths, short)  # validates ``short`` before it becomes a file name
     return config.file_lock(paths.kankan_dir / "attachment-locks" / f"{short}.lock", timeout, "card attachment lock")
@@ -166,7 +170,7 @@ def discard(paths: Paths, short: str) -> bool:
     return False
 
 
-def for_task(project, card: Card, still_held: Callable[[], Hold]) -> List[dict]:
+def for_task(project: Project, card: Card, still_held: Callable[[], Hold]) -> List[Dict[str, Any]]:
     """The ``attachments`` field of ``kankan task``: one entry per non-dependency attachment, in the card's order.
 
     Reads the attachments and the board members without a lock (their failures raise), then, under the card
@@ -180,13 +184,16 @@ def for_task(project, card: Card, still_held: Callable[[], Hold]) -> List[dict]:
     max_bytes = project.cfg.attachment_max_bytes
     short_ok = _valid_short(card.short)
     members = None
-    result: List[dict] = []
+    result: List[Dict[str, Any]] = []
     files = []  # (entry, attachment, api path) still to serve from the cache or download
     listed_at = time.time()  # wall clock, comparable with st_mtime: copies published later are not pruned
-    for att in project.trello.attachments(card.id):
+    listed = project.board.card(card.id, LIVE)  # after ``listed_at``: copies published later are never pruned
+    if listed is None:
+        raise KankanError(Status.INELIGIBLE, messages.NOT_HELD)  # the card was deleted since the task's read
+    for att in listed.attachment_items:  # the card's order (board reader T§28.9)
         if deps.attachment_short(att.url):
             continue
-        entry = {"id": att.id, "name": att.name, "kind": "file" if att.is_upload else "link", "url": att.url}
+        entry: Dict[str, Any] = {"id": att.id, "name": att.name, "kind": "file" if att.is_upload else "link", "url": att.url}
         if att.is_upload:
             entry.update(mime_type=att.mime_type, bytes=att.bytes)
         result.append(entry)
@@ -218,7 +225,7 @@ def for_task(project, card: Card, still_held: Callable[[], Hold]) -> List[dict]:
 
 # ---------------------------------------------------------------- internals
 
-def _set(entry: dict, status: str, message: Optional[str] = None) -> None:
+def _set(entry: Dict[str, Any], status: str, message: Optional[str] = None) -> None:
     entry["status"] = status
     if message is not None:
         entry["message"] = message
@@ -273,7 +280,7 @@ def _remove_card_dir(paths: Paths, short: str) -> bool:
     return True
 
 
-def _require_held(project, short: str, still_held: Callable[[], Hold]) -> None:
+def _require_held(project: Project, short: str, still_held: Callable[[], Hold]) -> None:
     hold = still_held()
     if hold is Hold.HELD:
         return
@@ -285,7 +292,7 @@ def _require_held(project, short: str, still_held: Callable[[], Hold]) -> None:
     raise KankanError(Status.INELIGIBLE, NOT_HELD)
 
 
-def _serve(project, short: str, entry: dict, att: Attachment, api_path: str, max_bytes: int,
+def _serve(project: Project, short: str, entry: Dict[str, Any], att: Attachment, api_path: str, max_bytes: int,
            deadline: float) -> None:
     """Give ``entry`` its cached copy, or download it; failures become the entry's status and are logged."""
     try:
@@ -311,7 +318,7 @@ class _NotServed(Exception):
     """A file left without a local copy for a reason other than the download itself."""
 
 
-def _cached_or_downloaded(project, short: str, att: Attachment, api_path: str, max_bytes: int,
+def _cached_or_downloaded(project: Project, short: str, att: Attachment, api_path: str, max_bytes: int,
                           deadline: float) -> Path:
     card_path = card_dir(project.paths, short)
     att_path = card_path / att.id
@@ -336,10 +343,11 @@ def _cached_or_downloaded(project, short: str, att: Attachment, api_path: str, m
     return final
 
 
-def _download(project, api_path: str, att: Attachment, att_path: Path, final: Path, max_bytes: int,
+def _download(project: Project, api_path: str, att: Attachment, att_path: Path, final: Path, max_bytes: int,
               deadline: float) -> None:
     """Download into ``.<random>.part`` beside ``final`` and rename it over ``final``; the temporary file is
     removed on every failure."""
+    tmp: Optional[str]
     fd, tmp = tempfile.mkstemp(dir=str(att_path), prefix=".", suffix=".part")
     try:
         with os.fdopen(fd, "wb") as out:
@@ -354,7 +362,7 @@ def _download(project, api_path: str, att: Attachment, att_path: Path, final: Pa
                 os.unlink(tmp)
 
 
-def _prune(project, short: str, keep: Dict[str, str], served: Set[str], listed_at: float) -> None:
+def _prune(project: Project, short: str, keep: Dict[str, str], served: Set[str], listed_at: float) -> None:
     """Remove from the card's directory every ``<att-id>`` directory not in ``keep`` (attachment id → file name)
     and, inside the kept ones, every entry but the file. Failures are logged, never raised.
 

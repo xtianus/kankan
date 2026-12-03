@@ -1,4 +1,4 @@
-"""Feedback on invalid agent headings: the project-level record ``card-sections.json`` (card instructions T§3).
+"""Feedback on invalid agent headings: the project-level record ``card-sections.json`` (card instructions T§23.3).
 
 No seat holds a card refused for its headings, so the report lives here, not in a seat state. Every Trello write is
 a pending action performed by ``drain``: the reads it needs (the card, its comments, the mention) happen first,
@@ -6,29 +6,40 @@ without the project lock; then, under the lock, the action is checked to be stil
 its one write is made and acknowledged. ``sweep`` only schedules removals; ``drain`` confirms them on the reread card.
 """
 
+from __future__ import annotations
+
 import json
 import re
-from typing import Optional
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Iterable, Sequence, TypedDict, cast
 
+from kankan.boardreader import LIVE
 from kankan import boardconfig, clock, messages, notify
 from kankan.adapters import adapter_types
-from kankan.cardsections import fingerprint, parse
-from kankan.config import atomic_write_json, project_lock
+from kankan.cardsections import Problem, fingerprint, parse
+from kankan.config import Paths, atomic_write_json, project_lock
 from kankan.errors import KankanError, Status
 from kankan.labels import label_cause
 from kankan.seatstate import load_state
-from kankan.trello import marker
+from kankan.trello import Card, Snapshot, marker
+
+if TYPE_CHECKING:
+    from kankan.project import Project
 
 FILE = "card-sections.json"
 MAX_PROBLEMS = 10
 HEADING_CHARS = 80
 
 
-def path(paths):
+class _Feedback(TypedDict):
+    cards: dict[str, dict[str, Any]]
+
+
+def path(paths: Paths) -> Path:
     return paths.kankan_dir / FILE
 
 
-def load(paths) -> dict:
+def load(paths: Paths) -> _Feedback:
     try:
         data = json.loads(path(paths).read_text())
     except (OSError, ValueError):
@@ -36,10 +47,10 @@ def load(paths) -> dict:
     if not isinstance(data, dict) or not isinstance(data.get("cards"), dict):
         return {"cards": {}}
     data["cards"] = {card_id: record for card_id, record in data["cards"].items() if _well_formed(record)}
-    return data
+    return cast(_Feedback, data)
 
 
-def _well_formed(record) -> bool:
+def _well_formed(record: object) -> bool:
     """A record as ``record_invalid_locked`` writes it; anything else is dropped at load (it was never valid)."""
     if not isinstance(record, dict) or not isinstance(record.get("report"), str) or not isinstance(record.get("at"), str):
         return False
@@ -53,15 +64,15 @@ def _well_formed(record) -> bool:
                and isinstance(a.get("text", ""), str) for a in record["pending"])
 
 
-def save(paths, data) -> None:
+def save(paths: Paths, data: _Feedback) -> None:
     atomic_write_json(path(paths), data)
 
 
-def _claimable(project) -> set:
+def _claimable(project: Project) -> set[str]:
     return {project.cfg.backlog} | {seat.implemented for seat in project.cfg.work_seats().values()}
 
 
-def _types(project) -> list:
+def _types(project: Project) -> list[str]:
     return adapter_types(project.paths)
 
 
@@ -72,7 +83,7 @@ def _code(text: str) -> str:
     return f"{fence}{pad}{text}{pad}{fence}"
 
 
-def _comment_text(problems, types) -> str:
+def _comment_text(problems: Sequence[Problem], types: Iterable[str]) -> str:
     shown = []
     for problem in problems[:MAX_PROBLEMS]:
         heading = problem.heading if len(problem.heading) <= HEADING_CHARS else problem.heading[:HEADING_CHARS - 1] + "…"
@@ -83,14 +94,14 @@ def _comment_text(problems, types) -> str:
     return messages.SECTIONS_INVALID.format(problems=text, targets=", ".join(sorted(types) + ["all"]))
 
 
-def _seat_cause(project, card_id: str) -> bool:
+def _seat_cause(project: Project, card_id: str) -> bool:
     """Whether a seat state records a cause for ``Error`` on the card (the ``sections`` cause never is one)."""
     return any(label_cause(load_state(project.paths, seat), card_id, project.cfg.label_error) for seat in project.cfg.seats)
 
 
-def _hand_over_to_settings(project, card_id: str) -> bool:
+def _hand_over_to_settings(project: Project, card_id: str) -> bool:
     """A refused card moved into the ``kankan`` list and invalid there: the board settings take over kankan's
-    ``Error`` and remove it when the card becomes valid or leaves the list (card instructions T§3, T§10).
+    ``Error`` and remove it when the card becomes valid or leaves the list (card instructions T§23.3, board settings T§21.2).
     Saves ``board-settings.json`` before the caller drops the record, so a crash in between repeats the handover.
     The caller holds the project lock. True when the label was handed over."""
     state = boardconfig.load(project.paths)
@@ -103,7 +114,7 @@ def _hand_over_to_settings(project, card_id: str) -> bool:
     return True
 
 
-def record_invalid_locked(project, card, fp: str, problems) -> None:
+def record_invalid_locked(project: Project, card: Card, fp: str, problems: Iterable[Problem]) -> None:
     """Record an invalid version of ``card``'s description; the caller holds the project lock."""
     data = load(project.paths)
     record = data["cards"].get(card.id)
@@ -130,7 +141,7 @@ def record_invalid_locked(project, card, fp: str, problems) -> None:
     project.log("sections_invalid", card=card.id, fingerprint=fp)
 
 
-def _remove_owned(project, record, card) -> bool:
+def _remove_owned(project: Project, record: dict[str, Any], card: Card) -> bool:
     """Remove the ``Error`` kankan owns on ``card`` if no other cause needs it; True when nothing remains to do."""
     if not (record.get("owned_error") and (record.get("error_write_started") or record.get("error_confirmed"))):
         return True
@@ -142,7 +153,7 @@ def _remove_owned(project, record, card) -> bool:
     return True
 
 
-def clear_at_claim_locked(project, card) -> None:
+def clear_at_claim_locked(project: Project, card: Card) -> None:
     """A valid card is being claimed: remove kankan's ``Error`` before the ref transition (caller holds the lock)."""
     data = load(project.paths)
     record = data["cards"].get(card.id)
@@ -162,11 +173,11 @@ def clear_at_claim_locked(project, card) -> None:
     save(project.paths, data)
 
 
-def _clear_confirmed(project, card, types) -> bool:
+def _clear_confirmed(project: Project, card: Card, types: Iterable[str]) -> bool:
     return card.closed or card.list_id not in _claimable(project) or parse(card.desc, types).valid
 
 
-def sweep(project, snap) -> None:
+def sweep(project: Project, snap: Snapshot) -> None:
     """Schedule the removal for reported cards that the board read shows fixed, moved, archived or deleted."""
     try:
         if not any(r.get("state") == "reported" for r in load(project.paths)["cards"].values()):
@@ -190,7 +201,8 @@ def sweep(project, snap) -> None:
         project.log("sections_action_failed", kind="sweep", error=getattr(err, "message", str(err)))
 
 
-def _current(project, card_id: str, report: str, action_id: str):
+def _current(project: Project, card_id: str, report: str,
+             action_id: str) -> tuple[_Feedback, dict[str, Any] | None, dict[str, Any] | None]:
     """Under the lock: the record and action, if the action is still pending for the same report; else (None, None)."""
     data = load(project.paths)
     record = data["cards"].get(card_id)
@@ -200,14 +212,16 @@ def _current(project, card_id: str, report: str, action_id: str):
     return data, (record if action else None), action
 
 
-def _perform(project, card_id: str, action_id: str) -> None:
+def _perform(project: Project, card_id: str, action_id: str) -> None:
     """One pending action; raises KankanError on a Trello failure (the action stays pending)."""
     record = load(project.paths)["cards"].get(card_id)
-    action = next((a for a in (record or {}).get("pending", []) if a["id"] == action_id), None)
+    if record is None:
+        return
+    action = next((a for a in record.get("pending", []) if a["id"] == action_id), None)
     if action is None:
         return
     report = record["report"]
-    card = project.trello.card(card_id)  # every read before the lock
+    card = project.board.card(card_id, LIVE)  # every read before the lock
     types = _types(project)
     if card is None:  # deleted
         with project_lock(project.paths):
@@ -243,7 +257,9 @@ def _perform(project, card_id: str, action_id: str) -> None:
         return
     if action["kind"] == "comment":
         me = notify.kankan_member_id(project)
-        posted = any(c.member_id == me and c.text.rstrip().endswith(marker(action_id)) for c in project.trello.comments(card_id))
+        posted = any(c.member_id == me and c.text.rstrip().endswith(marker(action_id)) for c in project.board.thread(card_id, LIVE))
+        if not posted:
+            notify.ensure_members(project, card_id)  # notifications T§3: before the Error comment
         mention = "" if posted else notify.mention(project, card_id)
         with project_lock(project.paths):
             data, current, _ = _current(project, card_id, report, action_id)
@@ -282,7 +298,7 @@ def _perform(project, card_id: str, action_id: str) -> None:
 MAX_FAILED_CARDS = 2
 
 
-def drain(project) -> None:
+def drain(project: Project) -> None:
     """Perform the pending actions. A failing card is skipped for the rest of the pass and the others go on; the pass
     ends when Trello does not answer or after ``MAX_FAILED_CARDS`` failed cards. Never raises."""
     try:

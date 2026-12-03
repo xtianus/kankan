@@ -20,16 +20,22 @@ def session_name(prefix: str, project: str, suffix: str) -> str:
     return f"{prefix}{sanitize(project)}-{sanitize(suffix)}"
 
 
+def _pane(pane: Optional[str]) -> str:
+    if pane is None:
+        raise KankanError(Status.INTERNAL_ERROR, "no tmux pane to write to")
+    return pane
+
+
 class Tmux:
-    def __init__(self, socket: Optional[str] = None):
+    def __init__(self, socket: str | None = None) -> None:
         # KANKAN_TMUX_SOCKET selects a private server (tests); inside a pane $TMUX is used.
         import os
-        self.socket = socket or os.environ.get("KANKAN_TMUX_SOCKET") or None
+        self.socket: str | None = socket or os.environ.get("KANKAN_TMUX_SOCKET") or None
 
     def _base(self) -> List[str]:
         return ["tmux"] + (["-L", self.socket] if self.socket else [])
 
-    def run(self, args: List[str], input: Optional[str] = None, check: bool = True) -> subprocess.CompletedProcess:
+    def run(self, args: List[str], input: Optional[str] = None, check: bool = True) -> subprocess.CompletedProcess[str]:
         proc = subprocess.run(self._base() + args, input=input, capture_output=True, text=True)
         if check and proc.returncode != 0:
             raise KankanError(Status.INTERNAL_ERROR, f"tmux {args[0]} failed: {proc.stderr.strip()}")
@@ -78,8 +84,10 @@ class Tmux:
     def capture(self, pane: str) -> str:
         return self.run(["capture-pane", "-p", "-t", pane]).stdout
 
-    def paste(self, pane: str, text: str, submit_key: Optional[str] = "Enter") -> None:
-        """Send ``text`` whole through a uniquely named buffer, deleted after use, then submit."""
+    def paste(self, pane: Optional[str], text: str, submit_key: Optional[str] = "Enter") -> None:
+        """Send ``text`` whole through a uniquely named buffer, deleted after use, then submit. ``pane`` is None for
+        a launcher outside tmux, which tests' fake ``Tmux`` objects accept; this one refuses it."""
+        pane = _pane(pane)
         buffer = f"kankan-{uuid.uuid4().hex}"
         self.run(["load-buffer", "-b", buffer, "-"], input=text)
         try:
@@ -89,8 +97,9 @@ class Tmux:
         if submit_key:
             self.send_keys(pane, [submit_key])
 
-    def send_keys(self, pane: str, keys: List[str]) -> None:
-        """Send named keys one by one; interrupt keys are refused (§8.6)."""
+    def send_keys(self, pane: Optional[str], keys: List[str]) -> None:
+        """Send named keys one by one; interrupt keys are refused (§8.6). ``pane`` as for ``paste``."""
+        pane = _pane(pane)
         for key in keys:
             if key.lower() in FORBIDDEN_KEYS:
                 raise KankanError(Status.INTERNAL_ERROR, f"kankan never sends {key} to an agent")

@@ -14,17 +14,21 @@ import tempfile
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterator, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, Iterator, NamedTuple, Optional, Tuple
 
 from kankan import clock, faults, gitutil
 from kankan.errors import KankanError, Status
 from kankan.properties import PropertiesFile
 
+if TYPE_CHECKING:
+    from kankan.trello import TList
+
 REGISTRY_START = "--- kankan-registry ---"
 REGISTRY_END = "--- end kankan-registry ---"
+DEFAULT_LIST_PREFIX = "kk: "
 
 
-def atomic_write_json(path: Path, obj, *, sort_keys: bool = True) -> None:
+def atomic_write_json(path: Path, obj: object, *, sort_keys: bool = True) -> None:
     """Write JSON to a temp file in the same directory, fsync, then rename over ``path``."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -43,7 +47,7 @@ def atomic_write_json(path: Path, obj, *, sort_keys: bool = True) -> None:
             os.unlink(tmp)
 
 
-def read_json(path: Path, default):
+def read_json(path: Path, default: object) -> Any:
     try:
         with open(path) as handle:
             return json.load(handle)
@@ -60,7 +64,7 @@ class Paths:
     worktree_root: Path
 
     @classmethod
-    def discover(cls, cwd, raw: Optional[dict] = None) -> "Paths":
+    def discover(cls, cwd: gitutil.PathLike, raw: dict[str, Any] | None = None) -> "Paths":
         proc = gitutil.run(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"], check=False)
         if proc.returncode != 0:
             raise KankanError(Status.CONFIG_ERROR, f"{cwd} is not inside a Git repository")
@@ -93,6 +97,20 @@ class SeatConfig:
     implemented: str = ""
     review: str = ""
     role: str = "work"  # "work", or "qa" for the Q&A seat (it has no lists)
+    removing: Optional[str] = None  # "graceful" or "immediate" while `kankan seat remove` runs (seat T§27.5)
+    remove_error: Optional[str] = None  # why the last completion of that removal stopped (seat T§27.6)
+
+
+class ListRename(NamedTuple):
+    before: str
+    after: str
+    suffix: str
+
+
+@dataclass
+class ListPrefixUpdate:
+    prefix: str
+    renames: dict[str, ListRename]
 
 
 @dataclass
@@ -114,7 +132,7 @@ class Config:
     credentials_path: Optional[str] = None
     credentials_keys: Tuple[str, str] = ("kankan.trello.key", "kankan.trello.token")
     seat_cap: int = 4
-    poll_seconds: int = 120
+    poll_seconds: int = 60
     tail_lines: int = 30
     idle_ready_minutes: int = 10
     write_quiet_seconds: int = 20
@@ -130,18 +148,27 @@ class Config:
     kankan_member_id: str = ""  # kankan's own Trello account (the token owner)
     kankan_username: str = ""
     settings_list: Optional[str] = None
-    settings_poll_seconds: int = 30
+    settings_poll_seconds: int = 20
     attachment_max_bytes: int = 26214400  # per downloaded card attachment (spec §13.3)
     qa_list: Optional[str] = None  # the `Q&A` list; missing or archived is never a config_error
-    qa_poll_seconds: int = 30
+    qa_poll_seconds: int = 20
+    qa_prefix_warm: str = "\U0001F7E2"  # the title prefix of a Q&A card whose agent's cache is warm (qapool T§29.2)
+    qa_prefix_cold: str = "\u26AA"  # … whose agent's cache is presumed expired
+    list_prefix: str = DEFAULT_LIST_PREFIX
+    applied_list_prefix: str = ""  # the prefix used before a change to list_prefix
+    list_prefix_update: Optional[ListPrefixUpdate] = None  # work to resume after an interrupted rename
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         data = dataclasses.asdict(self)
         data["credentials_keys"] = list(self.credentials_keys)
+        for seat in data["seats"].values():  # only a seat being removed carries these
+            for key in ("removing", "remove_error"):
+                if seat.get(key) is None:
+                    seat.pop(key, None)
         return data
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Config":
+    def from_dict(cls, data: dict[str, Any]) -> "Config":
         data = dict(data)
         if "main_branch" in data:  # pre-1.2 key: the agents integrated into this branch
             data.setdefault("integration_branch", data["main_branch"])
@@ -150,11 +177,28 @@ class Config:
         data["seats"] = {name: SeatConfig(**seat) for name, seat in (data.get("seats") or {}).items()}
         if "credentials_keys" in data:
             data["credentials_keys"] = tuple(data["credentials_keys"])
+        update = data.get("list_prefix_update")
+        if update is not None:
+            if not isinstance(update, dict) or not isinstance(update.get("prefix"), str) \
+                    or not isinstance(update.get("renames"), dict):
+                raise ValueError("invalid list_prefix_update")
+            renames = {ident: ListRename(*names) for ident, names in update["renames"].items()}
+            if any(not isinstance(name, str) for rename in renames.values() for name in rename):
+                raise ValueError("invalid list names in list_prefix_update")
+            data["list_prefix_update"] = ListPrefixUpdate(update["prefix"], renames)
         cfg = cls(**data)
+        if not isinstance(cfg.list_prefix, str):
+            raise ValueError("list_prefix must be a string")
+        if not isinstance(cfg.applied_list_prefix, str):
+            raise ValueError("applied_list_prefix must be a string")
         if isinstance(cfg.settings_poll_seconds, bool) or not isinstance(cfg.settings_poll_seconds, int) or cfg.settings_poll_seconds <= 0:
             raise ValueError("settings_poll_seconds must be a positive integer")
         if isinstance(cfg.qa_poll_seconds, bool) or not isinstance(cfg.qa_poll_seconds, int) or cfg.qa_poll_seconds <= 0:
             raise ValueError("qa_poll_seconds must be a positive integer")
+        for key in ("qa_prefix_warm", "qa_prefix_cold"):
+            value = getattr(cfg, key)
+            if not isinstance(value, str) or not value or any(ch.isspace() for ch in value):
+                raise ValueError(f"{key} must be a non-empty string without whitespace, not {value!r}")
         limit = cfg.attachment_max_bytes
         if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
             raise ValueError(f"attachment_max_bytes must be a positive integer, not {limit!r}")
@@ -172,8 +216,9 @@ class Config:
         return {name: seat for name, seat in self.seats.items() if seat.role != "qa"}
 
     def qa_seat(self) -> Optional[str]:
-        """Name of the registered Q&A seat, if any (at most one is registered)."""
-        return next((name for name, seat in self.seats.items() if seat.role == "qa"), None)
+        """Name of the registered Q&A router ``<type>-qa``, if any; the pool's members ``<type>-qaN`` are never it
+        (qapool T§29.2: ``qapool.members``)."""
+        return next((name for name, seat in self.seats.items() if seat.role == "qa" and name.endswith("-qa")), None)
 
     def workflow_lists(self) -> Dict[str, str]:
         result = {self.backlog: "Backlog", self.done: "Done", self.blocked: "Blocked"}
@@ -187,7 +232,10 @@ class Config:
 
     def required_lists(self) -> Dict[str, str]:
         """The workflow lists whose absence is a ``config_error`` (every one except ``Q&A``)."""
-        return {list_id: name for list_id, name in self.workflow_lists().items() if list_id != self.qa_list}
+        removing = {lst for seat in self.work_seats().values() if seat.removing
+                    for lst in (seat.in_progress, seat.implemented, seat.review)}  # archived during a removal
+        return {list_id: name for list_id, name in self.workflow_lists().items()
+                if list_id != self.qa_list and list_id not in removing}
 
 
 def load_config(paths: Paths) -> Config:
@@ -234,7 +282,7 @@ def load_credentials(paths: Paths, cfg: Optional[Config]) -> Tuple[str, str]:
     raise CredentialsNotFound(Status.CONFIG_ERROR, "Trello credentials not found: run `kankan init --reauth`")
 
 
-_LOCK_DEPTH: Dict[str, list] = {}
+_LOCK_DEPTH: Dict[str, list[int]] = {}
 _LOCK_GUARD = threading.Lock()
 
 
@@ -311,11 +359,11 @@ def open_nofollow(path: Path, flags: int) -> int:
     return fd
 
 
-def project_lock(paths: Paths, timeout: float = 60, nofollow: bool = False):
+def project_lock(paths: Paths, timeout: float = 60, nofollow: bool = False) -> ContextManager[None]:
     return file_lock(paths.kankan_dir / "project.lock", timeout, "project lock", nofollow=nofollow)
 
 
-def registry_block(desc: str) -> Optional[dict]:
+def registry_block(desc: str) -> dict[str, str] | None:
     match = re.search(re.escape(REGISTRY_START) + r"\n(.*?)\n?" + re.escape(REGISTRY_END), desc or "", re.S)
     if not match:
         return None
@@ -327,7 +375,7 @@ def registry_block(desc: str) -> Optional[dict]:
     return result
 
 
-def write_registry_block(desc: str, fields: dict) -> str:
+def write_registry_block(desc: str, fields: dict[str, str]) -> str:
     """Replace (or append) only the delimited registry block in a board description."""
     block = REGISTRY_START + "\n" + "".join(f"{k}: {v}\n" for k, v in fields.items()) + REGISTRY_END
     pattern = re.compile(re.escape(REGISTRY_START) + r".*?" + re.escape(REGISTRY_END), re.S)
@@ -381,7 +429,7 @@ def check_registry(cfg: Config, desc: str) -> None:
                           {"board_registry": block.get("registry-id")})
 
 
-def check_lists(cfg: Config, lists: dict) -> None:
+def check_lists(cfg: Config, lists: dict[str, TList]) -> None:
     for list_id, name in cfg.required_lists().items():
         lst = lists.get(list_id)
         if lst is None or lst.closed:
@@ -389,28 +437,30 @@ def check_lists(cfg: Config, lists: dict) -> None:
                               {"list": list_id})
 
 
-def qa_list_open(cfg: Config, lists: dict) -> bool:
+def qa_list_open(cfg: Config, lists: dict[str, TList]) -> bool:
     """Whether ``qa_list`` is configured and open on the board (``lists``: id -> TList)."""
     lst = lists.get(cfg.qa_list) if cfg.qa_list else None
     return lst is not None and not lst.closed
 
 
-def _check_fields(raw: dict) -> None:
+def _check_fields(raw: dict[str, Any]) -> None:
     """Reject wrong types in the fields ``try_load`` consumes before any of them is acted on."""
     from kankan import messages
 
-    def number(value):
+    def number(value: object) -> bool:
         return isinstance(value, (int, float)) and not isinstance(value, bool)
 
-    checks = {"board_id": lambda v: isinstance(v, str), "trello_base_url": lambda v: isinstance(v, str),
-              "trello_timeout": number, "worktree_root": lambda v: v is None or isinstance(v, str),
-              "project_name": lambda v: v is None or isinstance(v, str)}
+    checks: dict[str, Callable[[object], bool]] = {
+        "board_id": lambda v: isinstance(v, str), "trello_base_url": lambda v: isinstance(v, str),
+        "trello_timeout": number, "worktree_root": lambda v: v is None or isinstance(v, str),
+        "project_name": lambda v: v is None or isinstance(v, str),
+    }
     for field, valid in checks.items():
         if field in raw and not valid(raw[field]):
             if field == "board_id":
                 raise ValueError(messages.CONFIG_BOARD_ID_TYPE)
             raise ValueError(messages.CONFIG_FIELD_INVALID.format(field=field))
-    # every list ID destroy deletes cards from or archives (destroy T§3): a string, or absent/null
+    # every list ID destroy deletes cards from or archives (destroy T§26.3): a string, or absent/null
     for field in ("backlog", "done", "blocked", "qa_list", "settings_list"):
         if field in raw and not _optional_str(raw[field]):
             raise ValueError(messages.CONFIG_FIELD_INVALID.format(field=field))
@@ -427,11 +477,11 @@ def _check_fields(raw: dict) -> None:
                 raise ValueError(messages.CONFIG_FIELD_INVALID.format(field=f"seats.{name}.{key}"))
 
 
-def _optional_str(value) -> bool:
+def _optional_str(value: object) -> bool:
     return value is None or isinstance(value, str)
 
 
-def try_load(cwd) -> Tuple[Paths, Optional[Config], Optional[str]]:
+def try_load(cwd: gitutil.PathLike) -> tuple[Paths, Config | None, str | None]:
     """Paths and configuration of the repository at ``cwd`` without ever failing on ``config.json``.
 
     Returns ``(paths, cfg, reason)``: ``cfg`` is None with the reason when the file is missing, unreadable,

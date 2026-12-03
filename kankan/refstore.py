@@ -24,7 +24,7 @@ SEAT_PREFIX = "refs/agent-seats/"
 
 _CARD_RE = re.compile(r"^[0-9a-f]{24}$")
 _SHORT_RE = re.compile(r"^[A-Za-z0-9]{8}$")
-_SEAT_RE = re.compile(r"^[a-z]+-([0-9]+|qa)$")
+_SEAT_RE = re.compile(r"^[a-z]+-([0-9]+|qa([2-9]|[1-9][0-9]+)?)$")
 # expected-value mismatches and lock-file contention only; anything else (permissions...) is an error
 _MISMATCH = ("but expected", "reference already exists", "unable to resolve reference", "File exists")
 
@@ -106,9 +106,9 @@ def _check_ref(ref: str) -> str:
 
 
 class RefStore:
-    def __init__(self, repo: Path, integration_branch: str):
-        self.repo = Path(repo)
-        self.integration_branch = integration_branch
+    def __init__(self, repo: Path, integration_branch: str) -> None:
+        self.repo: Path = Path(repo)
+        self.integration_branch: str = integration_branch
 
     def write_blob(self, meta: dict) -> str:
         meta = dict(meta)

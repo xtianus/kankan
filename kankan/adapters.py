@@ -12,8 +12,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
 from importlib import resources
 from pathlib import Path
-from typing import List, Optional
+from typing import TYPE_CHECKING, Any, Collection, Iterable, List, Optional, TypedDict
 
+from kankan.config import Paths
 from kankan.errors import KankanError, Status
 
 _CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -23,6 +24,8 @@ _FLAGS = re.I | re.M
 
 
 WORK_ROLES = ("implementation", "review")
+CACHE_REPORTERS = ("claude_status_line",)  # the mechanisms kankan knows for an exact cache expiry (qapool T§29.3)
+DEFAULT_PROMPT_CACHE = {"expiry": "estimated", "lifetime_minutes": 30, "reporter": None}
 ROLES = WORK_ROLES + ("questions",)
 
 
@@ -31,12 +34,26 @@ class ModelEffort:
     model: str
     effort: str
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, str]:
         return {"model": self.model, "effort": self.effort}
 
     @property
     def name(self) -> str:
         return f"{self.model} · {self.effort}"
+
+
+class ModelDefinition(TypedDict):
+    efforts: list[str]
+
+
+class _CatalogSource(TypedDict, total=False):
+    command: list[str]
+    file: str
+
+
+class _ModelCheckHome(TypedDict, total=False):
+    env: str
+    files: list[str]
 
 
 @dataclass
@@ -52,26 +69,32 @@ class Adapter:
     limit_reset: List[str]
     trust: List[str]
     trust_answer: List[str]
-    known: List[dict] = field(default_factory=list)
+    known: list[dict[str, Any]] = field(default_factory=list)
     login_check: List[str] = field(default_factory=list)
     full_access: List[str] = field(default_factory=list)  # arguments that must be in `command` (spec §8.7)
-    models: dict = field(default_factory=dict)
-    seed: dict = field(default_factory=dict)
+    models: dict[str, ModelDefinition] = field(default_factory=dict)
+    seed: dict[str, dict[str, str]] = field(default_factory=dict)
     model_args: List[str] = field(default_factory=list)
     effort_args: List[str] = field(default_factory=list)
     exit_command: str = "/exit"
     exit_timeout_seconds: float = 20
     start_timeout_seconds: float = 120
-    models_from: dict = field(default_factory=dict)
+    models_from: _CatalogSource = field(default_factory=_CatalogSource)
     version_command: List[str] = field(default_factory=list)
     model_check: List[str] = field(default_factory=list)
-    model_check_home: dict = field(default_factory=dict)
+    model_check_home: _ModelCheckHome = field(default_factory=_ModelCheckHome)
     model_check_timeout_seconds: float = 90
     model_check_retry_seconds: float = 600
     restart_keep: List[str] = field(default_factory=list)
-    seed_sources: dict = field(default_factory=dict)
-    stale_seeds: dict = field(default_factory=dict)  # seeds the agent's catalog no longer lists (treated as missing)
+    seed_sources: dict[str, str] = field(default_factory=dict)
+    # Seeds the agent's catalog no longer lists count as missing.
+    stale_seeds: dict[str, dict[str, str]] = field(default_factory=dict)
+    # how the prompt cache's expiry is known (qapool T§29.2): exact with a reporter, or estimated from the last turn's end
+    prompt_cache: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_PROMPT_CACHE))
 
+    if TYPE_CHECKING:
+        # A model version probe attaches this observation only after it has finished.
+        _check_version: str = field(init=False)
 
 
 @dataclass
@@ -82,12 +105,12 @@ class Classification:
     resume_at: Optional[datetime] = None
 
 
-# ``all`` names every agent type in card agent headings (card instructions T§2).
+# ``all`` names every agent type in card agent headings (card instructions T§23.2).
 RESERVED_TYPE = "all"
 RESERVED_MESSAGE = "the adapter type `all` is reserved"
 
 
-def _deep_merge(base: dict, override: dict) -> dict:
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     result = copy.deepcopy(base)
     for key, value in (override or {}).items():
         if key != "models" and isinstance(value, dict) and isinstance(result.get(key), dict):
@@ -97,7 +120,7 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return result
 
 
-def _read(path: Path) -> dict:
+def _read(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
     try:
@@ -109,13 +132,13 @@ def _read(path: Path) -> dict:
         raise KankanError(Status.CONFIG_ERROR, f"invalid adapter overrides in {path}: {err}")
 
 
-def _sources(paths):
+def _sources(paths: Paths | None) -> list[Path]:
     return [Path(os.path.expanduser("~")) / ".config" / "kankan" / "agents.json"] + (
         [paths.kankan_dir / "agents.json"] if paths is not None else [])
 
 
-def adapter_types(paths=None) -> list[str]:
-    data = json.loads(resources.files("kankan").joinpath("adapters_default.json").read_text())
+def adapter_types(paths: Paths | None = None) -> list[str]:
+    data: dict[str, Any] = json.loads(resources.files("kankan").joinpath("adapters_default.json").read_text())
     for path in _sources(paths):
         data.update(_read(path))
     if any(key.lower() == RESERVED_TYPE for key in data):  # headings ignore case
@@ -127,7 +150,7 @@ def combinations(adapter: Adapter) -> list[ModelEffort]:
     return [ModelEffort(model, effort) for model, value in adapter.models.items() for effort in value["efforts"]]
 
 
-def expand(template: list[str], **values) -> list[str]:
+def expand(template: list[str], **values: str) -> list[str]:
     return [arg.format_map(values) for arg in template]
 
 
@@ -135,11 +158,11 @@ def start_command(adapter: Adapter, pair: ModelEffort) -> list[str]:
     return list(adapter.command) + expand(adapter.model_args, model=pair.model) + expand(adapter.effort_args, effort=pair.effort)
 
 
-def _name(value):
+def _name(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip()) and not any(char in value for char in "\r\n\x00")
 
 
-def _template(argv, allowed, required=()):
+def _template(argv: object, allowed: Collection[str], required: Iterable[str] = ()) -> None:
     if not isinstance(argv, list) or not all(isinstance(arg, str) and "\x00" not in arg for arg in argv):
         raise ValueError("argument template must be a string list")
     fields = []
@@ -153,7 +176,7 @@ def _template(argv, allowed, required=()):
         raise ValueError(f"template must contain each of {required} exactly once")
 
 
-def load_adapter(paths, agent_type: str, *, read_only: bool = False) -> Adapter:
+def load_adapter(paths: Paths | None, agent_type: str, *, read_only: bool = False) -> Adapter:
     """Load local configuration and an already prepared catalog; never run discovery here."""
     if agent_type.lower() == RESERVED_TYPE:
         raise KankanError(Status.CONFIG_ERROR, RESERVED_MESSAGE)
@@ -196,12 +219,12 @@ def load_adapter(paths, agent_type: str, *, read_only: bool = False) -> Adapter:
         adapter.stale_seeds = {}
         if from_catalog:
             # The account or CLI can drop a seeded pair: it then counts as a missing seed, never a config error.
-            for role, value in list(adapter.seed.items()):
-                if role in ROLES and isinstance(value, dict) and set(value) == {"model", "effort"} \
-                        and all(isinstance(v, str) for v in value.values()) and ModelEffort(**value) not in pairs:
+            for role, seed in list(adapter.seed.items()):
+                if role in ROLES and isinstance(seed, dict) and set(seed) == {"model", "effort"} \
+                        and all(isinstance(v, str) for v in seed.values()) and ModelEffort(**seed) not in pairs:
                     adapter.stale_seeds[role] = adapter.seed.pop(role)
-        for role, value in adapter.seed.items():
-            if role not in ROLES or not isinstance(value, dict) or ModelEffort(**value) not in pairs:
+        for role, seed in adapter.seed.items():
+            if role not in ROLES or not isinstance(seed, dict) or ModelEffort(**seed) not in pairs:
                 raise ValueError(f"invalid seed for {role}; allowed: {', '.join(p.name for p in pairs)}")
         _template(adapter.model_args, {"model"}, ["model"])
         _template(adapter.effort_args, {"effort"}, ["effort"])
@@ -219,6 +242,7 @@ def load_adapter(paths, agent_type: str, *, read_only: bool = False) -> Adapter:
             value = getattr(adapter, key)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{key} must be positive")
+        _check_prompt_cache(adapter)
         if not _name(adapter.exit_command):
             raise ValueError("invalid exit command")
         for group in (adapter.ready, adapter.working, adapter.limit, adapter.limit_reset, adapter.trust, adapter.restart_keep):
@@ -229,7 +253,26 @@ def load_adapter(paths, agent_type: str, *, read_only: bool = False) -> Adapter:
         raise KankanError(Status.CONFIG_ERROR, f"invalid adapter for {agent_type}: {err}")
 
 
-def _compile(pattern: str) -> re.Pattern:
+def _check_prompt_cache(adapter: Adapter) -> None:
+    """``prompt_cache`` (qapool T§29.2): ``expiry`` exact (with a known reporter) or estimated, a positive lifetime."""
+    cache = adapter.prompt_cache
+    if not isinstance(cache, dict):
+        raise ValueError("prompt_cache must be an object")
+    cache = dict(DEFAULT_PROMPT_CACHE, **cache)
+    lifetime = cache["lifetime_minutes"]
+    if cache["expiry"] not in ("exact", "estimated"):
+        raise ValueError("prompt_cache.expiry must be exact or estimated")
+    if isinstance(lifetime, bool) or not isinstance(lifetime, (int, float)) or not math.isfinite(lifetime) \
+            or lifetime <= 0:
+        raise ValueError("prompt_cache.lifetime_minutes must be positive")
+    if cache["reporter"] is not None and cache["reporter"] not in CACHE_REPORTERS:
+        raise ValueError(f"prompt_cache.reporter must be one of {', '.join(CACHE_REPORTERS)} or null")
+    if cache["expiry"] == "exact" and cache["reporter"] is None:
+        raise ValueError("prompt_cache.expiry exact needs a reporter")
+    adapter.prompt_cache = cache
+
+
+def _compile(pattern: str) -> re.Pattern[str]:
     try:
         return re.compile(pattern, _FLAGS)
     except re.error as err:

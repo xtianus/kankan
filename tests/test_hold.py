@@ -125,3 +125,15 @@ def test_hold_during_work_queues_never_escape(git_repo, fake_trello, monkeypatch
     assert git(project.paths.repo, "log", "-1", "--format=%s", branch) == "WIP"
     top = min((c for c in fake.state["cards"].values() if c["idList"] == project.cfg.backlog), key=lambda c: c["pos"])
     assert top["id"] == card["id"]
+
+
+def test_card_without_description_waits_until_one_is_written(board):
+    """F§9.2: a Backlog card with an empty description is not taken; it is once the user writes one."""
+    project, fake, lease = board
+    card = fake.add_card(project.cfg.backlog, "c", desc="  \n")
+    assert workflow.tick(project, lease) is None
+    assert project.refs.read(card_ref(card["id"])) is None
+    assert fake.card_list(card["id"]) == project.cfg.backlog
+    fake.state["cards"][card["id"]]["desc"] = "Build it."
+    task = workflow.tick(project, lease)
+    assert task is not None and task["card"] == card["id"]

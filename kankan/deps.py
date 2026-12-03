@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Tuple
 
+from kankan.boardreader import LIVE
 from kankan.errors import KankanError
 from kankan.trello import Card, Snapshot
+
+if TYPE_CHECKING:
+    from kankan.project import Project
 
 _CARD_URL = re.compile(r"^https://trello\.com/c/([A-Za-z0-9]{8})(/.*)?$")
 
@@ -33,11 +37,11 @@ class DepStatus:
     problems: List[Tuple[str, str]] = field(default_factory=list)
 
 
-def dep_status(project, snap: Snapshot, card: Card, fetch: Optional[Callable[[str], Optional[Card]]] = None
+def dep_status(project: Project, snap: Snapshot, card: Card, fetch: Optional[Callable[[str], Optional[Card]]] = None
                ) -> DepStatus:
     """Satisfied only if every attached card is in this board's Done; missing, other-board,
     archived-outside-Done, unreadable or cyclic dependencies make the card ineligible."""
-    fetch = fetch or project.trello.card
+    fetch = fetch or (lambda ident: project.board.card(ident, LIVE))  # an archived or foreign dependency
     done = project.cfg.done
     by_short: Dict[str, Optional[Card]] = {c.short: c for c in snap.cards.values()}
 
@@ -70,7 +74,7 @@ def dep_status(project, snap: Snapshot, card: Card, fetch: Optional[Callable[[st
     return status
 
 
-def _find_cycle(start: Card, lookup) -> Optional[str]:
+def _find_cycle(start: Card, lookup: Callable[[str], Optional[Card]]) -> Optional[str]:
     """DFS over the dependency graph; returns a shortLink on a cycle through ``start``'s graph."""
     on_stack, finished = set(), set()
 
