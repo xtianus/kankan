@@ -9,6 +9,7 @@ fail on a 3xx, downloads follow it themselves (``_redirect_auth``).
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import http.client
 import inspect
@@ -239,7 +240,8 @@ class _RateBucket:
         self.times: deque[float] = deque()
         self.lock: threading.Lock = threading.Lock()
 
-    def take(self) -> None:
+    def take(self, deadline: Optional[float] = None) -> None:
+        """Wait for a slot; with ``deadline`` (monotonic), give up as a transient failure instead of waiting past it."""
         while True:
             with self.lock:
                 now = clock.monotonic()
@@ -249,6 +251,8 @@ class _RateBucket:
                     self.times.append(now)
                     return
                 wait = self.window - (now - self.times[0])
+            if deadline is not None and now + wait >= deadline:
+                raise _Transient("deadline reached waiting for the request rate limit")
             clock.sleep(max(wait, 0.01))
 
 
@@ -354,6 +358,10 @@ def _multipart(file_name: str, content: bytes, mime_type: str) -> Tuple[bytes, s
 
 _CARD_PARAMS = {"attachments": "true", "attachment_fields": CARD_ATTACHMENT_FIELDS, "checklists": "all",
                 "fields": "name,desc,idBoard,idList,pos,idLabels,url,shortLink,closed,dateLastActivity,idMembers"}
+# C1 with the card's comments nested (alerts T§30.2 step 4; checked on Trello 2026-12-04: newest first, M2's fields,
+# ``actions_limit`` at most 1000)
+_NESTED_COMMENT_PARAMS = {"fields": "name,closed,idList,idMembers,pos", "actions": "commentCard", "actions_limit": "1000",
+                          "action_fields": "idMemberCreator,data,date,type", "action_memberCreator_fields": "username"}
 _COMMENT_PARAMS = {"filter": "commentCard", "fields": "idMemberCreator,data,date,type", "memberCreator_fields": "username"}
 
 
@@ -394,11 +402,37 @@ class TrelloClient:
     def __init__(self, key: str, token: str, base_url: str = "https://api.trello.com", timeout: float = 5.0,
                  max_retries: int = 4, budget: float = 15.0) -> None:
         self._auth: str = f'OAuth oauth_consumer_key="{key}", oauth_token="{token}"'
+        self._secrets: Tuple[str, ...] = tuple(s for s in (key, token) if s)
         self.base_url: str = base_url.rstrip("/")
         self.timeout: float = timeout
         self.max_retries: int = max_retries
         self.budget: float = budget
         self.on_write: Optional[Callable[[WriteEffect], None]] = None  # installed by the board reader
+        self._deadline: Optional[float] = None  # monotonic time no request may pass (``deadline``)
+        self._nested_comments: bool = True  # card_with_comments: False once the board refused the nested read
+
+    def redact(self, text: str) -> str:
+        """``text`` without the API key and the token (a hostile or faulty server can echo them in an error body)."""
+        for secret in self._secrets:
+            text = text.replace(secret, "[redacted]")
+        return text
+
+    @contextlib.contextmanager
+    def deadline(self, at: float) -> Iterator[None]:
+        """Within the block, every request, its retries, the reread of ``_write_once`` and the rate-limit wait stop
+        at the monotonic time ``at`` (``network_error``), and each attempt's socket timeout is at most the time left
+        (alerts T§30.2: a failure path is delayed by a bounded time). Nested blocks keep the earlier deadline."""
+        previous = self._deadline
+        self._deadline = at if previous is None else min(previous, at)
+        try:
+            yield
+        finally:
+            self._deadline = previous
+
+    def _until(self, seconds: float) -> float:
+        """The monotonic end of a budget of ``seconds`` starting now, capped by the deadline."""
+        end = clock.monotonic() + seconds
+        return end if self._deadline is None else min(end, self._deadline)
 
     # ------------------------------------------------------------------ transport
     def _once(self, method: str, path: str, params: Optional[Dict[str, Any]], body: Optional[Dict[str, Any]],
@@ -415,9 +449,15 @@ class TrelloClient:
         request.add_header("Accept", "application/json")
         if data is not None:
             request.add_header("Content-Type", content_type)
-        _BUCKET.take()
+        timeout = self.timeout
+        if self._deadline is not None:
+            left = self._deadline - clock.monotonic()
+            if left <= 0:
+                raise _Transient("deadline reached")
+            timeout = min(timeout, left)
+        _BUCKET.take(self._deadline)
         try:
-            with _OPENER.open(request, timeout=self.timeout) as response:
+            with _OPENER.open(request, timeout=timeout) as response:
                 payload = response.read()
                 return Response(response.status, json.loads(payload) if payload else None, _date(response.headers.get("Date")))
         except urllib.error.HTTPError as err:
@@ -441,7 +481,7 @@ class TrelloClient:
         Returns ``(status, payload)`` for status codes in ``ok_codes`` or 404/400; maps the
         rest to KankanError.
         """
-        deadline = clock.monotonic() + self.budget
+        deadline = self._until(self.budget)
         attempt = 0
         while True:
             try:
@@ -471,7 +511,7 @@ class TrelloClient:
 
     def _write_once(self, do: Callable[[], _WriteResult], find: Callable[[], _WriteResult | None]) -> _WriteResult:
         """Non-idempotent write: never retry blindly; after a transient failure reread first."""
-        deadline = clock.monotonic() + self.budget
+        deadline = self._until(self.budget)
         attempt = 0
         while True:
             try:
@@ -485,7 +525,7 @@ class TrelloClient:
                     return existing
                 if attempt > self.max_retries or clock.monotonic() >= deadline:
                     raise
-                clock.sleep(min(0.5 * 2 ** (attempt - 1), 4.0))
+                clock.sleep(min(0.5 * 2 ** (attempt - 1), 4.0, max(deadline - clock.monotonic(), 0.0)))
 
     # ------------------------------------------------------------------ reads
     def me(self) -> dict[str, Any]:
@@ -562,6 +602,24 @@ class TrelloClient:
         if response.status != 200:
             raise KankanError(Status.TRELLO_ERROR, f"Trello GET card: HTTP {response.status}")
         return Read(response.payload, sent_at, response.response_date)
+
+    def card_with_comments(self, card_id: str) -> Tuple[Optional[Card], List[Comment]]:
+        """The card (C1: state, list, members; None when gone) and every comment, oldest first by date (alerts
+        T§30.2 step 4). One request when the board nests the comments in the card read; otherwise, and for the rest
+        of the process once the board refused it or answered without ``actions``, the card and then its comments."""
+        if self._nested_comments:
+            response = self._request("GET", f"/1/cards/{urllib.parse.quote(card_id)}", _NESTED_COMMENT_PARAMS)
+            if response.status == 404:
+                return None, []
+            if response.status == 200 and isinstance(response.payload, dict) \
+                    and isinstance(response.payload.get("actions"), list):
+                comments = [_comment(a) for a in response.payload["actions"] if a.get("type", "commentCard") == "commentCard"]
+                return _card(response.payload), sorted(comments, key=lambda c: c.date)
+            if response.status not in (200, 400):
+                raise KankanError(Status.TRELLO_ERROR, f"Trello GET card: HTTP {response.status}")
+            self._nested_comments = False
+        card = self.card(card_id)
+        return (card, self.comments(card_id)) if card is not None else (None, [])
 
     def read_comments(self, card_id: str, since: Optional[str] = None) -> Read:
         """M2, every page: the raw comment actions of the card dated after ``since`` (a date or an action ID),

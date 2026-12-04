@@ -490,6 +490,8 @@ def _cmd_start(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
     project = _project()
     for warning in agents_cmd.warnings_for(project):
         print(f"warning: {warning}", file=sys.stderr)
+    from kankan import alerts
+    alerts.reset(project.paths)  # alerts T§30.2: an alert still due after a repair attempt posts at once
     report = stopall.start_all(project)
     for warning in report["warnings"]:
         print(f"warning: {warning}", file=sys.stderr)
@@ -535,6 +537,8 @@ def _cmd_agent(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
     project = _project()
     for warning in agents_cmd.warnings_for(project):
         print(f"warning: {warning}", file=sys.stderr)
+    from kankan import alerts
+    alerts.reset(project.paths)  # alerts T§30.2
     name = agents_cmd.agent(project, args.type, args.seat, args.attach, qa=args.qa)
     return {"session": name}, f"started tmux session {name}"
 
@@ -560,6 +564,19 @@ def _resume_removals_if_bound() -> list[str]:
 
 @command("up")
 def _cmd_up(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
+    try:
+        return _up(args)
+    except KankanError as err:
+        if not sys.stdin.isatty():  # in practice started by `kankan autostart` at boot (alerts T§30.3, A6)
+            try:
+                from kankan import alerts
+                alerts.post(_project(), "up_failed", err.message)
+            except Exception:  # noqa: BLE001 - a project that cannot be opened skips the alert
+                pass
+        raise
+
+
+def _up(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
     from kankan import agents_cmd
     items = args.wanted
     if not items:  # every seat registered in the project; before opening it, which an unbound clone refuses
@@ -573,6 +590,8 @@ def _cmd_up(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
     wanted, qa = agents_cmd.parse_wanted(items)
     for warning in agents_cmd.warnings_for(project):
         print(f"warning: {warning}", file=sys.stderr)
+    from kankan import alerts
+    alerts.reset(project.paths)  # alerts T§30.2
     started = agents_cmd.up(project, wanted, qa=qa)
     up_args = " ".join(items)
     return ({"started": started, "up": up_args},

@@ -221,7 +221,7 @@ Write the commit messages in Italian.
 - `## agent: <type>` reaches the agents of that type (`claude`, `codex`, …) in both phases; `## agent: <type> implementation` and `## agent: <type> review` only in that phase; `all` instead of a type reaches every agent. Any heading level works, and case and extra spaces are ignored.
 - An agent gets only the sections that name it; when two disagree, the more specific wins. Sections say how to work: they never change what to build and never make an agent skip kankan's steps.
 - A misspelt heading (`## agent: cluade`) stops the card from being started: it gets `Error` and a comment listing the problems, and `kankan status` shows it waiting with reason `invalid_headings`. Fix the heading: kankan removes its `Error` and the card is picked up. The other cards go on meanwhile.
-- The `Instructions` card, first in the `kankan` list, has ready-to-copy headings for the agent types configured in your project; copy the lines from its grey blocks. kankan keeps that card up to date: `kankan doctor` overwrites edits to it and puts it back at the top of the list.
+- The `Instructions` card, near the top of the `kankan` list, has ready-to-copy headings for the agent types configured in your project; copy the lines from its grey blocks. kankan keeps that card up to date: `kankan doctor` overwrites edits to it. kankan never moves it, so you may reorder the list as you like.
 
 Agent sections are not read on `Q&A` cards.
 
@@ -234,7 +234,7 @@ You give the agents work through two kinds of cards:
 - **Task cards** ask for a change to the code. You create them in `Backlog`, and `kankan merge-request` creates one for you ([section 6](#6-merging-agent-work)). One agent implements the card on its own branch, an agent of the other type reviews it and integrates it into `kankan-agents`, and the card ends in `Done` ([section 5.2](#52-task-cards)).
 - **Question cards** ask about the code without changing it. You create them in the `Q&A` list. The Q&A agent answers with comments, you continue the dialogue with comments of your own, and nothing is committed ([section 5.3](#53-questions-qa-cards)). When you ask the agent to implement what you discussed, it moves the card to `Backlog`, where it becomes a task card.
 
-The `Question` label is something else: it marks a task card on which an agent asked you something ([section 5.4](#54-talking-to-the-agents)). The cards of the `kankan` list are neither tasks nor questions: they are the setting cards ([section 4.2](#42-model-and-effort)) and the `Instructions` card ([section 4.4](#44-card-instructions)).
+The `Question` label is something else: it marks a task card on which an agent asked you something ([section 5.4](#54-talking-to-the-agents)). The cards of the `kankan` list are neither tasks nor questions: they are the setting cards ([section 4.2](#42-model-and-effort)), the `Instructions` card ([section 4.4](#44-card-instructions)), the `Alerts` card ([section 5.7](#57-problems-of-the-agents-the-alerts-card)) and, while agents are logged out, the `Login` card ([section 5.6](#56-logged-out-agents-the-login-card)).
 
 ### 5.2 Task cards
 
@@ -330,6 +330,20 @@ After the login kankan restarts the agents of that type, sends each its task aga
 
 Claude Code warns a day ahead (`Your login expires in 1 day`): kankan then opens the `Login` card without pausing anything, so you can renew the login with `login claude` before the tasks stop. `kankan status` shows `paused: login needed (claude)` and, per seat, `logged out since …`, `waiting for login` or `login expires in …`.
 
+### 5.7 Problems of the agents: the `Alerts` card
+
+Some problems stop agents without belonging to one card. kankan posts each of them as a comment on the `Alerts` card at the top of the `kankan` list:
+
+- a launcher stopped by a configuration problem (for example the `Q&A` list or a workflow list archived, an invalid `agents.json`): the seat stays stopped until you fix the problem and run `kankan up`;
+- a launcher that failed and is restarted, and a seat given up after 5 failures in 10 minutes;
+- the board bound to another clone (the seat stops after its task; run `kankan init` to bind it again);
+- an agent command that refused to run because the agents run a different kankan than the one installed, for example after an update (run `kankan stop`, then `kankan start`);
+- `kankan up` failing at boot (`kankan autostart`).
+
+Each comment names the seat, the problem in the words of the message in the agent's session, what to do, the machine and the kankan version. kankan makes the board's admins and normal members members of the card when it creates it, so Trello notifies them of each alert; leave the card to stop receiving alerts. A problem that repeats keeps a single comment whose first line counts the occurrences (`+3 since 2026-11-22 10:15 UTC`); the same alert is posted at most once every `alert_min_interval_minutes` (5), and again at once after `kankan up`, `kankan start` or `kankan agent`. kankan keeps its latest 30 alerts.
+
+You never have to answer on the card: kankan does not read replies there. Delete comments or archive the card at will: the next alert creates a new card. Problems of one card stay on that card (`Error`, `Question`, `Blocked`). When Trello is unreachable, an alert is only written to the audit log.
+
 ## 6. Merging agent work
 
 The agents integrate into `kankan-agents`; only kankan moves it, so never check it out (`init`, `up` and `doctor` warn if you do). `main` and all your other branches are yours: check them out, commit and pull as usual.
@@ -374,7 +388,7 @@ jq -c 'select(.event=="launcher_state")' .git/kankan/log.jsonl  # state changes 
 
 Some information is not in the audit log:
 
-- **The tmux session.** When a launcher stops because of an error, or the supervisor restarts it ("the launcher exited with code N; restarting…"), the message appears only in the session `ai-<project>-<seat>`: watch it with `tmux attach -t ai-<project>-<seat>`. The message is lost when the session closes.
+- **The tmux session.** When a launcher stops because of an error, or the supervisor restarts it ("the launcher exited with code N; restarting…"), the message appears in the session `ai-<project>-<seat>`: watch it with `tmux attach -t ai-<project>-<seat>`; the message is lost when the session closes. The same message is posted on the `Alerts` card ([section 5.7](#57-problems-of-the-agents-the-alerts-card)), except for network errors.
 - **`kankan status`** shows each seat's current launcher state and task.
 - **Autostart.** When the agents were started at boot by `kankan autostart`, the output of that `kankan up` is in the systemd journal: `journalctl --user -u kankan-up@<project>.service`.
 
@@ -744,6 +758,7 @@ Edit the file only with no agent running (`kankan stop`, edit, `kankan start`): 
 - `login_probe_seconds` (seconds, default `20`): how long kankan watches a trial start of Codex after its stored login changed.
 - `harness_ready_seconds` (seconds, default `30`): how long an agent must sit idle after a blocked operation before kankan asks you on the card ([section 5.4](#54-talking-to-the-agents)).
 - `ready_settle_seconds` (seconds, default `10`): how long a restarted agent must look ready before kankan sends it its task again.
+- `alert_min_interval_minutes` (minutes, default `5`): the same alert is posted on the `Alerts` card at most once in this time; `0` posts every occurrence ([section 5.7](#57-problems-of-the-agents-the-alerts-card)).
 
 **Board**
 

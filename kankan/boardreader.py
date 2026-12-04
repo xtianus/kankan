@@ -404,6 +404,10 @@ class BoardReader:
         return creator
 
     # ------------------------------------------------------------------ always live, never stored
+    def card_with_comments(self, card_id: str) -> Tuple[Optional[Card], List[Comment]]:
+        """The card and its comments, oldest first, read live and never stored (alerts T§30.2 step 4)."""
+        return self.client.card_with_comments(card_id)
+
     def member_history(self, card_id: str) -> List[str]:
         """Member IDs the card's member actions name (notifications T§4)."""
         return self.client.card_member_history(card_id)
