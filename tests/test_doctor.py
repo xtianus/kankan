@@ -522,7 +522,7 @@ def test_doctor_ignores_questions_without_a_qa_seat(bound, fake_trello, fakebin)
     assert checks['settings:implementation'].status == doctor.OK
     assert 'settings:questions' not in checks and 'settings' not in checks
     names = [c.name for c in bound.trello.settings_cards(bound.reload_config().settings_list).cards]
-    assert names == ['Instructions', 'Implementation Agents', 'Review Agents']
+    assert names == ['Alerts', 'Instructions', 'Implementation Agents', 'Review Agents']
 
 
 def test_doctor_asks_the_questions_seed_with_a_qa_seat(bound, fake_trello, fakebin):
@@ -540,7 +540,7 @@ def test_doctor_creates_the_questions_card_with_a_qa_seat(bound, fake_trello, fa
     checks = by_name(doctor.run(bound.paths.repo, fix=True, online=True))
     assert checks['settings:questions'].status == doctor.OK
     cards = {c.name: c for c in bound.trello.settings_cards(bound.reload_config().settings_list).cards}
-    assert sorted(cards) == ['Implementation Agents', 'Instructions', 'Q&A Agents', 'Review Agents']
+    assert sorted(cards) == ['Alerts', 'Implementation Agents', 'Instructions', 'Q&A Agents', 'Review Agents']
     assert sorted(c.name for c in cards['Q&A Agents'].checklists) == ['claude', 'codex']
 
 
@@ -555,3 +555,24 @@ def test_qa_list_created_right_after_blocked(bound, fake_trello, fakebin):
     names = _open_list_names(fake_trello, bound.cfg.board_id)
     assert names[names.index("kk: Blocked") + 1] == "kk: Q&A"
     assert names[-1] != "kk: Q&A"
+
+
+def test_online_fixing_doctor_leaves_settings_cards_alone_without_seeds(bound, fake_trello, monkeypatch):
+    from kankan import boardsettings, settings_setup
+    settings_setup.ensure(bound, boardsettings.adapters_for(bound.paths), say=lambda text: None)
+    card = next(card for card in bound.trello.settings_cards(bound.cfg.settings_list).cards
+                if card.name == 'Implementation Agents')
+    checklist = next(checklist for checklist in card.checklists if checklist.name == 'codex')
+    extra = bound.trello.create_check_item(checklist.id, 'retired · high', False, 256, card_id=card.id)
+    target = Path.home() / '.config/kankan/agents.json'
+    data = json.loads(target.read_text())
+    del data['codex']['seed']
+    target.write_text(json.dumps(data))
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: False)
+
+    checks = by_name(doctor.settings_checks(bound, fix=True, online=True))
+
+    assert checks['settings'].status == doctor.MANUAL and 'codex' in checks['settings'].detail
+    assert checks['settings:implementation'].status == doctor.OK
+    current = next(checklist for checklist in bound.trello.card(card.id).checklists if checklist.name == 'codex')
+    assert extra.id in [item.id for item in current.items]

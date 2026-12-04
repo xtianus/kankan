@@ -110,6 +110,8 @@ class Launcher:
         self.known_answered: Optional[str] = None
         self.trust_warned: bool = False
         self.stop_after_task: bool = False
+        self.stop_error: Optional[str] = None  # the configuration error that made the launcher stop (alerts T§30.3)
+        self.seat_name: Optional[str] = seat
         self.idle_since: float = clock.monotonic()
         self.resume_label: Optional[str] = None
         self.last_screen: str = ""
@@ -223,6 +225,7 @@ class Launcher:
         main_wts = worktrees.main_checked_out(self.project.paths.repo, self.cfg.integration_branch)
         pids = {"launcher": os.getpid(), "supervisor": _supervisor_pid(), "sid": seats.pane_sid()}
         self.lease = self.acquire(pids)
+        self.seat_name = self.lease.seat  # kept after shutdown releases the lease (alerts T§30.3)
         self.project.reload_config()
         # A stale stop of a previous run is cleared before `starting` is published: a stop requested once the seat
         # shows `starting` must never be erased (`kankan seat stop <seat>` during startup).
@@ -527,7 +530,7 @@ class Launcher:
                 self.next_code_check = 0.0  # stuckseat T§1.3: new package data read by this process's old code?
             self.refresh_error = (err.status, err.message)
             if err.status == Status.CONFIG_ERROR:
-                self.stop_after_task = True  # as a configuration error in a tick: stop once the seat is idle
+                self.config_stop(err)  # as a configuration error in a tick: stop once the seat is idle
             return
         self.refresh_error = None
 
@@ -934,7 +937,7 @@ class Launcher:
         except KankanError as err:
             self.log("tick_failed", status=err.status.value, error=err.message)
             if err.status == Status.CONFIG_ERROR:
-                self.stop_after_task = True
+                self.config_stop(err)
                 return True
             if err.status == Status.NOT_OWNER:
                 return True
@@ -964,7 +967,8 @@ class Launcher:
         except KankanError as err:
             self.log("activation_failed", status=err.status.value, error=err.message)
             if err.status in (Status.CONFIG_ERROR, Status.NOT_OWNER):
-                self.stop_after_task = self.stop_after_task or err.status == Status.CONFIG_ERROR
+                if err.status == Status.CONFIG_ERROR:
+                    self.config_stop(err)
                 self.prepared = None
                 self.exit_now = True
             else:
@@ -1025,6 +1029,8 @@ class Launcher:
                 self.next_flush = now + self.cfg.poll_seconds  # retried at the tick's pace
                 return
             self.stop_after_task = True
+            if err.status == Status.CONFIG_ERROR:
+                self.config_stop(err)
             active = None
         if active is None:
             if stopping:
@@ -1590,7 +1596,7 @@ class Launcher:
             boardsettings.drain_actions(self.project)
         except KankanError as err:
             if err.status == Status.CONFIG_ERROR:
-                self.registry_lost()
+                self.registry_lost(err.message)
             else:
                 self.log("board_check_failed", error=err.message)
             return False
@@ -1646,7 +1652,14 @@ class Launcher:
                 return
         self.request_suspend("user_moved")
 
-    def registry_lost(self) -> None:
+    def config_stop(self, err: KankanError) -> None:
+        """Stop once the seat is idle because of a configuration error; the first one is the alert of the exit
+        (alerts T§30.3, ``launcher_stopped``)."""
+        self.stop_after_task = True
+        if self.stop_error is None:
+            self.stop_error = err.message
+
+    def registry_lost(self, problem: str = "") -> None:
         if self.stop_after_task:
             return
         self.stop_after_task = True
@@ -1657,6 +1670,9 @@ class Launcher:
                                                 f"registry-lost-{self.task['id']}")
             except KankanError as err:
                 self.log("comment_failed", error=err.message)
+        from kankan import alerts
+        alerts.post(self.project, "registry_lost", problem or messages.REGISTRY_LOST.format(seat=self.held_lease.seat),
+                    seat=self.held_lease.seat)
 
     # ------------------------------------------------------------------ waiting for a human
     def waiting_human(self, cls: Classification) -> None:
@@ -1753,18 +1769,38 @@ def poll_done(launcher: Launcher, kind: str) -> None:
 def main(agent_type: str, seat: Optional[str]) -> int:
     for sig in (signal.SIGINT, signal.SIGTSTP, signal.SIGQUIT):
         signal.signal(sig, signal.SIG_IGN)
+    from kankan import alerts
     project = Project.open(os.getcwd())
-    adapter = load_adapter(project.paths, agent_type)
-    kind = Launcher
-    if seat and seats.is_qa(seat):  # the Q&A router and the pool's members (qapool T§29.2)
-        from kankan.qa_launcher import QaLauncher
-        kind = QaLauncher
-    launcher = kind(project, adapter, Tmux(), agent_type, seat)
+    launcher: Optional[Launcher] = None
+    seat_name = seat
     try:
-        return launcher.run()
+        adapter = load_adapter(project.paths, agent_type)
+        kind = Launcher
+        if seat and seats.is_qa(seat):  # the Q&A router and the pool's members (qapool T§29.2)
+            from kankan.qa_launcher import QaLauncher
+            kind = QaLauncher
+        launcher = kind(project, adapter, Tmux(), agent_type, seat)
+        code = launcher.run()
     except KankanError as err:
         project.log("launcher_error", status=err.status.value, error=err.message)
         print(f"kankan launcher: {err.status.value}: {err.message}", flush=True)
         if (err.data or {}).get("qa_pool_refused"):
             return 0  # an expected refusal of the Q&A pool (stopping, a closed member): the supervisor ends too
-        return FATAL_EXIT if err.status in (Status.CONFIG_ERROR, Status.USAGE_ERROR) else 2
+        seat_name = _seat_of(launcher, seat)
+        if err.status in (Status.CONFIG_ERROR, Status.USAGE_ERROR):
+            alerts.post(project, "launcher_stopped", err.message, seat=seat_name)  # alerts T§30.3, A1
+            return FATAL_EXIT
+        if err.status != Status.NETWORK_ERROR:  # A2; a network error could not be posted anyway
+            alerts.post(project, "launcher_failed", err.message, seat=seat_name)
+        return 2
+    except Exception as err:
+        alerts.post(project, "launcher_failed", alerts.problem_of(err), seat=_seat_of(launcher, seat))
+        raise
+    if launcher.stop_error is not None:  # stopped by a configuration error caught in the loop (alerts T§30.3, A1)
+        alerts.post(project, "launcher_stopped", launcher.stop_error, seat=_seat_of(launcher, seat))
+    return code
+
+
+def _seat_of(launcher: Optional[Launcher], seat: Optional[str]) -> Optional[str]:
+    """The seat a launcher held (taken at start when none was given), else the one it was asked for."""
+    return (getattr(launcher, "seat_name", None) if launcher is not None else None) or seat

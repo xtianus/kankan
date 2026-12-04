@@ -5,7 +5,7 @@ from pathlib import Path
 import kankan
 
 READS = ("me", "member", "card_creator", "board_members", "board_admins", "board", "board_payload", "snapshot",
-         "closed_cards", "card_place", "card", "settings_cards", "attachments", "list_info", "comments",
+         "closed_cards", "card_place", "card", "card_with_comments", "settings_cards", "attachments", "list_info", "comments",
          "find_comment", "read_board", "read_card", "read_comments", "read_board_comments", "read_members", "read_me")
 CALL = re.compile(r"\b(?:trello|client)\.(" + "|".join(READS) + r")\b(?!_)")  # calls and bound methods
 def offenders():

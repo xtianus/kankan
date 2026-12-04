@@ -8,9 +8,10 @@ if TYPE_CHECKING:
 
 from kankan.boardreader import LIVE
 from kankan import boardconfig, boardsettings, cardsections, listnames, messages
-from kankan.adapters import adapter_types, combinations
+from kankan.adapters import Adapter, ModelEffort, adapter_types, combinations
 from kankan.config import file_lock, load_config, project_lock, save_config
 from kankan.errors import KankanError, Status
+from kankan.trello import CheckItem, Checklist
 
 
 def ensure(project: Project, adapters: dict[str, Any], *, say: Callable[[str], None]) -> list[str]:
@@ -67,23 +68,11 @@ def ensure(project: Project, adapters: dict[str, Any], *, say: Callable[[str], N
                     checklists = [c for c in card.checklists if c.name == agent_type]
                     if len(checklists) > 1:
                         continue
-                    new_checklist = not checklists
                     checklist = checklists[0] if checklists else project.trello.create_checklist(card.id, agent_type)
-                    allowed = {boardconfig.item_name(pair.name): pair for pair in combinations(adapter)}
-                    for item in checklist.items:
-                        if boardconfig.item_name(item.name) not in allowed:
-                            project.trello.delete_check_item(checklist.id, item.id, card_id=card.id)
-                    for index, pair in enumerate(combinations(adapter), 1):
-                        same_items = [i for i in checklist.items if boardconfig.item_name(i.name) == boardconfig.item_name(pair.name)]
-                        if not same_items:
-                            # Only a new checklist gets a seed/current tick. Existing invalid choices stay invalid.
-                            project.trello.create_check_item(checklist.id, pair.name,
-                                bool((new_checklist or creating) and values.get(agent_type) == pair), index * 1024,
-                                card_id=card.id)
-                        else:
-                            for item in same_items:
-                                if item.pos != index * 1024:
-                                    project.trello.move_check_item(card.id, item.id, index * 1024)
+                    for report in _sync_checklist(project, checklist, adapter, key, values.get(agent_type),
+                                                  creating=creating or not checklists):
+                        reports.append(report)
+                        say(report)
                 if created:
                     source = 'last valid board value' if recorded else 'seeds from ' + ', '.join(dict.fromkeys(
                         adapter.seed_sources.get(key, 'agents.json') for adapter in adapters.values()))
@@ -98,10 +87,11 @@ def ensure(project: Project, adapters: dict[str, Any], *, say: Callable[[str], N
                     state = boardconfig.load(project.paths)
                     state.construction.pop(key, None)
                     boardsettings._save(project, state)
-        card_report = ensure_instructions_card(project, adapter_types(project.paths), write=True)
-        if card_report:
-            reports.append(card_report)
-            say(card_report)
+        for card_report in (ensure_instructions_card(project, adapter_types(project.paths), write=True),
+                            ensure_alerts_card(project, write=True)):  # alerts T§30.4: `Alerts` ends up above
+            if card_report:
+                reports.append(card_report)
+                say(card_report)
         read = project.board.settings_cards(settings_list, LIVE)
         result = boardsettings.apply_read(project, read, adapters)
         boardsettings.ensure_list_members(project, read)
@@ -109,9 +99,61 @@ def ensure(project: Project, adapters: dict[str, Any], *, say: Callable[[str], N
     return reports
 
 
+def _sync_checklist(project: Project, checklist: Checklist, adapter: Adapter, role: str,
+                    current: ModelEffort | None, *, creating: bool) -> list[str]:
+    """Tick a replacement before deleting withdrawn ticks, so deletion can resume on the next run."""
+    pairs = combinations(adapter)
+    positions = {boardconfig.item_name(pair.name): index * 1024 for index, pair in enumerate(pairs, 1)}
+    by_name: dict[str, list[CheckItem]] = {}
+    for item in checklist.items:
+        by_name.setdefault(boardconfig.item_name(item.name), []).append(item)
+    obsolete = [item for name, items in by_name.items() if name not in positions for item in items]
+    withdrawn = [item for item in obsolete if item.state == 'complete']
+    kept = any(item.state == 'complete' for name, items in by_name.items() if name in positions for item in items)
+
+    reports = []
+    card_id = checklist.card_id
+    if withdrawn and not kept:
+        target = current
+        target_name = boardconfig.item_name(target.name) if target is not None else ''
+        use_seed = target_name not in positions
+        if use_seed:
+            seed = adapter.seed.get(role)
+            target = ModelEffort(**seed) if seed is not None else None
+            target_name = boardconfig.item_name(target.name) if target is not None else ''
+        if target is not None and target_name in positions:
+            matches = by_name.get(target_name)
+            if matches:
+                project.trello.tick_check_item(card_id, matches[0].id)
+            else:
+                item = project.trello.create_check_item(checklist.id, target.name, True, positions[target_name],
+                                                        card_id=card_id)
+                by_name[target_name] = [item]
+            template = messages.SETTINGS_RETICKED_SEED if use_seed else messages.SETTINGS_RETICKED
+            for item in withdrawn:
+                report = template.format(type=adapter.type, withdrawn=item.name, target=target.name,
+                                         path=adapter.seed_sources.get(role, 'agents.json'))
+                project.trello.comment_once(card_id, report, f'retick-{card_id}-{checklist.id}-{item.id}')
+                reports.append(report)
+
+    for item in obsolete:
+        project.trello.delete_check_item(checklist.id, item.id, card_id=card_id)
+    for index, pair in enumerate(pairs, 1):
+        pos = index * 1024
+        matches = by_name.get(boardconfig.item_name(pair.name))
+        if not matches:
+            project.trello.create_check_item(checklist.id, pair.name, creating and current == pair, pos,
+                                            card_id=card_id)
+        else:
+            for item in matches:
+                if item.pos != pos:
+                    project.trello.move_check_item(card_id, item.id, pos)
+    return reports
+
+
 def ensure_instructions_card(project: Project, agent_types: list[str], *, write: bool) -> Optional[str]:
-    """Create or update the `Instructions` card and keep it first in the list (card instructions T§23.6); with ``write``
-    false, only report.
+    """Create the `Instructions` card at the top of the list or update its description (card instructions T§23.6);
+    an existing card is never moved (alerts T§30.4). With ``write`` false, only report.
 
     Two or more such cards are left alone: the settings evaluation reports the duplicate."""
     list_id = project.cfg.settings_list
@@ -133,22 +175,38 @@ def ensure_instructions_card(project: Project, agent_types: list[str], *, write:
                           if c.name == cardsections.INSTRUCTIONS_TITLE), None))
         return messages.INSTRUCTIONS_CARD_CREATED
     card = cards[0]
-    outdated = cardsections.normalize_help(card.desc) != cardsections.normalize_help(text)
-    # agentlogin F§9: an open `Login` card stays above the `Instructions` card
-    misplaced = any(other.pos < card.pos for other in read.cards
-                    if other.id != card.id and not other.closed and other.name != messages.LOGIN_TITLE)
+    if cardsections.normalize_help(card.desc) == cardsections.normalize_help(text):
+        return None
     if not write:
-        return "; ".join([message for flag, message in ((outdated, messages.INSTRUCTIONS_CARD_OUTDATED),
-                          (misplaced, messages.INSTRUCTIONS_CARD_NOT_FIRST)) if flag]) or None
-    reports = []
-    if outdated:
-        project.trello.set_card_desc(card.id, text)
-        reports.append(messages.INSTRUCTIONS_CARD_UPDATED.format(types=", ".join(sorted(set(agent_types)))))
-    if misplaced:
-        above = [other.pos for other in read.cards if other.name == messages.LOGIN_TITLE and not other.closed]
-        project.trello.move_card(card.id, list_id, "top")
-        if above:  # back under the `Login` card, which stays first
-            login_card = next(c for c in read.cards if c.name == messages.LOGIN_TITLE and not c.closed)
-            project.trello.move_card(login_card.id, list_id, "top")
-        reports.append(messages.INSTRUCTIONS_CARD_MOVED)
-    return "; ".join(reports) or None
+        return messages.INSTRUCTIONS_CARD_OUTDATED
+    project.trello.set_card_desc(card.id, text)
+    return messages.INSTRUCTIONS_CARD_UPDATED.format(types=", ".join(sorted(set(agent_types))))
+
+
+def ensure_alerts_card(project: Project, *, write: bool) -> Optional[str]:
+    """Create the `Alerts` card at the top of the `kankan` list or rewrite its description (alerts T§30.4); never
+    moved. Two or more are left alone: the settings evaluation reports the duplicate. With ``write`` false, only
+    report."""
+    list_id = project.cfg.settings_list
+    if not list_id:
+        return None
+    read = project.board.settings_cards(list_id, LIVE)
+    if not read.list_available:
+        return None
+    cards = [card for card in read.cards if card.name == messages.ALERTS_TITLE and not card.closed]
+    if len(cards) > 1:
+        return None
+    if not cards:
+        if not write:
+            return messages.ALERTS_CARD_MISSING
+        project.trello._write_once(
+            lambda: project.trello.create_card(list_id, messages.ALERTS_TITLE, messages.ALERTS_DESC, pos="top"),
+            lambda: next((c for c in project.board.settings_cards(list_id, LIVE).cards
+                          if c.name == messages.ALERTS_TITLE and not c.closed), None))
+        return messages.ALERTS_CARD_CREATED
+    if cardsections.normalize_help(cards[0].desc) == cardsections.normalize_help(messages.ALERTS_DESC):
+        return None
+    if not write:
+        return messages.ALERTS_CARD_OUTDATED
+    project.trello.set_card_desc(cards[0].id, messages.ALERTS_DESC)
+    return messages.ALERTS_CARD_UPDATED

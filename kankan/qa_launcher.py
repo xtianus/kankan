@@ -314,7 +314,7 @@ class QaLauncher(Launcher):
             except KankanError as err:
                 self.log("tick_failed", status=err.status.value, error=err.message)
                 if err.status == Status.CONFIG_ERROR:
-                    self.stop_after_task = True
+                    self.config_stop(err)
                     return True
                 return err.status == Status.NOT_OWNER
             if task is None:

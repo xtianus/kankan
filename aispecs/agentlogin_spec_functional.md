@@ -155,8 +155,8 @@ Once implemented, this feature changes chapters 1–20 as follows.
 - **§16.1 User commands:** `kankan stop` also ends a login attempt; `status` as in [§8](#8-status-and-doctor).
 - **§18.3 Acceptance tests:** test 35 (known dialogs) is unchanged: harness prompts are not known dialogs.
 - **Board settings §21.2:** the name `Login` is reserved, like `Instructions`, and never an unknown setting; two open `Login` cards get `Error` on both, and kankan uses the upper one.
-- **Card instructions §23.6, "Keeping it current":** `doctor` moves the `Instructions` card back to the top of the `kankan` list when a card other than `Login` is above it; an open `Login` card stays above it, and `--no-fix` does not report it. **§23.9 test 8** adds: "a `Login` card above it stays there after `doctor`".
-- **Alerts §30:** a `Login` card replaces alerts A8 and A9 (see [§10](#10-changes-to-chapter-31)); with the alerts feature, the `Alerts` card and the `Login` card both stay where kankan created them, the newer above.
+- **Card instructions §23.6, "Keeping it current":** replaced by the alerts feature ([functional §30.8](spec_functional.md#308-changes-to-the-card-instructions-specification)): `doctor` never moves the `Instructions` card, so an open `Login` card above it stays there like any other card.
+- **Alerts §30:** a `Login` card replaces alerts A8 and A9 (see [§10](#10-changes-to-chapter-31)); the `Alerts` card and the `Login` card both stay where kankan created them, the newer above ([functional §30.2](spec_functional.md#302-the-alerts-card)).
 - **Notifications §3 item 4:** the `Login` card is among the cards kankan creates in the `kankan` list.
 
 ## 10. Changes to chapter 31

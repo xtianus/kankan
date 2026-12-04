@@ -160,6 +160,7 @@ class Config:
     login_probe_seconds: int = 20  # agentlogin T§5: a probe start of a type whose login check cannot confirm
     harness_ready_seconds: int = 30  # agentlogin T§7: a ready screen after a harness prompt that is a stop
     ready_settle_seconds: int = 10  # agentlogin T§13: ready time before the first write after a login restart
+    alert_min_interval_minutes: int = 5  # alerts T§30.5: the same alert at most once per interval; 0: no limit
     applied_list_prefix: str = ""  # the prefix used before a change to list_prefix
     list_prefix_update: Optional[ListPrefixUpdate] = None  # work to resume after an interrupted rename
 
@@ -205,6 +206,9 @@ class Config:
             value = getattr(cfg, key)
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 raise ValueError(f"{key} must be a positive integer")
+        value = cfg.alert_min_interval_minutes
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError("alert_min_interval_minutes must be an integer, 0 or more")
         for key in ("qa_prefix_warm", "qa_prefix_cold"):
             value = getattr(cfg, key)
             if not isinstance(value, str) or not value or any(ch.isspace() for ch in value):

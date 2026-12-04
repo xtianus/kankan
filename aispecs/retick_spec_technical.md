@@ -1,4 +1,4 @@
-# Re-ticking a withdrawn combination (not implemented) — technical specification
+# Re-ticking a withdrawn combination — technical specification
 
 **Companion:** [`retick_spec_functional.md`](retick_spec_functional.md) — what users observe. **Main specification:** [`spec_technical.md`](spec_technical.md); this file is consolidated into it only when the user asks. `F§n` below names section n of the companion file.
 

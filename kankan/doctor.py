@@ -481,6 +481,7 @@ def settings_checks(project: Project | SimpleNamespace, *, fix: bool, online: bo
         checks.append(Check("settings", MANUAL, err.message, "kankan doctor in a terminal, or set seeds in agents.json"))
         if err.status != Status.NEEDS_ACTION:
             return checks
+        fix = False  # Missing seeds leave settings-card synchronization and feedback read-only.
         adapters = boardsettings.adapters_for(paths)
     if board_project is not None:
         try:
@@ -491,6 +492,9 @@ def settings_checks(project: Project | SimpleNamespace, *, fix: bool, online: bo
                 report = settings_setup.ensure_instructions_card(board_project, adapter_types(paths), write=False)
                 if report:  # card instructions T§23.6
                     checks.append(Check("instructions-card", WARN, report, "kankan doctor (without --no-fix)"))
+                report = settings_setup.ensure_alerts_card(board_project, write=False)
+                if report:  # alerts T§30.4
+                    checks.append(Check("alerts-card", WARN, report, "kankan doctor (without --no-fix)"))
             from kankan import login, messages
             orphan = login.card_orphan(board_project)  # agentlogin F§8
             if orphan and fix:
