@@ -751,6 +751,10 @@ class TrelloClient:
     def move_check_item(self, card_id: str, item_id: str, pos: float) -> None:
         self._ok("PUT", f"/1/cards/{card_id}/checkItem/{item_id}", body={"pos": pos})
 
+    @_reports("card", card="card_id")
+    def tick_check_item(self, card_id: str, item_id: str) -> None:
+        self._ok("PUT", f"/1/cards/{card_id}/checkItem/{item_id}", body={"state": "complete"})
+
     @_reports("card_or_board", card="card_id")
     def delete_check_item(self, checklist_id: str, item_id: str, *, card_id: Optional[str] = None) -> None:
         status, _ = self._request("DELETE", f"/1/checklists/{checklist_id}/checkItems/{item_id}")
