@@ -123,6 +123,8 @@ SETTINGS_UNKNOWN = 'unknown setting `{name}`'
 SETTINGS_DUPLICATE = 'duplicate setting `{name}`'
 SETTINGS_HELP = 'Tick exactly one model · effort per agent checklist. Changes apply from the next task; invalid edits keep the last valid selection.'
 SETTINGS_CREATED = '{role}: {values} ({source}; change seeds in agents.json, or tick other items on the card)'
+SETTINGS_RETICKED = '{type}: `{withdrawn}` is no longer offered; ticked `{target}`, the value in force'
+SETTINGS_RETICKED_SEED = '{type}: `{withdrawn}` is no longer offered; ticked the seed `{target}` from {path}'
 SETTINGS_MISSING_LIST = 'The settings list is missing or archived; last valid settings stay in force. Run `kankan doctor`.'
 
 SEAT_IN_USE = 'seat {seat} is in use or unavailable'
