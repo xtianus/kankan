@@ -195,3 +195,56 @@ def test_work_launcher_ignores_a_changed_questions_pair(kproject, monkeypatch):
     atomic_write_json(kproject.paths.kankan_dir / 'board-settings.json', state.to_dict())
     launcher.settings_step()
     assert launcher.assignment_version_pair is not None and len(versions) == 1
+
+
+@pytest.mark.parametrize('replace_effective', [False, True])
+def test_doctor_retick_selects_agent_for_next_task(
+        git_repo, fake_trello, monkeypatch, agent_path, tmux_server, replace_effective):
+    from datetime import datetime, timedelta, timezone
+
+    from kankan import boardsettings, doctor, settings_setup
+
+    project = bind_project(git_repo, fake_trello, monkeypatch, poll_seconds=1, write_quiet_seconds=0)
+    adapters = boardsettings.adapters_for(project.paths)
+    settings_setup.ensure(project, adapters, say=lambda text: None)
+    card = next(card for card in project.trello.settings_cards(project.cfg.settings_list).cards
+                if card.name == 'Implementation Agents')
+
+    def settle():
+        fake_trello.state['cards'][card.id]['dateLastActivity'] = (
+            datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
+
+    settle()
+    boardsettings.apply_read(project, project.trello.settings_cards(project.cfg.settings_list), adapters)
+    _, log = start_agent(tmux_server, project, scenario={'steps': [{'sleep': .2}]})
+    assert wait_for(lambda: launcher_state(project, 'claude-1') == 'idle', timeout=25)
+    old = proc_info(project, 'claude-1')
+    if replace_effective:
+        atomic_write_json(project.paths.kankan_dir / 'agents.json', {'claude': {
+            'models': {'opus': {'efforts': ['high']}},
+            'seed': {role: {'model': 'opus', 'effort': 'high'} for role in ('implementation', 'review')},
+        }})
+    else:
+        checklist = next(checklist for checklist in card.checklists if checklist.name == 'claude')
+        with fake_trello.lock:
+            for item in fake_trello.state['checklists'][checklist.id]['checkItems']:
+                item['state'] = 'incomplete'
+            fake_trello.state['cards'][card.id]['dateLastActivity'] = fake_trello._now()
+        project.trello.create_check_item(checklist.id, 'retired · high', True, 256, card_id=card.id)
+
+    checks = doctor.settings_checks(project, fix=True, online=True)
+    assert any('no longer offered; ticked' in check.detail for check in checks)
+    settle()
+    doctor.settings_checks(project, fix=True, online=True)
+    task_card = fake_trello.add_card(project.reload_config().backlog, 'use the repaired model')
+    assert wait_for(lambda: load_state(project.paths, 'claude-1').task is not None, timeout=30)
+    task = load_state(project.paths, 'claude-1').task
+    assert task['card'] == task_card['id']
+    expected_model = 'opus' if replace_effective else 'sonnet'
+    assert task['model'] == expected_model
+    starts = [event for event in agent_events(log) if event['event'] == 'start']
+    assert len(starts) == (2 if replace_effective else 1)
+    assert starts[-1]['argv'][-4:] == ['--model', expected_model, '--effort', 'high']
+    new = proc_info(project, 'claude-1')
+    assert (new['agent']['pid'] != old['agent']['pid']) == replace_effective
+    assert new['launcher'] == old['launcher']

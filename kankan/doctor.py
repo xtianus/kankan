@@ -481,6 +481,7 @@ def settings_checks(project: Project | SimpleNamespace, *, fix: bool, online: bo
         checks.append(Check("settings", MANUAL, err.message, "kankan doctor in a terminal, or set seeds in agents.json"))
         if err.status != Status.NEEDS_ACTION:
             return checks
+        fix = False  # Missing seeds leave settings-card synchronization and feedback read-only.
         adapters = boardsettings.adapters_for(paths)
     if board_project is not None:
         try:
