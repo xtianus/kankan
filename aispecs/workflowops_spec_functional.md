@@ -158,7 +158,7 @@ Without a terminal, every needed phrase must be given with `--confirm`, quoted a
 | `kankan stop [--graceful] [--yes]` | Stops every instance and the dispatcher, disables autostart. |
 | `kankan start` | Starts again what the last `stop` stopped. |
 | `kankan instance recover <instance> [--kill]` | Recovers a stuck instance. |
-| `kankan status` | Per phase: its types with their running model version and maximum, its instances (state, card, cache), the waiting cards with their reason (`hold`, `no_description`, `invalid_headings`, `dependency`, `overlaps <shortLink>`, `type <type> busy`, `max reached`, `not verified`, `paused: login`); the setting cards with their effective values and errors; the login pause; the board version. |
+| `kankan status` | The dispatcher's state; per phase: its types with their running model version and maximum, its instances (state, card, cache), the waiting cards with their reason (`hold`, `no_description`, `invalid_headings`, `dependency`, `overlaps <shortLink>`, `type <type> busy`, `max reached`, `not verified`, `paused: login`); the setting cards with their effective values and errors; the login pause; the board version. |
 | `kankan claims` | The cards kankan records, with phase, holder, age and branch. |
 | `kankan resolve <shortLink> [--done]` | Manual resolution of a blocked merge. |
 | `kankan reconcile [--fix]` | [§5.1](#51-kankan-reconcile---fix). |
@@ -190,6 +190,26 @@ The installed version is the single line of `kankan/VERSION`; each commit changi
 7. Board reader: the dispatcher and three waiting instances read the board about once per `wait_poll_seconds`, not once each; a user's move is seen by a command at once; after kankan moves a card, no poll returns the former list; with the cache deleted, the agents keep working.
 8. `destroy` refuses with an instance running; a wrong phrase changes nothing; with the right phrases, kankan's lists are emptied and kept, `Resume` labels deleted, the registry block removed, the worktrees, refs and state removed, the branches, `kankan.tune` and credentials kept; an interrupted run is finished by the next one; a board bound to another clone is left alone with `remove local kankan state`.
 9. `kankan --version` works outside any project and on a version-1 board.
+
+**Ownership, concurrency and processes**
+
+10. 20 parallel attempts to take the same card: exactly one succeeds; two instances on different cards proceed in parallel; two instances deciding from the same stale board read: only one gets the card.
+11. Repeating a record change after an ambiguous failure recognizes kankan's own change; a conditional change does not modify a record replaced meanwhile; an `integrate` started before `instance recover` or `release --force` does not advance the integration branch.
+12. 10 parallel `kankan up` with the same configuration start no duplicate instance or worktree.
+13. `kill -9` of a launcher: the agent dies, the supervisor starts a new launcher that resumes the card; `kill -9` of supervisor and launcher: the dispatcher starts the instance again and the card is resumed; a surviving child process of the agent is ended before the worktree is reused; an alive but stuck instance is never recovered automatically; a command of a replaced session gets `not_owner`; a simulated reboot recovers everything.
+14. Two projects on the same server with instances of the same names do not interfere (distinct tmux sessions and state).
+15. A crash at every boundary of taking a card, `done`, `yield`, `block` and `integrate` leads to a consistent state and no card held twice.
+16. A Trello timeout on a move: no task given on the card, the move completed later, no duplicate comment.
+17. The `pre-push` hook blocks pushing `refs/agent-*` and the integration branch outside `integrate`.
+18. `airesumer.sh` finds the `ai-…` sessions and their agents and ignores `kankan-resolve-…` sessions.
+19. A user attached and typing postpones kankan's writes; a signal carrying an old task ID is ignored; `kankan adapter check` recognizes the states from saved screens and an override in `agents.json` changes the classification.
+
+**Destroy, further cases**
+
+20. A dirty worktree, a rebase in progress, an unreachable commit on a detached HEAD and an interrupted block snapshot each print their commands and need `discard uncommitted work`; ignored files alone are counted and ask nothing; a worktree whose directory was deleted but whose index holds a staged file needs the phrase too.
+21. A worktree root inside kankan's state directory with a user's directory under it: `destroy` refuses before any question; a symbolic link in kankan's state directory: refused, nothing followed.
+22. A card added, a configuration written or a ref added while the questions are open stops the run with nothing changed; a card moved out of kankan's lists during the deletion survives; a kankan hook in a global `core.hooksPath` survives; a `Resume hiring` label survives.
+23. Without a terminal, `destroy` refuses unless every needed phrase is given with `--confirm`; an unquoted phrase gives a `usage_error` whose message does not repeat the arguments.
 
 ## 11. Out of scope
 

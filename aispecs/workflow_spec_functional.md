@@ -135,7 +135,7 @@ While the analyst waits for the acceptance:
 - a **comment** by a board member is delivered to the analyst as a prompt, like any answer ([§14.3](#143-answers-through-comments)): the user can ask for changes; the analyst revises the specification, commits it and runs `kankan done --spec` again, which replaces the attachment of the same name;
 - **ticking `Functional spec accepted`** makes kankan prompt the analyst to go on. The analyst writes the technical specification and the implementation plan ([§6.3](#63-specification-files)), has them reviewed by teammates, commits them and runs `kankan done --technical <path> --plan <path>`. kankan attaches both files, comments a summary (the affected files it read, [§6.4](#64-affected-files)), and moves the card to the **bottom** of `Implementation`, leaving the user time to reorder it. The analyst instance becomes `idle`.
 
-`Skip review` is not awaited: the user may tick it at any time before the card reaches the review phase. Unticking `Functional spec accepted` after the technical work has started changes nothing. A tick made before the functional specification is attached counts only once it is attached: the analyst then goes on at once, without waiting.
+`Skip review` is not awaited: the user may tick it at any time before the card reaches the review phase. A card with unsatisfied dependencies waits after the acceptance ([§9.3](#93-dependencies)). Unticking `Functional spec accepted` after the technical work has started changes nothing. A tick made before the functional specification is attached counts only once it is attached: the analyst then goes on at once, without waiting.
 
 ### 6.3 Specification files
 
@@ -247,7 +247,7 @@ A card whose description is empty or only whitespace waits in any phase list, li
 
 ### 9.3 Dependencies
 
-A card depends on the Trello cards the user attached to it (Trello's "Attachment" with a card: a URL `https://trello.com/c/<shortLink>…`). A dependency is satisfied only when the attached card is in `Done` of the same board; a card in `Blocked` does not satisfy it. Dependencies hold a card back from `Implementation` dispatch only: its analysis goes on. An attached card that is deleted, unreadable, on another board or archived outside `Done`, or a cycle of dependencies, keeps the card waiting and is reported by `status` and `reconcile`. Question cards ignore dependencies. Attached cards are dependencies only when a board member other than kankan's account attached them; kankan itself never attaches cards.
+A card depends on the Trello cards the user attached to it (Trello's "Attachment" with a card: a URL `https://trello.com/c/<shortLink>…`). A dependency is satisfied only when the attached card is in `Done` of the same board; a card in `Blocked` does not satisfy it. **A dependent card gets no implementation plan before its dependencies are satisfied**, since the plan may have to change once the other card is done: its analysis goes as far as the acceptance of the functional specification; then, while a dependency is unsatisfied, kankan does not prompt the analyst for the technical specification and plan: the analyst instance releases the card (it becomes idle) and the card waits in `Analysis` with reason `dependency`. When every dependency is satisfied, an analyst takes the card again at the technical step, reading the thread and the accepted specification. A dependency the user attaches after the plan was written keeps the card from `Implementation` dispatch until satisfied; the plan is not redone unless the user moves the card back to `Analysis`. An attached card that is deleted, unreadable, on another board or archived outside `Done`, or a cycle of dependencies, keeps the card waiting and is reported by `status` and `reconcile`. Question cards ignore dependencies. Attached cards are dependencies only when a board member other than kankan's account attached them; kankan itself never attaches cards.
 
 ### 9.4 Unresolvable conflicts
 
@@ -406,7 +406,7 @@ A comment made before the expiry is answered by the same instance with its cache
 14. A user answer to a block is followed by later agents: a reviewer blocked by an objection, answered by a comment and the card moved to `Review`, does not block again for it.
 15. `HOLD` in each phase: not taken; when held, WIP commit and `yield`, the card stays in its list; `integrate` answers `on_hold`; `HOLD` after integration sends the card to `Done` with the revert comment.
 16. A card without a description waits with `no_description` in every phase list and is taken once written.
-17. A dependency waits for `Done`; an attached card in `Blocked` does not satisfy it; a missing attached card or a cycle is reported; the dependent card is analysed meanwhile.
+17. A dependency waits for `Done`; an attached card in `Blocked` does not satisfy it; a missing attached card or a cycle is reported; the dependent card gets its functional specification accepted, then waits in `Analysis` with reason `dependency` and no plan, the analyst idle; once the other card is in `Done`, an analyst writes the technical specification and plan.
 18. A user moving a held card from `Implementation` to `Analysis`: WIP commit and `yield`, the card is analysed again; to `Done`: closed without integration; archived: it leaves the workflow and frees its files.
 19. A question whose user removes the `question` label: the agent hands off with a summary, kankan removes the label and `Question done` and moves the card to the bottom of `Analysis`; the analyst treats the summary as the specification. A question asking for a report file: the agent commits it and `done` sends the card to review as a task.
 20. An answer longer than 16 384 characters is posted as numbered parts; a crash after any part completes it without duplicates; a card moved between two parts receives no further part.
@@ -450,10 +450,10 @@ The card asking for this specification (`rmIOM21J`) was refined through three ro
 | The implementer label binds the exact type; it is removed only when the card comes back and the type no longer serves the phase | Q24 |
 | Card instruction targets add `<phase>`, `<harness>-<family>-<effort>` and `<phase>-<harness>` | Q18, Q29 |
 | Boards carry a board version; `kankan migrate` converts them; `init` is unchanged | Q19, Q30 |
-| Merge-request cards enter `Implementation` without analysis and overlap nothing | default (asked on the card) |
-| An expired login pauses the whole project, as the `agentlogin` feature does | default (asked on the card) |
+| Merge-request cards enter `Implementation` without analysis and overlap nothing | default, asked on the card |
+| An expired login pauses the whole project, as the `agentlogin` feature does, although the card's "excluding stalled" suggests only that harness stops | default, asked on the card |
 | The ask label is renamed `Answer needed`, so that it differs from the `question` label | default |
 | Agent commands for the new steps: `done --spec`, `done --technical --plan`, `question`, `changes`, `tests-failed` | default |
-| Dependencies hold a card only from implementation; analysis goes on | default |
+| A dependent card waits after its functional specification is accepted and gets its technical specification and plan only once its dependencies are in `Done` | user, during the writing |
 | The integrator uses `block`, never `ask` | default |
 | A per-project dispatcher process watches the board and starts instances on demand, since no instance may be running when a card arrives | default |
