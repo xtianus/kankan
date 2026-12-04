@@ -60,13 +60,17 @@ MERGE_REQUEST_DESC = (
 PUSH_FAILED = "kankan: the integration is done locally but `git push origin {main}` failed: {error}"
 
 BLOCKED = ("kankan: {seat} blocked this card: {reason}\nConflicting files: {files}\n"
-           "To resolve: kankan resolve {short}")
+           "To resolve: kankan resolve {short}\n{overrule}")
+BLOCK_OVERRULE_DRAG = ("To overrule: comment your decision on this card, then drag it to an `Implemented` list "
+                       "(or run `kankan resolve {short} --done`).")
+BLOCK_OVERRULE_MERGE = ("To overrule: comment your decision on this card, then finish the merge and run "
+                        "`kankan resolve {short} --done`.")
 RESOLVE_HELP = ("Card {short} is blocked in {path}.\nFiles still in conflict:\n{files}\n"
                 "Steps: edit the files, `git add` them, `git commit`, then run `kankan resolve {short} --done` "
                 "in the project clone.")
 RESOLVE_NOTHING = ("Card {short} was blocked without a merge in progress: there is nothing to merge. "
                    "`kankan resolve {short} --done` sends it back for review; moving it to the Backlog has it "
-                   "reimplemented.")
+                   "reimplemented. To overrule the block, comment your decision on the card first: the next reviewer reads it.")
 RESOLVED = "kankan: the block of {short} was resolved; the card goes back to review."
 
 USER_MOVED_YIELD = "kankan: {seat} stopped working on this card because it was moved, archived or deleted; the work is on `{branch}`."
@@ -540,3 +544,52 @@ DESTROY_REPORT_KEPT_HOOK_SHARED = ("kankan's pre-push hook {path} (a shared hook
                                    "it)")
 DESTROY_INTEGRATION_HOOK_NOTE_SHARED = ("note: kankan's pre-push hook {path} is in a shared hooks directory and is kept; "
                                         "it may refuse these pushes")
+
+# ---------------------------------------------------------------- login pause and the `Login` card (agentlogin F§4–F§6)
+LOGIN_TITLE = "Login"
+LOGIN_PAUSED = ("kankan: {type} is logged out on `{host}`; agents paused. Reply `{command}` to sign in from here.")
+LOGIN_LINK_CLAUDE = ("kankan: open this link and sign in with the account for {type}: {url} If the page shows a code, "
+                     "reply here with `code: <the code>`. This attempt ends at {ends}.")
+LOGIN_LINK_DEVICE = ("kankan: open {url}, sign in with the account for {type} and enter the code `{code}`. Nothing to "
+                     "reply here. The code expires at {ends}.")
+LOGIN_ATTEMPT_OK = "kankan: {type} is logged in."
+LOGIN_ATTEMPT_FAILED = "kankan: {type}'s login failed: `{line}`. Reply `login {type}` to try again."
+LOGIN_ATTEMPT_EXPIRED = "kankan: the sign-in link has expired. Reply `login {type}` for a new one."
+LOGIN_NOT_ADMIN = "kankan: only board admins can sign in the agents."
+LOGIN_NO_ATTEMPT = "kankan: no sign-in waits for a code; reply `login <type>` to start one."
+LOGIN_WHICH_TYPE = "kankan: which agent type? Reply with one of: {choices}."
+LOGIN_NOT_NEEDED = "kankan: {type} {reason}; nothing to sign in."
+LOGIN_NOT_CONFIGURED = "is not an agent type of this project"
+LOGIN_NOT_OUT = "is logged in"
+LOGIN_NO_COMMAND = "kankan: {type} has no login command configured; sign in from a terminal of `{host}`."
+LOGIN_CODE_SENT = "kankan: code sent to the sign-in of {type}."
+LOGIN_REFUSED_AGAIN = ("kankan: {type} refused its login again right after signing in; reply `login {type}` to sign in "
+                       "again, or `resume` to retry with the current login.")
+LOGIN_RESUMED = "kankan: every agent type is logged in again; agents resumed."
+LOGIN_EXPIRING = ("kankan: {type}'s login on `{host}` expires in {left}. Reply `{command}` to renew it now; nothing is "
+                  "paused until it expires.")
+LOGIN_DESC_OUT = ("Agents paused: {type} is logged out on `{host}` since {since}. No card is started until every agent "
+                  "type is logged in.")
+LOGIN_DESC_EXPIRING = "Nothing is paused: {type}'s login on `{host}` expires in {left} (seen {seen})."
+LOGIN_DESC_WAITING = "Tasks waiting:"
+LOGIN_DESC_NONE_WAITING = "No task waits."
+LOGIN_DESC_HOW = "How to sign in {type}:"
+LOGIN_DESC_BOARD = ("- from the board: reply `{command}` on this card; kankan answers with a sign-in link (board admins "
+                    "only; whoever opens the link chooses the account, so on a board readable by people you do not "
+                    "trust, sign in from a terminal);")
+LOGIN_DESC_TERMINAL = ("- in a terminal of `{host}`: `{login}`, or `/login` in an agent's session "
+                       "(`tmux attach -t {session}`).")
+LOGIN_DESC_END = "This card is maintained by kankan: it is archived after the login; edits to it are overwritten."
+LOGIN_CARD_ORPHAN = "a `Login` card is open with no logged-out agent type and no login warning"
+LOGIN_CARD_ARCHIVED = "`Login` card archived: no agent type is logged out"
+
+# ---------------------------------------------------------------- harness prompts (agentlogin F§7)
+HARNESS_QUESTION = ("kankan: {seat}'s agent stopped after {cli} blocked an operation that it asks to confirm, answering "
+                    "by itself after a countdown:\n```\n{excerpt}\n```\nReply with instructions for continuing, or "
+                    "inspect and answer a new prompt in the live terminal (`tmux attach -t {session}`).")
+HARNESS_CLI = {"claude": "Claude Code", "codex": "Codex"}
+STATUS_PAUSED = "paused: login needed ({types})"
+STATUS_LOGIN_ATTEMPT = "login attempt running ({type}, ends {ends})"
+STATUS_LOGGED_OUT = "logged out since {since}"
+STATUS_WAITING_LOGIN = "waiting for login"
+STATUS_LOGIN_EXPIRES = "login expires in {left} (seen {seen})"

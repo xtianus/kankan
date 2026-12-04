@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from kankan.project import Project
 
 from kankan.boardreader import LIVE
-from kankan import boardconfig, boardsettings, cardsections, messages
+from kankan import boardconfig, boardsettings, cardsections, listnames, messages
 from kankan.adapters import adapter_types, combinations
 from kankan.config import file_lock, load_config, project_lock, save_config
 from kankan.errors import KankanError, Status
@@ -25,8 +25,9 @@ def ensure(project: Project, adapters: dict[str, Any], *, say: Callable[[str], N
             project.trello.unarchive_list(existing.id)
         elif existing is None:
             # An interrupted create is adopted by name before making another object.
-            matches = [lst for lst in snap.lists.values() if lst.name == 'kankan' and not lst.closed]
-            ident = matches[0].id if matches else project.trello.create_list(cfg.board_id, 'kankan').id
+            match = listnames.find_for_adoption(cfg, snap.lists.values(), 'kankan')
+            ident = match.id if match else project.trello.create_list(
+                cfg.board_id, cfg.list_prefix + 'kankan', exclude=snap.lists.keys()).id
             with project_lock(project.paths):
                 fresh = load_config(project.paths)
                 fresh.settings_list = ident
@@ -133,7 +134,9 @@ def ensure_instructions_card(project: Project, agent_types: list[str], *, write:
         return messages.INSTRUCTIONS_CARD_CREATED
     card = cards[0]
     outdated = cardsections.normalize_help(card.desc) != cardsections.normalize_help(text)
-    misplaced = any(other.pos < card.pos for other in read.cards if other.id != card.id and not other.closed)
+    # agentlogin F§9: an open `Login` card stays above the `Instructions` card
+    misplaced = any(other.pos < card.pos for other in read.cards
+                    if other.id != card.id and not other.closed and other.name != messages.LOGIN_TITLE)
     if not write:
         return "; ".join([message for flag, message in ((outdated, messages.INSTRUCTIONS_CARD_OUTDATED),
                           (misplaced, messages.INSTRUCTIONS_CARD_NOT_FIRST)) if flag]) or None
@@ -142,6 +145,10 @@ def ensure_instructions_card(project: Project, agent_types: list[str], *, write:
         project.trello.set_card_desc(card.id, text)
         reports.append(messages.INSTRUCTIONS_CARD_UPDATED.format(types=", ".join(sorted(set(agent_types)))))
     if misplaced:
+        above = [other.pos for other in read.cards if other.name == messages.LOGIN_TITLE and not other.closed]
         project.trello.move_card(card.id, list_id, "top")
+        if above:  # back under the `Login` card, which stays first
+            login_card = next(c for c in read.cards if c.name == messages.LOGIN_TITLE and not c.closed)
+            project.trello.move_card(login_card.id, list_id, "top")
         reports.append(messages.INSTRUCTIONS_CARD_MOVED)
     return "; ".join(reports) or None

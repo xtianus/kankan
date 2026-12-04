@@ -45,10 +45,15 @@ class AgentContext:
         return self.state.task
 
 
-def context(cwd: Optional[Union[str, Path]] = None) -> AgentContext:
+def context(cwd: Optional[Union[str, Path]] = None, *, hold: bool = True) -> AgentContext:
+    """The agent command's context; with ``hold``, the command waits while the project is in the login pause
+    (agentlogin T§13), so its signal and card updates come after the pause (``task`` does not wait)."""
     seat, session, _ = AgentEnv.from_environ(cwd)
     _check_code(cwd, seat, session)
     project = Project.open(cwd or os.getcwd())
+    if hold:
+        from kankan import login
+        login.wait_while_paused(project.paths)
     seat_value = verify_owner(project, seat, session)
     lease = Lease(seat=seat, type=seat_type(seat), session=session, seat_oid=seat_value.oid, fd=-1)
     return AgentContext(project, seat, session, load_state(project.paths, seat), lease)
@@ -262,10 +267,13 @@ def task(ctx: AgentContext) -> dict[str, Any]:
     if card is None or card.closed:
         raise KankanError(Status.INELIGIBLE, "the card was deleted or archived")
     inputs = attachments.for_task(ctx.project, card, still_held=lambda: _hold(ctx, phases))
-    extra = {}
-    if current["kind"] == "impl":
+    extra: dict[str, Any] = {}
+    if current["kind"] in ("impl", "review"):
+        # comments for reviewers T§1: review tasks get the thread too; handoff stays an implementation field
         thread = ctx.project.board.thread(card.id, LIVE)
-        extra = {"comments": _thread(ctx.project, thread), "handoff": _handoff(ctx.project, value.meta, thread)}
+        extra["comments"] = _thread(ctx.project, thread)
+        if current["kind"] == "impl":
+            extra["handoff"] = _handoff(ctx.project, value.meta, thread)
     parsed = cardsections.parse(card.desc, adapter_types(ctx.project.paths))
     if current["kind"] in ("impl", "review"):
         # card instructions T§23.4: the seat's sections, or the problems of a description broken during the task

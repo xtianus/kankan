@@ -478,14 +478,19 @@ def test_qa_list_missing_added_or_manual(bound, fake_trello, fakebin):
     check = _qa_check(bound, fix=True)
     assert check.status == doctor.FIXED
     cfg = bound.reload_config()
-    assert fake_trello.state["lists"][cfg.qa_list]["name"] == "Q&A"
+    assert fake_trello.state["lists"][cfg.qa_list]["name"] == "kk: Q&A"
     assert _qa_check(bound, fix=True).status == doctor.OK
 
 
 def test_qa_list_adopts_existing_named_list(bound, fake_trello, fakebin):
     existing = fake_trello.add_list(bound.cfg.board_id, "Q&A")
+    checks = by_name(doctor.run(bound.paths.repo, fix=False, online=True))
+    assert checks["list-prefix"].status == doctor.MANUAL
+    assert fake_trello.state["lists"][bound.cfg.backlog]["name"] == "Backlog"
+    assert existing["name"] == "Q&A"
     assert _qa_check(bound, fix=True).status == doctor.FIXED
     assert bound.reload_config().qa_list == existing["id"]
+    assert existing["name"] == "kk: Q&A"
 
 
 def test_qa_list_archived_unarchived_and_deleted_recreated(bound, fake_trello, fakebin):
@@ -499,7 +504,7 @@ def test_qa_list_archived_unarchived_and_deleted_recreated(bound, fake_trello, f
     del fake_trello.state["lists"][ident]
     assert _qa_check(bound, fix=True).status == doctor.FIXED
     new = bound.reload_config().qa_list
-    assert new != ident and fake_trello.state["lists"][new]["name"] == "Q&A"
+    assert new != ident and fake_trello.state["lists"][new]["name"] == "kk: Q&A"
 
 
 def test_lists_check_ignores_qa_list(bound, fake_trello, fakebin):
@@ -548,5 +553,5 @@ def test_qa_list_created_right_after_blocked(bound, fake_trello, fakebin):
     fake_trello.add_list(bound.cfg.board_id, "Ideas")
     assert _qa_check(bound, fix=True).status == doctor.FIXED
     names = _open_list_names(fake_trello, bound.cfg.board_id)
-    assert names[names.index("Blocked") + 1] == "Q&A"
-    assert names[-1] != "Q&A"
+    assert names[names.index("kk: Blocked") + 1] == "kk: Q&A"
+    assert names[-1] != "kk: Q&A"

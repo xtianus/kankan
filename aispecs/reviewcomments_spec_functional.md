@@ -1,4 +1,4 @@
-# Comments for reviewers (not implemented) — functional specification
+# Comments for reviewers — functional specification
 
 **Companion:** [`reviewcomments_spec_technical.md`](reviewcomments_spec_technical.md) — how kankan implements it. **Main specification:** [`spec_functional.md`](spec_functional.md); this file is consolidated into it only when the user asks.
 

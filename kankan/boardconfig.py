@@ -115,6 +115,8 @@ class Evaluation:
 # board settings T§21.2: the reserved help card of the ``kankan`` list and its pseudo-key
 from kankan.cardsections import INSTRUCTIONS_TITLE  # noqa: E402
 INSTRUCTIONS_KEY = "instructions"
+LOGIN_TITLE = "Login"  # agentlogin F§9: the `Login` card is reserved, never a setting
+LOGIN_KEY = "login"
 
 
 def roles(paths: Paths) -> tuple[str, ...]:
@@ -272,11 +274,12 @@ def evaluate(cards: SettingsRead, state: SettingsState, schema: dict[str, Settin
     unknown: dict[Any, Any]
     groups, unknown, unsettled, unsettled_names = {}, {}, set(), set()
     help_cards = []
+    reserved: dict[str, list[Any]] = {INSTRUCTIONS_KEY: [], LOGIN_KEY: []}
     for card in cards.cards:
         if card.closed:
             continue
-        if card.name == INSTRUCTIONS_TITLE:  # board settings T§21.2: the help card is never a setting
-            help_cards.append(card)
+        if card.name in (INSTRUCTIONS_TITLE, LOGIN_TITLE):  # board settings T§21.2: the help card is never a setting
+            reserved[INSTRUCTIONS_KEY if card.name == INSTRUCTIONS_TITLE else LOGIN_KEY].append(card)
             timestamp = activity(card.last_activity)
             if timestamp is None or (date-timestamp).total_seconds() < 10:
                 unsettled_names.add(card.name)
@@ -365,11 +368,14 @@ def evaluate(cards: SettingsRead, state: SettingsState, schema: dict[str, Settin
         if not problems and isinstance(new, dict):
             state.cards.setdefault(card.id, {})['probes'] = {name: probe for name, probe in previous_probes.items() if name in new and probe.get('pair') == encode(new[name])}
         card_error(card, key, problems, fp, revision, feedback)
-    if (help_cards or INSTRUCTIONS_KEY in state.settings) and INSTRUCTIONS_TITLE not in unsettled_names:
-        record = state.settings.setdefault(INSTRUCTIONS_KEY, {})
+    for reserved_key, reserved_title in ((INSTRUCTIONS_KEY, INSTRUCTIONS_TITLE), (LOGIN_KEY, LOGIN_TITLE)):
+        help_cards = reserved[reserved_key]
+        if not (help_cards or reserved_key in state.settings) or reserved_title in unsettled_names:
+            continue
+        record = state.settings.setdefault(reserved_key, {})
         # An empty group is recorded too, so a card renamed away and back is evaluated again.
         help_fp = fingerprint(sorted(c.id for c in help_cards)) if help_cards else None
-        stale_role = any(state.cards.get(c.id, {}).get('key') != INSTRUCTIONS_KEY for c in help_cards)
+        stale_role = any(state.cards.get(c.id, {}).get('key') != reserved_key for c in help_cards)
         if not help_cards:
             record.update(fingerprint=None, invalid=False)
         elif record.get('fingerprint') != help_fp or stale_role:
@@ -377,8 +383,8 @@ def evaluate(cards: SettingsRead, state: SettingsState, schema: dict[str, Settin
             record.update(fingerprint=help_fp, revision=revision, invalid=len(help_cards) > 1)
             for help_card in help_cards:
                 state.cards.setdefault(help_card.id, {})['probes'] = {}
-                problems = [messages.SETTINGS_DUPLICATE.format(name=INSTRUCTIONS_TITLE)] if len(help_cards) > 1 else []
-                card_error(help_card, INSTRUCTIONS_KEY, problems, help_fp, revision)
+                problems = [messages.SETTINGS_DUPLICATE.format(name=reserved_title)] if len(help_cards) > 1 else []
+                card_error(help_card, reserved_key, problems, help_fp, revision)
     for name, matches in unknown.items():
         if name in unsettled_names:
             continue

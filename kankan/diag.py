@@ -6,10 +6,10 @@ import re
 import time
 from datetime import datetime
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, AbstractSet, Any, Collection, Dict, List
+from typing import TYPE_CHECKING, AbstractSet, Any, Collection, Dict, List, Optional
 
 from kankan.boardreader import LIVE
-from kankan import boardconfig, boardsettings, cardsections, cardsections_feedback, clock, messages, modelcheck, qapool, seats, workflow
+from kankan import boardconfig, boardsettings, cardsections, cardsections_feedback, clock, listnames, messages, modelcheck, qapool, seats, workflow
 from kankan.adapters import ModelEffort, adapter_types
 from kankan.config import qa_list_open
 from kankan.seatstate import load_state
@@ -80,7 +80,18 @@ def status(project: Project) -> dict[str, Any]:
             row['model_checks'] = settings[role]['checks']
     settings_list = cfg.settings_list
     available = settings_list is not None and settings_list in snap.lists and not snap.lists[settings_list].closed
+    from kankan import login
+    login_state = login.status_lines(project)
+    for row in seat_rows:  # agentlogin F§8
+        if row["type"] in login_state["logged_out"]:
+            row["login"] = messages.STATUS_LOGGED_OUT.format(since=login.human(login_state["logged_out"][row["type"]]))
+        elif login_state["paused"]:
+            row["login"] = messages.STATUS_WAITING_LOGIN
+        elif row["type"] in login_state["expiring"]:
+            warning = login_state["expiring"][row["type"]]
+            row["login"] = messages.STATUS_LOGIN_EXPIRES.format(left=warning["left"], seen=login.human(warning["seen_at"]))
     return {"seats": seat_rows, "waiting": waiting, "qa": _qa_status(project, seat_rows, snap, refs, reasons),
+            "login": login_state,
             "branches": branch_divergence(project), 'settings': settings,
             'settings_warning': None if available else messages.SETTINGS_MISSING_LIST,
             'settings_errors': [{'card_id': ident, 'name': record.get('key'), 'structural': record.get('structural', []),
@@ -173,7 +184,13 @@ def branch_divergence(project: Project | SimpleNamespace) -> dict[str, Any]:
 
 
 def status_text(data: dict[str, Any]) -> str:
-    lines = ["Seats:"]
+    lines = []
+    login_state = data.get("login") or {}
+    if login_state.get("paused"):
+        lines.append(messages.STATUS_PAUSED.format(types=", ".join(login_state["paused"])))
+    for name, ends in (login_state.get("attempts") or {}).items():
+        lines.append(messages.STATUS_LOGIN_ATTEMPT.format(type=name, ends=ends))
+    lines.append("Seats:")
     if not data["seats"]:
         lines.append("  (none)")
     for row in data["seats"]:
@@ -185,7 +202,8 @@ def status_text(data: dict[str, Any]) -> str:
         stop = " (stop requested)" if row["stop_requested"] else ""
         if row.get("removing"):
             stop += f" removing ({row['removing']})"
-        lines.append(f"  {row['seat']:<10} {row['liveness']:<11} {row['launcher_state']:<13} {task_text}{stop}")
+        login_text = f" {row['login']}" if row.get("login") else ""
+        lines.append(f"  {row['seat']:<10} {row['liveness']:<11} {row['launcher_state']:<13} {task_text}{stop}{login_text}")
         if row.get("remove_error"):
             lines.append(f"    {messages.STATUS_REMOVE_ERROR.format(error=row['remove_error'], seat=row['seat'])}")
     branches = data.get("branches") or {}
@@ -273,6 +291,11 @@ class Issue:
 SEAT_LIST_RE = re.compile(r"^([a-z]+-[0-9]+) · (In Progress|Implemented|Review)$")
 
 
+def seat_list_match(cfg: Optional[Config], name: str) -> Optional[re.Match[str]]:
+    """Match a seat list's name with any known prefix (``listnames.base_names``)."""
+    return next((m for base in listnames.base_names(cfg, name) if (m := SEAT_LIST_RE.match(base))), None)
+
+
 def stranded_lists(cfg: Config, snap: Snapshot) -> dict[str, str]:
     """Open seat lists (registered, or named like one: takeover T§25.2) by list id, with their seat name."""
     result = {}
@@ -281,7 +304,7 @@ def stranded_lists(cfg: Config, snap: Snapshot) -> dict[str, str]:
         if lst is not None and not lst.closed:
             result[list_id] = seat
     for lst in snap.lists.values():
-        match = SEAT_LIST_RE.match(lst.name)
+        match = seat_list_match(cfg, lst.name)
         if match and not lst.closed and lst.id not in result:
             result[lst.id] = match.group(1)
     return result

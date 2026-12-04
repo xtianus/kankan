@@ -16,8 +16,8 @@ from typing import Any, Dict, List, NoReturn, Optional, Set, Tuple
 
 from kankan.boardconfig import CheckRequest
 from kankan.boardreader import LIVE, max_age
-from kankan import boardconfig, boardsettings, cards, cardsections_feedback, clock, labels, messages, model_catalog, modelcheck, procutil, seats, workflow
-from kankan.adapters import Adapter, Classification, ModelEffort, classify, load_adapter, start_command
+from kankan import boardconfig, boardsettings, cards, cardsections_feedback, clock, labels, login, messages, model_catalog, modelcheck, notify, procutil, seats, workflow
+from kankan.adapters import Adapter, Classification, ModelEffort, classify, expiring, harness_excerpt, load_adapter, start_command, tail
 from kankan.config import Config, check_lists, check_registry
 from kankan.errors import KankanError, Status
 from kankan.modelcheck import CheckResult
@@ -27,7 +27,10 @@ from kankan.seatstate import SeatState, load_state, update_state
 from kankan.tmux import Tmux, session_name
 from kankan.trello import Snapshot
 
-STATES = ("starting", "idle", "working", "waiting_human", "limited", "suspending", "closing", "stopping")
+STATES = ("starting", "idle", "working", "waiting_human", "limited", "suspending", "closing", "stopping", "logged_out")
+FROZEN_STATES = ("working", "suspending", "waiting_human", "closing", "limited", "qa_waiting")  # agentlogin T§13 "Freeze"
+PAUSE_TIMERS = ("ready_since", "unknown_since", "waiting_since", "closing_since", "working_since", "idle_since",
+                "start_deadline", "settle_ready")
 
 
 def _screen_poll() -> float:
@@ -104,6 +107,18 @@ class Launcher:
         self.exit_now: bool = False
         self.refresh_error: Optional[tuple[Status, str]] = None
         self.recorded_checks: dict[Any, Any] = {}
+        # the login pause (T§31.11, agentlogin T§3, T§13)
+        self.coordinator: Optional[login.Coordinator] = None
+        self.login_check: Optional[login.Check] = None
+        self.login_in_until: float = 0.0  # a passing login check: a logged-out screen counts as unknown until then
+        self.pause_since: Optional[float] = None
+        self.pause_types: Set[str] = set()
+        self.login_restarting: bool = False
+        self.resend: bool = False  # the pending prompt is sent again to an active task (no revalidation)
+        self.settle_required: bool = False
+        self.settle_ready: Optional[float] = None
+        self.next_expiring_note: float = 0.0
+        self.harness: Optional[Dict[str, Any]] = None  # agentlogin T§7: the harness prompt seen during this task
 
     # ------------------------------------------------------------------ helpers
     @property
@@ -148,6 +163,17 @@ class Launcher:
 
     def can_write(self, cls: Classification, queue: bool = False) -> bool:
         ready = cls.state == "ready" or (queue and self.adapter.queue_while_working and cls.state == "working")
+        if ready and self.settle_required:  # agentlogin T§13: the first write after a login restart
+            now = clock.monotonic()
+            if cls.state != "ready":
+                self.settle_ready = None
+                return False
+            self.settle_ready = self.settle_ready or now
+            if now - self.settle_ready < self.cfg.ready_settle_seconds:
+                return False
+            self.settle_required, self.settle_ready = False, None
+        elif self.settle_required:
+            self.settle_ready = None
         return ready and self.quiet()
 
     def paste(self, text: str) -> None:
@@ -253,8 +279,9 @@ class Launcher:
 
     def own_children(self) -> Set[int]:
         objects = [self.agent, *(p.process for p in self.versions.values()), *(p.process for p in self.catalogs.values()),
-                   *(p.process for _, p in self.probes.values())]
-        return {p.pid for p in objects if p is not None} | modelcheck.poll_retired()
+                   *(p.process for _, p in self.probes.values()), self.login_check.process if self.login_check else None]
+        return {p.pid for p in objects if p is not None} | modelcheck.poll_retired() \
+            | (self.coordinator.children() if self.coordinator else set())
 
     def own_roles(self) -> Tuple[str, ...]:
         """The board-settings roles whose pairs this seat runs; the others never start a check or a restart."""
@@ -440,6 +467,7 @@ class Launcher:
                 self.agent_ready()
                 self.restart = None
                 self.after_restart_ready(cls)
+                self.login_restarting = False
                 return True
             return False
         if agent.poll() is None:
@@ -447,7 +475,11 @@ class Launcher:
                 if self.can_write(cls):
                     self.paste(self.adapter.exit_command)
                     restart.update(phase='wait_exit', deadline=now+self.adapter.exit_timeout_seconds)
-                return False
+                    return False
+                if not restart.get('force'):
+                    return False
+                # agentlogin T§5: a screen that is not ready gets no exit command; the agent is terminated
+                restart.update(phase='wait_exit', deadline=now)
             if now >= restart.get('deadline', now+1):
                 sig = signal.SIGKILL if restart['phase'] == 'term' else signal.SIGTERM
                 if procutil.alive(restart['pid'], restart['start']):
@@ -479,7 +511,17 @@ class Launcher:
         return False
 
     def after_restart_ready(self, cls: Classification) -> None:
-        """The replacement agent is ready (hook): activate the prepared task."""
+        """The replacement agent is ready (hook): activate the prepared task; after a login restart, send the held
+        task's prompt again once the screen has settled (agentlogin T§5)."""
+        if self.login_restarting:
+            self.prepared = None
+            if self.task is not None:
+                self.pending_writes = [messages.PROMPT]
+                self.resend = True
+                self.settle_required, self.settle_ready = True, None
+            return
+        if login.paused(self.project.paths):
+            return  # agentlogin T§3: the claimed task is activated by idle() after the pause
         self.activate(cls)  # a transient failure keeps self.prepared; idle() retries it
 
     def trust_allowed(self) -> bool:
@@ -515,7 +557,15 @@ class Launcher:
     def shutdown(self) -> None:
         for pending in [*self.versions.values(), *self.catalogs.values(), *(pending for _, pending in self.probes.values())]:
             pending.cancel()
+        if self.login_check is not None:
+            self.login_check.cancel()
+        if self.coordinator is not None:
+            self.coordinator.cancel()
         if self.lease is not None:
+            try:
+                self.thaw()  # a frozen agent must receive the termination below (agentlogin T§13)
+            except Exception:  # noqa: BLE001 - shutdown must release the seat flock
+                pass
             # Stop and failed-start paths obey the same descendant invariant as a completed restart.
             pid = self.agent.pid if self.agent is not None else 0
             started = procutil.start_time(pid) if pid else 0
@@ -579,6 +629,9 @@ class Launcher:
             self.release_on_stop(self.prepared)
             return True
         cls = self.screen() if self.agent is not None or self.state != 'starting' else Classification('unknown')
+        cls, held = self.login_step(cls)
+        if held is not None:
+            return held
         dialog = self.answer_dialogs(cls)
         if self.state == "starting":
             if self.restart:
@@ -594,6 +647,8 @@ class Launcher:
             return (self.stop_requested() or self.drained()) and not self.task
         if self.state == "idle":
             return self.idle(cls)
+        if self.state == "logged_out":
+            return False
         self.periodic_board_check()
         if self.state in ("working", "suspending"):
             self.working(cls)
@@ -735,6 +790,7 @@ class Launcher:
         self.ready_since = None
         self.unknown_since = None
         self.inactivity_reported = False
+        self.harness = None
         self.pending_writes = [self.adapter.new_conversation, messages.PROMPT]
         self.flush_assignment(cls)
 
@@ -747,7 +803,7 @@ class Launcher:
             return
         stopping = self.stop_requested()
         try:
-            active = None if stopping else self.refresh_assignment(self.held_task)
+            active = None if stopping else (self.held_task if self.resend else self.refresh_assignment(self.held_task))
         except KankanError as err:
             self.log('assignment_recheck_failed', error=err.message)
             if err.status not in (Status.CONFIG_ERROR, Status.NOT_OWNER):
@@ -766,6 +822,7 @@ class Launcher:
             update_state(self.project.paths, self.held_lease.seat, cancel)
             self.pending_writes = []
             self.task = None
+            self.resend = False
             self.state = 'idle'
             self.next_tick = 0.0
             return
@@ -773,6 +830,7 @@ class Launcher:
         text = self.pending_writes.pop(0)
         self.paste(text)
         if not self.pending_writes:
+            self.resend = False
             self.set_state("working")
             self.working_since = clock.monotonic()
         else:
@@ -802,6 +860,7 @@ class Launcher:
         sig = self.take_signal()
         if sig is not None:
             self.log("signal_received", kind=sig["kind"])
+            self.harness_passed()
             if sig["kind"] in ("ask", "fail"):
                 self.set_state("waiting_human")
                 self.waiting_since = clock.monotonic()
@@ -816,6 +875,8 @@ class Launcher:
                 self.clear_suspend_request()
                 self.set_state("suspending")
                 self.ready_since = None
+            return
+        if self.harness_step(cls):
             return
         self.check_inactivity(cls)
 
@@ -872,6 +933,230 @@ class Launcher:
                 state.suspend_requested = {"task_id": task_id, "reason": reason}
         update_state(self.project.paths, self.held_lease.seat, mark)
         self.log("suspend_requested", reason=reason)
+
+    # ------------------------------------------------------------------ harness prompts (agentlogin T§7)
+    def harness_step(self, cls: Classification) -> bool:
+        """A harness prompt opens an episode (no write while it shows); a ready screen without a signal for
+        ``harness_ready_seconds`` afterwards is a stop: the effects of ``ask``. True while the prompt shows."""
+        now = clock.monotonic()
+        if cls.state == "harness_prompt":
+            op, excerpt = harness_excerpt(self.adapter, self.last_screen)
+            if self.harness is None or self.harness.get("excerpt") != excerpt:
+                self.harness = {"op": op, "excerpt": excerpt, "seen_at": time.time(), "ready_since": None}
+                self.log("harness_prompt", card=self.task["card"] if self.task else None, op=op, excerpt=excerpt)
+            self.harness["ready_since"] = None
+            return True
+        if self.harness is None or not self.task:
+            return False
+        if cls.state != "ready":
+            self.harness["ready_since"] = None
+            return False
+        self.harness["ready_since"] = self.harness["ready_since"] or now
+        if now - self.harness["ready_since"] >= self.cfg.harness_ready_seconds:
+            episode, self.harness = self.harness, None
+            try:
+                self.harness_question(episode)
+            except KankanError as err:
+                self.log("harness_question_failed", error=err.message)
+            return True
+        return False
+
+    def harness_passed(self) -> None:
+        if self.harness is not None:
+            self.log("harness_prompt_passed", op=self.harness.get("op"))
+            self.harness = None
+
+    def harness_text(self, episode: Dict[str, Any]) -> str:
+        excerpt = (episode.get("excerpt") or "").replace("`", "'")[-1500:]
+        return messages.HARNESS_QUESTION.format(seat=self.held_lease.seat, cli=messages.HARNESS_CLI.get(self.type, self.type),
+                                                excerpt=excerpt, session=self.session or session_name(
+                                                    "ai-", self.project.paths.project, self.held_lease.seat))
+
+    def harness_question(self, episode: Dict[str, Any]) -> None:
+        """The effects of ``ask`` (functional §13.2): ``Question``, the comment, ``waiting_human`` with the comment
+        cursor at the comment, so the user's reply is forwarded as instructions."""
+        task, seat = self.held_task, self.held_lease.seat
+        card_id = task["card"]
+        self.project.trello.add_label(card_id, self.cfg.label_question)
+        mention = notify.mention(self.project, card_id)
+        text = self.harness_text(episode) + (f" {mention}" if mention else "")
+        comment = self.project.trello.comment_once(card_id, text, f"harness-{task['id']}-{int(episode['seen_at'])}")
+
+        def record(state: SeatState) -> None:
+            state.label_causes.setdefault(card_id, {})[self.cfg.label_question] = {"cause": "ask", "at": clock.iso(clock.now())}
+            state.comment_cursor[card_id] = comment.date or comment.id
+        update_state(self.project.paths, seat, record)
+        self.log("harness_question", card=card_id, op=episode.get("op"))
+        self.set_state("waiting_human")
+        self.waiting_since = clock.monotonic()
+        self.waiting_saw_ready = True
+
+    # ------------------------------------------------------------------ the login pause (T§31.11, agentlogin T§3, T§13)
+    def login_step(self, cls: Classification) -> Tuple[Classification, Optional[bool]]:
+        """Login duties of every pass: the coordinator, the advance warning, a logged-out screen, and the pause. Returns
+        the classification to go on with, and the step's result while the launcher holds (None: go on)."""
+        paths = self.project.paths
+        if self.coordinator is None:
+            self.coordinator = login.Coordinator(self.project, self.tmux, self.log)
+        self.coordinator.step()
+        now = clock.monotonic()
+        if self.last_screen and now >= self.next_expiring_note:
+            left = expiring(self.adapter, self.last_screen, self.cfg.tail_lines)
+            if left:
+                self.next_expiring_note = now + 60
+                login.note_expiring(paths, self.type, left)
+        if cls.state == "logged_out":
+            cls = self.confirm_logged_out(cls)
+        data = login.load(paths)
+        out = login.paused(paths, data)
+        if out:
+            if self.pause_since is None:
+                self.pause_begin(cls)
+            self.pause_types |= set(out)
+            # an agent starts during the pause (no write but its startup dialogs); it claims nothing
+            if self.state == "starting":
+                return cls, None
+            return cls, self.pause_exit()
+        if self.pause_since is not None:
+            self.pause_end(data)
+            return cls, False  # the next pass starts with the resumed state
+        if self.state == "logged_out":  # the record was cleared without this launcher seeing the pause
+            self.pause_types = {self.type}
+            self.pause_since = now
+            self.pause_end(data)
+            return cls, False
+        return cls, None
+
+    def confirm_logged_out(self, cls: Classification) -> Classification:
+        """T§31.11 "Confirmation": the login check confirms a logged-out screen without blocking; while it runs, or
+        when it says logged in, the screen counts as unknown (no write)."""
+        if self.state == "logged_out":
+            return cls
+        own = (login.load(self.project.paths).get("types") or {}).get(self.type) or {}
+        if not own.get("since"):
+            now = clock.monotonic()
+            if now < self.login_in_until:
+                return self.without_login_words()
+            if self.adapter.login_check_confirms and self.adapter.login_check:
+                if self.login_check is None:
+                    self.login_check = login.Check(list(self.adapter.login_check))
+                result = self.login_check.poll()
+                if result is None:
+                    return Classification("unknown")
+                self.login_check = None
+                if result == "in":
+                    self.log("login_pattern_unconfirmed", pattern=cls.pattern, excerpt=tail(self.last_screen, 15))
+                    self.login_in_until = now + self.cfg.login_poll_minutes * 60
+                    return self.without_login_words()
+        if own.get("since") and self.state == "starting":
+            self.start_deadline = None
+            return cls
+        card = self.task["card"] if self.task else (self.prepared or {}).get("card")
+        login.mark_out(self.project, self.type, self.held_lease.seat, card, excerpt=tail(self.last_screen, 15),
+                       pattern=cls.pattern, login_files=self.adapter.login_files)
+        if self.state == "starting":
+            self.start_deadline = None  # T§31.11 "startup": no failed start while logged out
+        else:
+            self.prev_state = self.state if self.state != "limited" else self.prev_state
+            self.set_state("logged_out")
+        return cls
+
+    def without_login_words(self) -> Classification:
+        """The screen classified without the ``logged_out`` group: login words the login check contradicts leave the
+        other rules to apply (functional §31.8, agentlogin T§13)."""
+        import dataclasses
+        return classify(dataclasses.replace(self.adapter, logged_out=[]), self.last_screen, self.cfg.tail_lines, clock.now())
+
+    def pause_exit(self) -> bool:
+        """agentlogin F§3: operator controls go on during the pause; a seat holding nothing honours a stop or a
+        graceful removal (hook)."""
+        if self.task or self.prepared or self.pending_writes:
+            return False
+        if self.stop_requested():
+            self.log("stop_honoured")
+            return True
+        if self.drained():
+            self.log("seat_drained")
+            return True
+        return False
+
+    def pause_begin(self, cls: Classification) -> None:
+        """agentlogin T§13 "Freeze": a seat holding work whose own screen is not logged out stops its agent's tree."""
+        self.pause_since = clock.monotonic()
+        self.log("login_pause_entered", state=self.state)
+        if self.agent is None or self.agent.poll() is not None or cls.state == "logged_out" \
+                or self.state not in FROZEN_STATES or not self.task:
+            return
+        targets = procutil.agent_tree(self.agent.pid, procutil.start_time(self.agent.pid),
+                                      keep=self.adapter.restart_keep, own=self.own_children() - {self.agent.pid})
+        update_state(self.project.paths, self.held_lease.seat,
+                     lambda state: setattr(state, "login_frozen", [[pid, start] for pid, start in targets]))
+        procutil._signal_all([pid for pid, _ in targets], signal.SIGSTOP)
+        self.log("agent_frozen", pids=[pid for pid, _ in targets])
+
+    def thaw(self) -> None:
+        frozen = load_state(self.project.paths, self.held_lease.seat).login_frozen
+        if not frozen:
+            return
+        procutil._signal_all([pid for pid, start in frozen if procutil.alive(pid, start)], signal.SIGCONT)
+        update_state(self.project.paths, self.held_lease.seat, lambda state: setattr(state, "login_frozen", None))
+        self.log("agent_thawed", pids=[pid for pid, _ in frozen])
+
+    def pause_end(self, data: Dict[str, Any]) -> None:
+        """After the final recovery: wake the agent, move the timers past the pause, and restart the agents of the
+        types that were logged out (agentlogin T§5)."""
+        since = self.pause_since or clock.monotonic()
+        delta = clock.monotonic() - since
+        self.thaw()
+        for name in PAUSE_TIMERS:
+            value = getattr(self, name, None)
+            if isinstance(value, float):
+                setattr(self, name, value + delta)
+        types = self.pause_types | set((data.get("last_pause") or {}).get("types") or [])
+        self.pause_since, self.pause_types = None, set()
+        self.log("login_pause_ended", seconds=round(delta, 1), restart=self.type in types)
+        if self.type in types:
+            self.restart_after_login()
+        elif self.state == "logged_out":
+            self.set_state(self.prev_state or "idle")
+
+    def restart_after_login(self) -> None:
+        if self.state == "starting":
+            if self.restart is None and self.agent is not None:
+                agent = self.agent
+                procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=seats.KILL_GRACE,
+                                              keep=self.adapter.restart_keep, own=self.own_children())
+                agent.poll()
+                self.agent = None  # startup_step starts it again with its pair
+            self.start_deadline = None
+            return
+        if self.agent is None or self.running_pair is None:
+            return
+        if not self.adapter.login_restart:
+            if self.task is not None and self.state in ("working", "suspending", "logged_out"):
+                self.pending_writes, self.resend = [messages.PROMPT], True
+                self.set_state("idle")
+            elif self.state == "logged_out":
+                self.set_state(self.prev_state or "idle")
+            return
+        self.login_restart()
+
+    def login_restart(self) -> None:
+        """A planned restart with the running pair (hook): the held task's prompt follows (``after_restart_ready``)."""
+        pair = self.running_pair
+        if pair is None:
+            return
+        prepared: Dict[str, Any] = {"model": pair.model, "effort": pair.effort}
+        if self.task is not None:
+            from kankan.refstore import card_ref
+            value = self.project.refs.read(card_ref(self.task["card"]))
+            if value is not None:
+                prepared.update(card=self.task["card"], ref_oid=value.oid)
+        self.login_restarting = True
+        self.log("login_restart", card=self.task["card"] if self.task else None)
+        self.begin_restart(prepared)
+        if self.restart is not None:
+            self.restart["force"] = True
 
     # ------------------------------------------------------------------ board checks while busy
     def periodic_board_check(self) -> None:

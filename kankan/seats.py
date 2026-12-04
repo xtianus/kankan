@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union, cast
 
 from kankan.boardreader import LIVE
-from kankan import clock, faults, gitutil, procutil
+from kankan import clock, faults, gitutil, listnames, procutil
 from kankan.config import SeatConfig, atomic_write_json, project_lock, read_json, save_config
 from kankan.errors import KankanError, Status
 from kankan.refstore import CARD_PREFIX, Create, RefValue, Update, seat_ref, validate_seat
@@ -339,7 +339,6 @@ def ensure_created(project: Project, seat: str, agent_type: str) -> SeatConfig:
     with project_lock(project.paths):
         cfg = project.reload_config()
         existing = cfg.seats.get(seat)
-        snap_lists = None
         if existing is not None and existing.removing and not _lists_open(project, existing):
             # seat T§27.5: lists archived by a removal are never re-created, nor its entry rewritten without its flag
             raise KankanError(Status.USAGE_ERROR, messages.SEAT_START_REMOVING.format(seat=seat))
@@ -347,9 +346,19 @@ def ensure_created(project: Project, seat: str, agent_type: str) -> SeatConfig:
             snap_lists = project.board.snapshot(LIVE).lists
             ids = {}
             for attr, suffix in LIST_SUFFIXES:
-                name = list_name(seat, suffix)
-                matches = sorted((l for l in snap_lists.values() if l.name == name and not l.closed), key=lambda l: l.pos)
-                ids[attr] = matches[0].id if matches else project.trello.create_list(cfg.board_id, name).id
+                base = list_name(seat, suffix)
+                desired = cfg.list_prefix + base
+                current = snap_lists.get(getattr(existing, attr)) if existing else None
+                if current is not None and not current.closed:
+                    ids[attr] = current.id
+                    continue
+                match = listnames.find_for_adoption(cfg, snap_lists.values(), base)
+                if match is None:
+                    ids[attr] = project.trello.create_list(cfg.board_id, desired, exclude=snap_lists.keys()).id
+                else:
+                    if match.name != desired:
+                        project.trello.rename_list(match.id, desired)
+                    ids[attr] = match.id
             faults.point("after_seat_lists")
             existing = SeatConfig(type=agent_type, **ids)
             cfg.seats[seat] = existing

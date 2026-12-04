@@ -91,6 +91,20 @@ class Adapter:
     stale_seeds: dict[str, dict[str, str]] = field(default_factory=dict)
     # how the prompt cache's expiry is known (qapool T§29.2): exact with a reporter, or estimated from the last turn's end
     prompt_cache: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_PROMPT_CACHE))
+    # Logged-out agents (T§31.11) and the login pause (agentlogin T§4, T§13)
+    logged_out: List[str] = field(default_factory=list)
+    logged_out_layout: List[str] = field(default_factory=list)  # all must match too, unless the login check confirms
+    login_expiring: List[str] = field(default_factory=list)
+    login_check_confirms: bool = True
+    login_command: List[str] = field(default_factory=list)
+    login_url: str = ""
+    login_user_code: str = ""
+    login_code_prompt: str = ""
+    login_files: List[str] = field(default_factory=list)
+    login_restart: bool = True
+    # Harness prompts (agentlogin T§7): every pattern must match; ``harness_operation`` extracts the group ``op``
+    harness_prompt: List[str] = field(default_factory=list)
+    harness_operation: str = ""
 
     if TYPE_CHECKING:
         # A model version probe attaches this observation only after it has finished.
@@ -99,7 +113,7 @@ class Adapter:
 
 @dataclass
 class Classification:
-    state: str  # known, limit, working, ready, trust, unknown
+    state: str  # known, harness_prompt, trust, limit, working, logged_out, ready, unknown
     pattern: Optional[str] = None
     answer: Optional[List[str]] = None
     resume_at: Optional[datetime] = None
@@ -245,12 +259,36 @@ def load_adapter(paths: Paths | None, agent_type: str, *, read_only: bool = Fals
         _check_prompt_cache(adapter)
         if not _name(adapter.exit_command):
             raise ValueError("invalid exit command")
-        for group in (adapter.ready, adapter.working, adapter.limit, adapter.limit_reset, adapter.trust, adapter.restart_keep):
+        _check_login(adapter)
+        for group in (adapter.ready, adapter.working, adapter.limit, adapter.limit_reset, adapter.trust, adapter.restart_keep,
+                      adapter.logged_out, adapter.logged_out_layout, adapter.login_expiring, adapter.harness_prompt):
             for pattern in group:
+                _compile(pattern)
+        for pattern in (adapter.login_url, adapter.login_user_code, adapter.login_code_prompt, adapter.harness_operation):
+            if pattern:
                 _compile(pattern)
         return adapter
     except (TypeError, ValueError, KeyError) as err:
         raise KankanError(Status.CONFIG_ERROR, f"invalid adapter for {agent_type}: {err}")
+
+
+def _check_login(adapter: Adapter) -> None:
+    """The login and harness keys (agentlogin T§4, T§7): string lists, strings and booleans of the right shape."""
+    for key in ("logged_out", "logged_out_layout", "login_expiring", "login_command", "login_files", "harness_prompt"):
+        value = getattr(adapter, key)
+        if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+            raise ValueError(f"{key} must be a list of non-empty strings")
+    for key in ("login_url", "login_user_code", "login_code_prompt", "harness_operation"):
+        if not isinstance(getattr(adapter, key), str):
+            raise ValueError(f"{key} must be a string")
+    for key in ("login_check_confirms", "login_restart"):
+        if not isinstance(getattr(adapter, key), bool):
+            raise ValueError(f"{key} must be true or false")
+    if adapter.login_user_code and "(?P<code>" not in adapter.login_user_code:
+        raise ValueError("login_user_code must have a group named code")
+    if adapter.harness_operation and "(?P<op>" not in adapter.harness_operation:
+        raise ValueError("harness_operation must have a group named op")
+    _template(adapter.login_command, set())
 
 
 def _check_prompt_cache(adapter: Adapter) -> None:
@@ -307,6 +345,8 @@ def classify(adapter: Adapter, screen: str, tail_lines: int = 30, now: Optional[
         hits = [p for p in patterns if _compile(p).search(text)]
         if patterns and ((dialog.get("all") and len(hits) == len(patterns)) or (not dialog.get("all") and hits)):
             return Classification("known", dialog.get("name") or hits[0], list(dialog.get("answer") or []))
+    if adapter.harness_prompt and all(_compile(p).search(text) for p in adapter.harness_prompt):
+        return Classification("harness_prompt", adapter.harness_prompt[0])  # agentlogin T§7: before limits
     pattern = _first(adapter.trust, text)
     if pattern:
         return Classification("trust", pattern, list(adapter.trust_answer))
@@ -324,10 +364,47 @@ def classify(adapter: Adapter, screen: str, tail_lines: int = 30, now: Optional[
     pattern = _first(adapter.working, text)
     if pattern:
         return Classification("working", pattern)
+    pattern = _logged_out(adapter, text)
+    if pattern:
+        return Classification("logged_out", pattern)
     pattern = _first(adapter.ready, text)
     if pattern:
         return Classification("ready", pattern)
     return Classification("unknown")
+
+
+def _logged_out(adapter: Adapter, text: str) -> Optional[str]:
+    """A ``logged_out`` pattern (T§31.11). For a type whose login check cannot confirm a logout, the match counts only on
+    its standalone authentication dialog: every ``logged_out_layout`` pattern matches and the normal prompt does not."""
+    pattern = _first(adapter.logged_out, text)
+    if pattern is None or adapter.login_check_confirms:
+        return pattern
+    if not adapter.logged_out_layout or not all(_compile(p).search(text) for p in adapter.logged_out_layout):
+        return None
+    return None if _first(adapter.ready, text) else pattern
+
+
+def expiring(adapter: Adapter, screen: str, tail_lines: int = 30) -> Optional[str]:
+    """The time left of an advance login warning (T§31.11 "Advance warning"), never part of the classification."""
+    text = tail(screen, tail_lines)
+    for pattern in adapter.login_expiring:
+        match = _compile(pattern).search(text)
+        if match:
+            return (match.groupdict().get("left") or match.group(0)).strip()
+    return None
+
+
+def harness_excerpt(adapter: Adapter, screen: str, lines: int = 15) -> tuple[str, str]:
+    """A harness prompt's operation line and excerpt (agentlogin T§7): at most ``lines`` lines, the countdown removed
+    so two captures of one prompt compare equal."""
+    rows = [row for row in tail(screen, 30).split("\n") if not re.search(r"automatically block this request", row, re.I)]
+    excerpt = "\n".join(rows[-lines:]).strip("\n")
+    op = ""
+    if adapter.harness_operation:
+        match = _compile(adapter.harness_operation).search(excerpt)
+        if match:
+            op = match.group("op").strip()
+    return op, excerpt
 
 
 _DURATION = re.compile(r"(\d+)\s*(weeks?|w|days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b", re.I)

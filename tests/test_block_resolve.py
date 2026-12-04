@@ -2,7 +2,7 @@ import os
 
 import pytest
 
-from kankan import faults, integrate, seats, workflow
+from kankan import agentcmds, cards, diag, faults, integrate, seats, workflow
 from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
 from kankan.seatstate import load_state
@@ -132,5 +132,82 @@ def test_block_without_merge(kproject, fake_trello, monkeypatch):
     assert fake.card_list(card["id"]) == project.cfg.blocked
     data, message = integrate.resolve(project, card["shortLink"], False)
     assert "nothing to merge" in message
+    assert "comment your decision on the card first" in message  # comments for reviewers F§4
     integrate.resolve(project, card["shortLink"], True)
     assert project.refs.read(card_ref(card["id"])).meta["phase"] == "implemented"
+
+
+# ---------------------------------------------------------------- comments for reviewers (reviewcomments F§3, F§4, F§7)
+def block_comment(fake, card):
+    return next(c for c in fake.card_comments(card["id"]) if "blocked this card" in c)
+
+
+def test_block_comment_overrule_line_without_merge(kproject, fake_trello, monkeypatch):
+    card, codex, ctx = review_setup(kproject, fake_trello, monkeypatch)
+    integrate.block(ctx, "design objection")
+    text = block_comment(fake_trello, card)
+    short = card["shortLink"]
+    assert f"To resolve: kankan resolve {short}\nTo overrule: comment your decision" in text
+    assert "drag it to an `Implemented` list" in text and f"`kankan resolve {short} --done`" in text
+
+
+def test_block_comment_overrule_line_with_merge(conflicted):
+    project, fake, card, codex, ctx = conflicted
+    integrate.block(ctx, "conflict in shared.txt")
+    text = block_comment(fake, card)
+    assert "To overrule: comment your decision on this card, then finish the merge" in text
+    assert "drag" not in text
+
+
+def overruled_review(project, fake, card, codex, monkeypatch):
+    """The reviewer claims the card again; returns its task data."""
+    task = workflow.tick(project, codex)
+    assert task["kind"] == "review" and task["card"] == card["id"], task
+    assert fake.card_list(card["id"]) == project.cfg.seats[codex.seat].review
+    return agentcmds.task(agent_ctx(project, codex, monkeypatch))
+
+
+def assert_thread_has_answer(data):
+    texts = [(c["role"], c["text"]) for c in data["comments"]]
+    blocked = next(i for i, (role, text) in enumerate(texts) if role == "kankan" and "blocked this card" in text)
+    assert ("user", "Accepted as specified. Integrate.") in texts[blocked + 1:]
+    assert all("spam" not in text for _, text in texts)  # people outside the board are omitted
+    assert "handoff" not in data
+
+
+def blocked_and_answered(project, fake, monkeypatch):
+    card, codex, ctx = review_setup(project, fake, monkeypatch)
+    integrate.block(ctx, "design objection")
+    fake.user_comment(card["id"], "Accepted as specified. Integrate.")
+    outsider = fake.add_member("outsider")
+    fake.user_comment(card["id"], "spam", outsider["id"])
+    return card, codex
+
+
+def test_blocked_card_dragged_to_implemented_is_reviewed_with_answer(kproject, fake_trello, monkeypatch):
+    project, fake = kproject, fake_trello
+    card, codex = blocked_and_answered(project, fake, monkeypatch)
+    target = project.cfg.seats[codex.seat].implemented  # another seat's list than the implementer's
+    fake.user_move(card["id"], target)
+    cards.converge(project, codex)
+    assert fake.card_list(card["id"]) == target  # the user's move is never undone
+    assert not [i for i in diag.reconcile(project) if i.kind == "phase_list_mismatch"]
+    assert [i.subject for i in diag.reconcile(project) if i.kind == "phase_list_mismatch"] == [card["id"]]
+    assert_thread_has_answer(overruled_review(project, fake, card, codex, monkeypatch))
+
+
+def test_blocked_card_resolved_done_is_reviewed_with_answer(kproject, fake_trello, monkeypatch):
+    project, fake = kproject, fake_trello
+    card, codex = blocked_and_answered(project, fake, monkeypatch)
+    integrate.resolve(project, card["shortLink"], True)
+    assert_thread_has_answer(overruled_review(project, fake, card, codex, monkeypatch))
+
+
+def test_blocked_merge_dragged_before_finishing_is_not_claimed(conflicted):
+    project, fake, card, codex, ctx = conflicted
+    integrate.block(ctx, "conflict in shared.txt")
+    fake.user_move(card["id"], project.cfg.seats["claude-1"].implemented)
+    task = workflow.tick(project, codex)
+    assert task is None or task["card"] != card["id"]
+    assert any("merge not completed" in c for c in fake.card_comments(card["id"]))
+    assert project.refs.read(card_ref(card["id"])).meta["phase"] == "parked"

@@ -260,6 +260,9 @@ def stop_all(project: Project, *, graceful: bool = False, confirm: Callable[[str
                                                   "`kankan stop --graceful` to wait, or `kankan stop` to quit them now"})
     if pool and not report["interrupted"]:
         _remove_members(project, report)
+    if not report["interrupted"]:
+        from kankan import login
+        report["sessions_closed"] += login.kill_sessions(tmux, project.paths)  # agentlogin T§4: attempts and probes
     final = inventory(project, tmux)
     report["stopped"] = [seat for seat in inv.alive if final.liveness.get(seat) in ("dead", "free")]
     if not report["interrupted"]:

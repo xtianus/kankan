@@ -35,6 +35,7 @@ class SeatState:
     notes: Dict[str, str] = field(default_factory=dict)
     turn_ended_at: Optional[float] = None  # Q&A pool: wall time of the agent's last turn end (qapool T§29.3)
     qa_offer: dict[str, Any] | None = None  # Q&A pool: the card the router offers this seat (qapool T§29.4)
+    login_frozen: list[list[Any]] | None = None  # agentlogin T§13: [pid, start] of the agent tree stopped by the pause
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "SeatState":

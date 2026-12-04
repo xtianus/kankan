@@ -41,7 +41,7 @@ Checked on 2026-11-08 with `kankan up` against a fake Trello board, a scratch re
 
 - Claude Code 2.1.319: `claude auth status` prints a JSON object with `"loggedIn": true` and exits 0 when logged in, without starting a session.
 - Codex CLI 0.167.0: `codex login status` prints `Logged in using ChatGPT` and exits 0 when logged in.
-- The logged-out exit codes were not observed; doctor treats any non-zero exit as a warning, never as a blocking error.
+- Logged out (observed on 2026-12-03 with Claude Code 2.1.335 and codex-cli 0.173.0, see [Logged-out and expired login screens](#logged-out-and-expired-login-screens-2026-12-03)): `claude auth status` prints `"loggedIn": false` and exits 1; `codex login status` prints `Not logged in` and exits 1. Both checks read only the local credentials and never ask the server: a rejected or expired token still reports logged in until the CLI itself discards it. Doctor treats any non-zero exit as a warning, never as a blocking error.
 
 ## Codex runs commands outside the agent's environment
 
@@ -49,7 +49,7 @@ Observed on 2026-11-09 with codex-cli 0.167.0, in the first live run: `codex` ha
 
 ## Full-access mode
 
-Observed in the live run of 2026-11-09: Codex 0.167.0 with its default sandbox ran `kankan task --json` without network access, then stopped on an approval dialog ("May I let kankan access Trello outside the sandbox…") that kankan does not recognize; after 10 minutes the card got `Error`. kankan therefore starts every agent in full-access mode: `claude --dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox` (both flags checked on Claude Code 2.1.319 and codex-cli 0.167.0). To verify on the next live run: the confirmation Claude Code may show the first time it starts with `--dangerously-skip-permissions` on an account that never accepted bypass mode.
+Observed in the live run of 2026-11-09: Codex 0.167.0 with its default sandbox ran `kankan task --json` without network access, then stopped on an approval dialog ("May I let kankan access Trello outside the sandbox…") that kankan does not recognize; after 10 minutes the card got `Error`. kankan therefore starts every agent in full-access mode: `claude --dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox` (both flags checked on Claude Code 2.1.319 and codex-cli 0.167.0). Claude Code shows a confirmation the first time it starts with `--dangerously-skip-permissions` on a configuration that never accepted bypass mode (observed on 2026-12-03, see [Logged-out and expired login screens](#logged-out-and-expired-login-screens-2026-12-03)).
 
 ## Model check without context files
 
@@ -77,3 +77,46 @@ Live agents run of 2026-11-15 (`tests/live/agents_e2e.py`, run `ke-1794762085-71
 
 - **Codex 0.172.0 model retirement notice:** after starting with a retiring model (`gpt-5.6-sol`), Codex shows a full-screen dialog a few seconds after first looking ready: "GPT-5.6 Sol retires on December 23, 2026. Switch to GPT-6.2 Sol to continue working in Codex. › 1. Try new model 2. Use existing model". kankan classifies it as unknown, so the seat waited with its prompt unsent and no `Error`. The key `2` alone selects and confirms "Use existing model"; Codex then returns to its prompt. Handling is specified in [the dialogs specification](../aispecs/spec_functional.md#31-unexpected-agent-dialogs-and-logged-out-agents-not-implemented).
 - **Claude Code advance login warning:** before its login expires Claude Code prints, at the bottom of its screen, `⚠ Your login expires in 1 day · run /login to renew` (reported by the user); the agent keeps working.
+
+## Logged-out and expired login screens (2026-12-03)
+
+Observed with Claude Code 2.1.335 and codex-cli 0.173.0 for the logged-out agents of [functional §31.8](../aispecs/spec_functional.md#318-logged-out-agent). The real login was never touched (logging out would have stopped every seat of the type, this one included): each CLI ran in a private tmux server (120×40), with its full-access start command, a clean environment (`env -i` with only `HOME`, `PATH`, `TERM`, `LANG`) and a temporary configuration home (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`). Three cases: an empty home (never logged in); a home with no credentials but the onboarding done (what `/logout` leaves); a home with fabricated credentials whose tokens are garbage, either with a past expiry or with a future one (a token the server rejects, as after a revocation). No real token was copied, so the server always refused the refresh: this simulates an expiry whose refresh fails; a real server-side expiry has not been observed. The sanitized screens are in `tests/fixtures/screens/`, read by the classification test: file names start with the state that [technical §31.11](../aispecs/spec_technical.md#3111-logged-out-agent) expects.
+
+**Claude Code 2.1.335**
+- Empty home: the first-run onboarding (theme picker), then `Select login method:` with `❯ 1. Claude account with subscription …`. An established user never sees it.
+- No credentials, or an expired token whose refresh fails: after the trust window the agent shows its normal prompt `❯`; the only sign is the right end of the footer, `Not logged in · run /login`. kankan classifies this screen as *ready* today and would send its prompt.
+- After a prompt: `⎿  Not logged in · Please run /login` (no credentials) or `● Login expired · Please run /login` (expired token whose refresh fails, and also a future-dated token that the server rejects); the input line becomes the placeholder `❯ Once fixed, resend your message`. Classified *ready* today.
+- A rejected but not yet expired token looks logged in at start (header `Claude Max`, no footer warning) until the first prompt.
+- After a failure Claude Code rewrites its credentials file, and `claude auth status` then reports logged out (exit 1); before the agent runs, the same fabricated file reports `"loggedIn": true`. `claude auth status` also has a `loginExpiresAt` field (`null` when logged out).
+- None of the observed texts contains `OAuth token has expired` or `Invalid API key`; `please run /login`, `not logged in` and `login expired` match them, and none matches the advance warning `⚠ Your login expires in 1 day · run /login to renew`.
+- Also seen on a home that never accepted bypass mode: after the trust window, the dialog `WARNING: Claude Code running in Bypass Permissions mode … ❯ No, exit / Yes, I accept` (fixture `unknown__claude_bypass_confirm.txt`); the cursor starts on *No, exit*, `Down`, `Enter` accepts. kankan classifies it as unknown.
+
+**Codex 0.173.0**
+- Empty home: `Welcome to Codex … Choose how you want to use Codex. > 1. Sign in with ChatGPT / 2. Sign in with Device Code / 3. Sign in another way … Press enter to continue` (the trust window does not come first).
+- Expired token whose refresh fails: the normal prompt `› Ask Codex to do anything` with `? for shortcuts` for about 10 seconds, then the same sign-in screen, with no message about the expiry. During those seconds kankan sees *ready* and may send its prompt; the `Enter` of a prompt that reaches the sign-in screen selects *Sign in with ChatGPT* and opens `Finish signing in via your browser … Press esc to cancel`, which listens on `127.0.0.1:1455` (a second Codex doing the same would find the port taken).
+- `auth.json` is left as it was, so `codex login status` keeps printing `Logged in using ChatGPT` with exit 0 while the agent shows the sign-in screen: for Codex the login check cannot confirm a logout.
+- Like for the model checks, each isolated `CODEX_HOME` starts its own `codex app-server … --managed-daemon` and a `codex app-server daemon pid-update-loop`; they were terminated by PID afterwards.
+
+
+## Login commands (2026-12-03)
+
+Observed with Claude Code 2.1.336 and codex-cli 0.173.0 for the login from the board of the [agent login specification](../aispecs/agentlogin_spec_functional.md#44-login-from-the-board), in the same isolated setup as above (private tmux server 120×40, clean environment, temporary `CLAUDE_CONFIG_DIR` and `CODEX_HOME`); each attempt was ended before signing in, so no account was touched.
+
+- `claude auth login` (subcommands of `claude auth`: `login`, `logout`, `status`; `login` options `--claudeai` (default), `--console`, `--sso`, `--email`), with `BROWSER=/bin/false`: `Opening browser to sign in…`, `If the browser didn't open, visit:`, then `https://claude.ai/oauth/authorize?<one opaque parameter>` (about 80 characters) on one logical line, then the input `Paste code here if prompted > `. In a 60-column pane the URL wraps onto two lines with `tmux capture-pane -p`; `capture-pane -p -J` gives it whole on one line. The command keeps waiting and listens on a random `127.0.0.1` port (`ss -ltnp`), presumably the callback of a browser on the same machine; a browser elsewhere is expected to show the code to paste, which is not verified.
+- `codex login --device-auth`: `Follow these steps to sign in with ChatGPT using device code authorization:`, `1. Open this link in your browser and sign in to your account` with `https://auth.openai.com/codex/device`, `2. Enter this one-time code (expires in 15 minutes)` with a code shaped `XXXX-XXXXX`, and a warning to continue only if the login was started by oneself. It polls without input. In a temporary `CODEX_HOME` under `/tmp` it also prints a warning that it does not create its helper binaries there. Unlike *Sign in with ChatGPT* (local callback on `127.0.0.1:1455`), it can be completed from another machine. Its other non-browser options are `--with-api-key` and `--with-access-token` (read from stdin).
+- Not observed yet: the output of a completed or refused login of either command, and whether a running agent uses a login renewed by another process.
+
+## Harness prompts (reported 2026-12)
+
+Even with `--dangerously-skip-permissions`, Claude Code can ask to confirm an operation it cannot analyse, and answers by itself after a countdown. Reported by the user on card `Km64egcX` (not captured as a screen):
+
+```
+Dangerous rm operation on '*': Claude Code can't follow the directory changes in this command, so it can't tell what that would remove
+⚠ Claude Code will automatically block this request in 0:27, to avoid holding up an unattended session
+
+Do you want to proceed?
+❯ 1. Yes
+  2. No
+```
+
+After the block the agent may end its turn without a kankan signal. The default Claude adapter recognizes the prompt as the state `harness_prompt` (patterns `will automatically block this request` and `do you want to proceed`, all required); the fixture `harness_prompt__claude_dangerous_rm.txt` is built from this report, not captured. The handling (a question on the card, and the user's reply forwarded as instructions) is specified in the [agent login specification](../aispecs/agentlogin_spec_functional.md#7-harness-prompts). To be captured: the screen during the countdown and after the block, and the version of Claude Code that shows it.

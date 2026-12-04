@@ -1,0 +1,15 @@
+● Bash(rm -rf *)
+
+ Bash command
+
+   cd build && rm -rf *
+   Remove the build output
+
+ Dangerous rm operation on '*': Claude Code can't follow the directory changes in this command, so it can't tell what that would remove
+ ⚠ Claude Code will automatically block this request in 0:27, to avoid holding up an unattended session
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+
+ Esc to cancel · Tab to amend

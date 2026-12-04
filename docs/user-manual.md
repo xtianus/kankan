@@ -134,7 +134,7 @@ Note: for claude models, the version number is not shown and the latest one will
 
 `init` is idempotent. `kankan init --reauth` only replaces the credentials. A board already bound to another git clone (of this project or any other repository) is refused; to move a board to another clone, see [section 9.5](#95-moving-a-board-to-another-clone).
 
-You may rename and reorder the workflow lists and create your own lists and labels: kankan recognizes its lists and labels by ID. Archiving a workflow list stops kankan with `config_error`, except the `Q&A` list: without it only the Q&A agent stops (after its current turn), `kankan status` warns and `kankan doctor` restores it.
+Managed lists have a `kk: ` prefix by default, for example `kk: Backlog` and `kk: Q&A`. You may rename and reorder the workflow lists and create your own lists and labels. kankan recognizes its lists and labels by ID. Archiving a workflow list stops kankan with `config_error`, except the `Q&A` list. Without it only the Q&A agent stops (after its current turn), `kankan status` warns and `kankan doctor` restores it.
 
 ## 4. Controlling agents
 
@@ -253,7 +253,7 @@ You may freely:
 
 - create cards in `Backlog` and reorder them (the top card is taken first); a card with an empty description waits until you write one, so you can create it first and fill it in afterwards (`kankan status` shows it with reason `no_description`);
 - add and remove `HOLD`, add attachments (files, links, dependency cards), write comments;
-- unblock a card in `Blocked` with `kankan resolve <shortLink> --done` ([section 5.5](#55-blocked-cards)), or move it to `Backlog` to have it reimplemented.
+- unblock a card in `Blocked` with `kankan resolve <shortLink> --done`, or, when it was blocked without a merge in progress, by moving it to a seat's `Implemented` list ([section 5.5](#55-blocked-cards)); or move it to `Backlog` to have it reimplemented.
 
 If you move, archive or delete a card that is in progress anyway, kankan asks the agent to commit its work in progress and give the card back, and leaves the card where you put it. This is best effort.
 
@@ -297,6 +297,8 @@ Your comment is forwarded to the waiting agent once, and kankan replies "forward
 
 `HOLD` on a card that was already integrated cannot stop it: the card goes to `Done` with a comment telling how to revert it.
 
+**A blocked command.** Even in full-access mode, Claude Code sometimes asks to confirm a dangerous operation (for example `rm` on `*`) and refuses it by itself after a countdown of about 30 seconds, too short to answer from the board. When the agent then stops, kankan puts `Question` on the card with the operation and the prompt's text. Reply with instructions for continuing (for example "do it without `rm`"); your reply is forwarded like any answer. kankan never confirms such an operation itself: to approve one, inspect it in the agent's session (`tmux attach -t ai-<project>-<seat>`) and answer the prompt there.
+
 ### 5.5 Blocked cards
 
 When a reviewer cannot resolve a merge conflict safely, it blocks the card: kankan moves the unfinished merge, with exactly the agent's partial resolution, to `~/coding/.kankan/<project>/blocked-<shortLink>` and the card to `Blocked`.
@@ -306,6 +308,27 @@ kankan resolve <shortLink>          # lists the conflicts and opens tmux session
 # edit the files, git add, git commit (in the blocked worktree)
 kankan resolve <shortLink> --done   # checks the merge, removes the worktree, sends the card back to review
 ```
+
+A reviewer also blocks a card for an objection about its content, for example a design it judges unsafe; then there is no merge in progress, and `kankan resolve <shortLink>` only says so. The block comment on the card tells how to resolve and how to overrule it.
+
+To overrule a block, first comment your decision on the card, for example "The security trade-off is accepted as specified. Integrate.": the next reviewer reads the card's comments, follows a board member's answer to a block and does not block again for the issue it settles (it may still block for a new reason). Then send the card back to review:
+
+- **drag it** from `Blocked` to any seat's `Implemented` list, when it was blocked without a merge in progress (a card whose merge is unfinished gets "merge not completed" and waits); a reviewer of the other type takes it;
+- or run **`kankan resolve <shortLink> --done`**, which is the only way after finishing a merge by hand.
+
+Do not drag it to a `Review` list: that list holds the cards a reviewer is working on.
+
+### 5.6 Logged-out agents: the `Login` card
+
+When an agent's login ends (an expired token, a changed password, an ended subscription), kankan pauses the whole project: no seat of any type starts a card, no `Q&A` conversation opens, and agents working on a task are suspended where they are. Cards keep their labels and lists, and your comments wait in order. A card named **`Login`** appears at the top of the `kankan` list: it says which agent type is logged out since when, which tasks wait, and how to sign in. Trello notifies its members of each comment kankan posts there.
+
+Sign in in one of these ways:
+- **From the board** (board admins only): reply `login` on the `Login` card (`login claude` or `login codex` when more than one type is concerned). kankan runs the agent's login command on the machine and replies with a fresh sign-in link. For Claude Code, open the link, sign in, and if the page shows a code reply `code: <the code>`. For Codex, open the link and enter the code kankan shows; nothing to reply. A link is valid for `login_attempt_minutes` (15); reply `login` again for a new one. Whoever opens the link chooses the account the agents use, so on a board readable by people you do not trust, sign in from a terminal instead.
+- **In a terminal of the machine:** `claude auth login` (or `codex login --device-auth`), or `/login` in an agent's session (`tmux attach -t ai-<project>-<seat>`). kankan notices the new login within `login_poll_minutes` (2).
+
+After the login kankan restarts the agents of that type, sends each its task again (the work already done on the branch is kept), resumes the others, comments "agents resumed" and archives the `Login` card. If the agent refuses the login again right after signing in, kankan does not restart it by itself again: reply `login` to sign in again, or `resume` to retry with the current login.
+
+Claude Code warns a day ahead (`Your login expires in 1 day`): kankan then opens the `Login` card without pausing anything, so you can renew the login with `login claude` before the tasks stop. `kankan status` shows `paused: login needed (claude)` and, per seat, `logged out since …`, `waiting for login` or `login expires in …`.
 
 ## 6. Merging agent work
 
@@ -519,7 +542,7 @@ After a takeover that left cards behind, run `kankan reconcile --fix` in the new
 **What it keeps**
 
 - the default agents (seed) in `~/.config/kankan/agents.json` and everything else in the kankan user config folder because these are shared by all user projects. You can delete the folder manually if nothing else uses it.
-- The lists `Backlog`, `Done`, `Blocked`, `Q&A` and `kankan` (empty) and the labels `HOLD`, `Question` and `Error`: the next `kankan init` adopts them by name. If you renamed a list, `init` does not find it and creates a new one unless you rename it back first.
+- The lists `Backlog`, `Done`, `Blocked`, `Q&A` and `kankan` (empty, with their current names) and the labels `HOLD`, `Question` and `Error`. The next `kankan init` looks for the standard names with the configured prefix or without a prefix. If you customized those names, rename them back first for `init` to find them.
 - Everything on the board that kankan does not know: your own lists, cards and labels, and `Resume…` labels that are not kankan's.
 - A `pre-push` hook in a hooks directory shared with other repositories (a global `core.hooksPath`), even kankan's own: the other repositories may still use it.
 - Every git branch, including the agents' integration branch, which holds the work merged so far; other worktrees you created; your credentials, `~/.config/kankan/` and `~/.cache/kankan/`; kankan's empty lock files in `<git dir>/kankan/`, which a finished cleanup leaves there.
@@ -557,6 +580,8 @@ How kankan reads each agent's screen (ready, working, usage limit, trust window,
 Codex normally discovers its account model catalog through the installed CLI, cached per CLI version; an explicit `models` override takes precedence. Claude uses its shipped list or your override. Each model has an `efforts` array. At most 61 combinations fit the one-key seed picker. Startup and shutdown timeouts are configured locally with `start_timeout_seconds` (120) and `exit_timeout_seconds` (20); probe timeouts and retry intervals use `model_check_timeout_seconds` (90) and `model_check_retry_seconds` (600).
 
 `login_check` is the command `kankan doctor` runs to see whether an agent is logged in (exit 0 = logged in): `claude auth status` and `codex login status` by default; set it to `[]` to skip the check.
+
+The login keys ([section 5.6](#56-logged-out-agents-the-login-card)): `logged_out` (patterns of a logged-out screen; for Codex, whose `login_check_confirms` is `false` because `codex login status` reads only the stored login, they count only on a screen that also matches every `logged_out_layout` pattern), `login_expiring` (the advance warning, with a group `left`), `login_command` (run for `login` from the board; `["claude", "auth", "login", "--claudeai"]` and `["codex", "login", "--device-auth"]`), `login_url` (the sign-in link in its output), `login_user_code` (a code the user enters in the browser, group `code`; Codex), `login_code_prompt` (the request for a code pasted back; Claude Code), `login_files` (the stored login, `${VAR:-default}` and `~` allowed; a change lets kankan try Codex again), `login_restart` (`true`: restart the agents after the login). `harness_prompt` lists the patterns that all match on a confirmation the agent CLI answers by itself after a countdown, and `harness_operation` extracts the operation (group `op`) shown in the card's question ([section 5.4](#54-talking-to-the-agents)).
 
 See [`docs/adapter-notes.md`](adapter-notes.md) for what was observed on the installed agent versions.
 
@@ -656,7 +681,7 @@ In these commands `<type>` is `claude` or `codex`.
 - `--remote`: take the branch from `origin`, fetched now (for work pushed from another clone).
 - `--bottom`: put the card at the bottom of `Backlog` instead of the top.
 
-**`kankan resolve <shortLink> [--done]`**: resolves a card in `Blocked` by hand ([section 5.5](#55-blocked-cards)). `<shortLink>` is the card's short link from its URL.
+**`kankan resolve <shortLink> [--done]`**: resolves a card in `Blocked` by hand ([section 5.5](#55-blocked-cards)); to overrule a block, comment your decision on the card before `--done`. `<shortLink>` is the card's short link from its URL.
 - without `--done`: lists the conflicts and opens the tmux session `kankan-resolve-<project>-<shortLink>` in the blocked worktree;
 - `--done`: checks the merge, removes the worktree and sends the card back to review.
 
@@ -713,6 +738,16 @@ Edit the file only with no agent running (`kankan stop`, edit, `kankan start`): 
 - `idle_exit_minutes` (minutes, default none): if set, an agent with nothing to do exits after this long, freeing its seat. Leave unset to keep agents waiting for work.
 - `write_quiet_seconds` (seconds, default `20`): how long you must have stopped typing in an agent's pane before kankan types into it.
 - `tail_lines` (number, default `30`): how many lines at the bottom of an agent's screen kankan reads to tell its state. Raise it only if `kankan adapter check` shows it misreads the screen ([section 9.7](#97-adapters)).
+
+- `login_poll_minutes` (minutes, default `2`): how often kankan checks whether a logged-out agent type is logged in again ([section 5.6](#56-logged-out-agents-the-login-card)).
+- `login_attempt_minutes` (minutes, default `15`): how long a sign-in started with `login` on the `Login` card stays open.
+- `login_probe_seconds` (seconds, default `20`): how long kankan watches a trial start of Codex after its stored login changed.
+- `harness_ready_seconds` (seconds, default `30`): how long an agent must sit idle after a blocked operation before kankan asks you on the card ([section 5.4](#54-talking-to-the-agents)).
+- `ready_settle_seconds` (seconds, default `10`): how long a restarted agent must look ready before kankan sends it its task again.
+
+**Board**
+
+- `list_prefix` (text, default `"kk: "`): the prefix for all managed lists. Use `""` for no prefix. Run `kankan doctor` or `kankan init` to apply a changed prefix to the existing lists. kankan keeps the list IDs and the rest of each title.
 
 **Board polling**
 
