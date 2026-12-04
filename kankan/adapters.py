@@ -107,6 +107,8 @@ class Adapter:
     harness_prompt: List[str] = field(default_factory=list)
     harness_operation: str = ""
     status: StatusConfig | None = None
+    # stuckseat T§2.1: a prompt line, submitted message or composer; two below a limit message make it stale
+    prompt_line: List[str] = field(default_factory=list)
 
     if TYPE_CHECKING:
         # A model version probe attaches this observation only after it has finished.
@@ -264,7 +266,8 @@ def load_adapter(paths: Paths | None, agent_type: str, *, read_only: bool = Fals
             raise ValueError("invalid exit command")
         _check_login(adapter)
         for group in (adapter.ready, adapter.working, adapter.limit, adapter.limit_reset, adapter.trust, adapter.restart_keep,
-                      adapter.logged_out, adapter.logged_out_layout, adapter.login_expiring, adapter.harness_prompt):
+                      adapter.logged_out, adapter.logged_out_layout, adapter.login_expiring, adapter.harness_prompt,
+                      adapter.prompt_line):
             for pattern in group:
                 _compile(pattern)
         for pattern in (adapter.login_url, adapter.login_user_code, adapter.login_code_prompt, adapter.harness_operation):
@@ -402,7 +405,7 @@ def classify(adapter: Adapter, screen: str, tail_lines: int = 30, now: Optional[
     if pattern:
         return Classification("trust", pattern, list(adapter.trust_answer))
     pattern = _first(adapter.limit, text)
-    if pattern:
+    if pattern and not _limit_stale(adapter, text):
         resume_at = None
         lines = text.split("\n")
         for index, line in enumerate(lines):
@@ -422,6 +425,18 @@ def classify(adapter: Adapter, screen: str, tail_lines: int = 30, now: Optional[
     if pattern:
         return Classification("ready", pattern)
     return Classification("unknown")
+
+
+def _limit_stale(adapter: Adapter, text: str) -> bool:
+    """stuckseat T§2.2: the last limit message of the tail is followed by a submitted prompt (two prompt lines: the
+    message and the composer) or by work, so the agent went on after it. A match spanning lines stays current."""
+    lines = text.split("\n")
+    last = max((index for index, line in enumerate(lines) if _first(adapter.limit, line)), default=None)
+    if last is None:
+        return False
+    below = lines[last + 1:]
+    prompts = sum(1 for line in below if _first(adapter.prompt_line, line))
+    return prompts >= 2 or _first(adapter.working, "\n".join(below)) is not None
 
 
 def _logged_out(adapter: Adapter, text: str) -> Optional[str]:

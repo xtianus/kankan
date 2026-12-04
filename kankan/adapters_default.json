@@ -43,6 +43,7 @@
       "out of.{0,30}usage",
       "stop and wait for limit to reset"
     ],
+    "prompt_line": ["^\\s*[\u276f>](\\s|$)"],
     "limit_reset": [
       "resets?\\s+(at\\s+)?[0-9]{1,2}(:[0-9]{2})?\\s*(am|pm)?",
       "resets?\\s+(on\\s+)?(mon|tue|wed|thu|fri|sat|sun)",
@@ -211,6 +212,7 @@
       "workspace is out of credits",
       "out of.{0,30}usage"
     ],
+    "prompt_line": ["^\\s*\u203a(\\s|$)"],
     "limit_reset": [
       "resets?\\s+(at\\s+)?[0-9]{1,2}(:[0-9]{2})?\\s*(am|pm)?",
       "resets?\\s+(on\\s+)?(mon|tue|wed|thu|fri|sat|sun)",

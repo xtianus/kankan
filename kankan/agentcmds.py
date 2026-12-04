@@ -50,7 +50,11 @@ def context(cwd: Optional[Union[str, Path]] = None, *, hold: bool = True) -> Age
     """The agent command's context; with ``hold``, the command waits while the project is in the login pause
     (agentlogin T§13), so its signal and card updates come after the pause (``task`` does not wait)."""
     seat, session, _ = AgentEnv.from_environ(cwd)
-    _check_code(cwd, seat, session)
+    try:
+        _check_code(cwd, seat, session)
+    except KankanError as err:
+        _report_code(cwd, seat, err)
+        raise
     project = Project.open(cwd or os.getcwd())
     if hold:
         from kankan import login
@@ -77,6 +81,19 @@ def _check_code(cwd: Optional[Union[str, Path]], seat: str, session: str) -> Non
     raise KankanError(Status.CONFIG_ERROR, messages.CODE_MISMATCH.format(seat=seat, launcher=side(theirs),
                                                                         command=side(mine)),
                       {"launcher": theirs, "command": mine})
+
+
+def _report_code(cwd: Optional[Union[str, Path]], seat: str, err: KankanError) -> None:
+    """Report the refused command's code mismatch on the seat's card (stuckseat T§1.2), best effort: the command
+    still fails with ``err``; no lock, no login wait, no change to refs, task or worktree."""
+    data = err.data or {}
+    if not isinstance(data.get("launcher"), dict) or not isinstance(data.get("command"), dict):
+        return
+    try:
+        from kankan import codecheck
+        codecheck.report(Project.open(cwd or os.getcwd()), seat, data["launcher"], data["command"])
+    except Exception:  # noqa: BLE001 - a failed report must never hide the refusal
+        pass
 
 
 def _card_ref(ctx: AgentContext) -> Optional[RefValue]:

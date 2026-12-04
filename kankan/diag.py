@@ -210,6 +210,8 @@ def status_text(data: dict[str, Any]) -> str:
             task_text += messages.STATUS_CHANNEL_LAST.format(
                 status=last["status"], age=max(0, int(time.time() - last["at"])))
         stop = " (stop requested)" if row["stop_requested"] else ""
+        if row["stop_requested"] and row["launcher_state"] == "limited" and task:  # stuckseat F§4
+            stop = messages.STATUS_LIMIT_STOP.format(seat=row["seat"])
         if row.get("removing"):
             stop += f" removing ({row['removing']})"
         login_text = f" {row['login']}" if row.get("login") else ""

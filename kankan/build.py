@@ -26,13 +26,15 @@ def command(*args: str) -> List[str]:
     return [sys.executable, "-c", BOOTSTRAP, *args]
 
 
-@functools.lru_cache(maxsize=None)
-def _digest(package: Path) -> str:
+def _hash(package: Path) -> str:
     h = hashlib.sha256()
     for path in sorted(p for p in package.rglob("*") if p.is_file() and "__pycache__" not in p.parts
                        and p.suffix in SUFFIXES):
         h.update(str(path.relative_to(package)).encode() + b"\0" + path.read_bytes() + b"\0")
     return h.hexdigest()[:12]
+
+
+_digest = functools.lru_cache(maxsize=None)(_hash)
 
 
 def code_id(package: Optional[Path] = None) -> str:
@@ -41,6 +43,12 @@ def code_id(package: Optional[Path] = None) -> str:
         return _digest(PACKAGE)
     _digest.cache_clear()
     return _digest(Path(package))
+
+
+def disk_code_id() -> str:
+    """``code_id`` of the package as it is on disk now, outside the cache: what an upgrade or an edit installed since
+    this process loaded its code (stuckseat T§1.1). ``identity()`` keeps describing the running code."""
+    return _hash(PACKAGE)
 
 
 def identity() -> dict:
