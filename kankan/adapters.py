@@ -121,6 +121,7 @@ class Classification:
     pattern: Optional[str] = None
     answer: Optional[List[str]] = None
     resume_at: Optional[datetime] = None
+    resume_window: str | None = None
 
 
 # ``all`` names every agent type in card agent headings (card instructions T§23.2).
@@ -405,16 +406,10 @@ def classify(adapter: Adapter, screen: str, tail_lines: int = 30, now: Optional[
     if pattern:
         return Classification("trust", pattern, list(adapter.trust_answer))
     pattern = _first(adapter.limit, text)
-    if pattern and not _limit_stale(adapter, text):
-        resume_at = None
-        lines = text.split("\n")
-        for index, line in enumerate(lines):
-            if _compile(pattern).search(line):
-                window = " ".join(lines[index:index + 8])
-                if _first(adapter.limit_reset, window):
-                    resume_at = parse_resume(window, now or datetime.now(timezone.utc), tz)
-                break
-        return Classification("limit", pattern, None, resume_at)
+    if pattern:
+        limit = _classify_limit(adapter, text, pattern, now, tz)
+        if limit is not None:
+            return limit
     pattern = _first(adapter.working, text)
     if pattern:
         return Classification("working", pattern)
@@ -427,16 +422,23 @@ def classify(adapter: Adapter, screen: str, tail_lines: int = 30, now: Optional[
     return Classification("unknown")
 
 
-def _limit_stale(adapter: Adapter, text: str) -> bool:
-    """stuckseat T§2.2: the last limit message of the tail is followed by a submitted prompt (two prompt lines: the
-    message and the composer) or by work, so the agent went on after it. A match spanning lines stays current."""
+def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[datetime],
+                    tz: Optional[tzinfo]) -> Optional[Classification]:
+    """Use the latest limit line for both freshness and resume time (stuckseat T§2.2)."""
     lines = text.split("\n")
-    last = max((index for index, line in enumerate(lines) if _first(adapter.limit, line)), default=None)
-    if last is None:
-        return False
-    below = lines[last + 1:]
-    prompts = sum(1 for line in below if _first(adapter.prompt_line, line))
-    return prompts >= 2 or _first(adapter.working, "\n".join(below)) is not None
+    for index in range(len(lines) - 1, -1, -1):
+        if not _first(adapter.limit, lines[index]):
+            continue
+        below = lines[index + 1:]
+        prompts = sum(1 for line in below if _first(adapter.prompt_line, line))
+        if prompts >= 2 or _first(adapter.working, "\n".join(below)) is not None:
+            return None
+        window = " ".join(lines[index:index + 8])
+        if _first(adapter.limit_reset, window):
+            resume_at = parse_resume(window, now or datetime.now(timezone.utc), tz)
+            return Classification("limit", pattern, resume_at=resume_at, resume_window=window)
+        break
+    return Classification("limit", pattern)
 
 
 def _logged_out(adapter: Adapter, text: str) -> Optional[str]:

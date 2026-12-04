@@ -39,9 +39,9 @@ When a `limit` pattern matches the tail, the launcher looks for the **last** lin
 - at least two `prompt_line` lines (a submitted message above the composer: the composer alone is one), or
 - a `working` match.
 
-A stale message is skipped and classification goes on with `working`, `logged_out`, `ready`, `unknown`. When no single line matches a `limit` pattern (a match spanning lines), the message is current, as before. The resume time is still read from the first matching line (out of scope, F§7).
+A stale message is skipped and classification goes on with `working`, `logged_out`, `ready`, `unknown`. When no single line matches a `limit` pattern (a match spanning lines), the message is current, as before. The same latest matching line supplies the resume time under [§8.6](spec_technical.md#86-pane-observation-and-writes).
 
-`track_limit` is unchanged: it leaves `limited` on `working` or `ready`, and the classifier no longer returns `limit` for the stale message, so it does not re-enter `limited`. The Q&A launcher shares `track_limit` and `classify`.
+`track_limit` leaves `limited` on `working` or `ready`, and the classifier no longer returns `limit` for the stale message, so it does not re-enter `limited`. The Q&A launcher shares `track_limit` and `classify`.
 
 ### 2.3 Stop request pending in `limited`
 

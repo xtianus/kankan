@@ -63,6 +63,5 @@ A stop request (`kankan seat stop`, `kankan stop --graceful`) to an implementati
 ## 7. Out of scope
 
 - Restarting the launcher automatically on a version mismatch: the user decides when to restart the seat.
-- Reading the resume time from the last limit message (card `vzrKHpam`): the resume time is still read as before.
 - Leaving `limited` once the `Resume` time has passed with the message still current: a real limit screen also shows the prompt, so the time alone cannot tell a resumed agent from a waiting one.
 - Changes to `airesumer.sh`.

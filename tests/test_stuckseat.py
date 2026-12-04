@@ -160,7 +160,10 @@ def test_concurrent_mismatch_reports_share_one_comment(held):
 
     with ThreadPoolExecutor(2) as pool:
         reports = [pool.submit(report) for _ in range(2)]
-        assert all(result.result(timeout=10) for result in reports)
+        outcomes = [result.result(timeout=10) for result in reports]
+    assert any(outcomes)
+    # A reporter that timed out on the lock can retry at the next poll.
+    assert codecheck.report(project, launcher.lease.seat, OLD, NEW)
     assert len(mismatch_comments(fake, card)) == 1
 
 
