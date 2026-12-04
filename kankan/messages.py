@@ -99,8 +99,22 @@ SEEDS_MISSING = 'Missing {type} {role} seed: run `kankan doctor` in a terminal, 
 SEEDS_INVALID = 'Invalid {type} {role} seed; choose one of the adapter model/effort combinations.'
 SEEDS_QUESTION = 'Choose the {type} {role} model and effort (one key):'
 CODE_MISMATCH = ('this command runs a different kankan than the {seat} launcher: the launcher runs kankan {launcher}, this '
-                 'command runs kankan {command}. Restart the agents (`kankan stop`, then `kankan start`) so that they '
-                 'run the same kankan')
+                 'command runs kankan {command}. kankan reports it on the card the seat holds; no work is lost. Stop '
+                 'and wait: the user restarts the seat with `kankan seat recover {seat} --kill`, then `kankan seat start '
+                 '{seat}`, and the card resumes from the work left in the worktree')
+# stuckseat F§2: the comment on the seat's card
+CODE_MISMATCH_CARD = ('kankan: the {seat} launcher runs kankan {launcher}, but kankan {installed} is installed, so the '
+                      'agent\'s commands (`kankan done`, `kankan note`, ...) are refused and this card cannot move. No '
+                      'work is lost: the card stays with {seat}, and its branch and the worktree (staged and uncommitted '
+                      'changes included) are kept. To fix it, restart the seat on the installed kankan:\n\n'
+                      '`kankan seat recover {seat} --kill`\n`kankan seat start {seat}`\n\n'
+                      'The card then resumes from the work left in the worktree.')
+# stuckseat F§4
+LIMIT_STOP_PENDING = ('kankan: {seat} has had a stop request pending for {minutes} minutes, but its agent is waiting for '
+                      'its usage limit to reset, so the current task does not end. To stop the seat now without losing '
+                      'work: `kankan seat recover {seat} --kill`. The card stays with {seat} and resumes from its '
+                      'worktree at the next `kankan seat start {seat}` or `kankan start`.')
+STATUS_LIMIT_STOP = ' (stop requested: waiting for the usage limit; stop now: kankan seat recover {seat} --kill)'
 CODE_SIDE = '{version} from {package}'
 GRACEFUL_OTHER_CODE = ('kankan was upgraded or changed since these agents started: {seats}; this command runs '
                        'kankan {command}. Their agents could not finish their current task (this kankan refuses '

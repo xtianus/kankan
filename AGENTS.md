@@ -21,6 +21,7 @@
     - `agentlogin` (an expired agent login pauses the project quietly behind one `Login` card, from which the user signs the agents in; harness prompts that stop an agent become card questions; changes chapter 31);
     - `agentstatus` (agents' own status statements, such as Codex's OSC 7501, gate kankan's first write after a start and confirm that prompts were taken);
     - `reviewcomments` (reviewers get the card's comment thread, and a board member's comment answering a block is binding, so a reviewer does not block again for an overruled reason);
+    - `stuckseat` (reports launcher version mismatches, ignores stale usage-limit messages and reports stop requests pending during a usage limit);
     - `retick` (when `doctor` deletes a model and effort card's ticked item that the adapter no longer offers, it ticks the value in force, or the seed, in its place).
   - Proposals not to be implemented until a need is found: `aispecs/proposals/`.
 - Kanban backend requirements: `aispecs/kanban_requirements.md`.

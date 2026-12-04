@@ -41,6 +41,7 @@ Checked on 2026-11-08 with `kankan up` against a fake Trello board, a scratch re
 ## Not verified
 
 - Real usage-limit screens of either agent (no limit was reached); the limit fixtures are synthetic, built from the airesumer patterns. Check them with `kankan adapter check <seat>` the first time a limit happens and add an override if needed.
+- The screens after a resumed limit (`ready__*_limit_resumed.txt`, `working__*_limit_resumed_working.txt`, `limit__*_limit_after_resume.txt`) are synthetic too: they assume that both agents echo a submitted message with the same marker as their input line (`❯` for Claude Code, as in the working fixture; `›` for Codex, as in the limit fixture), which is what the `prompt_line` patterns match. On 2026-12-04 `codex-1` stayed `limited` after `airesumer.sh` resumed it because its old limit message was still in the last 30 lines; the pane was not captured.
 - The Codex model-switch dialog (fixture built from the airesumer patterns).
 
 ## Login checks (`login_check`, used by `kankan doctor`)

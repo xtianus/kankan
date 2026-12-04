@@ -107,6 +107,8 @@ class Adapter:
     harness_prompt: List[str] = field(default_factory=list)
     harness_operation: str = ""
     status: StatusConfig | None = None
+    # stuckseat T§2.1: a prompt line, submitted message or composer; two below a limit message make it stale
+    prompt_line: List[str] = field(default_factory=list)
 
     if TYPE_CHECKING:
         # A model version probe attaches this observation only after it has finished.
@@ -265,7 +267,8 @@ def load_adapter(paths: Paths | None, agent_type: str, *, read_only: bool = Fals
             raise ValueError("invalid exit command")
         _check_login(adapter)
         for group in (adapter.ready, adapter.working, adapter.limit, adapter.limit_reset, adapter.trust, adapter.restart_keep,
-                      adapter.logged_out, adapter.logged_out_layout, adapter.login_expiring, adapter.harness_prompt):
+                      adapter.logged_out, adapter.logged_out_layout, adapter.login_expiring, adapter.harness_prompt,
+                      adapter.prompt_line):
             for pattern in group:
                 _compile(pattern)
         for pattern in (adapter.login_url, adapter.login_user_code, adapter.login_code_prompt, adapter.harness_operation):
@@ -404,15 +407,9 @@ def classify(adapter: Adapter, screen: str, tail_lines: int = 30, now: Optional[
         return Classification("trust", pattern, list(adapter.trust_answer))
     pattern = _first(adapter.limit, text)
     if pattern:
-        lines = text.split("\n")
-        for index in range(len(lines) - 1, -1, -1):
-            if _first(adapter.limit, lines[index]):
-                window = " ".join(lines[index:index + 8])
-                if _first(adapter.limit_reset, window):
-                    resume_at = parse_resume(window, now or datetime.now(timezone.utc), tz)
-                    return Classification("limit", pattern, resume_at=resume_at, resume_window=window)
-                break
-        return Classification("limit", pattern)
+        limit = _classify_limit(adapter, text, pattern, now, tz)
+        if limit is not None:
+            return limit
     pattern = _first(adapter.working, text)
     if pattern:
         return Classification("working", pattern)
@@ -423,6 +420,25 @@ def classify(adapter: Adapter, screen: str, tail_lines: int = 30, now: Optional[
     if pattern:
         return Classification("ready", pattern)
     return Classification("unknown")
+
+
+def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[datetime],
+                    tz: Optional[tzinfo]) -> Optional[Classification]:
+    """Use the latest limit line for both freshness and resume time (stuckseat T§2.2)."""
+    lines = text.split("\n")
+    for index in range(len(lines) - 1, -1, -1):
+        if not _first(adapter.limit, lines[index]):
+            continue
+        below = lines[index + 1:]
+        prompts = sum(1 for line in below if _first(adapter.prompt_line, line))
+        if prompts >= 2 or _first(adapter.working, "\n".join(below)) is not None:
+            return None
+        window = " ".join(lines[index:index + 8])
+        if _first(adapter.limit_reset, window):
+            resume_at = parse_resume(window, now or datetime.now(timezone.utc), tz)
+            return Classification("limit", pattern, resume_at=resume_at, resume_window=window)
+        break
+    return Classification("limit", pattern)
 
 
 def _logged_out(adapter: Adapter, text: str) -> Optional[str]:
