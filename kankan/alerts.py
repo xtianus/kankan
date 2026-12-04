@@ -66,8 +66,7 @@ def _load(paths: Paths) -> Dict[str, Any]:
     record: Dict[str, Any] = data
     alerts = record.get("alerts")
     record["alerts"] = {k: v for k, v in alerts.items() if isinstance(v, dict)} if isinstance(alerts, dict) else {}
-    if not isinstance(record.get("card"), str):
-        record["card"] = None
+    record.pop("card", None)
     people = record.get("people")
     if not (isinstance(people, dict) and isinstance(people.get("members"), list)):
         record["people"] = None
@@ -203,25 +202,19 @@ def _find_card(project: Project, data: Dict[str, Any], me: str, now: datetime
     def usable(card: Optional[Card]) -> TypeGuard[Card]:
         return card is not None and not card.closed and card.list_id == list_id and card.name == messages.ALERTS_TITLE
 
-    cached = data.get("card")
-    if cached:
-        card, comments = project.board.card_with_comments(cached)
-        if usable(card):
-            return card.id, [m for m in card.member_ids or [] if m != me], False, comments
     read = project.board.settings_cards(list_id, LIVE)
     if not read.list_available:
         raise _Unposted("the kankan list is missing or archived")
-    found = sorted((c for c in read.cards if c.name == messages.ALERTS_TITLE and not c.closed), key=lambda c: c.pos)
-    if found:
-        card, comments = project.board.card_with_comments(found[0].id)
+    for candidate in read.cards:  # settings_cards orders by position; a card may disappear after the list read
+        if not usable(candidate):
+            continue
+        card, comments = project.board.card_with_comments(candidate.id)
         if usable(card):
-            data["card"] = card.id
             return card.id, [m for m in card.member_ids or [] if m != me], False, comments
     created = project.trello._write_once(
         lambda: project.trello.create_card(list_id, messages.ALERTS_TITLE, messages.ALERTS_DESC, pos="top"),
         lambda: next((c for c in project.board.settings_cards(list_id, LIVE).cards
                       if c.name == messages.ALERTS_TITLE and not c.closed), None))
-    data["card"] = created.id
     project.log("alerts_card_created", card=created.id)
     added: List[str] = []
     for member_id, username, kind in _people(project, data, now, refresh=False):

@@ -131,26 +131,26 @@ def test_repeats_replace_the_previous_comment_with_a_counter(env):
     assert third.splitlines()[0].endswith(f"+2 since {since} UTC")
 
 
-def test_repeat_after_the_limit_makes_three_requests(env):
+def test_repeat_after_the_limit_makes_four_requests(env):
     env.post()
     before = env.requests()
     env.advance(minutes=1)
     env.post()
-    assert env.requests() - before == 3  # the card with its comments, the post, the delete
+    assert env.requests() - before == 4  # the list, the card with its comments, the post, the delete
 
 
-def test_repeat_with_the_fallback_makes_four_requests_and_remembers_it(env):
+def test_repeat_with_the_fallback_makes_five_requests_and_remembers_it(env):
     env.post()
     env.fake.nested_comments = "refuse"
     before = env.requests()
     env.advance(minutes=1)
     env.post()
-    assert env.requests() - before == 5  # the refused nested read, the card, its comments, the post, the delete
+    assert env.requests() - before == 6  # list, refused nested read, card, comments, post, delete
     env.fake.nested_comments = "serve"
     before = env.requests()
     env.advance(minutes=1)
     env.post()
-    assert env.requests() - before == 4  # remembered for the rest of the process: no nested read any more
+    assert env.requests() - before == 5  # remembered for the rest of the process: no nested read any more
 
 
 def test_fallback_when_the_board_ignores_the_nested_read(env):
@@ -252,7 +252,7 @@ def test_previous_kept_when_its_delete_fails(env):
     assert env.log("alert_previous_kept")
 
 
-def test_cached_card_archived_is_recreated_at_the_top(env):
+def test_archived_card_is_recreated_at_the_top(env):
     env.post()
     old = env.card()
     env.fake.state["cards"][old["id"]]["closed"] = True
@@ -274,6 +274,27 @@ def test_no_kankan_list(env):
     env.fake.state["lists"][env.list_id]["closed"] = True
     assert env.post() is False
     assert env.log("alert_unposted")[-1]["reason"] == "no_list"
+
+
+def test_archived_list_stops_posts_to_a_previously_used_card(env):
+    assert env.post() is True
+    previous = env.comments()
+    env.fake.state["lists"][env.list_id]["closed"] = True
+
+    assert env.post() is False
+    assert env.comments() == previous
+    assert env.log("alert_unposted")[-1]["reason"] == "no_list"
+
+
+def test_new_upper_duplicate_receives_alerts_after_the_first_post(env):
+    assert env.post() is True
+    lower = env.card()
+    previous = env.comments(lower["id"])
+    upper = env.fake.add_card(env.list_id, "Alerts", pos=lower["pos"] - 1000)
+
+    assert env.post() is True
+    assert env.comments(upper["id"])
+    assert env.comments(lower["id"]) == previous
 
 
 def test_trello_failing_is_logged_and_bounded(env, monkeypatch):
@@ -363,3 +384,23 @@ def test_client_deadline_stops_retries_and_the_rate_limit_wait(kproject, fake_tr
     with pytest.raises(trello._Transient):
         bucket.take(deadline=clock.monotonic() + 1)
     assert client._deadline is None  # restored after the block
+
+
+def test_client_socket_timeout_uses_time_left_after_rate_limit_wait(kproject, monkeypatch):
+    from kankan import trello
+
+    kproject.trello.timeout = 5.0
+    now = [0.0]
+    monkeypatch.setattr(clock, "monotonic", lambda: now[0])
+    monkeypatch.setattr(trello._BUCKET, "take", lambda _deadline: now.__setitem__(0, 3.0))
+
+    class SocketOpened(Exception):
+        pass
+
+    def open_socket(_request, *, timeout):
+        assert timeout == 1.0
+        raise SocketOpened
+
+    monkeypatch.setattr(trello._OPENER, "open", open_socket)
+    with kproject.trello.deadline(4.0), pytest.raises(SocketOpened):
+        kproject.trello.me()

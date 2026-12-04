@@ -449,13 +449,13 @@ class TrelloClient:
         request.add_header("Accept", "application/json")
         if data is not None:
             request.add_header("Content-Type", content_type)
+        _BUCKET.take(self._deadline)
         timeout = self.timeout
         if self._deadline is not None:
             left = self._deadline - clock.monotonic()
             if left <= 0:
                 raise _Transient("deadline reached")
             timeout = min(timeout, left)
-        _BUCKET.take(self._deadline)
         try:
             with _OPENER.open(request, timeout=timeout) as response:
                 payload = response.read()
