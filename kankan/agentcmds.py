@@ -74,9 +74,13 @@ def _check_code(cwd: Optional[Union[str, Path]], seat: str, session: str) -> Non
     def side(info: dict[str, Any]) -> str:
         text = messages.CODE_SIDE.format(**info)
         return text + f" (code {info['code']})" if theirs["version"] == mine["version"] else text
-    raise KankanError(Status.CONFIG_ERROR, messages.CODE_MISMATCH.format(seat=seat, launcher=side(theirs),
-                                                                        command=side(mine)),
-                      {"launcher": theirs, "command": mine})
+    problem = messages.CODE_MISMATCH.format(seat=seat, launcher=side(theirs), command=side(mine))
+    try:  # alerts T§30.3, A5: the refusal is also posted, so the user learns about it whatever the agent does
+        from kankan import alerts
+        alerts.post(Project.open(cwd or os.getcwd()), "code_mismatch", problem, seat=seat)
+    except Exception:  # noqa: BLE001 - a project that cannot be opened skips the alert; the refusal stays the same
+        pass
+    raise KankanError(Status.CONFIG_ERROR, problem, {"launcher": theirs, "command": mine})
 
 
 def _card_ref(ctx: AgentContext) -> Optional[RefValue]:

@@ -58,6 +58,9 @@ class FakeTrello:
         self.response_date = "auto"
         self.shuffled_comment_ids = False  # comment IDs of one second out of creation order, as on Trello
         self._last_now = None
+        # C1 with nested comment actions (alerts T§30.2 step 4): "serve" as Trello does, "refuse" (400) or "ignore"
+        # (answered without ``actions``), for the client's fallback
+        self.nested_comments = "serve"
         self.me = {"id": self.new_id(), "username": "kankanbot", "fullName": "Kankan Bot"}  # the token owner
         self.owner = {"id": self.new_id(), "username": "boardowner", "fullName": "Board Owner"}  # the human
         self.members = {self.me["id"]: self.me, self.owner["id"]: self.owner}
@@ -588,8 +591,13 @@ class FakeTrello:
             if card is None:
                 return 404, "The requested resource was not found."
             if len(parts) == 2 and method == "GET":
-                return 200, self._card_out(card, p.get("attachments") == "true", attachment_fields=p.get("attachment_fields", ""),
-                                           fields=p.get("fields", ""))
+                out = self._card_out(card, p.get("attachments") == "true", attachment_fields=p.get("attachment_fields", ""),
+                                     fields=p.get("fields", ""))
+                if p.get("actions") == "commentCard" and self.nested_comments != "ignore":
+                    if self.nested_comments == "refuse" or int(p.get("actions_limit", 50)) > 1000:
+                        return 400, "invalid value for actions"
+                    out["actions"] = self._comment_actions({card["id"]}, {"limit": p.get("actions_limit", "50")})[1]
+                return 200, out
             if len(parts) == 2 and method == "PUT":
                 if "idList" in p:
                     card["idList"] = p["idList"]

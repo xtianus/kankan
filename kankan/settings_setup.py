@@ -98,10 +98,11 @@ def ensure(project: Project, adapters: dict[str, Any], *, say: Callable[[str], N
                     state = boardconfig.load(project.paths)
                     state.construction.pop(key, None)
                     boardsettings._save(project, state)
-        card_report = ensure_instructions_card(project, adapter_types(project.paths), write=True)
-        if card_report:
-            reports.append(card_report)
-            say(card_report)
+        for card_report in (ensure_instructions_card(project, adapter_types(project.paths), write=True),
+                            ensure_alerts_card(project, write=True)):  # alerts T§30.4: `Alerts` ends up above
+            if card_report:
+                reports.append(card_report)
+                say(card_report)
         read = project.board.settings_cards(settings_list, LIVE)
         result = boardsettings.apply_read(project, read, adapters)
         boardsettings.ensure_list_members(project, read)
@@ -110,8 +111,8 @@ def ensure(project: Project, adapters: dict[str, Any], *, say: Callable[[str], N
 
 
 def ensure_instructions_card(project: Project, agent_types: list[str], *, write: bool) -> Optional[str]:
-    """Create or update the `Instructions` card and keep it first in the list (card instructions T§23.6); with ``write``
-    false, only report.
+    """Create the `Instructions` card at the top of the list or update its description (card instructions T§23.6);
+    an existing card is never moved (alerts T§30.4). With ``write`` false, only report.
 
     Two or more such cards are left alone: the settings evaluation reports the duplicate."""
     list_id = project.cfg.settings_list
@@ -133,22 +134,38 @@ def ensure_instructions_card(project: Project, agent_types: list[str], *, write:
                           if c.name == cardsections.INSTRUCTIONS_TITLE), None))
         return messages.INSTRUCTIONS_CARD_CREATED
     card = cards[0]
-    outdated = cardsections.normalize_help(card.desc) != cardsections.normalize_help(text)
-    # agentlogin F§9: an open `Login` card stays above the `Instructions` card
-    misplaced = any(other.pos < card.pos for other in read.cards
-                    if other.id != card.id and not other.closed and other.name != messages.LOGIN_TITLE)
+    if cardsections.normalize_help(card.desc) == cardsections.normalize_help(text):
+        return None
     if not write:
-        return "; ".join([message for flag, message in ((outdated, messages.INSTRUCTIONS_CARD_OUTDATED),
-                          (misplaced, messages.INSTRUCTIONS_CARD_NOT_FIRST)) if flag]) or None
-    reports = []
-    if outdated:
-        project.trello.set_card_desc(card.id, text)
-        reports.append(messages.INSTRUCTIONS_CARD_UPDATED.format(types=", ".join(sorted(set(agent_types)))))
-    if misplaced:
-        above = [other.pos for other in read.cards if other.name == messages.LOGIN_TITLE and not other.closed]
-        project.trello.move_card(card.id, list_id, "top")
-        if above:  # back under the `Login` card, which stays first
-            login_card = next(c for c in read.cards if c.name == messages.LOGIN_TITLE and not c.closed)
-            project.trello.move_card(login_card.id, list_id, "top")
-        reports.append(messages.INSTRUCTIONS_CARD_MOVED)
-    return "; ".join(reports) or None
+        return messages.INSTRUCTIONS_CARD_OUTDATED
+    project.trello.set_card_desc(card.id, text)
+    return messages.INSTRUCTIONS_CARD_UPDATED.format(types=", ".join(sorted(set(agent_types))))
+
+
+def ensure_alerts_card(project: Project, *, write: bool) -> Optional[str]:
+    """Create the `Alerts` card at the top of the `kankan` list or rewrite its description (alerts T§30.4); never
+    moved. Two or more are left alone: the settings evaluation reports the duplicate. With ``write`` false, only
+    report."""
+    list_id = project.cfg.settings_list
+    if not list_id:
+        return None
+    read = project.board.settings_cards(list_id, LIVE)
+    if not read.list_available:
+        return None
+    cards = [card for card in read.cards if card.name == messages.ALERTS_TITLE and not card.closed]
+    if len(cards) > 1:
+        return None
+    if not cards:
+        if not write:
+            return messages.ALERTS_CARD_MISSING
+        project.trello._write_once(
+            lambda: project.trello.create_card(list_id, messages.ALERTS_TITLE, messages.ALERTS_DESC, pos="top"),
+            lambda: next((c for c in project.board.settings_cards(list_id, LIVE).cards
+                          if c.name == messages.ALERTS_TITLE and not c.closed), None))
+        return messages.ALERTS_CARD_CREATED
+    if cardsections.normalize_help(cards[0].desc) == cardsections.normalize_help(messages.ALERTS_DESC):
+        return None
+    if not write:
+        return messages.ALERTS_CARD_OUTDATED
+    project.trello.set_card_desc(cards[0].id, messages.ALERTS_DESC)
+    return messages.ALERTS_CARD_UPDATED

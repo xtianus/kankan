@@ -7,8 +7,8 @@ from tests.helpers import add_questions_seed
 
 
 def role_cards(read):
-    """The setting cards of a ``kankan`` list read, without the ``Instructions`` help card."""
-    return [card for card in read.cards if card.name != 'Instructions']
+    """The setting cards of a ``kankan`` list read, without the ``Instructions`` and ``Alerts`` cards."""
+    return [card for card in read.cards if card.name not in ('Instructions', 'Alerts')]
 
 def test_build_and_resume_settings_by_name(kproject, fake_trello):
     from kankan import settings_setup, boardsettings
@@ -20,14 +20,14 @@ def test_build_and_resume_settings_by_name(kproject, fake_trello):
     assert fake_trello.state['lists'][cfg.settings_list]['name'] == 'kk: kankan'
     read = kproject.trello.settings_cards(cfg.settings_list)
     assert [card.name for card in role_cards(read)] == ['Implementation Agents', 'Review Agents']
-    assert [card.name for card in read.cards][0] == 'Instructions'  # the help card, first: card instructions F§23.6
+    assert [card.name for card in read.cards][:2] == ['Alerts', 'Instructions']  # alerts F§30.2
     for card in role_cards(read):
         assert card.desc
         assert [c.name for c in card.checklists] == ['claude', 'codex']
         assert all(len([i for i in c.items if i.state == 'complete']) == 1 for c in card.checklists)
     assert 'sonnet/high' in ' '.join(reports)
     settings_setup.ensure(kproject, adapters, say=reports.append)
-    assert len(kproject.trello.settings_cards(cfg.settings_list).cards) == 3
+    assert len(kproject.trello.settings_cards(cfg.settings_list).cards) == 4
     kproject.trello.archive_list(cfg.settings_list)
     settings_setup.ensure(kproject, adapters, say=reports.append)
     assert kproject.trello.settings_cards(cfg.settings_list).list_available
@@ -93,7 +93,7 @@ def test_two_processes_build_one_set_of_cards(kproject):
         stdout, stderr = child.communicate(timeout=25)
         assert child.returncode == 0, stderr.decode()
     read = kproject.trello.settings_cards(kproject.reload_config().settings_list)
-    assert sorted(c.name for c in read.cards) == ['Implementation Agents', 'Instructions', 'Review Agents']
+    assert sorted(c.name for c in read.cards) == ['Alerts', 'Implementation Agents', 'Instructions', 'Review Agents']
     assert all([c.name for c in card.checklists] == ['claude', 'codex'] for card in role_cards(read))
 
 
@@ -121,7 +121,7 @@ def test_questions_card_exists_only_with_a_qa_seat(kproject, fake_trello):
     reports = []
     settings_setup.ensure(kproject, adapters, say=reports.append)
     cards = {c.name: c for c in kproject.trello.settings_cards(cfg.settings_list).cards}
-    assert sorted(cards) == ['Implementation Agents', 'Instructions', 'Q&A Agents', 'Review Agents']
+    assert sorted(cards) == ['Alerts', 'Implementation Agents', 'Instructions', 'Q&A Agents', 'Review Agents']
     assert [c.name for c in cards['Q&A Agents'].checklists] == ['claude', 'codex']
     assert all(len([i for i in c.items if i.state == 'complete']) == 1 for c in cards['Q&A Agents'].checklists)
     assert any('Q&A Agents' in report for report in reports)

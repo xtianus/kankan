@@ -1,5 +1,7 @@
 """The `Instructions` help card of the `kankan` list (card instructions F§23.6, T§23.6)."""
 
+import pytest
+
 from kankan import boardsettings, settings_setup
 from kankan.boardreader import LIVE
 from kankan.cardsections import INSTRUCTIONS_TITLE, help_text, parse
@@ -87,46 +89,61 @@ def test_duplicates_not_written(kproject, fake_trello):
     assert fake_trello.state["cards"][extra["id"]]["desc"] == help_text(TYPES)
 
 
-def test_card_first_and_moved_back_to_top(kproject, fake_trello):
-    _ensure(kproject)
-    list_id = kproject.cfg.settings_list
-    assert kproject.trello.settings_cards(list_id).cards[0].name == INSTRUCTIONS_TITLE
-    card = _help_cards(kproject)[0]
-    first = min(c["pos"] for c in fake_trello.state["cards"].values() if c["idList"] == list_id)
-    fake_trello.add_card(list_id, "Dragged above", pos=first / 2)
-    assert settings_setup.ensure_instructions_card(kproject, TYPES, write=False) == \
-        "Instructions card not at the top of the kankan list"
-    fake_trello.state["cards"][card.id]["desc"] = "edited"
-    assert settings_setup.ensure_instructions_card(kproject, TYPES, write=False) == \
-        "Instructions card outdated; Instructions card not at the top of the kankan list"
-    report = settings_setup.ensure_instructions_card(kproject, TYPES, write=True)
-    assert report == ("Instructions card updated (agent types: claude, codex); "
-                      "Instructions card moved to the top of the kankan list")
-    cards = kproject.trello.settings_cards(list_id).cards
-    assert cards[0].id == card.id and cards[0].desc == help_text(TYPES)
-    assert settings_setup.ensure_instructions_card(kproject, TYPES, write=True) is None
+def test_new_board_has_alerts_first_and_instructions_second(kproject, fake_trello):
+    """alerts F§30.2: on a new board `Alerts` is first and `Instructions` second, both with members."""
+    reports = _ensure(kproject)
+    assert "Alerts card created" in reports and "Instructions card created" in reports
+    cards = kproject.trello.settings_cards(kproject.cfg.settings_list).cards
+    assert [c.name for c in cards[:2]] == ["Alerts", INSTRUCTIONS_TITLE]
+    assert fake_trello.state["cards"][cards[0].id]["idMembers"] == [fake_trello.owner["id"]]
 
 
-def test_login_card_stays_above_the_instructions_card(kproject, fake_trello):
-    """agentlogin F§9: an open `Login` card above the `Instructions` card is not reported and stays first."""
+def test_cards_are_never_moved(kproject, fake_trello):
+    """alerts F§30.8: a card dragged above the `Instructions` or `Login` card stays there; nothing is reported."""
     _ensure(kproject)
     list_id = kproject.cfg.settings_list
     first = min(c["pos"] for c in fake_trello.state["cards"].values() if c["idList"] == list_id)
-    login_card = fake_trello.add_card(list_id, "Login", desc="paused", pos=first / 2)
-    assert settings_setup.ensure_instructions_card(kproject, TYPES, write=False) is None
+    fake_trello.add_card(list_id, "Login", desc="paused", pos=first / 2)
     dragged = fake_trello.add_card(list_id, "Dragged above", pos=first / 4)
-    assert settings_setup.ensure_instructions_card(kproject, TYPES, write=True) == \
-        "Instructions card moved to the top of the kankan list"
-    cards = kproject.trello.settings_cards(list_id).cards
-    assert [c.name for c in cards[:2]] == ["Login", INSTRUCTIONS_TITLE] and dragged["id"] != cards[0].id
-    assert login_card["id"] == cards[0].id
+    order = [c.id for c in kproject.trello.settings_cards(list_id).cards]
+    assert settings_setup.ensure_instructions_card(kproject, TYPES, write=False) is None
+    assert settings_setup.ensure_alerts_card(kproject, write=False) is None
+    _ensure(kproject)
+    assert [c.id for c in kproject.trello.settings_cards(list_id).cards] == order and order[0] == dragged["id"]
 
 
-def test_login_card_is_never_a_setting(kproject, fake_trello):
-    """agentlogin F§9: `Login` is a reserved name; two open `Login` cards are reported on both."""
+def test_missing_instructions_recreated_above_an_existing_alerts_card(kproject, fake_trello):
+    _ensure(kproject)
+    del fake_trello.state["cards"][_help_cards(kproject)[0].id]
+    _ensure(kproject)
+    cards = kproject.trello.settings_cards(kproject.cfg.settings_list).cards
+    assert [c.name for c in cards[:2]] == [INSTRUCTIONS_TITLE, "Alerts"]
+
+
+def test_alerts_card_rewritten_and_reported(kproject, fake_trello):
+    from kankan import messages
+    _ensure(kproject)
+    card = next(c for c in fake_trello.state["cards"].values() if c["name"] == "Alerts")
+    card["desc"] = messages.ALERTS_DESC + "  \n\n"
+    assert settings_setup.ensure_alerts_card(kproject, write=False) is None  # whitespace is no difference
+    card["desc"] = "edited"
+    assert settings_setup.ensure_alerts_card(kproject, write=False) == "Alerts card outdated"
+    assert card["desc"] == "edited"
+    assert "Alerts card updated" in _ensure(kproject)
+    assert card["desc"] == messages.ALERTS_DESC
+    card["closed"] = True
+    assert settings_setup.ensure_alerts_card(kproject, write=False) == "Alerts card missing"
+
+
+@pytest.mark.parametrize("title", ["Login", "Alerts"])
+def test_reserved_card_is_never_a_setting(kproject, fake_trello, title):
+    """agentlogin F§9, alerts F§30.2: `Login` and `Alerts` are reserved names; two open cards are reported on both."""
     _ensure(kproject)
     list_id = kproject.cfg.settings_list
-    one = fake_trello.add_card(list_id, "Login", desc="paused")
+    for card in list(fake_trello.state["cards"].values()):
+        if card["name"] == title:
+            del fake_trello.state["cards"][card["id"]]
+    one = fake_trello.add_card(list_id, title, desc="paused")
     error = kproject.cfg.label_error
 
     def evaluate():
@@ -137,7 +154,7 @@ def test_login_card_is_never_a_setting(kproject, fake_trello):
         boardsettings.drain_actions(kproject)
     evaluate()
     assert error not in fake_trello.state["cards"][one["id"]]["idLabels"]
-    two = fake_trello.add_card(list_id, "Login", desc="again")
+    two = fake_trello.add_card(list_id, title, desc="again")
     evaluate()
     assert error in fake_trello.state["cards"][one["id"]]["idLabels"]
     assert error in fake_trello.state["cards"][two["id"]]["idLabels"]

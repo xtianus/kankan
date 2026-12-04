@@ -14,7 +14,7 @@
     - 27 seat commands (`kankan seat start|stop|remove`);
     - 28 board reader (one shared, freshness-stating reader of the board);
     - 29 Q&A agent pool;
-    - 30 alerts (not implemented: problems of kankan's agents that belong to no card posted on an `Alerts` card);
+    - 30 alerts (problems of kankan's agents that belong to no card posted on an `Alerts` card; its changes to other chapters are still stated in its own sections);
     - 31 unexpected agent dialogs and logged-out agents (not implemented, except its logged-out half, technical §31.11, which is implemented by the `agentlogin` feature; the screen watch, `keys:`, the general settle and Codex's retirement dialog are not).
   - Feature files not yet consolidated:
     - `notifications` (Trello notifies card members, which kankan adds to cards without members, instead of `@` mentions);

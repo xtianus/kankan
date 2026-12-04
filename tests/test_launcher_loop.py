@@ -180,6 +180,9 @@ def test_registry_takeover_stops_running_launcher(chain):
     fake.state["boards"][project.cfg.board_id]["desc"] = write_registry_block("", {"registry-id": "other"})
     assert wait_for(lambda: not tmux.has_session(seat_session(project, "claude-1")), timeout=30)
     assert any(e["event"] == "tick_failed" and e["status"] == "config_error" for e in auditlog.read(project.paths))
+    # alerts T§30.3: the configuration error caught in the tick is the launcher's alert, with the seat it held
+    assert wait_for(lambda: any(e["event"] in ("alert_posted", "alert_unposted") and e.get("kind") == "launcher_stopped"
+                                and e.get("seat") == "claude-1" for e in auditlog.read(project.paths)), timeout=15)
 
 
 def test_known_dialog_answered(chain):

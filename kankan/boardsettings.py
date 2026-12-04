@@ -55,7 +55,8 @@ def apply_read(project: Project, read: SettingsRead, adapters: dict[str, Adapter
 def _prune(project: Project, card_id: str) -> None:
     comments = project.board.thread(card_id, LIVE)
     me = notify.kankan_member_id(project)
-    eligible = [c for c in comments if c.member_id == me and re.search(r'`kankan:(?!help`)[^`]+`\s*$', c.text)]
+    # alert comments are pruned by the alerts module only (alerts T§30.4)
+    eligible = [c for c in comments if c.member_id == me and re.search(r'`kankan:(?!help`|alert-)[^`]+`\s*$', c.text)]
     for comment in eligible[:-10]:
         project.trello.delete_comment(card_id, comment.id)
 
