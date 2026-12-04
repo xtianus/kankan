@@ -45,10 +45,15 @@ class AgentContext:
         return self.state.task
 
 
-def context(cwd: Optional[Union[str, Path]] = None) -> AgentContext:
+def context(cwd: Optional[Union[str, Path]] = None, *, hold: bool = True) -> AgentContext:
+    """The agent command's context; with ``hold``, the command waits while the project is in the login pause
+    (agentlogin T§13), so its signal and card updates come after the pause (``task`` does not wait)."""
     seat, session, _ = AgentEnv.from_environ(cwd)
     _check_code(cwd, seat, session)
     project = Project.open(cwd or os.getcwd())
+    if hold:
+        from kankan import login
+        login.wait_while_paused(project.paths)
     seat_value = verify_owner(project, seat, session)
     lease = Lease(seat=seat, type=seat_type(seat), session=session, seat_oid=seat_value.oid, fd=-1)
     return AgentContext(project, seat, session, load_state(project.paths, seat), lease)

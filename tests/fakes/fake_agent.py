@@ -7,7 +7,9 @@ Usage: fake_agent.py --type=<claude|codex> --scenario <file.json>
 Scenario: {"trust": bool, "log": path, "steps": [step, ...]}. Every received prompt (any line that
 is not a new-conversation command) consumes the next step:
   {"do": [[argv...], ...], "shell": "bash text", "screen": "working|limit|known|unknown|ready",
-   "sleep": seconds, "limit_text": "...", "spawn": "plain|setsid", "exit": true, "text": "..."}
+   "sleep": seconds, "limit_text": "...", "spawn": "plain|setsid", "exit": true, "text": "...",
+   "final_screen": "logged_out|blocked|..." (instead of ready after the step)}
+and "start_screen" at the top level (instead of ready at startup).
 Commands run with the inherited environment (KANKAN_SEAT, KANKAN_SESSION...). In ``do`` argv items and in
 ``shell``, ``{turn}`` is replaced by the Q&A turn token found in the received prompt (``turn `<token>```) and
 ``{file}`` by a temporary file holding the step's ``text`` (Q&A answers).
@@ -32,6 +34,14 @@ SCREENS = {
                   " ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel"),
         "limit": "  ⎿  You've hit your session limit · resets 11pm",
         "unknown": "Press any key to continue...",
+        "logged_out": ("❯ say hi\n\n● Login expired · Please run /login\n\n" + "─" * 40 +
+                       "\n❯ Once fixed, resend your message\n" + "─" * 40 +
+                       "\n  ⏵⏵ bypass permissions on (shift+tab to cycle)      Not logged in · run /login"),
+        "harness": (" Dangerous rm operation on '*': Claude Code can't follow the directory changes in this command, so"
+                    " it can't tell what that would remove\n ⚠ Claude Code will automatically block this request in"
+                    " 0:27, to avoid holding up an unattended session\n\n Do you want to proceed?\n ❯ 1. Yes\n"
+                    "   2. No"),
+        "blocked": "● The rm command was blocked; I stopped here.\n\n" + "─" * 40 + "\n❯ ",
     },
     "codex": {
         "ready": "  ? for shortcuts\n› ",
@@ -104,7 +114,7 @@ def main() -> int:
         return int(scenario.get('startup_exit'))
     if scenario.get('ready_delay'):
         time.sleep(float(scenario['ready_delay']))
-    show(screens['unknown'] if scenario.get('no_ready') else screens["ready"])
+    show(screens['unknown'] if scenario.get('no_ready') else screens[scenario.get("start_screen", "ready")])
     while True:
         line = sys.stdin.readline()
         if not line:
@@ -136,7 +146,7 @@ def main() -> int:
         if step.get("exit"):
             log("exit")
             return int(step.get("exit_code", 0))
-        show(screens["ready"])
+        show(screens[step.get("final_screen", "ready")])
 
 
 def status_line(scenario, log, step=None):

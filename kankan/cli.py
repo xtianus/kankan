@@ -243,7 +243,7 @@ def _internal(argv: list[str]) -> int:
 @command("task")
 def _cmd_task(args: argparse.Namespace) -> dict[str, Any]:
     from kankan import agentcmds
-    return agentcmds.task(agentcmds.context())
+    return agentcmds.task(agentcmds.context(hold=False))
 
 
 @command("note")

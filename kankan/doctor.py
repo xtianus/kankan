@@ -491,6 +491,14 @@ def settings_checks(project: Project | SimpleNamespace, *, fix: bool, online: bo
                 report = settings_setup.ensure_instructions_card(board_project, adapter_types(paths), write=False)
                 if report:  # card instructions T§23.6
                     checks.append(Check("instructions-card", WARN, report, "kankan doctor (without --no-fix)"))
+            from kankan import login, messages
+            orphan = login.card_orphan(board_project)  # agentlogin F§8
+            if orphan and fix:
+                board_project.trello.archive_card(orphan)
+                login.change(paths, lambda record: record.update(login_card=None, commands_done=[]))
+                checks.append(Check("login-card", FIXED, messages.LOGIN_CARD_ARCHIVED))
+            elif orphan:
+                checks.append(Check("login-card", WARN, messages.LOGIN_CARD_ORPHAN, "kankan doctor (without --no-fix)"))
             read = boardsettings.from_snapshot(board_project, board_project.board.snapshot(LIVE))
             evaluation = boardsettings.apply_read(board_project, read, adapters, write=fix)
             if fix:

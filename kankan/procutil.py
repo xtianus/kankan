@@ -93,9 +93,13 @@ def pids_with_cwd_under(path: str) -> List[int]:
 
 
 def _signal_all(pids: Iterable[int], sig: int) -> None:
+    """Send ``sig``; a ``SIGTERM`` is followed by ``SIGCONT``, so a process stopped by the login pause receives it
+    (agentlogin T§13)."""
     for pid in pids:
         try:
             os.kill(pid, sig)
+            if sig == signal.SIGTERM:
+                os.kill(pid, signal.SIGCONT)
         except (ProcessLookupError, PermissionError):
             pass
 
