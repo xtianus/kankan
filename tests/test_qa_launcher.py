@@ -1200,3 +1200,20 @@ def test_deferred_clear_is_not_taken_for_a_typed_turn(unit):
     launcher.deliver(READY)
     assert launcher.tmux.pasted[-1] == launcher.adapter.new_conversation
     assert launcher.waiting_saw_ready is False
+
+
+def test_closing_gives_up_a_clear_retry_without_a_ready_pane(unit):
+    """agentstatus T§5.3: a cardless clear awaiting its second attempt still ends `closing` after CLOSING_TIMEOUT."""
+    from kankan import clock
+    from kankan.qa_launcher import CLOSING_TIMEOUT
+    env = unit
+    launcher = make_launcher(env)
+    launcher.state = "closing"
+    launcher.closing_since = clock.monotonic() - CLOSING_TIMEOUT - 1
+    launcher.cardless_clear = True
+    launcher.pending_writes = [launcher.adapter.new_conversation]
+    launcher.save_delivery({"kind": "new_conversation", "attempt": 2, "n": 0, "failed": False, "label_set": False})
+    launcher.closing(Classification("unknown"))
+    assert launcher.state == "idle" and launcher.pending_writes == [] and not launcher.cleared
+    assert launcher.delivery is None and load_state(env.project.paths, SEAT).delivery is None
+    assert launcher.tmux.pasted == []

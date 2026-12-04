@@ -1152,7 +1152,13 @@ class QaLauncher(Launcher):
         if self.task is not None:
             self.forget_task(self.task)
         if self.pending_writes:
-            self.flush_pending_write(cls, cardless=True)
+            if self.awaiting is None and clock.monotonic() - self.closing_since > CLOSING_TIMEOUT:
+                # A retry of the clear found no ready pane in time: go idle without it, as without a channel.
+                self.pending_writes.clear()
+                self.reset_delivery()
+                self.handle_cardless_failure()
+            else:
+                self.flush_pending_write(cls, cardless=True)
         elif self.can_write(cls):
             self.clear_without_card(cls)
         elif clock.monotonic() - self.closing_since > CLOSING_TIMEOUT:
