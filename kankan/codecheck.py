@@ -8,6 +8,7 @@ from typing import Any, Dict, Optional
 
 from kankan import build, labels, messages, notify
 from kankan.boardreader import LIVE
+from kankan.config import file_lock
 from kankan.errors import KankanError
 from kankan.project import Project
 from kankan.seatstate import SeatState, load_state, update_state
@@ -41,42 +42,46 @@ def reported(state: SeatState, card_id: str, error_label: str, launcher: Dict[st
 
 
 def report(project: Project, seat: str, launcher: Dict[str, Any], installed: Dict[str, Any]) -> bool:
-    """Put ``Error`` and one comment on the card ``seat`` holds, once per pair of codes and card; False only when a
-    Trello error left it unreported (to retry). Nothing else changes (claim, ref, branch, worktree). Trello errors are logged, never raised."""
+    """Report a mismatch once per pair of codes and card. Return False when a KankanError leaves it unreported."""
+    try:
+        # The launcher and the agent command can report at the same time. Serialize their read and writes.
+        with file_lock(project.paths.seats_dir / f"{seat}.code-mismatch.lock", timeout=1, what="code mismatch lock"):
+            _report_locked(project, seat, launcher, installed)
+    except KankanError as err:
+        project.log("code_mismatch_report_failed", seat=seat, error=err.message)
+        return False
+    return True
+
+
+def _report_locked(project: Project, seat: str, launcher: Dict[str, Any], installed: Dict[str, Any]) -> None:
     log = project.log
     versions = {"launcher": launcher.get("version"), "installed": installed.get("version")}
     state = load_state(project.paths, seat)
     card_id = (state.task or {}).get("card")
     if not card_id:
         log("code_mismatch", seat=seat, card=None, **versions)
-        return True
+        return
     error = project.cfg.label_error
     if reported(state, card_id, error, launcher, installed):
-        return True
+        return
     key = _key(launcher, installed)
     op_id = f"code-mismatch-{seat}-{key.replace(':', '-')}"
     text = messages.CODE_MISMATCH_CARD.format(seat=seat, launcher=_side(launcher, installed),
                                               installed=_side(installed, launcher))
-    try:
-        card = project.board.card(card_id, LIVE)
-        if card is None:
-            log("code_mismatch", seat=seat, card=card_id, **versions)
-            return True
-        if error in card.label_ids:
-            project.trello.comment_once(card_id, f"{text} {notify.mention(project, card_id)}".rstrip(), op_id)
-        else:
-            labels.set_label(project, card_id, error, CAUSE, seat, comment=text, op_id=op_id)
+    card = project.board.card(card_id, LIVE)
+    if card is None:
+        log("code_mismatch", seat=seat, card=card_id, **versions)
+        return
+    if error not in card.label_ids:
+        labels.set_label(project, card_id, error, CAUSE, seat)
+    project.trello.comment_once(card_id, f"{text} {notify.mention(project, card_id)}".rstrip(), op_id)
 
-            def record(current: SeatState) -> None:
-                entry = current.label_causes.get(card_id, {}).get(error)
-                if entry is not None and entry.get("cause") == CAUSE:
-                    entry["codes"] = key
-            update_state(project.paths, seat, record)
-    except KankanError as err:
-        log("code_mismatch_report_failed", seat=seat, card=card_id, error=err.message)
-        return False
+    def record(current: SeatState) -> None:
+        entry = current.label_causes.get(card_id, {}).get(error)
+        if entry is not None and entry.get("cause") == CAUSE:
+            entry["codes"] = key
+    update_state(project.paths, seat, record)
     log("code_mismatch_reported", seat=seat, card=card_id, **versions)
-    return True
 
 
 def clear(project: Project, seat: str) -> None:

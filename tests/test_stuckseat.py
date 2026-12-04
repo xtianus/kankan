@@ -2,6 +2,8 @@
 ``limited``."""
 
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -143,6 +145,22 @@ def test_launcher_and_command_share_one_comment(held, monkeypatch):
     launcher.code_identity = OLD
     monkeypatch.setattr(codecheck, "installed_identity", lambda: NEW)
     launcher.check_code()
+    assert len(mismatch_comments(fake, card)) == 1
+
+
+def test_concurrent_mismatch_reports_share_one_comment(held):
+    project, fake, card, launcher, tmux = held
+    fake.response_delay = 0.5
+    fake.inject("POST", f"/1/cards/{card['id']}/idLabels", "delay", times=1)
+    start = Barrier(2, timeout=5)
+
+    def report():
+        start.wait()
+        return codecheck.report(project, launcher.lease.seat, OLD, NEW)
+
+    with ThreadPoolExecutor(2) as pool:
+        reports = [pool.submit(report) for _ in range(2)]
+        assert all(result.result(timeout=10) for result in reports)
     assert len(mismatch_comments(fake, card)) == 1
 
 
