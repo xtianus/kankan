@@ -46,14 +46,14 @@ The analysis skill tells the analyst to:
 2. for a work task, refine the requirements with the user through comments, using the `grilling` skill when the harness has it (one round of numbered questions with recommended answers, unanswered questions counting as accepted), until the functional specification can be complete;
 3. write the **functional specification**: what users and agents observe (behaviour, commands and their output, board changes, messages, errors, acceptance tests, out of scope), nothing about how it is implemented; choose the `<topic>` and the paths ([workflow §6.3](workflow_spec_functional.md#63-specification-files)), reusing the files of an existing topic when the card revises it;
 4. run team review on it ([§4](#4-team-review)), apply what passes the screen, commit it on the card branch and run `kankan done --spec <path>`; then wait for the acceptance, answering comments and revising the specification when asked;
-5. once prompted that the specification is accepted, write the **technical specification** (how the project implements it: modules, data, protocols, error handling, test strategy) ending with the `## Affected files` section ([workflow §6.4](workflow_spec_functional.md#64-affected-files)), and the **implementation plan** (ordered steps, each with its tests and the files it touches); run team review on both, looking for gaps in the specifications and errors in the plan; commit them and run `kankan done --technical <path> --plan <path>`;
+5. once prompted that the specification is accepted, write the **technical specification** (how the project implements it: modules, data, protocols, error handling, test strategy) and the **implementation plan** (ordered steps, each with its tests and the files it touches) ending with the `## Affected files` section ([workflow §6.4](workflow_spec_functional.md#64-affected-files)); run team review on both, looking for gaps in the specifications and errors in the plan; commit them and run `kankan done --technical <path> --plan <path>`;
 6. never implement the change itself.
 
 ### 3.3 `kankan-implementation`
 
 The implementation skill tells the implementer to:
 1. for a task card, implement from the plan committed on the card branch; when the card has review reports, fix what the highest-numbered `review_<n>.md` says, judging each point; when the newest kankan comment is a test failure, fix its cause;
-2. keep the `## Affected files` list of the technical specification true when the implementation touches other files;
+2. before implementing a card for the first time, revise the plan against the current integration branch to check it is still sound, commit the revision, and keep the plan's `## Affected files` list true whenever the implementation touches other files;
 3. run team review on its changes ([§4](#4-team-review)) before finishing, then commit, run the tests (unless documentation only) and `kankan done`;
 4. for a merge-request card, follow its description ([workflow §9.6](workflow_spec_functional.md#96-merge-requests));
 5. for a question card: answer the newest unanswered user input (the description on the first turn) with `kankan answer --turn <turn> --file <path>`, writing the file outside the checkout; read only, never commit, create branches or change the checkout; leave the checkout clean; when the user asks for a code change or removed the `question` label, `kankan handoff --turn <turn> --file <path>` with a self-contained summary; when the user asks for a non-code file, write it, commit it on the card branch and `kankan done`; ask for confirmation in an answer when a request is ambiguous; on `HOLD` or a suspension request, `kankan yield`.
@@ -101,7 +101,7 @@ Agent commands act only on the agent's current task; they identify the instance 
 | `yield` | all | gives the card back where it is; the instance is released |
 | `question` | analysis | classifies the card as a question ([workflow §6.1](workflow_spec_functional.md#61-classification)) |
 | `done --spec <path>` | analysis | attaches the committed functional specification, adds the checklist items, waits for acceptance |
-| `done --technical <path> --plan <path>` | analysis | attaches both files, reads the affected files, moves the card to the bottom of `Implementation` |
+| `done --technical <path> --plan <path>` | analysis | attaches both files, reads the affected files from the plan, moves the card to the bottom of `Implementation` (or leaves it in `Analysis` while a dependency is unsatisfied) |
 | `answer --turn <t> (--file <path> \| "<text>")` | implementation, question cards | posts the answer; the instance waits for the user |
 | `handoff --turn <t> (--file <path> \| "<summary>")` | implementation, question cards | posts the summary, moves the card to the bottom of `Analysis` as a task |
 | `done` | implementation | card to `Review` (or `Integration` with `Skip review`); on a question card, after committing a file, the card becomes a task |

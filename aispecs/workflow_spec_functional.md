@@ -41,7 +41,7 @@ kankan is meant to be an open source project: it holds no hard-wired reference t
 | **Question card** | A card that asks a question, labelled `question`; it is answered through comments and produces no commit unless it turns into a task ([§7](#7-question-cards)). |
 | **Holding** | An instance holds a card while it works on it or waits for the user on it; a card has at most one holder. |
 | **Started card** | A task card taken for implementation at least once and not yet in `Done` or `Blocked` nor out of the workflow ([§8](#8-implementation-order-and-overlapping-cards)). |
-| **Affected files** | The list of repository paths a task card's change will touch, written at the end of its technical specification ([§6.4](#64-affected-files)). |
+| **Affected files** | The list of repository paths a task card's change will touch, written at the end of its implementation plan ([§6.4](#64-affected-files)). |
 | **Dispatcher** | The kankan process of a project that watches the board and starts, reuses and stops instances ([agents §7.1](workflowagents_spec_functional.md#71-kankan-up)). |
 | **Task** | One unit of work given to an instance on one card, with an ID. |
 | **Skill** | The instructions kankan gives to the agents: `kankan-workflow` for every phase plus one skill per phase ([skills §2](workflowskills_spec_functional.md#2-skills)). |
@@ -133,9 +133,9 @@ The analyst reads the card (description, attachments, comments) and decides whet
 
 While the analyst waits for the acceptance:
 - a **comment** by a board member is delivered to the analyst as a prompt, like any answer ([§14.3](#143-answers-through-comments)): the user can ask for changes; the analyst revises the specification, commits it and runs `kankan done --spec` again, which replaces the attachment of the same name;
-- **ticking `Functional spec accepted`** makes kankan prompt the analyst to go on. The analyst writes the technical specification and the implementation plan ([§6.3](#63-specification-files)), has them reviewed by teammates, commits them and runs `kankan done --technical <path> --plan <path>`. kankan attaches both files, comments a summary (the affected files it read, [§6.4](#64-affected-files)), and moves the card to the **bottom** of `Implementation`, leaving the user time to reorder it. The analyst instance becomes `idle`.
+- **ticking `Functional spec accepted`** makes kankan prompt the analyst to go on. The analyst writes the technical specification and the implementation plan ([§6.3](#63-specification-files)), has them reviewed by teammates, commits them and runs `kankan done --technical <path> --plan <path>`. kankan attaches both files, comments a summary (the affected files it read, [§6.4](#64-affected-files)), and moves the card to the **bottom** of `Implementation`, leaving the user time to reorder it; a card whose dependencies are not satisfied stays in `Analysis` until they are ([§9.3](#93-dependencies)). The analyst instance becomes `idle`.
 
-`Skip review` is not awaited: the user may tick it at any time before the card reaches the review phase. A card with unsatisfied dependencies waits after the acceptance ([§9.3](#93-dependencies)). Unticking `Functional spec accepted` after the technical work has started changes nothing. A tick made before the functional specification is attached counts only once it is attached: the analyst then goes on at once, without waiting.
+`Skip review` is not awaited: the user may tick it at any time before the card reaches the review phase. Unticking `Functional spec accepted` after the technical work has started changes nothing. A tick made before the functional specification is attached counts only once it is attached: the analyst then goes on at once, without waiting.
 
 ### 6.3 Specification files
 
@@ -144,8 +144,8 @@ A task card's analysis produces three files, committed on the card branch ([§10
 | File | Default path | Content |
 |---|---|---|
 | Functional specification | `aispecs/<topic>_spec_functional.md` | what users and agents observe: behaviour, interface, messages, errors, acceptance tests, out of scope |
-| Technical specification | `aispecs/<topic>_spec_technical.md` | how the project implements it: modules, data, protocols, test strategy; ends with the affected files ([§6.4](#64-affected-files)) |
-| Implementation plan | `aiplans/<topic>_plan.md` | the steps to implement the technical specification, with the tests of each step |
+| Technical specification | `aispecs/<topic>_spec_technical.md` | how the project implements it: modules, data, protocols, test strategy |
+| Implementation plan | `aiplans/<topic>_plan.md` | the steps to implement the technical specification, with the tests and files of each step; ends with the affected files ([§6.4](#64-affected-files)) |
 
 `<topic>` is one to three lowercase words joined by `-`, chosen by the analyst from the card so that the user recognises the files (for example `login-pause`). A file name does not contain the card's short link: when a later card revises the same feature, the analyst reuses the existing files and overwrites them, and kankan replaces the attachments of the same name on the new card. A new topic whose name is already used by an unrelated feature gets a different name. The folders are configurable per repository (`spec_dir`, `plan_dir` in the project configuration, defaults `aispecs` and `aiplans`).
 
@@ -153,7 +153,7 @@ The `kankan-analysis` skill says what belongs in each file ([skills §3.2](workf
 
 ### 6.4 Affected files
 
-The technical specification ends with a section headed exactly `## Affected files`, followed by one Markdown bullet per repository-relative path or glob, optionally in backticks:
+The implementation plan ends with a section headed exactly `## Affected files`, followed by one Markdown bullet per repository-relative path or glob, optionally in backticks:
 
 ```
 ## Affected files
@@ -161,11 +161,11 @@ The technical specification ends with a section headed exactly `## Affected file
 - `tests/test_*.py`
 ```
 
-kankan reads this list from the technical specification committed on the card branch whenever it decides the implementation order ([§8](#8-implementation-order-and-overlapping-cards)). A missing or empty section means no files: the card overlaps no other card. A glob matches as in Git pathspecs (`*` does not cross `/`, `**` does). The implementer updates the list when the implementation touches files the plan did not foresee.
+kankan reads this list from the plan committed on the card branch whenever it decides the implementation order ([§8](#8-implementation-order-and-overlapping-cards)). A missing or empty section means no files: the card overlaps no other card. A glob matches as in Git pathspecs (`*` does not cross `/`, `**` does). The list lives in the plan, not in the technical specification, because it is a fact of the work rather than of the design: the plan already names the files of each step, and the implementer revises the plan (and so the list) before implementing and whenever the implementation touches files the plan did not foresee.
 
 ### 6.5 Implementation and the implementer label
 
-An implementer takes the card where it is in `Implementation`, on the card branch, and works from the plan committed there. When the card carries a review report ([§6.6](#66-review)) or a test failure ([§6.7](#67-integration)), the implementer fixes what the newest one says. It has its work reviewed by teammates ([skills §4](workflowskills_spec_functional.md#4-team-review)), commits, runs the tests (not for documentation-only changes, [skills §3.1](workflowskills_spec_functional.md#31-kankan-workflow)) and runs `kankan done`: the card goes to the bottom of `Review`, or of `Integration` when `Skip review` is ticked.
+An implementer takes the card where it is in `Implementation`, on the card branch, and works from the plan committed there. Before implementing a card for the first time, it revises the plan to check that it is still sound against the current integration branch (other cards, dependencies included, may have been integrated since the analysis), commits the revision and updates the affected files. When the card carries a review report ([§6.6](#66-review)) or a test failure ([§6.7](#67-integration)), the implementer fixes what the newest one says. It has its work reviewed by teammates ([skills §4](workflowskills_spec_functional.md#4-team-review)), commits, runs the tests (not for documentation-only changes, [skills §3.1](workflowskills_spec_functional.md#31-kankan-workflow)) and runs `kankan done`: the card goes to the bottom of `Review`, or of `Integration` when `Skip review` is ticked.
 
 **The implementer label.** When kankan gives a task card to an implementer for the first time, it adds the instance's agent type as a label (`claude-opus-medium`), coloured by harness. A card coming back to `Implementation` with such a label is given only to an instance of that type, and waits for one under the usual rules ([agents §6](workflowagents_spec_functional.md#6-capacity-and-dispatch)). When that type no longer serves the implementation phase (the user changed the `Implementation Agents` card or the phase's configuration), kankan removes the label when the card comes back, and the card is served by any implementer, as a new card, getting the new implementer's label. The label is never changed in any other case, even when it no longer names a running type. A user who removes the label frees the card for any type.
 
@@ -247,7 +247,7 @@ A card whose description is empty or only whitespace waits in any phase list, li
 
 ### 9.3 Dependencies
 
-A card depends on the Trello cards the user attached to it (Trello's "Attachment" with a card: a URL `https://trello.com/c/<shortLink>…`). A dependency is satisfied only when the attached card is in `Done` of the same board; a card in `Blocked` does not satisfy it. **A dependent card gets no implementation plan before its dependencies are satisfied**, since the plan may have to change once the other card is done: its analysis goes as far as the acceptance of the functional specification; then, while a dependency is unsatisfied, kankan does not prompt the analyst for the technical specification and plan: the analyst instance releases the card (it becomes idle) and the card waits in `Analysis` with reason `dependency`. When every dependency is satisfied, an analyst takes the card again at the technical step, reading the thread and the accepted specification. A dependency the user attaches after the plan was written keeps the card from `Implementation` dispatch until satisfied; the plan is not redone unless the user moves the card back to `Analysis`. An attached card that is deleted, unreadable, on another board or archived outside `Done`, or a cycle of dependencies, keeps the card waiting and is reported by `status` and `reconcile`. Question cards ignore dependencies. Attached cards are dependencies only when a board member other than kankan's account attached them; kankan itself never attaches cards.
+A card depends on the Trello cards the user attached to it (Trello's "Attachment" with a card: a URL `https://trello.com/c/<shortLink>…`). A dependency is satisfied only when the attached card is in `Done` of the same board; a card in `Blocked` does not satisfy it. **A dependent card is analysed completely and then waits in `Analysis`.** The analyst writes the functional specification, the technical specification and the plan as for any card, since it has the card's context set up; when it runs `kankan done --technical … --plan …` while a dependency is unsatisfied, kankan attaches the files but leaves the card in `Analysis` with reason `dependency`, and the analyst instance becomes idle. When every dependency is satisfied, kankan moves the card to the bottom of `Implementation`, where the implementer first revises the plan to check that it is still sound ([§6.5](#65-implementation-and-the-implementer-label)). A dependency the user attaches to a card already in `Implementation` keeps it from dispatch until satisfied. An attached card that is deleted, unreadable, on another board or archived outside `Done`, or a cycle of dependencies, keeps the card waiting and is reported by `status` and `reconcile`. Question cards ignore dependencies. Attached cards are dependencies only when a board member other than kankan's account attached them; kankan itself never attaches cards.
 
 ### 9.4 Unresolvable conflicts
 
@@ -406,7 +406,7 @@ A comment made before the expiry is answered by the same instance with its cache
 14. A user answer to a block is followed by later agents: a reviewer blocked by an objection, answered by a comment and the card moved to `Review`, does not block again for it.
 15. `HOLD` in each phase: not taken; when held, WIP commit and `yield`, the card stays in its list; `integrate` answers `on_hold`; `HOLD` after integration sends the card to `Done` with the revert comment.
 16. A card without a description waits with `no_description` in every phase list and is taken once written.
-17. A dependency waits for `Done`; an attached card in `Blocked` does not satisfy it; a missing attached card or a cycle is reported; the dependent card gets its functional specification accepted, then waits in `Analysis` with reason `dependency` and no plan, the analyst idle; once the other card is in `Done`, an analyst writes the technical specification and plan.
+17. A dependency waits for `Done`; an attached card in `Blocked` does not satisfy it; a missing attached card or a cycle is reported; the dependent card gets its specifications and plan, then waits in `Analysis` with reason `dependency`, the analyst idle; once the other card is in `Done`, kankan moves it to the bottom of `Implementation` and the implementer revises the plan before implementing.
 18. A user moving a held card from `Implementation` to `Analysis`: WIP commit and `yield`, the card is analysed again; to `Done`: closed without integration; archived: it leaves the workflow and frees its files.
 19. A question whose user removes the `question` label: the agent hands off with a summary, kankan removes the label and `Question done` and moves the card to the bottom of `Analysis`; the analyst treats the summary as the specification. A question asking for a report file: the agent commits it and `done` sends the card to review as a task.
 20. An answer longer than 16 384 characters is posted as numbered parts; a crash after any part completes it without duplicates; a card moved between two parts receives no further part.
@@ -436,6 +436,7 @@ The card asking for this specification (`rmIOM21J`) was refined through three ro
 |---|---|
 | The set describes the whole of kankan, including every feature implemented on `kankan-agents`, in four files | Q1 |
 | Agent types are written `<harness>-<family>-<effort>` with `-`, not `+`; families are version-less (`gptsol`) | Q4, Q22 |
+| The affected-files list ends the implementation plan, not the technical specification as the card says: the implementer revises the plan and keeps the list true | answer to Q36–Q37 (asked to choose) |
 | No `Orchestration` list and no orchestration agent or skill: kankan orders implementation by affected files and claim order, stores precedence off the board, never attaches cards | Q10, Q11, Q25, Q34 |
 | A card blocked frees its files: a later overlapping card does not wait for it | Q11 |
 | User-attached card links still wait for `Done` | Q25 |
@@ -450,10 +451,10 @@ The card asking for this specification (`rmIOM21J`) was refined through three ro
 | The implementer label binds the exact type; it is removed only when the card comes back and the type no longer serves the phase | Q24 |
 | Card instruction targets add `<phase>`, `<harness>-<family>-<effort>` and `<phase>-<harness>` | Q18, Q29 |
 | Boards carry a board version; `kankan migrate` converts them; `init` is unchanged | Q19, Q30 |
-| Merge-request cards enter `Implementation` without analysis and overlap nothing | default, asked on the card |
-| An expired login pauses the whole project, as the `agentlogin` feature does, although the card's "excluding stalled" suggests only that harness stops | default, asked on the card |
+| Merge-request cards enter `Implementation` without analysis and overlap nothing | Q37 |
+| An expired login stops only that harness (its instances stalled); the other harnesses go on, unlike the `agentlogin` feature's project-wide pause | Q36 |
 | The ask label is renamed `Answer needed`, so that it differs from the `question` label | default |
 | Agent commands for the new steps: `done --spec`, `done --technical --plan`, `question`, `changes`, `tests-failed` | default |
-| A dependent card waits after its functional specification is accepted and gets its technical specification and plan only once its dependencies are in `Done` | user, during the writing |
+| A dependent card is analysed completely (both specifications and the plan), then waits in `Analysis` until its dependencies are in `Done`; the implementer revises the plan before implementing | answer to Q36–Q37 |
 | The integrator uses `block`, never `ask` | default |
 | A per-project dispatcher process watches the board and starts instances on demand, since no instance may be running when a card arrives | default |

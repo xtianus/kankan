@@ -125,7 +125,7 @@ Without a terminal, every needed phrase must be given with `--confirm`, quoted a
 | Agent, launcher or supervisor dies; reboot | [agents §5.5](workflowagents_spec_functional.md#55-processes-and-recovery). |
 | Agent alive but stuck | `Error` for inactivity or for an unrecognized screen; `kankan instance recover`. |
 | Usage limit | Instance `stalled`, `Resume` label; resumed by `airesumer.sh`. |
-| Harness logged out | Project paused, `Login` card ([agents §8](workflowagents_spec_functional.md#8-logged-out-agents-the-login-card)). |
+| Harness logged out | That harness's instances stalled, the others go on, `Login` card ([agents §8](workflowagents_spec_functional.md#8-logged-out-agents-the-login-card)). |
 | Harness prompt, then the agent stops | `Answer needed` with the operation. |
 | Instance runs a different kankan | `Error` with the recovery commands ([agents §11](workflowagents_spec_functional.md#11-version-mismatch)). |
 | `main_moved` beyond the limit | `Error`. |
@@ -158,7 +158,7 @@ Without a terminal, every needed phrase must be given with `--confirm`, quoted a
 | `kankan stop [--graceful] [--yes]` | Stops every instance and the dispatcher, disables autostart. |
 | `kankan start` | Starts again what the last `stop` stopped. |
 | `kankan instance recover <instance> [--kill]` | Recovers a stuck instance. |
-| `kankan status` | The dispatcher's state; per phase: its types with their running model version and maximum, its instances (state, card, cache), the waiting cards with their reason (`hold`, `no_description`, `invalid_headings`, `dependency`, `overlaps <shortLink>`, `type <type> busy`, `max reached`, `not verified`, `paused: login`); the setting cards with their effective values and errors; the login pause; the board version. |
+| `kankan status` | The dispatcher's state; per phase: its types with their running model version and maximum, its instances (state, card, cache), the waiting cards with their reason (`hold`, `no_description`, `invalid_headings`, `dependency`, `overlaps <shortLink>`, `type <type> busy`, `max reached`, `not verified`, `harness logged out`); the setting cards with their effective values and errors; the logged-out harnesses; the board version. |
 | `kankan claims` | The cards kankan records, with phase, holder, age and branch. |
 | `kankan resolve <shortLink> [--done]` | Manual resolution of a blocked merge. |
 | `kankan reconcile [--fix]` | [§5.1](#51-kankan-reconcile---fix). |
@@ -185,7 +185,7 @@ The installed version is the single line of `kankan/VERSION`; each commit changi
 2. A second clone's `init` on the same board is refused; with `--takeover` it lists a card held in a phase list by the other clone and asks; declining leaves the board unchanged; after a takeover, the old clone's instances stop at their next cycle and `reconcile --fix` returns the stranded card to the top of `Analysis`.
 3. A version-1 board: `kankan up`, `kankan status` and agent commands refuse with "run `kankan migrate`" (`status` reports it); `migrate` refuses while a seat runs; after `stop --graceful` it moves `Backlog` cards in order to `Analysis`, `Q&A` cards to `Analysis` with `question`, cards of `Implemented` lists to `Review`, renames `Question` to `Answer needed`, replaces the setting cards, archives the old lists and writes `board-version: 2`; interrupted after step 3 and run again, it finishes without moving a card twice.
 4. A board of version 3 makes kankan say "upgrade kankan".
-5. `doctor` recreates an archived workflow list, a deleted setting card with the value in force, a missing `Instructions` or `Alerts` card, a missing `kankan.tune` readme; `--no-fix` writes nothing and asks nothing; a `Login` card without a pause is archived.
+5. `doctor` recreates an archived workflow list, a deleted setting card with the value in force, a missing `Instructions` or `Alerts` card, a missing `kankan.tune` readme; `--no-fix` writes nothing and asks nothing; a `Login` card without a logged-out harness or warning is archived.
 6. `reconcile` reports a card in `Done` without a merge; question cards and cards the user closed are not reported; `--fix` deletes the record of an archived released card.
 7. Board reader: the dispatcher and three waiting instances read the board about once per `wait_poll_seconds`, not once each; a user's move is seen by a command at once; after kankan moves a card, no poll returns the former list; with the cache deleted, the agents keep working.
 8. `destroy` refuses with an instance running; a wrong phrase changes nothing; with the right phrases, kankan's lists are emptied and kept, `Resume` labels deleted, the registry block removed, the worktrees, refs and state removed, the branches, `kankan.tune` and credentials kept; an interrupted run is finished by the next one; a board bound to another clone is left alone with `remove local kankan state`.
