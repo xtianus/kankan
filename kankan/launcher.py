@@ -19,7 +19,8 @@ from typing import Any, Dict, List, NoReturn, Optional, Set, Tuple
 from kankan.boardconfig import CheckRequest
 from kankan.boardreader import LIVE, max_age
 from kankan import boardconfig, boardsettings, cards, cardsections_feedback, clock, labels, login, messages, model_catalog, modelcheck, notify, procutil, seats, workflow
-from kankan.adapters import Adapter, Classification, ModelEffort, classify, clean, expiring, harness_excerpt, load_adapter, start_command, tail
+from kankan.adapters import (Adapter, Classification, ModelEffort, classify, clean, expiring, harness_excerpt,
+                             load_adapter, parse_resume, start_command, tail)
 from kankan.agentstatus import Event, OscChannel, match
 from kankan.config import Config, check_lists, check_registry
 from kankan.errors import KankanError, Status
@@ -113,6 +114,7 @@ class Launcher:
         self.seat_name: Optional[str] = seat
         self.idle_since: float = clock.monotonic()
         self.resume_label: Optional[str] = None
+        self.resume_window: str | None = None
         self.last_screen: str = ""
         self.next_lease_check: float = 0.0
         self.adapters: dict[Any, Any] = {}
@@ -1646,15 +1648,11 @@ class Launcher:
 
     # ------------------------------------------------------------------ limits
     def track_limit(self, cls: Classification) -> None:
-        if cls.state == "limit" and self.state not in ("limited", "starting"):
-            self.prev_state = self.state
-            self.set_state("limited")
-            if self.task and cls.resume_at is not None:
-                try:
-                    self.resume_label = labels.resume_label(self.project, cls.resume_at)
-                    labels.set_label(self.project, self.task["card"], self.resume_label, "limit", self.held_lease.seat)
-                except KankanError as err:
-                    self.log("label_failed", error=err.message)
+        if cls.state == "limit" and self.state != "starting":
+            if self.state != "limited":
+                self.prev_state = self.state
+                self.set_state("limited")
+            self.refresh_resume_label(cls)
         elif cls.state in ("working", "ready") and self.state == "limited":
             # ready too: the agent may resume and finish between two polls; unknown keeps it limited
             self.set_state(self.prev_state or "working")
@@ -1664,9 +1662,34 @@ class Launcher:
                 except KankanError as err:
                     self.log("label_failed", error=err.message)
             self.resume_label = None
+            self.resume_window = None
         if self.state == "limited":
             # HOLD while limited: queue the request, read on resumption (§9.4)
             self.periodic_board_check()
+
+    def refresh_resume_label(self, cls: Classification) -> None:
+        if self.task is None or cls.resume_at is None or cls.resume_window is None:
+            return
+        if self.resume_window is not None:
+            if cls.resume_window == self.resume_window:
+                return
+            # Compare both messages at the same instant, so a stale clock time rolling into tomorrow
+            # or a relative duration moving forward cannot by itself refresh the label.
+            now = clock.now()
+            if parse_resume(cls.resume_window, now) == parse_resume(self.resume_window, now):
+                return
+        card, seat = self.task["card"], self.held_lease.seat
+        try:
+            new_label = labels.resume_label(self.project, cls.resume_at)
+            if new_label != self.resume_label:
+                if self.resume_label:
+                    labels.clear_label(self.project, card, self.resume_label, "limit", seat)
+                    self.resume_label = self.resume_window = None
+                labels.set_label(self.project, card, new_label, "limit", seat)
+                self.resume_label = new_label
+            self.resume_window = cls.resume_window
+        except KankanError as err:
+            self.log("label_failed", error=err.message)
 
     def gc_due(self) -> bool:
         now = clock.monotonic()

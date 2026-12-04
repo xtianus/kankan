@@ -43,6 +43,14 @@ def test_limit_resume_time():
     assert result.resume_at == datetime(2026, 11, 8, 19, 5, tzinfo=timezone.utc)
 
 
+@pytest.mark.parametrize("latest", ["You've hit your usage limit", "Usage limit reached"])
+def test_resume_time_comes_from_last_limit_message(latest):
+    screen = f"You've hit your usage limit · resets 1:59 PM\n{latest}\nTry again at 2:30 PM\n"
+    result = classify(load_adapter(None, "codex"), screen, 30, NOW, timezone.utc)
+    assert result.state == "limit"
+    assert result.resume_at == datetime(2026, 11, 8, 14, 30, tzinfo=timezone.utc)
+
+
 def test_old_limit_outside_tail_ignored():
     claude = load_adapter(None, "claude")
     screen = (SCREENS / "ready__claude_old_limit_scrolled.txt").read_text()
