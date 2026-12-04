@@ -198,7 +198,7 @@ If in `waiting_human` the agent, after stopping ("ready"), goes back to "working
 
 The launcher periodically reads the screen (`tmux capture-pane`), considers only the **last lines** (default 30) and classifies them with the adapter. Precedence:
 1. **known dialogs with an automatic answer** (e.g. Codex's model-switch prompt);
-2. **usage limit** → state `limited`, label `Resume YYYY-MM-DD hh:mm` on the current card; the time is interpreted in the time zone stated by the message, otherwise in the server's, and if it has already passed it means the next day;
+2. **usage limit** → state `limited`, label `Resume YYYY-MM-DD hh:mm` on the current card. kankan reads the resume time from the last limit message in the screen tail, using the matching line and up to seven lines after it. It interprets the time in the message's time zone or the server's if none is stated. A time that has already passed means the next day. While the seat remains `limited`, a different resume time in the message replaces the card's `Resume` label;
 3. **working** → the agent is working; leaves `limited` and removes the `Resume` label from the card;
 4. **ready** → the agent is waiting for input;
 5. **unknown** → no writes; if it persists in `working`, `Error` with a comment.

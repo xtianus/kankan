@@ -119,6 +119,7 @@ class Classification:
     pattern: Optional[str] = None
     answer: Optional[List[str]] = None
     resume_at: Optional[datetime] = None
+    resume_window: str | None = None
 
 
 # ``all`` names every agent type in card agent headings (card instructions T§23.2).
@@ -403,15 +404,15 @@ def classify(adapter: Adapter, screen: str, tail_lines: int = 30, now: Optional[
         return Classification("trust", pattern, list(adapter.trust_answer))
     pattern = _first(adapter.limit, text)
     if pattern:
-        resume_at = None
         lines = text.split("\n")
-        for index, line in enumerate(lines):
-            if _compile(pattern).search(line):
+        for index in range(len(lines) - 1, -1, -1):
+            if _first(adapter.limit, lines[index]):
                 window = " ".join(lines[index:index + 8])
                 if _first(adapter.limit_reset, window):
                     resume_at = parse_resume(window, now or datetime.now(timezone.utc), tz)
+                    return Classification("limit", pattern, resume_at=resume_at, resume_window=window)
                 break
-        return Classification("limit", pattern, None, resume_at)
+        return Classification("limit", pattern)
     pattern = _first(adapter.working, text)
     if pattern:
         return Classification("working", pattern)
