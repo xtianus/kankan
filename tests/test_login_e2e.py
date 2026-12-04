@@ -4,10 +4,10 @@ import json
 
 import pytest
 
-from kankan import login, messages
+from kankan import auditlog, login, messages
 from kankan.config import save_config
 from tests.helpers import bind_project
-from tests.launcher_helpers import agent_events, launcher_state, proc_info, start_agent, wait_for
+from tests.launcher_helpers import agent_events, launcher_state, proc_info, seat_session, start_agent, wait_for
 
 pytestmark = [pytest.mark.tmux, pytest.mark.slow]
 
@@ -120,7 +120,10 @@ def test_harness_prompt_then_stop_is_a_question(chain):
     project, fake, tmux, tmp_path = chain
     card = fake.add_card(project.cfg.backlog, "c")
     _, log = start_agent(tmux, project, tmp_path=tmp_path, scenario={"steps": [
-        {"screen": "harness", "sleep": 1, "final_screen": "blocked"}, {"shell": COMMIT_AND_DONE}]})
+        {"screen": "harness", "sleep": 0, "wait_input": True, "final_screen": "blocked"},
+        {"shell": COMMIT_AND_DONE}]})
+    assert wait_for(lambda: any(e["event"] == "harness_prompt" for e in auditlog.read(project.paths)), timeout=40)
+    tmux.send_keys(tmux.pane_of_session(seat_session(project, "claude-1")), ["Enter"])
     assert wait_for(lambda: "Question" in names(fake, card["id"]), timeout=40)
     assert wait_for(lambda: any("blocked an operation" in t and "Dangerous rm operation on '*'" in t
                                 for t in fake.card_comments(card["id"])), timeout=10)  # posted after the label

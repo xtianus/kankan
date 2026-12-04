@@ -144,8 +144,7 @@ def test_first_answer_leads_to_qa_waiting_without_labels(chain):
     assert labels_of(env, card) == []
     assert env.fake.card_list(card["id"]) == env.qa_list
     assert ref_meta(env, card)["phase"] == "qa"
-    first = agent_inputs(log)[:2]
-    assert first[0] == "/clear" and first[1] == messages.QA_PROMPT.format(turn=tokens(log)[0])
+    assert agent_inputs(log) == [messages.QA_PROMPT.format(turn=tokens(log)[0])]
 
 
 def test_follow_up_is_delivered_once_with_forwarded(chain):
@@ -162,6 +161,51 @@ def test_follow_up_is_delivered_once_with_forwarded(chain):
     assert len(prompts(log)) == 2  # delivered once
     assert len(with_text(env, card, messages.FORWARDED)) == 1
     assert tokens(log)[0] != tokens(log)[1]
+
+
+def test_codex_follow_up_is_forwarded_after_confirmed_retry(chain):
+    env = chain
+    card = env.fake.add_card(env.qa_list, "how", desc="how does it work?")
+    log = start_status_qa(env, [
+        answer("first answer"), {"drop_prompt": True}, {"drop_prompt": True}, answer("second answer"),
+    ])
+    assert wait_for(lambda: with_text(env, card, "first answer") and
+                    launcher_state(env.project, "codex-qa") == "qa_waiting", timeout=40)
+    assert agent_inputs(log) == [messages.QA_PROMPT.format(turn=tokens(log)[0])]
+    env.fake.user_comment(card["id"], "and what about X?")
+    assert wait_for(lambda: env.project.cfg.label_error in labels_of(env, card), timeout=12)
+    assert audit(env, "write_unconfirmed") and len(prompts(log)) == 3
+    assert prompts(log)[1] == prompts(log)[2]
+    assert not with_text(env, card, messages.FORWARDED)
+    env.fake.user_label(card["id"], env.project.cfg.label_error, add=False)
+    assert wait_for(lambda: with_text(env, card, "second answer"), timeout=15)
+    assert wait_for(lambda: with_text(env, card, messages.FORWARDED), timeout=8)
+    assert prompts(log)[1] == prompts(log)[3]
+    assert len(with_text(env, card, messages.FORWARDED)) == 1
+    assert {event["reason"] for event in audit(env, "status_period_closed")} >= {"ready", "confirmed"}
+
+
+def start_status_qa(env, steps, **scenario):
+    atomic_write_json(env.project.paths.kankan_dir / "agents.json", {"codex": {"status": {
+        "settle_seconds": 0.2, "confirm_seconds": 1, "silent_seconds": 0.8,
+    }}})
+    _, log = start_qa_agent(env.tmux, env.project, "codex", scenario={"status": True, "steps": steps, **scenario},
+                           tmp_path=env.tmp)
+    return log
+
+
+def test_codex_closing_clear_retries_without_labelling_the_ended_card(chain):
+    env = chain
+    card = env.fake.add_card(env.qa_list, "how", desc="how does it work?")
+    log = start_status_qa(env, [answer("first answer")], drop_new_conversation=True)
+    assert wait_for(lambda: with_text(env, card, "first answer") and
+                    launcher_state(env.project, "codex-qa") == "qa_waiting", timeout=40)
+    env.fake.user_label(card["id"], env.project.cfg.label_hold)
+    assert wait_for(lambda: launcher_state(env.project, "codex-qa") == "idle" and
+                    agent_inputs(log).count("/new") == 2, timeout=15)
+    assert labels_of(env, card) == [env.project.cfg.label_hold]
+    assert [event["attempt"] for event in audit(env, "write_unconfirmed")] == [1, 2]
+    assert not audit(env, "delivery_failed")
 
 
 def test_comment_during_working_is_delivered_after_the_answer(chain):
@@ -282,7 +326,7 @@ def test_card_moved_to_done_while_working_ends_at_once(chain):
     assert wait_for(lambda: ref_meta(env, first) is None, timeout=5)  # ended at once, during the turn
     assert state(env) == "working"
     time.sleep(1)  # the ended conversation is no longer polled: only time shows that the clear waits
-    assert pane_writes(env).count("/clear") == 1  # the clear waits for "ready"
+    assert "/clear" not in pane_writes(env)  # the clear waits for "ready"
     assert wait_for(lambda: out.exists() and "not_owner" in out.read_text(), timeout=15)
     assert wait_for(lambda: state(env) == "idle", timeout=15)
     # qapool F§29.4.2: a card created now goes to claude-qa, whose card ended (no member opens)
@@ -1156,3 +1200,20 @@ def test_deferred_clear_is_not_taken_for_a_typed_turn(unit):
     launcher.deliver(READY)
     assert launcher.tmux.pasted[-1] == launcher.adapter.new_conversation
     assert launcher.waiting_saw_ready is False
+
+
+def test_closing_gives_up_a_clear_retry_without_a_ready_pane(unit):
+    """agentstatus T§5.3: a cardless clear awaiting its second attempt still ends `closing` after CLOSING_TIMEOUT."""
+    from kankan import clock
+    from kankan.qa_launcher import CLOSING_TIMEOUT
+    env = unit
+    launcher = make_launcher(env)
+    launcher.state = "closing"
+    launcher.closing_since = clock.monotonic() - CLOSING_TIMEOUT - 1
+    launcher.cardless_clear = True
+    launcher.pending_writes = [launcher.adapter.new_conversation]
+    launcher.save_delivery({"kind": "new_conversation", "attempt": 2, "n": 0, "failed": False, "label_set": False})
+    launcher.closing(Classification("unknown"))
+    assert launcher.state == "idle" and launcher.pending_writes == [] and not launcher.cleared
+    assert launcher.delivery is None and load_state(env.project.paths, SEAT).delivery is None
+    assert launcher.tmux.pasted == []

@@ -673,14 +673,15 @@ def report_text(report: dict[str, Any], cfg: Config) -> str:
 # ---------------------------------------------------------------------- graceful removal (seat T§27.5)
 
 def has_work(project: Project, seat: str) -> bool:
-    """A work seat holds an ``impl``/``review`` ref; the Q&A seat has a pending answer or a turn running."""
+    """A work seat holds an ``impl``/``review`` ref; the Q&A seat has a pending answer, delivery, or turn."""
     if seats.is_qa(seat):
         from kankan import qa
         for value in qa._owned(project, seat):
             conversation = value.meta.get("conversation")
             if conversation and (qa.conversation_dir(project.paths, conversation) / "pending.json").exists():
                 return True
-        return load_state(project.paths, seat).launcher_state == "working"
+        state = load_state(project.paths, seat)
+        return state.launcher_state == "working" or state.delivery is not None
     return bool(seats.owned_cards(project, seat))
 
 

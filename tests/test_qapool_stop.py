@@ -508,8 +508,7 @@ def test_router_launcher_restart_leaves_members_their_cards(chain):
     env.fake.user_comment(card_b["id"], "and what about X?")
     assert wait_for(lambda: with_text(env, card_b, "B follow-up answer"), timeout=40)
     assert len([e for e in agent_events(member_log) if e["event"] == "start"]) == 1  # same session
-    inputs = agent_inputs(member_log)
-    assert "/clear" not in inputs[inputs.index("/clear") + 1:]  # only the clear before its first card
+    assert "/clear" not in agent_inputs(member_log)  # the first card and its follow-up share the fresh session
     assert MEMBER in env.project.reload_config().seats
 
 

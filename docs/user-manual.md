@@ -293,6 +293,8 @@ Attachments of a `Q&A` card are downloaded as for any task and removed when the 
 | `Error` | the agent or kankan needs help | read the comment; fix, then remove the label |
 | `Resume YYYY-MM-DD hh:mm` | usage limit until then | nothing |
 
+**A prompt the agent did not take.** For agents with a status channel, kankan tries to send the prompt or start a new conversation twice. If both attempts go unconfirmed, it keeps the card at the seat and comments with the last lines of the agent's screen. Remove the delivery `Error` label to retry, or follow the comment's instructions to send the prompt from the agent's tmux session. kankan clears the delivery error when it sees the agent working.
+
 Your comment is forwarded to the waiting agent once, and kankan replies "forwarded to the agent". If that reply does not appear, repeat the comment. Comments by any board member are forwarded, except kankan's own and those of people outside the board. On the `Q&A` card under discussion, every comment and attachment you add is forwarded, without waiting for a question ([section 5.3](#53-questions-qa-cards)).
 
 `HOLD` on a card that was already integrated cannot stop it: the card goes to `Done` with a comment telling how to revert it.
@@ -348,9 +350,11 @@ kankan claims             # card refs: phase, holder, age, branch
 kankan doctor             # installation and project checks, fixes and manual steps; --no-fix, --offline
 kankan reconcile          # report inconsistencies, including attachment directories of cards no longer in progress
 kankan reconcile --fix    # repair only the certain cases; also removes those attachment directories
-kankan adapter check claude-1         # how kankan reads that agent's screen
+kankan adapter check codex-1          # screen classification, status channel settings and last event
 kankan adapter check saved-screen.txt --type codex
 ```
+
+For a seat with a status channel, `kankan status` shows the last status and its age, for example `(status: busy 12s ago)`. It shows `(status: silent)` when the seat has fallen back to reading the screen for this agent process. In JSON, the seat row includes `status_last` (the status, the agent's raw value and a Unix timestamp, or `null`) and `status_silent`. Use a seat name with `kankan adapter check` to see the last status event alongside the screen classification and channel settings.
 
 `kankan status` shows the Q&A agents: each with its card, its state and its prompt cache (warm until a time, exact or estimated, or cold), and the `Q&A` cards waiting for an agent, with a warning when the `Q&A` list is missing or when cards wait and no Q&A agent runs. In `kankan status --json` this is the `qa` object (`null` when neither a Q&A agent nor a `Q&A` list is configured): `seat`, `liveness`, `launcher_state`, `card`, `short` and `turn` describe `<type>-qa`, `queue` is the number of other open cards in `Q&A`, `warning` a message or `null`, `pool` lists every Q&A agent (`seat`, `liveness`, `launcher_state`, `card`, `short`, `title`, `cache`, `until`, `exact`) and `waiting_cards` the cards waiting for an agent (`card`, `short`, `title`, `wait_key`).
 
@@ -579,6 +583,8 @@ How kankan reads each agent's screen (ready, working, usage limit, trust window,
 
 Codex normally discovers its account model catalog through the installed CLI, cached per CLI version; an explicit `models` override takes precedence. Claude uses its shipped list or your override. Each model has an `efforts` array. At most 61 combinations fit the one-key seed picker. Startup and shutdown timeouts are configured locally with `start_timeout_seconds` (120) and `exit_timeout_seconds` (20); probe timeouts and retry intervals use `model_check_timeout_seconds` (90) and `model_check_retry_seconds` (600).
 
+The Codex adapter's `status` setting gives kankan the agent's own startup and prompt-delivery events. Its `settle_seconds` (2) is the wait after the last ready event, `confirm_seconds` (15) is the time allowed for each write, and `silent_seconds` (20) is the time kankan waits for a first event once the screen looks ready. Set `"status": null` in the Codex override to rely on the screen.
+
 `login_check` is the command `kankan doctor` runs to see whether an agent is logged in (exit 0 = logged in): `claude auth status` and `codex login status` by default; set it to `[]` to skip the check.
 
 The login keys ([section 5.6](#56-logged-out-agents-the-login-card)): `logged_out` (patterns of a logged-out screen; for Codex, whose `login_check_confirms` is `false` because `codex login status` reads only the stored login, they count only on a screen that also matches every `logged_out_layout` pattern), `login_expiring` (the advance warning, with a group `left`), `login_command` (run for `login` from the board; `["claude", "auth", "login", "--claudeai"]` and `["codex", "login", "--device-auth"]`), `login_url` (the sign-in link in its output), `login_user_code` (a code the user enters in the browser, group `code`; Codex), `login_code_prompt` (the request for a code pasted back; Claude Code), `login_files` (the stored login, `${VAR:-default}` and `~` allowed; a change lets kankan try Codex again), `login_restart` (`true`: restart the agents after the login). `harness_prompt` lists the patterns that all match on a confirmation the agent CLI answers by itself after a countdown, and `harness_operation` extracts the operation (group `op`) shown in the card's question ([section 5.4](#54-talking-to-the-agents)).
@@ -694,7 +700,7 @@ In these commands `<type>` is `claude` or `codex`.
 **`kankan reconcile [--fix]`**: reports inconsistencies between the board, the refs and the worktrees.
 - `--fix`: also repair the cases where the fix is certain, including moving stranded cards back to `Backlog` and removing leftover attachment directories.
 
-**`kankan adapter check <seat> | <file> [--type <type>]`**: shows how kankan reads an agent's screen ([section 9.7](#97-adapters)).
+**`kankan adapter check <seat> | <file> [--type <type>]`**: shows screen classification and status channel diagnostics ([section 7](#7-diagnostics)).
 - `<seat>`: a running agent's seat, for example `claude-1`;
 - `<file>`: a file holding a saved screen;
 - `--type <type>`: the agent type for a screen file (by default `codex` if the file name contains `codex`, else `claude`).

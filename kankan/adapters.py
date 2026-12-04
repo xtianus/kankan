@@ -12,8 +12,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
 from importlib import resources
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Collection, Iterable, List, Optional, TypedDict
+from typing import TYPE_CHECKING, Any, Collection, Iterable, List, Optional, TypedDict, cast
 
+from kankan.agentstatus import STATUSES, Status as AgentStatus, StatusConfig
 from kankan.config import Paths
 from kankan.errors import KankanError, Status
 
@@ -105,6 +106,7 @@ class Adapter:
     # Harness prompts (agentlogin T§7): every pattern must match; ``harness_operation`` extracts the group ``op``
     harness_prompt: List[str] = field(default_factory=list)
     harness_operation: str = ""
+    status: StatusConfig | None = None
 
     if TYPE_CHECKING:
         # A model version probe attaches this observation only after it has finished.
@@ -215,6 +217,7 @@ def load_adapter(paths: Paths | None, agent_type: str, *, read_only: bool = Fals
             catalog = cached(agent_type)
             if catalog:
                 merged["models"] = catalog["models"]
+        merged["status"] = _status_config(merged.get("status"))
         adapter = Adapter(type=agent_type, **{k: v for k, v in merged.items() if not k.startswith("_")})
         adapter.seed_sources = sources
         if not isinstance(adapter.models, dict) or not adapter.models:
@@ -270,6 +273,54 @@ def load_adapter(paths: Paths | None, agent_type: str, *, read_only: bool = Fals
         return adapter
     except (TypeError, ValueError, KeyError) as err:
         raise KankanError(Status.CONFIG_ERROR, f"invalid adapter for {agent_type}: {err}")
+
+
+def _status_config(raw: object) -> StatusConfig | None:
+    """Validate the adapter's status channel (agentstatus T§2.3)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("status must be an object or null")
+    durations = {"settle_seconds": 2.0, "confirm_seconds": 15.0, "silent_seconds": 20.0}
+    for name in raw:
+        if name not in ("channel", "osc", "key", "require", "values", "confirm") and name not in durations:
+            raise ValueError(f"status.{name} is unknown")
+    if raw.get("channel") != "osc":
+        raise ValueError("status.channel must be osc")
+    osc = raw.get("osc")
+    if isinstance(osc, bool) or not isinstance(osc, int) or osc < 0:
+        raise ValueError("status.osc must be a nonnegative integer")
+    key = raw.get("key", "state")
+    if not _name(key) or not isinstance(key, str):
+        raise ValueError("status.key must be a nonempty string")
+    require = raw.get("require", {})
+    if not isinstance(require, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in require.items()):
+        raise ValueError("status.require must be an object of strings")
+    values = raw.get("values")
+    if not isinstance(values, dict) or not all(isinstance(k, str) and v in STATUSES for k, v in values.items()):
+        raise ValueError("status.values must map strings to ready, busy or exited")
+    confirm = raw.get("confirm", {})
+    if not isinstance(confirm, dict):
+        raise ValueError("status.confirm must be an object")
+    sequences: dict[str, tuple[AgentStatus, ...]] = {}
+    for kind, sequence in confirm.items():
+        if kind not in ("new_conversation", "prompt"):
+            raise ValueError(f"status.confirm.{kind} is unknown")
+        if not isinstance(sequence, list) or not all(status in STATUSES for status in sequence):
+            raise ValueError(f"status.confirm.{kind} must be a list of ready, busy or exited")
+        sequences[kind] = tuple(cast(list[AgentStatus], sequence))
+    for name, default in durations.items():
+        value = raw.get(name, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"status.{name} must be a finite number")
+        try:
+            seconds = float(value)
+        except OverflowError:
+            raise ValueError(f"status.{name} must be a finite number") from None
+        if not math.isfinite(seconds) or seconds < 0 or name == "confirm_seconds" and seconds == 0:
+            raise ValueError(f"status.{name} is outside its allowed range")
+        durations[name] = seconds
+    return StatusConfig("osc", osc, values, key=key, require=require, confirm=sequences, **durations)
 
 
 def _check_login(adapter: Adapter) -> None:

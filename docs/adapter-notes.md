@@ -1,6 +1,6 @@
 # Adapter notes
 
-An *adapter* tells kankan how to drive one type of coding agent (`claude`, `codex`) running in a tmux pane: the command that starts it, the regex patterns that classify its screen (ready, working, usage limit, trust window, known dialogs), and the keys and commands kankan sends (trust answer, new conversation, submit key, whether input may be queued while the agent works). See `kankan/adapters.py` and the user manual, [section 9.7](user-manual.md#97-adapters).
+An *adapter* tells kankan how to drive one type of coding agent (`claude`, `codex`) running in a tmux pane. It defines how to start the agent, classify its screen, read any status channel and send keys and commands. See `kankan/adapters.py` and the user manual, [section 9.7](user-manual.md#97-adapters).
 
 The observations below are the evidence behind the default adapters: the patterns, answers and flags in `kankan/adapters_default.json` were set from them, and the captured screens became the test fixtures that check the screen classification. The *Not verified* section lists what was not observed on a real agent and should be checked when it first happens.
 
@@ -21,6 +21,12 @@ Observations made on 2026-11-08 on the development server with Claude Code 2.1.3
 - **Working:** `• Working (3s • esc to interrupt)`.
 - **New conversation:** `/new` opens the dialog "Where should the new conversation run? › 1. Use current Git worktree / 2. Create new Git worktree"; it is a known dialog answered with `Enter` (keeps the seat worktree).
 - **Queueing while working:** a message typed and submitted while Codex was working stayed in the composer and was not sent, so `queue_while_working: false`: the launcher waits for *ready* before sending a suspension request.
+
+## Codex 0.173.0 startup and status
+
+Observed in tmux 3.4 on 2026-12-03. The loading splash shows `? for shortcuts` under the composer and can drop input submitted during startup. The full interface appears after two to four seconds and shows `← for agents · ? for shortcuts`. The shipped adapter uses the full hint as its *ready* pattern. Working and usage-limit patterns take precedence when the hint stays visible.
+
+Codex writes OSC 7501 program-status sequences to the terminal. The value in `state=<value>:app=codex` is `idle` when the interface opens, `working` when a prompt is taken and `done` at the end of a turn. Codex 0.174 also reports `blocked` for dialogs that need input. Startup work can briefly switch `idle` to `working` and back before the agent settles. On exit Codex sends `state=clear`. tmux consumes OSC sequences in the rendered screen. kankan reads them through a temporary pane pipe during startup and prompt confirmation. [Agent status technical specification](../aispecs/agentstatus_spec_technical.md#11-codex-01730)
 
 ## Process chain with the real agents
 

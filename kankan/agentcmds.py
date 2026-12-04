@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, List, Optional, Tuple, Union
@@ -234,6 +235,7 @@ def _qa_task_data(ctx: AgentContext) -> dict[str, Any]:
     _own_ref(ctx, QA_PHASES)
     card = _qa_card(ctx)
     turn = qa.read_turn(project.paths, current["conversation"]) or {}
+    record_activity(ctx, turn.get("token") or current.get("turn"))
     delivered = qa.Inputs.from_dict(turn.get("inputs"))
     try:
         inputs = attachments.for_task(project, card, still_held=lambda: _hold(ctx, QA_PHASES))
@@ -263,6 +265,7 @@ def task(ctx: AgentContext) -> dict[str, Any]:
         return _qa_task_data(ctx)
     phases = {"impl": (Phase.IMPL.value,), "review": (Phase.REVIEW.value,)}.get(current["kind"], cards.OWNED_PHASES)
     value = _own_ref(ctx, phases)
+    record_activity(ctx, None)
     card = ctx.project.board.card(current["card"], LIVE)
     if card is None or card.closed:
         raise KankanError(Status.INELIGIBLE, "the card was deleted or archived")
@@ -297,6 +300,7 @@ def note(ctx: AgentContext, text: str) -> dict[str, Any]:
     _own_ref(ctx, _phases(ctx))
     if current.get("kind") == "qa":
         _qa_card(ctx)
+    record_activity(ctx, current.get("turn"))
     op_id = "note-" + hashlib.sha1(f"{current['id']}\0{text}".encode()).hexdigest()[:16]
     ctx.project.trello.add_comment(current["card"], f"{ctx.seat}: {text}", op_id)
     return {"card": current["card"]}
@@ -306,11 +310,28 @@ def signal(ctx: AgentContext, kind: str, payload: Optional[dict[str, Any]] = Non
     write_signal(ctx.project, ctx.seat, ctx.task["id"], kind, payload)
 
 
+def record_activity(ctx: AgentContext, turn: str | None) -> None:
+    task_id = ctx.task["id"]
+    at = time.time()
+
+    def write(state: SeatState) -> None:
+        _set_activity(state, task_id, turn, at)
+    update_state(ctx.project.paths, ctx.seat, write)
+
+
+def _set_activity(state: SeatState, task_id: str, turn: str | None, at: float) -> None:
+    if state.task and state.task.get("id") == task_id and state.task.get("turn") == turn:
+        prior = state.task_activity
+        if prior is None or prior["task_id"] != task_id or prior["turn"] != turn or prior["at"] <= at:
+            state.task_activity = {"task_id": task_id, "turn": turn, "at": at}
+
+
 def write_signal(project: Project, seat: str, task_id: str, kind: str, payload: Optional[dict[str, Any]] = None) -> None:
     """Record the agent's signal for the launcher in the seat state. Q&A signals carry ``turn`` in ``payload``
     (questions T§22.5), so the launcher drops a signal of an older turn."""
     def write(state: SeatState) -> None:
         state.signal = {"task_id": task_id, "kind": kind, "payload": payload or {}}
+        _set_activity(state, task_id, (payload or {}).get("turn"), time.time())
     update_state(project.paths, seat, write)
     turn = {"turn": payload["turn"]} if payload and payload.get("turn") else {}
     project.log("signal", seat=seat, task=task_id, kind=kind, **turn)

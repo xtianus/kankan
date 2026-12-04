@@ -1,0 +1,10 @@
+  >_ OpenAI Codex (v0.173.0)
+     loading
+
+                                                       ⣀⣤⣤⣤⣀⣀
+                                                    ⣠⣶⣿⣿⣿⣿⣿⣿⣿⣿⣦⣤⣤⣤⣤⣤⣤⡀
+                                                  ⢀⣾⣿⣿⣿⠿⠋⠉⠉⢉⣭⣿⣿⣿⣿⣿⣿⠿⣿⣿⣿⣿⣷⣄
+
+› Ask Codex to do anything
+
+  ? for shortcuts
