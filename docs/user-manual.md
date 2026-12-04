@@ -253,7 +253,7 @@ You may freely:
 
 - create cards in `Backlog` and reorder them (the top card is taken first); a card with an empty description waits until you write one, so you can create it first and fill it in afterwards (`kankan status` shows it with reason `no_description`);
 - add and remove `HOLD`, add attachments (files, links, dependency cards), write comments;
-- unblock a card in `Blocked` with `kankan resolve <shortLink> --done` ([section 5.5](#55-blocked-cards)), or move it to `Backlog` to have it reimplemented.
+- unblock a card in `Blocked` with `kankan resolve <shortLink> --done`, or, when it was blocked without a merge in progress, by moving it to a seat's `Implemented` list ([section 5.5](#55-blocked-cards)); or move it to `Backlog` to have it reimplemented.
 
 If you move, archive or delete a card that is in progress anyway, kankan asks the agent to commit its work in progress and give the card back, and leaves the card where you put it. This is best effort.
 
@@ -308,6 +308,15 @@ kankan resolve <shortLink>          # lists the conflicts and opens tmux session
 # edit the files, git add, git commit (in the blocked worktree)
 kankan resolve <shortLink> --done   # checks the merge, removes the worktree, sends the card back to review
 ```
+
+A reviewer also blocks a card for an objection about its content, for example a design it judges unsafe; then there is no merge in progress, and `kankan resolve <shortLink>` only says so. The block comment on the card tells how to resolve and how to overrule it.
+
+To overrule a block, first comment your decision on the card, for example "The security trade-off is accepted as specified. Integrate.": the next reviewer reads the card's comments, follows a board member's answer to a block and does not block again for the issue it settles (it may still block for a new reason). Then send the card back to review:
+
+- **drag it** from `Blocked` to any seat's `Implemented` list, when it was blocked without a merge in progress (a card whose merge is unfinished gets "merge not completed" and waits); a reviewer of the other type takes it;
+- or run **`kankan resolve <shortLink> --done`**, which is the only way after finishing a merge by hand.
+
+Do not drag it to a `Review` list: that list holds the cards a reviewer is working on.
 
 ### 5.6 Logged-out agents: the `Login` card
 
@@ -672,7 +681,7 @@ In these commands `<type>` is `claude` or `codex`.
 - `--remote`: take the branch from `origin`, fetched now (for work pushed from another clone).
 - `--bottom`: put the card at the bottom of `Backlog` instead of the top.
 
-**`kankan resolve <shortLink> [--done]`**: resolves a card in `Blocked` by hand ([section 5.5](#55-blocked-cards)). `<shortLink>` is the card's short link from its URL.
+**`kankan resolve <shortLink> [--done]`**: resolves a card in `Blocked` by hand ([section 5.5](#55-blocked-cards)); to overrule a block, comment your decision on the card before `--done`. `<shortLink>` is the card's short link from its URL.
 - without `--done`: lists the conflicts and opens the tmux session `kankan-resolve-<project>-<shortLink>` in the blocked worktree;
 - `--done`: checks the merge, removes the worktree and sends the card back to review.
 

@@ -60,13 +60,17 @@ MERGE_REQUEST_DESC = (
 PUSH_FAILED = "kankan: the integration is done locally but `git push origin {main}` failed: {error}"
 
 BLOCKED = ("kankan: {seat} blocked this card: {reason}\nConflicting files: {files}\n"
-           "To resolve: kankan resolve {short}")
+           "To resolve: kankan resolve {short}\n{overrule}")
+BLOCK_OVERRULE_DRAG = ("To overrule: comment your decision on this card, then drag it to an `Implemented` list "
+                       "(or run `kankan resolve {short} --done`).")
+BLOCK_OVERRULE_MERGE = ("To overrule: comment your decision on this card, then finish the merge and run "
+                        "`kankan resolve {short} --done`.")
 RESOLVE_HELP = ("Card {short} is blocked in {path}.\nFiles still in conflict:\n{files}\n"
                 "Steps: edit the files, `git add` them, `git commit`, then run `kankan resolve {short} --done` "
                 "in the project clone.")
 RESOLVE_NOTHING = ("Card {short} was blocked without a merge in progress: there is nothing to merge. "
                    "`kankan resolve {short} --done` sends it back for review; moving it to the Backlog has it "
-                   "reimplemented.")
+                   "reimplemented. To overrule the block, comment your decision on the card first: the next reviewer reads it.")
 RESOLVED = "kankan: the block of {short} was resolved; the card goes back to review."
 
 USER_MOVED_YIELD = "kankan: {seat} stopped working on this card because it was moved, archived or deleted; the work is on `{branch}`."
