@@ -36,16 +36,22 @@ def _seat_order(name: str) -> tuple[str, int, int]:
 
 def status(project: Project) -> dict[str, Any]:
     cfg = project.reload_config()
+    adapters = boardsettings.adapters_for(project.paths)
     seat_rows: list[dict[str, Any]] = []
     for name in sorted(cfg.seats, key=_seat_order):
         state = load_state(project.paths, name)
-        seat_rows.append({"seat": name, "type": cfg.seats[name].type, "liveness": seats.liveness(project, name),
-                          "launcher_state": state.launcher_state, "task": state.task,
-                          "stop_requested": state.stop_requested, "running_selection": None,
-                          "removing": cfg.seats[name].removing, "remove_error": cfg.seats[name].remove_error})
+        seat = cfg.seats[name]
+        seat_row: dict[str, Any] = {"seat": name, "type": seat.type, "liveness": seats.liveness(project, name),
+                                    "launcher_state": state.launcher_state, "task": state.task,
+                                    "stop_requested": state.stop_requested, "running_selection": None,
+                                    "removing": seat.removing, "remove_error": seat.remove_error}
         # A launcher killed without its shutdown leaves the field behind: only a live seat runs an agent.
-        if seat_rows[-1]["liveness"] == "alive":
-            seat_rows[-1]["running_selection"] = state.running_selection
+        if seat_row["liveness"] == "alive":
+            seat_row["running_selection"] = state.running_selection
+        adapter = adapters.get(seat.type)
+        if adapter is not None and adapter.status is not None:
+            seat_row.update(status_last=state.status_last, status_silent=state.status_silent)
+        seat_rows.append(seat_row)
     # the Q&A seat implements and reviews nothing: only work seats make a type active
     types = {row["type"] for row in seat_rows if row["liveness"] == "alive" and cfg.seats[row["seat"]].role != "qa"}
     snap = project.board.snapshot(LIVE)
@@ -58,7 +64,6 @@ def status(project: Project) -> dict[str, Any]:
         if row["reason"] == "invalid_headings":  # card instructions T§23.3
             parsed = cardsections.parse(snap.cards[row["card"]].desc, adapter_types(project.paths))
             row["problems"] = cardsections.problems_text(parsed.problems)
-    adapters = boardsettings.adapters_for(project.paths)
     settings_state = boardconfig.load(project.paths)
     values = boardconfig._values(settings_state, boardconfig.schema(adapters, boardconfig.roles(project.paths)))
     settings = {}
@@ -199,6 +204,11 @@ def status_text(data: dict[str, Any]) -> str:
         running = row.get('running_selection')
         if running:
             task_text += messages.STATUS_RUNNING.format(**running)
+        if row.get("status_silent"):
+            task_text += messages.STATUS_CHANNEL_SILENT
+        elif last := row.get("status_last"):
+            task_text += messages.STATUS_CHANNEL_LAST.format(
+                status=last["status"], age=max(0, int(time.time() - last["at"])))
         stop = " (stop requested)" if row["stop_requested"] else ""
         if row.get("removing"):
             stop += f" removing ({row['removing']})"

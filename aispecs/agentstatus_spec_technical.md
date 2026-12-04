@@ -1,8 +1,8 @@
-# Agent status channel (not implemented) — technical specification
+# Agent status channel — technical specification
 
 **Companion:** [`agentstatus_spec_functional.md`](agentstatus_spec_functional.md) — what users observe. **Main specification:** [`spec_technical.md`](spec_technical.md); this file is consolidated into it only when the user asks. `F§n` below names section n of the companion file.
 
-Modules: `kankan/launcher.py`, `kankan/qa_launcher.py`, `kankan/adapters.py` with `adapters_default.json`, `kankan/tmux.py`, a new `kankan/agentstatus.py`, `kankan/seatstate.py`, `kankan/messages.py`, `kankan/labels.py` (new cause), the `status` and `adapter check` commands, and the fake agent of the tests. No Trello call is added or changed: [`kanban_requirements.md`](kanban_requirements.md) is unchanged.
+Modules: `kankan/launcher.py`, `kankan/qa_launcher.py`, `kankan/adapters.py` with `adapters_default.json`, `kankan/tmux.py`, a new `kankan/agentstatus.py`, `kankan/seatstate.py`, `kankan/messages.py`, `kankan/labels.py` (new cause), the `status` and `adapter check` commands, and the fake agent of the tests. The feature uses existing Trello calls. [`kanban_requirements.md`](kanban_requirements.md) records that board members can remove `Error` to request delivery again.
 
 ## 1. Observed agent behaviour
 
@@ -29,6 +29,8 @@ Observed on 2026-12-03 on the development machine (tmux 3.4, Linux), by running 
 | `/exit` | `state=clear` |
 
 Codex also writes OSC 0 (window title, with a spinner while working, every 100 ms) and the binary contains an OSC 21337 tab-status format (`]21337;status=;indicator=;…`), not observed in tmux. The output rate during a short session was about 1.1 KB/s.
+
+Codex 0.174.0 also reported `blocked` during the live run's startup dialog. The adapter treats this as busy until the composer is ready. [Codex program-status implementation](https://github.com/openai/codex/blob/main/codex-rs/tui/src/chatwidget/status_surfaces.rs)
 
 ### 1.2 Claude Code
 
@@ -76,7 +78,7 @@ A new optional adapter key `status` (absent: no status channel, today's behaviou
 | `osc` | integer | OSC number (Codex: 7501) |
 | `key` | string, `"state"` | key holding the value |
 | `require` | object of strings, `{}` | keys that must have these values (Codex: `{"app": "codex"}`); `state=clear` sequences have no `app` and are accepted when the value maps to `exited` |
-| `values` | object string → `ready`, `busy`, `exited` | mapping (Codex: `idle`→`ready`, `done`→`ready`, `working`→`busy`, `clear`→`exited`) |
+| `values` | object string → `ready`, `busy`, `exited` | mapping (Codex: `idle`→`ready`, `done`→`ready`, `working` and `blocked`→`busy`, `clear`→`exited`) |
 | `confirm` | object kind → list of statuses | F§4 sequences (Codex: `new_conversation`: `["busy", "ready"]`, `prompt`: `["busy"]`) |
 | `settle_seconds` | number, 2 | F§3 settle time |
 | `confirm_seconds` | number, 15 | time allowed for a confirmation |
@@ -121,7 +123,7 @@ The launcher creates `<gcd>/kankan/seats/<seat>.status.fifo` (mode 0600; recreat
 
 `agentstatus.OscChannel` runs one daemon thread per open period. It `select`s on the FIFO and reads up to 64 KB per call. The parser keeps a carry-over of at most 4 KB for a sequence split across reads; an unterminated sequence longer than that is discarded. It recognizes `ESC ] <n> ; <payload>` terminated by `BEL` or `ESC \`, keeps only `<n>` equal to the adapter's `osc`, splits the payload on `:` into `key=value` pairs, checks `require`, maps the `key` value, and queues an event with the monotonic time. Every other byte is dropped at once: nothing of the agent's output is kept or written to disk. The queue is bounded (256 events; the oldest is dropped, logged once). `events()` drains the queue from the launcher's main loop.
 
-The last event of every period is stored in the seat state (`status_last = {status, value, at}`), for `kankan status` and `kankan adapter check`.
+The last event of every period is stored in the seat state (`status_last = {status, value, at}`, with `at` as wall time), for `kankan status` and `kankan adapter check`.
 
 ## 5. Launcher
 
@@ -167,7 +169,7 @@ On a Q&A seat the same rules apply to the conversation's card; the router treats
 
 ### 5.5 Seat state, status and adapter check
 
-New optional seat-state fields (changed only through `seatstate.update_state`): `status_period`, `status_last`, `status_silent` (bool, per agent process, reset by `spawn_agent`), `delivery = {kind, attempt, n, failed, label_set}`, `task_activity = {task_id, turn, at}`. `Launcher.start` clears `delivery`, `task_activity` and `status_silent` left by a previous launcher (a task it resumes is a started task, [§5.3](#53-confirmed-writes)). `kankan status` prints `status: <status> <age> ago` or `status: silent` for seats whose adapter has `status`. `kankan adapter check <seat>` adds the channel's parameters and `status_last`; for a saved screen file it prints that a file cannot show the channel.
+New optional seat-state fields (changed only through `seatstate.update_state`): `status_period`, `status_last`, `status_silent` (bool, per agent process, reset by `spawn_agent`), `delivery = {kind, attempt, n, failed, label_set}` (with the text and wall time `sent_at` while awaiting), `task_activity = {task_id, turn, at}`. `Launcher.start` clears `delivery`, `task_activity` and `status_silent` left by a previous launcher (a task it resumes is a started task, [§5.3](#53-confirmed-writes)). `kankan status` prints `status: <status> <age> ago` or `status: silent` for seats whose adapter has `status`. `kankan adapter check <seat>` adds the channel's parameters and `status_last`; for a saved screen file it prints that a file cannot show the channel.
 
 ### 5.6 Screen fallback for Codex
 
@@ -175,7 +177,7 @@ The default Codex `ready` patterns `^› (?!\d+\.)` and `\? for shortcuts` both 
 
 ### 5.7 Audit events, messages, configuration
 
-Audit events: `status_period_opened` (reason, hard deadline), `status_period_closed` (reason `ready`, `confirmed`, `timeout`, `deadline`, `replaced`), `status_event` (status, raw value; only inside periods, so a handful per write), `status_channel_silent`, `status_pipe_busy`, `status_value_unknown`, `write_unconfirmed`, `delivery_failed`, `delivery_recovered`, `delivery_retry_requested`.
+Audit events: `status_period_opened` (reason, hard deadline), `status_period_closed` (reason `ready`, `confirmed`, `timeout`, `deadline`, `failed`, or `replaced`), `status_event` (status, raw value; only inside periods, so a handful per write), `status_channel_silent`, `status_pipe_busy`, `status_value_unknown`, `write_unconfirmed`, `delivery_failed`, `delivery_recovered`, `delivery_retry_requested`.
 
 `messages.py`: `DELIVERY_FAILED` (with `{seat}`, `{what}` = "the task prompt" or "the new-conversation command `/new`", `{excerpt}`, `{session}`, `{prompt}`) and `DELIVERY_RECOVERED`, with the texts of F§4.
 

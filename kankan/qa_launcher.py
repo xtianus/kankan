@@ -75,6 +75,10 @@ class QaLauncher(Launcher):
         self.next_end_retry: float = 0.0
         self.restart_wording: bool = False  # taken up without a prompt: the next delivery uses QA_RESTART_FOLLOWUP
         self.clear_before_followup: bool = False  # questions F§22.3.1: a silent start could not clear the agent's conversation
+        self.cardless_clear: bool = False  # a closing or silent-start clear has no delivery label
+        self.followup_delivery: Optional[Tuple[str, qa.Inputs]] = None
+        self.delivery_failures = 0
+        self.prompt_sent = False
 
     # ------------------------------------------------------------------ hooks
     def acquire(self, pids: Dict[str, Optional[int]]) -> Lease:
@@ -109,6 +113,8 @@ class QaLauncher(Launcher):
         """A new agent process starts cold (qapool T§29.3): its last turn's end is forgotten."""
         update_state(self.project.paths, self.held_lease.seat, lambda state: setattr(state, "turn_ended_at", None))
         super().spawn_agent(pair)
+        self.cleared = True
+        self.idle_saw_ready = False
 
     def record_turn_end(self) -> None:
         """The end of a turn (a signal accepted, or the agent ready again without one): ``turn_ended_at`` for the
@@ -160,6 +166,15 @@ class QaLauncher(Launcher):
         cls, held = self.login_step(cls)
         if held is not None:
             return held
+        self.check_delivery(cls)
+        if self.pending_writes and self.stop_requested():
+            if self.delivery is not None and self.delivery["failed"]:
+                self.log("stop_honoured", card=self.held_task["card"] if self.task else None)
+                return True
+            if self.prompt_sent:
+                self.cancel_pending_delivery()
+            elif self.state != "idle":
+                return True
         dialog = self.answer_dialogs(cls)
         if self.state == "starting":
             if self.restart:
@@ -243,7 +258,8 @@ class QaLauncher(Launcher):
         """seat T§27.5: a Q&A seat being removed gracefully exits once no turn runs and no answer is pending; a pending
         answer is completed first (the take-up of ``idle`` does it), also after a launcher restart."""
         from kankan import seatremove
-        if self.state not in ("idle", "qa_waiting", "limited") or self.removing_mode() != "graceful":
+        if self.pending_writes or self.state not in ("idle", "qa_waiting", "limited") \
+                or self.removing_mode() != "graceful":
             return False
         return not seatremove.has_work(self.project, self.held_lease.seat)
 
@@ -251,7 +267,9 @@ class QaLauncher(Launcher):
     def idle(self, cls: Classification) -> bool:
         self.track_idle_pane(cls)
         if self.pending_writes:
-            self.flush_assignment(cls)
+            self.periodic_board_check()
+            if self.state == "idle" and self.pending_writes:
+                self.flush_assignment(cls)
             return self.exit_now
         if self.stop_requested():
             self.log("stop_honoured")
@@ -363,7 +381,6 @@ class QaLauncher(Launcher):
                 return False
             self.log("qa_conversation_ended", card=old_task["card"], reason="switched", turn=self.turn)
             self.forget_task(old_task)
-            self.cleared = False
         faults.point("after_old_conversation_ended")
         try:
             task = qa.claim(self.project, self.held_lease, card, self.running_pair)
@@ -415,6 +432,8 @@ class QaLauncher(Launcher):
         """Restart the agent with ``pair`` (only from ``idle`` or ``qa_waiting``: never during a turn). With a
         conversation, ``prepared`` names its card and ref, so a replacement that cannot start sets ``Error`` on it
         as an agent dying at startup; the conversation is kept."""
+        if self.pending_writes:
+            return
         prepared = {"model": pair.model, "effort": pair.effort}
         if self.task:
             value = self.project.refs.read(card_ref(self.held_task["card"]))
@@ -439,6 +458,10 @@ class QaLauncher(Launcher):
         """agentlogin T§5: a Q&A seat restarts as for a change of pair and takes up its conversation again."""
         if self.running_pair is None:
             return
+        self.reset_delivery()
+        self.pending_writes = []
+        self.cardless_clear = False
+        self.followup_delivery = None
         self.login_restarting = True
         self.plan_restart(self.running_pair)
         if self.restart is not None:
@@ -623,8 +646,7 @@ class QaLauncher(Launcher):
         self.wait_after_restart(task)
         if not self.cleared:
             if self.can_write(cls):
-                self.paste(self.adapter.new_conversation)
-                self.cleared = True
+                self.clear_without_card(cls)
             else:
                 self.clear_before_followup = True
 
@@ -638,10 +660,11 @@ class QaLauncher(Launcher):
         self.turn_over()
 
     def flush_assignment(self, cls: Classification) -> None:
-        if self.task is not None and self.stop_requested():
+        if self.task is not None and not self.prompt_sent and self.stop_requested():
             # A stop before the prompt keeps the conversation and its seat task (base, reflog): the next start
             # takes it up, and its restart turn delivers what this turn would have.
             self.log("qa_stop_before_prompt", card=self.held_task["card"])
+            self.reset_delivery()
             self.pending_writes = []
             self.task = None
             self.reset_conversation()
@@ -649,8 +672,6 @@ class QaLauncher(Launcher):
             self.next_tick = 0.0
             return
         super().flush_assignment(cls)
-        if self.state == "working":
-            self.cleared = False
 
     # ------------------------------------------------------------------ turns
     def begin_turn(self, inputs: qa.Inputs, context: Optional[qa.Inputs] = None) -> Optional[str]:
@@ -664,6 +685,7 @@ class QaLauncher(Launcher):
                 self.end_conversation("ended", turn_running=False)
             return None
         self.turn = token
+        self.prompt_sent = False
         self.task = dict(self.held_task, turn=token)
         old = self.delivered
         self.delivered = qa.Inputs(old.comments + [c for c in inputs.comments if c not in old.comments],
@@ -729,6 +751,7 @@ class QaLauncher(Launcher):
     def turn_over(self) -> None:
         """``answer``, ``fail`` or a no-signal ``Error``: wait for follow-ups, polled at once."""
         self.set_state("qa_waiting")
+        self.prompt_sent = False
         self.waiting_saw_ready = False
         self.followups = None
         self.recompute = True
@@ -834,6 +857,9 @@ class QaLauncher(Launcher):
         self.check_list_while_waiting()
         if self.exit_now:
             return
+        if self.pending_writes:
+            self.flush_pending_write(cls, cardless=self.cardless_clear)
+            return
         if self.type not in self.versions and self.type not in self.catalogs:
             pair = self.questions_pair()
             if pair is not None and pair != self.running_pair and self.agent is not None:
@@ -877,9 +903,9 @@ class QaLauncher(Launcher):
         if settled is not None:
             return  # what was completed changes the follow-ups: recomputed at the next poll, or still posting
         if self.clear_before_followup:  # questions F§22.3.1: the previous card's conversation goes first
-            self.paste(self.adapter.new_conversation)
-            self.clear_before_followup = False
             self.waiting_saw_ready = False  # the pane working on the clear is not the user typing a turn
+            self.pending_writes = [self.adapter.new_conversation]
+            self.flush_pending_write(cls)
             return  # the follow-up is delivered at the next poll
         inputs = self.live_followups(inputs)
         if inputs is None:
@@ -888,10 +914,24 @@ class QaLauncher(Launcher):
         if token is None:
             return
         template = messages.QA_RESTART_FOLLOWUP if self.restart_wording else messages.QA_FOLLOWUP
-        self.paste(template.format(counts=self.counts(inputs), turn=token))
-        self.restart_wording = False
-        self.set_state("working")
+        self.followup_delivery = token, inputs
+        self.pending_writes = [template.format(counts=self.counts(inputs), turn=token)]
+        self.flush_pending_write(cls)
+
+    def handle_write_completed(self, kind: str) -> None:
+        super().handle_write_completed(kind)
+        if kind == "new_conversation":
+            self.cleared = True
+            self.waiting_saw_ready = False
+            self.clear_before_followup = False
+            self.finish_cardless_clear()
+            return
         self.cleared = False
+        if self.followup_delivery is None:
+            return
+        token, inputs = self.followup_delivery
+        self.followup_delivery = None
+        self.restart_wording = False
         try:
             self.project.trello.add_comment(self.held_task["card"], messages.FORWARDED, f"forwarded-{token}")
         except KankanError as err:
@@ -899,6 +939,19 @@ class QaLauncher(Launcher):
         self.clear_errors()
         self.log("qa_delivered", card=self.held_task["card"], turn=token, comments=len(inputs.comments),
                  attachments=len(inputs.attachments))
+
+    def cancel_pending_delivery(self) -> None:
+        super().cancel_pending_delivery()
+        self.followup_delivery = None
+        self.cleared = False
+
+    def recover_delivery(self, cls: Classification) -> None:
+        if self.clear_before_followup:
+            # The clear failed before deliver() could save the turn. The user has started a turn in the pane.
+            if self.begin_turn(self.current) is None:
+                return
+            self.clear_before_followup = False
+        super().recover_delivery(cls)
 
     def live_followups(self, inputs: qa.Inputs) -> Optional[qa.Inputs]:
         """qapool T§29.5 step 3, reconciling before a follow-up: the card and its thread read live; the comments and
@@ -933,6 +986,8 @@ class QaLauncher(Launcher):
 
     def typed_turn(self) -> None:
         """The user typed in the pane (§8.5 detection): a turn whose inputs are the current candidates."""
+        if self.pending_writes:
+            return
         if self.settle_pending() is not None:
             return
         token = self.begin_turn(self.current)
@@ -965,12 +1020,26 @@ class QaLauncher(Launcher):
                 self.log("label_failed", error=err.message)
 
     # ------------------------------------------------------------------ active-card poll
-    def periodic_board_check(self) -> None:
+    def periodic_board_check(self, *, live: bool = False) -> bool:
         """Replaced by the active-card poll: no board read (B3) during a conversation."""
         due = self.next_qa_poll
         self.poll_active()
         if self.next_qa_poll != due:
             poll_done(self, "card")
+        return self.next_qa_poll != due
+
+    def delivery_retry_ready(self) -> bool:
+        if self.task is None or self.ended:
+            return False
+        try:
+            card = qa.card_state(self.project, self.held_task["card"], LIVE)
+        except KankanError as err:
+            self.log("qa_poll_failed", status=err.status.value, error=err.message)
+            return False
+        if qa.active_ended(self.cfg, card):
+            self.end_conversation(_end_reason(self.cfg, card), turn_running=self.prompt_sent)
+            return False
+        return True
 
     def poll_active(self) -> None:
         """Every ``qa_poll_seconds``, without the project lock: one card read (C1) and the comments since the
@@ -990,6 +1059,7 @@ class QaLauncher(Launcher):
             if card is None or qa.active_ended(self.cfg, card):
                 self.end_conversation(_end_reason(self.cfg, card), turn_running=self.state != "qa_waiting")
                 return
+            self.delivery_label_removed(card)
             new, point = self.project.board.new_comments(card.id, self.cursor or "", max_age(self.cfg.qa_poll_seconds))
         except KankanError as err:
             self.log("qa_poll_failed", status=err.status.value, error=err.message)
@@ -1058,6 +1128,14 @@ class QaLauncher(Launcher):
             return  # retried at the next poll
         self.ended = "handoff" if handed_off else reason
         self.log("qa_conversation_ended", card=task["card"], reason=self.ended, turn=self.turn)
+        if self.pending_writes:
+            turn_running = self.prompt_sent
+            if turn_running:
+                self.cancel_pending_delivery()
+            else:
+                self.reset_delivery()
+                self.pending_writes = []
+                self.cardless_clear = False
         if turn_running and self.state != "idle":
             if not handed_off:
                 self.request_suspend(reason)
@@ -1072,21 +1150,33 @@ class QaLauncher(Launcher):
     def closing(self, cls: Classification) -> None:
         """Forget the conversation, wait for a "ready" pane, send the new-conversation command and go idle."""
         if self.task is not None:
-            task_id = self.task["id"]
+            self.forget_task(self.task)
+        if self.pending_writes:
+            self.flush_pending_write(cls, cardless=True)
+        elif self.can_write(cls):
+            self.clear_without_card(cls)
+        elif clock.monotonic() - self.closing_since > CLOSING_TIMEOUT:
+            self.cleared = False
+            self.finish_closing()
 
-            def clear(state: SeatState) -> None:
-                if state.task and state.task.get("id") == task_id:
-                    state.task = None
-                state.suspend_requested = None
-            update_state(self.project.paths, self.held_lease.seat, clear)
-            self.task = None
-            self.pending_writes = []
-            self.reset_conversation()
-        if self.can_write(cls):
-            self.paste(self.adapter.new_conversation)
-            self.cleared = True
-        elif clock.monotonic() - self.closing_since <= CLOSING_TIMEOUT:
-            return
+    def clear_without_card(self, cls: Classification) -> None:
+        self.cardless_clear = True
+        self.pending_writes = [self.adapter.new_conversation]
+        self.flush_pending_write(cls, cardless=True)
+
+    def handle_cardless_failure(self) -> None:
+        self.cleared = False
+        if self.task is not None:
+            self.clear_before_followup = True
+        self.finish_cardless_clear()
+
+    def finish_cardless_clear(self) -> None:
+        if self.cardless_clear:
+            self.cardless_clear = False
+            if self.task is None:
+                self.finish_closing()
+
+    def finish_closing(self) -> None:
         self.idle_since = clock.monotonic()
         self.next_tick = 0.0
         self.set_state("idle")

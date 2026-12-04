@@ -8,8 +8,11 @@ Scenario: {"trust": bool, "log": path, "steps": [step, ...]}. Every received pro
 is not a new-conversation command) consumes the next step:
   {"do": [[argv...], ...], "shell": "bash text", "screen": "working|limit|known|unknown|ready",
    "sleep": seconds, "limit_text": "...", "spawn": "plain|setsid", "exit": true, "text": "...",
-   "final_screen": "logged_out|blocked|..." (instead of ready after the step)}
-and "start_screen" at the top level (instead of ready at startup).
+   "final_screen": "logged_out|blocked|..." (instead of ready after the step),
+   "drop_prompt": true (consumes the step but ignores the input), "silent_work": true (omits OSC working)}
+Top-level options include "start_screen" (instead of ready at startup), "status": true (Codex OSC),
+"splash": seconds (discard input while loading), "startup_blip": true or seconds (a startup busy period),
+"status_values": {"idle": "..."} (overrides OSC values), and "drop_new_conversation": true (ignore /new).
 Commands run with the inherited environment (KANKAN_SEAT, KANKAN_SESSION...). In ``do`` argv items and in
 ``shell``, ``{turn}`` is replaced by the Q&A turn token found in the received prompt (``turn `<token>```) and
 ``{file}`` by a temporary file holding the step's ``text`` (Q&A answers).
@@ -19,6 +22,7 @@ import argparse
 import json
 import os
 import re
+import select
 import subprocess
 import sys
 import tempfile
@@ -44,7 +48,8 @@ SCREENS = {
         "blocked": "● The rm command was blocked; I stopped here.\n\n" + "─" * 40 + "\n❯ ",
     },
     "codex": {
-        "ready": "  ? for shortcuts\n› ",
+        "ready": "  ← for agents · ? for shortcuts\n› ",
+        "splash": "  ? for shortcuts\n› ",
         "working": "• Working ({n}s • esc to interrupt)",
         "trust": ("  Folder access\n\n  Trust this folder? Codex can read, edit, and run files here.\n\n"
                   "› 1. Trust and continue\n  2. Back to Agent Command Center\n\n  enter continue · esc back"),
@@ -88,6 +93,8 @@ def main() -> int:
     screens = SCREENS[agent_type]
     log_path = scenario.get("log") or os.environ.get("FAKE_AGENT_LOG")
     steps = list(scenario.get("steps", []))
+    status_enabled = agent_type == "codex" and scenario.get("status")
+    status_values = scenario.get("status_values", {})
 
     def log(event, **fields):
         if log_path:
@@ -99,6 +106,12 @@ def main() -> int:
         if not text.endswith(" "):
             sys.stdout.write("\n")
         sys.stdout.flush()
+
+    def emit_status(state):
+        if status_enabled:
+            value = status_values.get(state, state)
+            sys.stdout.write(f"\x1b]7501;state={value}:app=codex\x07")
+            sys.stdout.flush()
 
     import signal
 
@@ -114,39 +127,76 @@ def main() -> int:
         return int(scenario.get('startup_exit'))
     if scenario.get('ready_delay'):
         time.sleep(float(scenario['ready_delay']))
-    show(screens['unknown'] if scenario.get('no_ready') else screens[scenario.get("start_screen", "ready")])
+    if agent_type == "codex" and scenario.get("splash"):
+        show(screens["splash"])
+        discard_input(float(scenario["splash"]))
+    start_screen = "unknown" if scenario.get("no_ready") else scenario.get("start_screen", "ready")
+    show(screens[start_screen])
+    if start_screen == "ready":
+        emit_status("idle")
+        if status_enabled and scenario.get("startup_blip"):
+            time.sleep(0.1)
+            emit_status("working")
+            time.sleep(float(scenario["startup_blip"]))
+            emit_status("idle")
     while True:
         line = sys.stdin.readline()
         if not line:
             log("eof")
+            emit_status("clear")
             return 0
         text = line.rstrip("\n")
         log("input", line=text)
         if text == '/exit':
             log('exit_command')
             if not scenario.get('ignore_exit'):
+                emit_status("clear")
                 return 0
             show(screens['ready'])
             continue
         if text in ("/clear", "/new"):
             if agent_type == "codex" and text == "/new":
+                if scenario.get("drop_new_conversation"):
+                    continue
+                emit_status("idle")
                 show(screens["new"])
                 answer = sys.stdin.readline()
                 log("new_dialog_answer", line=answer.rstrip("\n"))
+                emit_status("working")
             log("new_conversation")
             show(screens["ready"])
+            emit_status("idle")
             continue
         if not text.strip():
             show(screens["ready"])
             continue
         step = steps.pop(0) if steps else {}
+        if step.get("drop_prompt"):
+            log("prompt_dropped")
+            continue
+        if not step.get("silent_work"):
+            emit_status("working")
         status_line(scenario, log, step)  # Claude Code runs it after each request, also during a turn
         run_step(step, screens, show, log, text)
         status_line(scenario, log, step)
+        emit_status("done")
         if step.get("exit"):
             log("exit")
+            emit_status("clear")
             return int(step.get("exit_code", 0))
         show(screens[step.get("final_screen", "ready")])
+
+
+def discard_input(seconds):
+    """Drain input bytes while the splash is on-screen, without buffering a later prompt."""
+    deadline = time.monotonic() + seconds
+    while (remaining := deadline - time.monotonic()) > 0:
+        readable, _, _ = select.select([sys.stdin], [], [], remaining)
+        if not readable:
+            return
+        if not os.read(sys.stdin.fileno(), 65536):
+            time.sleep(max(0, deadline - time.monotonic()))
+            return
 
 
 def status_line(scenario, log, step=None):

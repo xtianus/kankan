@@ -21,11 +21,11 @@ import pytest
 from kankan import messages, qapool
 from kankan.config import atomic_write_json
 from kankan.seatstate import load_state
-from tests.launcher_helpers import agent_events, proc_info, start_qa_agent, wait_for
+from tests.launcher_helpers import agent_events, agent_inputs, proc_info, start_qa_agent, wait_for
 from tests.test_qa_launcher import set_questions_pair
 from tests.test_qapool_e2e import pool  # noqa: F401  (the fixture)
 from tests.test_qapool_e2e import (COLD, LONG, QA2, QA3, ROUTER, WARM, answer, answered, card, cold, events,
-                                   failing_tmux, first_prompt_after_clear, holder, late_answer, prompts, registered,
+                                   failing_tmux, holder, late_answer, prompts, registered,
                                    scenario, start_router, state, title, wait_answer, wait_routes)
 
 pytestmark = [pytest.mark.tmux, pytest.mark.slow]
@@ -288,7 +288,7 @@ def test_changed_qa_agents_setting_restarts_every_pool_agent_cold(pool):
     wait_answer(env, c, "Router after restart.", ROUTER)
     wait_answer(env, d, "Member after restart.", QA2)
     assert holder(env, c) == ROUTER and holder(env, d) == QA2
-    assert first_prompt_after_clear(rlog2, 0) and first_prompt_after_clear(mlog2, 0)
+    assert all(agent_inputs(log)[0].startswith(messages.QA_PROMPT.split("`")[0]) for log in (rlog2, mlog2))
     assert [e["card"] for e in events(env, "qa_member_registered")] == [b["id"]]
     assert registered(env) == {ROUTER, QA2}
 

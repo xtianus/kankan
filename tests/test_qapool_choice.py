@@ -1,5 +1,9 @@
 """The routing choice (qapool T§29.5 step 4–5, F§29.4.2–§29.4.3) as a pure function."""
 
+import time
+
+import pytest
+
 from kankan.qapool import Decision, SeatView, choose
 
 T = 1_000_000.0
@@ -143,3 +147,34 @@ def test_round_skips_malformed_refs_and_unfinished_handoff_moves(kproject, fake_
     monkeypatch.setattr("kankan.agents_cmd.start_member", lambda project, seat, tmux=None: None)
     qapool.Router(project, "claude-qa", lambda event, **fields: None).round()
     assert [card for card, _ in seen[0]] == [good["id"]]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_round_leaves_member_with_pending_delivery_held(kproject, fake_trello, monkeypatch, failed):
+    from kankan import qapool, seatremove, seats
+    from kankan.config import SeatConfig, save_config
+    from kankan.seatstate import load_state, update_state
+    from tests.helpers import add_qa_list
+
+    project = kproject
+    router_name, member = "claude-qa", "claude-qa2"
+    qa_list = add_qa_list(project, fake_trello)
+    for name in (router_name, member):
+        project.cfg.seats[name] = SeatConfig(type="claude", role="qa")
+    save_config(project.paths, project.cfg)
+    fake_trello.add_card(qa_list, "waiting question")
+
+    def pending(state):
+        state.launcher_state = "qa_waiting"
+        state.delivery = {"kind": "prompt", "attempt": 2 if failed else 1, "n": int(failed),
+                          "failed": failed, "label_set": failed}
+
+    update_state(project.paths, member, pending)
+    monkeypatch.setattr(seats, "liveness", lambda project, seat: "alive")
+    monkeypatch.setattr(qapool, "expiry", lambda project, seat: (time.time() + 60, "estimated")
+                        if seat == router_name else (None, None))
+    router = qapool.Router(project, router_name, lambda event, **fields: None)
+    monkeypatch.setattr(router, "after_locks", lambda decision, views: None)
+    router.round()
+    assert load_state(project.paths, member).qa_offer is None
+    assert seatremove.has_work(project, member)

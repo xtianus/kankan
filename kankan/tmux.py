@@ -84,6 +84,16 @@ class Tmux:
     def capture(self, pane: str) -> str:
         return self.run(["capture-pane", "-p", "-t", pane]).stdout
 
+    def pane_pipe(self, pane: str) -> bool:
+        proc = self.run(["display-message", "-p", "-t", pane, "#{pane_pipe}"], check=False)
+        return proc.returncode == 0 and proc.stdout.strip() == "1"
+
+    def pipe_open(self, pane: str, command: str) -> None:
+        self.run(["pipe-pane", "-t", pane, command])
+
+    def pipe_close(self, pane: str) -> None:
+        self.run(["pipe-pane", "-t", pane], check=False)
+
     def paste(self, pane: Optional[str], text: str, submit_key: Optional[str] = "Enter") -> None:
         """Send ``text`` whole through a uniquely named buffer, deleted after use, then submit. ``pane`` is None for
         a launcher outside tmux, which tests' fake ``Tmux`` objects accept; this one refuses it."""

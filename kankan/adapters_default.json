@@ -172,6 +172,17 @@
       "status"
     ],
     "new_conversation": "/new",
+    "status": {
+      "channel": "osc",
+      "osc": 7501,
+      "key": "state",
+      "require": {"app": "codex"},
+      "values": {"idle": "ready", "done": "ready", "working": "busy", "blocked": "busy", "clear": "exited"},
+      "confirm": {"new_conversation": ["busy", "ready"], "prompt": ["busy"]},
+      "settle_seconds": 2,
+      "confirm_seconds": 15,
+      "silent_seconds": 20
+    },
     "prompt_cache": {
       "expiry": "estimated",
       "lifetime_minutes": 30,
@@ -180,8 +191,7 @@
     "submit_key": "Enter",
     "queue_while_working": false,
     "ready": [
-      "^› (?!\\d+\\.)",
-      "\\? for shortcuts"
+      "←\\s*for agents\\s*·\\s*\\? for shortcuts"
     ],
     "working": [
       "esc.{0,20}to interrupt",

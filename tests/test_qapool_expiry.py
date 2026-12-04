@@ -102,6 +102,7 @@ def test_agent_command_gets_settings_for_reporter(kproject, monkeypatch):
     assert settings == {"statusLine": {"type": "command",
                                        "command": f"{kproject.paths.kankan_dir / 'bin' / 'kankan'} statusline"}}
     codex = QaLauncher(kproject, load_adapter(kproject.paths, "codex", read_only=True), None, "codex", "codex-qa")
+    codex.pane = None  # FakePopen verifies the command without a tmux pane
     codex.lease = launcher.lease.__class__(seat="codex-qa", type="codex", session="s" * 32, seat_oid="0" * 40, fd=-1)
     codex.spawn_agent(ModelEffort("gpt-6.1-sol", "high"))
     assert "--settings" not in codex.agent.command

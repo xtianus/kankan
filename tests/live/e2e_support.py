@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
+from kankan.adapters import ModelEffort
 from kankan.config import (DEFAULT_LIST_PREFIX, REGISTRY_END, REGISTRY_START, Config, Paths, load_config, registry_block,
                            save_config)
 from kankan.init import init
@@ -367,16 +368,27 @@ def _same(a: str, b: str) -> bool:
     return item_name(a) == item_name(b)
 
 
-def settings_targets(read, adapters: dict) -> Dict[str, object]:
+def settings_targets(read, adapters: dict, implementation: Dict[str, ModelEffort] | None = None) -> Dict[str, ModelEffort]:
     """Per agent type, the review combination to tick: the least powerful one (the adapter's last) that differs from
     both the implementation and the review values ticked now, so the change is applied and each seat must restart
-    its agent between an implementation and a review."""
+    its agent between an implementation and a review. Codex needs a different effort from the applied
+    implementation setting, which can differ from its current checklist while board settings are settling."""
     from kankan.adapters import combinations
     impl, review = ticked(read, "implementation"), ticked(read, "review")
     targets = {}
     for agent_type, adapter in adapters.items():
-        taken = impl.get(agent_type, []) + review.get(agent_type, [])
-        choices = [p for p in combinations(adapter) if not any(_same(p.name, t) for t in taken)]
+        all_pairs = combinations(adapter)
+        implemented = impl.get(agent_type, [])
+        applied = (implementation or {}).get(agent_type)
+        if applied is not None:
+            implemented = [applied.name]
+        taken = implemented + review.get(agent_type, [])
+        choices = [p for p in all_pairs if not any(_same(p.name, t) for t in taken)]
+        if agent_type == "codex":
+            impl_efforts = {p.effort for p in all_pairs if any(_same(p.name, t) for t in implemented)}
+            choices = [p for p in choices if p.effort not in impl_efforts]
+            if not choices:
+                raise ValueError("codex: no new review combination uses a different effort from implementation")
         if not choices:
             raise ValueError(f"{agent_type}: no review combination differs from the ticked ones")
         targets[agent_type] = choices[-1]
@@ -465,6 +477,38 @@ def restart_report(events: List[dict]) -> Tuple[List[str], List[str]]:
     problems += [f"{seat}: old agent needed {how} (the exit command did not end it)"
                  for seat, ended in sorted(restarts.items()) for how in ended if how in ("sigterm", "sigkill")]
     return problems, observations
+
+
+def codex_review_status_problems(events: List[dict], card_ids: set[str], initial_effort: str) -> List[str]:
+    """Find a Codex review whose effort change restarted the agent and whose prompt was confirmed."""
+    running_effort = initial_effort
+    restarted_for_effort = None
+    ready = review = saw_review = saw_ready = False
+    for event in events:
+        if event.get("seat") != "codex-1":
+            continue
+        kind = event.get("event")
+        if kind == "agent_restart":
+            effort = event.get("effort")
+            restarted_for_effort = effort if effort != running_effort else None
+            running_effort = effort
+            ready = review = False
+        elif kind == "task_assigned":
+            review = (restarted_for_effort is not None and event.get("effort") == restarted_for_effort
+                      and event.get("kind") == "review" and event.get("card") in card_ids)
+            saw_review |= review
+            saw_ready |= review and ready
+            restarted_for_effort = None
+        elif kind == "status_period_closed":
+            if event.get("reason") == "ready" and restarted_for_effort is not None:
+                ready = True
+            elif event.get("reason") == "confirmed" and review and ready:
+                return []
+    if not saw_review:
+        return ["no Codex review assignment after a restart for a different effort"]
+    if not saw_ready:
+        return ["Codex restart for review did not close its startup status period as ready"]
+    return ["Codex review after an effort change has no confirmed prompt"]
 
 
 def strip_registry_block(desc: str) -> str:

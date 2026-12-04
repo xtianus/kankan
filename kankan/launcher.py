@@ -1,8 +1,8 @@
 """``kankan launcher``: holds the seat, starts the agent and drives its cycle (spec §8.3–§8.6).
 
 The launcher shares the pane's terminal with the agent, so it never prints while the
-agent runs: events go to the audit log. It is single-threaded (``preexec_fn`` is used
-to prepare the agent process).
+agent runs: events go to the audit log. The status reader only runs inside
+listening periods and starts after the agent fork.
 """
 
 from __future__ import annotations
@@ -11,21 +11,24 @@ import os
 import signal
 import subprocess
 import time
+from collections import deque
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, NoReturn, Optional, Set, Tuple
 
 from kankan.boardconfig import CheckRequest
 from kankan.boardreader import LIVE, max_age
 from kankan import boardconfig, boardsettings, cards, cardsections_feedback, clock, labels, login, messages, model_catalog, modelcheck, notify, procutil, seats, workflow
-from kankan.adapters import Adapter, Classification, ModelEffort, classify, expiring, harness_excerpt, load_adapter, start_command, tail
+from kankan.adapters import Adapter, Classification, ModelEffort, classify, clean, expiring, harness_excerpt, load_adapter, start_command, tail
+from kankan.agentstatus import Event, OscChannel, match
 from kankan.config import Config, check_lists, check_registry
 from kankan.errors import KankanError, Status
 from kankan.modelcheck import CheckResult
 from kankan.project import Project
 from kankan.seats import Lease
-from kankan.seatstate import SeatState, load_state, update_state
+from kankan.seatstate import DeliveryState, SeatState, StatusLast, load_state, update_state
 from kankan.tmux import Tmux, session_name
-from kankan.trello import Snapshot
+from kankan.trello import Card, Snapshot
 
 STATES = ("starting", "idle", "working", "waiting_human", "limited", "suspending", "closing", "stopping", "logged_out")
 FROZEN_STATES = ("working", "suspending", "waiting_human", "closing", "limited", "qa_waiting")  # agentlogin T§13 "Freeze"
@@ -59,6 +62,14 @@ def _supervisor_pid() -> Optional[int]:
     return parent if os.environ.get("KANKAN_SUPERVISOR_PID") == str(parent) else None
 
 
+@dataclass(frozen=True)
+class AwaitingWrite:
+    kind: str
+    sent_at: float
+    wall_at: float
+    cardless: bool
+
+
 class Launcher:
     PLANNED_RESTART_STATES: tuple[str, ...] = ('idle',)  # states in which a changed pair gets a fresh CLI version for a restart
     next_comment_poll: float  # set by forward.step (read with a default until then)
@@ -76,7 +87,20 @@ class Launcher:
         self.state: str = "starting"
         self.prev_state: Optional[str] = None
         self.task: Optional[dict[str, Any]] = None
-        self.pending_writes: list[Any] = []  # texts to paste, in order, for the current assignment
+        self.pending_writes: list[str] = []  # texts to paste, in order, for the current assignment
+        self.fresh_agent: bool = False
+        self.prompt_sent: bool = False
+        self.awaiting: AwaitingWrite | None = None
+        self.delivery: DeliveryState | None = None
+        self.delivery_failures: int = 0
+        self.status_channel: OscChannel | None = None
+        self.status_silent: bool = False
+        self.status_pipe_busy: bool = False
+        self.status_listening: bool = False
+        self.status_confirmed_start: bool = False
+        self.status_overflow_logged: bool = False
+        self.status_events: deque[Event] = deque(maxlen=256)
+        self.status_ready_since: float | None = None
         self.next_tick: float = 0.0
         self.next_board_check: float = 0.0
         self.ready_since: Optional[float] = None
@@ -178,6 +202,7 @@ class Launcher:
 
     def paste(self, text: str) -> None:
         self.tmux.paste(self.pane, text, self.adapter.submit_key)
+        self.fresh_agent = False
         self.log("pane_write", text=text[:200])
 
     # ------------------------------------------------------------------ startup
@@ -194,7 +219,7 @@ class Launcher:
         self.project.reload_config()
         # A stale stop of a previous run is cleared before `starting` is published: a stop requested once the seat
         # shows `starting` must never be erased (`kankan seat stop <seat>` during startup).
-        update_state(self.project.paths, self.held_lease.seat, lambda s: setattr(s, "stop_requested", False))
+        self.reset_start_state()
         self.set_state('starting')
         if main_wts:
             self.log("main_checked_out", paths=[str(p) for p in main_wts])
@@ -242,6 +267,117 @@ class Launcher:
         if update_state(self.project.paths, self.held_lease.seat, drop):
             self.log("forward_dropped")
 
+    def reset_start_state(self) -> None:
+        seat = self.held_lease.seat
+        previous = load_state(self.project.paths, seat).status_period
+        if previous and previous["pid"] != os.getpid():
+            if self.pane and _wall() < previous["hard_deadline"] and self.tmux.pane_pipe(self.pane):
+                self.tmux.pipe_close(self.pane)
+            self.log("status_period_closed", reason="replaced")
+
+        def reset(state: SeatState) -> None:
+            state.stop_requested = False
+            state.status_period = None
+            state.status_silent = False
+            state.delivery = None
+            state.task_activity = None
+        update_state(self.project.paths, seat, reset)
+
+    def open_status_period(self, reason: str, duration: float) -> bool:
+        config = self.adapter.status
+        if config is None or self.status_silent or self.pane is None:
+            return False
+        self.close_status_period("replaced")
+        if self.status_channel is not None and self.status_channel.config != config:
+            self.status_channel.close()
+            self.status_channel = None
+        if self.status_channel is None:
+            path = self.project.paths.seats_dir / f"{self.held_lease.seat}.status.fifo"
+            self.status_channel = OscChannel(config, self.tmux, self.pane, path)
+        now = _wall()
+        deadline = now + duration
+        if not self.status_channel.listen(reason, clock.monotonic() + duration):
+            if self.status_channel.pipe_busy and not self.status_pipe_busy:
+                self.log("status_pipe_busy")
+                self.status_pipe_busy = True
+            if self.status_channel.pipe_error:
+                self.log("status_pipe_failed", error=self.status_channel.pipe_error)
+            return False
+        self.status_listening = True
+        self.status_events.clear()
+        self.status_ready_since = None
+        self.status_overflow_logged = False
+        update_state(self.project.paths, self.held_lease.seat,
+                     lambda state: setattr(state, "status_period",
+                                           {"pid": os.getpid(), "started": now, "hard_deadline": deadline}))
+        self.log("status_period_opened", reason=reason, hard_deadline=deadline)
+        return True
+
+    def read_status_events(self) -> None:
+        channel = self.status_channel
+        if channel is None:
+            return
+        events = channel.events()
+        self.status_events.extend(events)
+        for event in events:
+            self.log("status_event", status=event.status, value=event.value)
+        if events:
+            last = events[-1]
+            record: StatusLast = {"status": last.status, "value": last.value,
+                                  "at": _wall() + last.at - clock.monotonic()}
+            update_state(self.project.paths, self.held_lease.seat, lambda state: setattr(state, "status_last", record))
+        if channel.overflowed and not self.status_overflow_logged:
+            self.status_overflow_logged = True
+            self.log("status_queue_overflow")
+        unknown = channel.unknown_values()
+        if unknown:
+            self.log("status_value_unknown", value=unknown[0])
+            self.mark_status_silent()
+
+    def mark_status_silent(self) -> None:
+        if not self.status_silent:
+            self.status_silent = True
+            update_state(self.project.paths, self.held_lease.seat, lambda state: setattr(state, "status_silent", True))
+            self.log("status_channel_silent")
+
+    def close_status_period(self, reason: str) -> None:
+        channel = self.status_channel
+        if channel is None or not self.status_listening:
+            return
+        seat = self.held_lease.seat
+        channel.stop()
+        self.read_status_events()
+        if channel.pipe_error:
+            self.log("status_pipe_failed", error=channel.pipe_error)
+        self.status_listening = False
+        update_state(self.project.paths, seat, lambda state: setattr(state, "status_period", None))
+        self.log("status_period_closed", reason=reason)
+
+    def status_gate(self, cls: Classification) -> bool:
+        channel = self.status_channel
+        if channel is None or not self.status_listening:
+            return cls.state == "ready"
+        config = channel.config
+        self.read_status_events()
+        if self.status_silent:
+            self.close_status_period("ready" if cls.state == "ready" else "replaced")
+            return cls.state == "ready"
+        now = clock.monotonic()
+        if cls.state != "ready":
+            self.status_ready_since = None
+            return False
+        self.status_ready_since = now if self.status_ready_since is None else self.status_ready_since
+        last = self.status_events[-1] if self.status_events else None
+        if last is None and (now - self.status_ready_since >= config.silent_seconds
+                             or self.start_deadline is not None and now >= self.start_deadline):
+            self.mark_status_silent()
+        if not self.status_silent and not (last is not None and last.status == "ready"
+                                           and now - last.at >= config.settle_seconds):
+            return False
+        self.status_confirmed_start = not self.status_silent
+        self.close_status_period("ready")
+        return True
+
     def spawn_agent(self, pair: ModelEffort) -> None:
         worktree = self.project.paths.seat_worktree(self.held_lease.seat)
         seats.write_agent_file(self.project, self.held_lease.seat, self.held_lease.session, worktree)
@@ -264,7 +400,19 @@ class Launcher:
         if self.pane and os.isatty(1):
             # The old agent has exited; discard its visible ready prompt before watching the replacement.
             os.write(1, b"\x1b[2J\x1b[H")
-        self.agent = subprocess.Popen(command, cwd=str(worktree), env=env, preexec_fn=child_setup)
+        self.reset_delivery()
+        self.status_silent = self.status_pipe_busy = False
+        self.status_confirmed_start = False
+        self.fresh_agent = True
+        update_state(self.project.paths, self.held_lease.seat, lambda state: setattr(state, "status_silent", False))
+        listening = self.open_status_period("start", self.adapter.start_timeout_seconds + 10)
+        try:
+            self.agent = subprocess.Popen(command, cwd=str(worktree), env=env, preexec_fn=child_setup)
+        except OSError:
+            self.close_status_period("failed")
+            raise
+        if listening and self.status_channel is not None:
+            self.status_channel.start_reader()
         self.spawning_pair = pair
         self.start_deadline = clock.monotonic() + self.adapter.start_timeout_seconds
         self.ready_since = self.unknown_since = None
@@ -398,10 +546,12 @@ class Launcher:
             return
         if self.agent.poll() is not None:
             self.failed_start('agent exited before readiness')
-        if self.start_deadline is not None and clock.monotonic() >= self.start_deadline:
-            self.failed_start('agent did not become ready before its startup deadline')
-        if cls.state == 'ready':
+        if self.status_gate(cls):
             self.agent_ready()
+            return
+        if self.start_deadline is not None and clock.monotonic() >= self.start_deadline:
+            self.close_status_period("deadline")
+            self.failed_start('agent did not become ready before its startup deadline')
 
     def agent_ready(self) -> None:
         running = self.running_pair = self.spawning_pair
@@ -423,6 +573,7 @@ class Launcher:
         self.next_tick = 0.0
 
     def failed_start(self, reason: str, survivors: Optional[List[int]] = None) -> NoReturn:
+        self.close_status_period("failed")
         if survivors:
             self.mark_unavailable(survivors)
         prepared = self.prepared
@@ -461,14 +612,15 @@ class Launcher:
         if restart['phase'] == 'ready':
             if agent.poll() is not None:
                 self.failed_start('replacement agent exited before readiness')
-            if self.start_deadline is not None and now >= self.start_deadline:  # set by spawn_agent
-                self.failed_start('replacement agent did not become ready before its startup deadline')
-            if cls.state == 'ready':
+            if self.status_gate(cls):
                 self.agent_ready()
                 self.restart = None
                 self.after_restart_ready(cls)
                 self.login_restarting = False
                 return True
+            if self.start_deadline is not None and now >= self.start_deadline:  # set by spawn_agent
+                self.close_status_period("deadline")
+                self.failed_start('replacement agent did not become ready before its startup deadline')
             return False
         if agent.poll() is None:
             if restart['phase'] == 'exit':
@@ -518,7 +670,7 @@ class Launcher:
             if self.task is not None:
                 self.pending_writes = [messages.PROMPT]
                 self.resend = True
-                self.settle_required, self.settle_ready = True, None
+                self.settle_required, self.settle_ready = not self.status_confirmed_start, None
             return
         if login.paused(self.project.paths):
             return  # agentlogin T§3: the claimed task is activated by idle() after the pause
@@ -555,6 +707,12 @@ class Launcher:
         self.unsafe = True
 
     def shutdown(self) -> None:
+        if self.status_channel is not None:
+            try:
+                self.close_status_period("failed" if self.state == "starting" else "replaced")
+                self.status_channel.close()
+            except (OSError, KankanError) as err:
+                self.log("status_pipe_failed", error=str(err))
         for pending in [*self.versions.values(), *self.catalogs.values(), *(pending for _, pending in self.probes.values())]:
             pending.cancel()
         if self.login_check is not None:
@@ -632,6 +790,12 @@ class Launcher:
         cls, held = self.login_step(cls)
         if held is not None:
             return held
+        self.check_delivery(cls)
+        if self.pending_writes and self.state in ("idle", "limited"):
+            if self.stop_pending_delivery():
+                return True
+            if self.prompt_sent and self.pending_writes:
+                self.periodic_board_check()
         dialog = self.answer_dialogs(cls)
         if self.state == "starting":
             if self.restart:
@@ -698,6 +862,13 @@ class Launcher:
     # ------------------------------------------------------------------ idle
     def idle(self, cls: Classification) -> bool:
         if self.pending_writes:
+            if self.stop_pending_delivery():
+                return True
+            if self.delivery and self.delivery["failed"]:
+                self.periodic_board_check()
+                return self.exit_now
+            if not self.pending_writes:
+                return self.exit_now
             self.flush_assignment(cls)
             return self.exit_now
         if self.stop_requested():
@@ -791,19 +962,28 @@ class Launcher:
         self.unknown_since = None
         self.inactivity_reported = False
         self.harness = None
-        self.pending_writes = [self.adapter.new_conversation, messages.PROMPT]
+        self.reset_delivery()
+        self.delivery_failures = 0
+        self.prompt_sent = False
+        self.pending_writes = [messages.PROMPT] if self.fresh_agent else [self.adapter.new_conversation, messages.PROMPT]
         self.flush_assignment(cls)
 
     def flush_assignment(self, cls: Classification) -> None:
         """Send the new-conversation command, then the prompt, each only when the pane is ready."""
-        if not self.can_write(cls):
-            return
-        now = clock.monotonic()
-        if now < self.next_flush:
+        if not self.pending_writes:
             return
         stopping = self.stop_requested()
+        if stopping and self.prompt_sent:
+            self.cancel_pending_delivery()
+            return
+        if not stopping and (self.awaiting or (self.delivery and self.delivery["failed"]) or not self.can_write(cls)):
+            return
+        now = clock.monotonic()
+        if not stopping and now < self.next_flush:
+            return
         try:
-            active = None if stopping else (self.held_task if self.resend else self.refresh_assignment(self.held_task))
+            active = None if stopping else (self.held_task if self.resend or self.prompt_sent
+                                            else self.refresh_assignment(self.held_task))
         except KankanError as err:
             self.log('assignment_recheck_failed', error=err.message)
             if err.status not in (Status.CONFIG_ERROR, Status.NOT_OWNER):
@@ -814,31 +994,232 @@ class Launcher:
         if active is None:
             if stopping:
                 self.release_on_stop(self.task)
-            task_id = self.task.get('id') if self.task else None
-            def cancel(state: SeatState) -> None:
-                if state.task and state.task.get('id') == task_id:
-                    state.task = None
-                    state.signal = None
-            update_state(self.project.paths, self.held_lease.seat, cancel)
-            self.pending_writes = []
-            self.task = None
-            self.resend = False
-            self.state = 'idle'
-            self.next_tick = 0.0
+            self.discard_unsent_assignment()
             return
         self.task = active
-        text = self.pending_writes.pop(0)
-        self.paste(text)
-        if not self.pending_writes:
-            self.resend = False
-            self.set_state("working")
-            self.working_since = clock.monotonic()
-        else:
-            clock.sleep(1.0)
+        self.flush_pending_write(cls)
+
+    def discard_unsent_assignment(self) -> None:
+        self.reset_delivery()
+        task_id = self.held_task["id"]
+
+        def cancel(state: SeatState) -> None:
+            if state.task and state.task.get("id") == task_id:
+                state.task = None
+                state.signal = None
+        update_state(self.project.paths, self.held_lease.seat, cancel)
+        self.pending_writes.clear()
+        self.task = None
+        self.resend = False
+        self.next_tick = 0.0
 
     def refresh_assignment(self, task: dict[str, Any]) -> Optional[dict[str, Any]]:
         """Revalidate an unsent assignment before each write (hook); None cancels it."""
         return workflow.refresh_task(self.project, self.held_lease, task)
+
+    # ------------------------------------------------------------------ confirmed writes (agentstatus T§5.3–§5.4)
+    def save_delivery(self, delivery: DeliveryState | None) -> None:
+        self.delivery = delivery
+        if self.lease is not None:
+            update_state(self.project.paths, self.held_lease.seat, lambda state: setattr(state, "delivery", delivery))
+
+    def reset_delivery(self, reason: str = "replaced") -> None:
+        self.close_status_period(reason)
+        self.awaiting = None
+        if self.delivery is not None:
+            self.save_delivery(None)
+
+    def flush_pending_write(self, cls: Classification, *, cardless: bool = False) -> None:
+        if not self.pending_writes or self.awaiting is not None or (self.delivery and self.delivery["failed"]):
+            return
+        if not self.can_write(cls):
+            return
+        if self.delivery and self.delivery["attempt"] == 2 and not cardless:
+            if not self.delivery_retry_ready() or self.stop_requested():
+                return
+        text = self.pending_writes[0]
+        kind = "new_conversation" if text == self.adapter.new_conversation else "prompt"
+        config = self.adapter.status
+        if config is not None and config.confirm.get(kind) and self.open_status_period("confirmation", config.confirm_seconds + 10):
+            if self.status_channel is not None:
+                self.status_channel.start_reader()
+            attempt = self.delivery["attempt"] if self.delivery else 1
+            wall_at = _wall()
+            self.save_delivery({"kind": kind, "attempt": attempt, "n": self.delivery_failures, "failed": False,
+                                "label_set": False, "text": text, "sent_at": wall_at})
+            self.awaiting = AwaitingWrite(kind, clock.monotonic(), wall_at, cardless)
+        if kind == "prompt":
+            self.prompt_sent = True
+        self.paste(text)
+        if self.awaiting is None:
+            self.complete_pending_write(kind)
+            if self.pending_writes:
+                clock.sleep(1.0)
+
+    def delivery_retry_ready(self) -> bool:
+        """Check for a cancellation made since the last scheduled poll before resending a prompt."""
+        if not self.prompt_sent:
+            return True  # flush_assignment already revalidated the unsent task
+        try:
+            checked = self.periodic_board_check(live=True)
+        except KankanError as err:
+            self.log("board_check_failed", error=err.message)
+            return False
+        return checked and bool(self.pending_writes)
+
+    def activity_since(self, sent_at: float) -> bool:
+        if not self.task:
+            return False
+        state = load_state(self.project.paths, self.held_lease.seat)
+        task_id, turn = self.task["id"], self.task.get("turn")
+        activity, sig = state.task_activity, state.signal
+        return bool((activity and activity["task_id"] == task_id and activity["turn"] == turn and activity["at"] >= sent_at)
+                    or (sig and sig.get("task_id") == task_id and (sig.get("payload") or {}).get("turn") == turn))
+
+    def check_delivery(self, cls: Classification) -> None:
+        if self.delivery is None:
+            return
+        if self.delivery["failed"]:
+            if cls.state == "working":
+                self.recover_delivery(cls)
+            return
+        channel, awaiting = self.status_channel, self.awaiting
+        if channel is None or awaiting is None:
+            return
+        config = channel.config
+        self.read_status_events()
+        kind = awaiting.kind
+        deadline = awaiting.sent_at + config.confirm_seconds
+        def timely_match() -> bool:
+            return match(config.confirm[kind], (event for event in self.status_events if event.at <= deadline),
+                         awaiting.sent_at)
+
+        if (timely_match()
+                or (kind == "prompt" and cls.state == "working")
+                or (not awaiting.cardless and self.activity_since(awaiting.wall_at))):
+            self.complete_pending_write(kind)
+        elif self.status_silent:
+            self.complete_pending_write(kind, reason="replaced")
+        elif clock.monotonic() >= deadline:
+            attempt = self.delivery["attempt"]
+            self.close_status_period("timeout")
+            self.awaiting = None
+            if timely_match():
+                self.complete_pending_write(kind)
+                return
+            if self.status_silent:
+                self.complete_pending_write(kind, reason="replaced")
+                return
+            self.log("write_unconfirmed", kind=kind, attempt=attempt, card=self.task.get("card") if self.task and not awaiting.cardless else None)
+            if attempt == 1:
+                self.save_delivery({"kind": kind, "attempt": 2, "n": self.delivery_failures, "failed": False,
+                                    "label_set": False})
+            elif awaiting.cardless:
+                self.pending_writes.pop(0)
+                self.reset_delivery()
+                self.handle_cardless_failure()
+            else:
+                self.report_delivery_failure(kind)
+
+    def complete_pending_write(self, kind: str, reason: str = "confirmed") -> None:
+        self.close_status_period(reason)
+        self.awaiting = None
+        self.pending_writes.pop(0)
+        self.handle_write_completed(kind)
+        if self.delivery is not None:
+            self.save_delivery(None)
+
+    def handle_write_completed(self, kind: str) -> None:
+        """A delivered prompt starts the task. Q&A also records follow-up delivery here."""
+        if kind == "prompt":
+            self.start_working()
+            if self.task and self.task.get("resumed"):
+                try:
+                    labels.clear_label(self.project, self.task["card"], self.cfg.label_error, "delivery", self.held_lease.seat)
+                except KankanError as err:
+                    self.log("label_failed", error=err.message)
+
+    def handle_cardless_failure(self) -> None:
+        """Q&A handles a failed clear that belongs to no card."""
+
+    def start_working(self) -> None:
+        self.resend = False
+        self.set_state("working")
+        self.working_since = clock.monotonic()
+
+    def cancel_pending_delivery(self) -> None:
+        """A pasted prompt counts as started when a stop, hold or move intervenes."""
+        self.pending_writes.clear()
+        self.start_working()
+        self.reset_delivery()
+
+    def stop_pending_delivery(self) -> bool:
+        if not self.stop_requested():
+            return False
+        if self.delivery and self.delivery["failed"]:
+            self.log("stop_honoured")
+            return True
+        if self.prompt_sent:
+            self.cancel_pending_delivery()
+        else:
+            self.flush_assignment(Classification("unknown"))
+            self.log("stop_honoured")
+            return True
+        return False
+
+    def report_delivery_failure(self, kind: str) -> None:
+        task = self.held_task
+        card_id, seat = task["card"], self.held_lease.seat
+        self.delivery_failures += 1
+        failed: DeliveryState = {"kind": kind, "attempt": 2, "n": self.delivery_failures, "failed": True,
+                                 "label_set": False}
+        self.save_delivery(failed)
+        self.log("delivery_failed", kind=kind, card=card_id)
+        what = "the task prompt" if kind == "prompt" else f"the new-conversation command `{self.adapter.new_conversation}`"
+        lines = [line.replace("`", "'") for line in clean(self.last_screen).splitlines() if line.strip()]
+        text = messages.DELIVERY_FAILED.format(seat=seat, what=what, excerpt="\n".join(lines[-15:]),
+                                               session=self.session, prompt=messages.PROMPT)
+        op_id = f"delivery-{task['id']}-{self.delivery_failures}"
+        try:
+            card = self.project.board.card(card_id, LIVE)
+            if card is None or card.closed:
+                return
+            if self.cfg.label_error in card.label_ids:
+                failed["label_set"] = True
+                mention = notify.mention(self.project, card_id)
+                self.project.trello.comment_once(card_id, f"{text} {mention}".rstrip(), op_id)
+            else:
+                labels.set_label(self.project, card_id, self.cfg.label_error, "delivery", seat,
+                                 comment=text, op_id=op_id)
+                failed["label_set"] = True
+        except KankanError as err:
+            cause = labels.label_cause(load_state(self.project.paths, seat), card_id, self.cfg.label_error)
+            failed["label_set"] = failed["label_set"] or cause == "delivery"
+            self.log("label_failed", error=err.message)
+        finally:
+            self.save_delivery(failed)
+
+    def recover_delivery(self, cls: Classification) -> None:
+        task = self.held_task
+        self.pending_writes.clear()
+        self.handle_write_completed("prompt")
+        self.reset_delivery()
+        try:
+            labels.clear_label(self.project, task["card"], self.cfg.label_error, "delivery", self.held_lease.seat)
+        except KankanError as err:
+            self.log("label_failed", error=err.message)
+        try:
+            self.project.trello.comment_once(task["card"], messages.DELIVERY_RECOVERED,
+                                             f"delivery-ok-{task['id']}-{self.delivery_failures}")
+        except KankanError as err:
+            self.log("comment_failed", error=err.message)
+        self.log("delivery_recovered", card=task["card"])
+
+    def delivery_label_removed(self, card: Card) -> None:
+        delivery = self.delivery
+        if delivery and delivery["failed"] and delivery["label_set"] and self.cfg.label_error not in card.label_ids:
+            self.reset_delivery()
+            self.log("delivery_retry_requested", card=card.id)
 
     # ------------------------------------------------------------------ working
     def take_signal(self) -> Optional[dict[str, Any]]:
@@ -924,6 +1305,8 @@ class Launcher:
         update_state(self.project.paths, self.held_lease.seat, clear)
 
     def request_suspend(self, reason: str) -> None:
+        if self.prompt_sent and self.pending_writes:
+            self.cancel_pending_delivery()
         if self.state not in ("working", "limited", "waiting_human"):
             return
         task_id = self.task["id"] if self.task else None
@@ -1084,8 +1467,8 @@ class Launcher:
         """agentlogin T§13 "Freeze": a seat holding work whose own screen is not logged out stops its agent's tree."""
         self.pause_since = clock.monotonic()
         self.log("login_pause_entered", state=self.state)
-        if self.agent is None or self.agent.poll() is not None or cls.state == "logged_out" \
-                or self.state not in FROZEN_STATES or not self.task:
+        active = self.state in FROZEN_STATES or (self.prompt_sent and bool(self.pending_writes))
+        if self.agent is None or self.agent.poll() is not None or cls.state == "logged_out" or not active or not self.task:
             return
         targets = procutil.agent_tree(self.agent.pid, procutil.start_time(self.agent.pid),
                                       keep=self.adapter.restart_keep, own=self.own_children() - {self.agent.pid})
@@ -1134,6 +1517,7 @@ class Launcher:
             return
         if not self.adapter.login_restart:
             if self.task is not None and self.state in ("working", "suspending", "logged_out"):
+                self.reset_delivery()
                 self.pending_writes, self.resend = [messages.PROMPT], True
                 self.set_state("idle")
             elif self.state == "logged_out":
@@ -1159,13 +1543,13 @@ class Launcher:
             self.restart["force"] = True
 
     # ------------------------------------------------------------------ board checks while busy
-    def periodic_board_check(self) -> None:
+    def periodic_board_check(self, *, live: bool = False) -> bool:
         now = clock.monotonic()
-        if now < self.next_board_check or not self.task:
-            return
+        if not self.task or (not live and now < self.next_board_check):
+            return False
         self.next_board_check = now + self.cfg.poll_seconds
         try:
-            snap = self.project.board.snapshot(max_age(self.cfg.poll_seconds))
+            snap = self.project.board.snapshot(LIVE if live else max_age(self.cfg.poll_seconds))
             check_registry(self.cfg, snap.desc)
             boardsettings.apply_read(self.project, boardsettings.from_snapshot(self.project, snap), self.adapters or boardsettings.adapters_for(self.project.paths))
             boardsettings.drain_actions(self.project)
@@ -1174,21 +1558,44 @@ class Launcher:
                 self.registry_lost()
             else:
                 self.log("board_check_failed", error=err.message)
-            return
+            return False
         finally:
             poll_done(self, "board")
         card = snap.cards.get(self.task["card"])
-        if card is not None and self.cfg.label_hold in card.label_ids:
-            self.request_suspend("hold")
-        if self.state in ("working", "suspending", "limited", "waiting_human"):
-            self.check_user_move(snap)
+        if self.delivery and self.delivery["failed"] and not self.prompt_sent:
+            self.recheck_failed_clear(card)
+            if self.task is None:
+                return True
+        if card is not None:
+            self.delivery_label_removed(card)
+            if self.cfg.label_hold in card.label_ids:
+                self.request_suspend("hold")
+        if self.state in ("working", "suspending", "limited", "waiting_human") or self.prompt_sent:
+            self.check_user_move(snap, live=live)
         try:  # card instructions T§23.3; after HOLD and user moves, which a failure here must never skip
             cardsections_feedback.sweep(self.project, snap)
             cardsections_feedback.drain(self.project)
         except KankanError as err:
             self.log("sections_action_failed", error=err.message)
+        return True
 
-    def check_user_move(self, snap: Snapshot) -> None:
+    def recheck_failed_clear(self, card: Card | None) -> None:
+        """A changed card can cancel the claim while a clear has failed before its prompt."""
+        from kankan.refstore import card_ref
+        value = self.project.refs.read(card_ref(self.held_task["card"]))
+        if (value is not None and card is not None and self.cfg.label_hold not in card.label_ids
+                and card.list_id in (value.meta.get("target_list"), value.meta.get("from_list"))):
+            return
+        try:
+            active = self.refresh_assignment(self.held_task)
+            if active is None:
+                self.discard_unsent_assignment()
+            else:
+                self.task = active
+        except KankanError as err:
+            self.log("assignment_recheck_failed", error=err.message)
+
+    def check_user_move(self, snap: Snapshot, *, live: bool = False) -> None:
         """§14.6: an in-progress card moved out of the seat's lists, archived or deleted by the user."""
         from kankan.refstore import card_ref
         value = self.project.refs.read(card_ref(self.held_task["card"]))
@@ -1199,7 +1606,7 @@ class Launcher:
         if card is not None and card.list_id in (meta.get("target_list"), meta.get("from_list")):
             return
         if card is None:
-            card = self.project.board.card(self.held_task["card"], max_age(self.cfg.poll_seconds))
+            card = self.project.board.card(self.held_task["card"], LIVE if live else max_age(self.cfg.poll_seconds))
             if card is not None and not card.closed and card.list_id in (meta.get("target_list"), meta.get("from_list")):
                 return
         self.request_suspend("user_moved")

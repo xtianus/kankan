@@ -9,11 +9,42 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, TypeVar
+from typing import Any, Callable, Dict, Optional, TypedDict, TypeVar
 
 from kankan.config import Paths, atomic_write_json, file_lock, read_json
 
 T = TypeVar("T")
+
+
+class StatusPeriod(TypedDict):
+    pid: int
+    started: float
+    hard_deadline: float
+
+
+class StatusLast(TypedDict):
+    status: str
+    value: str
+    at: float
+
+
+class _DeliveryAttempt(TypedDict, total=False):
+    text: str
+    sent_at: float
+
+
+class DeliveryState(_DeliveryAttempt):
+    kind: str
+    attempt: int
+    n: int
+    failed: bool
+    label_set: bool
+
+
+class TaskActivity(TypedDict):
+    task_id: str
+    turn: str | None
+    at: float
 
 
 @dataclass
@@ -36,6 +67,11 @@ class SeatState:
     turn_ended_at: Optional[float] = None  # Q&A pool: wall time of the agent's last turn end (qapool T§29.3)
     qa_offer: dict[str, Any] | None = None  # Q&A pool: the card the router offers this seat (qapool T§29.4)
     login_frozen: list[list[Any]] | None = None  # agentlogin T§13: [pid, start] of the agent tree stopped by the pause
+    status_period: StatusPeriod | None = None
+    status_last: StatusLast | None = None
+    status_silent: bool = False
+    delivery: DeliveryState | None = None
+    task_activity: TaskActivity | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "SeatState":

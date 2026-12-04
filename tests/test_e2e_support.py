@@ -463,6 +463,24 @@ def test_settings_targets_without_a_free_pair():
         es.settings_targets(read, _adapters())
 
 
+def test_settings_targets_choose_a_different_codex_review_effort():
+    from types import SimpleNamespace
+
+    from kankan.adapters import ModelEffort
+
+    items = ["big · high", "big · low", "smaller · high"]
+    read = _settings_read({
+        "implementation": {"codex": [(name, name == "big · high") for name in items]},
+        "review": {"codex": [(name, name == "big · high") for name in items]},
+    })
+    adapters = {"codex": SimpleNamespace(models={"big": {"efforts": ["high", "low"]},
+                                                 "smaller": {"efforts": ["high"]}})}
+    assert es.settings_targets(read, adapters) == {"codex": ModelEffort("big", "low")}
+    assert es.settings_targets(read, adapters, {"codex": ModelEffort("big", "low")}) == {
+        "codex": ModelEffort("smaller", "high"),
+    }
+
+
 def test_selection_problems():
     from kankan.adapters import ModelEffort, start_command
     adapters = _adapters()
@@ -505,6 +523,27 @@ def test_restart_report():
     events.append(_ev("agent_restart", seat="claude-1", ended="sigterm"))
     problems, _ = es.restart_report(events)
     assert problems == ["claude-1: old agent needed sigterm (the exit command did not end it)"]
+
+
+def test_codex_review_status_after_effort_restart():
+    events = [
+        _ev("status_period_closed", seat="codex-1", reason="confirmed"),
+        _ev("agent_restart", seat="codex-1", effort="low", ended="exit_command"),
+        _ev("status_period_closed", seat="codex-1", reason="ready"),
+        _ev("task_assigned", seat="codex-1", effort="low", kind="review", card="review"),
+        _ev("status_period_closed", seat="claude-1", reason="confirmed"),
+    ]
+    assert es.codex_review_status_problems(events, {"review"}, "high") == [
+        "Codex review after an effort change has no confirmed prompt"]
+    events.append(_ev("status_period_closed", seat="codex-1", reason="confirmed"))
+    assert es.codex_review_status_problems(events, {"review"}, "high") == []
+    assert es.codex_review_status_problems(events, {"review"}, "low") == [
+        "no Codex review assignment after a restart for a different effort"]
+    assert es.codex_review_status_problems(events[:2] + events[3:], {"review"}, "high") == [
+        "Codex restart for review did not close its startup status period as ready"]
+    events.insert(-1, _ev("task_assigned", seat="codex-1", effort="low", kind="review", card="later"))
+    assert es.codex_review_status_problems(events, {"review"}, "high") == [
+        "Codex review after an effort change has no confirmed prompt"]
 
 
 def test_verify_run_checks_selection_and_claim_comments(run):

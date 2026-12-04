@@ -1,4 +1,4 @@
-# Agent status channel (not implemented) — functional specification
+# Agent status channel — functional specification
 
 **Companion:** [`agentstatus_spec_technical.md`](agentstatus_spec_technical.md) — how kankan implements it. **Main specification:** [`spec_functional.md`](spec_functional.md); this file is consolidated into it only when the user asks.
 
