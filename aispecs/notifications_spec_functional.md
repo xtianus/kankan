@@ -86,7 +86,7 @@ This feature changes chapters 1–20 of the main specification as follows; the c
 
 ## 11. Changes to the alerts specification
 
-Whichever of the two features is implemented second applies this change.
+Whichever of the two features is implemented second applies this change: the alerts feature, whose chapter ([functional §30](spec_functional.md#30-alerts)) states it.
 
 **§30.1 Scope and §30.3 Alerts, "Comment", item 5.** The `Alerts` card gets members when kankan creates it ([§3](#3-when-kankan-adds-members)); its alert comments notify the card's members and carry the mention of the board's admins other than kankan's account only when the card has never had members. A user who removes themselves from the `Alerts` card stops receiving alerts; when it is archived and kankan creates a new one, the new card gets members again.
 

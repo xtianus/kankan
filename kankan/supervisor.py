@@ -58,6 +58,20 @@ def _record_gave_up(cwd: str, seat: Optional[str]) -> None:
         pass
 
 
+def _alert_gave_up(cwd: str, seat: Optional[str], count: int, code: int) -> None:
+    """Post ``seat_given_up`` (alerts T§30.3, A3); best effort: an error opening the project is printed."""
+    try:
+        from kankan import alerts, messages
+        from kankan.project import Project
+        project = Project.open(cwd)
+    except Exception as err:  # noqa: BLE001 - the supervisor keeps its pane whatever happens
+        from kankan import messages
+        print(messages.ALERT_NOT_POSTED.format(error=err), flush=True)
+        return
+    alerts.post(project, "seat_given_up", messages.ALERT_GAVE_UP.format(count=count, minutes=WINDOW_SECONDS // 60,
+                                                                        code=code), seat=seat)
+
+
 def launcher_argv(agent_type: str, seat: Optional[str]) -> List[str]:
     # The type is passed as --type=<type>: the "=" keeps airesumer from mistaking this process for an agent.
     argv = build.command("launcher", f"--type={agent_type}")
@@ -91,6 +105,7 @@ def run(project_cwd: str, agent_type: str, seat: Optional[str]) -> int:
             _record_gave_up(project_cwd, seat)
             print(f"\nkankan: the launcher failed {len(restarts) + 1} times in {WINDOW_SECONDS // 60} minutes "
                   f"(last exit code {code}); giving up. See <git dir>/kankan/log.jsonl.", flush=True)
+            _alert_gave_up(project_cwd, seat, len(restarts) + 1, code)
             # keep the error visible in the pane until the user closes it
             while True:
                 time.sleep(3600)

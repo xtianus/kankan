@@ -117,6 +117,9 @@ from kankan.cardsections import INSTRUCTIONS_TITLE  # noqa: E402
 INSTRUCTIONS_KEY = "instructions"
 LOGIN_TITLE = "Login"  # agentlogin F§9: the `Login` card is reserved, never a setting
 LOGIN_KEY = "login"
+ALERTS_TITLE = "Alerts"  # alerts T§30.4: the `Alerts` card is reserved, never a setting
+ALERTS_KEY = "alerts"
+RESERVED = {INSTRUCTIONS_TITLE: INSTRUCTIONS_KEY, LOGIN_TITLE: LOGIN_KEY, ALERTS_TITLE: ALERTS_KEY}
 
 
 def roles(paths: Paths) -> tuple[str, ...]:
@@ -274,12 +277,12 @@ def evaluate(cards: SettingsRead, state: SettingsState, schema: dict[str, Settin
     unknown: dict[Any, Any]
     groups, unknown, unsettled, unsettled_names = {}, {}, set(), set()
     help_cards = []
-    reserved: dict[str, list[Any]] = {INSTRUCTIONS_KEY: [], LOGIN_KEY: []}
+    reserved: dict[str, list[Any]] = {reserved_key: [] for reserved_key in RESERVED.values()}
     for card in cards.cards:
         if card.closed:
             continue
-        if card.name in (INSTRUCTIONS_TITLE, LOGIN_TITLE):  # board settings T§21.2: the help card is never a setting
-            reserved[INSTRUCTIONS_KEY if card.name == INSTRUCTIONS_TITLE else LOGIN_KEY].append(card)
+        if card.name in RESERVED:  # board settings T§21.2, alerts T§30.4: reserved cards are never settings
+            reserved[RESERVED[card.name]].append(card)
             timestamp = activity(card.last_activity)
             if timestamp is None or (date-timestamp).total_seconds() < 10:
                 unsettled_names.add(card.name)
@@ -368,7 +371,7 @@ def evaluate(cards: SettingsRead, state: SettingsState, schema: dict[str, Settin
         if not problems and isinstance(new, dict):
             state.cards.setdefault(card.id, {})['probes'] = {name: probe for name, probe in previous_probes.items() if name in new and probe.get('pair') == encode(new[name])}
         card_error(card, key, problems, fp, revision, feedback)
-    for reserved_key, reserved_title in ((INSTRUCTIONS_KEY, INSTRUCTIONS_TITLE), (LOGIN_KEY, LOGIN_TITLE)):
+    for reserved_title, reserved_key in RESERVED.items():
         help_cards = reserved[reserved_key]
         if not (help_cards or reserved_key in state.settings) or reserved_title in unsettled_names:
             continue

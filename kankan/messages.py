@@ -280,8 +280,49 @@ INSTRUCTIONS_CARD_UPDATED = "Instructions card updated (agent types: {types})"
 INSTRUCTIONS_CARD_CREATED = "Instructions card created"
 INSTRUCTIONS_CARD_MISSING = "Instructions card missing"
 INSTRUCTIONS_CARD_OUTDATED = "Instructions card outdated"
-INSTRUCTIONS_CARD_NOT_FIRST = "Instructions card not at the top of the kankan list"
-INSTRUCTIONS_CARD_MOVED = "Instructions card moved to the top of the kankan list"
+
+# ---------------------------------------------------------------- the `Alerts` card (alerts F§30.2, F§30.3)
+ALERTS_TITLE = "Alerts"
+ALERTS_DESC = ("kankan posts here the problems of its agents that do not belong to one card: a launcher that stops or "
+               "keeps failing, an agent command that refuses to run, agents that fail to start at boot. Each comment is "
+               "one alert and says what to do; a problem that repeats keeps one comment with a counter "
+               "(`+N since <time>`), and kankan keeps its latest 30 alerts.\n\n"
+               "Trello notifies the members of this card: leave it to stop receiving alerts, join it to receive them. "
+               "You may delete comments or archive the card: kankan creates a new one at the next alert. kankan does "
+               "not read replies here.\n\n"
+               "This card is maintained by `kankan doctor`: edits to it are overwritten, deleting it is safe.")
+ALERTS_CARD_CREATED = "Alerts card created"
+ALERTS_CARD_UPDATED = "Alerts card updated"
+ALERTS_CARD_MISSING = "Alerts card missing"
+ALERTS_CARD_OUTDATED = "Alerts card outdated"
+ALERT_FIRST_LINE = "kankan alert: {title}"
+ALERT_SEAT = " (seat {seat})"
+ALERT_REPEAT = " +{count} since {since} UTC"
+ALERT_FOOTER = "Host `{host}`, kankan {version}."
+ALERT_TITLES = {
+    "launcher_stopped": "Launcher stopped",
+    "launcher_failed": "Launcher failed",
+    "seat_given_up": "Seat given up",
+    "registry_lost": "Board binding lost",
+    "code_mismatch": "Different kankan",
+    "up_failed": "Start at boot failed",
+}
+ALERT_ACTIONS = {
+    "launcher_stopped": ("The seat {seat} stays stopped until the problem is fixed and the agents are started again "
+                         "(`kankan up`)."),
+    "launcher_failed": "The supervisor restarts the launcher of {seat}.",
+    "seat_given_up": ("The seat {seat} stays stopped: read the audit log (`<git dir>/kankan/log.jsonl`) on the machine, "
+                      "then start the agents again (`kankan up`)."),
+    "registry_lost": ("The seat {seat} stops after its current task. To bind this clone to the board again, run "
+                      "`kankan init` in it."),
+    "code_mismatch": ("Restart the agents so that they all run the same kankan: `kankan stop`, then `kankan start`, "
+                      "in the clone of the seat {seat}."),
+    "up_failed": ("The agents of this project did not start. Run `kankan up` in a terminal of the machine to see the "
+                  "problem."),
+}
+ALERT_GAVE_UP = "the launcher failed {count} times in {minutes} minutes (last exit code {code})"
+ALERT_UNEXPECTED = "unexpected error {kind}: {error}"
+ALERT_NOT_POSTED = "kankan: the alert could not be posted: {error}"
 
 CONFIG_INVALID = "invalid {path}: {error}"
 CONFIG_NOT_INITIALIZED = "kankan is not initialized in this repository"
