@@ -195,6 +195,7 @@ def test_reconcile_fix_skips_attachment_dirs_with_malformed_ref(board, blob):
     assert find(report, "attachment_dir_without_ref")[0].subject == "Ab12Cd34"
     assert not find(report, "attachment_dir_deleted")
     assert orphan.exists()
+    assert project.refs.read(card_ref("a" * 24)) is not None
 
 
 def test_reconcile_fix_unparsable_blob_skips_attachment_dirs(board):
@@ -482,15 +483,24 @@ def test_fix_leaves_parked_ref_with_pending_move(board):
     assert project.refs.read(card_ref(card["id"])).oid == value.oid
 
 
-def test_fix_deletes_parked_ref_of_archived_card(board):
+@pytest.mark.parametrize("reason", ["archived", "deleted", "moved"])
+def test_fix_deletes_parked_ref_of_gone_card(board, reason):
     project, fake, lease = board
     card = _parked_elsewhere(project, fake, project.cfg.backlog, from_list=project.cfg.blocked)
     attachments.card_dir(project.paths, card["shortLink"]).mkdir(parents=True)
     held = fake.add_card(project.cfg.backlog, "held")
     put_card_ref(project, held["id"], held["shortLink"], phase="impl", owner="claude-1")
-    fake.user_archive(card["id"])
+    if reason == "moved":
+        other = fake.add_board()["id"]
+        card.update(idBoard=other, idList=fake.add_list(other, "Other")["id"])
+    elif reason == "archived":
+        fake.user_archive(card["id"])
+    else:
+        fake.user_delete(card["id"])
     fake.user_archive(held["id"])
-    issue = find(diag.reconcile(project, fix=True), "archived_card_ref_deleted")
+    assert find(diag.reconcile(project), f"ref_of_{reason}_card")[0].subject == card["id"]
+    assert project.refs.read(card_ref(card["id"])) is not None
+    issue = find(diag.reconcile(project, fix=True), f"{reason}_card_ref_deleted")
     assert [i.subject for i in issue] == [card["id"]] and issue[0].fixed
     assert project.refs.read(card_ref(card["id"])) is None
     assert card["shortLink"] not in attachments.directories(project.paths)

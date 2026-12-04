@@ -273,6 +273,7 @@ On every cycle, under the project lock, the launcher compares the phase of each 
 - cards in phase `qa` are never moved; `parked` refs with `pos: bottom` are moved to the bottom of the target list;
 - a card already in the right list counts as moved;
 - in phase `integrated` with the card verified in `Done`, it deletes the ref.
+- in phase `parked` without an owner and with a valid short link, it deletes the ref when a live card read under the project lock confirms the card is archived, returns HTTP 404, or identifies a different board. The configured board must also have been read successfully using a live read in the same cycle. A cached cycle snapshot can identify candidates, and the first candidate with a confirming card response triggers one live board read for the cycle. A conflicting open card in that live board snapshot prevents deletion. Refs without a valid short link stay in place to protect their attachment directories from orphan cleanup.
 - in phase `parked` with its move done (no `from_list`) and the card moved by the user to another open list, it removes `target_list` from the blob (conditional on the ref's value, no move), as `release --force` leaves it: the user's move is accepted and the ref no longer counts as lagging. Not when the new list is a seat list, `Blocked` or `Done`, where a parked card is not where kankan's workflow puts it: there the mismatch stays for `reconcile` to report. `reconcile --fix` applies the same rule ([15.3](spec_functional.md#153-kankan-reconcile---fix)).
 
 Convergence decides from the cycle's board read, which may be as old as `poll_seconds`, and reads a card live under the project lock before every step that changes Trello or a ref ([§28.8](#288-callers-and-their-freshness)). After a seat removal no ref targets an archived seat list ([§27.6](#276-completion)).
@@ -289,7 +290,7 @@ This way crashes between the Git transition and the Trello move (claim, `done`, 
 - **Intermediate Git/Trello state:** resolved by convergence ([10.4](#104-convergence)).
 - **Unexpected Git errors:** fail closed, `Error`, comment.
 
-`reconcile`: the check of old labels also reads `card-sections.json` ([§23.3](#233-check-at-claim)); stranded cards are a certain case of `reconcile --fix` ([§25.4](#254-reconcile)). A `parked` ref of an archived card is another: under the project lock `reconcile --fix` reads the card live (the snapshot holds only open cards), and when it is still archived deletes the ref conditional on the value read, whatever its `target_list` and `from_list` (convergence takes no step for an archived card), then the card's attachment directory and Q&A conversation directory (`cards.delete_card_ref`); the `qa.json` entry goes with the existing rule for archived cards.
+`reconcile`: the check of old labels also reads `card-sections.json` ([§23.3](#233-check-at-claim)); stranded cards are a certain case of `reconcile --fix` ([§25.4](#254-reconcile)). An ownerless `parked` ref of a card confirmed archived, deleted or moved to another board is another. After a successful live board read, `reconcile --fix` rereads the card live under the project lock and applies the same deletion rule as convergence, whatever the ref's `target_list` and `from_list`. In both paths `cards.delete_card_ref` checks the ref's value and cleans up its attachments and Q&A conversation directory after a successful deletion. HTTP 400, 401 and 403 and network failures cannot confirm a deletion. The `qa.json` record follows its own cleanup rules ([§22.2](#222-configuration-and-seat)).
 
 ## 16. CLI
 
@@ -1064,7 +1065,7 @@ The clients keep their own cursors (the seat state's `comment_cursor`, the Q&A l
 |---|---|---|
 | `workflow.tick` before the project lock; `launcher.periodic_board_check`, `check_user_move` | `snapshot` | `max_age(poll_seconds)` |
 | Every read under the project lock: the claim recheck in `workflow`, `integrate`, the Q&A claim and handoff, `seatremove`, `labels` | `snapshot`, `card`, `list_info` | `LIVE` |
-| `cards.converge` under the project lock | the snapshot of `workflow.tick` (`max_age(poll_seconds)`) to find refs that may need a step; `card` before each step that changes Trello or a ref | the snapshot as given; `card` `LIVE` |
+| `cards.converge` under the project lock | the snapshot of `workflow.tick` (`max_age(poll_seconds)`) to find refs that may need a step; `card` before each step that changes Trello or a ref | the snapshot as given; `card` `LIVE`; one `LIVE` board read if a cached cycle snapshot is followed by a card response eligible for parked ref deletion |
 | `launcher.start`, `failed_start`, `seats` (seat creation, list checks, `acquire_qa`) | `snapshot`, `card`, `list_info` | `LIVE` |
 | `QaLauncher` idle claim scan, `check_list_while_waiting`, `poll_active` | `snapshot`, `list_info`, `card`, `new_comments` | `max_age(qa_poll_seconds)` |
 | `QaLauncher.open_conversation` (thread at the start of a conversation) | `thread` | `LIVE` |
