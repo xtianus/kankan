@@ -39,7 +39,7 @@ kankan is meant to be an open source project: it holds no hard-wired reference t
 | **Phase** | A step of the workflow, and the board list holding the cards in that step: analysis, implementation, review, integration ([§5](#5-phases)). The phase keys are `analysis`, `impl`, `review`, `integration`. |
 | **Task card** | A card that asks for work producing a change to the repository. |
 | **Question card** | A card that asks a question, labelled `question`; it is answered through comments and produces no commit unless it turns into a task ([§7](#7-question-cards)). |
-| **Holding** | An instance holds a card while it works on it or waits for the user on it; a card has at most one holder. |
+| **Holding** | An instance holds a card from the time it takes it until it releases it, including while it waits for the user or stalls. A card has at most one holder. |
 | **Started card** | A task card taken for implementation at least once and not yet in `Done` or `Blocked` nor out of the workflow ([§8](#8-implementation-order-and-overlapping-cards)). |
 | **Affected files** | The list of repository paths a task card's change will touch, written at the end of its implementation plan ([§6.4](#64-affected-files)). |
 | **Dispatcher** | The kankan process of a project that watches the board and starts, reuses and stops instances ([agents §7.1](workflowagents_spec_functional.md#71-kankan-up)). |
@@ -100,6 +100,21 @@ When the `kankan` list is archived or deleted, the agents keep working with the 
 ### 4.5 Board description
 
 The board description holds a delimited block `--- kankan-registry ---` with the `registry-id` binding the board to one clone ([ops §2.3](workflowops_spec_functional.md#23-board-binding)), the host name, the clone path and the line `board-version: 2` ([ops §3](workflowops_spec_functional.md#3-board-version-and-kankan-migrate)). The rest of the description is the user's.
+
+### 4.6 Card title prefix
+
+In every phase, kankan prefixes the card's title with the state of the instance that holds it ([agents §5.2](workflowagents_spec_functional.md#52-states)). Each icon is followed by a space.
+
+| Instance state | Title icon |
+|---|---|
+| `working` | 👷 |
+| `stalled` | 😴 |
+| `waitinguser` | 🟢 while the prompt cache is warm, ⚪ once it is presumed expired ([§14.4](#144-cards-waiting-for-the-user)) |
+| `idle` | None. An idle instance holds no card. |
+
+A queued card has no prefix. The prefix displays kankan's record of the holder, which is the source of truth for ownership. kankan removes the prefix when the instance releases the card. The dispatcher, recovery and [`kankan reconcile --fix`](workflowops_spec_functional.md#51-kankan-reconcile---fix) also remove a stale prefix from a card with no live holder.
+
+kankan changes only the prefix it wrote. If the user edits the title to remove that prefix, kankan accepts the edit without error and leaves the edited title alone when updating or removing that prefix. Wherever kankan uses the title (tasks, commit messages, comments, status), it omits its prefix. A title edit made at the same moment as a prefix change can overwrite it or be overwritten. This is accepted for the prefix only.
 
 ## 5. Phases
 
@@ -382,9 +397,7 @@ While an instance is `waitinguser` on a card (after `ask` or `fail`, after an an
 
 ### 14.4 Cards waiting for the user
 
-The cache an agent keeps of its conversation makes the next turn faster and cheaper while it is **warm**; it expires some time after the agent's last request ([agents §5.3](workflowagents_spec_functional.md#53-prompt-cache)). Every card held by a `waitinguser` instance shows it:
-- **Expiry note.** The comment that makes the instance wait (an answer, a question, a specification waiting for acceptance) ends with `Prompt cache expires at 14:32 (Europe/Rome).`, or `Prompt cache may expire at 14:32 (Europe/Rome).` when the expiry is estimated, in the machine's local time and time zone.
-- **Title prefix.** kankan writes `🟢 ` before the card's title while the instance's cache is warm and `⚪ ` once it is presumed expired; the prefix is removed when the instance releases the card. kankan changes only the prefix it wrote and never a title the user edited so that it no longer starts with it; wherever kankan uses a card's title (tasks, commit messages, comments, status) it leaves the prefix out. A title edit made in the same moment as a prefix change can overwrite it or be overwritten; this is accepted for the prefix only.
+The cache an agent keeps of its conversation makes the next turn faster and cheaper while it is **warm**. It expires some time after the agent's last request ([agents §5.3](workflowagents_spec_functional.md#53-prompt-cache)). For a card held by a `waitinguser` instance, the title prefix shows whether the cache is warm or cold ([§4.6](#46-card-title-prefix)). The comment that makes the instance wait (an answer, a question, a specification waiting for acceptance) ends with `Prompt cache expires at 14:32 (Europe/Rome).`, or `Prompt cache may expire at 14:32 (Europe/Rome).` when the expiry is estimated, in the machine's local time and time zone.
 
 A comment made before the expiry is answered by the same instance with its cache warm. A comment made later is answered by the same instance too, starting cold: a `waitinguser` instance keeps its card until the card is released ([agents §5](workflowagents_spec_functional.md#5-agent-instances)).
 
@@ -413,7 +426,7 @@ A comment made before the expiry is answered by the same instance with its cache
 21. A question agent that committed: `Error` on the card; the commit is discarded when its next card starts.
 22. Invalid agent headings (`## agent: cluade`) in any phase: the card is not taken, `Error` and one comment listing the valid targets; after the fix the `Error` is removed and the card is taken. `## agent: impl-claude` reaches only Claude implementers; `## agent: claude review` reaches Claude reviewers.
 23. Card members: a card without members taken by an analyst gets the board's admins and normal members other than kankan's account before kankan's first comment; a card created with one member keeps exactly that member; a card whose members were removed is never given members again and its comments carry no mention.
-24. The expiry note ends every comment that makes an instance wait; the prefix is `🟢 ` while warm, `⚪ ` after the expiry, removed when the instance releases the card; a title edited by the user to drop the prefix is not touched.
+24. In each phase, a queued card has no prefix. Its title shows `👷 ` while a holder is working, `😴 ` while stalled, and `🟢 ` or `⚪ ` while waiting for the user, according to cache expiry. The expiry note ends every comment that makes an instance wait. Releasing the card removes the prefix. The dispatcher, recovery and `reconcile --fix` each remove a stale prefix when the card has no live holder. Manually removing the prefix leaves the holder's record intact and causes no error when kankan next updates or removes that prefix.
 25. A merge-request card at the top of `Implementation` is implemented without analysis, merges exactly the named commit, makes an empty commit when there is nothing new, and overlaps no card.
 
 ## 16. Out of scope

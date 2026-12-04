@@ -69,14 +69,14 @@ Checks the machine and, inside a clone, the project; fixes what is safe and prin
 ### 5.1 `kankan reconcile [--fix]`
 
 By default it only reports:
-- cards whose list does not match what kankan recorded for them for more than one cycle; cards in phase lists held by no live instance while kankan records them as held;
+- cards whose list does not match what kankan recorded for them for more than one cycle; cards in phase lists held by no live instance while kankan records them as held; cards whose title carries kankan's state prefix while no live instance holds them ([workflow §4.6](workflow_spec_functional.md#46-card-title-prefix));
 - cards in `Blocked` with no record and no `blocked-<shortLink>` worktree (left by another clone); records of deleted, archived or moved-to-another-board cards;
 - cards in `Done` without a matching merge in the integration branch (`Kankan-Card` trailer), except question cards and cards the user closed;
 - dead instances, instances unavailable because of surviving processes;
 - unsatisfiable dependencies, several `??kankan-<shortLink>` branches for one card, `blocked-…` worktrees of cards no longer in `Blocked`;
 - `Answer needed` or `Error` labels older than a threshold, a failed push of the integration branch, the integration branch checked out, an invalid binding, attachment directories of cards kankan no longer records.
 
-With `--fix`, under the project lock and skipping cards a live instance holds, it repairs only the certain cases: deletes the records of integrated cards already in `Done` and of released cards confirmed archived, deleted or on another board (a card restored later is a new card; its branch stays), deletes unused or expired `Resume` labels, removes kankan's labels from cards in `Done`, deletes attachment directories of forgotten cards, and moves stranded cards (cards held by an instance of another clone or of no instance, and `Blocked` cards whose worktree is in another clone) to the top of `Analysis` with a comment saying their work was in another clone or lost. The instances repair the same cases on every cycle.
+With `--fix`, under the project lock and skipping cards a live instance holds, it repairs only the certain cases: deletes the records of integrated cards already in `Done` and of released cards confirmed archived, deleted or on another board (a card restored later is a new card; its branch stays), deletes unused or expired `Resume` labels, removes kankan's labels from cards in `Done`, removes kankan's title prefix from cards no live instance holds, deletes attachment directories of forgotten cards, and moves stranded cards (cards held by an instance of another clone or of no instance, and `Blocked` cards whose worktree is in another clone) to the top of `Analysis` with a comment saying their work was in another clone or lost. The instances repair the same cases on every cycle.
 
 ### 5.2 Administration commands
 

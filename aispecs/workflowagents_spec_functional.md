@@ -119,7 +119,7 @@ Each instance runs as a chain inside its tmux session: a **supervisor** that res
 | The agent is alive but stuck | No automatic recovery; `Error` for inactivity ([§5.6](#56-the-agents-terminal)); `kankan instance recover <instance> [--kill]`. |
 | A command started before a recovery | Refused with `not_owner`. |
 
-After a recovery, an instance that held a card resumes it from the work left in its worktree (commits, staged and uncommitted changes) and from the comment thread.
+After a recovery, an instance that held a card resumes it from the work left in its worktree (commits, staged and uncommitted changes) and from the comment thread. Recovery sets the title prefix of each card it takes up to its instance's state and removes kankan's prefix from cards that no live instance holds ([workflow §4.6](workflow_spec_functional.md#46-card-title-prefix)).
 
 ### 5.6 The agent's terminal
 
