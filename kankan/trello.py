@@ -14,6 +14,7 @@ import functools
 import http.client
 import inspect
 import json
+import re
 import secrets
 import socket
 import threading
@@ -597,10 +598,13 @@ class TrelloClient:
     def read_card(self, id_or_short: str) -> Read:
         sent_at = time.time()
         response = self._request("GET", f"/1/cards/{urllib.parse.quote(id_or_short)}", _CARD_PARAMS)
-        if response.status in (400, 404):
+        # A bad short link can return 400. A full ID needs a 404 to confirm absence (C4).
+        if response.status == 404 or (response.status == 400 and not re.fullmatch(r"[0-9a-f]{24}", id_or_short)):
             return Read(None, sent_at, response.response_date)
         if response.status != 200:
             raise KankanError(Status.TRELLO_ERROR, f"Trello GET card: HTTP {response.status}")
+        if not isinstance(response.payload, dict):
+            raise KankanError(Status.TRELLO_ERROR, "Trello GET card: invalid response")
         return Read(response.payload, sent_at, response.response_date)
 
     def card_with_comments(self, card_id: str) -> Tuple[Optional[Card], List[Comment]]:
@@ -750,6 +754,10 @@ class TrelloClient:
     @_reports("card", card="card_id")
     def move_check_item(self, card_id: str, item_id: str, pos: float) -> None:
         self._ok("PUT", f"/1/cards/{card_id}/checkItem/{item_id}", body={"pos": pos})
+
+    @_reports("card", card="card_id")
+    def tick_check_item(self, card_id: str, item_id: str) -> None:
+        self._ok("PUT", f"/1/cards/{card_id}/checkItem/{item_id}", body={"state": "complete"})
 
     @_reports("card_or_board", card="card_id")
     def delete_check_item(self, checklist_id: str, item_id: str, *, card_id: Optional[str] = None) -> None:

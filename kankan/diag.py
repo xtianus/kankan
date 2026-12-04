@@ -210,6 +210,8 @@ def status_text(data: dict[str, Any]) -> str:
             task_text += messages.STATUS_CHANNEL_LAST.format(
                 status=last["status"], age=max(0, int(time.time() - last["at"])))
         stop = " (stop requested)" if row["stop_requested"] else ""
+        if row["stop_requested"] and row["launcher_state"] == "limited" and task:  # stuckseat F§4
+            stop = messages.STATUS_LIMIT_STOP.format(seat=row["seat"])
         if row.get("removing"):
             stop += f" removing ({row['removing']})"
         login_text = f" {row['login']}" if row.get("login") else ""
@@ -444,6 +446,9 @@ def reconcile(project: Project, fix: bool = False, *, record: bool = True) -> li
         if card.closed:
             issues.append(Issue("ref_of_archived_card", card_id, f"phase {meta.get('phase')}"))
             continue
+        if card.board_id and card.board_id != cfg.board_id:
+            issues.append(Issue("ref_of_moved_card", card_id, f"phase {meta.get('phase')}, card is on another board"))
+            continue
         target = meta.get("target_list")
         if target and card.list_id != target:
             key = f"{card_id}:{value.oid}"
@@ -585,12 +590,12 @@ def _fix(project: Project, snap: Snapshot, refs: dict[str, RefValue], liveness: 
             if meta.get("phase") == "integrated" and card is not None and card.list_id == cfg.done:
                 if cards.delete_integrated_ref(project, f"{CARD_PREFIX}{card_id}", value):
                     fixed.append(Issue("integrated_ref_deleted", card_id, "card already in Done", True))
-            elif meta.get("phase") == cards.Phase.PARKED.value and card is None:
+            elif cards.parked_ref_can_be_pruned(value) and card is None:
                 # F§15.3: the snapshot holds only open cards; read live under the lock (T§28.8)
                 live = project.board.card(card_id, LIVE)
-                if live is not None and live.closed \
-                        and cards.delete_card_ref(project, f"{CARD_PREFIX}{card_id}", value):
-                    fixed.append(Issue("archived_card_ref_deleted", card_id, "parked ref of an archived card", True))
+                reason = cards.gone_card_reason(cfg, live)
+                if reason and cards.delete_card_ref(project, f"{CARD_PREFIX}{card_id}", value):
+                    fixed.append(Issue(f"{reason}_card_ref_deleted", card_id, f"parked ref removed ({reason})", True))
         fixed += _fix_parked(project)
         fixed += _fix_stranded(project)
         fixed += _fix_attachment_dirs(project)

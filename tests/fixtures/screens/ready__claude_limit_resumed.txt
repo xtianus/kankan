@@ -1,0 +1,14 @@
+  Some earlier output
+
+  ⎿  You've hit your session limit · resets 4pm (Europe/Rome)
+     /upgrade to increase your usage limit.
+
+❯ resume
+
+● Done: the tests pass and the card is committed.
+
+
+────────────────────────────────
+❯ 
+────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

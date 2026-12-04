@@ -178,7 +178,7 @@ def test_agent_command_refuses_other_kankan_code(agent, capsys, monkeypatch):
     assert code == 0
     monkeypatch.setattr(build, "code_id", lambda: "0" * 12)
     code, out = run(capsys, "task")
-    assert code == 40 and out["status"] == "config_error" and "Restart the agents" in out["message"]
+    assert code == 40 and out["status"] == "config_error" and f"kankan seat recover {lease.seat} --kill" in out["message"]
     # Same version: the message adds the hashes, the only difference left.
     assert f"kankan {build.__version__} from {build.PACKAGE}" in out["message"] and "(code 000000000000)" in out["message"]
     assert out["data"]["command"]["code"] == "0" * 12 and out["data"]["launcher"]["package"] == str(build.PACKAGE)

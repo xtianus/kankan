@@ -18,8 +18,9 @@ from typing import Any, Dict, List, NoReturn, Optional, Set, Tuple
 
 from kankan.boardconfig import CheckRequest
 from kankan.boardreader import LIVE, max_age
-from kankan import boardconfig, boardsettings, cards, cardsections_feedback, clock, labels, login, messages, model_catalog, modelcheck, notify, procutil, seats, workflow
-from kankan.adapters import Adapter, Classification, ModelEffort, classify, clean, expiring, harness_excerpt, load_adapter, start_command, tail
+from kankan import boardconfig, boardsettings, build, cards, cardsections_feedback, clock, codecheck, labels, login, messages, model_catalog, modelcheck, notify, procutil, seats, workflow
+from kankan.adapters import (Adapter, Classification, ModelEffort, classify, clean, expiring, harness_excerpt,
+                             load_adapter, parse_resume, start_command, tail)
 from kankan.agentstatus import Event, OscChannel, match
 from kankan.config import Config, check_lists, check_registry
 from kankan.errors import KankanError, Status
@@ -49,6 +50,7 @@ def _screen_poll() -> float:
 SCREEN_POLL = _screen_poll()
 FATAL_EXIT = 3  # configuration problems: the supervisor does not restart the launcher
 # Restart phase at the moment the old agent was found dead → how it ended (audit event `agent_restart`).
+LIMIT_STOP_REPORT_SECONDS = 1800  # stuckseat F§4: a stop request pending this long in `limited` is reported
 RESTART_ENDINGS = {'wait_exit': 'exit_command', 'term': 'sigterm', 'kill': 'sigkill'}
 
 
@@ -113,8 +115,15 @@ class Launcher:
         self.seat_name: Optional[str] = seat
         self.idle_since: float = clock.monotonic()
         self.resume_label: Optional[str] = None
+        self.resume_window: str | None = None
         self.last_screen: str = ""
         self.next_lease_check: float = 0.0
+        # stuckseat T§1.3: the code this process runs (what the seat file records), checked against the disk
+        self.code_identity: Dict[str, Any] = build.identity()
+        self.next_code_check: float = 0.0
+        self.code_reported: Set[Tuple[str, str]] = set()  # (installed code, card): reported or logged
+        self.limit_stop_since: Optional[float] = None  # stuckseat T§2.3
+        self.next_limit_stop_report: float = 0.0
         self.adapters: dict[Any, Any] = {}
         self.versions: dict[Any, Any] = {}
         self.version_due: dict[Any, Any] = {}
@@ -520,6 +529,7 @@ class Launcher:
         except KankanError as err:
             if (err.status, err.message) != self.refresh_error:
                 self.log("settings_refresh_failed", status=err.status.value, error=err.message)
+                self.next_code_check = 0.0  # stuckseat T§1.3: new package data read by this process's old code?
             self.refresh_error = (err.status, err.message)
             if err.status == Status.CONFIG_ERROR:
                 self.config_stop(err)  # as a configuration error in a tick: stop once the seat is idle
@@ -572,6 +582,9 @@ class Launcher:
                     labels.clear_label(self.project, card_id, self.cfg.label_error, 'startup', self.held_lease.seat)
                 except KankanError as err:
                     self.log("label_failed", error=err.message)
+        installed = codecheck.installed_identity()
+        if installed is not None and installed["code"] == self.code_identity["code"]:
+            codecheck.clear(self.project, self.held_lease.seat)  # stuckseat F§2: the seat runs the installed kankan
         self.set_state('idle')
         self.next_tick = 0.0
 
@@ -785,6 +798,7 @@ class Launcher:
         self.refresh_settings()
         if self.lease_revoked():
             return True
+        self.check_code()
         procutil.reap_adopted(self.own_children())
         if self.state == 'starting' and self.stop_requested():
             self.release_on_stop(self.prepared)
@@ -811,7 +825,9 @@ class Launcher:
             return False
         self.track_limit(cls)
         if self.state == "limited":
-            return (self.stop_requested() or self.drained()) and not self.task
+            stopping = self.stop_requested()
+            self.report_limit_stop(stopping)
+            return (stopping or self.drained()) and not self.task
         if self.state == "idle":
             return self.idle(cls)
         if self.state == "logged_out":
@@ -837,6 +853,27 @@ class Launcher:
             self.log("lease_revoked")
             return True
         return False
+
+    def check_code(self) -> None:
+        """stuckseat T§1.3: at most every poll interval, compare the installed package with the running code; a
+        difference is logged once and reported on the held card once."""
+        now = clock.monotonic()
+        if now < self.next_code_check or self.lease is None:
+            return
+        self.next_code_check = now + self.cfg.poll_seconds
+        try:
+            installed = codecheck.installed_identity()
+            if installed is None or installed["code"] == self.code_identity["code"]:
+                return
+            card = (self.task or {}).get("card") or ""
+            if (installed["code"], card) in self.code_reported:
+                return
+            self.log("code_mismatch", card=card or None, launcher=self.code_identity["version"],
+                     installed=installed["version"])
+            if not card or codecheck.report(self.project, self.held_lease.seat, self.code_identity, installed):
+                self.code_reported.add((installed["code"], card))
+        except Exception as err:  # noqa: BLE001 - old code meeting new files must never end the agent's launcher
+            self.log("code_check_failed", error=repr(err)[:300])
 
     def answer_dialogs(self, cls: Classification) -> bool:
         if cls.state == "trust":
@@ -1646,27 +1683,71 @@ class Launcher:
 
     # ------------------------------------------------------------------ limits
     def track_limit(self, cls: Classification) -> None:
-        if cls.state == "limit" and self.state not in ("limited", "starting"):
-            self.prev_state = self.state
-            self.set_state("limited")
-            if self.task and cls.resume_at is not None:
-                try:
-                    self.resume_label = labels.resume_label(self.project, cls.resume_at)
-                    labels.set_label(self.project, self.task["card"], self.resume_label, "limit", self.held_lease.seat)
-                except KankanError as err:
-                    self.log("label_failed", error=err.message)
+        if cls.state == "limit" and self.state != "starting":
+            if self.state != "limited":
+                self.prev_state = self.state
+                self.set_state("limited")
+            self.refresh_resume_label(cls)
         elif cls.state in ("working", "ready") and self.state == "limited":
             # ready too: the agent may resume and finish between two polls; unknown keeps it limited
             self.set_state(self.prev_state or "working")
+            self.limit_stop_since, self.next_limit_stop_report = None, 0.0
             if self.task and self.resume_label:
                 try:
                     labels.clear_label(self.project, self.task["card"], self.resume_label, "limit", self.held_lease.seat)
                 except KankanError as err:
                     self.log("label_failed", error=err.message)
             self.resume_label = None
+            self.resume_window = None
         if self.state == "limited":
             # HOLD while limited: queue the request, read on resumption (§9.4)
             self.periodic_board_check()
+
+    def refresh_resume_label(self, cls: Classification) -> None:
+        if self.task is None or cls.resume_at is None or cls.resume_window is None:
+            return
+        if self.resume_window is not None:
+            if cls.resume_window == self.resume_window:
+                return
+            # Compare both messages at the same instant, so a stale clock time rolling into tomorrow
+            # or a relative duration moving forward cannot by itself refresh the label.
+            now = clock.now()
+            if parse_resume(cls.resume_window, now) == parse_resume(self.resume_window, now):
+                return
+        card, seat = self.task["card"], self.held_lease.seat
+        try:
+            new_label = labels.resume_label(self.project, cls.resume_at)
+            if new_label != self.resume_label:
+                if self.resume_label:
+                    labels.clear_label(self.project, card, self.resume_label, "limit", seat)
+                    self.resume_label = self.resume_window = None
+                labels.set_label(self.project, card, new_label, "limit", seat)
+                self.resume_label = new_label
+            self.resume_window = cls.resume_window
+        except KankanError as err:
+            self.log("label_failed", error=err.message)
+
+    def report_limit_stop(self, stopping: bool) -> None:
+        """stuckseat T§2.3: a stop request pending in ``limited`` with a task for ``LIMIT_STOP_REPORT_SECONDS`` gets
+        one comment with the command that stops the seat now."""
+        if not stopping or not self.task or self.state != "limited":
+            self.limit_stop_since, self.next_limit_stop_report = None, 0.0
+            return
+        now = clock.monotonic()
+        if self.limit_stop_since is None:
+            self.limit_stop_since = now
+        if now - self.limit_stop_since < LIMIT_STOP_REPORT_SECONDS or now < self.next_limit_stop_report:
+            return
+        self.next_limit_stop_report = now + self.cfg.poll_seconds
+        seat, task = self.held_lease.seat, self.task
+        text = messages.LIMIT_STOP_PENDING.format(seat=seat, minutes=int((now - self.limit_stop_since) // 60))
+        try:
+            self.project.trello.comment_once(task["card"], text, f"limit-stop-{task['id']}")
+        except KankanError as err:
+            self.log("limit_stop_report_failed", error=err.message)
+            return
+        self.next_limit_stop_report = float("inf")  # once, until the request or the task is gone
+        self.log("limit_stop_pending", card=task["card"])
 
     def gc_due(self) -> bool:
         now = clock.monotonic()

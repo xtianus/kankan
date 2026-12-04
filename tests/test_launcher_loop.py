@@ -2,7 +2,7 @@ import json
 import os
 import signal
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -219,4 +219,35 @@ def test_limit_left_on_ready_screen(kproject, fake_trello):
     launcher.step()
     assert launcher.state == "working"
     assert not any(n.startswith("Resume ") for n in label_names(fake, card))
+
+
+def test_limit_replaces_resume_label_without_leaving_limited(kproject, fake_trello, monkeypatch):
+    from kankan import workflow
+    from tests.test_ask import FakeTmux, make_launcher
+
+    project, fake = kproject, fake_trello
+    card = fake.add_card(project.cfg.backlog, "c")
+    lease = seats.acquire(project, "claude")
+    tmux = FakeTmux()
+    launcher = make_launcher(project, lease, tmux, workflow.tick(project, lease))
+    now = datetime(2026, 11, 8, 14).astimezone()
+    monkeypatch.setattr(clock, "now", lambda: now)
+
+    tmux.screen = "You've hit your session limit · resets 2:01 PM\n"
+    launcher.step()
+    assert launcher.state == "limited"
+    assert label_names(fake, card) == ["Resume 2026-11-08 14:01"]
+
+    now += timedelta(minutes=2)
+    launcher.step()
+    assert label_names(fake, card) == ["Resume 2026-11-08 14:01"]
+
+    tmux.screen += "An unrelated status line\n"
+    launcher.step()
+    assert label_names(fake, card) == ["Resume 2026-11-08 14:01"]
+
+    tmux.screen += "You've hit your session limit · resets 2:30 PM\n"
+    launcher.step()
+    assert launcher.state == "limited"
+    assert label_names(fake, card) == ["Resume 2026-11-08 14:30"]
 
