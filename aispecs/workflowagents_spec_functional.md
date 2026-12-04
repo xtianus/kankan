@@ -171,7 +171,7 @@ kankan up analysis=claude-opus-high:2 impl=claude-opus-medium:3,codex-gptsol-hig
 - `up` is idempotent: it creates or updates the phase setting cards, recovers dead instances that hold cards, and starts the instances the waiting cards need ([§6](#6-capacity-and-dispatch)); when no card waits it starts no instance, since instances start on demand, but it starts the project's **dispatcher**, the kankan process that watches the board and starts instances as cards arrive (kept in a tmux session `kankan-<project>`, restarted like a launcher when it dies). It returns once the instances it started have their agent ready, and reports an instance that did not start.
 - Lowering a maximum below the running count stops idle instances at once; instances holding cards finish them first.
 - A harness removed from a phase: its idle instances stop; instances holding cards finish them; its checklist is removed from the phase card once no instance of it holds a card in that phase.
-- Before starting anything, `up` runs the offline checks of `doctor` for the harnesses it needs ([ops §4](workflowops_spec_functional.md#4-kankan-doctor)) and refuses with the manual steps when a harness is missing or kankan cannot be imported.
+- Before starting anything, `up` runs the offline checks of `doctor` for the harnesses it needs ([ops §4](workflowops_spec_functional.md#4-kankan-doctor---no-fix---offline)) and refuses with the manual steps when a harness is missing or kankan cannot be imported.
 
 ### 7.2 `kankan autostart`
 
@@ -185,7 +185,7 @@ Stops **every** instance of the project and disables autostart, in one command t
 3. **Confirmation** `[y/N]`, stating what is stopped and, without `--graceful`, that work in progress is interrupted and resumed at the next start. `--yes` skips it; without a terminal `--yes` is required (`usage_error`).
 4. **Stop record:** whether autostart was enabled, for `kankan start`.
 5. **Autostart** is disabled and removed; a `systemctl` failure is reported and makes the result `needs_action`.
-6. **Immediate stop** (default): every instance is ended at once; instances keep their cards, which are resumed at the next start from their worktrees; each held card gets a comment saying that `kankan stop` stopped its instance; an answer being posted is completed at the next start without repeating posted parts. The project's remaining tmux sessions are closed, and a running login attempt is ended.
+6. **Immediate stop** (default): every instance is ended at once; instances keep their cards, which are resumed at the next start from their worktrees; each held card gets a comment saying that `kankan stop` stopped its instance; an answer being posted is completed at the next start without repeating posted parts. The dispatcher and the project's remaining tmux sessions are closed, and a running login attempt is ended.
 7. **Graceful stop** (`--graceful`): every instance finishes its current task (a question agent its current answer) and exits; instances waiting for the user or stalled exit at once, keeping their cards. The command shows each instance's state while it waits. Ctrl-C ends only the waiting: the stop requests stay; the result is `needs_action`.
 8. **Final check and report:** anything left running is listed with what to do (`needs_action`); otherwise the report lists what was stopped and names `kankan start`.
 

@@ -42,6 +42,7 @@ kankan is meant to be an open source project: it holds no hard-wired reference t
 | **Holding** | An instance holds a card while it works on it or waits for the user on it; a card has at most one holder. |
 | **Started card** | A task card taken for implementation at least once and not yet in `Done` or `Blocked` nor out of the workflow ([§8](#8-implementation-order-and-overlapping-cards)). |
 | **Affected files** | The list of repository paths a task card's change will touch, written at the end of its technical specification ([§6.4](#64-affected-files)). |
+| **Dispatcher** | The kankan process of a project that watches the board and starts, reuses and stops instances ([agents §7.1](workflowagents_spec_functional.md#71-kankan-up)). |
 | **Task** | One unit of work given to an instance on one card, with an ID. |
 | **Skill** | The instructions kankan gives to the agents: `kankan-workflow` for every phase plus one skill per phase ([skills §2](workflowskills_spec_functional.md#2-skills)). |
 | **Board setting** | A setting changed from a card of the `kankan` list instead of the clone's configuration ([agents §4](workflowagents_spec_functional.md#4-phase-setting-cards)). |
@@ -72,7 +73,7 @@ There are no per-agent lists: a card moves only between phase lists, and agents 
 | `Answer needed` | kankan | An agent asked the user something on this card with `ask` and waits for the answer ([§14.3](#143-answers-through-comments)). |
 | `Error` | kankan | Intervention needed: a failed protocol step, a failed agent command, an agent stopped without a signal, an invalid setting card, invalid agent headings, a version mismatch, and the other causes listed with them. |
 | `Resume YYYY-MM-DD hh:mm` | kankan | The instance holding the card is stopped by a usage limit until that time ([agents §5.4](workflowagents_spec_functional.md#54-stalled-instances)). Created and deleted by kankan. |
-| Agent type labels, e.g. `claude-opus-medium` | kankan | The agent type that implemented the card; later fixes go to the same type ([§6.5](#65-the-implementer-label)). One colour per harness. |
+| Agent type labels, e.g. `claude-opus-medium` | kankan | The agent type that implemented the card; later fixes go to the same type ([§6.5](#65-implementation-and-the-implementer-label)). One colour per harness. |
 
 kankan adds and removes labels **one at a time** and never rewrites a card's label list, so it never removes a `HOLD` the user just set. kankan records the cause of every label it sets on a card: an answer of the user removes only the label kankan's question or failure set on that card. kankan removes its own `Answer needed`, `Error` and `Resume` labels when their cause ends and when the card reaches `Done`; the agent type label stays. `Resume` labels unused by any card, or whose time passed more than an hour ago, are deleted from the board.
 
@@ -455,3 +456,4 @@ The card asking for this specification (`rmIOM21J`) was refined through three ro
 | Agent commands for the new steps: `done --spec`, `done --technical --plan`, `question`, `changes`, `tests-failed` | default |
 | Dependencies hold a card only from implementation; analysis goes on | default |
 | The integrator uses `block`, never `ask` | default |
+| A per-project dispatcher process watches the board and starts instances on demand, since no instance may be running when a card arrives | default |

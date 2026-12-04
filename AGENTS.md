@@ -22,6 +22,8 @@
     - `agentstatus` (agents' own status statements, such as Codex's OSC 7501, gate kankan's first write after a start and confirm that prompts were taken);
     - `reviewcomments` (reviewers get the card's comment thread, and a board member's comment answering a block is binding, so a reviewer does not block again for an overruled reason);
     - `stuckseat` (reports launcher version mismatches, ignores stale usage-limit messages and reports stop requests pending during a usage limit);
+    - `stuckseat` (a seat's launcher running a different kankan than the installed one is reported on its card; only the latest usage-limit message counts);
+    - `workflow`, `workflowagents`, `workflowskills`, `workflowops` (not implemented; functional files only so far): the phase workflow (`Analysis`, `Implementation`, `Review`, `Integration` lists, agent types and instances instead of seats, phase skills, team review, `kankan.tune`, board version and `kankan migrate`). By the card's request this set is self-contained and repeats the main pair instead of stating changes to it: it replaces every earlier functional file once implemented;
     - `retick` (when `doctor` deletes a model and effort card's ticked item that the adapter no longer offers, it ticks the value in force, or the seed, in its place).
   - Proposals not to be implemented until a need is found: `aispecs/proposals/`.
 - Kanban backend requirements: `aispecs/kanban_requirements.md`.
