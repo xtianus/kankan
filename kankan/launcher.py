@@ -856,18 +856,19 @@ class Launcher:
         if now < self.next_code_check or self.lease is None:
             return
         self.next_code_check = now + self.cfg.poll_seconds
-        installed = codecheck.installed_identity()
-        if installed is None or installed["code"] == self.code_identity["code"]:
-            return
-        card = (self.task or {}).get("card") or ""
-        if (installed["code"], card) in self.code_reported:
-            return
-        if not card:
-            self.log("code_mismatch", card=None, launcher=self.code_identity["version"], installed=installed["version"])
-            self.code_reported.add((installed["code"], ""))
-            return
-        if codecheck.report(self.project, self.held_lease.seat, self.code_identity, installed):
-            self.code_reported.add((installed["code"], card))
+        try:
+            installed = codecheck.installed_identity()
+            if installed is None or installed["code"] == self.code_identity["code"]:
+                return
+            card = (self.task or {}).get("card") or ""
+            if (installed["code"], card) in self.code_reported:
+                return
+            self.log("code_mismatch", card=card or None, launcher=self.code_identity["version"],
+                     installed=installed["version"])
+            if not card or codecheck.report(self.project, self.held_lease.seat, self.code_identity, installed):
+                self.code_reported.add((installed["code"], card))
+        except Exception as err:  # noqa: BLE001 - old code meeting new files must never end the agent's launcher
+            self.log("code_check_failed", error=repr(err)[:300])
 
     def answer_dialogs(self, cls: Classification) -> bool:
         if cls.state == "trust":
@@ -1676,6 +1677,7 @@ class Launcher:
         elif cls.state in ("working", "ready") and self.state == "limited":
             # ready too: the agent may resume and finish between two polls; unknown keeps it limited
             self.set_state(self.prev_state or "working")
+            self.limit_stop_since, self.next_limit_stop_report = None, 0.0
             if self.task and self.resume_label:
                 try:
                     labels.clear_label(self.project, self.task["card"], self.resume_label, "limit", self.held_lease.seat)
@@ -1689,7 +1691,7 @@ class Launcher:
     def report_limit_stop(self, stopping: bool) -> None:
         """stuckseat T§2.3: a stop request pending in ``limited`` with a task for ``LIMIT_STOP_REPORT_SECONDS`` gets
         one comment with the command that stops the seat now."""
-        if not stopping or not self.task:
+        if not stopping or not self.task or self.state != "limited":
             self.limit_stop_since, self.next_limit_stop_report = None, 0.0
             return
         now = clock.monotonic()

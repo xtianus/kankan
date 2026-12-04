@@ -41,7 +41,7 @@ Resuming remains `airesumer.sh`'s job; the launcher never writes to the agent be
 
 ## 4. A stop request pending in `limited`
 
-A stop request (`kankan seat stop`, `kankan stop --graceful`) waits for the current task to end, also in `limited` ([§8.5](spec_technical.md#85-cycle-and-signals)). When it has been pending for 30 minutes while the seat is `limited` with a task:
+A stop request (`kankan seat stop`, `kankan stop --graceful`) to an implementation or review seat waits for the current task to end, also in `limited` ([§8.5](spec_technical.md#85-cycle-and-signals)). When it has been pending for 30 minutes while the seat is `limited` with a task:
 - the launcher comments once on the card that the seat's stop request is waiting for the agent's usage limit to end, and gives the command that stops the seat now without losing work: `kankan seat recover <seat> --kill` (the card stays with the seat and resumes from its worktree at the next `kankan seat start <seat>` or `kankan start`);
 - `kankan status` shows the same command beside `(stop requested)` for a `limited` seat.
 
@@ -56,7 +56,7 @@ A stop request (`kankan seat stop`, `kankan stop --graceful`) waits for the curr
 1. An agent command refused for a code mismatch puts `Error` and one comment with both versions and the two seat commands on the seat's card; a second refused command adds nothing; the card ref, the seat's claim, the branch and a staged change in the worktree are unchanged; the command exits `config_error`.
 2. A launcher whose installed package changes on disk while it holds a card reports it the same way, once; with the mismatch already reported by an agent command, it adds nothing.
 3. A new launcher of the seat that starts its agent removes the `Error` it set for the mismatch.
-4. Screens: Codex and Claude Code limit message followed by a submitted `resume` and the prompt line → ready; followed by a submitted prompt and working → working; limit, resume, then a second limit → limit; the existing limit fixtures stay limit.
+4. Screens, for Codex and Claude Code: a limit message followed by a submitted `resume` and the prompt line → ready; followed by a submitted prompt and working → working; limit, resume, then a second limit → limit; the existing limit fixtures stay limit.
 5. A `limited` launcher whose screen becomes "limit, then resumed and ready" leaves `limited` and removes `Resume`.
 6. A stop request pending for 30 minutes in `limited` with a task produces one comment with `kankan seat recover <seat> --kill`.
 

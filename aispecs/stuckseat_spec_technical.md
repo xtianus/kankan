@@ -23,7 +23,7 @@ The cause is recorded inside `label_causes`, which every launcher version reads 
 ### 1.3 Launcher
 
 - `Launcher.__init__` captures `build.identity()` once (`self.code_identity`); it is also what the seat file records.
-- `check_code()` runs in `step` after `lease_revoked`, at most once per `poll_seconds`, and right away after `refresh_settings` failed (the failure may come from new package data read by old code, such as an adapter field the running code does not know). When `codecheck.installed_identity()["code"]` differs from `self.code_identity["code"]`, it logs `code_mismatch` once per installed code and calls `codecheck.report` when the launcher holds a task, once per (installed code, card) per process.
+- `check_code()` runs in `step` after `lease_revoked`, at most once per `poll_seconds`, and right away after `refresh_settings` failed (the failure may come from new package data read by old code, such as an adapter field the running code does not know). When `codecheck.installed_identity()["code"]` differs from `self.code_identity["code"]`, it logs `code_mismatch` and, when the launcher holds a task, calls `codecheck.report`; both happen once per (installed code, card) per process, retried at the next interval when the report failed. Any exception of the check is logged (`code_check_failed`) and never ends the launcher: an exception there would end the agent with it. The Q&A launcher's `step` calls it too.
 - The modules the report uses are imported when the launcher starts (`codecheck`, `labels`, `notify`, `messages`), so a report after an upgrade does not load new modules into old code. Only launchers of this version or later check; an older launcher is reported by its agent's refused commands (§1.2).
 - `agent_ready` removes the `Error` of the seat's cards whose recorded cause is `code_mismatch`, as it does for `startup`.
 
@@ -45,7 +45,9 @@ A stale message is skipped and classification goes on with `working`, `logged_ou
 
 ### 2.3 Stop request pending in `limited`
 
-- `Launcher.limit_stop_since`: monotonic time at which the launcher, in `limited` with a task, first saw a stop request (`stop_requested()`); reset when the state leaves `limited` or the request is gone.
+Work seats only: a Q&A seat honours a stop request in `qa_waiting` and `idle` without ending its conversation ([§22.4](spec_technical.md#224-launcher)), so its `limited` state never holds a stop for a task to end.
+
+- `Launcher.limit_stop_since`: monotonic time at which the launcher, in `limited` with a task, first saw a stop request (`stop_requested()`); reset when the state leaves `limited` or the request or the task is gone.
 - After `LIMIT_STOP_REPORT_SECONDS` (1800): `trello.comment_once(card, messages.LIMIT_STOP_PENDING, "limit-stop-<task_id>")`, logged as `limit_stop_pending`; a `KankanError` is logged (`label_failed`-style `limit_stop_report_failed`) and retried at the next poll interval.
 - `diag` status (human output): a `limited` seat with `stop_requested` shows `(stop requested: waiting for the usage limit; stop now: kankan seat recover <seat> --kill)`.
 
@@ -60,6 +62,7 @@ A stale message is skipped and classification goes on with `working`, `logged_ou
 
 - Unit (`codecheck`): report sets `Error`, records the cause with its codes, comments once; second call does nothing; `Error` already present → comment only; no task → no Trello call; Trello failure swallowed. `disk_code_id` does not change `identity()`.
 - Unit (`agentcmds.context`): a mismatch reports and still raises `config_error`; the ref and the worktree (a staged file) are unchanged; a failing report still raises `config_error`.
+- Unit (launcher): `check_code` survives an unexpected exception.
 - Unit (launcher): `check_code` with a patched `installed_identity` reports once; `agent_ready` clears the `code_mismatch` cause.
-- Screens: new fixtures `ready__codex_limit_resumed.txt`, `ready__claude_limit_resumed.txt`, `working__codex_limit_resumed_working.txt`, `limit__codex_limit_after_resume.txt` (synthetic, built from the existing limit fixtures and the observed echo of submitted prompts); the existing limit fixtures stay `limit`.
+- Screens: new fixtures `ready__<type>_limit_resumed.txt`, `working__<type>_limit_resumed_working.txt` and `limit__<type>_limit_after_resume.txt` for both types (synthetic, built from the existing limit fixtures and the observed echo of submitted prompts); the existing limit fixtures stay `limit`.
 - Unit (launcher): `track_limit` leaves `limited` on a resumed screen; the stop-pending comment after the threshold, once.

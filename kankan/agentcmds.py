@@ -90,10 +90,14 @@ def _report_code(cwd: Optional[Union[str, Path]], seat: str, err: KankanError) -
     if not isinstance(data.get("launcher"), dict) or not isinstance(data.get("command"), dict):
         return
     try:
+        project = Project.open(cwd or os.getcwd())
+    except KankanError:
+        return  # no project to report in: the refusal alone tells the agent
+    try:
         from kankan import codecheck
-        codecheck.report(Project.open(cwd or os.getcwd()), seat, data["launcher"], data["command"])
-    except Exception:  # noqa: BLE001 - a failed report must never hide the refusal
-        pass
+        codecheck.report(project, seat, data["launcher"], data["command"])
+    except Exception as exc:  # noqa: BLE001 - a failed report must never hide the refusal
+        project.log("code_mismatch_report_failed", seat=seat, error=repr(exc)[:300])
 
 
 def _card_ref(ctx: AgentContext) -> Optional[RefValue]:

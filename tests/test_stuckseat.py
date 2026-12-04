@@ -106,10 +106,35 @@ def test_launcher_reports_changed_install_once_and_clears_on_start(held, monkeyp
     launcher.check_code()
     assert len(mismatch_comments(fake, card)) == 1
     assert project.cfg.label_error in fake.state["cards"][card["id"]]["idLabels"]
-    # a new launcher running the installed code removes the Error it set for the mismatch
+    # a new launcher running the installed code removes the Error it set for the mismatch once its agent is ready
     launcher.code_identity = NEW
-    codecheck.clear(project, launcher.lease.seat)
+    launcher.spawning_pair = launcher_mod.ModelEffort("sonnet", "high")
+    launcher.agent_ready()
     assert project.cfg.label_error not in fake.state["cards"][card["id"]]["idLabels"]
+    assert project.cfg.label_error not in load_state(project.paths, launcher.lease.seat).label_causes.get(card["id"], {})
+
+
+def test_check_code_survives_unexpected_errors(held, monkeypatch):
+    project, fake, card, launcher, tmux = held
+
+    def broken():
+        raise RuntimeError("new data, old code")
+    monkeypatch.setattr(codecheck, "installed_identity", broken)
+    launcher.check_code()  # logged, not raised
+
+
+def test_trello_failure_is_swallowed_and_retried(held, monkeypatch):
+    from kankan.errors import KankanError, Status
+    project, fake, card, launcher, tmux = held
+    real = project.trello.add_label
+
+    def failing(*args, **kwargs):
+        raise KankanError(Status.TRELLO_ERROR, "down")
+    monkeypatch.setattr(project.trello, "add_label", failing)
+    assert codecheck.report(project, launcher.lease.seat, OLD, NEW) is False
+    monkeypatch.setattr(project.trello, "add_label", real)
+    assert codecheck.report(project, launcher.lease.seat, OLD, NEW) is True
+    assert len(mismatch_comments(fake, card)) == 1
 
 
 def test_launcher_and_command_share_one_comment(held, monkeypatch):
@@ -121,6 +146,10 @@ def test_launcher_and_command_share_one_comment(held, monkeypatch):
     assert len(mismatch_comments(fake, card)) == 1
 
 
+def label_names(fake, card):
+    return [fake.state["labels"][l]["name"] for l in fake.state["cards"][card["id"]]["idLabels"] if l in fake.state["labels"]]
+
+
 LIMIT = "  ⎿  You've hit your session limit · resets 11:58pm\n     /upgrade to increase your usage limit.\n"
 PROMPT = "────\n❯ \n────\n"
 
@@ -130,9 +159,11 @@ def test_resumed_limit_leaves_limited(held):
     tmux.screen = LIMIT + "\n" + PROMPT
     launcher.step()
     assert launcher.state == "limited"
+    assert any(n.startswith("Resume ") for n in label_names(fake, card))
     tmux.screen = LIMIT + "\n❯ resume\n\n● Done.\n\n" + PROMPT
     launcher.step()
     assert launcher.state == "working"
+    assert not any(n.startswith("Resume ") for n in label_names(fake, card))
     launcher.step()
     assert launcher.state == "working"
 

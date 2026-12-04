@@ -158,6 +158,7 @@ class QaLauncher(Launcher):
         self.refresh_settings()
         if self.lease_revoked():
             return True
+        self.check_code()
         procutil.reap_adopted(self.own_children())
         self.route_step()
         if self.state == 'starting' and self.stop_requested():

@@ -99,7 +99,7 @@ SEEDS_MISSING = 'Missing {type} {role} seed: run `kankan doctor` in a terminal, 
 SEEDS_INVALID = 'Invalid {type} {role} seed; choose one of the adapter model/effort combinations.'
 SEEDS_QUESTION = 'Choose the {type} {role} model and effort (one key):'
 CODE_MISMATCH = ('this command runs a different kankan than the {seat} launcher: the launcher runs kankan {launcher}, this '
-                 'command runs kankan {command}. kankan reported it on the card the seat holds; no work is lost. Stop '
+                 'command runs kankan {command}. kankan reports it on the card the seat holds; no work is lost. Stop '
                  'and wait: the user restarts the seat with `kankan seat recover {seat} --kill`, then `kankan seat start '
                  '{seat}`, and the card resumes from the work left in the worktree')
 # stuckseat F§2: the comment on the seat's card
