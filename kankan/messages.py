@@ -36,6 +36,11 @@ NO_SIGNAL = "kankan: agent stopped without a signal (no done/ask/fail/block/yiel
 UNKNOWN_SCREEN = "kankan: the agent's screen is not recognized; it needs a look (`kankan adapter check {seat}`)."
 REGISTRY_LOST = "kankan: this board is now bound to another kankan clone; {seat} stops after the current task."
 FORWARDED = "kankan: forwarded to the agent."
+DELIVERY_FAILED = ("kankan: {seat}'s agent did not take {what} twice; the task has not started. "
+                   "Last lines of the screen:\n```\n{excerpt}\n```\n"
+                   "Type `{prompt}` in the agent's session (`tmux attach -t {session}`), "
+                   "or remove `Error` from this card to have kankan try again.")
+DELIVERY_RECOVERED = "kankan: the agent took the task; it goes on."
 RESUMED = "kankan: resumed (answered from the terminal)."
 LIMIT_COMMENT = "kankan: {seat} hit a usage limit; it resumes at {when}."
 
@@ -205,6 +210,13 @@ MODEL_START_UNAVAILABLE = 'Cannot start agent: {reason}'
 STATUS_SETTINGS = 'Settings:'
 STATUS_SETTING = '  {role}: {values}{error}'
 STATUS_RUNNING = ' (running {model}/{effort})'
+STATUS_CHANNEL_SILENT = ' (status: silent)'
+STATUS_CHANNEL_LAST = ' (status: {status} {age}s ago)'
+ADAPTER_STATUS_CHANNEL = 'status channel: {config}'
+ADAPTER_STATUS_DISABLED = 'disabled'
+ADAPTER_STATUS_LAST = 'last status: {event}'
+ADAPTER_STATUS_NO_EVENT = 'none'
+ADAPTER_STATUS_SAVED_SCREEN = 'A saved screen cannot show the status channel.'
 QA_ENDED = 'the Q&A conversation on card {short} has ended (the card left Q&A, was archived or deleted, got HOLD, or another seat took it over)'
 QA_STALE_TURN = 'turn {turn} is not the current turn of this conversation (a newer turn started): run `kankan task --json` again and answer with its turn'
 QA_DIRTY = 'the checkout has uncommitted changes; the Q&A agent never changes files: remove them, then answer again: {files}'

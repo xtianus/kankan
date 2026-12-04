@@ -168,7 +168,7 @@ def choose_settings(client, project, clone) -> tuple:
     cfg, paths = project.cfg, project.paths
     adapters = {t: a for t, a in boardsettings.adapters_for(paths).items() if t in ("claude", "codex")}
     read = client.settings_cards(cfg.settings_list)
-    targets = es.settings_targets(read, adapters)
+    targets = es.settings_targets(read, adapters, boardconfig.effective(paths, "implementation"))
     review = next(c for c in read.cards if c.name == boardconfig.title("review") and not c.closed)
     before = {c.id for c in client.comments(review.id)}
     alert(f"On the `{review.name}` card of the `kankan` list ({review.url}), in each checklist untick the ticked item and "
@@ -451,6 +451,11 @@ def _main(args, state) -> int:
         if selection is not None:
             for line in es.restart_report(events)[1]:
                 say(f"observed: {line}")
+            status_problems = es.codex_review_status_problems(
+                events, {card.id for card in cards.values()}, selection["implementation"]["codex"].effort)
+            problems.extend(status_problems)
+            if not status_problems:
+                say("observed: Codex restarted for the review effort, reached ready and confirmed the review prompt")
         covered = sorted({str(es.reviewer_seat(events, cards[key].id)).split("-")[0]
                           for key in es.INSTRUCTION_CARDS if key in cards})
         if covered:

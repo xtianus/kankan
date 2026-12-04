@@ -36,7 +36,7 @@ def test_working_screen_with_login_words_is_working():
 def test_codex_login_words_count_only_on_its_sign_in_dialog():
     codex = load_adapter(None, "codex")
     assert classify(codex, (SCREENS / "logged_out__codex_signin.txt").read_text()).state == "logged_out"
-    quoted = "• The user wrote: Sign in with ChatGPT\n\n  ? for shortcuts\n› "
+    quoted = "• The user wrote: Sign in with ChatGPT\n\n  ← for agents · ? for shortcuts\n› "
     assert classify(codex, quoted).state == "ready"
 
 

@@ -78,7 +78,7 @@ Requirement levels:
 | T2 | MUST | Delete a board label. Used to remove unused or expired `Resume` labels and, by `kankan destroy`, every `Resume YYYY-MM-DD hh:mm` label no card outside kankan's lists carries. | `DELETE /1/labels/{id}` |
 | T3 | MUST | Add and remove a label on a card by label ID. | `POST /1/cards/{id}/idLabels`, `DELETE /1/cards/{id}/idLabels/{idLabel}` |
 | T4 | MUST | Labels keep their ID when the user renames or recolours them. | — |
-| T5 | MUST | Users can add labels to cards from the UI. HOLD is the user's command channel. | — |
+| T5 | MUST | Users can add and remove labels on cards from the UI. They use HOLD to suspend a task and remove a delivery Error to request another attempt ([agentstatus §4](agentstatus_spec_functional.md#4-confirmed-delivery)). | — |
 
 ## 7. Comments and notifications
 

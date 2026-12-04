@@ -377,14 +377,16 @@ def _cmd_init(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
 
 @command("adapter")
 def _cmd_adapter(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from pathlib import Path
+    from dataclasses import asdict
     from kankan.adapters import classify, load_adapter
     from kankan.config import Paths, load_config
+    from kankan.seatstate import load_state
     try:
         paths = Paths.discover(os.getcwd())
     except KankanError:
         paths = None
     target = Path(args.target)
+    seat = None
     if target.exists():
         agent_type = args.type or ("codex" if "codex" in target.name else "claude")
         screen = target.read_text(errors="replace")
@@ -397,12 +399,25 @@ def _cmd_adapter(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
             raise KankanError(Status.CONFIG_ERROR, "not inside a kankan project")
         cfg = load_config(paths)
         session = tmux.session_name("ai-", paths.project, seat)
-        screen = tmux.Tmux().capture(tmux.Tmux().pane_of_session(session))
+        server = tmux.Tmux()
+        screen = server.capture(server.pane_of_session(session))
         tail_lines = cfg.tail_lines
-    result = classify(load_adapter(paths, agent_type), screen, tail_lines)
+    adapter = load_adapter(paths, agent_type)
+    result = classify(adapter, screen, tail_lines)
+    status = asdict(adapter.status) if adapter.status is not None else None
+    last = load_state(paths, seat).status_last if status is not None and paths is not None and seat is not None else None
     data = {"type": agent_type, "state": result.state, "pattern": result.pattern, "answer": result.answer,
-            "resume_at": result.resume_at.isoformat() if result.resume_at else None}
-    return data, f"{result.state} (pattern: {result.pattern})" if result.pattern else result.state
+            "resume_at": result.resume_at.isoformat() if result.resume_at else None,
+            "status": status, "status_last": last}
+    lines = [f"{result.state} (pattern: {result.pattern})" if result.pattern else result.state]
+    lines.append(messages.ADAPTER_STATUS_CHANNEL.format(config=json.dumps(status) if status is not None
+                                                        else messages.ADAPTER_STATUS_DISABLED))
+    if seat is None:
+        lines.append(messages.ADAPTER_STATUS_SAVED_SCREEN)
+    elif status is not None:
+        lines.append(messages.ADAPTER_STATUS_LAST.format(event=json.dumps(last) if last is not None
+                                                        else messages.ADAPTER_STATUS_NO_EVENT))
+    return data, "\n".join(lines)
 
 
 def _confirm(args: argparse.Namespace, command: str) -> Callable[[str], bool]:

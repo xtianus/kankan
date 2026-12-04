@@ -317,4 +317,3 @@ def problem_of(err: BaseException) -> str:
     failure gives the same alert."""
     text = re.sub(r" at 0x[0-9a-f]+", "", str(err))
     return messages.ALERT_UNEXPECTED.format(kind=type(err).__name__, error=text)[:TEXT_LIMIT]
-

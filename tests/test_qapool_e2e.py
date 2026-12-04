@@ -177,8 +177,7 @@ def test_follow_ups_stay_with_the_warm_router(pool):
     env.fake.user_comment(a["id"], "and Y?")
     wait_answer(env, a, "Answer three.", ROUTER)
     assert answered(env, a, "Answer two.")
-    lines = agent_inputs(rlog)
-    assert lines.count("/clear") == 1 and lines[0] == "/clear"  # one session
+    assert "/clear" not in agent_inputs(rlog)  # all turns run in the same fresh session
     assert prompts(rlog)[1].startswith(messages.QA_FOLLOWUP.split("{")[0])
     assert prompts(rlog)[2].startswith(messages.QA_FOLLOWUP.split("{")[0])
     wait_routes(env)
@@ -213,7 +212,7 @@ def test_comment_on_a_cold_agents_card_is_its_follow_up(pool):
     assert cold(env, ROUTER)
     env.fake.user_comment(a["id"], "and X?")
     wait_answer(env, a, "Answer two.", ROUTER)
-    assert agent_inputs(rlog).count("/clear") == 1
+    assert "/clear" not in agent_inputs(rlog)
     assert prompts(rlog)[1] == messages.QA_FOLLOWUP.format(counts="1 comment", turn=prompts(rlog)[1].split("`")[1])
     assert registered(env) == {ROUTER} and not events(env, "qa_member_registered")
 
@@ -297,7 +296,7 @@ def test_follow_up_reserves_its_cold_agent(pool):
         b = card(env, "second")
     wait_answer(env, a, "Answer two.", ROUTER)
     wait_answer(env, b, "Member answer.", QA2)
-    assert agent_inputs(rlog).count("/clear") == 1  # the follow-up in the router's own session
+    assert "/clear" not in agent_inputs(rlog)  # the follow-up stays in the router's original session
     assert prompts(rlog)[1].startswith(messages.QA_FOLLOWUP.split("{")[0])
     assert len(prompts(mlog)) == 1 and holder(env, a) == ROUTER and holder(env, b) == QA2
     assert not events(env, "qa_offer", seat=ROUTER, card=b["id"])

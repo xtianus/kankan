@@ -270,7 +270,8 @@ def outstanding(project: Project) -> dict[str, Any]:
 
 def write_offer(project: Project, seat: str, card_id: str) -> bool:
     """Offer ``card_id`` to ``seat`` (pool lock, then the seat-state lock): False when the card already has an
-    outstanding offer or the seat one for another card. The caller holds the lifecycle lock when it routes."""
+    outstanding offer, the seat has an offer, or it has a pending delivery. The caller holds the lifecycle lock
+    when it routes."""
     import uuid
     from kankan import clock, faults
     from kankan.seatstate import update_state
@@ -279,9 +280,13 @@ def write_offer(project: Project, seat: str, card_id: str) -> bool:
         if card_id in current or _offer_of(project, seat):
             return False
 
-        def put(state: SeatState) -> None:
+        def put(state: SeatState) -> bool:
+            if state.delivery is not None:
+                return False
             state.qa_offer = {"card": card_id, "offer_id": uuid.uuid4().hex[:12], "at": clock.iso(clock.now())}
-        update_state(project.paths, seat, put)
+            return True
+        if not update_state(project.paths, seat, put):
+            return False
         project.log("qa_offer", seat=seat, card=card_id)
         faults.point("after_offer_written")
     return True
@@ -816,7 +821,7 @@ class Router:
             views.append(SeatView(
                 name=name, state=state.launcher_state if live == "alive" else "stopped", holds=holds,
                 card_ended=holds is None or holds not in open_cards, warm=when is not None and when > now,
-                expiry=when, pending=_owned_pending(project, name, refs),
+                expiry=when, pending=state.delivery is not None or _owned_pending(project, name, refs),
                 offer=(state.qa_offer or {}).get("card"),
                 reserved=bool(holds and holds in open_cards and (record.get(holds) or {}).get("inputs")),
                 gone=seat_gone, removing=bool(cfg.seats[name].removing)))

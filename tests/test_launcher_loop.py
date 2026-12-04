@@ -41,12 +41,12 @@ def inputs(log):
     return [e["line"] for e in agent_events(log) if e["event"] == "input"]
 
 
-def test_assignment_sends_new_conversation_then_prompt(chain):
+def test_fresh_claude_assignment_sends_only_prompt(chain):
     project, fake, tmux = chain
     card = fake.add_card(project.cfg.backlog, "c")
     _, log = start_agent(tmux, project, scenario={"steps": [{"shell": COMMIT_AND_DONE, "sleep": 0.5}]})
     assert wait_for(lambda: fake.card_list(card["id"]) == project.reload_config().seats["claude-1"].implemented, timeout=40)
-    assert inputs(log)[:2] == ["/clear", "Run the current kankan task (kankan-workflow skill)."]
+    assert inputs(log) == ["Run the current kankan task (kankan-workflow skill)."]
     # the fast fake agent can finish before the launcher records `working` (it pastes the prompt first), so the
     # state may read `idle` while the task is still set: wait for the task to be closed, not just for `idle`
     def closed():
@@ -57,11 +57,18 @@ def test_assignment_sends_new_conversation_then_prompt(chain):
 
 def test_codex_new_conversation_dialog_answered(chain):
     project, fake, tmux = chain
-    card = fake.add_card(project.cfg.backlog, "c")
-    _, log = start_agent(tmux, project, agent_type="codex", scenario={"steps": [{"shell": COMMIT_AND_DONE}]})
-    assert wait_for(lambda: fake.card_list(card["id"]) == project.reload_config().seats["codex-1"].implemented, timeout=40)
+    first = fake.add_card(project.cfg.backlog, "first")
+    _, log = start_agent(tmux, project, agent_type="codex", scenario={"status": True, "steps": [
+        {"shell": COMMIT_AND_DONE}, {"shell": COMMIT_AND_DONE},
+    ]})
+    assert wait_for(lambda: fake.card_list(first["id"]) == project.reload_config().seats["codex-1"].implemented, timeout=40)
+    second = fake.add_card(project.cfg.backlog, "second")
+    assert wait_for(lambda: fake.card_list(second["id"]) == project.cfg.seats["codex-1"].implemented, timeout=40)
     events = [e["event"] for e in agent_events(log)]
     assert "new_dialog_answer" in events
+    assert inputs(log).count("/new") == 1
+    assert wait_for(lambda: sum(entry.get("reason") == "confirmed" for entry in auditlog.read(project.paths)
+                                if entry["event"] == "status_period_closed") == 3)
 
 
 def test_limit_sets_resume_label_and_clears_on_work(chain):
@@ -104,7 +111,7 @@ def test_unknown_screen_no_write(chain):
     _, log = start_agent(tmux, project, scenario={"steps": [{"screen": "unknown", "sleep": 12}]})
     assert wait_for(lambda: project.cfg.label_error in card_labels(fake, card), timeout=40)
     assert wait_for(lambda: any("not recognized" in c for c in fake.card_comments(card["id"])))
-    assert len(inputs(log)) == 2  # only /clear and the prompt
+    assert len(inputs(log)) == 1
 
 
 def make_launcher(project, tmux_obj, task=None):
