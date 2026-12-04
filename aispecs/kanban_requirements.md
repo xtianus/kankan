@@ -76,7 +76,7 @@ Requirement levels:
 |---|---|---|---|
 | T1 | MUST | Create a board label with a name and colour. Used for HOLD, Question, Error and the dynamic `Resume YYYY-MM-DD hh:mm` labels; labels with those names already on the board are adopted. | `POST /1/labels` (`idBoard`, `name`, `color`) |
 | T2 | MUST | Delete a board label. Used to remove unused or expired `Resume` labels and, by `kankan destroy`, every `Resume YYYY-MM-DD hh:mm` label no card outside kankan's lists carries. | `DELETE /1/labels/{id}` |
-| T3 | MUST | Add and remove a label on a card by label ID. | `POST /1/cards/{id}/idLabels`, `DELETE /1/cards/{id}/idLabels/{idLabel}` |
+| T3 | MUST | Add and remove a label on a card by label ID. kankan uses both operations to replace a card's `Resume` label when a limited seat reports a different resume time ([technical §8.6](spec_technical.md#86-pane-observation-and-writes)). | `POST /1/cards/{id}/idLabels`, `DELETE /1/cards/{id}/idLabels/{idLabel}` |
 | T4 | MUST | Labels keep their ID when the user renames or recolours them. | — |
 | T5 | MUST | Users can add and remove labels on cards from the UI. They use HOLD to suspend a task and remove a delivery Error to request another attempt ([agentstatus §4](agentstatus_spec_functional.md#4-confirmed-delivery)). | — |
 
