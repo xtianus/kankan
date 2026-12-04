@@ -1,4 +1,4 @@
-# Re-ticking a withdrawn combination (not implemented) — functional specification
+# Re-ticking a withdrawn combination — functional specification
 
 **Companion:** [`retick_spec_technical.md`](retick_spec_technical.md) — how kankan implements it. **Main specification:** [`spec_functional.md`](spec_functional.md); this file is consolidated into it only when the user asks.
 

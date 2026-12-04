@@ -34,6 +34,7 @@ def test_journal_replays_once_and_keeps_human_error(kproject, fake_trello):
 def test_own_label_clears_and_pruning_preserves_people(kproject, fake_trello):
     from kankan import boardsettings
     card, adapters = prepare(kproject, fake_trello)
+    kproject.trello.add_comment(card['id'], 'replacement tick', 'retick-card-checklist-item')
     for index in range(12):
         kproject.trello.add_comment(card['id'], f'old {index}', f'old-{index}')
     kproject.trello.add_comment(card['id'], 'help', 'help')
@@ -41,7 +42,8 @@ def test_own_label_clears_and_pruning_preserves_people(kproject, fake_trello):
     boardsettings.apply_read(kproject, boardsettings.from_snapshot(kproject, kproject.trello.snapshot(kproject.cfg.board_id)), adapters)
     boardsettings.drain_actions(kproject)
     comments = kproject.trello.comments(card['id'])
-    assert len(comments) == 12  # ten feedback + help + human
+    assert len(comments) == 13  # ten feedback + help + repair + human
+    assert any('replacement tick' in c.text for c in comments)
     assert any(c.text == '`kankan:copied`' for c in comments)
     assert any('kankan:help' in c.text for c in comments)
     assert kproject.cfg.label_error in kproject.trello.card(card['id']).label_ids
