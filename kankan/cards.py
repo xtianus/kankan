@@ -282,6 +282,31 @@ def delete_card_ref(project: Project, ref: str, value: RefValue) -> bool:
     return True
 
 
+def gone_card_reason(cfg: Config, card: Card | None) -> str | None:
+    """Why a live card read places the card outside this project's workflow."""
+    if card is None:
+        return "deleted"
+    if card.closed:
+        return "archived"
+    if card.board_id and card.board_id != cfg.board_id:
+        return "moved"
+    return None
+
+
+def parked_ref_can_be_pruned(value: RefValue) -> bool:
+    # Keep incomplete refs so reconcile does not mistake their attachment directories for orphans.
+    return value.meta.get("phase") == Phase.PARKED.value and not value.meta.get("owner") \
+        and attachments._valid_short(value.meta.get("short"))
+
+
+def _prune_parked_ref(project: Project, ref: str, value: RefValue, reason: str) -> str | None:
+    if not delete_card_ref(project, ref, value):
+        return None
+    card_id = ref[len(CARD_PREFIX):]
+    project.log("parked_ref_pruned", card=card_id, reason=reason)
+    return f"deleted:{card_id}"
+
+
 def converge(project: Project, lease: Lease, snap: Optional[Snapshot] = None) -> List[str]:
     """Complete Trello moves lagging behind the refs (§10.4); never revert a human move.
 
@@ -291,8 +316,9 @@ def converge(project: Project, lease: Lease, snap: Optional[Snapshot] = None) ->
     events: List[str] = []
     with project_lock(project.paths):
         cfg = project.cfg
+        live_board: Snapshot | None = None
         if snap is None:  # under the lock with no cycle snapshot: live, never waiting for a poll
-            snap = project.board.snapshot(LIVE)
+            snap = live_board = project.board.snapshot(LIVE)
         for ref, value in parse_refs(project).items():
             card_id = ref[len(CARD_PREFIX):]
             if isinstance(value, KankanError):
@@ -303,6 +329,15 @@ def converge(project: Project, lease: Lease, snap: Optional[Snapshot] = None) ->
             card = snap.cards.get(card_id)
             if not _settled(cfg, value.meta, card):
                 card = project.board.card(card_id, LIVE)  # before any step, under the lock (board reader T§28.8)
+                reason = gone_card_reason(cfg, card)
+                if reason and parked_ref_can_be_pruned(value):
+                    if live_board is None:  # the cycle snapshot may come from the cache
+                        live_board = project.board.snapshot(LIVE)
+                    if card_id not in live_board.cards:
+                        event = _prune_parked_ref(project, ref, value, reason)
+                        if event:
+                            events.append(event)
+                    continue
             events += _converge_ref(project, lease, ref, value, card, snap.labels)
     return events
 
@@ -310,7 +345,7 @@ def converge(project: Project, lease: Lease, snap: Optional[Snapshot] = None) ->
 def _settled(cfg: Config, meta: dict[str, Any], card: Optional[Card]) -> bool:
     """The snapshot shows the card where its ref expects it, with no move to confirm: convergence has no step to take,
     so the snapshot, which may be as old as ``poll_seconds``, is enough and no card is read (board reader T§28.8)."""
-    if card is None or card.closed or meta.get("phase") == Phase.INTEGRATED.value:
+    if card is None or card.closed or card.board_id != cfg.board_id or meta.get("phase") == Phase.INTEGRATED.value:
         return False
     target = meta.get("target_list")
     return target is None or (card.list_id == target and not meta.get("from_list"))
@@ -323,6 +358,11 @@ def converge_ref(project: Project, lease: Lease, ref: str, value: RefValue, card
     The caller holds the project lock. Returns the last event of the step, or None.
     """
     if _skipped(lease, value.meta):
+        return None
+    reason = gone_card_reason(project.cfg, card)
+    if reason and parked_ref_can_be_pruned(value):
+        if ref[len(CARD_PREFIX):] not in project.board.snapshot(LIVE).cards:
+            return _prune_parked_ref(project, ref, value, reason)
         return None
     events = _converge_ref(project, lease, ref, value, card, board_labels)
     return events[-1] if events else None
@@ -341,7 +381,7 @@ def _converge_ref(project: Project, lease: Lease, ref: str, value: RefValue, car
     meta = value.meta
     phase = meta.get("phase")
     events: List[str] = []
-    if card is None or card.closed:
+    if card is None or card.closed or card.board_id != cfg.board_id:
         if phase in OWNED_PHASES:
             events.append(f"human_moved:{card_id}")
         return events

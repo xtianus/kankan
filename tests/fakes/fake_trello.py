@@ -355,7 +355,7 @@ class FakeTrello:
                     time.sleep(fake.timeout_delay)
                     self.close_connection = True
                     return
-                if fault in ("401", "403"):
+                if fault in ("400", "401", "403"):
                     return self._send(int(fault), "injected")
                 if fault in ("500", "503", "429"):
                     headers = {"Retry-After": "1"} if fault == "429" else {}

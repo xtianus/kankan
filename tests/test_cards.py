@@ -1,6 +1,7 @@
 import pytest
 
-from kankan import cards, faults, seats
+from kankan import attachments, cards, faults, qa, seats
+from kankan.boardreader import LIVE
 from kankan.cards import AdminActor, CardMeta, converge, target_list_for, transition
 from kankan.errors import KankanError, Status
 from kankan.labels import clear_kankan_labels
@@ -128,6 +129,67 @@ def test_converge_keeps_parked_card_moved_into_done(setup):
     value = transition(project, lease, card, res.ref, parked, None).ref
     fake.user_move(card.id, project.cfg.done)
     assert converge(project, lease) == [f"human_moved:{card.id}"]
+    assert project.refs.read(card_ref(card.id)).oid == value.oid
+
+
+def _park_card(project, lease, card):
+    parked = claim_meta(project, lease, card).evolve(
+        phase="parked", owner=None, target_list=None, conversation="a" * 24)
+    return transition(project, lease, card, None, parked, None).ref
+
+
+@pytest.mark.parametrize("reason", ["archived", "deleted", "moved"])
+def test_converge_prunes_gone_parked_card(setup, reason):
+    project, fake, lease, card = setup
+    value = _park_card(project, lease, card)
+    attachment_dir = attachments.card_dir(project.paths, card.short)
+    conversation_dir = qa.conversation_dir(project.paths, value.meta["conversation"])
+    for path in (attachment_dir, conversation_dir):
+        path.mkdir(parents=True)
+    if reason == "archived":
+        fake.user_archive(card.id)
+    elif reason == "deleted":
+        fake.user_delete(card.id)
+    else:
+        other = fake.add_board()["id"]
+        fake.state["cards"][card.id].update(idBoard=other, idList=fake.add_list(other, "Other")["id"])
+    snap = project.board.snapshot(LIVE)
+    assert converge(project, lease, snap) == [f"deleted:{card.id}"]
+    assert project.refs.read(card_ref(card.id)) is None
+    assert not attachment_dir.exists() and not conversation_dir.exists()
+    assert converge(project, lease, snap) == []
+
+
+@pytest.mark.parametrize("status", ["400", "401", "403"])
+def test_converge_preserves_ref_on_card_read_error(setup, status):
+    project, fake, lease, card = setup
+    value = _park_card(project, lease, card)
+    fake.user_delete(card.id)
+    fake.inject("GET", f"^/1/cards/{card.id}$", status)
+    with pytest.raises(KankanError, match=status):
+        converge(project, lease)
+    assert project.refs.read(card_ref(card.id)).oid == value.oid
+
+
+def test_converge_requires_live_board_access_for_a_404(setup):
+    project, fake, lease, card = setup
+    value = _park_card(project, lease, card)
+    fake.user_delete(card.id)
+    snap = project.board.snapshot(LIVE)
+    fake.inject("GET", f"^/1/boards/{project.cfg.board_id}$", "403")
+    with pytest.raises(KankanError, match="403"):
+        converge(project, lease, snap)
+    assert project.refs.read(card_ref(card.id)).oid == value.oid
+
+
+def test_converge_preserves_ref_when_board_shows_card_open(setup):
+    project, fake, lease, card = setup
+    value = _park_card(project, lease, card)
+    fake.user_archive(card.id)
+    snap = project.board.snapshot(LIVE)
+    fake.state["cards"][card.id]["closed"] = False
+    fake.inject("GET", f"^/1/cards/{card.id}$", "404")
+    assert converge(project, lease, snap) == []
     assert project.refs.read(card_ref(card.id)).oid == value.oid
 
 
