@@ -114,7 +114,7 @@ Agents work through kankan: each step below is one the agent tells kankan about,
 | an answer | implementation, question cards | the answer is posted; the instance waits for the user |
 | a handoff | implementation, question cards | the summary is posted; the card goes to the bottom of `Analysis` as a task |
 | done | implementation, task and merge-request cards | the card goes to `Review` (or `Integration` with `Skip review`) |
-| done as a plain merge | implementation, merge-request cards only | kankan ticks `Skip review` and sends the card directly to `Integration` ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)) |
+| done as a plain merge | implementation, merge-request cards only | kankan sends the card directly to `Integration` (ticking `Skip review` when the card has it) ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)) |
 | a review report | review | attached as `review_<n>.md` with kankan's header naming the reviewer's agent type; the card goes to `Implementation` (or to `Integration` after the third report) |
 | done | review | the card goes to `Integration` |
 | team review | analysis, implementation | the outcome comment ([§4](#4-team-review)) |

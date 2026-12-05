@@ -90,7 +90,7 @@ Agent commands act only on the agent's current task; they identify the instance 
 | `answer --turn <t> (--file <path> \| "<text>")` | implementation, question cards | posts the answer; the instance waits for the user |
 | `handoff --turn <t> (--file <path> \| "<summary>")` | implementation, question cards | posts the summary, moves the card to the bottom of `Analysis` as a task |
 | `done` | implementation, task and merge-request cards | card to `Review` (or `Integration` with `Skip review`) |
-| `done --skip-review` | implementation, merge-request cards only | the implementer declares a plain merge; after the usual `done` checks, kankan ticks `Skip review` and sends the card directly to `Integration` ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)); on any other card kankan refuses it with `usage_error` and changes nothing |
+| `done --skip-review` | implementation, merge-request cards only | the implementer declares a plain merge; after the usual `done` checks, kankan sends the card directly (ticking `Skip review` when the card has it) to `Integration` ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)); on any other card kankan refuses it with `usage_error` and changes nothing |
 | `changes --file <path>` | review | attaches `review_<n>.md`, beginning with kankan's header naming the reviewer's agent type, card to `Implementation` (or to `Integration` after the third report) |
 | `done` | review | card to `Integration` |
 | `teamreview [--file <prompt>]` | analysis, implementation | prints the teammates, their agent types and their command lines ([§4](workflowskills_spec_functional.md#4-team-review)) |
