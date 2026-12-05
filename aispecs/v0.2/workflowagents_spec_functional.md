@@ -4,14 +4,14 @@
 
 ## 1. Scope
 
-There are no seats: the user does not create, start or remove individual agents. For each phase the user says which agent types serve it and how many instances of each may run at most; kankan starts, reuses and stops instances by itself as cards arrive and as instances start or stop waiting for the user. The user chooses the model family and effort of each harness per phase on a setting card of the board.
+There are no seats: the user does not create, start or remove individual agents. For each phase the user says which agent types serve it and how many instances of each may run at most; kankan starts, reuses and stops instances by itself as cards arrive and as instances start or stop waiting for the user. The user chooses the model version and effort of each harness per phase on a setting card of the board.
 
 ## 2. Harnesses and adapters
 
 A **harness** is an agent program kankan drives: `claude` (Claude Code) and `codex` (Codex CLI) by default. Its **adapter**, shipped with kankan and overridable per user (`~/.config/kankan/agents.json`) and per project (`<git common dir>/kankan/agents.json`) only for the parts that change, defines:
 - the start command with its **full-access** arguments (agents run without permission prompts or sandbox, since they need Git, the network and Trello: `claude --dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox`); kankan refuses a command without them;
 - the login check command (exit 0 = logged in), the new-conversation command (`/clear`, `/new`), the exit command, the submit key;
-- the **model families** with, for each, the efforts it accepts and the arguments that select a model and an effort, and how kankan finds the highest version of a family ([§3](#3-agent-types));
+- the **available model versions**, from the harness's catalog when it has one (for example Codex's model catalog) or the adapter's list otherwise, with each version's supported efforts and the arguments to select the model and effort ([§3](#3-agent-types));
 - how the expiry of the agent's prompt cache is known ([§5.3](#53-prompt-cache));
 - the screen indicators that tell kankan what the agent is doing ([§5.6](#56-the-agents-terminal)), the known dialogs with their automatic answer, and the agent's **status channel** when it has one.
 
@@ -19,15 +19,17 @@ A **harness** is an agent program kankan drives: `claude` (Claude Code) and `cod
 
 ## 3. Agent types
 
-An **agent type** is a harness, a model family and an effort, written `<harness>-<family>-<effort>`: `claude-opus-medium`, `claude-sonnet-low`, `codex-gptsol-high`. Every part is lowercase and contains no `-` of its own: model families are version-less names chosen by the adapter (`fable`, `opus`, `sonnet` for Claude Code; `gptsol` for the GPT Sol models, `gptastra` for the GPT Astra models of Codex). kankan always runs the **highest version** of the family the harness offers when the instance starts (from the harness's own model list when it has one, for example Codex's model catalog, otherwise from the adapter's list): `claude-opus-medium` means Opus 5.5 with medium effort in Claude Code while 5.5 is the highest Opus that Claude Code offers. The version in use is shown by `kankan status` and in the claim comments ("with claude `opus 5.5`/`medium`").
+An **agent type** identifies a harness, a specific model version and an effort. Its three hyphen-separated parts are lowercase and follow the format `<harness>-<family><version>-<effort>`. The adapter maps each available model to a compact name using the version digits without dots. The digits follow the family name and precede the variant suffix when present. For example, Opus 5.5 becomes `opus55`, GPT 6.1 Sol becomes `gpt61sol`, and GPT 6.2 Sol becomes `gpt62sol`.
 
-Not every family accepts every effort; the adapter lists the valid efforts of each family. In one phase a harness runs **one type at a time**: two types of the same harness in the same phase (for example `claude-opus-high` and `claude-sonnet-low`) are refused, since nothing would tell which one to use for a card.
+kankan runs the exact model version named by the type. For example, `claude-opus55-medium` runs Opus 5.5 with medium effort in Claude Code even when a newer Opus is offered. The version in use is shown by `kankan status` and in the claim comments ("with claude `opus 5.5`/`medium`").
+
+The adapter lists the valid efforts for each model version. In one phase a harness runs **one type at a time**: two types of the same harness in the same phase (for example `claude-opus55-high` and `claude-sonnet46-low`) are refused, since nothing would tell which one to use for a card.
 
 ## 4. Phase setting cards
 
 ### 4.1 The cards
 
-The model family and effort of each harness are **board settings**: the user changes them while agents run by ticking items on cards of the `kankan` list. There is one card per phase, and one for team review:
+The model version and effort of each harness are **board settings**: the user changes them while agents run by ticking items on cards of the `kankan` list. There is one card per phase, and one for team review:
 
 | Card | Chooses the type of each harness for |
 |---|---|
@@ -37,11 +39,11 @@ The model family and effort of each harness are **board settings**: the user cha
 | `Integration Agents` | the integration phase |
 | `Team Review Agents` | the teammates asked by team review ([skills §4](workflowskills_spec_functional.md#4-team-review)) |
 
-A phase card has **one checklist per harness serving the phase** ([§7.1](#71-kankan-up)), named after the harness; the `Team Review Agents` card has one checklist per harness kankan knows, whether or not it serves a phase. A checklist lists the valid combinations of that harness, one item each, named `<family> · <effort>` (for example `opus · high`), the most powerful first: families from the most to the least powerful, and within a family its efforts from the highest down. The card's description holds kankan's help text. The card titles say what the cards are about; the phase keys (`analysis`, `impl`, `review`, `integration`, `teamreview`) are the names used in commands and in `kankan status`.
+A phase card has **one checklist per harness serving the phase** ([§7.1](#71-kankan-up)), named after the harness; the `Team Review Agents` card has one checklist per harness kankan knows, whether or not it serves a phase. Each checklist lists every available model version for its harness, with one item per supported effort. The item name is the full agent type, for example `codex-gpt61sol-high`. Families appear from most to least powerful, versions from newest to oldest within each family, and efforts from highest to lowest within each version. The card's description holds kankan's help text. The card titles say what the cards are about; the phase keys (`analysis`, `impl`, `review`, `integration`, `teamreview`) are the names used in commands and in `kankan status`.
 
 ### 4.2 Validity
 
-A phase card is valid when every checklist has **exactly one** ticked item and that item is one of the adapter's combinations. On the `Team Review Agents` card a checklist may have **no tick** (that harness is not a teammate) or one. Invalid: two ticks, a ticked unknown item, a missing or duplicated checklist, a checklist for an unknown harness, and, on a phase card, a checklist with no tick. An invalid card keeps the **last valid value in force**, gets `Error` and a comment naming the problem and the value still used (for example "codex: two items ticked; still using `gptsol · high`"), notifying the card's members. Fixing the card removes the `Error` kankan set; an `Error` set by the user stays.
+A phase card is valid when every checklist has **exactly one** ticked item and that item is one of the adapter's combinations. On the `Team Review Agents` card a checklist may have **no tick** (that harness is not a teammate) or one. Invalid: two ticks, a ticked unknown item, a missing or duplicated checklist, a checklist for an unknown harness, and, on a phase card, a checklist with no tick. An invalid card keeps the **last valid value in force**, gets `Error` and a comment naming the problem and the value still used (for example "codex: two items ticked; still using `codex-gpt61sol-high`"), notifying the card's members. Fixing the card removes the `Error` kankan set; an `Error` set by the user stays.
 
 ### 4.3 When a change applies
 
@@ -53,7 +55,7 @@ A card deleted, archived or moved out of the `kankan` list keeps the last valid 
 
 ### 4.4 Seeds and `kankan up`
 
-The type given to `kankan up` for a phase ([§7.1](#71-kankan-up)) is the **seed** of that harness on the phase card: `kankan up` creates the card when it is missing, with the seeds ticked, and adds the checklist of a harness newly assigned to the phase, ticked with its seed. A later `kankan up` naming another family or effort for a harness ticks that item on the card (a change applied as in [§4.3](#43-when-a-change-applies)); a `kankan up` naming the type already ticked changes nothing. Between two `up`, the card is the source of truth: the type an instance runs is the ticked one, whatever `up` said. `kankan up teamreview=<type>,…` seeds the `Team Review Agents` card in the same way. When a phase card was invalid from the start, the seeds are in force and the card keeps `Error` until fixed.
+The type given to `kankan up` for a phase ([§7.1](#71-kankan-up)) is the **seed** of that harness on the phase card: `kankan up` creates the card when it is missing, with the seeds ticked, and adds the checklist of a harness newly assigned to the phase, ticked with its seed. A later `kankan up` naming another model version or effort for a harness ticks that item on the card (a change applied as in [§4.3](#43-when-a-change-applies)); a `kankan up` naming the type already ticked changes nothing. Between two `up`, the card is the source of truth: the type an instance runs is the ticked one, whatever `up` said. `kankan up teamreview=<type>,…` seeds the `Team Review Agents` card in the same way. When a phase card was invalid from the start, the seeds are in force and the card keeps `Error` until fixed.
 
 kankan prints, whenever it creates or ticks a card, the values ticked and where they come from, and `kankan doctor` always prints the effective type of each harness per phase.
 
@@ -63,7 +65,7 @@ The harnesses are updated independently of kankan, so any combination can stop w
 
 ### 4.6 Withdrawn combinations
 
-When an adapter's list changes (an override, a kankan upgrade, a harness withdrawing a model), the cards are judged again at once, and `doctor` adds new items unticked, deletes the items no longer listed and restores the adapter's order. When `doctor` deletes a ticked item and no other listed item of that checklist is ticked, it ticks in its place the value in force when still listed, otherwise the seed, and prints and comments (without notifying anyone) "codex: `gptsol · medium` is no longer offered; ticked `gptsol · low`, the value in force" (or "the seed `…`"). A checklist the user left without a tick or with two ticks is not repaired.
+When an adapter's list changes (an override, a kankan upgrade, a harness withdrawing a model), the cards are judged again at once, and `doctor` adds new items unticked, deletes the items no longer listed and restores the adapter's order. When `doctor` deletes a ticked item and no other listed item of that checklist is ticked, it ticks in its place the value in force when still listed, otherwise the seed, and prints and comments (without notifying anyone) "codex: `codex-gpt61sol-medium` is no longer offered; ticked `codex-gpt61sol-low`, the value in force" (or "the seed `…`"). A checklist the user left without a tick or with two ticks is not repaired.
 
 ### 4.7 Applying the values
 
@@ -181,7 +183,7 @@ The line about kankan's last write appears only when a write was sent less than 
 2. among the types that can take it, kankan prefers, in the review phase, a type of another harness than the card's implementer label; then, in every phase, the type with the **fewest instances** in the phase (so that one Claude, one Codex and one other harness run rather than three Claude), then the order the types were given to `kankan up`;
 3. the card goes to an **idle** instance of the chosen type when there is one, which starts a new conversation; otherwise a **new instance** is started, unless the type has reached its maximum; when every type that can take it has reached its maximum, the card **waits**.
 
-**Why the maximum matters.** Since a type has at most one working instance, extra instances of a type exist only because others wait for the user. Example: a phase served by `claude-opus-medium:3` and `codex-gptsol-high:3` works on two cards at once, one per harness. When the Claude instance asks a question and becomes `waitinguser`, a second Claude instance can start on another card, up to three Claude instances; the phase can thus hold up to six cards at once, counting those waiting for the user.
+**Why the maximum matters.** Since a type has at most one working instance, extra instances of a type exist only because others wait for the user. Example: a phase served by `claude-opus55-medium:3` and `codex-gpt61sol-high:3` works on two cards at once, one per harness. When the Claude instance asks a question and becomes `waitinguser`, a second Claude instance can start on another card, up to three Claude instances; the phase can thus hold up to six cards at once, counting those waiting for the user.
 
 **Idle instances.** In each phase, at most one idle instance per type is kept; when there are more, the extra ones are stopped and removed (worktree deleted). An idle instance whose type changed is stopped too. An idle instance spends no tokens: kankan does not involve its agent. After `idle_exit_minutes` (project configuration, default: never) an idle instance is stopped as well.
 
@@ -194,13 +196,13 @@ The line about kankan's last write appears only when a write was sent less than 
 ### 7.1 `kankan up`
 
 ```
-kankan up analysis=claude-opus-high:2 impl=claude-opus-medium:3,codex-gptsol-high:3 \
-          review=codex-gptsol-high:2 integration=claude-sonnet-medium:1 \
-          teamreview=codex-gptsol-high,claude-opus-max
+kankan up analysis=claude-opus55-high:2 impl=claude-opus55-medium:3,codex-gpt61sol-high:3 \
+          review=codex-gpt61sol-high:2 integration=claude-sonnet46-medium:1 \
+          teamreview=codex-gpt61sol-high,claude-opus55-max
 ```
 
 - One argument per phase, `<phase>=<type>[:<max>]` with types separated by commas; `<max>` defaults to 1. Phase keys: `analysis`, `impl` (or `implementation`), `review`, `integration`; `teamreview` takes types without a maximum and seeds the `Team Review Agents` card ([§4.4](#44-seeds-and-kankan-up)).
-- Every phase needs at least one type: `up` refuses a configuration with a phase left without one (the first `up` must name all four), two types of one harness in a phase, an unknown harness, family or effort, and a type whose harness is not installed or not in full-access mode (with the manual steps, as `doctor` gives them).
+- Every phase needs at least one type: `up` refuses a configuration with a phase left without one (the first `up` must name all four), two types of one harness in a phase, an unknown harness, an unavailable or missing model version, an unsupported effort, and a type whose harness is not installed or not in full-access mode (with the manual steps, as `doctor` gives them).
 - The configuration is **saved** in the project. `kankan up` with arguments for some phases changes only those phases; `kankan up` without arguments, `kankan start` and autostart use the saved configuration.
 - `up` is idempotent: it creates or updates the phase setting cards, recovers dead instances that hold cards, and starts the instances the waiting cards need ([§6](#6-capacity-and-dispatch)); when no card waits it starts no instance, since instances start on demand, but it starts the project's **dispatcher**, the kankan process that watches the board and starts instances as cards arrive (kept in a tmux session `kankan-<project>`, restarted like a launcher when it dies). It returns once the instances it started have their agent ready, and reports an instance that did not start.
 - Lowering a maximum below the running count stops idle instances at once; instances holding cards finish them first.
@@ -275,14 +277,14 @@ Each instance's launcher records the kankan it runs (version, package directory 
 
 ## 12. Acceptance tests
 
-1. `kankan up analysis=claude-opus-high:2 impl=claude-opus-medium:3,codex-gptsol-high:3 review=codex-gptsol-high:2 integration=claude-sonnet-medium:1` creates the four phase cards with one checklist per serving harness and the seeds ticked; `kankan up` without arguments reuses the saved configuration; a phase without a type, two Claude types in one phase, or `claude+opus-medium` are refused.
-2. A type's highest version: with Opus 5.4 and 5.5 offered, `claude-opus-medium` runs Opus 5.5; the claim comment and `status` show it.
-3. Capacity: with `impl=claude-opus-medium:3,codex-gptsol-high:3` and five cards in `Implementation`, one Claude and one Codex instance work; when the Claude instance asks a question, a second Claude instance starts on the next card; with three Claude instances waiting for the user, no fourth starts; the waiting instances are never closed.
+1. `kankan up analysis=claude-opus55-high:2 impl=claude-opus55-medium:3,codex-gpt61sol-high:3 review=codex-gpt61sol-high:2 integration=claude-sonnet46-medium:1` creates the four phase cards with one checklist per serving harness and the seeds ticked; `kankan up` without arguments reuses the saved configuration; a phase without a type, two Claude types in one phase, `claude-opus-medium`, or `claude+opus55-medium` are refused.
+2. Selecting an older version: when Opus 5.4 and 5.5 both support medium effort, the checklist offers `claude-opus54-medium` and `claude-opus55-medium`. Ticking `claude-opus54-medium` runs Opus 5.4 on the next card. The claim comment and `status` show 5.4.
+3. Capacity: with `impl=claude-opus55-medium:3,codex-gpt61sol-high:3` and five cards in `Implementation`, one Claude and one Codex instance work; when the Claude instance asks a question, a second Claude instance starts on the next card; with three Claude instances waiting for the user, no fourth starts; the waiting instances are never closed.
 4. Balance: with three harnesses in a phase and three cards, one instance of each harness works.
 5. A `waitinguser` instance receiving the user's answer resumes working while another instance of its type works.
 6. Idle instances: two cards finished by two Claude instances in a phase leave one idle Claude instance; the other is stopped and its worktree deleted. An idle instance whose type changed on the card is stopped.
-7. Review preference: a card labelled `claude-opus-medium` goes to a Codex reviewer when the review phase has one that can take it, otherwise to a Claude reviewer.
-8. Changing the tick on `Implementation Agents` from `opus · medium` to `sonnet · high` applies to the next card; an instance holding a card keeps Opus until it releases the card and counts against the maximum; an invalid card (two ticks) keeps the last valid value with `Error` and one comment.
+7. Review preference: a card labelled `claude-opus55-medium` goes to a Codex reviewer when the review phase has one that can take it, otherwise to a Claude reviewer.
+8. Changing the tick on `Implementation Agents` from `claude-opus55-medium` to `claude-opus54-medium` applies to the next card. An instance holding a card keeps Opus 5.5 until it releases the card and counts against the maximum. An invalid card (two ticks) keeps the last valid value with `Error` and one comment.
 9. `Team Review Agents` with codex ticked and claude unticked: a Claude analyst asks Codex only; a Codex implementer asks nobody (its own harness is never asked) and the team review step is skipped with a note.
 10. Model check: a rejected combination sets `Error` on the card and that harness takes no new card in that phase; a check that times out is repeated and `status` shows "not verified"; `doctor` replaces a withdrawn tick with the value in force and comments it.
 11. Usage limit: the instance becomes `stalled`, the card gets `Resume …`, no new instance of that harness starts; a limit message followed by `resume` and the prompt line clears the state and the label; a stop pending 30 minutes in that state gets one comment with `kankan instance recover`.
