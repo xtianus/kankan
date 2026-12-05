@@ -1,0 +1,232 @@
+# Phase workflow (not implemented) — technical specification draft: board, phases and cards
+
+**Draft.** This file is not yet the technical specification of [`workflow_spec_functional.md`](workflow_spec_functional.md). It holds, verbatim, the passages that were moved out of that file when the set was limited to what the user observes ([functional §6.3](workflow_spec_functional.md#63-specification-files)): agent commands, the task an agent reads, statuses, exact command syntax and kankan's internal mechanics. They are material for writing the technical specification, which will reorganise them. Each heading names the functional section a passage came from; the functional file now states the same behaviour in the user's terms. The other drafts of the set are [`workflowagents_spec_technical.md`](workflowagents_spec_technical.md), [`workflowskills_spec_technical.md`](workflowskills_spec_technical.md) and [`workflowops_spec_technical.md`](workflowops_spec_technical.md).
+
+## From functional §2
+
+- Trello is reached through its REST API with an API key and token of a Trello account dedicated to kankan. Trello offers no conditional updates.
+
+
+## From functional §4.1
+
+There are no per-agent lists: a card moves only between phase lists, and agents work on cards where they are. kankan finds or creates the lists at setup ([ops §2](workflowops_spec_functional.md#2-setup)). It recognizes lists and labels **only by ID**, except the `integration:` labels, recognized by their name ([§4.2](workflow_spec_functional.md#42-labels)): the user may rename and reorder the workflow lists and create lists and labels of their own, which kankan ignores. An archived or deleted workflow list stops the agents with `config_error`, except the `kankan` list ([§4.4](workflow_spec_functional.md#44-the-kankan-list)); `kankan doctor` unarchives or recreates them.
+
+
+## From functional §4.2
+
+| `Error` | kankan | Intervention needed: a failed protocol step, a failed agent command, an agent stopped without a signal, an invalid setting card, invalid agent headings, a version mismatch, and the other causes listed with them. |
+
+kankan adds and removes labels **one at a time** and never rewrites a card's label list, so it never removes a `HOLD` the user just set. kankan records the cause of every label it sets on a card: an answer of the user removes only the label kankan's question or failure set on that card.
+
+
+## From functional §4.6
+
+A queued card has no prefix. The prefix displays kankan's record of the holder, which is the source of truth for ownership. kankan removes the prefix when the instance releases the card. The dispatcher, recovery and [`kankan reconcile --fix`](workflowops_spec_functional.md#51-kankan-reconcile) also remove a stale prefix from a card with no live holder.
+
+
+## From functional §6.1
+
+- **Question:** the analyst says so with `kankan question` ([skills §5](workflowskills_spec_technical.md)); kankan adds the `question` label, adds the unticked `Question done` item and moves the card to the bottom of `Implementation`. No file is written.
+- **Work task:** the analyst writes the functional specification ([§6.3](workflow_spec_functional.md#63-specification-files)), refined with the user through comments when needed (the `kankan-analysis` skill tells it to use a grilling skill when the harness has one), has it reviewed by teammates ([skills §4](workflowskills_spec_functional.md#4-team-review)), commits it on the card branch and hands it to kankan with `kankan done --spec <path>`.
+
+
+## From functional §6.2
+
+the user can ask for changes; the analyst revises the specification, commits it and runs `kankan done --spec` again, which replaces the attachment of the same name;
+
+has them reviewed by teammates, commits them and runs `kankan done --technical <path> --plan <path>`. kankan attaches both files,
+
+
+## From functional §6.5
+
+commits, runs the tests (not for documentation-only changes, [skills §3.1](workflowskills_spec_functional.md#31-kankan-workflow)) and runs `kankan done`: the card goes to the bottom of `Review`, or of `Integration` when `Skip review` is ticked.
+
+**Final implementation comment.** Before running `kankan done`, the implementer posts a final comment on the card with `kankan note`. The comment lists
+
+
+## From functional §6.6
+
+- **No problems:** `kankan done`; the card goes to the bottom of `Integration`.
+- **Problems:** the reviewer writes a report and runs `kankan changes --file <report>`. kankan attaches it
+
+
+## From functional §6.7
+
+1. **synchronizes** the card branch with the current integration branch (`kankan sync`); conflicts are resolved on the card branch and committed. The integrator may resolve merge conflicts itself; one it cannot resolve safely makes it run `kankan block` ([§9.4](workflow_spec_functional.md#94-unresolvable-conflicts)), which moves the card to `Blocked`;
+2. runs the tests and has kankan run the project's test command on the branch tip (`kankan verify --tested <hash>`), unless the change is documentation only ([§9.1](workflow_spec_functional.md#91-steps-and-guarantees));
+3. merges with `kankan integrate --tested <hash>`, repeating from step 1 when the integration branch moved meanwhile;
+4. closes with `kankan done`: the card goes to the **top** of `Done`.
+
+The integrator never edits code to make failing tests pass. **A test failure** (a failed `kankan verify`, or a failure the integrator reports with `kankan tests-failed --file <summary>`) sends
+
+
+## From functional §7
+
+**Conversation.** An implementer takes the question card where it is and answers through comments: its answer is posted with `kankan answer` ([skills §5](workflowskills_spec_technical.md)) and the instance
+
+The question agent works at a detached HEAD at the tip of the card's integration branch
+
+the agent hands the card over with `kankan handoff --file <summary>`: a self-contained summary
+
+takes it up again from the comment thread, which `kankan task` returns whole.
+
+
+## From functional §9.1
+
+1. **`kankan sync`** merges the current integration branch into the card branch. Conflicts are resolved on the card branch and committed; they stay saved for later attempts.
+2. **Tests** on the tip of the branch, whose hash the integrator notes.
+3. **`kankan verify --tested <hash>`** (required when the project has a `test_command` and the change is not documentation only): runs the test command in the worktree at that hash, with a configurable timeout, and records the outcome. It is separate from `integrate` because it may last longer than the agents' shell-command timeout. A failure is a test failure ([§6.7](workflow_spec_functional.md#67-integration)).
+4. **`kankan integrate --tested <hash>`**, under the project lock: rechecks `HOLD` (→ `on_hold`) and the `integration:` label against the recorded target ([§9.8.1](workflow_spec_functional.md#981-the-label)); returns the recorded merge if the card is already integrated; checks that the branch tip is exactly `<hash>`, that the worktree is clean and that a successful verification exists for `<hash>` when one is required (→ `needs_action`); when the integration branch is not an ancestor of `<hash>` → `main_moved`; otherwise creates the merge commit (first parent the integration branch, second parent `<hash>`, the tree of `<hash>`, a message with the card's title and URL and the trailers `Kankan-Card: <shortLink>` and `Kankan-Tested: <hash>`) and moves the integration branch to it in one atomic step (`main_moved` when it moved meanwhile). When `push_main` is set, the merge is pushed to `origin`; a failed push does not undo the integration and is reported by `reconcile`.
+5. On `main_moved` the integrator repeats from step 1; beyond a configurable number of attempts the card gets `Error`.
+6. **`kankan done`** moves the card to the top of `Done`.
+
+**Documentation-only changes.** When every file changed by the card branch against the integration branch matches the project's `doc_globs` (default `*.md`, `docs/**`, `aispecs/**`, `aiplans/**`), `verify` is not required and `integrate` accepts the hash without it; the merge's `Kankan-Tested` trailer says `docs-only`.
+
+- If the integration branch has advanced, the card is integrated and vice versa: a repeated `integrate` creates no second merge.
+
+
+## From functional §9.3
+
+since it has the card's context set up; when it runs `kankan done --technical … --plan …` while a dependency is unsatisfied, kankan attaches the files
+
+
+## From functional §9.4
+
+When the integrator (or an implementer merging a merge request) cannot resolve a conflict safely, it runs `kankan block "<reason>"`. With a merge in progress kankan:
+1. notes the commit being merged and copies the files the agent was working on;
+2. aborts the merge in the instance's worktree, which becomes free again;
+3. creates the worktree `~/coding/.kankan/<project>/blocked-<shortLink>` on the card branch, redoes the same merge with the same commit, puts back the copied files and marks as resolved those the agent had resolved: the state is the one where the agent stopped;
+4. moves the card to `Blocked` and comments the reason, the conflicting files and `To resolve: kankan resolve <shortLink>`.
+
+Without a merge in progress, `block` needs a clean worktree and moves the card to `Blocked`. The card's committed work and the card's integration branch are never touched; the card keeps its integration branch, so whatever happens after the block (`resolve --done`, a move by the user) returns it to that branch's flow.
+
+**`kankan resolve <shortLink>`** prints the files still in conflict, the steps (edit, `git add`, `git commit`) and how to finish, then opens a tmux session `kankan-resolve-<project>-<shortLink>` in the blocked worktree. **`kankan resolve <shortLink> --done`** checks that the merge is complete and the worktree clean (otherwise it repeats the instructions), removes the blocked worktree and moves the card to the bottom of `Integration`.
+
+
+## From functional §9.6
+
+`kankan merge-request [<source>] [--into <branch>] [--remote] [--bottom]` asks the agents to merge a snapshot of a branch into an integration branch. It creates a card at the top (or with `--bottom`, the bottom) of `Implementation`, labelled with no type and with `Skip review` unticked; it needs no analysis. The source is resolved to a commit at request time (the local branch, or with `--remote` or when only the remote has it, a fetch into `refs/remotes/origin/<source>` that never touches user branches), and the card's description names that commit. A source commit already in the target branch is refused ("nothing to merge").
+
+| Form | Card title | Label | Source |
+|---|---|---|---|
+| `merge-request [<source>]` | `Merge branch <source> into <default integration branch>` | none: the card integrates into the default integration branch | default: the user branch; an `integration:` branch is accepted as a source, so its work can be brought into the default integration branch |
+| `merge-request [<source>] --into <branch>` | `Merge branch <source> into <branch>` | `integration:<branch>`, created on the board when missing ([§4.2](workflow_spec_functional.md#42-labels)): the card integrates into `<branch>` | default: the default integration branch, accepted as a source with `--into` although it is reserved otherwise |
+
+The source must be a plain branch name that is not a card branch `??kankan-<shortLink>`, not the target itself and, without `--into`, not the default integration branch. With `--into`, `<branch>` must be a valid, non-reserved `integration:` branch name ([§9.8.1](workflow_spec_functional.md#981-the-label)) and either a branch kankan created or a missing one, which kankan creates from the default integration branch ([§9.8.2](workflow_spec_functional.md#982-creation-and-ownership)); an existing branch kankan did not create is refused, naming the problem and the way to bring it in (`kankan merge-request <their-branch> --into <new-branch>`). With `--into`, kankan refuses an `integration:` branch as the source because its target is always the default integration branch. If the merge request is accepted and its target needs reopening, kankan reopens it before creating the card branch ([§9.8.6](workflow_spec_functional.md#986-reuse-after-the-merge)). `--remote` and `--bottom` keep their meaning in both forms.
+
+so that `done` succeeds. The usual commit and test rules apply.
+
+For a plain merge, the implementer skips `kankan-teamreview` and finishes with `kankan done --skip-review`. kankan ticks `Skip review` on the card and sends it directly to the bottom of `Integration`. If the implementer resolves conflicts or makes additional edits, it runs team review and finishes with `kankan done`.
+
+
+## From functional §9.7
+
+A `pre-push` hook installed by kankan refuses pushing `refs/agent-*` and pushing to the default integration branch or to an `integration:` branch kankan created except from `integrate`;
+
+
+## From functional §9.8.2
+
+or when `kankan merge-request --into <branch>` names it, and records that it created it, in the project's state, never on the board. If a branch with that name exists and kankan did not create it, the card gets `Error` ([§9.8.1](workflow_spec_functional.md#981-the-label)) and `merge-request --into` refuses it:
+
+A user who started the work on a branch of their own brings it in with `kankan merge-request <their-branch> --into <new-branch>`, which creates `<new-branch>` and the merge card.
+
+An `integration:` branch has the same protections as the default integration branch: only `integrate` (and the reopen merge of [§9.8.6](workflow_spec_functional.md#986-reuse-after-the-merge)) moves it, nobody checks it out, the `pre-push` hook refuses pushing it outside `integrate`, and `push_main` applies to it.
+
+
+## From functional §9.8.3
+
+In every phase (analysis, implementation, review, integration) the card branch of a labelled card is created from `<branch>`, and `sync`, `verify`, `integrate`, `main_moved`, the documentation-only check ([§9.1](workflow_spec_functional.md#91-steps-and-guarantees)) and the "no commit beyond the integration branch" check of `done` and of the integrator use `<branch>`. The task's `integration_branch` field names it ([skills §6](workflowskills_spec_technical.md)), so the agents' protocol does not change. A question card with the label is answered on a checkout of `<branch>` ([§7](workflow_spec_functional.md#7-question-cards)). The overlap rule compares only cards with the same integration branch ([§8](workflow_spec_functional.md#8-implementation-order-and-overlapping-cards)). `integrate` gives the merge the usual message and trailers; the first-parent line of `<branch>` holds one merge per card ([§9.1](workflow_spec_functional.md#91-steps-and-guarantees)).
+
+
+## From functional §9.8.4
+
+For a card with the label, `kankan task --json` gives an `integration_context` field ([skills §6](workflowskills_spec_technical.md)) with:
+
+
+## From functional §9.8.5
+
+- `Update from <default integration branch>`: creates exactly the card `kankan merge-request --into <branch>` would create;
+- `Merge into <default integration branch>`: creates exactly the card `kankan merge-request <branch>` would create.
+
+
+## From functional §9.8.6
+
+kankan merges the default integration branch into `<branch>` with a `--no-ff` merge "Reopen `<branch>`", which cannot conflict,
+
+
+## From functional §10
+
+- **Clean worktree:** no modified tracked files and no untracked files not ignored by `.gitignore`. `done`, `yield` and `block` require it (except an in-progress merge for `block`) and answer `needs_action` listing the files otherwise.
+- **Leaving a task:** `done`, `yield` and `block` leave the worktree at a detached HEAD, so the branch is free for the next phase's instance.
+- **Resuming with a dirty worktree** (the previous agent died): `kankan task` lists the files and the agent evaluates them.
+
+
+## From functional §11.3
+
+`kankan task --json` returns `desc`, the specification only; `card_instructions`, the sections that reach the instance, each with its heading line, separated by a blank line, or `null`; and `card_instructions_error`, `null` or the problems when the headings are invalid. The description is read at every `task` call. When a description edited during the task has invalid headings, `task` does not fail: it returns as `desc` the text before the first heading candidate, `card_instructions: null` and the problem; the agent goes on and notes the problem with `kankan note`.
+
+
+## From functional §11.6
+
+never over the kankan protocol (the commands and their order, the statuses, the rules on what never to do), and never change the specification. Among the sections an agent gets, the more specific prevails: *P*-*H*, then *T*, then *H*, then *P*, then `all`. When following them would break the protocol, the agent follows the protocol and records the conflict with `kankan note`;
+
+
+## From functional §12
+
+| An instance holds the card | kankan queues for the agent the request to commit its work in progress and `yield`, never interrupting it;
+
+| `integrate` | Rechecks the labels under the project lock; with `HOLD` answers `on_hold` and does not integrate. |
+
+
+## From functional §13.1
+
+Trello has no conditional updates: when the user moves
+
+
+## From functional §14.2
+
+and carries a marker so that a retried write never duplicates it. Among them: the claim of a card by an instance ("kankan: impl-claude-1 started implementing this card on branch `26kankan-Ab12Cd34`, with claude `opus 5.5`/`medium`"), notes of agents (`kankan note`),
+
+
+## From functional §14.3
+
+comments with kankan's marker are never delivered,
+
+
+## From functional §15
+
+3. A task card: the analyst commits the functional specification on `YYkankan-<shortLink>`, `done --spec` attaches it and adds
+
+Its final comment contains one Markdown bullet for each of the two repository-relative paths. `done` sends the card to the bottom of `Review`,
+
+the reviewer changes nothing on the branch; `changes` attaches `review_1.md` and sends
+
+9. Integration: `sync`, `verify`, `integrate`, `done` put the card at the top of `Done`; a failed `verify` sends the card
+
+10. A documentation-only card integrates without `verify`; its merge has `Kankan-Tested: docs-only`; a card touching one code file needs `verify`.
+
+12. Two integrators integrate together: both cards enter the integration branch, one after `main_moved`; one merge per card
+
+13. `block` with a merge in progress: `blocked-…` worktree with the same state, instance free, integration branch untouched; `resolve --done` moves the card
+
+15. `HOLD` in each phase: not taken; when held, WIP commit and `yield`, the card stays in its list; `integrate` answers `on_hold`;
+
+24. In each phase, a queued card has no prefix. Its title shows `👷 ` while a holder is working, `😴 ` while stalled, and `🟢 ` or `⚪ ` while waiting for the user, according to cache expiry. The expiry note ends every comment that makes an instance wait. Releasing the card removes the prefix. The dispatcher, recovery and `reconcile --fix` each remove a stale prefix when the card has no live holder. Manually removing the prefix leaves the holder's record intact and causes no error;
+
+A plain merge does not invoke `kankan-teamreview`; `done --skip-review` ticks `Skip review` and sends it straight to `Integration`,
+
+and records it; the card branch is created from `26-cmsfix`; `sync`, `verify`, `integrate` use `26-cmsfix`; the merge lands on `26-cmsfix` and the default integration branch does not move; `task` says `integration_branch: 26-cmsfix`.
+
+a new card of the branch gets `integration_context` with the base,
+
+32. `kankan merge-request my-work --into 26-cms` creates `26-cms` and the card `Merge branch my-work into 26-cms` labelled `integration:26-cms`; `merge-request --into 26-cms` uses the default integration branch as the source; `merge-request --into my-work` refuses a branch kankan did not create; `merge-request 26-cms --into 26-other` refuses to chain two `integration:` branches;
+
+
+## From functional §17
+
+| Agent commands for the new steps: `done --spec`, `done --technical --plan`, `question`, `changes`, `tests-failed` | default |
+
+| A control card per `integration:` branch offers its merges in both directions through checklist items; reuse after the merge reopens the branch with a `--no-ff` merge; kankan deletes no `integration:` branch | card `CjCUkNA2` |
+
+| Agents get the context of an `integration:` branch (base, cards integrated, files changed, no diff) in `kankan task`, computed from the branch alone | card `CjCUkNA2` |
+
