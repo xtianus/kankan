@@ -304,7 +304,7 @@ The source must be a plain branch name that is not a card branch `??kankan-<shor
 
 The implementer merges exactly that commit, resolves conflicts keeping the intent of both sides, runs the tests, commits and runs `kankan done`; when there is nothing new to merge it makes an empty commit "Nothing new to merge from `<source>` (`<sha>`)" so that `done` succeeds. The reviewer checks every conflict resolution against both sides. Every merge-request card then goes through review, tests and `integrate` into its integration branch like any card. A merge-request card overlaps no other card ([§8](#8-implementation-order-and-overlapping-cards)).
 
-**User manual.** The [merge-request instructions](../docs/user-manual.md#per-card-integration-branches-in-the-phase-workflow) cover both forms, their defaults and how to bring existing work into an `integration:` branch.
+**User manual.** The [merge-request instructions](../../docs/user-manual.md#per-card-integration-branches-in-the-phase-workflow) cover both forms, their defaults and how to bring existing work into an `integration:` branch.
 
 ### 9.7 Integration branch and user branches
 
