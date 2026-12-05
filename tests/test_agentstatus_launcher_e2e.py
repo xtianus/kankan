@@ -146,18 +146,33 @@ def test_failed_prompt_stays_claimed_and_can_recover(chain, recover):
         assert cause == ("inactivity" if recover == "existing_error" else None)
 
 
-def test_new_conversation_requires_busy_then_ready(chain):
+def test_trust_window_clear_does_not_stop_the_start(chain):
+    """Codex 0.174 states `clear` (read as exited) when its trust window is answered, then idle: the start goes on."""
+    project, fake, tmux = chain
+    card = fake.add_card(project.cfg.backlog, "first start in an untrusted folder")
+    _, log = start_agent(tmux, project, agent_type="codex", scenario={"trust": True, "status": True,
+                                                                     "steps": [{"shell": DONE}]})
+    assert wait_for(lambda: delivered(project, fake, card), 40)
+    assert [entry["status"] for entry in events(project, "status_event")][:3] == ["busy", "exited", "ready"]
+    assert events(project, "status_period_closed", reason="ready")
+    assert agent_inputs(log) == [messages.PROMPT]
+
+
+@pytest.mark.parametrize("drop", [False, True])
+def test_new_conversation_is_not_confirmed_and_the_prompt_follows(chain, drop):
+    """F§9 tests 5 and 9: Codex states nothing reliable after `/new`, so only the prompt is confirmed."""
     project, fake, tmux = chain
     first = fake.add_card(project.cfg.backlog, "first")
     _, log = start_agent(tmux, project, agent_type="codex", scenario={
-        "status": True, "drop_new_conversation": True, "steps": [{"shell": DONE}],
+        "status": True, "drop_new_conversation": drop, "steps": [{"shell": DONE}, {"shell": DONE}],
     })
     assert wait_for(lambda: delivered(project, fake, first), 40)
     second = fake.add_card(project.cfg.backlog, "warm seat")
-    assert wait_for(lambda: (state(project).delivery or {}).get("label_set"), 30)
-    assert agent_inputs(log) == [messages.PROMPT, "/new", "/new"]
-    assert any("did not take the new-conversation command `/new` twice" in text
-               for text in fake.card_comments(second["id"]))
+    assert wait_for(lambda: len(events(project, "signal_received", kind="done")) == 2, 40)
+    assert agent_inputs(log) == [messages.PROMPT, "/new", messages.PROMPT]
+    assert any(entry["event"] == "new_dialog_answer" for entry in agent_events(log)) != drop
+    assert not events(project, "write_unconfirmed") and not events(project, "delivery_failed")
+    assert project.cfg.label_error not in fake.state["cards"][second["id"]]["idLabels"]
 
 
 def test_stop_while_awaiting_prompt_keeps_task_and_claim(chain):

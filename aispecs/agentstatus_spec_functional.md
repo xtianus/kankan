@@ -11,7 +11,7 @@ kankan decides when it may type into an agent's session, and whether the agent t
 Some agents state their own condition while they run. Codex 0.173 does: it reports, through its terminal output, when it is idle, when it is working on a turn, when a turn is done and when it exits ([technical §1](agentstatus_spec_technical.md#1-observed-agent-behaviour)). This feature lets kankan use such statements, which it calls the agent's **status channel**:
 
 1. kankan types the first text into an agent that has just started only after the agent has said it is ready, never on a screen that only looks ready ([§3](#3-first-write-after-a-start));
-2. kankan checks that each text it sends to start a turn or a new conversation was taken, sends it again once when it was not, and puts `Error` on the card when it still was not, at once instead of after the inactivity time ([§4](#4-confirmed-delivery));
+2. kankan checks that each text it sends to start a turn (and a new conversation, for an agent type that states one) was taken, sends it again once when it was not, and puts `Error` on the card when it still was not, at once instead of after the inactivity time ([§4](#4-confirmed-delivery));
 3. an agent started or restarted for a task is not sent the new-conversation command, which has nothing to clear ([§5](#5-no-new-conversation-command-after-a-start));
 4. the approach is general: an agent type declares its status channel in its adapter, and other agent types use the same rules once they offer one ([§6](#6-agent-types));
 5. without a usable status channel, kankan no longer mistakes Codex's loading splash for a ready agent ([§3.1](#31-without-a-status-channel)).
@@ -21,7 +21,7 @@ Some agents state their own condition while they run. Codex 0.173 does: it repor
 - **Status channel:** a way in which an agent states its own condition to kankan, as opposed to kankan's reading of the agent's screen. Each agent type has at most one; Codex has one, Claude Code currently has none ([§6](#6-agent-types)).
 - **Status:** what the channel last said, reduced to one of three: **ready** (the agent accepts input), **busy** (the agent works on a turn), **exited** (the agent is closing).
 - **Listening:** kankan reads the status channel only during short periods around its own actions: from an agent's start until the agent is ready, and from each confirmed write until it is confirmed or the time for it runs out. Outside them it does not listen ([technical §3](agentstatus_spec_technical.md#3-why-kankan-listens-only-briefly)).
-- **Confirmed write:** a text kankan sends to start a turn or a new conversation: the new-conversation command, the task prompt, the prompt of a Q&A turn. Answers to known dialogs and the trust window, the exit command, answers forwarded after `ask` and texts queued while the agent works are not confirmed writes (forwarded answers may become confirmed writes later, [technical §7](agentstatus_spec_technical.md#7-later-uses)).
+- **Confirmed write:** a text kankan sends to start a turn or a new conversation: the task prompt, the prompt of a Q&A turn, and the new-conversation command for an agent type whose channel states that a new conversation started (Codex's does not, [§4](#4-confirmed-delivery)). Answers to known dialogs and the trust window, the exit command, answers forwarded after `ask` and texts queued while the agent works are not confirmed writes (forwarded answers may become confirmed writes later, [technical §7](agentstatus_spec_technical.md#7-later-uses)).
 - **Silent channel:** an agent whose type declares a status channel but which says nothing while it starts (for example an older version of the agent).
 
 ## 3. First write after a start
@@ -44,8 +44,10 @@ For an agent whose type has a status channel that is not silent, each confirmed 
 
 | Write | Taken when the channel says, after the write | Time allowed (default) |
 |---|---|---|
-| New-conversation command | busy, then ready (the new conversation started) | 15 seconds |
+| New-conversation command | only for an agent type that states a new conversation; Codex does not | 15 seconds |
 | Task prompt, Q&A turn prompt | busy | 15 seconds |
+
+Codex's channel says nothing reliable about `/new`: starting a new conversation leaves the agent idle, and Codex states only changes of its condition, so a `/new` it took is often followed by no statement at all ([technical §1.1](agentstatus_spec_technical.md#11-codex-01730)). Waiting for one would put `Error` on cards whose agent is fine, which happened on 2026-12-04 with Codex 0.174.0 (card `ta7bhbgv`, seat `codex-1`). kankan therefore sends `/new` as it does without a status channel: it answers the location dialog that follows and sends the task prompt on the next ready screen. The prompt itself is confirmed, so a prompt lost to that dialog is sent again; a `/new` that Codex ignores goes unnoticed, and the task then runs in the previous conversation.
 
 A write also counts as taken when, within the same time, the screen shows the agent working or the agent sends a kankan command for the task (`kankan task`, `note`, a signal), so a status kankan missed never makes it send a prompt twice.
 
@@ -115,11 +117,11 @@ Once implemented, this feature changes chapters of the main pair as follows; unt
 2. The same with a status channel that says ready, busy for one second, ready: the prompt is sent after the second ready and the settle time, never during the busy second.
 3. An agent that drops the first task prompt: kankan sends it again once; the agent works; the audit log has `write_unconfirmed`; no `Error`.
 4. An agent that drops every prompt: the card gets `Error` with the comment of [§4](#4-confirmed-delivery) about 30 seconds after the first prompt, not after the inactivity time; typing the prompt in the session removes the `Error` with the "took the task" comment; removing the `Error` instead makes kankan try twice again.
-5. A new-conversation command not followed by a new conversation (busy then ready): sent again once, then `Error` naming the command.
+5. Codex ignoring `/new` on a seat that ran a task: no `Error`, nothing is sent again; the task prompt follows, is confirmed and the task runs.
 6. A Codex version without a status channel (the fake agent with the channel off): after the silent time the audit log has `status_channel_silent`, the task is delivered as today, and `kankan status` shows `status: silent`.
 7. Claude Code seat: unchanged behaviour, except that a task right after the start gets no `/clear`.
 8. A Q&A agent opened for a card, and a follow-up turn of a warm agent: the first prompt follows [§3](#3-first-write-after-a-start) and [§5](#5-no-new-conversation-command-after-a-start); each turn prompt is confirmed as in [§4](#4-confirmed-delivery).
-9. A known dialog appearing right after `/new` (Codex's new-conversation location dialog): answered as today; the new conversation is confirmed after the answer and the prompt follows.
+9. A known dialog appearing right after `/new` (Codex's new-conversation location dialog), followed by no status: answered as today; the prompt follows on the next ready screen and is confirmed; the audit log has no `write_unconfirmed`.
 10. The adapter override disabling Codex's status channel: behaviour as today, plus [§3.1](#31-without-a-status-channel) and [§5](#5-no-new-conversation-command-after-a-start); the splash of test 1 is not taken for a ready screen.
 11. A channel that misses the `busy` of a prompt the agent did take (the fake agent works without stating it): the screen shows it working, the write counts as taken, the prompt is not sent again and no `Error` is set.
 12. A channel stating an unknown value: the audit log has `status_value_unknown` and `status_channel_silent`; the rest follows test 6.

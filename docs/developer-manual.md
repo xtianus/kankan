@@ -32,6 +32,35 @@ The fake agent's Codex scenarios can set `status: true` to emit OSC 7501 for `id
 
 Status-channel tests can shorten the adapter's `settle_seconds`, `confirm_seconds` and `silent_seconds` in the project override. Use a private tmux server for pipe lifecycle assertions.
 
+### 2.1 Status channel (OSC 7501): what it can and cannot tell
+
+Codex writes `ESC ] 7501 ; state=<value>:app=codex BEL` to its terminal whenever its own condition changes (`idle`, `working`, `blocked`, `done`, `clear`). The launcher reads these sequences only during short listening periods around its own actions ([agentstatus technical §3](../aispecs/agentstatus_spec_technical.md#3-why-kankan-listens-only-briefly)). Two properties decide where the channel helps:
+
+- **It comes from the agent, not from its layout.** A screen pattern can match a screen that only looks right, such as Codex's loading splash, and breaks when the wording changes. A status is Codex's own statement.
+- **It states changes only.** A write that leaves the agent in the same condition is followed by nothing, so silence cannot be told apart from a lost write. kankan treats silence as "not confirmed yet", never as success.
+
+Where it is effective:
+
+| Use | Why it works | Compared with the screen |
+|---|---|---|
+| First write after a start | The first `idle` arrives only when the real interface is up, 2.75 to 3.5 s after the start | The splash shows the same composer and hint as a ready screen and drops input |
+| Confirming a task or Q&A prompt | An idle agent always becomes `working`, within about 15 ms of the Enter | The screen is polled, so a short turn can be missed, and the working patterns are interface wording that can change |
+
+Where it is not effective:
+
+| Use | Why it fails | What kankan does instead |
+|---|---|---|
+| Confirming `/new` | A new conversation is no change of condition: the agent is idle before and after. 0.174 states `idle` after `/new` when the previous condition was `done`, and nothing after the location dialog or for a second `/new` | Sends `/new` unconfirmed and confirms the prompt that follows; a `/new` that Codex ignores goes unnoticed |
+| Telling an exit from the trust window's answer | Answering Codex's trust window states `state=clear:id=startup/trust`, which kankan reads as `exited` like a real exit | Nothing acts on `exited`: the start gate waits for a settled `ready` as the last event, which follows |
+| Anything outside a listening period | kankan does not keep the pane pipe open | The screen classification |
+| Claude Code | tmux does not answer its probe for the capability, so it writes no sequence | The screen classification |
+
+Rules for a new confirmation sequence in an adapter's `status.confirm`:
+
+1. Declare a sequence only for a write that changes the agent's condition from any condition kankan may send it in. The retry is sent to an agent that may have taken the first attempt, so it must change the condition too.
+2. Build the sequence from the transition the write itself causes, not from other statuses observed after it. Codex 0.173 stated `working` then `idle` after the `/new` dialog for an unknown reason, and 0.174 does not. The sequence `busy, ready` built on it made every `/new` on a running Codex fail and put `Error` on the card.
+3. After an update of the agent, compare its sequences in a scratch tmux session with `tmux pipe-pane` before trusting the declared ones. Do not change sequences in `tests/fakes/fake_agent.py` without that check: the fake agent passes whatever was observed, and it hid this failure.
+
 ## 3. Live Trello test board
 
 The `trello_live` tests (`tests/live/`) create, move and delete lists, cards and labels on a real board ([spec §18.2](../aispecs/spec_technical.md#182-test-board)). Use a **dedicated** board: never point them at a board with real work.
