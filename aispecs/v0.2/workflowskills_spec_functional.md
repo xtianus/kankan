@@ -53,9 +53,9 @@ The analysis skill tells the analyst to:
 ### 3.3 `kankan-implementation`
 
 The implementation skill tells the implementer to:
-1. for a task card, implement from the plan committed on the card branch; when the card has review reports, fix what the highest-numbered `review_<n>.md` says, judging each point; when the newest kankan comment is a test failure, fix its cause;
+1. for a task card, implement from the plan committed on the card branch; when the card has review reports, fix what the highest-numbered `review_<n>.md` says, judging each point, and comment the outcome of that review ([§4.1](#41-review-outcomes)); when the newest kankan comment is a test failure, fix its cause;
 2. before implementing a card for the first time, revise the plan against the current integration branch to check it is still sound, commit the revision, and keep the plan's `## Affected files` list true whenever the implementation touches other files;
-3. run team review on its changes ([§4](#4-team-review)) before finishing, then commit, run the tests (unless documentation only) and `kankan done`;
+3. run team review on its changes ([§4](#4-team-review)) and comment its outcome ([§4.1](#41-review-outcomes)) before finishing, then commit, run the tests (unless documentation only) and `kankan done`;
 4. for a merge-request card, follow its description ([workflow §9.6](workflow_spec_functional.md#96-merge-requests));
 5. for a question card: answer the newest unanswered user input (the description on the first turn) with `kankan answer --turn <turn> --file <path>`, writing the file outside the checkout; read only, never commit, create branches or change the checkout; leave the checkout clean; when the user asks for a code change or removed the `question` label, `kankan handoff --turn <turn> --file <path>` with a self-contained summary; when the user asks for a non-code file, write it, commit it on the card branch and `kankan done`; ask for confirmation in an answer when a request is ambiguous; on `HOLD` or a suspension request, `kankan yield`.
 
@@ -65,7 +65,7 @@ The review skill tells the reviewer to:
 1. read the card's specification files, the plan, the comment thread (including answered blocks) and earlier review reports, then the differences from the integration branch (`git diff <integration>...HEAD`, `git log <integration>..HEAD`);
 2. judge the implementation against the card's specification and the technical specification: correctness, missing parts, tests, security; the description's actions were the implementer's task and are never carried out again;
 3. change nothing on the branch and not use team review;
-4. with no problems, `kankan done`; with problems, write a self-contained report (each problem with its place, why it is a problem and what to change, most severe first) and run `kankan changes --file <path>`.
+4. with no problems, `kankan done`; with problems, write a self-contained report (each problem numbered, with its place, why it is a problem and what to change, most severe first, one objection per numbered problem so that they can be counted) and run `kankan changes --file <path>`; the reviewer writes no header naming itself: kankan adds it ([workflow §6.6](workflow_spec_functional.md#66-review)).
 
 ### 3.5 `kankan-integration`
 
@@ -84,9 +84,18 @@ Analysts and implementers ask the **other harnesses** for a review of what they 
 
 **Teammates.** The teammates are the harnesses with a tick on the `Team Review Agents` card ([agents §4](workflowagents_spec_functional.md#4-phase-setting-cards)), each with the ticked family and effort, whether or not the harness serves a phase. The calling agent **never asks its own harness**, even when it is ticked. A teammate whose harness is not installed is skipped with a note. When no teammate remains, the step is skipped and the agent says so with `kankan note`.
 
-**Asking.** Team review follows the shape of the user's existing advisor skill (`xtian-codex-advisor`, which runs one Codex model one-shot as a read-only second opinion), extended to every teammate at once. The agent runs each teammate's harness **one-shot and non-interactively**, all of them **in parallel**, in its own worktree, in an **ephemeral** session, with the harness's **read-only** sandbox where it has one and a prompt that forbids changing files or running commands with side effects (the agent checks afterwards that its worktree is unchanged and discards what a teammate changed), with the teammate's model and effort. The request is **focused**: the agent does not paste large files, since the teammate runs in the same directory and reads what it needs; it gives each a **curated context**: the card's specification (description, or handoff summary), what is to be reviewed (the file paths, or the diff command), the related files worth reading, and what to look for (gaps, contradictions, errors, missing tests, security problems), asking for a list of findings with severity, place and suggested change. `kankan teamreview [--file <prompt>]` prints for each teammate the exact command line to run, with model and effort, so the agent does not have to know each harness's options. A teammate that fails or does not answer within `teamreview_timeout_minutes` (default 15) is skipped with a note. One round per document.
+**Asking.** Team review follows the shape of the user's existing advisor skill (`xtian-codex-advisor`, which runs one Codex model one-shot as a read-only second opinion), extended to every teammate at once. The agent runs each teammate's harness **one-shot and non-interactively**, all of them **in parallel**, in its own worktree, in an **ephemeral** session, with the harness's **read-only** sandbox where it has one and a prompt that forbids changing files or running commands with side effects (the agent checks afterwards that its worktree is unchanged and discards what a teammate changed), with the teammate's model and effort. The request is **focused**: the agent does not paste large files, since the teammate runs in the same directory and reads what it needs; it gives each a **curated context**: the card's specification (description, or handoff summary), what is to be reviewed (the file paths, or the diff command), the related files worth reading, and what to look for (gaps, contradictions, errors, missing tests, security problems), asking for a list of findings with severity, place and suggested change. `kankan teamreview [--file <prompt>]` prints for each teammate its agent type and the exact command line to run, with model and effort, so the agent does not have to know each harness's options. A teammate that fails or does not answer within `teamreview_timeout_minutes` (default 15) is skipped with a note. One round per document.
 
-**Judging the findings.** The findings are not a source of truth: the agent checks each one for correctness and soundness against the code and the specification. Each correct finding passes a **cost/benefit screen**: a fix whose cost is too high for its benefit is not applied but logged. **Security findings** are judged with extra care, since their severity may be overstated or understated: when the agent cannot settle whether a risk is acceptable, it asks the user with `kankan ask`. The agent records the outcome with one `kankan note`: per teammate, the findings applied, rejected (with the reason) and logged without a fix.
+**Judging the findings.** The findings are not a source of truth: the agent checks each one for correctness and soundness against the code and the specification. Each correct finding passes a **cost/benefit screen**: a fix whose cost is too high for its benefit is not applied but logged. **Security findings** are judged with extra care, since their severity may be overstated or understated: when the agent cannot settle whether a risk is acceptable, it asks the user with `kankan ask`. The agent records the outcome with one `kankan note`: per teammate, the line of [§4.1](#41-review-outcomes), then the findings applied, rejected (with the reason) and logged without a fix.
+
+### 4.1 Review outcomes
+
+An implementer comments the outcome of every review it judges, so that the user can see how each reviewer performs: each teammate's review of its changes, and each review report it fixes. The analyst's team review note carries the same lines, since the `kankan-teamreview` skill is the same in both phases. One line per review, at the start of the comment:
+
+- a review report: `Review outcome: review_<n>.md by <agent type>: <total> objections, <invalid> not valid`, the type read from the report's header ([workflow §6.6](workflow_spec_functional.md#66-review)); posted with `kankan note` once the implementer has judged every point, before `done`; the third report of a cycle goes to `Integration` unjudged ([workflow §6.6](workflow_spec_functional.md#66-review)) and has no outcome comment;
+- team review: `Team review outcome:` followed by one line per teammate asked, `<agent type>: <total> objections, <invalid> not valid`, or `<agent type>: no answer` for a teammate that failed or did not answer in time; the team review note of [§4](#4-team-review).
+
+The **agent type** is the reviewer's `<harness>-<family>-<effort>` ([agents §3](workflowagents_spec_functional.md#3-agent-types)): the teammate's type as `kankan teamreview` prints it, or the type in the report's header. A report without a valid header (attached before this rule, or edited by hand) is named `unknown`. **Objections** are the points the review raised: the numbered problems of a report, the findings of a teammate; a point raising several problems counts once. An objection is **not valid** when the implementer judged it wrong or unsound against the code and the specification and did not act on it; a correct objection not applied because its cost is too high for its benefit, or already settled by a board member's answer to a block, is valid. After the counts the comment lists the objections judged not valid, each with the reason.
 
 ## 5. Agent commands
 
@@ -106,9 +115,9 @@ Agent commands act only on the agent's current task; they identify the instance 
 | `answer --turn <t> (--file <path> \| "<text>")` | implementation, question cards | posts the answer; the instance waits for the user |
 | `handoff --turn <t> (--file <path> \| "<summary>")` | implementation, question cards | posts the summary, moves the card to the bottom of `Analysis` as a task |
 | `done` | implementation | card to `Review` (or `Integration` with `Skip review`); on a question card, after committing a file, the card becomes a task |
-| `changes --file <path>` | review | attaches `review_<n>.md`, card to `Implementation` (or to `Integration` after the third report) |
+| `changes --file <path>` | review | attaches `review_<n>.md`, beginning with kankan's header naming the reviewer's agent type, card to `Implementation` (or to `Integration` after the third report) |
 | `done` | review | card to `Integration` |
-| `teamreview [--file <prompt>]` | analysis, implementation | prints the teammates and their command lines ([§4](#4-team-review)) |
+| `teamreview [--file <prompt>]` | analysis, implementation | prints the teammates, their agent types and their command lines ([§4](#4-team-review)) |
 | `sync` | integration (and implementation for merge requests) | merges the card's integration branch into the card branch |
 | `verify --tested <hash>` | integration | runs the test command at `<hash>`; a failure is a test failure |
 | `integrate --tested <hash>` | integration | merges into the card's integration branch ([workflow §9.1](workflow_spec_functional.md#91-steps-and-guarantees)) |
@@ -130,7 +139,7 @@ A command outside its phases answers `usage_error`. `done` checks the Git side a
 | `desc`, `card_instructions`, `card_instructions_error` | [workflow §11.3](workflow_spec_functional.md#113-delivery) |
 | `checklist` | the `kankan` checklist items and whether each is ticked |
 | `files` | the card's specification files and plan, with paths, when they exist |
-| `reviews` | the attached `review_<n>.md` reports, with local paths, newest last |
+| `reviews` | the attached `review_<n>.md` reports, with local paths and the reviewer's agent type read from each header (`unknown` without one), newest last |
 | `test_failures`, `review_cycle` | the counters of the current cycle |
 | `implementer_type` | the agent type of the implementer label, or `null` |
 | `handoff` | the latest handoff summary, or `null` |
@@ -231,6 +240,7 @@ The user manual gains an advanced section "Customising the agents' skills" that 
 10. Attachments: files downloaded once and shared across phases; a file larger than the limit is `too_large`; a non-member's attachment is `not_member`; a file whose URL points elsewhere is `unexpected_url` and gets no credential; a removed attachment loses its local copy.
 11. A documentation-only branch: `task` says `docs_only: true` and the integrator integrates without running the tests.
 12. A card labelled `integration:26-cmsfix`: `task` gives `integration_branch: 26-cmsfix` and an `integration_context` with the base, the cards integrated and the changed files, specification files marked; an unlabelled card gets `integration_context: null` and the default integration branch; `done` in implementation compares with `26-cmsfix`.
+13. Review outcomes: a Codex reviewer's report attached by `changes` begins with `# Review 1 by codex-gptsol-high (gptsol <version>)` even when the reviewer wrote its own title; `task` lists it with `codex-gptsol-high`; the Claude implementer fixing it comments `Review outcome: review_1.md by codex-gptsol-high: 4 objections, 1 not valid` and the rejected objection with its reason; its team review note begins with `Team review outcome:` and one line per teammate, `no answer` for one that timed out.
 
 ## 11. Out of scope
 
