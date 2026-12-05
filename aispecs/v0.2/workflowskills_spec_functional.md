@@ -56,7 +56,7 @@ The implementation skill tells the implementer to:
 1. for a task card, implement from the plan committed on the card branch; when the card has review reports, fix what the highest-numbered `review_<n>.md` says, judging each point; when the newest kankan comment is a test failure, fix its cause;
 2. before implementing a card for the first time, revise the plan against the current integration branch to check it is still sound, commit the revision, and keep the plan's `## Affected files` list true whenever the implementation touches other files;
 3. run team review on its changes ([§4](#4-team-review)) before finishing, then commit, run the tests (unless documentation only) and `kankan done`;
-4. for a merge-request card, follow its description ([workflow §9.6](workflow_spec_functional.md#96-merge-requests));
+4. for a merge-request card, follow its description ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)); for a plain merge, skip `kankan-teamreview` and finish with `kankan done --skip-review` after the usual commit and test steps;
 5. for a question card: answer the newest unanswered user input (the description on the first turn) with `kankan answer --turn <turn> --file <path>`, writing the file outside the checkout; read only, never commit, create branches or change the checkout; leave the checkout clean; when the user asks for a code change or removed the `question` label, `kankan handoff --turn <turn> --file <path>` with a self-contained summary; when the user asks for a non-code file, write it, commit it on the card branch and `kankan done`; ask for confirmation in an answer when a request is ambiguous; on `HOLD` or a suspension request, `kankan yield`.
 
 ### 3.4 `kankan-review`
@@ -80,7 +80,7 @@ The integration skill tells the integrator to:
 
 Analysts and implementers ask the **other harnesses** for a review of what they just produced, within their own session, through the `kankan-teamreview` skill:
 - the analyst on its functional specification, then on its technical specification and plan together;
-- the implementer on its changes (the diff against the integration branch), before `done`.
+- the implementer on its changes (the diff against the integration branch), before `done`, except for a plain merge ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)).
 
 **Teammates.** The teammates are the harnesses with a tick on the `Team Review Agents` card ([agents §4](workflowagents_spec_functional.md#4-phase-setting-cards)), each with the ticked family and effort, whether or not the harness serves a phase. The calling agent **never asks its own harness**, even when it is ticked. A teammate whose harness is not installed is skipped with a note. When no teammate remains, the step is skipped and the agent says so with `kankan note`.
 
@@ -106,6 +106,7 @@ Agent commands act only on the agent's current task; they identify the instance 
 | `answer --turn <t> (--file <path> \| "<text>")` | implementation, question cards | posts the answer; the instance waits for the user |
 | `handoff --turn <t> (--file <path> \| "<summary>")` | implementation, question cards | posts the summary, moves the card to the bottom of `Analysis` as a task |
 | `done` | implementation | card to `Review` (or `Integration` with `Skip review`); on a question card, after committing a file, the card becomes a task |
+| `done --skip-review` | implementation, merge-request cards only | the implementer declares a plain merge; after the usual `done` checks, kankan ticks `Skip review` and sends the card directly to `Integration` ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)) |
 | `changes --file <path>` | review | attaches `review_<n>.md`, card to `Implementation` (or to `Integration` after the third report) |
 | `done` | review | card to `Integration` |
 | `teamreview [--file <prompt>]` | analysis, implementation | prints the teammates and their command lines ([§4](#4-team-review)) |
