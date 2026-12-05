@@ -1,4 +1,4 @@
-# Phase workflow (not implemented) — functional specification: skills and the agent interface
+# Phase workflow (not implemented) — functional specification: skills and what the agents do
 
 **Set.** Part of the phase workflow specification; the board, the phases and the cards are in [`workflow_spec_functional.md`](workflow_spec_functional.md), which lists the other files. This file describes the skills kankan gives to the agents, how a repository overrides or extends them, team review, and what the agents do, in the user's terms.
 
@@ -19,7 +19,7 @@ kankan decides **what** an agent does: which card, which phase, which step. The 
 
 **Delivery.** Each task's prompt names the phase skill (`Run the current kankan task (kankan-review skill).`), and the agent reads `kankan-workflow` and its phase skill at the start of every task. The skills an agent reads are the **effective skills** of the project: the default skill shipped with kankan, or the repository's override, followed by the repository's extension ([§7](#7-kankantune-overriding-and-extending-skills)). Since harnesses keep their skills per user, not per repository, kankan makes the effective skills available to each instance for its own project, so two projects with different `kankan.tune` folders never see each other's skills.
 
-**Commands.** `kankan skill install` links the default skills into each harness's skill folder (`~/.claude/skills`, `~/.codex/skills`), replacing stale links; it warns about real files in the way and replaces them only when the user insists. `doctor` performs the same repairs. `kankan skill show`, given a skill, prints the effective skill of the current project, with a first line saying whether it is the default, overridden or extended, and where the parts come from.
+**Commands.** `kankan skill install` links the default skills into each harness's skill folder (`~/.claude/skills`, `~/.codex/skills`), replacing stale links and warning about real files in the way. `doctor` performs the same repairs. `kankan skill show`, given a skill, prints the effective skill of the current project, with a first line saying whether it is the default, overridden or extended, and where the parts come from.
 
 ## 3. Skill contents
 

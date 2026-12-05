@@ -74,7 +74,7 @@ By default it only reports:
 - cards in `Done` without a matching merge (`Kankan-Card` trailer) in the card's own integration branch ([workflow §9.8](workflow_spec_functional.md#98-integration-branches-per-card)), except question cards, cards the user closed and control cards; a card of an `integration:` branch whose merge is not yet in the default integration branch is not reported;
 - dead instances, instances unavailable because of surviving processes;
 - unsatisfiable dependencies, several `??kankan-<shortLink>` branches for one card, `blocked-…` worktrees of cards no longer in `Blocked`;
-- `Answer needed` or `Error` labels older than a threshold, a failed push of an integration branch (default or `integration:`), an integration branch checked out, an `integration:` branch kankan created moved by something other than `integrate` or a reopen merge, an invalid binding, attachment directories of cards kankan no longer records.
+- `Answer needed` or `Error` labels older than a threshold, a failed push of an integration branch (default or `integration:`), an integration branch checked out, an `integration:` branch kankan created moved by something other than kankan's merges of cards or a reopen merge, an invalid binding, attachment directories of cards kankan no longer records.
 
 Asked to repair, and skipping cards a running instance holds, it repairs only the certain cases: deletes the records of integrated cards already in `Done` and of released cards confirmed archived, deleted or on another board (a card restored later is a new card; its branch stays), deletes unused or expired `Resume` labels, removes kankan's labels from cards in `Done`, removes kankan's title prefix from cards no live instance holds, deletes attachment directories of forgotten cards, and moves stranded cards (cards held by an instance of another clone or of no instance, and `Blocked` cards whose worktree is in another clone) to the top of `Analysis` with a comment saying their work was in another clone or lost. The instances repair the same cases on every cycle.
 
@@ -84,7 +84,7 @@ Recorded in the audit log:
 - `kankan release`, given a card and told to force it: releases the card from its instance; the card stays where it is;
 - `kankan instance recover`: [agents §7.5](workflowagents_spec_functional.md#75-kankan-instance-recover);
 - `kankan resolve`: [workflow §9.4](workflow_spec_functional.md#94-unresolvable-conflicts);
-- `kankan purge-remote`: deletes from `origin`, or from another remote the user names, kankan's internal refs published by mistake;
+- `kankan purge-remote`: deletes from a remote the user can name kankan's internal refs published by mistake;
 - `kankan claims`: the cards kankan records, with their phase, holder, age, card branch and integration branch.
 
 ## 6. Board reader
@@ -105,7 +105,7 @@ Brings a project back to the state before `kankan init`. It is irreversible, so 
 **Steps.**
 1. **Agents stopped:** with an instance, the dispatcher, a project tmux session or the autostart unit active, `destroy` refuses and says to run `kankan stop` first.
 2. **Inventory:** what will be deleted, removed and kept, with counts per list.
-3. **Work at risk:** for each worktree, uncommitted changes, an operation in progress (merge, rebase, cherry-pick), checked-out submodules, commits on a detached HEAD no branch reaches, and, for a worktree whose directory is gone, what its administrative directory still holds; and the snapshot of an interrupted `block`. Each finding is printed with commands to inspect, revert or keep it; the user must type **`discard uncommitted work`** to go on, or Ctrl-C. Ignored files are counted, not asked about.
+3. **Work at risk:** for each worktree, uncommitted changes, an operation in progress (merge, rebase, cherry-pick), checked-out submodules, commits on a detached HEAD no branch reaches, and, for a worktree whose directory is gone, what its administrative directory still holds; and the snapshot of an interrupted block. Each finding is printed with commands to inspect, revert or keep it; the user must type **`discard uncommitted work`** to go on, or Ctrl-C. Ignored files are counted, not asked about.
 4. **Confirmation:** the user types **`destroy <board name>`**, the title shown at the top of the board (kankan prints the board URL without its name part and never the name itself); compared exactly after trimming. When the board is not touched (another clone's, unreadable, no configuration), the phrase is **`remove local kankan state`**.
 5. Any wrong phrase, an empty answer, Ctrl-C or end of input cancels: "nothing changed", success.
 6. **Destruction**, each step printed: the board (each card read again just before deletion; one moved out of kankan's lists is skipped and reported; a card arriving meanwhile stops the run before the registry block is removed), the worktrees, then the refs, the hook and Git entries, the project state last.
@@ -145,6 +145,7 @@ Without a terminal, every needed phrase must be given on the command line, each 
 | Crash while posting an answer | Completed without duplicates. |
 | A question agent committed | `Error`; the commit is discarded when its next card starts. |
 
+## 9. Command reference
 
 ### 9.1 User commands
 

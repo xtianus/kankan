@@ -108,3 +108,11 @@ Each instance's launcher records the kankan it runs (version, package directory 
 
 1. `kankan up analysis=claude-opus55-high:2 impl=claude-opus55-medium:3,codex-gpt61sol-high:3 review=codex-gpt61sol-high:2 integration=claude-sonnet46-medium:1` creates the four phase cards
 
+
+## From functional §12
+
+15. Status channel: a Codex instance restarted for a task gets the prompt only after its ready statement, without `/new`; a prompt dropped twice sets `Error` within about 30 seconds.
+
+21. A warm Codex instance receives `/new`. With a location dialog followed by no status, kankan answers the dialog and sends the prompt on the next ready screen. With `/new` ignored, the prompt is delivered in the existing conversation. In both cases the prompt is confirmed and `/new` causes neither a retry nor `Error`.
+22. Codex startup with a trust window: after the answer, Codex sends `clear` and then ready. The launcher continues and sends the first prompt after the ready screen and the settle time.
+
