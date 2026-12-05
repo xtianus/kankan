@@ -33,8 +33,8 @@ kankan is meant to be an open source project: it holds no hard-wired reference t
 | Term | Meaning |
 |---|---|
 | **Harness** | An agent program kankan can drive: `claude` (Claude Code), `codex` (Codex CLI), or any harness added later through its adapter ([agents §2](workflowagents_spec_functional.md#2-harnesses-and-adapters)). |
-| **Model family** | A version-less model name a harness offers (`opus`, `sonnet`, `fable` for Claude Code; `gptsol`, `gptastra` for Codex). kankan uses the highest version of the family the harness offers. |
-| **Agent type** | Harness + model family + effort, written `<harness>-<family>-<effort>`, for example `claude-opus-medium` or `codex-gptsol-high` ([agents §3](workflowagents_spec_functional.md#3-agent-types)). |
+| **Model family** | A group of model versions offered by a harness, such as Claude Opus or GPT Sol. |
+| **Agent type** | Harness + versioned model + effort, written `<harness>-<family><version>-<effort>`, for example `claude-opus55-medium` or `codex-gpt61sol-high` ([agents §3](workflowagents_spec_functional.md#3-agent-types)). |
 | **Agent instance** | One agent of some type running in a tmux session for one phase, named `<phase>-<harness>-<n>` (e.g. `impl-claude-2`). Its state is `working`, `waitinguser`, `idle` or `stalled` ([agents §5](workflowagents_spec_functional.md#5-agent-instances)). |
 | **Phase** | A step of the workflow, and the board list holding the cards in that step: analysis, implementation, review, integration ([§5](#5-phases)). The phase keys are `analysis`, `impl`, `review`, `integration`. |
 | **Task card** | A card that asks for work producing a change to the repository. |
@@ -78,7 +78,7 @@ There are no per-agent lists: a card moves only between phase lists, and agents 
 | `Error` | kankan | Intervention needed: a failed protocol step, a failed agent command, an agent stopped without a signal, an invalid setting card, invalid agent headings, a version mismatch, and the other causes listed with them. |
 | `Resume YYYY-MM-DD hh:mm` | kankan | The instance holding the card is stopped by a usage limit until that time ([agents §5.4](workflowagents_spec_functional.md#54-stalled-instances)). Created and deleted by kankan. |
 | `integration:<branch>`, e.g. `integration:26-cmsfix` | user, or kankan for the merge requests it creates | The card integrates into `<branch>` instead of the default integration branch ([§9.8](#98-integration-branches-per-card)). |
-| Agent type labels, e.g. `claude-opus-medium` | kankan | The agent type that implemented the card; later fixes go to the same type ([§6.5](#65-implementation-and-the-implementer-label)). One colour per harness. |
+| Agent type labels, e.g. `claude-opus55-medium` | kankan | The agent type that implemented the card; later fixes go to the same type ([§6.5](#65-implementation-and-the-implementer-label)). One colour per harness. |
 
 kankan adds and removes labels **one at a time** and never rewrites a card's label list, so it never removes a `HOLD` the user just set. kankan records the cause of every label it sets on a card: an answer of the user removes only the label kankan's question or failure set on that card. kankan removes its own `Answer needed`, `Error` and `Resume` labels when their cause ends and when the card reaches `Done`; the agent type label stays. `Resume` labels unused by any card, or whose time passed more than an hour ago, are deleted from the board.
 
@@ -191,7 +191,7 @@ kankan reads this list from the plan committed on the card branch whenever it de
 
 An implementer takes the card where it is in `Implementation`, on the card branch, and works from the plan committed there. Before implementing a card for the first time, it revises the plan to check that it is still sound against the current integration branch (other cards, dependencies included, may have been integrated since the analysis), commits the revision and updates the affected files. When the card carries a review report ([§6.6](#66-review)) or a test failure ([§6.7](#67-integration)), the implementer fixes what the newest one says. It has its work reviewed by teammates ([skills §4](workflowskills_spec_functional.md#4-team-review)), commits, runs the tests (not for documentation-only changes, [skills §3.1](workflowskills_spec_functional.md#31-kankan-workflow)) and runs `kankan done`: the card goes to the bottom of `Review`, or of `Integration` when `Skip review` is ticked.
 
-**The implementer label.** When kankan gives a task card to an implementer for the first time, it adds the instance's agent type as a label (`claude-opus-medium`), coloured by harness. A card coming back to `Implementation` with such a label is given only to an instance of that type, and waits for one under the usual rules ([agents §6](workflowagents_spec_functional.md#6-capacity-and-dispatch)). When that type no longer serves the implementation phase (the user changed the `Implementation Agents` card or the phase's configuration), kankan removes the label when the card comes back, and the card is served by any implementer, as a new card, getting the new implementer's label. The label is never changed in any other case, even when it no longer names a running type. A user who removes the label frees the card for any type.
+**The implementer label.** When kankan gives a task card to an implementer for the first time, it adds the instance's agent type as a label (`claude-opus55-medium`), coloured by harness. A card coming back to `Implementation` with such a label is given only to an instance of that type, and waits for one under the usual rules ([agents §6](workflowagents_spec_functional.md#6-capacity-and-dispatch)). When that type no longer serves the implementation phase (the user changed the `Implementation Agents` card or the phase's configuration), kankan removes the label when the card comes back, and the card is served by any implementer, as a new card, getting the new implementer's label. The label is never changed in any other case, even when it no longer names a running type. A user who removes the label frees the card for any type.
 
 ### 6.6 Review
 
@@ -395,7 +395,7 @@ A card's description is its specification, the same for every agent. The user ca
 | `all` | every agent of the card | `## agent: all` |
 | `<phase>` | the agents of that phase | `## agent: review` |
 | `<harness>` | the agents of that harness, in any phase | `## agent: claude` |
-| `<harness>-<family>-<effort>` | the agents of that type, in any phase | `## agent: codex-gptsol-high` |
+| `<harness>-<family><version>-<effort>` | the agents of that type, in any phase | `## agent: codex-gpt61sol-high` |
 | `<phase>-<harness>` | the agents of that harness in that phase | `## agent: impl-claude` |
 
 Phases are `analysis`, `impl`, `review`, `integration`; `implementation` is accepted for `impl`. The earlier form `agent: <harness> <phase>` (for example `agent: claude review`) is still accepted and means `review-claude`; `agent: all <phase>` means `<phase>`. Other headings (`## Tests`) are ordinary text. A heading inside a fenced code block is never an agent heading; an unclosed code block runs to the end of the description.
@@ -519,7 +519,7 @@ A comment made before the expiry is answered by the same instance with its cache
 - Absolute precedence of the user's moves over kankan's ([§13.1](#131-cards-moved-by-the-user)).
 - Backends other than Trello (the requirements for them are listed in `kanban_requirements.md`).
 - Answers carrying files from a question agent, except a non-code file that turns the question into a task ([§7](#7-question-cards)).
-- Instructions per model version, instructions inherited from other cards, checking that agents followed card instructions.
+- Instruction targets that match a model version across efforts, instructions inherited from other cards, checking that agents followed card instructions.
 - Chains of integration branches (an `integration:` branch whose target is another `integration:` branch), deleting `integration:` branches, adopting a user's existing branch as an `integration:` branch (it is brought in with `merge-request --into`), and moving a started card to another integration branch.
 - A full diff in the integration context.
 
@@ -530,7 +530,7 @@ The card asking for this specification (`rmIOM21J`) was refined through three ro
 | Decision | Source |
 |---|---|
 | The set describes the whole of kankan, including every feature implemented on `kankan-agents`, in four files | Q1 |
-| Agent types are written `<harness>-<family>-<effort>` with `-`, not `+`; families are version-less (`gptsol`) | Q4, Q22 |
+| Agent types are written `<harness>-<family><version>-<effort>` with hyphens between the harness, compact versioned model and effort | Q4, Q22, amended by [Agent version](https://trello.com/c/rty9N7Vx/81-agent-version) |
 | The affected-files list ends the implementation plan, not the technical specification as the card says: the implementer revises the plan and keeps the list true | answer to Q36–Q37 (asked to choose) |
 | No `Orchestration` list and no orchestration agent or skill: kankan orders implementation by affected files and claim order, stores precedence off the board, never attaches cards | Q10, Q11, Q25, Q34 |
 | A card blocked frees its files: a later overlapping card does not wait for it | Q11 |
@@ -544,7 +544,7 @@ The card asking for this specification (`rmIOM21J`) was refined through three ro
 | Documentation-only changes need no test run, also in kankan's `verify` | Q15 |
 | A question becoming a code task is handed back to `Analysis`; a non-code file output stays with the same agent | Q12 |
 | The implementer label binds the exact type; it is removed only when the card comes back and the type no longer serves the phase | Q24 |
-| Card instruction targets add `<phase>`, `<harness>-<family>-<effort>` and `<phase>-<harness>` | Q18, Q29 |
+| Card instruction targets add `<phase>`, `<harness>-<family><version>-<effort>` and `<phase>-<harness>` | Q18, Q29 |
 | Boards carry a board version; `kankan migrate` converts them; `init` is unchanged | Q19, Q30 |
 | Merge-request cards enter `Implementation` without analysis and overlap nothing | Q37 |
 | An expired login stops only that harness (its instances stalled); the other harnesses go on, unlike the `agentlogin` feature's project-wide pause | Q36 |
