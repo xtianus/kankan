@@ -36,7 +36,7 @@ Two clones bound to the same board would let two agents take the same card. `ini
 
 ### 2.4 Project configuration
 
-The project configuration (in `<git common dir>/kankan/`, private to the clone) holds what is local or could run commands, never on the board: the board and list IDs, the `registry-id`, the default integration and user branches, the `integration:` branches kankan created (with the commit each was created from) and each card's integration branch, `test_command` and its timeout, `doc_globs`, `push_main` (publish the integration branch to `origin`), `spec_dir` and `plan_dir`, the agent configuration saved by `kankan up`, the poll settings, `attachment_max_bytes`, `screen_blocked_minutes`, `ready_settle_seconds`, `harness_ready_seconds`, `login_poll_minutes`, `login_attempt_minutes`, `alert_min_interval_minutes`, `teamreview_timeout_minutes`, and the inactivity time. The user manual's configuration reference lists the keys the user may edit and their defaults.
+The project configuration (in `<git common dir>/kankan/`, private to the clone) holds what is local or could run commands, never on the board: the board and list IDs, the `registry-id`, the default integration and user branches, the `integration:` branches kankan created (with the commit each was created from) and each card's integration branch, `test_command` and its timeout, `doc_globs`, `push_main` (publish the default and per-card integration branches to `origin`), `spec_dir` and `plan_dir`, the agent configuration saved by `kankan up`, the poll settings, `attachment_max_bytes`, `screen_blocked_minutes`, `ready_settle_seconds`, `harness_ready_seconds`, `login_poll_minutes`, `login_attempt_minutes`, `alert_min_interval_minutes`, `teamreview_timeout_minutes`, and the inactivity time. The user manual's configuration reference lists the keys the user may edit and their defaults.
 
 ## 3. Board version and `kankan migrate`
 
@@ -160,8 +160,8 @@ Without a terminal, every needed phrase must be given with `--confirm`, quoted a
 | `kankan stop [--graceful] [--yes]` | Stops every instance and the dispatcher, disables autostart. |
 | `kankan start` | Starts again what the last `stop` stopped. |
 | `kankan instance recover <instance> [--kill]` | Recovers a stuck instance. |
-| `kankan status` | The dispatcher's state; per phase: its types with their running model version and maximum, its instances (state, card, cache), the waiting cards with their reason (`hold`, `no_description`, `invalid_headings`, `integration_label`, `dependency`, `overlaps <shortLink>`, `type <type> busy`, `max reached`, `not verified`, `harness logged out`); the setting cards with their effective values and errors; the logged-out harnesses; the `integration:` branches with their commits ahead of and behind the default integration branch; the board version. |
-| `kankan claims` | The cards kankan records, with phase, holder, age and branch. |
+| `kankan status` | The dispatcher's state; per phase: its types with their running model version and maximum, its instances (state, card, cache), the waiting cards with their reason (`hold`, `no_description`, `invalid_headings`, `integration_label`, `dependency`, `overlaps <shortLink>`, `type <type> busy`, `max reached`, `not verified`, `harness logged out`); the setting cards with their effective values and errors; the logged-out harnesses; the `integration:` branches with their commits ahead of and behind the default integration branch and a warning for any checked-out integration branch; the board version. |
+| `kankan claims` | The cards kankan records, with phase, holder, age, card branch and integration branch. |
 | `kankan resolve <shortLink> [--done]` | Manual resolution of a blocked merge. |
 | `kankan reconcile [--fix]` | [§5.1](#51-kankan-reconcile---fix). |
 | `kankan doctor [--no-fix] [--offline]` | [§4](#4-kankan-doctor---no-fix---offline). |

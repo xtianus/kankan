@@ -360,6 +360,17 @@ The agents integrate into `kankan-agents`; only kankan moves it, so never check 
 
 If you want agents to integrate straight into `main`, answer `main` at `kankan init`; then keep `main` **not** checked out while they work, because kankan advances it directly.
 
+### Per-card integration branches in the phase workflow
+
+This feature is planned for the phase workflow. The current seat-based workflow uses the commands above.
+
+To keep a piece of work on its own branch, add `integration:<branch>` to each card before kankan creates its card branch. kankan creates a missing integration branch from the default integration branch (`kankan-agents` unless you configured another name). Unlabelled cards keep integrating into the default branch.
+
+- `kankan merge-request [<source>]` creates a card that merges the source into the default integration branch. The source defaults to your user branch. To bring work back from a per-card integration branch, run `kankan merge-request <branch>`.
+- `kankan merge-request [<source>] --into <branch>` creates a card labelled `integration:<branch>` that merges the source into `<branch>`. The source defaults to the default integration branch. kankan creates a missing target and refuses an existing target it did not create. If you started the work on your own branch, run `kankan merge-request <your-branch> --into <new-branch>` and use `integration:<new-branch>` on the follow-up cards.
+
+Both forms record the exact source commit when you make the request. `--remote` uses the source on `origin`, and `--bottom` queues the card at the bottom of `Implementation`. The `Integration <branch>` card in the `kankan` list also lets you request either direction of the merge between that branch and the default integration branch.
+
 ## 7. Diagnostics
 
 ```bash
@@ -700,7 +711,7 @@ In these commands `<type>` is `claude` or `codex`.
 
 ### Working with the agents
 
-**`kankan merge-request [<branch>] [--remote] [--bottom]`**: creates a card asking the agents to merge one of your branches into their integration branch ([section 6](#6-merging-agent-work)).
+**`kankan merge-request [<branch>] [--remote] [--bottom]`**: creates a card asking the agents to merge one of your branches into their integration branch ([section 6](#6-merging-agent-work)). The planned phase workflow adds [`--into <branch>`](#per-card-integration-branches-in-the-phase-workflow).
 - `<branch>`: your branch; default `user_branch` from the configuration (normally `main`).
 - `--remote`: take the branch from `origin`, fetched now (for work pushed from another clone).
 - `--bottom`: put the card at the bottom of `Backlog` instead of the top.
