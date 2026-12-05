@@ -109,12 +109,12 @@ Agents work through kankan: each step below is one the agent tells kankan about,
 | a block | implementation, review, integration | the card goes to `Blocked` ([workflow §9.4](workflow_spec_functional.md#94-unresolvable-conflicts)) |
 | giving the card back | all | the card stays where it is; the instance is released |
 | a question card | analysis | the card is classified as a question ([workflow §6.1](workflow_spec_functional.md#61-classification)) |
-| the functional specification | analysis | the committed file is attached, the checklist items added; the card waits for acceptance |
+| the functional specification | analysis | the committed file is attached, the `Functional spec accepted` item added; the card waits for acceptance |
 | the technical specification and the plan | analysis | both files are attached, the affected files commented; the card goes to the bottom of `Implementation` (or stays in `Analysis` while a dependency is unsatisfied) |
 | an answer | implementation, question cards | the answer is posted; the instance waits for the user |
 | a handoff | implementation, question cards | the summary is posted; the card goes to the bottom of `Analysis` as a task |
 | done | implementation, task and merge-request cards | the card goes to `Review` (or `Integration` with `Skip review`) |
-| done as a plain merge | implementation, merge-request cards only | kankan ticks `Skip review` and sends the card directly to `Integration` ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)) |
+| done as a plain merge | implementation, merge-request cards only | kankan sends the card directly to `Integration` (ticking `Skip review` when the card has it) ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)) |
 | a review report | review | attached as `review_<n>.md` with kankan's header naming the reviewer's agent type; the card goes to `Implementation` (or to `Integration` after the third report) |
 | done | review | the card goes to `Integration` |
 | team review | analysis, implementation | the outcome comment ([§4](#4-team-review)) |

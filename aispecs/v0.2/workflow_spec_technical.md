@@ -105,7 +105,7 @@ Without a merge in progress, `block` needs a clean worktree and moves the card t
 
 ## From functional §9.6
 
-`kankan merge-request [<source>] [--into <branch>] [--remote] [--bottom]` asks the agents to merge a snapshot of a branch into an integration branch. It creates a card at the top (or with `--bottom`, the bottom) of `Implementation`, labelled with no type and with `Skip review` unticked; it needs no analysis. The source is resolved to a commit at request time (the local branch, or with `--remote` or when only the remote has it, a fetch into `refs/remotes/origin/<source>` that never touches user branches), and the card's description names that commit. A source commit already in the target branch is refused ("nothing to merge").
+`kankan merge-request [<source>] [--into <branch>] [--remote] [--bottom]` asks the agents to merge a snapshot of a branch into an integration branch. It creates a card labelled with no type at the bottom of `Normalization` when the board uses it (on leaving it, the card goes to the top, or with `--bottom` the bottom, of `Implementation`), otherwise directly there; it needs no analysis. The source is resolved to a commit at request time (the local branch, or with `--remote` or when only the remote has it, a fetch into `refs/remotes/origin/<source>` that never touches user branches), and the card's description names that commit. A source commit already in the target branch is refused ("nothing to merge").
 
 | Form | Card title | Label | Source |
 |---|---|---|---|
@@ -116,7 +116,7 @@ The source must be a plain branch name that is not a card branch `??kankan-<shor
 
 so that `done` succeeds. The usual commit and test rules apply.
 
-For a plain merge, the implementer skips `kankan-teamreview` and finishes with `kankan done --skip-review`. kankan ticks `Skip review` on the card and sends it directly to the bottom of `Integration`. If the implementer resolves conflicts or makes additional edits, it runs team review and finishes with `kankan done`.
+For a plain merge, the implementer skips `kankan-teamreview` and finishes with `kankan done --skip-review`. kankan sends it directly to the bottom of `Integration`, ticking `Skip review` when the card has the item. If the implementer resolves conflicts or makes additional edits, it runs team review and finishes with `kankan done`.
 
 
 ## From functional §9.7
@@ -213,7 +213,7 @@ the reviewer changes nothing on the branch; `changes` attaches `review_1.md` and
 
 24. In each phase, a queued card has no prefix. Its title shows `👷 ` while a holder is working, `😴 ` while stalled, and `🟢 ` or `⚪ ` while waiting for the user, according to cache expiry. The expiry note ends every comment that makes an instance wait. Releasing the card removes the prefix. The dispatcher, recovery and `reconcile --fix` each remove a stale prefix when the card has no live holder. Manually removing the prefix leaves the holder's record intact and causes no error;
 
-A plain merge does not invoke `kankan-teamreview`; `done --skip-review` ticks `Skip review` and sends it straight to `Integration`,
+A plain merge does not invoke `kankan-teamreview`; `done --skip-review` sends it straight to `Integration`,
 
 and records it; the card branch is created from `26-cmsfix`; `sync`, `verify`, `integrate` use `26-cmsfix`; the merge lands on `26-cmsfix` and the default integration branch does not move; `task` says `integration_branch: 26-cmsfix`.
 

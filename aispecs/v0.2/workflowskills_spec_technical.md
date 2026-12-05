@@ -85,12 +85,12 @@ Agent commands act only on the agent's current task; they identify the instance 
 | `block "<reason>"` | implementation, review, integration | card to `Blocked` ([workflow §9.4](workflow_spec_functional.md#94-unresolvable-conflicts)) |
 | `yield` | all | gives the card back where it is; the instance is released |
 | `question` | analysis | classifies the card as a question ([workflow §6.1](workflow_spec_functional.md#61-classification)) |
-| `done --spec <path>` | analysis | attaches the committed functional specification, adds the checklist items, waits for acceptance |
+| `done --spec <path>` | analysis | attaches the committed functional specification, adds the `Functional spec accepted` item to the `User Commands` checklist, waits for acceptance |
 | `done --technical <path> --plan <path>` | analysis | attaches both files, reads the affected files from the plan, moves the card to the bottom of `Implementation` (or leaves it in `Analysis` while a dependency is unsatisfied) |
 | `answer --turn <t> (--file <path> \| "<text>")` | implementation, question cards | posts the answer; the instance waits for the user |
 | `handoff --turn <t> (--file <path> \| "<summary>")` | implementation, question cards | posts the summary, moves the card to the bottom of `Analysis` as a task |
 | `done` | implementation, task and merge-request cards | card to `Review` (or `Integration` with `Skip review`) |
-| `done --skip-review` | implementation, merge-request cards only | the implementer declares a plain merge; after the usual `done` checks, kankan ticks `Skip review` and sends the card directly to `Integration` ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)); on any other card kankan refuses it with `usage_error` and changes nothing |
+| `done --skip-review` | implementation, merge-request cards only | the implementer declares a plain merge; after the usual `done` checks, kankan sends the card directly (ticking `Skip review` when the card has it) to `Integration` ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)); on any other card kankan refuses it with `usage_error` and changes nothing |
 | `changes --file <path>` | review | attaches `review_<n>.md`, beginning with kankan's header naming the reviewer's agent type, card to `Implementation` (or to `Integration` after the third report) |
 | `done` | review | card to `Integration` |
 | `teamreview [--file <prompt>]` | analysis, implementation | prints the teammates, their agent types and their command lines ([§4](workflowskills_spec_functional.md#4-team-review)) |
@@ -113,7 +113,7 @@ A command outside its phases answers `usage_error`. `done` checks the Git side a
 | `step` | analysis only: `classify`, `functional` (write or revise the functional specification) or `technical` (accepted: write the technical specification and plan) |
 | `card_id`, `short`, `title`, `url` | the card (title without kankan's prefix) |
 | `desc`, `card_instructions`, `card_instructions_error` | [workflow §11.3](workflow_spec_functional.md#113-delivery) |
-| `checklist` | the `kankan` checklist items and whether each is ticked |
+| `checklist` | the items of the card's `Workflow` and `User Commands` checklists ([workflow §4.3](workflow_spec_functional.md#43-card-checklists)), each with its checklist and whether it is ticked |
 | `files` | the card's specification files and plan, with paths, when they exist |
 | `reviews` | the attached `review_<n>.md` reports, with local paths and the reviewer's agent type read from each header (`unknown` without one), newest last |
 | `test_failures`, `review_cycle` | the counters of the current cycle |
