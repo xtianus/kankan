@@ -191,6 +191,8 @@ kankan reads this list from the plan committed on the card branch whenever it de
 
 An implementer takes the card where it is in `Implementation`, on the card branch, and works from the plan committed there. Before implementing a card for the first time, it revises the plan to check that it is still sound against the current integration branch (other cards, dependencies included, may have been integrated since the analysis), commits the revision and updates the affected files. When the card carries a review report ([§6.6](#66-review)) or a test failure ([§6.7](#67-integration)), the implementer fixes what the newest one says. It has its work reviewed by teammates ([skills §4](workflowskills_spec_functional.md#4-team-review)), commits, runs the tests (not for documentation-only changes, [skills §3.1](workflowskills_spec_functional.md#31-kankan-workflow)) and runs `kankan done`: the card goes to the bottom of `Review`, or of `Integration` when `Skip review` is ticked.
 
+**Review outcomes.** The implementer reports the outcome of every review it judges in a comment ([skills §4.1](workflowskills_spec_functional.md#41-review-outcomes)): each teammate's review and each review report that sent the card back to `Implementation`. The comment names the reviewer's agent type and gives the number of objections the review made and how many of them the implementer judged not valid, so that the user can compare the reviewers over time.
+
 **The implementer label.** When kankan gives a task card to an implementer for the first time, it adds the instance's agent type as a label (`claude-opus55-medium`), coloured by harness. A card coming back to `Implementation` with such a label is given only to an instance of that type, and waits for one under the usual rules ([agents §6](workflowagents_spec_functional.md#6-capacity-and-dispatch)). When that type no longer serves the implementation phase (the user changed the `Implementation Agents` card or the phase's configuration), kankan removes the label when the card comes back, and the card is served by any implementer, as a new card, getting the new implementer's label. The label is never changed in any other case, even when it no longer names a running type. A user who removes the label frees the card for any type.
 
 ### 6.6 Review
@@ -199,8 +201,8 @@ A card arriving in `Review` with `Skip review` ticked is moved by kankan to the 
 
 The reviewer reads the card's specification files, the plan, the comment thread and the differences between the card branch and the integration branch, and judges the implementation against the card's specification. **It changes nothing on the branch.**
 - **No problems:** `kankan done`; the card goes to the bottom of `Integration`.
-- **Problems:** the reviewer writes a report and runs `kankan changes --file <report>`. kankan attaches it to the card as `review_<n>.md`, where `<n>` is one more than the highest review number attached (starting at 1), and moves the card to the top of `Implementation`, where the implementer of the label fixes what it says.
-- **Third report.** When the report is the third of the current cycle (`review_3.md` on a card never blocked), kankan attaches it, comments "kankan: the review cycle reached its maximum of 3 reports; the card goes to integration without further fixes", and moves the card to the bottom of `Integration`. The user can read the report and act on it with a new card.
+- **Problems:** the reviewer writes a report and runs `kankan changes --file <report>`. kankan attaches it to the card as `review_<n>.md`, where `<n>` is one more than the highest review number attached (starting at 1), beginning with a header line that names the reviewer's agent type and model version (`# Review 2 by codex-gpt62sol-high (GPT 6.2 Sol)`) above the reviewer's text, and moves the card to the top of `Implementation`, where the implementer of the label fixes what it says and comments the outcome of the review ([§6.5](#65-implementation-and-the-implementer-label)).
+- **Third report.** When the report is the third of the current cycle (`review_3.md` on a card never blocked), kankan attaches it, comments "kankan: the review cycle reached its maximum of 3 reports; the card goes to integration without further fixes", and moves the card to the bottom of `Integration`. The user can read the report and act on it with a new card; no implementer judges it, so it has no outcome comment.
 
 The reviewer does not use team review. The review counter counts the reports attached since the card last left `Blocked` by the user's hand ([§9.5](#95-blocked-cards)), or since the card's creation; the report numbers `<n>` keep growing across such a reset, so earlier reports are never overwritten, and the maximum of 3 applies to the reports of the current cycle.
 
@@ -461,7 +463,7 @@ The notifying comments are: questions (`ask`), errors, blocks, answers to questi
 
 ### 14.2 What kankan comments
 
-Every comment kankan writes starts with `kankan:` (or names the instance, for agent notes) and carries a marker so that a retried write never duplicates it. Among them: the claim of a card by an instance ("kankan: impl-claude-1 started implementing this card on branch `26kankan-Ab12Cd34`, with claude `opus 5.5`/`medium`"), notes of agents (`kankan note`), questions, answers, the moves of [§5](#5-phases) with their reason, test failures with their counter, review reports, the end of the review cycle, blocks, and the expiry note of [§14.4](#144-cards-waiting-for-the-user).
+Every comment kankan writes starts with `kankan:` (or names the instance, for agent notes) and carries a marker so that a retried write never duplicates it. Among them: the claim of a card by an instance ("kankan: impl-claude-1 started implementing this card on branch `26kankan-Ab12Cd34`, with claude `opus 5.5`/`medium`"), notes of agents (`kankan note`), questions, answers, the moves of [§5](#5-phases) with their reason, test failures with their counter, review reports, the outcomes of reviews ([§6.5](#65-implementation-and-the-implementer-label)), the end of the review cycle, blocks, and the expiry note of [§14.4](#144-cards-waiting-for-the-user).
 
 ### 14.3 Answers through comments
 
@@ -508,6 +510,7 @@ A comment made before the expiry is answered by the same instance with its cache
 31. Reopening: a new card labelled `integration:26-cmsfix` after its merge makes kankan merge the default integration branch into `26-cmsfix` with "Reopen `26-cmsfix`", the control card returns to the `kankan` list unticked, and the new card's context lists no card; after the user deletes `26-cmsfix`, a new labelled card creates it again.
 32. `kankan merge-request my-work --into 26-cms` creates `26-cms` and the card `Merge branch my-work into 26-cms` labelled `integration:26-cms`; `merge-request --into 26-cms` uses the default integration branch as the source; `merge-request --into my-work` refuses a branch kankan did not create; `merge-request 26-cms --into 26-other` refuses to chain two `integration:` branches; a question card labelled `integration:26-cms` is answered on a checkout of `26-cms`.
 33. A card of `26-cmsfix` in `Done` whose merge is in `26-cmsfix` but not in the default integration branch is not reported by `reconcile`; `HOLD` after its integration names `26-cmsfix` in the revert comment.
+34. Review outcomes: every `review_<n>.md` begins with `# Review <n> by <agent type> (<model display name>)` naming the reviewer that wrote it; the implementer fixing `review_1.md` comments `Review outcome: review_1.md by <type>: <total> objections, <invalid> not valid`, followed by the objections it judged not valid with the reason; its team review comment begins with `Team review outcome:` and one line `<agent type>: <total> objections, <invalid> not valid` per teammate that answered, `<agent type>: no answer` for one that failed or timed out; `review_3.md`, never fixed, gets the header but no outcome comment.
 
 ## 16. Out of scope
 
@@ -540,6 +543,8 @@ The card asking for this specification (`rmIOM21J`) was refined through three ro
 | `Question done` on every question card; its tick moves the card to `Done` | Q7, Q33 |
 | `waitinguser` instances are never closed to make room | Q7 |
 | The reviewer only reports (`review_<n>.md`) and never fixes; it does not use team review | Q13 |
+| Each review report begins with a header naming the reviewer's agent type; the implementer comments the outcome of each review it judges (reviewer type, objections, objections not valid), for team review and for review reports | card `4pHNGSDW` |
+| kankan writes the report's header, not the reviewer, so that it is always present and correct; the header also gives the model version; the analyst's team review note carries the same counts, since the skill is the same | default |
 | A test failure sends the card to `Implementation` with a counter; the third goes to `Blocked` | Q14, Q28 |
 | Documentation-only changes need no test run, also in kankan's `verify` | Q15 |
 | A question becoming a code task is handed back to `Analysis`; a non-code file output stays with the same agent | Q12 |
