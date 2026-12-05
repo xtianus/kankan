@@ -185,19 +185,35 @@ def test_codex_follow_up_is_forwarded_after_confirmed_retry(chain):
     assert {event["reason"] for event in audit(env, "status_period_closed")} >= {"ready", "confirmed"}
 
 
-def start_status_qa(env, steps, **scenario):
+def start_status_qa(env, steps, status=None, **scenario):
     atomic_write_json(env.project.paths.kankan_dir / "agents.json", {"codex": {"status": {
-        "settle_seconds": 0.2, "confirm_seconds": 1, "silent_seconds": 0.8,
+        "settle_seconds": 0.2, "confirm_seconds": 1, "silent_seconds": 0.8, **(status or {}),
     }}})
     _, log = start_qa_agent(env.tmux, env.project, "codex", scenario={"status": True, "steps": steps, **scenario},
                            tmp_path=env.tmp)
     return log
 
 
-def test_codex_closing_clear_retries_without_labelling_the_ended_card(chain):
+def test_codex_closing_clear_is_sent_once_without_confirmation(chain):
     env = chain
     card = env.fake.add_card(env.qa_list, "how", desc="how does it work?")
-    log = start_status_qa(env, [answer("first answer")], drop_new_conversation=True)
+    log = start_status_qa(env, [answer("first answer")])
+    assert wait_for(lambda: with_text(env, card, "first answer") and
+                    launcher_state(env.project, "codex-qa") == "qa_waiting", timeout=40)
+    env.fake.user_label(card["id"], env.project.cfg.label_hold)
+    assert wait_for(lambda: launcher_state(env.project, "codex-qa") == "idle" and
+                    agent_inputs(log).count("/new") == 1, timeout=15)
+    assert wait_for(lambda: any(entry["event"] == "new_dialog_answer" for entry in agent_events(log)), timeout=10)
+    assert labels_of(env, card) == [env.project.cfg.label_hold]
+    assert not audit(env, "write_unconfirmed") and not audit(env, "delivery_failed")
+
+
+def test_confirmed_closing_clear_retries_without_labelling_the_ended_card(chain):
+    """An adapter that declares a sequence for its new-conversation command (Codex's default declares none)."""
+    env = chain
+    card = env.fake.add_card(env.qa_list, "how", desc="how does it work?")
+    log = start_status_qa(env, [answer("first answer")], status={"confirm": {"new_conversation": ["busy", "ready"]}},
+                          drop_new_conversation=True)
     assert wait_for(lambda: with_text(env, card, "first answer") and
                     launcher_state(env.project, "codex-qa") == "qa_waiting", timeout=40)
     env.fake.user_label(card["id"], env.project.cfg.label_hold)

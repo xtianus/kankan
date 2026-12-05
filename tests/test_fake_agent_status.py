@@ -38,7 +38,8 @@ def test_codex_status_controls_prompt_delivery(tmp_path):
     assert output.count("• Working") == 2
 
 
-def test_codex_new_conversation_reports_status_after_dialog(tmp_path):
-    output = run_fake(tmp_path, {"status": True}, "/new\n\n/exit\n")
-    assert STATUS.findall(output) == ["idle", "idle", "working", "idle", "clear"]
-    assert output.index("Where should the new conversation run?") < output.index("state=working")
+def test_codex_new_conversation_states_only_changes(tmp_path):
+    """Codex 0.174: `/new` after a turn states idle, the dialog's answer nothing, a second `/new` nothing."""
+    output = run_fake(tmp_path, {"status": True, "steps": [{"sleep": 0}]}, "work\n/new\n\n/new\n\n/exit\n")
+    assert STATUS.findall(output) == ["idle", "working", "done", "idle", "clear"]
+    assert output.count("Where should the new conversation run?") == 2

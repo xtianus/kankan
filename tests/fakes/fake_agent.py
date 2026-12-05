@@ -13,6 +13,8 @@ is not a new-conversation command) consumes the next step:
 Top-level options include "start_screen" (instead of ready at startup), "status": true (Codex OSC),
 "splash": seconds (discard input while loading), "startup_blip": true or seconds (a startup busy period),
 "status_values": {"idle": "..."} (overrides OSC values), and "drop_new_conversation": true (ignore /new).
+With "status", Codex's trust window states blocked, then clear without app=codex once answered; a Codex `/new` states idle and nothing after the location dialog's answer, and a value equal to
+the last one stated is not written again (Codex 0.174).
 Commands run with the inherited environment (KANKAN_SEAT, KANKAN_SESSION...). In ``do`` argv items and in
 ``shell``, ``{turn}`` is replaced by the Q&A turn token found in the received prompt (``turn `<token>```) and
 ``{file}`` by a temporary file holding the step's ``text`` (Q&A answers).
@@ -107,8 +109,12 @@ def main() -> int:
             sys.stdout.write("\n")
         sys.stdout.flush()
 
+    last_status = [None]
+
     def emit_status(state):
-        if status_enabled:
+        # Like Codex, state only changes: the same value twice in a row is written once.
+        if status_enabled and state != last_status[0]:
+            last_status[0] = state
             value = status_values.get(state, state)
             sys.stdout.write(f"\x1b]7501;state={value}:app=codex\x07")
             sys.stdout.flush()
@@ -121,7 +127,13 @@ def main() -> int:
     log("start", type=agent_type, pid=os.getpid(), cwd=os.getcwd(), seat=os.environ.get("KANKAN_SEAT"), argv=sys.argv[1:])
     if scenario.get("trust"):
         show(screens["trust"])
+        if status_enabled and agent_type == "codex":  # Codex 0.174's trust window, observed in tmux
+            sys.stdout.write("\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/trust\x07")
+            sys.stdout.flush()
         line = sys.stdin.readline()
+        if status_enabled and agent_type == "codex":
+            sys.stdout.write("\x1b]7501;state=clear:id=startup/trust\x07")  # no app=codex, like the exit's clear
+            sys.stdout.flush()
         log("trust_answer", line=line)
     if scenario.get('startup_exit'):
         return int(scenario.get('startup_exit'))
@@ -162,7 +174,9 @@ def main() -> int:
                 show(screens["new"])
                 answer = sys.stdin.readline()
                 log("new_dialog_answer", line=answer.rstrip("\n"))
-                emit_status("working")
+                log("new_conversation")
+                show(screens["ready"])
+                continue  # Codex 0.174 states nothing after the dialog's answer
             log("new_conversation")
             show(screens["ready"])
             emit_status("idle")
