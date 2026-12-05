@@ -146,6 +146,18 @@ def test_failed_prompt_stays_claimed_and_can_recover(chain, recover):
         assert cause == ("inactivity" if recover == "existing_error" else None)
 
 
+def test_trust_window_clear_does_not_stop_the_start(chain):
+    """Codex 0.174 states `clear` (read as exited) when its trust window is answered, then idle: the start goes on."""
+    project, fake, tmux = chain
+    card = fake.add_card(project.cfg.backlog, "first start in an untrusted folder")
+    _, log = start_agent(tmux, project, agent_type="codex", scenario={"trust": True, "status": True,
+                                                                     "steps": [{"shell": DONE}]})
+    assert wait_for(lambda: delivered(project, fake, card), 40)
+    assert [entry["status"] for entry in events(project, "status_event")][:3] == ["busy", "exited", "ready"]
+    assert events(project, "status_period_closed", reason="ready")
+    assert agent_inputs(log) == [messages.PROMPT]
+
+
 @pytest.mark.parametrize("drop", [False, True])
 def test_new_conversation_is_not_confirmed_and_the_prompt_follows(chain, drop):
     """F§9 tests 5 and 9: Codex states nothing reliable after `/new`, so only the prompt is confirmed."""

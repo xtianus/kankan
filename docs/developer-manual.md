@@ -51,6 +51,7 @@ Where it is not effective:
 | Use | Why it fails | What kankan does instead |
 |---|---|---|
 | Confirming `/new` | A new conversation is no change of condition: the agent is idle before and after. 0.174 states `idle` after `/new` when the previous condition was `done`, and nothing after the location dialog or for a second `/new` | Sends `/new` unconfirmed and confirms the prompt that follows; a `/new` that Codex ignores goes unnoticed |
+| Telling an exit from the trust window's answer | Answering Codex's trust window states `state=clear:id=startup/trust`, which kankan reads as `exited` like a real exit | Nothing acts on `exited`: the start gate waits for a settled `ready` as the last event, which follows |
 | Anything outside a listening period | kankan does not keep the pane pipe open | The screen classification |
 | Claude Code | tmux does not answer its probe for the capability, so it writes no sequence | The screen classification |
 

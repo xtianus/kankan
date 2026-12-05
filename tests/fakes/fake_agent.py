@@ -13,7 +13,7 @@ is not a new-conversation command) consumes the next step:
 Top-level options include "start_screen" (instead of ready at startup), "status": true (Codex OSC),
 "splash": seconds (discard input while loading), "startup_blip": true or seconds (a startup busy period),
 "status_values": {"idle": "..."} (overrides OSC values), and "drop_new_conversation": true (ignore /new).
-With "status", a Codex `/new` states idle and nothing after the location dialog's answer, and a value equal to
+With "status", Codex's trust window states blocked, then clear without app=codex once answered; a Codex `/new` states idle and nothing after the location dialog's answer, and a value equal to
 the last one stated is not written again (Codex 0.174).
 Commands run with the inherited environment (KANKAN_SEAT, KANKAN_SESSION...). In ``do`` argv items and in
 ``shell``, ``{turn}`` is replaced by the Q&A turn token found in the received prompt (``turn `<token>```) and
@@ -127,7 +127,13 @@ def main() -> int:
     log("start", type=agent_type, pid=os.getpid(), cwd=os.getcwd(), seat=os.environ.get("KANKAN_SEAT"), argv=sys.argv[1:])
     if scenario.get("trust"):
         show(screens["trust"])
+        if status_enabled and agent_type == "codex":  # Codex 0.174's trust window, observed in tmux
+            sys.stdout.write("\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/trust\x07")
+            sys.stdout.flush()
         line = sys.stdin.readline()
+        if status_enabled and agent_type == "codex":
+            sys.stdout.write("\x1b]7501;state=clear:id=startup/trust\x07")  # no app=codex, like the exit's clear
+            sys.stdout.flush()
         log("trust_answer", line=line)
     if scenario.get('startup_exit'):
         return int(scenario.get('startup_exit'))
