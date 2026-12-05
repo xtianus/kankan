@@ -111,9 +111,9 @@ Their items:
 | `kankan` | `Update from <default integration branch>` | control cards | creates the merge-request card that brings the default integration branch into the control card's branch, then kankan unticks the item ([§9.8.5](#985-the-control-card)) |
 | `kankan` | `Merge into <default integration branch>` | control cards | creates the merge-request card that brings the control card's branch into the default integration branch, then kankan unticks the item |
 
-**A card without `Workflow`** has no custom workflow: it goes through every phase, and nothing can make it skip review. kankan never adds the `Workflow` checklist outside normalization: a card created directly in `Analysis`, or a merge-request card on a board without `Normalization`, goes without it. The user may add the checklist and its items by hand at any time, with the names above; kankan uses them whoever added them. An item added or ticked after the card passed the point where it counts is ignored (`Skip review` ticked once the card is in `Review` or later, for example).
+**A card without `Workflow`** has no custom workflow: it goes through every phase, and only a plain merge skips review ([§9.6](#96-merge-requests)). kankan never adds the `Workflow` checklist outside normalization: a card created directly in `Analysis`, or a merge-request card on a board without `Normalization`, goes without it. The user may add the checklist and its items by hand at any time, with the names above; kankan uses them whoever added them. An item added or ticked after the card passed the point where it counts is ignored (`Skip review` ticked once the card is in `Review` or later, for example).
 
-kankan adds an item only when the card does not already have it, unticked; the user may add the items before kankan does. kankan adds a missing checklist with the name above. An item counts only in its own checklist. A tick is acted on within one poll of the board ([ops §6](workflowops_spec_functional.md#6-board-reader)). The user's other checklists and items are ignored.
+kankan adds an item only when the card does not already have it, unticked unless stated otherwise ([§5.1](#51-normalization)); the user may add the items before kankan does. kankan adds a missing checklist with the name above. An item counts only in its own checklist. A tick is acted on within one poll of the board ([ops §6](workflowops_spec_functional.md#6-board-reader)). The user's other checklists and items are ignored.
 
 ### 4.4 The `kankan` list
 
@@ -180,7 +180,7 @@ The card is then **normalized**. Items the user ticked or added, and checklists 
 
 **A card removed from `HOLD` before it is normalized** (the user removed the label between kankan's steps) gets `HOLD` again: only a normalized card leaves on the removal of `HOLD`.
 
-**Using it or not.** The user chooses at `kankan init` whether to use normalization, and can change the choice by running `init` again ([ops §2.1](workflowops_spec_functional.md#21-kankan-init)). When it is not used, the board has no `Normalization` list and every card starts in `Analysis`. When it is used and the list is archived or deleted, no card is normalized until `doctor` restores it, and the other phases go on: it never stops the agents.
+**Using it or not.** The user chooses at `kankan init` whether to use normalization, and can change the choice by running `init` again ([ops §2.1](workflowops_spec_functional.md#21-kankan-init)). When it is not used, the board has no `Normalization` list: every card starts in `Analysis`, except merge-request cards, created in `Implementation`. When it is used and the list is archived or deleted, no card is normalized until `doctor` restores it, and the other phases go on: it never stops the agents.
 
 ## 6. Task cards
 
