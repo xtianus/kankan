@@ -10,12 +10,12 @@ There are no seats: the user does not create, start or remove individual agents.
 
 A **harness** is an agent program kankan drives: `claude` (Claude Code) and `codex` (Codex CLI) by default. Its **adapter**, shipped with kankan and overridable per user (`~/.config/kankan/agents.json`) and per project (`<git common dir>/kankan/agents.json`) only for the parts that change, defines:
 - the start command with its **full-access** arguments (agents run without permission prompts or sandbox, since they need Git, the network and Trello: `claude --dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox`); kankan refuses a command without them;
-- the login check command (exit 0 = logged in), the new-conversation command (`/clear`, `/new`), the exit command, the submit key;
+- how to check that the harness is logged in, start a new conversation (`/clear`, `/new`) and exit;
 - the **available model versions**, from the harness's catalog when it has one (for example Codex's model catalog) or the adapter's list otherwise, with each version's supported efforts and the arguments to select the model and effort ([§3](#3-agent-types));
 - how the expiry of the agent's prompt cache is known ([§5.3](#53-prompt-cache));
-- the screen indicators that tell kankan what the agent is doing ([§5.6](#56-the-agents-terminal)), the known dialogs with their automatic answer, and the agent's **status channel** when it has one.
+- how to recognize what the agent's screen shows ([§5.6](#56-the-agents-terminal)), and the known dialogs with their automatic answer.
 
-`kankan adapter check <instance>|<file> [--harness <harness>]` shows how kankan classifies an instance's screen (or a saved screen) and which indicator fired, and whether the harness has a status channel and the last status heard.
+`kankan adapter check`, given an instance or a saved screen, shows how kankan classifies the screen and why, and the last status the agent reported when its harness reports one.
 
 ## 3. Agent types
 
@@ -55,13 +55,13 @@ A card deleted, archived or moved out of the `kankan` list keeps the last valid 
 
 ### 4.4 Seeds and `kankan up`
 
-The type given to `kankan up` for a phase ([§7.1](#71-kankan-up)) is the **seed** of that harness on the phase card: `kankan up` creates the card when it is missing, with the seeds ticked, and adds the checklist of a harness newly assigned to the phase, ticked with its seed. A later `kankan up` naming another model version or effort for a harness ticks that item on the card (a change applied as in [§4.3](#43-when-a-change-applies)); a `kankan up` naming the type already ticked changes nothing. Between two `up`, the card is the source of truth: the type an instance runs is the ticked one, whatever `up` said. `kankan up teamreview=<type>,…` seeds the `Team Review Agents` card in the same way. When a phase card was invalid from the start, the seeds are in force and the card keeps `Error` until fixed.
+The type given to `kankan up` for a phase ([§7.1](#71-kankan-up)) is the **seed** of that harness on the phase card: `kankan up` creates the card when it is missing, with the seeds ticked, and adds the checklist of a harness newly assigned to the phase, ticked with its seed. A later `kankan up` naming another model version or effort for a harness ticks that item on the card (a change applied as in [§4.3](#43-when-a-change-applies)); a `kankan up` naming the type already ticked changes nothing. Between two `up`, the card is the source of truth: the type an instance runs is the ticked one, whatever `up` said. The teammates named to `kankan up` seed the `Team Review Agents` card in the same way. When a phase card was invalid from the start, the seeds are in force and the card keeps `Error` until fixed.
 
 kankan prints, whenever it creates or ticks a card, the values ticked and where they come from, and `kankan doctor` always prints the effective type of each harness per phase.
 
 ### 4.5 Model checks
 
-The harnesses are updated independently of kankan, so any combination can stop working. Before a combination is first used, after each new version of a harness, right after a change is applied, and in `doctor`, kankan checks it with a tiny one-shot request to that harness (about 2,500–2,800 tokens), run in an empty temporary directory with every option that keeps instruction files, memory, tools, plugins and settings out of it. A rejected combination gets `Error` on the setting card with the harness's message, and that harness takes no new card in that phase until the user ticks another item or the harness changes; the other harnesses and phases go on and `kankan status` says why cards wait. A check that does not finish is repeated after 10 minutes; until a check passes, the combination is shown as not verified and not used. Checks never delay `HOLD`, user moves or stop requests.
+The harnesses are updated independently of kankan, so any combination can stop working. Before a combination is first used, after each new version of a harness, right after a change is applied, and in `doctor`, kankan checks it with a tiny one-shot request to that harness (about 2,500–2,800 tokens), which reads none of the user's instruction files, memory, tools, plugins or settings. A rejected combination gets `Error` on the setting card with the harness's message, and that harness takes no new card in that phase until the user ticks another item or the harness changes; the other harnesses and phases go on and `kankan status` says why cards wait. A check that does not finish is repeated after 10 minutes; until a check passes, the combination is shown as not verified and not used. Checks never delay `HOLD`, user moves or stop requests.
 
 ### 4.6 Withdrawn combinations
 
@@ -82,7 +82,7 @@ An **instance** is one agent of one type running in a tmux session for one phase
 | State | Meaning |
 |---|---|
 | `working` | executing a task on a card: starting the agent for it, working, being asked to suspend, closing the task |
-| `waitinguser` | holding a card and waiting for the user: after `ask` or `fail`, after an answer to a question, while an analyst waits for the acceptance of a specification |
+| `waitinguser` | holding a card and waiting for the user: after a question or an error report, after an answer to a question, while an analyst waits for the acceptance of a specification |
 | `idle` | holding no card |
 | `stalled` | waiting for a usage limit to reset ([§5.4](#54-stalled-instances)) or for a login ([§8](#8-logged-out-agents-the-login-card)), with or without a card |
 
@@ -93,7 +93,7 @@ A `waitinguser` instance is **never closed to make room**: it stays until its ca
 ### 5.3 Prompt cache
 
 An agent's prompt cache is **warm** until its expiry time, then **cold**. kankan knows the expiry in one of two ways, per harness:
-- **exact:** the agent reports it. Claude Code reports its cache's expiry to its status line; kankan starts Claude Code with a status line of its own that records the expiry and then shows the user's own status line, so the pane looks as it would without kankan.
+- **exact:** the agent reports it, as Claude Code does; the user's own Claude Code status line is still shown.
 - **estimated:** the end of the agent's last turn plus a lifetime configured per harness (30 minutes for Codex; 60 minutes for a Claude Code that reported nothing).
 
 An instance whose agent restarts starts cold. The expiry is shown on the cards waiting for the user ([workflow §14.4](workflow_spec_functional.md#144-cards-waiting-for-the-user)).
@@ -108,7 +108,7 @@ A stop request pending for 30 minutes while an instance is stalled with a card m
 
 ### 5.5 Processes and recovery
 
-Each instance runs as a chain inside its tmux session: a **supervisor** that restarts the **launcher** if it dies, and the launcher, which starts the agent, observes its screen and drives its tasks. `kankan supervisor` and `kankan launcher` are internal commands hidden from help.
+Each instance runs inside its tmux session as a **launcher**, which starts the agent, watches its screen and gives it its tasks, kept alive by a **supervisor** that restarts the launcher if it dies.
 
 | Situation | Behaviour |
 |---|---|
@@ -118,28 +118,24 @@ Each instance runs as a chain inside its tmux session: a **supervisor** that res
 | The supervisor gives up (5 launcher failures in 10 minutes) | The instance stays stopped with its card until the next `kankan up` or `kankan start`; alert A3 ([§10](#10-alerts)). |
 | The dispatcher dies | Its own supervisor restarts it; meanwhile running instances go on, but no instance starts. When that supervisor gives up, alert A3 names the dispatcher and no instance starts until `kankan up`. |
 | Server reboot | Autostart, when enabled, runs `kankan up`; the dispatcher recovers the instances holding cards first. |
-| The agent is alive but stuck | No automatic recovery; `Error` for inactivity ([§5.6](#56-the-agents-terminal)); `kankan instance recover <instance> [--kill]`. |
-| A command started before a recovery | Refused with `not_owner`. |
+| The agent is alive but stuck | No automatic recovery; `Error` for inactivity ([§5.6](#56-the-agents-terminal)); `kankan instance recover`. |
+| A step the agent started before a recovery | Has no effect on the card. |
 
 After a recovery, an instance that held a card resumes it from the work left in its worktree (commits, staged and uncommitted changes) and from the comment thread. Recovery sets the title prefix of each card it takes up to its instance's state and removes kankan's prefix from cards that no live instance holds ([workflow §4.6](workflow_spec_functional.md#46-card-title-prefix)).
 
 ### 5.6 The agent's terminal
 
-kankan reads the instance's screen periodically, considering only its last lines (default 30), and classifies it with the adapter, in this order: known dialogs with an automatic answer; harness prompts ([§9](#9-harness-prompts)); usage limit; logged out; working; ready; anything else is **unrecognized**.
+kankan watches the instance's screen and tells, with the adapter, whether it shows a known dialog (which kankan answers), a harness prompt ([§9](#9-harness-prompts)), a usage limit, a logged-out agent, the agent working, or the agent ready; anything else is **unrecognized**.
 
-**Writes.** kankan types into the agent only on a ready screen, or to queue a message for after the agent's turn (a suspension request, a delivered comment), and never `Esc` or other interrupt keys. While a user attached to the session has typed recently, kankan's writes wait until the keyboard has been quiet for a few seconds. Multi-line texts arrive whole. Each task starts with the harness's new-conversation command and a one-line prompt naming the phase skill, for example `Run the current kankan task (kankan-implementation skill).`; an agent just started or restarted for a task gets the prompt without the new-conversation command, which would have nothing to clear.
+**Writes.** kankan types into the agent only on a ready screen, or to queue a message for after the agent's turn (a suspension request, a delivered comment), and never `Esc` or other interrupt keys. While a user attached to the session has typed recently, kankan's writes wait until the keyboard has been quiet for a few seconds. Each task starts with the harness's new-conversation command and a one-line prompt naming the phase skill, for example `Run the current kankan task (kankan-implementation skill).`; an agent just started or restarted for a task gets the prompt without the new-conversation command, which would have nothing to clear.
 
 **Trust window.** The harness's question whether to trust a folder is answered automatically only when the instance's worktree (symbolic links resolved) is under kankan's worktree root; otherwise kankan logs a warning and waits for the user.
 
-**Inactivity.** When a `working` instance's screen is ready without a kankan signal for the inactivity time (configurable, default 10 minutes), the card gets `Error` with "agent stopped without a signal"; on a question card the conversation goes on and the user's next comment wakes the agent.
+**Inactivity.** When a `working` instance's agent is ready without having told kankan that it finished or waits for the user, for the inactivity time (configurable, default 10 minutes), the card gets `Error` with "agent stopped without a signal"; on a question card the conversation goes on and the user's next comment wakes the agent.
 
-**Status channel at startup.** A harness such as Codex (0.173 and later) can report that it is ready, busy or exiting. Before the first write after a start, kankan waits for a ready screen and for the latest statement to be ready for the settle time (default 2 seconds). When Codex's trust window closes, its channel can briefly report `clear`, which kankan reads as `exited`. The launcher keeps waiting for the ready statement and applies the usual settle time when it arrives. A channel that reports an unknown value or stays quiet for 20 seconds after the first ready screen is **silent** until the next start. kankan then relies on the screen. For Codex this requires the real interface's hint line (`← for agents · ? for shortcuts`). `kankan status` shows the last status heard and its age, or `silent`.
+**Startup.** After an agent starts, kankan writes its first text only once the agent is really ready, relying on the agent's own status reports when its harness makes them (Codex does). `kankan status` shows the last status an agent reported and its age, or `silent` when its harness reports nothing usable.
 
-**Confirmed delivery.** With a usable status channel, kankan confirms task prompts and question turn prompts. A new-conversation command is confirmed only when its adapter declares a sequence of statuses that shows it was taken. Codex reports changes of condition, and `/new` can leave it idle, so the Codex adapter confirms prompts using `busy` and relies on the screen after `/new`. kankan answers the location dialog if it appears and sends the task prompt on the next ready screen. If Codex drops the prompt while the dialog is open, prompt confirmation can trigger a retry. If Codex ignores `/new`, the task runs in the previous conversation without a delivery error for the command.
-
-A confirmed write also counts as taken when, within the 15-second confirmation window, the screen shows the agent working or the agent runs a kankan command for the task. If the time runs out, kankan sends the text once more when the screen is ready. A second failure puts `Error` on the card with the last lines of the screen and instructions for manual delivery. kankan removes the delivery error when the agent starts working. Removing the label while the agent is idle gives kankan two more attempts.
-
-From the moment a task prompt is sent, the task counts as started even before confirmation. A stop, `HOLD` or a move then suspends it as a started task and cancels any retry. A stop arriving after the new-conversation command but before the prompt gives the card back as an unstarted task. On a question card kankan confirms the turn's prompt before commenting "forwarded to the agent". While a delivery awaits confirmation, the instance takes no other card and keeps its type.
+**Confirmed delivery.** kankan checks that the agent took each task prompt and each question turn. When it did not, kankan sends the text once more; a second failure puts `Error` on the card with the last lines of the screen and instructions for delivering it by hand. kankan removes that `Error` when the agent starts working; removing the label while the agent is idle gives kankan two more attempts. Once a task prompt is sent, a stop, `HOLD` or a move suspends the task as a started one. On a question card, kankan comments "forwarded to the agent" only once the turn was taken.
 
 **Unrecognized screens.** kankan never writes to an unrecognized screen by itself; [§5.7](#57-unrecognized-screens) says how the user learns about one and unblocks it.
 
@@ -168,9 +164,9 @@ The line about kankan's last write appears only when a write was sent less than 
 - kankan itself never sends `Esc` or other interrupt keys; a user's `keys:` comment may, because the user chose it;
 - other comments on the card are not delivered while the instance is blocked; on a question card a `keys:` comment is a key answer, never a new turn.
 
-**An instance without a card** (idle, or a question agent between conversations) can be blocked too, which would block its next task. Once blocked: `kankan status` shows it as `blocked: unrecognized screen since <time>`, with the screen's last lines under `--verbose`; the audit log records it once per episode; it takes no card while its screen is unrecognized; alert A7 is posted ([§10](#10-alerts)).
+**An instance without a card** (idle, or a question agent between conversations) can be blocked too, which would block its next task. Once blocked: `kankan status` shows it as `blocked: unrecognized screen since <time>`, with the screen's last lines in verbose output; the audit log records it once per episode; it takes no card while its screen is unrecognized; alert A7 is posted ([§10](#10-alerts)).
 
-**Settled screen before the first write.** Some dialogs open a few seconds after the agent first looks ready. After an agent starts or restarts, for a harness without a working status channel, kankan writes its first text only once the screen has been ready for `ready_settle_seconds` (project configuration, default 10) without interruption; later writes need a ready screen at the time of the write.
+**Settled screen before the first write.** Some dialogs open a few seconds after the agent first looks ready. After an agent starts or restarts, for a harness that does not report its status, kankan writes its first text only once the screen has been ready for `ready_settle_seconds` (project configuration, default 10) without interruption; later writes need a ready screen at the time of the write.
 
 **Codex model retirement.** Codex's notice ("… retires on …", "Use existing model") is a known dialog answered with **Use existing model**: the model is chosen on the board, and switching silently would run the task with a model nobody chose. kankan records the notice's text in the audit log; when the model is withdrawn, the model check reports it ([§4.5](#45-model-checks)).
 
@@ -195,51 +191,45 @@ The line about kankan's last write appears only when a write was sent less than 
 
 ### 7.1 `kankan up`
 
-```
-kankan up analysis=claude-opus55-high:2 impl=claude-opus55-medium:3,codex-gpt61sol-high:3 \
-          review=codex-gpt61sol-high:2 integration=claude-sonnet46-medium:1 \
-          teamreview=codex-gpt61sol-high,claude-opus55-max
-```
-
-- One argument per phase, `<phase>=<type>[:<max>]` with types separated by commas; `<max>` defaults to 1. Phase keys: `analysis`, `impl` (or `implementation`), `review`, `integration`; `teamreview` takes types without a maximum and seeds the `Team Review Agents` card ([§4.4](#44-seeds-and-kankan-up)).
+- The user names, for each phase (`analysis`, `impl`, `review`, `integration`), the agent types that serve it, each with the maximum number of its instances (1 when not given), and the teammates of team review, which seed the `Team Review Agents` card ([§4.4](#44-seeds-and-kankan-up)).
 - Every phase needs at least one type: `up` refuses a configuration with a phase left without one (the first `up` must name all four), two types of one harness in a phase, an unknown harness, an unavailable or missing model version, an unsupported effort, and a type whose harness is not installed or not in full-access mode (with the manual steps, as `doctor` gives them).
 - The configuration is **saved** in the project. `kankan up` with arguments for some phases changes only those phases; `kankan up` without arguments, `kankan start` and autostart use the saved configuration.
 - `up` is idempotent: it creates or updates the phase setting cards, recovers dead instances that hold cards, and starts the instances the waiting cards need ([§6](#6-capacity-and-dispatch)); when no card waits it starts no instance, since instances start on demand, but it starts the project's **dispatcher**, the kankan process that watches the board and starts instances as cards arrive (kept in a tmux session `kankan-<project>`, restarted like a launcher when it dies). It returns once the instances it started have their agent ready, and reports an instance that did not start.
 - Lowering a maximum below the running count stops idle instances at once; instances holding cards finish them first.
 - A harness removed from a phase: its idle instances stop; instances holding cards finish them; its checklist is removed from the phase card once no instance of it holds a card in that phase.
-- Before starting anything, `up` runs the offline checks of `doctor` for the harnesses it needs ([ops §4](workflowops_spec_functional.md#4-kankan-doctor---no-fix---offline)) and refuses with the manual steps when a harness is missing or kankan cannot be imported.
+- Before starting anything, `up` runs the offline checks of `doctor` for the harnesses it needs ([ops §4](workflowops_spec_functional.md#4-kankan-doctor)) and refuses with the manual steps when a harness is missing or kankan cannot be imported.
 
 ### 7.2 `kankan autostart`
 
-`kankan autostart enable` installs a systemd user service (`kankan-up@<project>.service`) that runs `kankan up` with the saved configuration at boot; `kankan autostart disable` removes it.
+`kankan autostart`, enabled, installs a systemd user service (`kankan-up@<project>.service`) that runs `kankan up` with the saved configuration at boot; disabled, it removes it.
 
-### 7.3 `kankan stop [--graceful] [--yes]`
+### 7.3 `kankan stop`
 
-Stops **every** instance of the project and disables autostart, in one command that can be repeated safely:
+Stops **every** instance of the project and disables autostart, in one command that can be repeated safely. The stop is **immediate** by default, or **graceful** when asked:
 1. **Inventory:** the running instances, the project's tmux sessions, whether autostart is installed. When nothing runs, it says so and succeeds without asking.
-2. **Another kankan** (`--graceful` only): when an instance's launcher runs different kankan code than the command (kankan was upgraded or edited since it started), a graceful stop would wait for ever, since its agent's commands are refused ([§11](#11-version-mismatch)); it refuses with `usage_error`, naming each such instance with both versions and directories, and says to run `kankan stop` without `--graceful`.
-3. **Confirmation** `[y/N]`, stating what is stopped and, without `--graceful`, that work in progress is interrupted and resumed at the next start. `--yes` skips it; without a terminal `--yes` is required (`usage_error`).
-4. **Stop record:** whether autostart was enabled, for `kankan start`.
-5. **Autostart** is disabled and removed; a `systemctl` failure is reported and makes the result `needs_action`.
-6. **Immediate stop** (default): every instance is ended at once; instances keep their cards, which are resumed at the next start from their worktrees; each held card gets a comment saying that `kankan stop` stopped its instance; an answer being posted is completed at the next start without repeating posted parts. The dispatcher and the project's remaining tmux sessions are closed, and a running login attempt is ended.
-7. **Graceful stop** (`--graceful`): every working instance finishes its current task (a question agent its current answer) and exits; instances waiting for the user and idle instances exit at once, keeping their cards; an instance stalled by a usage limit with a task waits for the limit to end and then finishes, as in [§5.4](#54-stalled-instances); the dispatcher exits first, so no instance starts meanwhile. The command shows each instance's state while it waits. Ctrl-C ends only the waiting: the stop requests stay; the result is `needs_action`.
-8. **Final check and report:** anything left running is listed with what to do (`needs_action`); otherwise the report lists what was stopped and names `kankan start`.
+2. **Another kankan** (graceful only): when an instance runs different kankan code than the command (kankan was upgraded or edited since it started), a graceful stop would wait for ever, since its agent cannot finish ([§11](#11-version-mismatch)); it refuses, naming each such instance with both versions and directories, and says to stop immediately instead.
+3. **Confirmation**, stating what is stopped and, for an immediate stop, that work in progress is interrupted and resumed at the next start. The user can skip it by saying so on the command line; without a terminal, skipping it is required.
+4. kankan remembers whether autostart was enabled, for `kankan start`.
+5. **Autostart** is disabled and removed; a failure is reported and the command ends asking for action.
+6. **Immediate stop**: every instance is ended at once; instances keep their cards, which are resumed at the next start from their worktrees; each held card gets a comment saying that `kankan stop` stopped its instance; an answer being posted is completed at the next start without repeating posted parts. The dispatcher and the project's remaining tmux sessions are closed, and a running login attempt is ended.
+7. **Graceful stop**: every working instance finishes its current task (a question agent its current answer) and exits; instances waiting for the user and idle instances exit at once, keeping their cards; an instance stalled by a usage limit with a task waits for the limit to end and then finishes, as in [§5.4](#54-stalled-instances); the dispatcher exits first, so no instance starts meanwhile. The command shows each instance's state while it waits. Ctrl-C ends only the waiting: the stop requests stay, and the command ends asking for action.
+8. **Final check and report:** anything left running is listed with what to do; otherwise the report lists what was stopped and names `kankan start`.
 
 ### 7.4 `kankan start`
 
-Restores what the last `kankan stop` stopped: runs `kankan up` with the saved configuration and, when autostart was enabled, `kankan autostart enable`, then deletes the stop record. Without a stop record it answers `needs_action` and prints the commands that start the agents (preceded by `kankan init <board-url>` in an unbound clone).
+Restores what the last `kankan stop` stopped: runs `kankan up` with the saved configuration and, when autostart was enabled, `kankan autostart enable`, then forgets that stop. When nothing was stopped, it says so and prints the commands that start the agents (preceded by `kankan init <board-url>` in an unbound clone).
 
-### 7.5 `kankan instance recover <instance> [--kill]`
+### 7.5 `kankan instance recover`
 
-Recovers an instance that is alive but stuck: with `--kill` it first ends the processes of its session. The instance keeps its card; the dispatcher starts it again at its next poll and it resumes the card from its worktree. It is the only command acting on one instance; instances are otherwise started and stopped by kankan.
+Recovers an instance, named by the user, that is alive but stuck; asked to, it first ends the processes of its session. The instance keeps its card; the dispatcher starts it again at its next poll and it resumes the card from its worktree. It is the only command acting on one instance; instances are otherwise started and stopped by kankan.
 
 ### 7.6 Stop requests and usage limits
 
-A graceful stop waits for each working instance's current task, also while it is stalled by a usage limit ([§5.4](#54-stalled-instances)). An instance stalled by a logout exits at once with its card. When an instance's launcher runs different kankan code than the command, `--graceful` refuses, since that instance's agent could not finish ([§11](#11-version-mismatch)).
+A graceful stop waits for each working instance's current task, also while it is stalled by a usage limit ([§5.4](#54-stalled-instances)). An instance stalled by a logout exits at once with its card. When an instance runs different kankan code than the command, a graceful stop is refused, since that instance's agent could not finish ([§11](#11-version-mismatch)).
 
 ## 8. Logged-out agents: the `Login` card
 
-**Detection.** kankan recognizes a logged-out agent by its screen: a sign-in screen (Codex: "Sign in with ChatGPT"), or a login message ("Login expired · Please run /login", "Not logged in · run /login") in the last lines when the agent is not working. Since an agent's own output can contain such words, kankan confirms with the harness's login check when it can (`claude auth status`); when the check says logged in, the screen is not treated as logged out. Codex's stored-login check cannot confirm a refusal, so for Codex the layout of the sign-in screen decides.
+**Detection.** kankan recognizes a logged-out agent by its screen: a sign-in screen (Codex: "Sign in with ChatGPT"), or a login message ("Login expired · Please run /login", "Not logged in · run /login") in the last lines when the agent is not working. Since an agent's own output can contain such words, kankan confirms with the harness's own login check when it has one (Claude Code); when the check says logged in, the screen is not treated as logged out. Codex's stored-login check cannot confirm a refusal, so for Codex the layout of the sign-in screen decides.
 
 **Logged-out harness.** When a harness is found logged out, **only that harness stops**: its instances are `stalled`, keep their cards, worktrees and conversations, and take no new card, and no new instance of it starts. The other harnesses go on: dispatch skips stalled types ([§6](#6-capacity-and-dispatch)), so a waiting card goes to another type of its phase, except a card whose implementer label names the logged-out harness, which waits for it. Comments on cards held by stalled instances are delivered after the login. Inactivity deadlines exclude the time logged out. An agent that starts logged out is not a failed start: its launcher waits with the agent running.
 
@@ -253,7 +243,7 @@ A graceful stop waits for each working instance's current task, also while it is
 
 ## 9. Harness prompts
 
-A harness can ask for a confirmation even in full-access mode and answer it by itself after a countdown (Claude Code: "… will automatically block this request in 0:27 … Do you want to proceed? 1. Yes 2. No"). kankan never answers such a prompt and records it with its text in the audit log. When the agent goes on and later signals as usual, nothing is shown on the board. When the agent ends its turn without a kankan signal after the prompt, kankan does, after the screen has been ready for `harness_ready_seconds` (default 30) and without waiting for the inactivity time, what `kankan ask` does: the card gets `Answer needed` (no label on a question card, where the reply is the next turn) and a comment with the blocked operation and its choices, asking for instructions to continue or for an answer in the live terminal. The user's reply is delivered as instructions. Claude Code's bypass-mode confirmation at start is not a harness prompt.
+A harness can ask for a confirmation even in full-access mode and answer it by itself after a countdown (Claude Code: "… will automatically block this request in 0:27 … Do you want to proceed? 1. Yes 2. No"). kankan never answers such a prompt and records it with its text in the audit log. When the agent goes on and later signals as usual, nothing is shown on the board. When the agent ends its turn without a kankan signal after the prompt, kankan does, after the screen has been ready for `harness_ready_seconds` (default 30) and without waiting for the inactivity time, what an agent's question does: the card gets `Answer needed` (no label on a question card, where the reply is the next turn) and a comment with the blocked operation and its choices, asking for instructions to continue or for an answer in the live terminal. The user's reply is delivered as instructions. Claude Code's bypass-mode confirmation at start is not a harness prompt.
 
 ## 10. Alerts
 
@@ -265,7 +255,7 @@ Problems that stop or hold back kankan's agents without belonging to one card ar
 | A2 Launcher failed | a launcher ends with another error and its supervisor restarts it (not for network errors) | the launcher |
 | A3 Instance given up | the supervisor gives up after 5 launcher failures in 10 minutes | the supervisor |
 | A4 Board binding lost | the board is no longer bound to this clone; the instance stops after its task | the launcher |
-| A5 Different kankan | an agent command refuses because it runs a different kankan than its instance's launcher ([§11](#11-version-mismatch)) | the agent command |
+| A5 Different kankan | an agent is refused because it runs a different kankan than its instance ([§11](#11-version-mismatch)) | the instance |
 | A6 Start at boot failed | `kankan up` fails while it runs without a terminal (autostart) | `kankan up` |
 | A7 Agent screen not recognized | an instance without a card shows an unrecognized screen for `screen_blocked_minutes` | the launcher |
 
@@ -273,13 +263,13 @@ Each alert comment starts with `kankan alert: <title>` (with the instance when t
 
 ## 11. Version mismatch
 
-Each instance's launcher records the kankan it runs (version, package directory and an identifier of its code). An agent command that runs different code (kankan upgraded with `pipx` or edited since the launcher started) refuses with `config_error`, naming both versions and directories and asking the agent to stop and wait. kankan also notices when the kankan installed on disk is no longer the code the launcher runs. In both cases, on the card the instance holds, kankan sets `Error` with one comment (once per pair of versions and card) saying that the instance runs a different kankan than the one installed and giving the commands that fix it without losing work: `kankan instance recover <instance> --kill` (the dispatcher then starts the instance again with the installed kankan); the card stays with the instance and resumes from its worktree. Nothing else changes. When the new launcher has started its agent, kankan removes that `Error`. Alert A5 is posted as well.
+When kankan is upgraded (for example with `pipx`) or edited while an instance runs, the instance's agent can no longer work through kankan: it is told so, with both versions and directories, and stops and waits. kankan also notices when the kankan installed on disk is no longer the code the instance runs. In both cases, on the card the instance holds, kankan sets `Error` with one comment (once per pair of versions and card) saying that the instance runs a different kankan than the one installed and giving the commands that fix it without losing work: `kankan instance recover <instance> --kill` (the dispatcher then starts the instance again with the installed kankan); the card stays with the instance and resumes from its worktree. Nothing else changes. When the new launcher has started its agent, kankan removes that `Error`. Alert A5 is posted as well.
 
 ## 12. Acceptance tests
 
-1. `kankan up analysis=claude-opus55-high:2 impl=claude-opus55-medium:3,codex-gpt61sol-high:3 review=codex-gpt61sol-high:2 integration=claude-sonnet46-medium:1` creates the four phase cards with one checklist per serving harness and the seeds ticked; `kankan up` without arguments reuses the saved configuration; a phase without a type, two Claude types in one phase, `claude-opus-medium`, or `claude+opus55-medium` are refused.
+1. `kankan up` naming `claude-opus55-high` (at most 2) for analysis, `claude-opus55-medium` and `codex-gpt61sol-high` (at most 3 each) for implementation, `codex-gpt61sol-high` (at most 2) for review and `claude-sonnet46-medium` (1) for integration creates the four phase cards with one checklist per serving harness and the seeds ticked; `kankan up` without arguments reuses the saved configuration; a phase without a type, two Claude types in one phase, `claude-opus-medium`, or `claude+opus55-medium` are refused.
 2. Selecting an older version: when Opus 5.4 and 5.5 both support medium effort, the checklist offers `claude-opus54-medium` and `claude-opus55-medium`. Ticking `claude-opus54-medium` runs Opus 5.4 on the next card. The claim comment and `status` show 5.4.
-3. Capacity: with `impl=claude-opus55-medium:3,codex-gpt61sol-high:3` and five cards in `Implementation`, one Claude and one Codex instance work; when the Claude instance asks a question, a second Claude instance starts on the next card; with three Claude instances waiting for the user, no fourth starts; the waiting instances are never closed.
+3. Capacity: with `claude-opus55-medium` and `codex-gpt61sol-high`, at most 3 each, serving implementation and five cards in `Implementation`, one Claude and one Codex instance work; when the Claude instance asks a question, a second Claude instance starts on the next card; with three Claude instances waiting for the user, no fourth starts; the waiting instances are never closed.
 4. Balance: with three harnesses in a phase and three cards, one instance of each harness works.
 5. A `waitinguser` instance receiving the user's answer resumes working while another instance of its type works.
 6. Idle instances: two cards finished by two Claude instances in a phase leave one idle Claude instance; the other is stopped and its worktree deleted. An idle instance whose type changed on the card is stopped.
@@ -291,18 +281,18 @@ Each instance's launcher records the kankan it runs (version, package directory 
 12. Logged-out harness: a logged-out Codex stops only the Codex instances (stalled, cards kept), Claude instances keep taking cards, a card labelled `codex-…` waits, no label or comment on cards, a `Login` card appears with the waiting cards; `login codex` by an admin posts the link and code, `login` by a normal member is refused; after the login the Codex instances restart, the prompts are sent again and the card is archived.
 13. Harness prompt followed by the end of the agent's turn: `Answer needed` and the comment with the operation after `harness_ready_seconds`; the reply reaches the agent.
 14. Unrecognized screen with a card: `Error` with the last lines after `screen_blocked_minutes`; `keys: 2` sends `2` once; the screen recognized again removes the `Error`. Without a card: no card taken, `status` shows `blocked`, A7 posted.
-15. Status channel: a Codex instance restarted for a task gets the prompt only after its ready statement, without `/new`; a prompt dropped twice sets `Error` within about 30 seconds.
-16. `kankan stop --yes` ends every instance within seconds, keeps their cards with a comment, disables autostart; `kankan start` brings them back and the cards resume; `kankan stop --graceful` refuses when an instance runs another kankan.
+15. Startup and delivery: a Codex instance restarted for a task gets the prompt only once ready, without `/new`; a prompt not taken twice sets `Error` within about 30 seconds.
+16. An immediate `kankan stop` without confirmation ends every instance within seconds, keeps their cards with a comment, disables autostart; `kankan start` brings them back and the cards resume; a graceful `kankan stop` refuses when an instance runs another kankan.
 17. A launcher killed: the supervisor restarts it and the instance resumes its card; after 5 failures in 10 minutes A3 is posted and the next `kankan up` recovers the instance.
-18. Version mismatch: an agent command refused for different code puts `Error` and one comment with both versions and `kankan instance recover … --kill` on the card; the restarted instance removes the `Error`.
+18. Version mismatch: an agent refused for different code puts `Error` and one comment with both versions and `kankan instance recover … --kill` on the card; the restarted instance removes the `Error`.
 19. Alerts: repeats within 24 hours replace their comment with a growing `+N`; the same alert within 5 minutes posts nothing; an archived `Alerts` card is recreated at the next alert.
 20. Trust window answered only for worktrees under kankan's root; Codex's retirement notice answered with "Use existing model".
-21. A warm Codex instance receives `/new`. With a location dialog followed by no status, kankan answers the dialog and sends the prompt on the next ready screen. With `/new` ignored, the prompt is delivered in the existing conversation. In both cases the prompt is confirmed and `/new` causes neither a retry nor `Error`.
-22. Codex startup with a trust window: after the answer, Codex sends `clear` and then ready. The launcher continues and sends the first prompt after the ready screen and the settle time.
+21. A Codex instance that shows a location dialog after `/new`, or ignores `/new`, still gets its task prompt once, with no `Error` on the card.
+22. A Codex instance started in a folder it is asked to trust gets its first prompt once the trust window is answered and Codex is ready.
 
 ## 13. Out of scope
 
-- Seats, per-agent lists and the commands that managed them (`kankan agent`, `kankan seat start|stop|remove|recover`, the Q&A pool and its `qa=` option): replaced by phases, instances and `kankan instance recover`.
+- Seats, per-agent lists and the commands that managed them (`kankan agent`, `kankan seat start|stop|remove|recover`, the Q&A pool and its option of `kankan up`): replaced by phases, instances and `kankan instance recover`.
 - Two types of the same harness in one phase. A later improvement may let the analyst choose a card's effort level per card; it is kept as a separate line of thought.
 - Closing waiting instances to make room, and keeping a cache warm on purpose.
 - Instances moving between phases.
