@@ -49,7 +49,7 @@ kankan reads the setting cards every 20 seconds (`settings_poll_seconds`) while 
 
 A changed type applies to the **next card** an instance of that phase and harness takes. Instances that hold a card (working, waiting for the user or stalled) keep their type until they release it and count against the harness's maximum meanwhile; an idle instance of the old type is stopped, and a new card gets an instance of the new type. The one-working rule of [§6](#6-capacity-and-dispatch) applies to the harness within the phase across the change. A change of the `Team Review Agents` card applies to the next team review.
 
-A card deleted, archived or moved out of the `kankan` list keeps the last valid value in force; `doctor` recreates it with that value ticked. A card in the `kankan` list whose name is not a known setting or reserved card gets `Error` and "unknown setting `<name>`".
+A card deleted, archived or moved out of the `kankan` list keeps the last valid value in force; `doctor` recreates it with that value ticked. A card in the `kankan` list whose name is not a known setting or reserved card (`Alerts`, `Instructions`, `Login`, or the control card `Integration <branch>` of an `integration:` branch kankan created, [workflow §4.4](workflow_spec_functional.md#44-the-kankan-list)) gets `Error` and "unknown setting `<name>`".
 
 ### 4.4 Seeds and `kankan up`
 
