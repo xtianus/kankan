@@ -14,7 +14,7 @@
 
 ## 1. Purpose
 
-kankan lets several AI coding agents (Claude Code, Codex CLI, and any harness added later) work in parallel on the same project, taking work from a Trello board. The board is organised by **workflow phases**: a card is analysed (a question is told apart from a work task; a work task gets a functional specification, then, once the user accepts it, a technical specification and an implementation plan), implemented, reviewed, tested and integrated into the integration branch, each phase by agents chosen for it. The user creates cards, answers the agents through comments and checkboxes, and merges the default integration branch into their own branches when they choose. A long piece of work (a new section of an application, a long bugfix) can be developed on an integration branch of its own, chosen per card with a label, while the other cards keep integrating into the default integration branch ([§9.8](#98-integration-branches-per-card)).
+kankan lets several AI coding agents (Claude Code, Codex CLI, and any harness added later) work in parallel on the same project, taking work from a Trello board. The board is organised by **workflow phases**: a card is analysed (a question is told apart from a work task; a work task gets a functional specification, then, once the user accepts it, a technical specification and an implementation plan), implemented, reviewed, tested and integrated into the integration branch, each phase by agents chosen for it. The user creates cards, optionally has them normalized first (kankan adds the items the user can tick to choose how the card goes through the workflow, [§5.1](#51-normalization)), answers the agents through comments and checkboxes, and merges the default integration branch into their own branches when they choose. A long piece of work (a new section of an application, a long bugfix) can be developed on an integration branch of its own, chosen per card with a label, while the other cards keep integrating into the default integration branch ([§9.8](#98-integration-branches-per-card)).
 
 kankan guarantees that two agents never work on the same card at the same time and that only tested code enters the integration branch. When assigning implementation work, kankan checks the affected files listed in the plans of cards targeting the same integration branch. A card waits for an earlier claim that overlaps its plan. If an implementer discovers an overlap after both cards have started, it updates its plan and both cards may finish their current phase. The earlier claim has priority at the next implementation assignment ([§8](#8-implementation-order-and-overlapping-cards)).
 
@@ -38,7 +38,8 @@ kankan is meant to be an open source project: it holds no hard-wired reference t
 | **Model family** | A group of model versions offered by a harness, such as Claude Opus or GPT Sol. |
 | **Agent type** | Harness + versioned model + effort, written `<harness>-<family><version>-<effort>`, for example `claude-opus55-medium` or `codex-gpt61sol-high` ([agents §3](workflowagents_spec_functional.md#3-agent-types)). |
 | **Agent instance** | One agent of some type running in a tmux session for one phase, named `<phase>-<harness>-<n>` (e.g. `impl-claude-2`). Its state is `working`, `waitinguser`, `idle` or `stalled` ([agents §5](workflowagents_spec_functional.md#5-agent-instances)). |
-| **Phase** | A step of the workflow, and the board list holding the cards in that step: analysis, implementation, review, integration ([§5](#5-phases)). The phase keys are `analysis`, `impl`, `review`, `integration`. |
+| **Phase** | A step of the workflow, and the board list holding the cards in that step: analysis, implementation, review, integration ([§5](#5-phases)). The phase keys are `analysis`, `impl`, `review`, `integration`. Normalization, before analysis, is an optional step run by kankan alone, without agents ([§5.1](#51-normalization)). |
+| **Normalized card** | A card in `Normalization` that kankan has prepared: `HOLD` set, the `Workflow` checklist added, the title prefixed with `✅ ` ([§5.1](#51-normalization)). |
 | **Task card** | A card that asks for work producing a change to the repository. |
 | **Question card** | A card that asks a question, labelled `question`; it is answered through comments and produces no commit unless it turns into a task ([§7](#7-question-cards)). |
 | **Holding** | An instance holds a card from the time it takes it until it releases it, including while it waits for the user or stalls. A card has at most one holder. |
@@ -60,7 +61,8 @@ kankan is meant to be an open source project: it holds no hard-wired reference t
 
 | List | Holds |
 |---|---|
-| `Analysis` | New cards, created there by the user (tasks and questions), and task cards being analysed or waiting for the user to accept their functional specification. |
+| `Normalization` | Optional: present only when the user chose to use normalization at `kankan init` ([ops §2.1](workflowops_spec_functional.md#21-kankan-init)). Cards the user moved or created there so that kankan prepares them before analysis ([§5.1](#51-normalization)). kankan never moves a card into it. |
+| `Analysis` | New cards, created there by the user (tasks and questions) or arriving from `Normalization`, and task cards being analysed or waiting for the user to accept their functional specification. |
 | `Implementation` | Task cards ready to implement or being implemented, question cards being answered, cards sent back by review or by failed tests. |
 | `Review` | Task cards waiting for a review or being reviewed. |
 | `Integration` | Task cards waiting to be tested and merged, or being merged. |
@@ -68,13 +70,13 @@ kankan is meant to be an open source project: it holds no hard-wired reference t
 | `Blocked` | Cards that need the user: an unresolvable merge conflict, tests that kept failing, and every other obstacle for which an agent blocks a card. |
 | `kankan` | Not a workflow list: the `Alerts` card, the `Instructions` help card, the `Login` card while needed, the control cards of the `integration:` branches, and the setting cards ([§4.4](#44-the-kankan-list)). Its cards are never tasks. |
 
-There are no per-agent lists: a card moves only between phase lists, and agents work on cards where they are. kankan finds or creates the lists at setup ([ops §2](workflowops_spec_functional.md#2-setup)). The user may rename and reorder the workflow lists and rename kankan's labels: kankan still recognizes them, except the `integration:` labels, which are recognized by their name ([§4.2](#42-labels)). Lists and labels the user creates are ignored. An archived or deleted workflow list stops the agents (alert A1, [agents §10](workflowagents_spec_functional.md#10-alerts)), except the `kankan` list ([§4.4](#44-the-kankan-list)); `kankan doctor` unarchives or recreates them.
+There are no per-agent lists: a card moves only between phase lists, and agents work on cards where they are. kankan finds or creates the lists at setup ([ops §2](workflowops_spec_functional.md#2-setup)). The user may rename and reorder the workflow lists and rename kankan's labels: kankan still recognizes them, except the `integration:` labels, which are recognized by their name ([§4.2](#42-labels)). Lists and labels the user creates are ignored. An archived or deleted workflow list stops the agents (alert A1, [agents §10](workflowagents_spec_functional.md#10-alerts)), except the `kankan` list ([§4.4](#44-the-kankan-list)) and the optional `Normalization` list ([§5.1](#51-normalization)); `kankan doctor` unarchives or recreates them.
 
 ### 4.2 Labels
 
 | Label | Set by | Meaning |
 |---|---|---|
-| `HOLD` | user | Do not take the card; if an agent holds it, suspend the work ([§12](#12-hold)). |
+| `HOLD` | user, or kankan when it normalizes a card | Do not take the card; if an agent holds it, suspend the work ([§12](#12-hold)). On a normalized card, removing it sends the card to analysis ([§5.1](#51-normalization)). |
 | `question` | user or kankan | The card is a question ([§7](#7-question-cards)). kankan sets it when the analyst classifies a card as a question and removes it when the card becomes a task. |
 | `Answer needed` | kankan | An agent asked the user something on this card and waits for the answer ([§14.3](#143-answers-through-comments)). |
 | `Error` | kankan | Intervention needed: an agent reported an error or failed a step of its work, an agent stopped without saying it had finished, an invalid setting card, invalid agent headings, a version mismatch, and the other causes listed with them. |
@@ -88,19 +90,29 @@ kankan never removes a label the user just set, such as `HOLD`, while changing i
 
 The label names `question` and `Answer needed` differ because Trello label names are compared without case by users: the old `Question` label of agents' questions is renamed by `kankan migrate` ([ops §3](workflowops_spec_functional.md#3-board-version-and-kankan-migrate)).
 
-### 4.3 Card checklist
+### 4.3 Card checklists
 
-kankan gives a card a checklist named **`kankan`** with these items:
+kankan uses three checklists on cards, each with its own purpose:
 
-| Item | On | Meaning when ticked |
+| Checklist | Holds | Added by |
 |---|---|---|
-| `Functional spec accepted` | task cards, from the moment the analyst attaches the functional specification | the user accepts the functional specification: the analyst goes on with the technical specification and the plan ([§6.2](#62-acceptance)) |
-| `Skip review` | task cards, with the item above, and merge-request cards, from creation | the card skips the review phase ([§6.6](#66-review)); the implementer can tick it for a plain merge ([§9.6](#96-merge-requests)) |
-| `Question done` | question cards, from the moment they enter `Implementation` | the question is answered: the card goes to the top of `Done` ([§7](#7-question-cards)) |
-| `Update from <default integration branch>` | control cards | creates the merge-request card that brings the default integration branch into the control card's branch, then kankan unticks the item ([§9.8.5](#985-the-control-card)) |
-| `Merge into <default integration branch>` | control cards | creates the merge-request card that brings the control card's branch into the default integration branch, then kankan unticks the item |
+| **`Workflow`** | the options that customize how the card goes through the workflow | kankan only when it normalizes the card ([§5.1](#51-normalization)) or creates a merge-request card ([§9.6](#96-merge-requests)); the user at any time |
+| **`User Commands`** | the commands the user gives to the agent of a phase | the phase that uses them, when it needs them |
+| **`kankan`** | the merges offered by a control card | kankan, on control cards only ([§9.8.5](#985-the-control-card)) |
 
-kankan adds an item only when the card does not already have it, unticked; the user may add the items before kankan does. A tick is acted on within one poll of the board ([ops §6](workflowops_spec_functional.md#6-board-reader)). The user's other checklists and items are ignored.
+Their items:
+
+| Checklist | Item | On | Meaning when ticked |
+|---|---|---|---|
+| `Workflow` | `Skip review` | normalized cards and merge-request cards, from normalization or creation | the card skips the review phase ([§6.6](#66-review)); the implementer can tick it for a plain merge ([§9.6](#96-merge-requests)) |
+| `User Commands` | `Functional spec accepted` | task cards, from the moment the analyst attaches the functional specification | the user accepts the functional specification: the analyst goes on with the technical specification and the plan ([§6.2](#62-acceptance)) |
+| `User Commands` | `Question done` | question cards, from the moment they enter `Implementation` | the question is answered: the card goes to the top of `Done` ([§7](#7-question-cards)) |
+| `kankan` | `Update from <default integration branch>` | control cards | creates the merge-request card that brings the default integration branch into the control card's branch, then kankan unticks the item ([§9.8.5](#985-the-control-card)) |
+| `kankan` | `Merge into <default integration branch>` | control cards | creates the merge-request card that brings the control card's branch into the default integration branch, then kankan unticks the item |
+
+**A card without `Workflow`** has no custom workflow: it goes through every phase, and nothing can make it skip review. kankan never adds the `Workflow` checklist outside normalization and merge-request creation: a card created directly in `Analysis` goes without it. The user may add the checklist and its items by hand at any time, with the names above; kankan uses them whoever added them. An item added or ticked after the card passed the point where it counts is ignored (`Skip review` ticked once the card is in `Review` or later, for example).
+
+kankan adds an item only when the card does not already have it, unticked; the user may add the items before kankan does. kankan adds a missing checklist with the name above. An item counts only in its own checklist. A tick is acted on within one poll of the board ([ops §6](workflowops_spec_functional.md#6-board-reader)). The user's other checklists and items are ignored.
 
 ### 4.4 The `kankan` list
 
@@ -123,7 +135,7 @@ In every phase, kankan prefixes the card's title with the state of the instance 
 | `waitinguser` | 🟢 while the prompt cache is warm, ⚪ once it is presumed expired ([§14.4](#144-cards-waiting-for-the-user)) |
 | `idle` | None. An idle instance holds no card. |
 
-A queued card has no prefix. The prefix only displays which instance holds the card: editing it changes nothing about who holds it. kankan removes the prefix when the instance releases the card, and removes a stale prefix from a card that no running instance holds, also when [`kankan reconcile`](workflowops_spec_functional.md#51-kankan-reconcile) repairs.
+A queued card has no prefix. A normalized card waiting in `Normalization`, which no instance holds, has the prefix `✅ ` instead ([§5.1](#51-normalization)); the rules of this section apply to it too. The prefix only displays which instance holds the card: editing it changes nothing about who holds it. kankan removes the prefix when the instance releases the card, and removes a stale prefix from a card that no running instance holds, also when [`kankan reconcile`](workflowops_spec_functional.md#51-kankan-reconcile) repairs.
 
 kankan changes only the prefix it wrote. The prefix is not enforced: if the user edits the title to remove it, kankan neither complains nor restores it at once. The title stays as the user left it until kankan next has a prefix to write (the holder's state changes, or its prompt cache turns cold), when kankan adds the current prefix again; when the prefix is to be removed and is already gone, kankan leaves the title as it is. Wherever kankan uses the title (tasks, commit messages, comments, status), it omits its prefix. A title edit made at the same moment as a prefix change can overwrite it or be overwritten. This is accepted for the prefix only.
 
@@ -131,6 +143,7 @@ kankan changes only the prefix it wrote. The prefix is not enforced: if the user
 
 | Phase | List | Agents | What happens | Next |
 |---|---|---|---|---|
+| normalization (optional) | `Normalization` | none: kankan itself ([§5.1](#51-normalization)) | kankan sets `HOLD`, adds the `Workflow` checklist and prefixes the title with `✅ `; the user ticks the items they want | `Analysis` (bottom), when the user removes `HOLD` |
 | analysis | `Analysis` | analysts ([§6.1](#61-classification)) | the card is classified; a task card gets its functional specification, then after acceptance its technical specification and plan; a question card is labelled | task → `Implementation` (bottom); question → `Implementation` |
 | implementation | `Implementation` | implementers | a task card is implemented from its plan, or fixed from a review report or a test failure; a question card is answered | task → `Review` (or `Integration` with `Skip review`); question → `Done` when the user ticks `Question done` |
 | review | `Review` | reviewers | the implementation is reviewed; problems give a review report | no problems → `Integration`; problems → `Implementation`, or `Integration` after the third report |
@@ -138,22 +151,44 @@ kankan changes only the prefix it wrote. The prefix is not enforced: if the user
 | — | `Done` | none | finished cards | — |
 | — | `Blocked` | none | cards that need the user ([§9.5](#95-blocked-cards)) | wherever the user moves them |
 
-Each phase is served by the agent types the user assigns to it, each with a maximum number of instances ([agents §6](workflowagents_spec_functional.md#6-capacity-and-dispatch)). Every phase works the same way: a card waiting in a phase list is given to an instance of that phase, which works on it where it is, and kankan moves it to the next list when the instance's work is finished. An instance that needs the user (a question, an acceptance, an answer) keeps the card and waits in state `waitinguser`, while other instances take the other cards.
+Each phase except normalization is served by the agent types the user assigns to it, each with a maximum number of instances ([agents §6](workflowagents_spec_functional.md#6-capacity-and-dispatch)). Every phase works the same way: a card waiting in a phase list is given to an instance of that phase, which works on it where it is, and kankan moves it to the next list when the instance's work is finished. An instance that needs the user (a question, an acceptance, an answer) keeps the card and waits in state `waitinguser`, while other instances take the other cards.
 
 **Order.** Within a phase list, cards are taken from the top, except that a card waits while it is on `HOLD`, has no description ([§9.2](#92-cards-without-a-description)), has invalid agent headings ([§11.4](#114-errors)), has an unsatisfied dependency after completing Analysis or before dispatch in Implementation ([§9.3](#93-dependencies)), has an invalid `integration:` label ([§9.8.1](#981-the-label)) or, in `Implementation`, overlaps a started card ([§8](#8-implementation-order-and-overlapping-cards)). Cards returning to `Implementation` (fixes after a review or a test failure) are put at its top.
 
 **Comments as context.** Every agent that takes a card receives the card's whole comment thread. Comments written on a card that no instance holds are context for the next agent; only comments on a card held by a `waitinguser` instance are delivered to that instance as prompts ([§14.3](#143-answers-through-comments)).
 
+### 5.1 Normalization
+
+Normalization is an optional step before analysis: the user uses it for a card when they want to choose how it goes through the workflow (for example to skip review) before any agent takes it. A card created directly in `Analysis` skips it and has no custom workflow ([§4.3](#43-card-checklists)). No agent runs in normalization: kankan does all of it.
+
+**Entry.** Only the user puts a card in `Normalization`, by creating it there or moving it there from any list; kankan never moves a card into it. A card an instance holds and that the user moves there is first given back as for any move ([§13.1](#131-cards-moved-by-the-user)).
+
+**Normalizing.** For each card in `Normalization` that is not yet normalized, kankan, within one poll of the board:
+1. adds the `HOLD` label, unless the card has it;
+2. adds the required checklists, unless the card has them: today only `Workflow`;
+3. adds the required items, unticked, unless the card has them: today only `Skip review`, in `Workflow`;
+4. once all of the above is on the card, prefixes the title with `✅ ` and comments "kankan: this card is ready for analysis. Tick the items you want in the `Workflow` checklist, then remove the `HOLD` label to send the card to analysis."
+
+The card is then **normalized**. Items the user ticked or added, and checklists and labels they added, are kept. Normalizing a card that already has everything only adds the prefix and the comment. The comment is written once per stay in `Normalization`.
+
+**Leaving.** When the user removes `HOLD` from a normalized card in `Normalization`, kankan removes the `✅ ` prefix and moves the card to the bottom of `Analysis`, where it is classified as any new card ([§6.1](#61-classification)); its ticked items keep their meaning in the later phases. The user may also move a card out of `Normalization` by hand at any time: it is then treated by the list it reaches, with whatever kankan added so far, and kankan removes the `✅ ` prefix.
+
+**Prefix removed by hand.** The `✅ ` prefix shows that the card is normalized. When the user removes it from a card still in `Normalization`, kankan treats the card as not normalized: it normalizes it again, adding back only what is missing (`HOLD` included) and the prefix, without commenting again.
+
+**A card removed from `HOLD` before it is normalized** (the user removed the label between kankan's steps) gets `HOLD` again: only a normalized card leaves on the removal of `HOLD`.
+
+**Using it or not.** The user chooses at `kankan init` whether to use normalization, and can change the choice by running `init` again ([ops §2.1](workflowops_spec_functional.md#21-kankan-init)). When it is not used, the board has no `Normalization` list and every card starts in `Analysis`. When it is used and the list is archived or deleted, no card is normalized until `doctor` restores it, and the other phases go on: it never stops the agents.
+
 ## 6. Task cards
 
 ### 6.1 Classification
 
-A card created in `Analysis` (or moved there by the user) is taken by an analyst, unless it is labelled `question`: kankan moves a `question` card from `Analysis` to `Implementation` at once, without an analyst, adding the unticked `Question done` item ([§7](#7-question-cards)).
+A card created in `Analysis` (or moved there by the user, or by kankan from `Normalization`) is taken by an analyst, unless it is labelled `question`: kankan moves a `question` card from `Analysis` to `Implementation` at once, without an analyst, adding the unticked `Question done` item in the `User Commands` checklist ([§7](#7-question-cards)).
 
 The analyst reads the card (description, attachments, comments) and decides whether it is a **question** or a **work task**. When it cannot tell, it asks the user ([§14](#14-communication-through-trello)). A user who adds the `question` label while the analyst holds the card ends the analysis: the card goes to `Implementation` as a question, with its thread.
 
-- **Question:** the analyst tells kankan so ([skills §5](workflowskills_spec_functional.md#5-what-agents-do)); kankan adds the `question` label, adds the unticked `Question done` item and moves the card to the bottom of `Implementation`. No file is written.
-- **Work task:** the analyst writes the functional specification ([§6.3](#63-specification-files)), refined with the user through comments when needed (the `kankan-analysis` skill tells it to use a grilling skill when the harness has one), has it reviewed by teammates ([skills §4](workflowskills_spec_functional.md#4-team-review)), commits it on the card branch and hands it to kankan. kankan attaches the file to the card, adds the unticked items `Functional spec accepted` and `Skip review`, and comments that the specification waits for acceptance. The instance keeps the card and becomes `waitinguser`.
+- **Question:** the analyst tells kankan so ([skills §5](workflowskills_spec_functional.md#5-what-agents-do)); kankan adds the `question` label, adds the unticked `Question done` item in `User Commands` and moves the card to the bottom of `Implementation`. No file is written.
+- **Work task:** the analyst writes the functional specification ([§6.3](#63-specification-files)), refined with the user through comments when needed (the `kankan-analysis` skill tells it to use a grilling skill when the harness has one), has it reviewed by teammates ([skills §4](workflowskills_spec_functional.md#4-team-review)), commits it on the card branch and hands it to kankan. kankan attaches the file to the card, adds the unticked item `Functional spec accepted` in the `User Commands` checklist (the analyst never adds `Skip review`: it comes only from normalization or the user, [§4.3](#43-card-checklists)), and comments that the specification waits for acceptance. The instance keeps the card and becomes `waitinguser`.
 
 ### 6.2 Acceptance
 
@@ -161,7 +196,7 @@ While the analyst waits for the acceptance:
 - a **comment** by a board member is delivered to the analyst as a prompt, like any answer ([§14.3](#143-answers-through-comments)): the user can ask for changes; the analyst revises the specification, commits it and hands it over again, which replaces the attachment of the same name;
 - **ticking `Functional spec accepted`** makes kankan prompt the analyst to go on. The analyst writes the technical specification and the implementation plan ([§6.3](#63-specification-files)), has them reviewed by teammates, commits them and hands them to kankan. kankan attaches both files, comments a summary (the affected files it read, [§6.4](#64-affected-files)), and moves the card to the **bottom** of `Implementation`, leaving the user time to reorder it; a card whose dependencies are not satisfied stays in `Analysis` until they are ([§9.3](#93-dependencies)). The analyst instance becomes `idle`.
 
-`Skip review` is not awaited: the user may tick it at any time before the card reaches the review phase. Unticking `Functional spec accepted` after the technical work has started changes nothing. A tick made before the functional specification is attached counts only once it is attached: the analyst then goes on at once, without waiting.
+`Skip review` is not awaited: on a card that has it, the user may tick it at any time before the card reaches the review phase. Unticking `Functional spec accepted` after the technical work has started changes nothing. A tick made before the functional specification is attached counts only once it is attached: the analyst then goes on at once, without waiting.
 
 ### 6.3 Specification files
 
@@ -207,7 +242,7 @@ An implementer takes the card where it is in `Implementation`, on the card branc
 
 ### 6.6 Review
 
-A card arriving in `Review` with `Skip review` ticked is moved by kankan to the bottom of `Integration` without starting a review. Otherwise a reviewer takes it, preferring an agent type of another harness than the implementer's label when the review phase has one available ([agents §6](workflowagents_spec_functional.md#6-capacity-and-dispatch)).
+A card arriving in `Review` with `Skip review` ticked in its `Workflow` checklist is moved by kankan to the bottom of `Integration` without starting a review. Otherwise a reviewer takes it, preferring an agent type of another harness than the implementer's label when the review phase has one available ([agents §6](workflowagents_spec_functional.md#6-capacity-and-dispatch)).
 
 The reviewer reads the card's specification files, the plan, the comment thread and the differences between the card branch and the integration branch, and judges the implementation against the card's specification. **It changes nothing on the branch.**
 - **No problems:** the reviewer declares the card done; it goes to the bottom of `Integration`.
@@ -232,7 +267,7 @@ A card that reaches `Integration` with no commit beyond the integration branch (
 
 ## 7. Question cards
 
-A question card is a card labelled `question`. The user creates it in `Analysis`, labelled or not: an unlabelled one is classified by an analyst ([§6.1](#61-classification)); a labelled one goes to `Implementation` at once. Before kankan routes either kind to `Implementation`, it adds the unticked `Question done` item.
+A question card is a card labelled `question`. The user creates it in `Analysis`, labelled or not: an unlabelled one is classified by an analyst ([§6.1](#61-classification)); a labelled one goes to `Implementation` at once. Before kankan routes either kind to `Implementation`, it adds the unticked `Question done` item in the `User Commands` checklist.
 
 **Conversation.** An implementer takes the question card where it is and answers through comments: kankan posts its answer ([skills §5](workflowskills_spec_functional.md#5-what-agents-do)) and the instance becomes `waitinguser`, keeping the card. The user continues the dialogue with comments and attachments; each is delivered to the same instance as the next turn ([§14.3](#143-answers-through-comments)). The card stays in `Implementation` until the user ticks `Question done` (kankan moves it to the top of `Done` and releases the instance, also when it is queued and nobody holds it), moves it away, archives it or deletes it. A question never produces a commit unless it becomes a task.
 
@@ -241,7 +276,7 @@ The question agent works on a checkout of the tip of the card's integration bran
 **Long answers.** An answer longer than a Trello comment (16 384 characters) is split at paragraph boundaries into numbered comments (`1/3`, `2/3`, …). An answer interrupted by a crash is completed, never duplicated. kankan reads the card again before posting each part and posts nothing once the card left `Implementation` or got `HOLD`.
 
 **Becoming a task.**
-- When the user **removes the `question` label**, or **asks for a change to the code**, the agent hands the card over with a self-contained summary of what to implement, distilled from the dialogue. kankan posts the summary, removes the `question` label and the `Question done` item (an `integration:` label stays, so the task integrates into the same branch), and moves the card to the bottom of `Analysis`, where an analyst treats it as a work task whose specification is the summary (the summary prevails over the description, which was the question). When the request is ambiguous ("could you fix that?" after several options), the agent asks for confirmation in an answer instead of handing off. A user who removes the label while no agent holds the card makes kankan move it to `Analysis` with a comment, the analyst reading the thread.
+- When the user **removes the `question` label**, or **asks for a change to the code**, the agent hands the card over with a self-contained summary of what to implement, distilled from the dialogue. kankan posts the summary, removes the `question` label and the `Question done` item (a `Workflow` checklist and an `integration:` label stay, so the task integrates into the same branch), and moves the card to the bottom of `Analysis`, where an analyst treats it as a work task whose specification is the summary (the summary prevails over the description, which was the question). When the request is ambiguous ("could you fix that?" after several options), the agent asks for confirmation in an answer instead of handing off. A user who removes the label while no agent holds the card makes kankan move it to `Analysis` with a comment, the analyst reading the thread.
 - When the user asks for a **file that is not code** (for example a report), the question becomes a task in `Implementation`. The same agent keeps the conversation and switches to the card branch before writing the file. kankan removes the `question` label and the `Question done` item and adds the implementer's type label. The agent commits the file and sends the card through the usual review and integration flow. The request in the conversation tells the reviewer what the file should contain.
 
 **Restarts.** An instance that restarts during a conversation keeps its card and takes it up again from the whole comment thread. When the latest answer covered everything the user wrote, the agent is not prompted until something new arrives.
@@ -301,7 +336,7 @@ The user unblocks a card by moving it to any phase list: `Analysis` to rework th
 
 ### 9.6 Merge requests
 
-`kankan merge-request` asks the agents to merge a snapshot of a branch, the **source**, into an integration branch. The user names the source and, optionally, a **target** `integration:` branch; they can also ask for the source to be taken from `origin` and for the card to go to the bottom of `Implementation` instead of the top. kankan creates the card in `Implementation`, labelled with no type and with `Skip review` unticked; it needs no analysis. The source is taken at request time (the local branch, or the one on `origin` when asked or when only `origin` has it, without touching the user's branches), and the card's description names that commit. A source commit already in the target branch is refused ("nothing to merge").
+`kankan merge-request` asks the agents to merge a snapshot of a branch, the **source**, into an integration branch. The user names the source and, optionally, a **target** `integration:` branch; they can also ask for the source to be taken from `origin` and for the card to go to the bottom of `Implementation` instead of the top. kankan creates the card in `Implementation`, labelled with no type and with the `Workflow` checklist holding `Skip review` unticked, as if normalized; it needs no analysis. The source is taken at request time (the local branch, or the one on `origin` when asked or when only `origin` has it, without touching the user's branches), and the card's description names that commit. A source commit already in the target branch is refused ("nothing to merge").
 
 | Request | Card title | Label | Source when not named |
 |---|---|---|---|
@@ -364,7 +399,7 @@ It gives no diff. The `kankan-workflow` skill tells the agent to read this conte
 
 #### 9.8.5 The control card
 
-For each `integration:` branch with work not yet in the default integration branch, kankan keeps a card **`Integration <branch>`** in the `kankan` list ([§4.4](#44-the-kankan-list)), with members ([§14.1](#141-kankans-account-and-notifications)). Its description gives the commits the branch is ahead of and behind the default integration branch and the cards integrated (one line per merge, as in the context of [§9.8.4](#984-context)), and ends with the line "This card is maintained by kankan: edits to it are overwritten."; kankan updates it whenever either branch moves. Its `kankan` checklist has two items ([§4.3](#43-card-checklist)):
+For each `integration:` branch with work not yet in the default integration branch, kankan keeps a card **`Integration <branch>`** in the `kankan` list ([§4.4](#44-the-kankan-list)), with members ([§14.1](#141-kankans-account-and-notifications)). Its description gives the commits the branch is ahead of and behind the default integration branch and the cards integrated (one line per merge, as in the context of [§9.8.4](#984-context)), and ends with the line "This card is maintained by kankan: edits to it are overwritten."; kankan updates it whenever either branch moves. Its `kankan` checklist has two items ([§4.3](#43-card-checklists)):
 - `Update from <default integration branch>`: creates exactly the card of a merge request with `<branch>` as target and no named source;
 - `Merge into <default integration branch>`: creates exactly the card of a merge request with `<branch>` as source and no target.
 
@@ -436,12 +471,14 @@ Card instructions come from the card's author and say **how** to work: they take
 | During a usage limit | The request is queued and read on resumption. |
 | Merging into the integration branch | kankan checks `HOLD` just before merging: a card on `HOLD` is not merged. |
 | After the card's integration branch advanced | Irreversible: the card goes to `Done` with the comment "HOLD arrived after integration into `<branch>`; to undo: `git revert -m 1 <merge>`", naming the card's integration branch; the revert is made with a card labelled for that branch. |
-| Removed | The card becomes eligible again; whoever takes it restarts from the card branch and the comment thread. |
+| Removed | The card becomes eligible again; whoever takes it restarts from the card branch and the comment thread. On a normalized card in `Normalization`, kankan moves the card to the bottom of `Analysis` ([§5.1](#51-normalization)). |
 
 ## 13. What the user does
 
 The user may freely:
-- create cards in `Analysis` (tasks and questions, the latter optionally labelled `question`), and reorder cards in any phase list;
+- create cards in `Analysis` (tasks and questions, the latter optionally labelled `question`), or in `Normalization` to choose their workflow first, and reorder cards in any phase list;
+- move any card to `Normalization`, and remove `HOLD` from a normalized card to send it to analysis ([§5.1](#51-normalization));
+- add the `Workflow` checklist and its items by hand ([§4.3](#43-card-checklists));
 - comment on any card at any time, and attach files, links and cards (dependencies);
 - tick `Functional spec accepted`, `Skip review` and `Question done`;
 - add and remove `HOLD`, `question` and agent type labels, and add an `integration:<branch>` label to a card that has no card branch yet ([§9.8.1](#981-the-label));
@@ -453,6 +490,7 @@ The user may freely:
 ### 13.1 Cards moved by the user
 
 A move by the user always prevails. When the user moves a card that an instance holds to another list, archives it or deletes it, kankan asks the agent to commit its work in progress and give the card back, the instance is released, and the card stays where the user put it. In the new list the card is treated by that list's phase:
+- **`Normalization`:** the card is normalized ([§5.1](#51-normalization)); its branch, attachments and comments go with it, and on leaving it goes to `Analysis`;
 - **a phase list:** the card waits there like any other; its branch, attachments and comments go with it (a card moved back to `Analysis` is analysed again from its thread and files; a card moved to `Integration` without commits is blocked by the integrator);
 - **`Done`:** the card is closed without integration; kankan removes its own labels;
 - **`Blocked`:** the card waits for the user;
@@ -486,7 +524,7 @@ A comment made before the expiry is answered by the same instance with its cache
 
 1. A card created in `Analysis` asking a question, unlabelled: an analyst classifies it, kankan labels it `question`, adds the unticked `Question done` item and moves it to the bottom of `Implementation`; an implementer answers it; ticking `Question done` moves it to the top of `Done` and releases the instance.
 2. A card created in `Analysis` already labelled `question`: kankan moves it to `Implementation` with the `Question done` item and no analyst runs.
-3. A task card: the analyst commits the functional specification on `YYkankan-<shortLink>` and hands it over; kankan attaches it and adds `Functional spec accepted` and `Skip review` unticked; the instance is `waitinguser` and the card shows `🟢 `; a comment asking for a change reaches the analyst, which revises the file and the attachment is replaced; ticking `Functional spec accepted` prompts the analyst, which attaches the technical specification and the plan; the card goes to the bottom of `Implementation` and the analyst becomes idle.
+3. A task card: the analyst commits the functional specification on `YYkankan-<shortLink>` and hands it over; kankan attaches it and adds `Functional spec accepted` unticked in `User Commands`, and no `Skip review`; the instance is `waitinguser` and the card shows `🟢 `; a comment asking for a change reaches the analyst, which revises the file and the attachment is replaced; ticking `Functional spec accepted` prompts the analyst, which attaches the technical specification and the plan; the card goes to the bottom of `Implementation` and the analyst becomes idle.
 4. `Functional spec accepted` ticked before the specification is attached: the analyst goes on as soon as it attaches it, without waiting.
 5. Files are named `<topic>_spec_functional.md`, `<topic>_spec_technical.md`, `<topic>_plan.md`, without short link; a second card revising the same topic overwrites the same files.
 6. An implementer gets the card, and the instance's type becomes a label in its harness colour. The implementer creates one file and modifies another. Its final comment contains one Markdown bullet for each of the two repository-relative paths. Declaring it done sends the card to the bottom of `Review`, or to `Integration` with `Skip review` ticked. A card arriving in `Review` with `Skip review` ticked moves to `Integration` with no reviewer started.
@@ -518,6 +556,11 @@ A comment made before the expiry is answered by the same instance with its cache
 32. A merge request of `my-work` into the target `26-cms` creates `26-cms` and the card `Merge branch my-work into 26-cms` labelled `integration:26-cms`; one with the target `26-cms` and no source uses the default integration branch as the source; the target `my-work`, a branch kankan did not create, is refused; a request of `26-cms` into `26-other` is refused, since it would chain two `integration:` branches; a question card labelled `integration:26-cms` is answered on a checkout of `26-cms`.
 33. A card of `26-cmsfix` in `Done` whose merge is in `26-cmsfix` but not in the default integration branch is not reported by `reconcile`; `HOLD` after its integration names `26-cmsfix` in the revert comment.
 34. Review outcomes: every `review_<n>.md` begins with `# Review <n> by <agent type> (<model display name>)` naming the reviewer that wrote it; the implementer fixing `review_1.md` comments `Review outcome: review_1.md by <type>: <total> objections, <invalid> not valid`, followed by the objections it judged not valid with the reason; its team review comment begins with `Team review outcome:` and one line `<agent type>: <total> objections, <invalid> not valid` per teammate that answered, `<agent type>: no answer` for one that failed or timed out; `review_3.md`, never fixed, gets the header but no outcome comment.
+35. Normalization: a card the user creates in `Normalization`, or moves there from `Implementation` while an instance holds it (the instance gives it back first), gets `HOLD`, the `Workflow` checklist with `Skip review` unticked, the title prefix `✅ ` and one comment telling the user to tick the items and remove `HOLD`; no agent takes it. A card already carrying `HOLD`, `Workflow` and `Skip review` gets only the prefix and the comment; items the user had ticked stay ticked.
+36. Removing `HOLD` from a normalized card moves it to the bottom of `Analysis` without the `✅ ` prefix; an analyst takes it, and the analyst's handover adds `Functional spec accepted` in `User Commands` but no `Skip review`. With `Skip review` ticked during normalization, the implemented card goes from `Implementation` to `Integration` without review.
+37. A card created directly in `Analysis` never gets the `Workflow` checklist and goes through review. A user who adds `Workflow` with `Skip review` ticked by hand while the card is in `Implementation` makes it skip review; added once the card is in `Review` or later, it is ignored.
+38. Removing the `✅ ` prefix by hand from a normalized card in `Normalization` makes kankan add it back with no second comment; removing `HOLD` from a card not yet normalized gets `HOLD` back. A card the user moves from `Normalization` to `Implementation` by hand loses the prefix and is treated as any card there. An archived `Normalization` list stops no agent, and `doctor` restores it while normalization is used.
+39. Question cards get `Question done` in `User Commands`; control cards keep their items in the `kankan` checklist; a merge-request card is created with `Workflow` and `Skip review` unticked.
 
 ## 16. Out of scope
 
@@ -572,4 +615,9 @@ The card asking for this specification (`rmIOM21J`) was refined through three ro
 | A functional specification describes the behaviour the user observes, with no code and no internal commands; a command the user types is named without parameters and its options are described in words; the definition and its test are in [§6.3](#63-specification-files), and the analysis skill applies them | card `jQ8Cgff5`, Q2, Q3, Q8 |
 | The agents are part of kankan's implementation: the agent commands, the task, the statuses and exit codes are technical; the functional files say what an agent does as the user sees it | card `jQ8Cgff5`, Q2 |
 | What the user sees or handles (lists, labels, comments, branch names, specification paths, tmux sessions, settings they edit, minimum versions to install, limits they observe) stays functional; kankan's storage, locks, internal refs, environment of the agents and internal timings are technical | card `jQ8Cgff5`, Q4, Q5 |
+| Whether the `Normalization` list is used is asked at `kankan init` (default yes) and changed by running `init` again; without it the board has no such list | card `XtZka8jZ`, the user's comment |
+| An optional `Normalization` list before `Analysis`, into which only the user moves cards; kankan normalizes them (`HOLD`, the required checklists and items, the `✅ ` prefix, a comment) and moves a normalized card to the bottom of `Analysis` when the user removes `HOLD` | card `XtZka8jZ` |
+| Three checklists by purpose: `Workflow` for the card's workflow options (`Skip review`), added only by normalization or by the user; `User Commands` for the user's commands to a phase (`Functional spec accepted`, `Question done`), added by the phase that uses them; `kankan` stays on control cards | card `XtZka8jZ`, answer to Q1 |
+| The analyst no longer adds `Skip review`; a card without `Workflow` has no custom workflow; the user may add it by hand at any time, a late addition being ignored once the card passed the point where it counts | card `XtZka8jZ`, answer to Q2 |
+| A merge-request card is created with the `Workflow` checklist, as if normalized, since a plain merge ticks `Skip review` | default |
 | The passages moved out of the functional files are kept verbatim in technical drafts `workflow*_spec_technical.md`; only this set was cleaned, not the earlier functional files it replaces | card `jQ8Cgff5`, Q1, Q6 |

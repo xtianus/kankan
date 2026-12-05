@@ -105,7 +105,7 @@ Without a merge in progress, `block` needs a clean worktree and moves the card t
 
 ## From functional §9.6
 
-`kankan merge-request [<source>] [--into <branch>] [--remote] [--bottom]` asks the agents to merge a snapshot of a branch into an integration branch. It creates a card at the top (or with `--bottom`, the bottom) of `Implementation`, labelled with no type and with `Skip review` unticked; it needs no analysis. The source is resolved to a commit at request time (the local branch, or with `--remote` or when only the remote has it, a fetch into `refs/remotes/origin/<source>` that never touches user branches), and the card's description names that commit. A source commit already in the target branch is refused ("nothing to merge").
+`kankan merge-request [<source>] [--into <branch>] [--remote] [--bottom]` asks the agents to merge a snapshot of a branch into an integration branch. It creates a card at the top (or with `--bottom`, the bottom) of `Implementation`, labelled with no type and with the `Workflow` checklist holding `Skip review` unticked; it needs no analysis. The source is resolved to a commit at request time (the local branch, or with `--remote` or when only the remote has it, a fetch into `refs/remotes/origin/<source>` that never touches user branches), and the card's description names that commit. A source commit already in the target branch is refused ("nothing to merge").
 
 | Form | Card title | Label | Source |
 |---|---|---|---|

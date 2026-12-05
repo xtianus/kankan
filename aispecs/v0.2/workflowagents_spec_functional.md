@@ -185,7 +185,7 @@ The line about kankan's last write appears only when a write was sent less than 
 
 **Order between phases.** Each phase dispatches independently. Within a phase, cards are taken in the order of [workflow §5](workflow_spec_functional.md#5-phases), with the implementation rule of [workflow §8](workflow_spec_functional.md#8-implementation-order-and-overlapping-cards).
 
-**Delivery to waiting instances.** A comment on a card held by a `waitinguser` instance goes to that instance, warm or cold ([workflow §14.3](workflow_spec_functional.md#143-answers-through-comments)); a ticked checkbox the instance waits for ([workflow §4.3](workflow_spec_functional.md#43-card-checklist)) is delivered the same way. Dispatch happens every `poll_seconds` of board freshness for new cards and every `wait_poll_seconds` (default 20) for the cards of waiting instances ([ops §6](workflowops_spec_functional.md#6-board-reader)).
+**Delivery to waiting instances.** A comment on a card held by a `waitinguser` instance goes to that instance, warm or cold ([workflow §14.3](workflow_spec_functional.md#143-answers-through-comments)); a ticked checkbox the instance waits for ([workflow §4.3](workflow_spec_functional.md#43-card-checklists)) is delivered the same way. Dispatch happens every `poll_seconds` of board freshness for new cards and every `wait_poll_seconds` (default 20) for the cards of waiting instances ([ops §6](workflowops_spec_functional.md#6-board-reader)).
 
 ## 7. Running the agents
 

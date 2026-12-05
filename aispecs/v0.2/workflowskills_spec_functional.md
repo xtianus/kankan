@@ -109,7 +109,7 @@ Agents work through kankan: each step below is one the agent tells kankan about,
 | a block | implementation, review, integration | the card goes to `Blocked` ([workflow §9.4](workflow_spec_functional.md#94-unresolvable-conflicts)) |
 | giving the card back | all | the card stays where it is; the instance is released |
 | a question card | analysis | the card is classified as a question ([workflow §6.1](workflow_spec_functional.md#61-classification)) |
-| the functional specification | analysis | the committed file is attached, the checklist items added; the card waits for acceptance |
+| the functional specification | analysis | the committed file is attached, the `Functional spec accepted` item added; the card waits for acceptance |
 | the technical specification and the plan | analysis | both files are attached, the affected files commented; the card goes to the bottom of `Implementation` (or stays in `Analysis` while a dependency is unsatisfied) |
 | an answer | implementation, question cards | the answer is posted; the instance waits for the user |
 | a handoff | implementation, question cards | the summary is posted; the card goes to the bottom of `Analysis` as a task |
