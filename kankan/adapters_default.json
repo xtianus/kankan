@@ -179,7 +179,7 @@
       "key": "state",
       "require": {"app": "codex"},
       "values": {"idle": "ready", "done": "ready", "working": "busy", "blocked": "busy", "clear": "exited"},
-      "confirm": {"new_conversation": ["busy", "ready"], "prompt": ["busy"]},
+      "confirm": {"prompt": ["busy"]},
       "settle_seconds": 2,
       "confirm_seconds": 15,
       "silent_seconds": 20

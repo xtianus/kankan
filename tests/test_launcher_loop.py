@@ -67,8 +67,10 @@ def test_codex_new_conversation_dialog_answered(chain):
     events = [e["event"] for e in agent_events(log)]
     assert "new_dialog_answer" in events
     assert inputs(log).count("/new") == 1
+    # Only the two prompts are confirmed: Codex's `/new` is not (agentstatus technical §2.1).
     assert wait_for(lambda: sum(entry.get("reason") == "confirmed" for entry in auditlog.read(project.paths)
-                                if entry["event"] == "status_period_closed") == 3)
+                                if entry["event"] == "status_period_closed") == 2)
+    assert not any(entry["event"] == "write_unconfirmed" for entry in auditlog.read(project.paths))
 
 
 def test_limit_sets_resume_label_and_clears_on_work(chain):

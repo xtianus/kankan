@@ -28,6 +28,8 @@ Observed in tmux 3.4 on 2026-12-03. The loading splash shows `? for shortcuts` u
 
 Codex writes OSC 7501 program-status sequences to the terminal. The value in `state=<value>:app=codex` is `idle` when the interface opens, `working` when a prompt is taken and `done` at the end of a turn. Codex 0.174 also reports `blocked` for dialogs that need input. Startup work can briefly switch `idle` to `working` and back before the agent settles. On exit Codex sends `state=clear`. tmux consumes OSC sequences in the rendered screen. kankan reads them through a temporary pane pipe during startup and prompt confirmation. [Agent status technical specification](../aispecs/agentstatus_spec_technical.md#11-codex-01730)
 
+Codex states only changes. In 0.174, `/new` after a turn states `idle` (from `done`), and answering the location dialog states nothing; a `/new` sent to an idle agent states nothing at all. Codex 0.173 stated `working` then `idle` after the dialog, a side effect that 0.174 dropped. The adapter therefore confirms only the prompt (`confirm: {"prompt": ["busy"]}`); see [developer manual §2.1](developer-manual.md#21-status-channel-osc-7501-what-it-can-and-cannot-tell).
+
 ## Process chain with the real agents
 
 Checked on 2026-11-08 with `kankan up` against a fake Trello board, a scratch repository and a private tmux server:
