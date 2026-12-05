@@ -164,7 +164,7 @@ The line about kankan's last write appears only when a write was sent less than 
 - kankan itself never sends `Esc` or other interrupt keys; a user's `keys:` comment may, because the user chose it;
 - other comments on the card are not delivered while the instance is blocked; on a question card a `keys:` comment is a key answer, never a new turn.
 
-**An instance without a card** (idle, or a question agent between conversations) can be blocked too, which would block its next task. Once blocked: `kankan status` shows it as `blocked: unrecognized screen since <time>`, with the screen's last lines under `--verbose`; the audit log records it once per episode; it takes no card while its screen is unrecognized; alert A7 is posted ([§10](#10-alerts)).
+**An instance without a card** (idle, or a question agent between conversations) can be blocked too, which would block its next task. Once blocked: `kankan status` shows it as `blocked: unrecognized screen since <time>`, with the screen's last lines in verbose output; the audit log records it once per episode; it takes no card while its screen is unrecognized; alert A7 is posted ([§10](#10-alerts)).
 
 **Settled screen before the first write.** Some dialogs open a few seconds after the agent first looks ready. After an agent starts or restarts, for a harness that does not report its status, kankan writes its first text only once the screen has been ready for `ready_settle_seconds` (project configuration, default 10) without interruption; later writes need a ready screen at the time of the write.
 

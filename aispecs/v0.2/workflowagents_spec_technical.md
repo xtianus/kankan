@@ -45,6 +45,11 @@ A confirmed write also counts as taken when, within the 15-second confirmation w
 From the moment a task prompt is sent, the task counts as started even before confirmation. A stop, `HOLD` or a move then suspends it as a started task and cancels any retry. A stop arriving after the new-conversation command but before the prompt gives the card back as an unstarted task. On a question card kankan confirms the turn's prompt before commenting "forwarded to the agent". While a delivery awaits confirmation, the instance takes no other card and keeps its type.
 
 
+## From functional §5.7
+
+**An instance without a card** (idle, or a question agent between conversations) can be blocked too, which would block its next task. Once blocked: `kankan status` shows it as `blocked: unrecognized screen since <time>`, with the screen's last lines under `--verbose`; the audit log records it once per episode; it takes no card while its screen is unrecognized; alert A7 is posted ([§10](workflowagents_spec_functional.md#10-alerts)).
+
+
 ## From functional §7.1
 
 ```
@@ -115,4 +120,3 @@ Each instance's launcher records the kankan it runs (version, package directory 
 
 21. A warm Codex instance receives `/new`. With a location dialog followed by no status, kankan answers the dialog and sends the prompt on the next ready screen. With `/new` ignored, the prompt is delivered in the existing conversation. In both cases the prompt is confirmed and `/new` causes neither a retry nor `Error`.
 22. Codex startup with a trust window: after the answer, Codex sends `clear` and then ready. The launcher continues and sends the first prompt after the ready screen and the settle time.
-

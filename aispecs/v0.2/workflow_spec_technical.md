@@ -229,4 +229,3 @@ a new card of the branch gets `integration_context` with the base,
 | A control card per `integration:` branch offers its merges in both directions through checklist items; reuse after the merge reopens the branch with a `--no-ff` merge; kankan deletes no `integration:` branch | card `CjCUkNA2` |
 
 | Agents get the context of an `integration:` branch (base, cards integrated, files changed, no diff) in `kankan task`, computed from the branch alone | card `CjCUkNA2` |
-

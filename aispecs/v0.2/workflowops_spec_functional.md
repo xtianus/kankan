@@ -89,12 +89,11 @@ Recorded in the audit log:
 
 ## 6. Board reader
 
-Every kankan process of a project needs board data: the dispatcher at every poll, the instances waiting for the user, the setting cards every 20 seconds, every command. kankan reads the board for all of them while keeping the load on Trello low:
-- **Reaction times:** new cards are seen within `poll_seconds` (default 60); comments on the cards of instances waiting for the user within `wait_poll_seconds` (default 20); changes of the setting cards within `settings_poll_seconds` (default 20). A reaction to a user's change takes at most about twice the setting.
+kankan keeps track of new cards, replies and changes to the setting cards.
+- **Reaction times:** kankan reacts within about twice the configured interval: `poll_seconds` for new cards (default 60), `wait_poll_seconds` for replies to waiting instances (default 20), and `settings_poll_seconds` for setting-card changes (default 20).
 - **Commands and decisions see the board as it is:** every command, and every decision that changes Trello or kankan's records (taking a card, a move), sees the user's latest changes, and never data older than kankan's own last change.
-- **Many cards cost little:** watching many cards costs about the same as watching one. Edited or deleted comments are seen when the card's thread is read, as every agent does when it reads its task; an edited comment is never a new comment.
+- **Edited and deleted comments.** The next agent to take a card sees its current comment thread. Editing a comment does not deliver it to a waiting agent as a new reply.
 - **Errors:** when Trello cannot be reached, kankan retries and never acts on data older than it needs.
-- **Local copy:** kankan's copy of the board is private to the clone; deleting it is harmless, also while agents run.
 
 ## 7. `kankan destroy`
 
@@ -183,12 +182,12 @@ The agents' own commands are part of kankan's implementation, not of this specif
 ## 10. Acceptance tests
 
 1. `init` on a new board creates the seven lists in order, the four labels, the `Instructions` and `Alerts` cards, `board-version: 2` in the registry block and the `kankan.tune` structure; a second `init` changes nothing; `init` with an existing `.properties` file keeps its content.
-2. A second clone's `init` on the same board is refused; with a takeover it lists a card held in a phase list by the other clone and asks; declining leaves the board unchanged; after a takeover, the old clone's instances stop at their next cycle and `reconcile --fix` returns the stranded card to the top of `Analysis`.
+2. A second clone's `init` on the same board is refused; with a takeover it lists a card held in a phase list by the other clone and asks; declining leaves the board unchanged; after a takeover, the old clone's instances stop at their next cycle and `kankan reconcile` in repair mode returns the stranded card to the top of `Analysis`.
 3. A version-1 board: `kankan up` refuses and `kankan status` reports it with "run `kankan migrate`"; `migrate` refuses while a seat runs; after a graceful `kankan stop` it moves `Backlog` cards in order to `Analysis`, `Q&A` cards to `Analysis` with `question`, cards of `Implemented` lists to `Review`, renames `Question` to `Answer needed`, replaces the setting cards, archives the old lists and writes `board-version: 2`; interrupted after step 3 and run again, it finishes without moving a card twice.
 4. A board of version 3 makes kankan say "upgrade kankan".
 5. `doctor` recreates an archived workflow list, a deleted setting card with the value in force, a missing `Instructions` or `Alerts` card, a missing `kankan.tune` readme; asked only to report, it writes nothing and asks nothing; a `Login` card without a logged-out harness or warning is archived.
 6. `reconcile` reports a card in `Done` without a merge; question cards and cards the user closed are not reported; asked to repair, it deletes the record of an archived released card.
-7. Board reader: the dispatcher and three waiting instances cost about one Trello read per `wait_poll_seconds`, not one each; a user's move is seen by a command at once; after kankan moves a card, no poll returns the former list; with the cache deleted, the agents keep working.
+7. After the user moves a card, the next command sees its new list. After kankan moves a card, subsequent commands and agent assignments respect the new list.
 8. `destroy` refuses with an instance running; a wrong phrase changes nothing; with the right phrases, kankan's lists are emptied and kept, `Resume` labels deleted, the registry block removed, the worktrees, refs and state removed, the branches, `kankan.tune` and credentials kept; an interrupted run is finished by the next one; a board bound to another clone is left alone with `remove local kankan state`.
 9. `kankan --version` works outside any project and on a version-1 board.
 10. With `integration:` branches: `status` and `doctor` show each one's commits ahead of and behind the default integration branch and warn when one is checked out; `doctor` recreates an archived control card of a branch with unmerged work; `reconcile` reports a card of `26-cmsfix` in `Done` without a merge in `26-cmsfix`; `takeover` lists an `integration:` branch with cards in the workflow that is missing from `origin`; `destroy` keeps the branch and its label and removes kankan's record, after which a new `init` gives `Error` to a card labelled with it.
@@ -211,7 +210,7 @@ The agents' own commands are part of kankan's implementation, not of this specif
 21. A dirty worktree, a rebase in progress, an unreachable commit on a detached HEAD and an interrupted block snapshot each print their commands and need `discard uncommitted work`; ignored files alone are counted and ask nothing; a worktree whose directory was deleted but whose index holds a staged file needs the phrase too.
 22. A worktree root inside kankan's state directory with a user's directory under it: `destroy` refuses before any question; a symbolic link in kankan's state directory: refused, nothing followed.
 23. A card added, a configuration written or a ref added while the questions are open stops the run with nothing changed; a card moved out of kankan's lists during the deletion survives; a kankan hook in a global `core.hooksPath` survives; a `Resume hiring` label survives.
-24. Without a terminal, `destroy` refuses unless every needed phrase is given on the command line; an unquoted phrase is refused with a message that does not repeat the arguments.
+24. Without a terminal, `destroy` proceeds only when supplied with every required confirmation phrase. An invalid invocation produces an error without exposing the supplied arguments.
 
 ## 11. Out of scope
 

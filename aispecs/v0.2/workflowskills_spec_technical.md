@@ -65,7 +65,7 @@ The integration skill tells the integrator to:
 
 ## From functional §4
 
-`kankan teamreview [--file <prompt>]` prints for each teammate its agent type and the exact command line to run, with model and effort, so the agent does not have to know each harness's options.
+**Asking.** Team review follows the shape of the user's existing advisor skill (`xtian-codex-advisor`, which runs one Codex model one-shot as a read-only second opinion), extended to every teammate at once. The agent runs each teammate's harness **one-shot and non-interactively**, all of them **in parallel**, in its own worktree, in an **ephemeral** session, with the harness's **read-only** sandbox where it has one and a prompt that forbids changing files or running commands with side effects (the agent checks afterwards that its worktree is unchanged and discards what a teammate changed), with the teammate's model and effort. The request is **focused**: the agent does not paste large files, since the teammate runs in the same directory and reads what it needs; it gives each a **curated context**: the card's specification (description, or handoff summary), what is to be reviewed (the file paths, or the diff command), the related files worth reading, and what to look for (gaps, contradictions, errors, missing tests, security problems), asking for a list of findings with severity, place and suggested change. `kankan teamreview [--file <prompt>]` prints for each teammate its agent type and the exact command line to run, with model and effort, so the agent does not have to know each harness's options. A teammate that fails or does not answer within `teamreview_timeout_minutes` (default 15) is skipped with a note. One round per document.
 
 when the agent cannot settle whether a risk is acceptable, it asks the user with `kankan ask`. The agent records the outcome with one `kankan note`.
 
@@ -170,10 +170,11 @@ Every command prints text by default; with `--json`, a fixed envelope `{"ok", "s
 
 ## From functional §10 (acceptance tests)
 
+6. Team review: with `Team Review Agents` ticking `codex-gpt61sol-high` and `claude-opus55-max`, a Claude analyst runs only Codex, one-shot, read-only, with that model and effort, and notes the findings applied, rejected and logged; a teammate timing out is skipped with a note.
+
 8. `kankan task --json` of each phase has the fields of [§6](workflowskills_spec_technical.md) for that phase; a question task has `turn`, `new` flags stable within a turn and `branch: null`.
 9. Each command of [§5](workflowskills_spec_technical.md) used outside its phases answers `usage_error`; `done --spec` with a file not committed answers `needs_action`.
 10. Attachments: files downloaded once and shared across phases; a file larger than the limit is `too_large`; a non-member's attachment is `not_member`; a file whose URL points elsewhere is `unexpected_url` and gets no credential; a removed attachment loses its local copy.
 11. A documentation-only branch: `task` says `docs_only: true` and the integrator integrates without running the tests.
 12. A card labelled `integration:26-cmsfix`: `task` gives `integration_branch: 26-cmsfix` and an `integration_context` with the base, the cards integrated and the changed files, specification files marked; an unlabelled card gets `integration_context: null` and the default integration branch; `done` in implementation compares with `26-cmsfix`.
 13. Review outcomes: a Codex reviewer's report attached by `changes` begins with `# Review 1 by codex-gpt62sol-high (GPT 6.2 Sol)` even when the reviewer wrote its own title; `task` lists it with `codex-gpt62sol-high`; the Claude implementer
-
