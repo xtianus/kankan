@@ -19,7 +19,7 @@ Run once in the project clone (kankan extracts the board's short link from the U
 6. asks for the project's `test_command` (may be left empty) and its `doc_globs` (default `*.md`, `docs/**`, `aispecs/**`, `aiplans/**`);
 7. asks for the default integration branch (default `kankan-agents`) and records the user branch (`main` if it exists, otherwise the checked-out branch); an integration branch that does not exist locally is adopted from `origin/<name>` when present, otherwise created from the user branch, never reset or force-pushed; changing the default integration branch is refused while an instance runs, a card is held or kankan records an `integration:` branch ([workflow §9.8](workflow_spec_functional.md#98-integration-branches-per-card)); `init` never takes ownership of an existing branch as an `integration:` branch;
 8. writes the project configuration and `git config kankan.integrationBranch`;
-9. installs the `pre-push` hook that refuses pushing `refs/agent-*` and pushing to the default integration branch or to an `integration:` branch kankan created except from `integrate`; a foreign hook is reported, never overwritten;
+9. installs the `pre-push` hook that refuses pushing `refs/agent-*` and pushing to the default integration branch or to an `integration:` branch kankan created except for kankan’s publication of integrated work, including retries; a foreign hook is reported, never overwritten;
 10. adds kankan's exclusions to the repository's `info/exclude`, and warns when the default integration branch or an `integration:` branch is checked out in a worktree;
 11. creates the `kankan.tune` folder structure with its readme files when missing ([skills §8](workflowskills_spec_functional.md#8-kankantune-overriding-and-extending-skills));
 12. prints `Populating board...` and creates in the `kankan` list the `Instructions` card and the `Alerts` card. The phase setting cards are created by the first `kankan up`, which names the agent types ([agents §4.4](workflowagents_spec_functional.md#44-seeds-and-kankan-up)).
@@ -45,13 +45,23 @@ The project configuration (in `<git common dir>/kankan/`, private to the clone) 
 **Refusal.** A kankan whose board version differs from the board's refuses every command except `migrate`, `doctor`, `destroy`, `status` and `--version`, with `config_error`: "board version 1, this kankan needs 2: run `kankan migrate`" (a board newer than kankan: "the board was set up by a newer kankan (board version 3): upgrade kankan"). Launchers and the dispatcher stop with alert A1. `kankan doctor` reports the mismatch with the same step.
 
 **`kankan migrate`** converts a version-1 board to version 2, under the project lock:
-1. refuses while an agent of the old layout runs or a card is held (`kankan stop --graceful` first), and while the board is bound to another clone;
+1. requires the old agents to have stopped before the upgrade and the board to be bound to this clone. A card still held by a stopped seat is migrated with its work;
 2. creates the lists `Analysis`, `Implementation`, `Review`, `Integration` (adopting lists with those names), keeping `Done`, `Blocked` and `kankan`;
-3. moves the `Backlog` cards, in order, to the top of `Analysis`; the `Q&A` cards to `Analysis` with the `question` label (kankan then routes them to `Implementation` with `Question done`); the cards waiting for review in the old `Implemented` lists to `Review`, where they are reviewed against their description (they have no specification files); cards left in old `In Progress` or `Review` lists (impossible after a clean stop) to the top of `Analysis` with a comment;
-4. renames the label `Question` to `Answer needed` and creates `question`;
+3. renames the old `Question` label to `Answer needed` and makes the new `question` label available for question cards;
+4. places cards by their v1 list and progress as described below, preserving card branches, unfinished work, `HOLD`, handoff summaries and conversations;
 5. replaces the old model and effort cards (`Implementation Agents`, `Review Agents`, `Q&A Agents`) with the phase setting cards, keeping each harness's tick where the model version and effort are still offered, as the corresponding [compact agent type](workflowagents_spec_functional.md#3-agent-types): a ticked model alias without a version (such as Claude Code's `sonnet`) becomes the version the alias names at migration time, so the agents go on running the same model (the old `Q&A Agents` tick seeds nothing: question cards are served by the implementation phase); the cards are completed by the next `kankan up`;
-6. archives the emptied old lists (`Backlog`, `Q&A`, every seat list) and removes the old seat records and worktrees;
+6. archives the emptied old lists and retires seat records and worktrees only after their cards and unfinished work have been accounted for. If kankan cannot establish which card owns work, it reports the seat, worktree and any candidate card, leaves the work intact and pauses migration for the operator;
 7. writes `board-version: 2`, last.
+
+| v1 location | Where the card goes in v2 |
+|---|---|
+| `Backlog` | `Analysis`, retaining backlog order. A queued merge request goes directly to `Implementation` with its original source commit. |
+| A seat’s `In Progress` | `Implementation`, with the card branch and unfinished edits. The description or handoff summary and thread guide work when there is no v2 plan. |
+| A seat’s `Implemented` | `Review`. The reviewer uses the original description or handoff summary, thread and branch changes. |
+| A seat’s `Review` | `Done` if integration is confirmed, otherwise `Integration` if review completion is confirmed, otherwise `Review`. Resume at the earliest unfinished step that kankan can establish. |
+| `Q&A` | `Analysis` with the new `question` label, then `Implementation` with `Question done`. The conversation resumes from its newest unanswered input. Previously posted answers stay on the card. |
+| `Blocked` and `Done` | Stay in their respective lists. A blocked card keeps its reason and any unfinished conflict resolution. |
+| `kankan` and user-created lists | Migrate the settings in place and leave cards in user-created lists where the user placed them. |
 
 `migrate` prints each step as it completes; it is repeatable after an interruption, doing only what is left, and a board already at version 2 gives "nothing to migrate". Every later change of board version comes with its own `migrate` steps.
 
@@ -76,7 +86,7 @@ By default it only reports:
 - unsatisfiable dependencies, several `??kankan-<shortLink>` branches for one card, `blocked-…` worktrees of cards no longer in `Blocked`;
 - `Answer needed` or `Error` labels older than a threshold, a failed push of an integration branch (default or `integration:`), an integration branch checked out, an `integration:` branch kankan created moved by something other than `integrate` or a reopen merge, an invalid binding, attachment directories of cards kankan no longer records.
 
-With `--fix`, under the project lock and skipping cards a live instance holds, it repairs only the certain cases: deletes the records of integrated cards already in `Done` and of released cards confirmed archived, deleted or on another board (a card restored later is a new card; its branch stays), deletes unused or expired `Resume` labels, removes kankan's labels from cards in `Done`, removes kankan's title prefix from cards no live instance holds, deletes attachment directories of forgotten cards, and moves stranded cards (cards held by an instance of another clone or of no instance, and `Blocked` cards whose worktree is in another clone) to the top of `Analysis` with a comment saying their work was in another clone or lost. The instances repair the same cases on every cycle.
+With `--fix`, under the project lock and skipping cards a live instance holds, it repairs only the certain cases: deletes the records of integrated cards already in `Done` and of released cards confirmed archived, deleted or on another board (a card restored later is a new card; its branch stays), deletes unused or expired `Resume` labels, removes kankan's labels from cards in `Done`, removes kankan's title prefix from cards no live instance holds, deletes attachment directories of forgotten cards, and returns a stranded card to the top of `Analysis` only when its work cannot be recovered, with a comment explaining why. A dead holder alone leaves a recoverable card in its current phase for resumption with its branch and unfinished edits ([agents §5.5](workflowagents_spec_functional.md#55-processes-and-recovery)). The instances repair the same cases on every cycle.
 
 ### 5.2 Administration commands
 
@@ -122,6 +132,7 @@ Without a terminal, every needed phrase must be given with `--confirm`, quoted a
 | Crash between a record change and the Trello move | Completed by the next cycle; the card is never taken by two instances. |
 | A move that keeps failing, or an inconsistent reread | `Error`; no task on that card. |
 | Crash after the integration branch advanced | The card is integrated; the next cycle brings it to `Done`. |
+| Temporary failure publishing integrated work | The card reaches `Done`. The branch is shown as awaiting publication until kankan successfully retries, even when the board is idle. Divergent histories are preserved and the affected branch is reported ([workflow §9.7](workflow_spec_functional.md#97-integration-branch-and-user-branches)). |
 | Agent, launcher or supervisor dies; reboot | [agents §5.5](workflowagents_spec_functional.md#55-processes-and-recovery). |
 | Agent alive but stuck | `Error` for inactivity or for an unrecognized screen; `kankan instance recover`. |
 | Usage limit | Instance `stalled`, `Resume` label; resumed by `airesumer.sh`. |
@@ -160,7 +171,7 @@ Without a terminal, every needed phrase must be given with `--confirm`, quoted a
 | `kankan stop [--graceful] [--yes]` | Stops every instance and the dispatcher, disables autostart. |
 | `kankan start` | Starts again what the last `stop` stopped. |
 | `kankan instance recover <instance> [--kill]` | Recovers a stuck instance. |
-| `kankan status` | The dispatcher's state; per phase: its types with their running model version and maximum, its instances (state, card, cache), the waiting cards with their reason (`hold`, `no_description`, `invalid_headings`, `integration_label`, `dependency`, `overlaps <shortLink>`, `type <type> busy`, `max reached`, `not verified`, `harness logged out`); the setting cards with their effective values and errors; the logged-out harnesses; the `integration:` branches with their commits ahead of and behind the default integration branch and a warning for any checked-out integration branch; the board version. |
+| `kankan status` | The dispatcher's state; per phase: its types with their running model version and maximum, its instances (state, card, cache), the waiting cards with their reason (`hold`, `no_description`, `invalid_headings`, `integration_label`, `dependency`, `overlaps <shortLink>`, `type <type> busy`, `max reached`, `not verified`, `harness logged out`); the setting cards with their effective values and errors; the logged-out harnesses; the `integration:` branches with their commits ahead of and behind the default integration branch and a warning for any checked-out integration branch; the board version and any integration branch awaiting publication or requiring operator attention because the remote diverged. |
 | `kankan claims` | The cards kankan records, with phase, holder, age, card branch and integration branch. |
 | `kankan resolve <shortLink> [--done]` | Manual resolution of a blocked merge. |
 | `kankan reconcile [--fix]` | [§5.1](#51-kankan-reconcile---fix). |
@@ -185,7 +196,7 @@ The installed version is the single line of `kankan/VERSION`; each commit changi
 
 1. `init` on a new board creates the seven lists in order, the four labels, the `Instructions` and `Alerts` cards, `board-version: 2` in the registry block and the `kankan.tune` structure; a second `init` changes nothing; `init` with an existing `.properties` file keeps its content.
 2. A second clone's `init` on the same board is refused; with `--takeover` it lists a card held in a phase list by the other clone and asks; declining leaves the board unchanged; after a takeover, the old clone's instances stop at their next cycle and `reconcile --fix` returns the stranded card to the top of `Analysis`.
-3. A version-1 board: `kankan up`, `kankan status` and agent commands refuse with "run `kankan migrate`" (`status` reports it); `migrate` refuses while a seat runs; after `stop --graceful` it moves `Backlog` cards in order to `Analysis`, `Q&A` cards to `Analysis` with `question`, cards of `Implemented` lists to `Review`, renames `Question` to `Answer needed`, replaces the setting cards, archives the old lists and writes `board-version: 2`; interrupted after step 3 and run again, it finishes without moving a card twice.
+3. On a v1 board, `status` reports the mismatch and `up` refuses. Migration refuses while an old agent runs. After stop and upgrade, exercise every row of the migration table, including an `In Progress` card held by a stopped seat with staged and unstaged edits and three old `Review` cards with different evidence of progress. Each resumes in the stated phase with its work intact. An unassigned edit in a seat worktree pauses cleanup and is reported to the operator. Interrupt and repeat migration: no card moves twice, no answer is duplicated, and the board receives version 2 last.
 4. A board of version 3 makes kankan say "upgrade kankan".
 5. `doctor` recreates an archived workflow list, a deleted setting card with the value in force, a missing `Instructions` or `Alerts` card, a missing `kankan.tune` readme; `--no-fix` writes nothing and asks nothing; a `Login` card without a logged-out harness or warning is archived.
 6. `reconcile` reports a card in `Done` without a merge; question cards and cards the user closed are not reported; `--fix` deletes the record of an archived released card.
@@ -203,7 +214,7 @@ The installed version is the single line of `kankan/VERSION`; each commit changi
 15. Two projects on the same server with instances of the same names do not interfere (distinct tmux sessions and state).
 16. A crash at every boundary of taking a card, `done`, `yield`, `block` and `integrate` leads to a consistent state and no card held twice.
 17. A Trello timeout on a move: no task given on the card, the move completed later, no duplicate comment.
-18. The `pre-push` hook blocks pushing `refs/agent-*` and the integration branch outside `integrate`.
+18. The hook blocks pushes of `refs/agent-*` and permits only kankan to publish integrated work to the integration branch. With publication enabled, disconnect `origin` during the last integration on an otherwise idle board. The card reaches `Done` and the branch shows as awaiting publication. Reconnect `origin`: publication retries and clears the pending status without another card. Repeat with a divergent remote: both histories survive and `status` names the branch requiring attention.
 19. `airesumer.sh` finds the `ai-…` sessions and their agents and ignores `kankan-resolve-…` sessions.
 20. A user attached and typing postpones kankan's writes; a signal carrying an old task ID is ignored; `kankan adapter check` recognizes the states from saved screens and an override in `agents.json` changes the classification.
 

@@ -46,15 +46,15 @@ The analysis skill tells the analyst to:
 1. decide whether the card is a question or a work task; a card labelled `question` is a question already; when unsure, `ask`; for a question, run `kankan question` and stop;
 2. for a work task, refine the requirements with the user through comments, using the `grilling` skill when the harness has it (one round of numbered questions with recommended answers, unanswered questions counting as accepted), until the functional specification can be complete;
 3. write the **functional specification**: what users and agents observe (behaviour, commands and their output, board changes, messages, errors, acceptance tests, out of scope), nothing about how it is implemented; choose the `<topic>` and the paths ([workflow §6.3](workflow_spec_functional.md#63-specification-files)), reusing the files of an existing topic when the card revises it;
-4. run team review on it ([§4](#4-team-review)), apply what passes the screen, commit it on the card branch and run `kankan done --spec <path>`; then wait for the acceptance, answering comments and revising the specification when asked;
+4. run team review on it ([§4](#4-team-review)), apply what passes the screen, commit it on the card branch and run `kankan done --spec <path>`; then wait for acceptance of the published revision. Answer comments and publish revisions when asked. A replacement needs fresh acceptance;
 5. once prompted that the specification is accepted, write the **technical specification** (how the project implements it: modules, data, protocols, error handling, test strategy) and the **implementation plan** (ordered steps, each with its tests and the files it touches) ending with the `## Affected files` section ([workflow §6.4](workflow_spec_functional.md#64-affected-files)); run team review on both, looking for gaps in the specifications and errors in the plan; commit them and run `kankan done --technical <path> --plan <path>`;
 6. never implement the change itself.
 
 ### 3.3 `kankan-implementation`
 
 The implementation skill tells the implementer to:
-1. for a task card, implement from the plan committed on the card branch; when a review report sent the card back to `Implementation`, judge each point in that report, make the fixes and comment the outcome ([§4.1](#41-review-outcomes)); when a test failure sent the card back, fix its cause ([workflow §6.5](workflow_spec_functional.md#65-implementation-and-the-implementer-label));
-2. before implementing a card for the first time, revise the plan against the current integration branch to check it is still sound, commit the revision, and keep the plan's `## Affected files` list true whenever the implementation touches other files;
+1. for a task card, use the plan on the card branch when present. For a migrated or manually advanced card without one, use the available specification, description or handoff summary and the thread; when a review report sent the card back to `Implementation`, judge each point in that report, make the fixes and comment the outcome ([§4.1](#41-review-outcomes)); when a test failure sent the card back, fix its cause ([workflow §6.5](workflow_spec_functional.md#65-implementation-and-the-implementer-label));
+2. when implementation starts for the first time, merge the current tip of the card’s target integration branch into the card branch before revising the plan, implementing or testing. Resolve conflicts on the card branch or follow the blocked-merge procedure. When there is a plan, commit its revision and keep its `## Affected files` list current;
 3. run team review on its changes ([§4](#4-team-review)) and comment its outcome ([§4.1](#41-review-outcomes)) before finishing, then commit and run the tests (unless documentation only). Before `kankan done`, post the final comment with `kankan note`, listing each file created or modified for the implementation as a Markdown bullet with its repository-relative path ([workflow §6.5](workflow_spec_functional.md#65-implementation-and-the-implementer-label));
 4. for a merge-request card, follow its description ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)); for a plain merge, skip `kankan-teamreview` and finish with `kankan done --skip-review` after the usual commit and test steps;
 5. for a question card: answer the newest unanswered user input (the description on the first turn) with `kankan answer --turn <turn> --file <path>`, writing the file outside the checkout; keep the checkout clean and read-only while answering the question; when the user asks for a code change or removed the `question` label, `kankan handoff --turn <turn> --file <path>` with a self-contained summary; when the user asks for a non-code file, continue with the same conversation and switch to the card branch before writing the requested file ([workflow §7](workflow_spec_functional.md#7-question-cards)); ask for confirmation in an answer when a request is ambiguous; on `HOLD` or a suspension request, `kankan yield`.
@@ -62,7 +62,7 @@ The implementation skill tells the implementer to:
 ### 3.4 `kankan-review`
 
 The review skill tells the reviewer to:
-1. read the card's specification files, the plan, the comment thread (including answered blocks) and earlier review reports, then the differences from the integration branch (`git diff <integration>...HEAD`, `git log <integration>..HEAD`);
+1. read the card's available specification files and plan, its description or handoff summary, the comment thread (including answered blocks) and earlier review reports, then the differences from the integration branch (`git diff <integration>...HEAD`, `git log <integration>..HEAD`);
 2. judge the implementation against the card's specification and the technical specification: correctness, missing parts, tests, security; the description's actions were the implementer's task and are never carried out again;
 3. change nothing on the branch and not use team review;
 4. with no problems, `kankan done`; with problems, write a self-contained report (each problem numbered, with its place, why it is a problem and what to change, most severe first, one objection per numbered problem so that they can be counted) and run `kankan changes --file <path>`; the reviewer writes no header naming itself: kankan adds it ([workflow §6.6](workflow_spec_functional.md#66-review)).
@@ -116,10 +116,10 @@ Agent commands act only on the agent's current task; they identify the instance 
 | `handoff --turn <t> (--file <path> \| "<summary>")` | implementation, question cards | posts the summary, moves the card to the bottom of `Analysis` as a task |
 | `done` | implementation, task and merge-request cards | card to `Review` (or `Integration` with `Skip review`) |
 | `done --skip-review` | implementation, merge-request cards only | the implementer declares a plain merge; after the usual `done` checks, kankan ticks `Skip review` and sends the card directly to `Integration` ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)); on any other card kankan refuses it with `usage_error` and changes nothing |
-| `changes --file <path>` | review | attaches `review_<n>.md`, beginning with kankan's header naming the reviewer's agent type, card to `Implementation` (or to `Integration` after the third report) |
+| `changes --file <path>` | review | attaches `review_<n>.md`, beginning with kankan's header naming the reviewer's agent type, card to `Implementation` (or to `Integration` after the third report of the current cycle) |
 | `done` | review | card to `Integration` |
 | `teamreview [--file <prompt>]` | analysis, implementation | prints the teammates, their agent types and their command lines ([§4](#4-team-review)) |
-| `sync` | integration (and implementation for merge requests) | merges the card's integration branch into the card branch |
+| `sync` | implementation and integration | merges the card's integration branch into the card branch |
 | `verify --tested <hash>` | integration | runs the test command at `<hash>`; a failure is a test failure |
 | `integrate --tested <hash>` | integration | merges into the card's integration branch ([workflow §9.1](workflow_spec_functional.md#91-steps-and-guarantees)) |
 | `tests-failed --file <summary>` | integration | card to `Implementation` with the failure and its counter, or to `Blocked` at the third |
@@ -141,7 +141,7 @@ A command outside its phases answers `usage_error`. `done` checks the Git side a
 | `checklist` | the `kankan` checklist items and whether each is ticked |
 | `files` | the card's specification files and plan, with paths, when they exist |
 | `reviews` | the attached `review_<n>.md` reports, with local paths and the reviewer's agent type read from each header (`unknown` without one), newest last |
-| `test_failures`, `review_cycle` | the counters of the current cycle |
+| `test_failures`, `review_cycle` | integration test failures since the last user move out of `Blocked`, and reports in the current review cycle ([workflow §6.6](workflow_spec_functional.md#66-review)) |
 | `implementer_type` | the agent type of the implementer label, or `null` |
 | `handoff` | the latest handoff summary, or `null` |
 | `branch`, `worktree`, `integration_branch` | the card branch (or `null` for a question), the instance's worktree, the card's integration branch: `<branch>` for a card labelled `integration:<branch>`, otherwise the default integration branch ([workflow §9.8.3](workflow_spec_functional.md#983-cards-of-the-branch)) |

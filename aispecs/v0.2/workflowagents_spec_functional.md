@@ -121,7 +121,7 @@ Each instance runs as a chain inside its tmux session: a **supervisor** that res
 | The agent is alive but stuck | No automatic recovery; `Error` for inactivity ([§5.6](#56-the-agents-terminal)); `kankan instance recover <instance> [--kill]`. |
 | A command started before a recovery | Refused with `not_owner`. |
 
-After a recovery, an instance that held a card resumes it from the work left in its worktree (commits, staged and uncommitted changes) and from the comment thread. Recovery sets the title prefix of each card it takes up to its instance's state and removes kankan's prefix from cards that no live instance holds ([workflow §4.6](workflow_spec_functional.md#46-card-title-prefix)).
+After a recovery, an instance that held a card resumes the same card in the same phase from the saved commits, staged and uncommitted changes, and comment thread. Reconciliation leaves recoverable work in that phase even while the holder is down. Only a card whose work cannot be recovered goes back to `Analysis`, with a comment explaining the loss. Recovery sets the title prefix of each card it takes up to its instance's state and removes kankan's prefix from cards that no live instance holds ([workflow §4.6](workflow_spec_functional.md#46-card-title-prefix)).
 
 ### 5.6 The agent's terminal
 
@@ -180,8 +180,9 @@ The line about kankan's last write appears only when a write was sent less than 
 
 **Taking a card.** When a card waits in a phase list and is eligible ([workflow §5](workflow_spec_functional.md#5-phases)):
 1. a type of the phase **can take** the card when it has **no `working` instance** in that phase, is not stalled (no instance of its harness waits for a usage limit, and its harness is logged in), and its model check passed; and, when the card carries an implementer label in `Implementation`, the type is that label's ([workflow §6.5](workflow_spec_functional.md#65-implementation-and-the-implementer-label));
-2. among the types that can take it, kankan prefers, in the review phase, a type of another harness than the card's implementer label; then, in every phase, the type with the **fewest instances** in the phase (so that one Claude, one Codex and one other harness run rather than three Claude), then the order the types were given to `kankan up`;
-3. the card goes to an **idle** instance of the chosen type when there is one, which starts a new conversation; otherwise a **new instance** is started, unless the type has reached its maximum; when every type that can take it has reached its maximum, the card **waits**.
+2. in `Review`, compare the implementer’s full type with **all configured review types** before considering capacity. If any type differs in harness, versioned model or effort, the exact implementer type is ineligible. If every different type is unavailable, the card waits. If the implementer’s type is the sole configured type, it is eligible. When the implementer’s type is unknown, all configured review types are eligible;
+3. consider eligible types with an idle instance or room to start one. In `Review`, first prefer an available type whose harness **and** model differ from the known implementer’s. Among the remaining candidates at equal preference, choose the type with the fewest instances in the phase, then the order given to `kankan up`;
+4. give the card to an idle instance of the chosen type and start a new conversation, or start a new instance when that type has no idle instance. With no available eligible type, the card waits.
 
 **Why the maximum matters.** Since a type has at most one working instance, extra instances of a type exist only because others wait for the user. Example: a phase served by `claude-opus55-medium:3` and `codex-gpt61sol-high:3` works on two cards at once, one per harness. When the Claude instance asks a question and becomes `waitinguser`, a second Claude instance can start on another card, up to three Claude instances; the phase can thus hold up to six cards at once, counting those waiting for the user.
 
@@ -283,7 +284,7 @@ Each instance's launcher records the kankan it runs (version, package directory 
 4. Balance: with three harnesses in a phase and three cards, one instance of each harness works.
 5. A `waitinguser` instance receiving the user's answer resumes working while another instance of its type works.
 6. Idle instances: two cards finished by two Claude instances in a phase leave one idle Claude instance; the other is stopped and its worktree deleted. An idle instance whose type changed on the card is stopped.
-7. Review preference: a card labelled `claude-opus55-medium` goes to a Codex reviewer when the review phase has one that can take it, otherwise to a Claude reviewer.
+7. For a `claude-opus55-medium` implementation, offer `claude-opus55-high` and a Codex reviewer. When both can take the card, choose Codex. When only `claude-opus55-high` can take it, choose that reviewer. Configure the exact implementer type and a busy Codex reviewer instead: the card waits even if the exact type is idle. With only the exact type configured, it may review.
 8. Changing the tick on `Implementation Agents` from `claude-opus55-medium` to `claude-opus54-medium` applies to the next card. An instance holding a card keeps Opus 5.5 until it releases the card and counts against the maximum. An invalid card (two ticks) keeps the last valid value with `Error` and one comment.
 9. `Team Review Agents` with codex ticked and claude unticked: a Claude analyst asks Codex only; a Codex implementer asks nobody (its own harness is never asked) and the team review step is skipped with a note.
 10. Model check: a rejected combination sets `Error` on the card and that harness takes no new card in that phase; a check that times out is repeated and `status` shows "not verified"; `doctor` replaces a withdrawn tick with the value in force and comments it.
@@ -293,7 +294,7 @@ Each instance's launcher records the kankan it runs (version, package directory 
 14. Unrecognized screen with a card: `Error` with the last lines after `screen_blocked_minutes`; `keys: 2` sends `2` once; the screen recognized again removes the `Error`. Without a card: no card taken, `status` shows `blocked`, A7 posted.
 15. Status channel: a Codex instance restarted for a task gets the prompt only after its ready statement, without `/new`; a prompt dropped twice sets `Error` within about 30 seconds.
 16. `kankan stop --yes` ends every instance within seconds, keeps their cards with a comment, disables autostart; `kankan start` brings them back and the cards resume; `kankan stop --graceful` refuses when an instance runs another kankan.
-17. A launcher killed: the supervisor restarts it and the instance resumes its card; after 5 failures in 10 minutes A3 is posted and the next `kankan up` recovers the instance.
+17. A launcher killed during implementation: even if reconciliation runs before restart, the card stays in `Implementation`. The supervisor restarts the launcher and the instance resumes with its staged and unstaged edits intact; after 5 failures in 10 minutes A3 is posted and the next `kankan up` recovers the instance.
 18. Version mismatch: an agent command refused for different code puts `Error` and one comment with both versions and `kankan instance recover … --kill` on the card; the restarted instance removes the `Error`.
 19. Alerts: repeats within 24 hours replace their comment with a growing `+N`; the same alert within 5 minutes posts nothing; an archived `Alerts` card is recreated at the next alert.
 20. Trust window answered only for worktrees under kankan's root; Codex's retirement notice answered with "Use existing model".
