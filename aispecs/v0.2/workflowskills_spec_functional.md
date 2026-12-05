@@ -106,7 +106,7 @@ Agent commands act only on the agent's current task; they identify the instance 
 | `answer --turn <t> (--file <path> \| "<text>")` | implementation, question cards | posts the answer; the instance waits for the user |
 | `handoff --turn <t> (--file <path> \| "<summary>")` | implementation, question cards | posts the summary, moves the card to the bottom of `Analysis` as a task |
 | `done` | implementation | card to `Review` (or `Integration` with `Skip review`); on a question card, after committing a file, the card becomes a task |
-| `done --skip-review` | implementation, merge-request cards only | the implementer declares a plain merge; after the usual `done` checks, kankan ticks `Skip review` and sends the card directly to `Integration` ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)) |
+| `done --skip-review` | implementation, merge-request cards only | the implementer declares a plain merge; after the usual `done` checks, kankan ticks `Skip review` and sends the card directly to `Integration` ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)); on any other card kankan refuses it with `usage_error` and changes nothing |
 | `changes --file <path>` | review | attaches `review_<n>.md`, card to `Implementation` (or to `Integration` after the third report) |
 | `done` | review | card to `Integration` |
 | `teamreview [--file <prompt>]` | analysis, implementation | prints the teammates and their command lines ([§4](#4-team-review)) |
