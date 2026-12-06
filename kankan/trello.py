@@ -141,6 +141,17 @@ class Comment:
 
 
 @dataclass(frozen=True)
+class Action:
+    """A card's action as ``check_item_actions`` and ``list_move_actions`` return it: ``member_id`` is whoever did it
+    (a person, or kankan's own account) and ``data`` is Trello's action data, unchanged (workflow technical §2)."""
+    id: str
+    type: str
+    date: str
+    member_id: str
+    data: dict[str, Any]
+
+
+@dataclass(frozen=True)
 class Read:
     """A raw read for the board reader: the undecoded payload (None when the object is gone), the local time taken
     just before the request was first sent, and Trello's ``Date`` header (board reader technical §28.3)."""
@@ -371,6 +382,25 @@ def _comment(data: dict[str, Any]) -> Comment:
     inner = data.get("data") or {}
     return Comment(id=data["id"], member_id=data.get("idMemberCreator", ""), username=member.get("username", ""),
                    date=data.get("date", ""), text=inner.get("text", ""), card_id=(inner.get("card") or {}).get("id"))
+
+
+def _action(data: Any) -> Action:
+    if not isinstance(data, dict) or not isinstance(data.get("id"), str) or not data["id"]:
+        raise KankanError(Status.TRELLO_ERROR, "Trello card actions: a malformed answer")
+    member = data.get("memberCreator") or {}
+    inner = data.get("data")
+    return Action(id=data["id"], type=str(data.get("type") or ""), date=str(data.get("date") or ""),
+                  member_id=str(data.get("idMemberCreator") or member.get("id") or ""),
+                  data=inner if isinstance(inner, dict) else {})
+
+
+def _iso_date(value: Any) -> Optional[datetime]:
+    """An ISO 8601 date as Trello writes it (``2026-12-07T10:00:00.123Z``) in UTC; None when it is not one."""
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.astimezone(timezone.utc) if parsed.tzinfo is not None else None
 
 
 _WriteMethod = TypeVar("_WriteMethod", bound=Callable[..., object])
@@ -743,13 +773,18 @@ class TrelloClient:
                                                             body={"name": name}, retry=False), card_id), find)
 
     @_reports("card_or_board", card="card_id")
-    def create_check_item(self, checklist_id: str, name: str, checked: bool, pos: float, *,
+    def create_check_item(self, checklist_id: str, name: str, checked: bool, pos: Optional[float] = None, *,
                           card_id: Optional[str] = None) -> CheckItem:
+        """``pos`` None: the item goes last. After an ambiguous failure the item of that name is found, not created
+        again."""
         def find() -> Optional[CheckItem]:
             data = self._ok("GET", f"/1/checklists/{checklist_id}", {"checkItems": "all"})
             return next((_checkitem(item) for item in data.get("checkItems", []) if item["name"] == name), None)
+        body: dict[str, Any] = {"name": name, "checked": checked}
+        if pos is not None:
+            body["pos"] = pos
         return self._write_once(lambda: _checkitem(self._ok("POST", f"/1/checklists/{checklist_id}/checkItems",
-                    body={"name": name, "checked": checked, "pos": pos}, retry=False)), find)
+                                                            body=body, retry=False)), find)
 
     @_reports("card", card="card_id")
     def move_check_item(self, card_id: str, item_id: str, pos: float) -> None:
@@ -759,11 +794,24 @@ class TrelloClient:
     def tick_check_item(self, card_id: str, item_id: str) -> None:
         self._ok("PUT", f"/1/cards/{card_id}/checkItem/{item_id}", body={"state": "complete"})
 
+    @_reports("card", card="card_id")
+    def set_check_item(self, card_id: str, item_id: str, ticked: bool) -> None:
+        """C8: tick (``state=complete``) or untick (``state=incomplete``) a check item (workflow technical §2)."""
+        self._ok("PUT", f"/1/cards/{card_id}/checkItem/{item_id}",
+                 body={"state": "complete" if ticked else "incomplete"})
+
     @_reports("card_or_board", card="card_id")
     def delete_check_item(self, checklist_id: str, item_id: str, *, card_id: Optional[str] = None) -> None:
         status, _ = self._request("DELETE", f"/1/checklists/{checklist_id}/checkItems/{item_id}")
         if status not in (200, 404):
             raise KankanError(Status.TRELLO_ERROR, f"Trello delete checklist item: HTTP {status}")
+
+    @_reports("card_or_board", card="card_id")
+    def delete_checklist(self, checklist_id: str, *, card_id: Optional[str] = None) -> None:
+        """C13: delete a checklist with its items; one already gone (404) counts as deleted."""
+        status, _ = self._request("DELETE", f"/1/checklists/{checklist_id}")
+        if status not in (200, 404):
+            raise KankanError(Status.TRELLO_ERROR, f"Trello delete checklist: HTTP {status}")
 
     @_reports("comment_edit", card="card_id")
     def delete_comment(self, card_id: str, comment_id: str) -> None:
@@ -901,6 +949,11 @@ class TrelloClient:
     def archive_list(self, list_id: str) -> None:
         self._ok("PUT", f"/1/lists/{list_id}/closed", body={"value": True})
 
+    @_reports("board")
+    def set_list_pos(self, list_id: str, pos: float) -> None:
+        """L8: move a list to the numeric position ``pos`` (``migrate``, workflow technical §2)."""
+        self._ok("PUT", f"/1/lists/{list_id}/pos", body={"value": pos})
+
     @_reports("card", card="card_id")
     def move_card(self, card_id: str, list_id: str, pos: str = "top") -> Card:
         """Move to the top (or ``pos="bottom"``) of ``list_id`` and verify with a reread."""
@@ -949,6 +1002,25 @@ class TrelloClient:
                 raise KankanError(Status.TRELLO_ERROR, "Trello card member actions: invalid page cursor")
             params["before"] = cursor
 
+    def _actions(self, card_id: str, action_filter: str, action_type: str, limit: int) -> List[Action]:
+        rows = self._ok("GET", f"/1/cards/{card_id}/actions", {"filter": action_filter, "limit": str(limit),
+                                                               "fields": "type,idMemberCreator,date,data"})
+        if not isinstance(rows, list):
+            raise KankanError(Status.TRELLO_ERROR, "Trello card actions: a malformed answer")
+        found = [action for action in (_action(row) for row in rows) if action.type == action_type]
+        # newest first by date; the ID only breaks a tie (action IDs of one second are not in creation order)
+        return sorted(found, key=lambda action: (action.date, action.id), reverse=True)
+
+    def check_item_actions(self, card_id: str, limit: int = 50) -> List[Action]:
+        """M11: the card's check-item state changes (``updateCheckItemStateOnCard``: ``data.checkItem`` has the item's
+        ``id`` and new ``state``), newest first by date, at most ``limit`` (at most 1000)."""
+        return self._actions(card_id, "updateCheckItemStateOnCard", "updateCheckItemStateOnCard", limit)
+
+    def list_move_actions(self, card_id: str, limit: int = 50) -> List[Action]:
+        """M12: the card's moves between lists (``updateCard:idList``: ``data.listBefore`` and ``data.listAfter``),
+        newest first by date, at most ``limit`` (at most 1000)."""
+        return self._actions(card_id, "updateCard:idList", "updateCard", limit)
+
     @_reports("card", card="card_id")
     def remove_label(self, card_id: str, label_id: str) -> None:
         status, payload = self._request("DELETE", f"/1/cards/{card_id}/idLabels/{label_id}")
@@ -964,6 +1036,11 @@ class TrelloClient:
             return _label(matches[0]) if matches else None
         return self._write_once(lambda: _label(self._ok("POST", "/1/labels", body={"idBoard": board_id, "name": name, "color": color},
                                                          retry=False)), find)
+
+    @_reports("board")
+    def rename_label(self, label_id: str, name: str) -> None:
+        """T6: rename a board label, keeping its ID and colour (``migrate``, workflow technical §2)."""
+        self._ok("PUT", f"/1/labels/{label_id}", body={"name": name})
 
     @_reports("board")
     def delete_label(self, label_id: str) -> None:
@@ -1036,7 +1113,37 @@ class TrelloClient:
                                     retry=False))
 
     @_reports("card", card="card_id")
-    def upload_attachment(self, card_id: str, file_name: str, content: bytes, mime_type: str) -> Attachment:
-        """Upload a file to a card (used only by the live test suite)."""
-        return _attachment(self._ok("POST", f"/1/cards/{card_id}/attachments",
-                                    raw=_multipart(file_name, content, mime_type), retry=False))
+    def upload_attachment(self, card_id: str, file_name: str, content: bytes, mime_type: str = "text/markdown", *,
+                          op_started: Optional[datetime] = None, member_id: Optional[str] = None) -> Attachment:
+        """F4: upload a file to a card. Without ``op_started`` this is a single attempt (a failure is raised, whether
+        the upload happened or not). With it, after an ambiguous failure the card's attachments are read for an upload
+        of that file name and size made by ``member_id`` (kankan's own account) at or after ``op_started`` (an aware
+        time, compared to the millisecond like Trello's dates): that one is the result, and the upload is retried
+        only when there is none (workflow technical §7.4). Uploads of other members and older ones never count."""
+        def upload() -> Attachment:
+            return _attachment(self._ok("POST", f"/1/cards/{card_id}/attachments",
+                                        raw=_multipart(file_name, content, mime_type), retry=False))
+        if op_started is None:
+            return upload()
+        if member_id is None or op_started.tzinfo is None:
+            raise KankanError(Status.INTERNAL_ERROR, "upload_attachment: op_started needs an aware time and member_id")
+        started = op_started.astimezone(timezone.utc).replace(microsecond=op_started.microsecond // 1000 * 1000)
+
+        def find() -> Optional[Attachment]:
+            found: Optional[Tuple[datetime, Attachment]] = None
+            for item in self.attachments(card_id):
+                date = _iso_date(item.date)
+                if date is None or date < started or not item.is_upload or item.member_id != member_id \
+                        or item.file_name != file_name or item.bytes != len(content):
+                    continue
+                if found is None or date >= found[0]:
+                    found = (date, item)
+            return found[1] if found else None
+        return self._write_once(upload, find)
+
+    @_reports("card", card="card_id")
+    def delete_attachment(self, card_id: str, attachment_id: str) -> None:
+        """F5: delete an attachment of a card; one already gone (404) counts as deleted."""
+        status, _ = self._request("DELETE", f"/1/cards/{card_id}/attachments/{attachment_id}")
+        if status not in (200, 404):
+            raise KankanError(Status.TRELLO_ERROR, f"Trello delete attachment: HTTP {status}")

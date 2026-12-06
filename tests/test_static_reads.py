@@ -6,7 +6,8 @@ import kankan
 
 READS = ("me", "member", "card_creator", "board_members", "board_admins", "board", "board_payload", "snapshot",
          "closed_cards", "card_place", "card", "card_with_comments", "settings_cards", "attachments", "list_info", "comments",
-         "find_comment", "read_board", "read_card", "read_comments", "read_board_comments", "read_members", "read_me")
+         "find_comment", "read_board", "read_card", "read_comments", "read_board_comments", "read_members", "read_me",
+         "check_item_actions", "list_move_actions")
 CALL = re.compile(r"\b(?:trello|client)\.(" + "|".join(READS) + r")\b(?!_)")  # calls and bound methods
 def offenders():
     root = Path(kankan.__file__).parent
