@@ -40,17 +40,20 @@ Git refs hold everything that must change atomically with a branch (a merge, a b
 
 | Module | Status | Role in v0.2 |
 |---|---|---|
-| `trello.py`, `boardreader.py`, `errors.py`, `clock.py`, `gitutil.py`, `procutil.py`, `tmux.py`, `build.py`, `codecheck.py`, `faults.py`, `auditlog.py`, `properties.py`, `deps.py`, `notify.py`, `alerts.py`, `agentstatus.py`, `statusline.py`, `model_catalog.py`, `modelcheck.py`, `cardsections.py`, `cardsections_feedback.py`, `attachments.py`, `skill_install.py`, `destroy.py` | reused (renames seat → instance) | as named in the sections below |
-| `refstore.py` | changed | new ref kinds, schema 2, an `Integration` op advancing any integration branch ([§3.3](#33-ref-transactions)) |
-| `cards.py` | changed | card record schema 2, stages, transition and convergence ([§3](#3-persistent-state), [§19](#19-hold-and-user-moves)) |
-| `workflow.py` | changed | split: eligibility and ordering ([§5.4](#54-eligibility)) used by the dispatcher; activation used by the launcher |
-| `integrate.py` | changed | per-card integration branch, verification policy, test failures ([§10](#10-integration-phase)) |
-| `agentcmds.py`, `qa_answer.py`, `qa.py` | changed | phase-aware agent commands; question conversations in implementation instances ([§11](#11-question-cards)) |
-| `launcher.py`, `supervisor.py`, `seatstate.py` → `instancestate.py`, `seats.py` → `instances.py`, `forward.py`, `labels.py`, `login.py`, `boardsettings.py`, `boardconfig.py`, `adapters.py` | changed | [agents T](workflowagents_spec_technical.md) |
+| `boardreader.py`, `errors.py`, `clock.py`, `gitutil.py`, `procutil.py`, `tmux.py`, `build.py`, `codecheck.py`, `faults.py`, `auditlog.py`, `properties.py`, `notify.py`, `alerts.py`, `agentstatus.py`, `statusline.py`, `modelcheck.py` | reused (renames seat → instance where applicable) | as named in the sections below |
+| `worktrees.py` | reused | worktree checks and lifecycle, with per-card integration branch and `reflog_subjects` |
+| `trello.py`, `config.py`, `project.py`, `messages.py`, `cli.py` | changed | board access extensions, project state, registry helpers, user-visible texts and command parsing |
+| `refstore.py`, `cards.py`, `workflow.py`, `integrate.py` | changed | schema-2 refs and records, transitions and convergence, eligibility, per-card integration |
+| `agentcmds.py`, `qa.py`, `qa_answer.py` | changed | phase-aware agent commands and question conversations in implementation instances |
+| `deps.py` | changed | dependency status; card links filtered by `notify.input_members` |
+| `attachments.py` | changed | downloads; kankan's own uploads allowed as task inputs |
+| `cardsections.py`, `cardsections_feedback.py` | changed | phase-aware instruction targets and feedback ownership |
+| `model_catalog.py` | changed | versioned family/version/variant/display metadata |
+| `launcher.py`, `supervisor.py` (also supervises `--dispatcher`), `seatstate.py` → `instancestate.py`, `seats.py` → `instances.py`, `forward.py`, `labels.py`, `login.py`, `boardsettings.py`, `boardconfig.py`, `settings_setup.py`, `adapters.py` | changed | [agents T](workflowagents_spec_technical.md) |
+| `agents_cmd.py` → `agents_up.py`, `stopall.py` | changed | `up`, autostart and stop; the seat commands removed |
+| `init.py`, `doctor.py`, `diag.py`, `destroy.py`, `skill_install.py` | changed | setup, checks, reconcile and administration, destruction, skill installation |
 | `dispatcher.py`, `normalize.py`, `analysis.py`, `overlap.py`, `ibranches.py`, `controlcards.py`, `checklists.py`, `prefix.py`, `tune.py`, `migrate.py`, `teamreview.py` | new | the dispatcher, normalization, analysis steps, overlap, integration branches, control cards, checklist access, title prefixes, `kankan.tune`, migration, team review command lines |
-| `agents_cmd.py` → `agents_up.py` | changed | `up`, autostart, the agents' `PATH` wrapper; the seat commands (`kankan agent`, `seat`) removed |
-| `diag.py` | changed | `reconcile`, `claims`, `release`, `purge-remote`, `instance recover`, divergence |
-| `qapool.py`, `qa_launcher.py`, `seatremove.py`, `listnames.py` (seat lists) | removed | replaced by phases, instances and the dispatcher; `qapool.plain_title` moves to `prefix.py` |
+| `qapool.py`, `qa_launcher.py`, `seatremove.py`, `listnames.py`, `seeds.py` | removed | replaced by phases, instances, the dispatcher and `up` seeds in `config.json`; `qapool.plain_title` moves to `prefix.py` |
 
 ## 2. Trello access
 
@@ -61,7 +64,7 @@ Git refs hold everything that must change atomically with a branch (a merge, a b
 - **Idempotent writes.** Every comment kankan writes ends with a blank line and the marker `` `kankan:<op-id>` ``; `add_comment` first looks for a comment with that marker (`find_comment`) and returns it instead of writing twice. Card creations, list creations and label creations look for an existing object of the same name in the same place before creating (`_write_once`). The op-id is derived from what makes the write unique (the transition's record oid, the turn and chunk, the alert key), so a retry after an ambiguous failure produces the same op-id.
 - **Write effects.** Every write method reports what it changed (`WriteEffect`: card, list, board), and the board reader marks the units that could show it, so no read after kankan's write returns the state before it ([ops T§6](workflowops_spec_technical.md#6-board-reader)).
 - The comments kankan delivers or treats as answers are filtered by author (board members other than kankan's account, `notify.input_members`) and by marker (a comment with a kankan marker is never an input).
-- Every endpoint and every behaviour of Trello kankan relies on is listed in `aispecs/kanban_requirements.md`; the commit implementing this set revises it (checklist endpoints, card member endpoints, attachment uploads with replacement, label creation).
+- Every endpoint and every behaviour of Trello kankan relies on is listed in `aispecs/kanban_requirements.md`; the commit implementing this set revises it. New v0.2 capabilities are unticking checklist items (`PUT /1/cards/{id}/checkItem/{id}` `state=incomplete`), deleting checklists (`DELETE /1/checklists/{id}`), card attachment uploads and deletions (`POST/DELETE /1/cards/{id}/attachments`), list repositioning (`PUT /1/lists/{id}/pos` for `migrate`), label rename (`PUT /1/labels/{id}` for `migrate`), check-item state action reads (`GET /1/cards/{id}/actions?filter=updateCheckItemStateOnCard` for control cards), and list-move action reads (`GET /1/cards/{id}/actions?filter=updateCard:idList` for user-closed cards in `Done`).
 
 ## 3. Persistent state
 
@@ -73,12 +76,14 @@ Git refs hold everything that must change atomically with a branch (a merge, a b
 |---|---|---|
 | `config.json` | project configuration | [ops T§2.4](workflowops_spec_technical.md#24-project-configuration) |
 | `project.lock` | the project lock | [§3.4](#34-locks) |
-| `instances/<instance>.state.json`, `.state.lock`, `.lock`, `.proc.json` | instance state, its lock, the lease flock, process record | [agents T§4](workflowagents_spec_technical.md#4-instances) |
-| `dispatcher.lock`, `dispatcher.proc.json`, `dispatcher.state.json` | dispatcher singleton flock, process record, state | [agents T§6](workflowagents_spec_technical.md#6-the-dispatcher) |
-| `board-cache/`, `board-marks.json`, `board-store.lock`, `board-fetch-*.lock` | board reader | [ops T§6](workflowops_spec_technical.md#6-board-reader) |
-| `attachments/<shortLink>/<attachment-id>/<file name>`, `attachments/<shortLink>.lock` | downloaded attachments | [skills T§8](workflowskills_spec_technical.md#8-attachments) |
+| `instances/<instance>.state.json`, `.state.lock`, `.lock`, `.proc.json`, `.status.fifo`, `.cache.json`, `.block.lock` | instance state, its lock, the lease flock, process record, status FIFO, cache record, block lock | [agents T§4](workflowagents_spec_technical.md#4-instances) |
+| `dispatcher.lock`, `dispatcher.proc.json`, `dispatcher.state.json`, `dispatcher-start.lock` | dispatcher singleton flock, process record, state, start lock | [agents T§6](workflowagents_spec_technical.md#6-the-dispatcher) |
+| `board-cache/`, `board-marks.json`, `board-store.lock`, `board-<kind>.fetch.lock` | board reader | [ops T§6](workflowops_spec_technical.md#6-board-reader) |
+| `attachments/<shortLink>/<attachment-id>/<file name>`, `attachment-locks/<shortLink>.lock` | downloaded attachments | [skills T§8](workflowskills_spec_technical.md#8-attachments) |
 | `conversations/<conversation>/` (`turn.json`, `pending.json`, `lock`) | question conversations | [§11](#11-question-cards) |
-| `normalization.json` | cards normalized during their current stay in `Normalization` | [§6](#6-normalization) |
+| `normalization.json` | cards normalized during their current stay | [§6](#6-normalization) |
+| `instance-start-<instance>.lock` | instance-start lock | [agents T§6.5](workflowagents_spec_technical.md#65-starting-an-instance) |
+| `settings-construction.lock`, `settings-feedback.lock` | setting-card construction and feedback locks | [agents T§3.4](workflowagents_spec_technical.md#34-seeds) |
 | `sequence.json` | the next claim order | [§12.1](#121-claim-order) |
 | `affected-files.json` | parsed affected-files lists by plan blob | [§12.2](#122-affected-files) |
 | `card-sections.json` | reported invalid agent headings | [§18.4](#184-errors) |
@@ -86,18 +91,18 @@ Git refs hold everything that must change atomically with a branch (a merge, a b
 | `agent-login.json`, `agent-login.lock` | logged-out harnesses, login attempts, the `Login` card | [agents T§8](workflowagents_spec_technical.md#8-logged-out-harnesses) |
 | `alerts.json`, `alerts.lock` | alert comments and counters | [agents T§10](workflowagents_spec_technical.md#10-alerts) |
 | `control-cards.json` | control card IDs and handled ticks | [§15.6](#156-control-cards) |
-| `skills/<harness>/<skill>/` | the project's effective skills | [skills T§3](workflowskills_spec_technical.md#3-effective-skills) |
+| `skills/<skill>/`, `skills.lock` | the project's effective skills and their leaf lock | [skills T§3](workflowskills_spec_technical.md#3-effective-skills) |
 | `bin/kankan` | the agents' `kankan` wrapper | [agents T§4.4](workflowagents_spec_technical.md#44-agent-environment) |
 | `stop.json` | the last `kankan stop` record | [agents T§7.3](workflowagents_spec_technical.md#73-kankan-stop) |
 | `log.jsonl` | audit log, one JSON object per line (`auditlog.py`) | — |
 
-Worktrees live outside the Git directory: `<worktree_root>/<project>/<instance>` for instances and `<worktree_root>/<project>/blocked-<shortLink>` for blocked merges, `worktree_root` defaulting to `~/coding/.kankan` ([ops T§2.5](workflowops_spec_technical.md#25-settings)).
+Worktrees live outside the Git directory: `<worktree_root>/<project>/<instance>` for instances, `<worktree_root>/<project>/teamreview-<instance>` for team review snapshots and `<worktree_root>/<project>/blocked-<shortLink>` for blocked merges, `worktree_root` defaulting to `~/coding/.kankan` ([ops T§2.5](workflowops_spec_technical.md#25-settings)).
 
 ### 3.2 Card records
 
 **Implements F§3 (holding, started card), F§8, F§9.5, F§9.8.2, F§10.** Changed from `cards.CardMeta`.
 
-A card kankan acts on has a **record**: the ref `refs/agent-cards/<cardId>` points to a JSON blob (`refstore.write_blob`, keys sorted, a random `nonce` so two equal records never share an oid). The record is created by the first action that needs memory (an assignment, a branch creation, a routing that records an integration branch) and deleted when the card's move to `Done` is confirmed or when the card is confirmed out of the workflow ([§19.2](#192-convergence)). A card in `Blocked` keeps its record. Fields (schema 2):
+A card kankan acts on has a **record**: the ref `refs/agent-cards/<cardId>` points to a JSON blob (`RefStore.write_blob`, keys sorted, a random `nonce` so two equal records never share an oid). The record is created by the first action that needs memory (an assignment, a branch creation, a routing that records an integration branch) and deleted when the card's move to `Done` is confirmed or when the card is confirmed out of the workflow ([§19.2](#192-convergence)). A card in `Blocked` keeps its record. Fields (schema 2):
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -116,20 +121,20 @@ A card kankan acts on has a **record**: the ref `refs/agent-cards/<cardId>` poin
 | `implementer_type` | agent type or `null` | the implementer label kankan set ([§8.1](#81-the-implementer-label)) |
 | `claim_order` | integer or `null` | [§12.1](#121-claim-order) |
 | `review_cycle`, `review_seq`, `test_failures` | integers | reports in the current cycle, highest `review_<n>` attached, test failures in the current cycle |
-| `analysis` | object or `null` | analysis progress ([§7.3](#73-analysis-steps)) |
-| `plan` | object or `null` | `path`, `revised` (handed over in implementation), `revised_approved` ([§8.2](#82-revised-plan)) |
+| `analysis` | object or `null` | analysis progress, including `approval_requested_at` ([§7.3](#73-analysis-steps)) |
+| `plan` | object or `null` | `path`, `revised` (handed over in implementation), `revised_approved`, `approval_requested_at` ([§8.2](#82-revised-plan)) |
 | `conversation` | ID or `null` | question conversation ([§11](#11-question-cards)) |
 | `handoff` | object or `null` | comment IDs of the latest handoff summary |
-| `merge_request` | object or `null` | `source`, `commit`, `bottom` for merge-request cards ([§14](#14-merge-requests)) |
+| `merge_request` | object or `null` | `source`, `commit`, `target`, `bottom` for merge-request cards ([§14](#14-merge-requests)) |
 | `target_list`, `from_list` | list IDs or `null` | a move kankan decided and has not confirmed ([§19.2](#192-convergence)) |
 | `pending_comment` | `{op_id, text}` or `null` | the transition's comment, kept until it is posted ([§5.1](#51-stages-and-transitions)) |
 | `merge`, `tested` | commit, string | set once integrated ([§10.4](#104-integrate)) |
 | `cause` | string or `null` | why kankan last moved the card (`hold`, `user_move`, `blocked`, `tests_failed`, …) |
-| `block` | object or `null` | the block's comment ID and whether a merge was in progress ([§13](#13-blocks-and-resolve)) |
+| `block` | object or `null` | `{comment, merge, phase}`: the block's comment ID, whether a merge was in progress and the phase ([§13](#13-blocks-and-resolve)) |
 | `pos` | number or `null` | the position kankan gave the card at its last move, to tell a user's reorder from a stale read |
 | `created`, `updated` | ISO times | |
 
-**Kept and cleared.** `branch`, `integration_branch`, `label_snapshot`, `implementer_type` and `review_seq` survive every stage. `claim_order` is cleared at `blocked`, `done` and out of the workflow. `review_cycle` and `test_failures` are reset when the user moves the card out of `Blocked` ([§13.3](#133-leaving-blocked)). `analysis` is kept while the card is in `Analysis` or `Normalization` and reset when the user moves it back to `Analysis` from a later list. `holder`, `assignment`, `held`, `session` and `holder_type` are cleared together at every release.
+**Kept and cleared.** `branch`, `integration_branch`, `label_snapshot`, `implementer_type` and `review_seq` survive every stage. `claim_order` is cleared at `blocked`, `done` and out of the workflow. `review_cycle` and `test_failures` are reset when the user moves the card out of `Blocked` ([§13.3](#133-leaving-blocked)). `analysis` and `plan` are kept while the card is in `Analysis` or `Normalization` and reset when the user moves it back to `Analysis` from a later list, unticking existing analysis and `Revised plan accepted` items in `User Commands`. `holder`, `assignment`, `held`, `session` and `holder_type` are cleared together at every release.
 
 ### 3.3 Ref transactions
 
@@ -139,13 +144,13 @@ A card kankan acts on has a **record**: the ref `refs/agent-cards/<cardId>` poin
 
 ### 3.4 Locks
 
-**Reused:** `config.file_lock` (an `flock` with a deadline, reentrant within one process, lock files never deleted). Order, outer to inner; a process never takes an outer lock while holding an inner one:
-1. the conversation lock `conversations/<id>/lock` ([§11](#11-question-cards));
+**Reused:** `config.file_lock` (an `flock` with a deadline, reentrant within one process, lock files never deleted), matching `settings_setup.py`, `boardsettings.py`, `qa.py` and `integrate.py`. Order, outer to inner; a process never takes an outer lock while holding an inner one:
+1. outer operation locks, not nested with each other except `settings-construction.lock` → `settings-feedback.lock`: `settings-construction.lock`, `settings-feedback.lock`, `conversations/<id>/lock`, `instances/<instance>.block.lock`;
 2. the project lock `project.lock` (all record transactions, all transitions, assignments, `integrate`, `init`, `migrate`, `reconcile --fix`, `release --force`, `instance recover`, `destroy`);
 3. an instance's state lock `instances/<instance>.state.lock` (every read-modify-write of its state file);
-4. leaf locks: `board-store.lock` and the fetch locks, `agent-login.lock`, `alerts.lock`, attachment card locks, `board-settings` journal lock.
+4. leaf locks: `board-store.lock`, `board-<kind>.fetch.lock`, `agent-login.lock`, `alerts.lock`, `attachment-locks/<shortLink>.lock`, `skills.lock`.
 
-The project lock is held only for short critical sections: a live card read, the ref transaction, the Trello move and its comment. Anything long (model checks, test runs, downloads, waiting for an agent) happens outside it and is revalidated inside it afterwards.
+`dispatcher-start.lock` and `instance-start-<instance>.lock` are taken outside `project.lock` and never nest with it. The project lock is held only for short critical sections: a live card read, the ref transaction, the Trello move and its comment. Anything long (model checks, test runs, downloads, waiting for an agent) happens outside it and is revalidated inside it afterwards.
 
 ## 4. The board
 
@@ -159,14 +164,14 @@ kankan recognizes lists by ID only (`config.json` `lists`: `normalization` when 
 
 ### 4.2 Labels
 
-**Implements F§4.2.** Reused: `labels.py` (one-at-a-time changes, label causes).
+**Implements F§4.2.** Changed: `labels.py` (one-at-a-time changes, label causes): `label_answer_needed` replaces `label_question`.
 
 - kankan's own labels (`HOLD`, `question`, `Answer needed`, `Error`) are recognized by the IDs in `config.json`; agent type labels and `Resume` labels by exact name; `integration:` labels by name ([§15.3](#153-labels)).
 - kankan adds and removes one label per request (`add_label`, `remove_label`) and never writes a card's label list, so a `HOLD` the user just set is never lost.
 - **Causes.** Every `Answer needed` or `Error` kankan sets is recorded with its cause and card in the setter's state (`label_causes`: instance state for instances, `dispatcher.state.json` for the dispatcher). A user's answer removes the label only when a recorded cause of the same card for that label is the one being answered (`labels.clear_label`); an `Error` the user set has no cause and is never removed by kankan.
 - **Agent type labels** are created on demand with the harness's colour (adapter `label_color`: `orange` for `claude`, `green` for `codex`, `sky` otherwise) and never deleted.
 - **`Resume` labels.** Named `Resume YYYY-MM-DD hh:mm` (local time); created when needed and found by exact name. The dispatcher deletes, every 10 minutes, `Resume` labels carried by no card or whose time is more than an hour past (`labels.gc_resume_labels`), unless a card outside kankan's lists carries it.
-- **Closing.** When a card reaches `Done`, the transition removes `Answer needed`, `Error` and `Resume` labels from it (`labels.clear_kankan_labels`); the agent type label stays.
+- **Closing.** When a card reaches `Done`, the transition removes only `Answer needed`, `Error` and `Resume` labels from it (`labels.clear_kankan_labels`); `HOLD`, `question`, `integration:` labels and the agent type label stay.
 
 ### 4.3 Checklists
 
@@ -201,7 +206,7 @@ The cards of the `kankan` list are classified at every settings read: `Alerts`, 
 
 ### 4.5 Registry block
 
-**Implements F§4.5.** Reused: `init.registry_block`. The board description holds:
+**Implements F§4.5.** Reused: `config.registry_block` (with `config.write_registry_block`, `config.remove_registry_block`, `config.check_registry`). The board description holds:
 
 ```
 --- kankan-registry ---
@@ -275,10 +280,11 @@ Within a phase list the dispatcher ranks cards by Trello `pos` (ascending: top f
 3. `no_description`: `desc.strip()` empty, except a card whose record has a `handoff`, and a question card whose conversation started;
 4. `invalid_headings`: task cards only, `cardsections.parse(desc, types)` invalid ([§18.4](#184-errors));
 5. `integration_label`: the `integration:` labels are invalid for the card ([§15.3](#153-labels));
-6. `dependency`: in `Implementation` only, a task card with an unsatisfied dependency (`deps.dep_status`); in `Analysis` the dependency is checked at analysis completion instead ([§7.5](#75-completion-and-dependencies));
+6. `dependency`: in `Implementation` only, a task card with an unsatisfied dependency (`deps.dep_status`, changed to filter card links by `notify.input_members`); deleted, unreadable, other-board, archived-outside-`Done` and cyclic dependencies are dependency problems and make the card ineligible; in `Analysis` the dependency is checked at analysis completion instead ([§7.5](#75-completion-and-dependencies));
 7. `merge not completed`: the card's branch is checked out in a `blocked-<shortLink>` worktree with a merge in progress or uncommitted files ([§13.3](#133-leaving-blocked));
 8. `overlaps <shortLink>`: in `Implementation`, a task card overlapping an earlier started card ([§12.3](#123-dispatch-rule));
-9. the type rules, evaluated by the dispatcher with capacity ([agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type)): `workflow agents conflict`, `workflow agent unavailable`, `type <type> busy`, `max reached`, `not verified`, `harness logged out`.
+9. `awaiting approval`: an unheld card in `Analysis` at `approve_A` or in `Implementation` at `approve_revised_plan`, with approval unticked and no newer board-member comment since `approval_requested_at` ([§7.3](#73-analysis-steps), [§8.2](#82-revised-plan));
+10. the type rules, evaluated by the dispatcher with capacity ([agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type)): `workflow agents conflict`, `workflow agent unavailable`, `type <type> busy`, `max reached`, `not verified`, `harness logged out`.
 
 Cards are considered from the top of each phase list; a card with a reason is skipped and the next considered ([agents T§6.2](workflowagents_spec_technical.md#62-the-dispatch-cycle)). The reasons of the last cycle are written to `dispatcher.state.json` for `kankan status`.
 
@@ -286,19 +292,19 @@ Cards are considered from the top of each phase list; a card with a reason is sk
 
 **Implements F§5.1, F§13.** New: `normalize.py`, run by the dispatcher at every poll when `config.json` `normalization` is true and the `Normalization` list is open.
 
-**Normalized.** A card in `Normalization` is normalized when its name starts with `✅ `, it carries `HOLD`, and its `Workflow` checklist holds every item of the current item list ([§4.3](#43-checklists)).
+**Normalized.** A card in `Normalization` is normalized when its name starts with `✅ `; the `HOLD` label and offered item list matter only while that prefix is being produced. Once prefixed, later changes to the offered `only use` items or manual checklist edits never re-add `HOLD`.
 
 **Each poll.** For every open card of the `Normalization` list, from a max-age snapshot (`poll_seconds`):
 1. **Held by an instance:** the user moved it there; convergence handles the release ([§19](#19-hold-and-user-moves)); skip until released.
 2. **Normalized and `HOLD` present:** nothing.
-3. **Prefixed, `HOLD` absent, all items present:** the user removed `HOLD`: route it (below).
-4. **Otherwise** (missing `HOLD`, checklist, items or prefix): under the project lock, re-read the card live and, in order: add `HOLD` if missing; add the `Workflow` checklist if missing; add the missing items, each ticked as `workflow.<item>` says, except `skip analysis phase` and `skip review phase` ticked on a merge-request card (record `kind=merge_request`, or the merge-request description marker, [§14](#14-merge-requests)); give the card members ([§20.1](#201-members-and-mentions)); prefix the title with `✅ `; comment the normalization message unless `normalization.json` already has the card for this stay. Step order guarantees that the prefix appears only once everything else is on the card.
+3. **Prefixed, `HOLD` absent:** the user removed `HOLD`: route it (below), without requiring the current item list to be complete.
+4. **`✅ ` missing** (not yet normalized, or the user removed the prefix by hand): under the project lock, re-read the card live and, in order: add `HOLD` if missing; add the `Workflow` checklist if missing; add the missing items, each ticked as `workflow.<item>` says, except `skip analysis phase` and `skip review phase` ticked on a merge-request card (record `kind=merge_request`, or the merge-request description marker, [§14](#14-merge-requests)); give the card members ([§20.1](#201-members-and-mentions)); prefix the title with `✅ `; comment the normalization message unless `normalization.json` already has the card for this stay. Step order guarantees that the prefix appears only once everything else is on the card.
 
-**A `HOLD` removed before normalization** is seen in step 4 (prefix missing): `HOLD` is simply added again.
+**A `HOLD` removed before normalization** is seen in step 4 because the prefix is missing: `HOLD` is simply added again.
 
 **Stays.** `normalization.json` maps card IDs to `{"stay": <n>, "commented": true}`. A card seen in `Normalization` without an entry gets `stay` one more than the last stay recorded for it (kept in its record when it has one, otherwise 1); the comment op-id is `normalized-<cardId>-<stay>`. An entry is removed when the card is seen out of `Normalization`; a later return is a new stay. The prefix removed by hand makes step 4 run again; the entry suppresses a second comment.
 
-**Routing on `HOLD` removal.** Under the project lock, from a live read confirming `HOLD` absent and the card still in `Normalization`: remove the `✅ ` prefix; choose the destination: a merge-request card goes to `Implementation` top (or bottom when `merge_request.bottom`); else with `skip analysis phase` ticked to `Implementation` bottom, adding `Question done` unticked to `User Commands` on a `question` card; else `Analysis` bottom. The move is a dispatcher transition ([§5.1](#51-stages-and-transitions)); the record is created only when the card already had one or is a merge request.
+**Routing on `HOLD` removal.** Under the project lock, from a live read confirming `HOLD` absent and the card still in `Normalization`: remove the `✅ ` prefix; choose the destination: a merge-request card goes to `Implementation` top (or bottom when `merge_request.bottom`); else with `skip analysis phase` ticked to `Implementation` bottom, adding `Question done` unticked to `User Commands` on a `question` card; else `Analysis` bottom. The move is a dispatcher transition ([§5.1](#51-stages-and-transitions)); the record is created only when the card already had one or is a merge request. Merge-request records created in `Normalization` carry `stage=normalization`.
 
 **A card moved out of `Normalization` by the user** keeps its title prefix until the dispatcher sees it in another list; it then removes `✅ ` (live read; only when the name still starts with it).
 
@@ -310,7 +316,7 @@ Cards are considered from the top of each phase list; a card with a reason is sk
 
 **Implements F§6.1, F§7.** The dispatcher moves an unheld `question`-labelled card from `Analysis` to `Implementation` bottom, adding `Question done` unticked first (idempotent by name), with no record unless one exists. An unheld `question`-labelled card found in `Implementation` without `Question done` (created or moved there by the user) gets the item from the dispatcher before it is considered for assignment; it is then a question card ([§11](#11-question-cards)). An analyst classifies a card by `kankan question` ([skills T§5](workflowskills_spec_technical.md#5-agent-commands)): under the project lock, the command adds the `question` label, adds `Question done`, sets `kind=question`, deletes the card branch when kankan created it during this analysis and it has no commit beyond its integration branch (`worktrees.commits_ahead == 0`), and moves the card to `Implementation` bottom.
 
-**`question` added while held.** The analyst's launcher sees the label at its next poll (`wait_poll_seconds`) or at the agent's next command (which answers `ineligible`); the launcher then sends the suspension request ([agents T§5.6](workflowagents_spec_technical.md#56-suspension)), and when the agent yields (or at once when the agent is waiting for the user) the card is routed to `Implementation` as a question by the dispatcher.
+**`question` added while held.** The analyst's launcher sees the label at its next poll (`wait_poll_seconds`) or at the agent's next command (which answers `ineligible`); the launcher then sends the suspension request ([agents T§5.6](workflowagents_spec_technical.md#56-suspension)), and when the agent yields (or at once when the agent is waiting for the user) the dispatcher routes the existing record: it deletes the card branch when kankan created it during this analysis and it has 0 commits ahead, updates the record (`kind=question`, `stage=impl`, `analysis` cleared), adds `Question done`, and moves the card to `Implementation` bottom.
 
 ### 7.2 Card branch in analysis
 
@@ -331,14 +337,14 @@ The record's `analysis` object:
 | `step` | `classify`, `functional`, `approve_functional`, `technical`, `approve_technical`, `plan`, `approve_plan`, `complete` |
 
 **Step machine.** The initial step is `classify`. The analyst classifies the card as a task implicitly, by its first hand-over or a bare `done`; the task reports `classify` until then, with the artifacts the card selects at that moment (read, not stored), so the agent knows which hand-over comes first; each artifact's selection is stored when its step starts. After `classify`, the step is the first selected artifact in the order functional, technical, plan, then `complete`. Handing over artifact *A* (`done --spec|--technical|--plan`):
-1. checks the step: *A* must be the current step or its approval step (a resubmission); `--technical` with `--plan` together is accepted at `technical` when the technical file needs no approval of its own (`auto.technical` or approval ticked), and is handled as two hand-overs;
+1. checks the step: at `classify`, *A* must be the first selected artifact, reading and storing `analysis.selected` up to it; otherwise *A* must be the current step or its approval step (a resubmission). `--technical` with `--plan` together is accepted at `classify` when `functional` is skipped and the technical file needs no approval, and at `technical` when the technical file needs no approval of its own (`auto.technical` or approval ticked), and is handled as two hand-overs;
 2. checks the file: it exists in the worktree at `path`, is tracked and committed (`git ls-files --error-unmatch`, clean in `git status --porcelain -- <path>`), and the branch HEAD is the card branch;
 3. uploads it ([§7.4](#74-attachments-of-analysis-files)), records `files.A`;
 4. reads `auto.A` (once per artifact; a resubmission keeps it);
-5. when approval is needed: adds the approval item unticked to `User Commands` (if absent), reads it from a live card read: already ticked → approved, otherwise comments the approval request (ending with the cache note, [§20.4](#204-the-cache-note)), sets `step=approve_A` and signals `waiting` (the instance becomes `waitinguser`, [agents T§5.3](workflowagents_spec_technical.md#53-signals-and-states));
-6. when approved (automatically or already ticked): the step advances to the next selected artifact or `complete`.
+5. when approval is needed: adds the approval item unticked to `User Commands` (if absent), reads it from a live card read: already ticked → approved, otherwise comments the approval request (ending with the cache note, [§20.4](#204-the-cache-note)), records `approval_requested_at` from the comment's date (the request op-id derives from the file's commit and blob oid, so a resubmission posts a fresh request), sets `step=approve_A` and signals `waiting` (the instance becomes `waitinguser`, [agents T§5.3](workflowagents_spec_technical.md#53-signals-and-states));
+6. when approved (automatically or pre-ticked): the step advances to the next selected artifact; when no selected artifact remains, analysis completes directly ([§7.5](#75-completion-and-dependencies)), signalling `done` or releasing the launcher rather than waking the agent for an extra turn.
 
-**Approval ticks.** While the step is `approve_A`, the launcher's forwarding poll ([§20.3](#203-forwarding-comments)) reads the approval item: ticked → `approved.A`, the step advances, and the launcher sends the agent "kankan: `<item>` ticked; go on with your task." as its next prompt. Comments are forwarded as usual: the agent revises the file and hands it over again (same option, same path), which replaces the attachment and keeps the step at `approve_A`. Unticking after the step advanced is ignored (the step is never re-read).
+**Approval ticks.** While the step is `approve_A`, the launcher's forwarding poll ([§20.3](#203-forwarding-comments)) reads the approval item: ticked → `approved.A`, the step advances reading the next artifact's skip option, and the launcher sends the agent "kankan: `<item>` ticked; go on with your task." as its next prompt; when no selected artifact remains it completes analysis directly instead. For an unheld card at `approve_A` (after `HOLD` or `release --force`), the dispatcher checks the approval item and board-member comments newer than `approval_requested_at`: ticked → advance the step, completing analysis directly when last; newer comment → the card becomes eligible for an analyst to revise and resubmit; neither → it waits with `awaiting approval`. Comments are forwarded as usual: the agent revises the file and hands it over again (same option, same path), which replaces the attachment and keeps the step at `approve_A`. Unticking after the step advanced is ignored (the step is never re-read). Moving a card back to `Analysis` from a later list resets `analysis` and `plan` and unticks existing analysis and `Revised plan accepted` items in `User Commands`.
 
 **Bare `done`.** At step `classify` or `complete` with no selected artifact left: completes analysis ([§7.5](#75-completion-and-dependencies)). Any other out-of-order form answers `needs_action` naming the current step; progress is unchanged.
 
@@ -356,11 +362,11 @@ When the step reaches `complete` (or bare `done`), under the project lock: kanka
 
 ### 8.1 The implementer label
 
-**Implements F§6.5 (the implementer label).** At the activation of an implementation task on a task card without `implementer_type`, kankan adds the instance's type label (created on demand, [§4.2](#42-labels)) and records `implementer_type`. When the card comes back to `Implementation` and the dispatcher finds that the label's type no longer serves the phase (not the effective type of its harness in `impl`, [agents T§3.5](workflowagents_spec_technical.md#35-effective-values)), it removes the label and clears `implementer_type` before considering the card (under the project lock, live read). The label on the board is authoritative: a label removed by the user frees the card; the dispatcher reads the agent type labels present on the card (any label whose name parses as an agent type of a known harness) and requires that type when exactly one is present; two type labels on a card make it wait with `workflow agents conflict`.
+**Implements F§6.5 (the implementer label).** At the activation of an implementation task on a task card without `implementer_type`, kankan adds the instance's type label (created on demand, [§4.2](#42-labels)) and records `implementer_type`. When an unheld card comes back to `Implementation` and the dispatcher finds that the label's type no longer serves the phase (not the effective type of its harness in `impl`, [agents T§3.5](workflowagents_spec_technical.md#35-effective-values)), it removes the label and clears `implementer_type` before considering the card, never while an instance on the old type still holds the card (under the project lock, live read). The label on the board is authoritative: a label removed by the user frees the card; the dispatcher reads the agent type labels present on the card (any label whose name parses as an agent type of a known harness) and requires that type when exactly one is present; two type labels on a card make it wait with `workflow agents conflict`.
 
 ### 8.2 Revised plan
 
-**Implements F§6.5 (approval of the revised plan).** The record's `plan` object (`path` copied from `analysis.files.plan.path`, or found by the implementer). The task's `step` is `check_plan` while `plan.revised` is false on a task card with a plan, `approve_revised_plan` while waiting, `implement` otherwise. `done --plan <path>` in implementation: checks the commit as in [§7.3](#73-analysis-steps), replaces the plan's attachment, re-parses the affected files ([§12.2](#122-affected-files)), sets `plan.revised`; unless `automatically approve implementation plan in implementation` applies, adds `Revised plan accepted` unticked, comments whether the plan changed (its blob oid compared with `analysis.files.plan.blob`), and signals `waiting`. The tick is delivered like an analysis approval. Bare `done` in implementation answers `needs_action` while the step is `check_plan` or `approve_revised_plan`. A card without a plan, a question card and a merge-request card have no plan step.
+**Implements F§6.5 (approval of the revised plan).** The record's `plan` object exists only for cards with `analysis.files.plan` (`path` copied from it). The task's `step` is `check_plan` while `plan.revised` is false on a task card with a plan, `approve_revised_plan` while waiting, `implement` otherwise. `done --plan <path>` in implementation: checks the commit as in [§7.3](#73-analysis-steps), replaces the plan's attachment, re-parses the affected files ([§12.2](#122-affected-files)), sets `plan.revised`; unless `automatically approve implementation plan in implementation` applies, checks `Revised plan accepted` live before posting the approval request: already ticked → `plan.revised_approved = True`, `step = implement`, signal `continue` (as in [§7.3](#73-analysis-steps) step 5); otherwise adds the item unticked, comments whether the plan changed (its blob oid compared with `analysis.files.plan.blob`), records `approval_requested_at`, and signals `waiting`. When the tick arrives, the launcher sets `plan.revised_approved = True` and prompts the agent; for an unheld card the dispatcher does so and makes it eligible for `implement`. An unheld card at `approve_revised_plan` with neither tick nor newer board-member comment waits with `awaiting approval`; a newer comment makes it eligible to revise the plan. Bare `done` in implementation answers `needs_action` while the step is `check_plan` or `approve_revised_plan`. A card without a plan, a question card and a merge-request card have no plan step.
 
 ### 8.3 Done in implementation
 
@@ -371,15 +377,16 @@ When the step reaches `complete` (or bare `done`), under the project lock: kanka
 **Implements F§6.6, skills F§4.1.**
 
 - **Reviewer choice** is the dispatcher's ([agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type)).
-- **`kankan changes --file <path>`**: reads the report (UTF-8, at most 1 MiB; outside the worktree or inside it uncommitted, never committed), computes `n = review_seq + 1`, and composes the attachment `review_<n>.md` as the header line `# Review <n> by <type> (<model display name>)` (the holder's type and the model's display name from the adapter's catalog, [agents T§2](workflowagents_spec_technical.md#2-adapters)), a blank line, then the report text unchanged. Under the project lock it uploads it, increments `review_seq` and `review_cycle`, and moves the card to `Implementation` top, or, when `review_cycle` reaches 3, comments the end of the cycle and moves it to `Integration` bottom. The upload happens before the transition; a retry finds the attachment by name and does not upload twice.
+- **Review head.** Activation records `review_head` (the card branch tip at activation); both `changes` and `done` in review check a clean worktree and `HEAD == review_head` (`needs_action` when modified or committed).
+- **`kankan changes --file <path>`**: reads the report (UTF-8, at most 1 MiB) written outside the worktree (matching [skills T§4.4](workflowskills_spec_technical.md#44-kankan-review)), computes `n = review_seq + 1`, and composes the attachment `review_<n>.md` as the header line `# Review <n> by <type> (<model display name>)` (the holder's type and the model's display name from the adapter's catalog, [agents T§2](workflowagents_spec_technical.md#2-adapters)), a blank line, then the report text unchanged. Under the project lock it uploads it, increments `review_seq` and `review_cycle`, and moves the card to `Implementation` top, or, when `review_cycle` reaches 3, comments the end of the cycle and moves it to `Integration` bottom. The upload happens before the transition; a retry finds the attachment by name and does not upload twice.
 - **Reports in the task.** `kankan task` lists the attachments named `review_<n>.md` uploaded by kankan's account, parsing the type from the first line with `^# Review (\d+) by (\S+) \(` (`unknown` otherwise), downloaded like any attachment.
-- **Answered blocks.** A block comment starts with `kankan: <instance> blocked this card:` and carries the op-id `block-<record oid>`. `kankan task` marks, in the comment thread, each block comment (`role: kankan`, `block: true`) and each later comment by a board member (`answers_block: <block comment id>` for the newest preceding block), so the skill can tell which answers settle which blocks ([skills T§6](workflowskills_spec_technical.md#6-the-task)).
+- **Answered blocks.** A block comment starts with `kankan: <instance> blocked this card` (with the phase named for a non-merge block) and carries the op-id `block-<record oid>`. `kankan task` marks, in the comment thread, each block comment (`role: kankan`, `block: true`) and each later comment by a board member (`answers_block: <block comment id>` for the newest preceding block), so the skill can tell which answers settle which blocks ([skills T§6](workflowskills_spec_technical.md#6-the-task)).
 
 ## 10. Integration phase
 
 ### 10.1 Sync
 
-**Implements F§6.7 step 1, F§9.1 step 1.** Reused: `integrate.sync`, changed to the card's integration branch. `kankan sync` checks that the worktree is clean and on the card branch, then runs `git merge --no-edit <integration_branch>` in the worktree. On conflict it answers `needs_action` with the conflicting files (`git diff --name-only --diff-filter=U`), leaving the merge in progress; the agent resolves and commits, or blocks ([§13](#13-blocks-and-resolve)). It records the integration branch tip it merged (`synced_with`) in the instance state.
+**Implements F§6.7 step 1, F§9.1 step 1.** Reused: `integrate.sync`, changed to the card's integration branch; `sync` is also allowed in `impl` for merge-request cards. `kankan sync` checks that the worktree is clean and on the card branch, then runs `git merge --no-edit <integration_branch>` in the worktree. On conflict it answers `needs_action` with the conflicting files (`git diff --name-only --diff-filter=U`), leaving the merge in progress; the agent resolves and commits, or blocks ([§13](#13-blocks-and-resolve)). It records the integration branch tip it merged (`synced_with`) in the instance state.
 
 ### 10.2 Verification policy
 
@@ -398,7 +405,7 @@ When the step reaches `complete` (or bare `done`), under the project lock: kanka
 
 ### 10.3 Verify
 
-**Implements F§9.1 step 3.** Reused: `integrate.verify`. `kankan verify --tested <hash>`: checks ownership, that `<hash>` is the branch tip, clean worktree, no merge in progress, and that `<hash>` contains the integration branch tip; a non-`full` policy or an empty `test_command` returns success with `skipped: true` without running anything. Otherwise it runs `bash -c "<test_command>"` in the worktree, in its own process group, stdin from `/dev/null`, output to a temporary file (never a pipe), with the `test_timeout` timeout; kills the group at the end; re-checks the preconditions (a changed worktree discards the result); records `{ok, at, output_tail}` (last 4000 characters) under `verifications[<hash>]` in the instance state. A failure (non-zero exit or timeout) is a test failure: under the project lock, the same transition as `tests-failed` ([§10.6](#106-test-failures)) with the output tail as summary, and the command answers `needs_action` with the tail. `verify` holds no lock while the tests run.
+**Implements F§9.1 step 3.** Reused: `integrate.verify`. `kankan verify --tested <hash>`: checks ownership, that `<hash>` is the branch tip, clean worktree, no merge in progress, and that `<hash>` contains the integration branch tip; a non-`full` policy or an empty `test_command` returns success with `skipped: true` without running anything. Otherwise it runs `bash -c "<test_command>"` in the worktree, in its own process group, stdin from `/dev/null`, output to a temporary file (never a pipe), with the `test_timeout` timeout; kills the group at the end; re-checks the preconditions (a changed worktree discards the result); records `{ok, at, output_tail}` (last 4000 characters) under `verifications[<hash>]` in the instance state. A failure (non-zero exit or timeout), as opposed to a precondition failure, is a test failure: under the project lock it runs the same transition as `tests-failed` ([§10.6](#106-test-failures)) with the output tail as summary, signals `done`, and answers `needs_action` with `test_failed: true`, telling the integrator that the card was returned and to stop. `verify` holds no lock while the tests run.
 
 ### 10.4 Integrate
 
@@ -408,11 +415,11 @@ When the step reaches `complete` (or bare `done`), under the project lock: kanka
 3. repair: a first-parent merge on the integration branch with `Kankan-Card: <short>` and `Kankan-Tested` naming this test value (`merges_on_main`) means a crash after step 6: record it and return (`_record_integrated`);
 4. checks: branch tip is `<hash>`; clean worktree, no merge in progress; the policy as returned by the task; for `full` with `test_command`, a successful `verifications[<hash>]` (`needs_action` listing what is missing);
 5. the integration branch tip `T` (`refs/heads/<integration_branch>`); `T` not an ancestor of `<hash>` → `main_moved` ([§10.5](#105-main-moved));
-6. the merge commit: `git commit-tree <hash>^{tree} -p T -p <hash>` with the message `<plain title>\n\n<card url>\n\nKankan-Card: <short>\nKankan-Tested: <value>\n`, plus `Kankan-Merge-Request: <source>` for a merge-request card ([§15.5](#155-context)); one ref transaction: `Verify` the instance ref, `Update` the record (`merge`, `tested`, `stage=done`, `from_list` = the `Integration` list, `target_list` = `Done`, holder kept until `done`), `Integration(<integration_branch>, merge, T)`; a failed transaction is diagnosed ([§3.3](#33-ref-transactions));
-7. reset `main_moved_count`; comment "kankan: integrated into `<branch>` as `<merge>`".
+6. the merge commit: `git commit-tree <hash>^{tree} -p T -p <hash>` with the message `<plain title>\n\n<card url>\n\nKankan-Card: <short>\nKankan-Tested: <value>\n`, plus `Kankan-Merge-Request: <source>` for a merge-request card ([§15.5](#155-context)); one ref transaction: `Verify` the instance ref, `Update` the record (`merge`, `tested`, `stage=done`, `from_list` = the `Integration` list, `target_list` = `Done`, `pending_comment` holding the integration comment "kankan: integrated into `<branch>` as `<merge>`" for crash safety, holder kept until `done`), `Integration(<integration_branch>, merge, T)`; a failed transaction is diagnosed ([§3.3](#33-ref-transactions));
+7. reset `main_moved_count`.
 After the lock, when `push_main` is `yes`, `git push origin <merge>:refs/heads/<integration_branch>` with `KANKAN_PUSH=1` (the hook's exception, [§15.1](#151-the-pre-push-hook)); a failure is logged and commented, never undone.
 
-`kankan done` in integration requires the record's `merge` and completes the pending move to `Done` top (op-id from the merge), then deletes the record once the move is confirmed; when convergence already did it (the record is gone and the merge is on the branch with this card's trailer), `done` answers `success`.
+`kankan done` in integration requires the record's `merge` and completes the pending move to `Done` top (op-id from the merge), then deletes the record once the move is confirmed. The instance state's task stores `integration_branch`, so integration `done` can also recognize a card already converged to `Done` after its record was deleted, reusing `integrate.done_review` and bypassing [skills T§5.1](workflowskills_spec_technical.md#51-identification-and-checks-common-to-all)'s active-record check only for that fallback. Both `done` and convergence run `cards._hold_after_integration`; the integrator's worktree is detached (`integrate._leave_worktree`) before optional `delete_card_branches` and `cards.delete_integrated_ref`.
 
 ### 10.5 Main moved
 
@@ -440,7 +447,7 @@ The instance's worktree is reset to a detached HEAD at the tip of the card's int
 
 ### 11.3 Turns
 
-Reused: the conversation directory `<gcd>/kankan/conversations/<conversation>/` with `turn.json` (`turn` token, the input comment and attachment IDs it covers with their dates, the delivered set, `head`), `pending.json` (the answer journal) and its `lock` (taken before the project lock). A **turn** starts when kankan prompts the agent with new input: the description on the first turn, later the comments and attachments of board members added since the covered set (`qa.candidates`, `qa.uncovered`). `kankan task` returns `turn` and marks the turn's inputs `new: true`; repeated calls in a turn return the same flags. The prompt is the phase skill prompt for the first turn and "New input on the card; run `kankan task` and answer it." afterwards, both confirmed as task prompts ([agents T§5.5](workflowagents_spec_technical.md#55-writes-and-confirmed-delivery)). After confirmation kankan comments "kankan: forwarded to the agent" (op-id `fwd-<conversation>-<turn>`). Input arriving while the agent works starts the next turn after the current one ends.
+Reused: the conversation directory `<gcd>/kankan/conversations/<conversation>/` with `turn.json` (`turn` token, the input comment and attachment IDs it covers with their dates, the delivered set, `head`), `pending.json` (the answer journal) and its `lock` (taken before the project lock). At each `wait_poll_seconds` poll of a held question card the launcher also checks whether `question` was removed; when it was, it sets `question_label_removed` and prompts a `waitinguser` agent (or exposes `question_label_removed: true` in `task`) to distill the summary and run `kankan handoff`. A **turn** starts when kankan prompts the agent with new input: the description on the first turn, later the comments and attachments of board members added since the covered set (`qa.candidates`, `qa.uncovered`). `kankan task` returns `turn` and marks the turn's inputs `new: true`; repeated calls in a turn return the same flags. The prompt is the phase skill prompt for the first turn and "New input on the card; run `kankan task` and answer it." afterwards, both confirmed as task prompts ([agents T§5.5](workflowagents_spec_technical.md#55-writes-and-confirmed-delivery)). After confirmation kankan comments "kankan: forwarded to the agent" (op-id `fwd-<conversation>-<turn>`). Input arriving while the agent works starts the next turn after the current one ends.
 
 ### 11.4 Answers and long answers
 
@@ -448,13 +455,13 @@ Reused: the conversation directory `<gcd>/kankan/conversations/<conversation>/` 
 
 ### 11.5 Commit check
 
-After every turn (at `answer`, `handoff` and when the agent's turn ends), kankan compares the checkout's HEAD with the recorded `integration` commit and `git status --porcelain`; a HEAD that moved (the agent committed) sets `Error` with cause `qa_commit` (one comment per conversation and HEAD) and the conversation goes on; the next card's reset discards the commit.
+After every turn (at `answer`, `handoff` and when the agent's turn ends), kankan compares the checkout's HEAD with the recorded `integration` commit and `git status --porcelain`, reusing `worktrees.reflog_subjects` for commit-creating `HEAD` reflog entries alongside that comparison; a HEAD that moved (the agent committed) sets `Error` with cause `qa_commit` (one comment per conversation and HEAD) and the conversation goes on; the next card's reset discards the commit.
 
 ### 11.6 Handoff and conversion
 
 - **`kankan handoff --turn <t> (--file <path> | "<summary>")`**: posts the summary like an answer (op-ids `qh-…`), records its comment IDs in the record's `handoff`, removes the `question` label and the `Question done` item, sets `kind=task`, clears `conversation`, and moves the card to the top of `Normalization` when normalization is used and the list is open, otherwise to the bottom of `Analysis`. The instance is released. A `question` label removed while no instance holds the card makes the dispatcher do the same move with the comment "kankan: the `question` label was removed; the card goes to analysis as a task.", without summary.
-- **No-code deliverables: `kankan make-task --turn <t>`**: the agent's step for a requested non-code file. Under the project lock: removes `question` and `Question done`, sets `kind=task`, creates or reuses the card branch from the card's integration branch ([§17](#17-branches-and-worktrees)) and checks it out in the same worktree (the checkout must be clean), adds the instance's type label (`implementer_type`), sets the task's step to `implement`; the instance keeps the card and its conversation and goes on in the same agent conversation. The card then follows `done` in implementation ([§8.3](#83-done-in-implementation)); it has no plan step.
-- **`Question done`** ticked: the holder's launcher (or the dispatcher when the card is unheld) moves the card to `Done` top, ends the conversation (deletes its directory once no answer is pending), releases the instance and deletes the record after confirmation.
+- **No-code deliverables: `kankan make-task --turn <t>`**: the agent's step for a requested non-code file. Under the project lock: removes `question` and `Question done`, sets `kind=task`, clears `record.conversation`, discards `<gcd>/kankan/conversations/<id>/`, updates `state.task.kind = "task"`, creates or reuses the card branch from the card's integration branch, recording `integration_branch` and `label_snapshot` ([§17](#17-branches-and-worktrees)), and checks it out in the same worktree (the checkout must be clean), adds the instance's type label (`implementer_type`), sets the task's step to `implement`, assigning `claim_order` when missing; the instance keeps the card and its agent conversation and goes on in the same agent conversation. The card then follows `done` in implementation ([§8.3](#83-done-in-implementation)); it has no plan step.
+- **`Question done`** ticked while the holder is `waitinguser`: the launcher moves the card to `Done` top, ends the conversation (deletes its directory once no answer is pending), clears kankan labels, releases the instance and deletes the record after confirmation; ticked while the holder is `working`, it moves the card to `Done` top and releases the record while transitioning to `closing` until ready before becoming `idle`; ticked on an unheld card, with or without a record, the dispatcher moves it to `Done` top, ends any conversation, clears kankan labels and deletes any record after confirmation.
 
 ### 11.7 Restarts
 
@@ -466,7 +473,7 @@ A launcher that restarts with an active question card reads `turn.json`: when th
 
 ### 12.1 Claim order
 
-At the activation of the first implementation task of a task card (record `claim_order` null), under the project lock, kankan reads `sequence.json` (`{"next": n}`), stores `n` in the record and writes `n+1`. The counter only grows, so the order is total and survives restarts. `claim_order` is kept through `HOLD`, every phase and `Normalization`, and cleared when the card reaches `Blocked` or `Done` or leaves the workflow. Question and merge-request cards get none.
+In the dispatcher's assignment transaction ([agents T§6.4](workflowagents_spec_technical.md#64-assignment)) for an unstarted task card in `Implementation` (record `claim_order` null), kankan reads `sequence.json` (`{"next": n}`), stores `n` in the record and writes `n+1`. The counter only grows, so the order is total and survives restarts; assigning it before activation prevents two overlapping unstarted cards from both being assigned in one cycle. It is cleared only if `release_unsent` cancels that unactivated first assignment. `claim_order` is kept through `HOLD`, every phase and `Normalization`, and cleared when the card reaches `Blocked` or `Done` or leaves the workflow. Question and merge-request cards get none.
 
 ### 12.2 Affected files
 
@@ -486,17 +493,17 @@ Two patterns (paths or globs) overlap when some path matches both. Both are spli
 
 ### 13.1 Block
 
-`kankan block "<reason>"` (implementation, review, integration). Without a merge in progress it needs a clean worktree, detaches, and moves the card to `Blocked` bottom with `stage=blocked`, `claim_order` cleared, `block={comment, merge: false}`. With a merge in progress (`MERGE_HEAD` present) it runs the block journal (`BLOCK_STEPS`: `snapshot`, `abort`, `blocked_wt`, `restore`, `transition`) under the instance's block lock, recording each step in the instance state's `block_journal`, so a crash resumes at the step it stopped (`resume_block`):
+`kankan block "<reason>"` (implementation, review, integration). Without a merge in progress it needs a clean worktree, detaches, and moves the card to `Blocked` bottom with `stage=blocked`, `claim_order` cleared, `block={comment, merge: false, phase}`. With a merge in progress (`MERGE_HEAD` present) it runs the block journal (`BLOCK_STEPS`: `snapshot`, `abort`, `blocked_wt`, `restore`, `transition`) under the instance's block lock, recording each step in the instance state's `block_journal`, so a crash resumes at the step it stopped (`resume_block`):
 1. **snapshot:** records `MERGE_HEAD`, the conflicting files, the deleted files, and copies the index file and every modified, added and untracked file (excluding ignored ones) into `<gcd>/kankan/instances/<instance>.block/`, with a digest of the worktree (`integrate.worktree_digest`);
 2. **abort:** `git merge --abort` in the instance worktree, then `git checkout --detach`, so the branch is free;
 3. **blocked_wt:** `git worktree prune`, `git worktree add <root>/<project>/blocked-<short> <branch>` and `git merge --no-commit --no-ff <MERGE_HEAD>` (conflicts expected);
 4. **restore:** copies the snapshot's files back, removes the deleted ones, puts back the saved index file (so staged and unstaged resolutions are as the agent left them), refreshes the index and checks the digest equals the snapshot's;
 5. **transition:** the move to `Blocked` with the comment: the reason, the conflicting files, `To resolve: kankan resolve <shortLink>` and, since a merge is in progress, "finish the merge and run `kankan resolve <shortLink> --done`".
-The comment of a block without a merge ends with the overrule text of F§9.5.
+The comment of a block without a merge names the phase (`kankan: <instance> blocked this card during <phase>: <reason>`) and ends with the overrule text of F§9.5, without a `resolve --done` hint.
 
 ### 13.2 Resolve
 
-`kankan resolve <shortLink>` prints the files still in conflict (`git diff --name-only --diff-filter=U` in the blocked worktree), the steps and how to finish, then opens the tmux session `<hidden><project>-resolve-<shortLink>` in the blocked worktree ([agents T§4.3](workflowagents_spec_technical.md#43-tmux-sessions)), or attaches to it when it exists. `kankan resolve <shortLink> --done`: checks no `MERGE_HEAD` and a clean worktree (otherwise prints the instructions again, `needs_action`), removes the worktree (`git worktree remove`), and, under the project lock, moves the card from `Blocked` to `Integration` bottom (`stage=integration`, `review_cycle` and `test_failures` reset, `block` cleared).
+`kankan resolve` is for blocked merges only: it requires a `blocked-<shortLink>` worktree. Without one, both `resolve <shortLink>` and `resolve <shortLink> --done` report that there is no blocked merge worktree and that the user should comment and move the card on the board, reusing `integrate.resolve_help` and `messages.RESOLVE_NOTHING`. `kankan resolve <shortLink>` prints the files still in conflict (`git diff --name-only --diff-filter=U` in the blocked worktree), the steps and how to finish, then opens the tmux session `<hidden><project>-resolve-<shortLink>` in the blocked worktree ([agents T§4.3](workflowagents_spec_technical.md#43-tmux-sessions)), or attaches to it when it exists. `kankan resolve <shortLink> --done`: checks no `MERGE_HEAD` and a clean worktree (otherwise prints the instructions again, `needs_action`), removes the worktree (`git worktree remove`), and, under the project lock, moves the card from `Blocked` to `Integration` bottom (`stage=integration`, `review_cycle` and `test_failures` reset, `block` cleared).
 
 ### 13.3 Leaving Blocked
 
@@ -508,9 +515,9 @@ Convergence sees a record with `stage=blocked` whose card is in a phase list or 
 
 `kankan merge-request [<source>] [--into <branch>] [--remote] [--bottom]`, under the project lock:
 1. **Validation.** `<source>` (default: the user branch without `--into`, the default integration branch with it) must pass `git check-ref-format --branch`, must not match `^\d\dkankan-[A-Za-z0-9]{8}$`, must differ from the target, and without `--into` must not be the default integration branch; with `--into`, it must not be an `integration:` branch kankan owns. Without `--into` the target is the default integration branch, with no further check; with `--into` the target must be a valid `integration:` branch name ([§15.3](#153-labels)) and either owned by kankan or absent (`usage_error` otherwise, with the hint `kankan merge-request <their-branch> --into <new-branch>`).
-2. **Source commit.** With `--remote`, or when no local branch exists, `git fetch origin refs/heads/<source>:refs/remotes/origin/<source>` (never touching local branches) and the remote-tracking ref; otherwise `refs/heads/<source>`. A commit already an ancestor of the target tip is refused with "nothing to merge" (`needs_action`).
-3. **Target.** A missing target is created with its ownership ref ([§15.2](#152-ownership)); a target needing reopening is reopened ([§15.4](#154-creation-and-reopening)).
-4. **Card.** Title `Merge branch <source> into <target>`; description: a paragraph naming the source and commit, the instruction to merge exactly that commit, the empty-commit rule, and the machine line `kankan-merge-request: <source> <commit> <top|bottom>` (the marker by which kankan recognizes a merge-request card, kept in the record as `merge_request`); with `--into`, the `integration:<target>` label (created in the integration colour when missing). The card is created at the bottom of `Normalization` when normalization is used and the list is open, else at the top (or bottom with `--bottom`) of `Implementation`. A record is created at once (`kind=merge_request`). The card op-id `mr-<sha1(source,commit,target)>` makes a repeat find the card instead of creating another.
+2. **Source commit.** With `--remote`, or when no local branch exists, `git fetch origin refs/heads/<source>:refs/remotes/origin/<source>` (never touching local branches) and the remote-tracking ref; otherwise `refs/heads/<source>`. A commit already an ancestor of the effective target base is refused with "nothing to merge" (`needs_action`); the effective base is the default integration branch when the target is missing or would be reopened, so a refusal never creates or reopens a branch.
+3. **Target.** Only after that check, a missing target is created with its ownership ref ([§15.2](#152-ownership)); a target needing reopening is reopened ([§15.4](#154-creation-and-reopening)).
+4. **Card.** Title `Merge branch <source> into <target>`; description: a paragraph naming the source and commit, the instruction to merge exactly that commit, the empty-commit rule, and the machine line `kankan-merge-request: <source> <commit> <target> <top|bottom>` (the marker by which kankan recognizes a merge-request card; retries match `mr-<sha1(source,commit,target)>` by this description line, not by title alone); with `--into`, the `integration:<target>` label (created in the integration colour when missing). `merge_request` stores `target`; `integration_branch` and `label_snapshot` are recorded at creation, so removing the label before branch creation gives `Error` instead of silently merging into the wrong branch. The card is created at the bottom of `Normalization` when normalization is used and the list is open, else at the top (or bottom with `--bottom`) of `Implementation`. A record is created at once (`kind=merge_request`, `stage=normalization` when created in `Normalization`, otherwise `stage=impl`). The card op-id `mr-<sha1(source,commit,target)>` makes a repeat find the card instead of creating another.
 5. **Implementation.** The implementer merges `<commit>` itself with `git merge --no-ff <commit>` on the card branch, resolving conflicts, or commits `git commit --allow-empty -m "Nothing new to merge from <source> (<sha>)"` when the merge brings nothing; `kankan task` gives the source and commit in its `merge_request` field ([skills T§6](workflowskills_spec_technical.md#6-the-task)); `done --skip-review` declares a plain merge ([§8.3](#83-done-in-implementation)).
 
 Control card ticks call the same function ([§15.6](#156-control-cards)).
@@ -538,7 +545,7 @@ Control card ticks call the same function ([§15.6](#156-control-cards)).
 **Implements F§9.8.2, F§9.8.6.** When an activation needs the card branch of a labelled card (analysis, implementation of a card without branch, a question checkout, a merge request's target):
 - branch absent, ownership ref absent: create both ([§15.2](#152-ownership));
 - branch absent, ownership ref present: recreate the branch from the default integration tip;
-- branch owned and its tip an ancestor of the default integration tip (all its work is in): **reopen**: `git merge-tree --write-tree <branch> <default>` gives the tree (no conflict is possible since `<branch>` is an ancestor), `git commit-tree <tree> -p <branch tip> -p <default tip> -m "Reopen <branch>"`, and one transaction `Integration(<branch>, reopen, tip)` with `Verify` of the acting lease; the control card returns to `kankan` ([§15.6](#156-control-cards));
+- branch owned, its tip different from the default integration tip and an ancestor of it (all its work is in, never the degenerate equal-tip case): **reopen**: use `<default>^{tree}` directly, `git commit-tree <default>^{tree} -p <branch tip> -p <default tip> -m "Reopen <branch>"`, and one transaction `Integration(<branch>, reopen, tip)` with `Verify` of the acting lease when run by an instance (`AdminActor` in `merge-request` runs under `project.lock`); the control card returns to `kankan` ([§15.6](#156-control-cards));
 - branch exists and is not owned: invalid label ([§15.3](#153-labels)).
 
 ### 15.5 Context
@@ -553,7 +560,7 @@ Control card ticks call the same function ([§15.6](#156-control-cards)).
 **Implements F§9.8.5.** New: `controlcards.py`, run by the dispatcher at every poll and by `doctor`. For each owned branch: `behind, ahead = rev-list --left-right --count <default>...<branch>` (the left count is commits only in the default branch, the right count commits only in `<branch>`); work pending when `ahead > 0`.
 - **Existence.** `control-cards.json` maps branches to card IDs. A branch with work pending and no open card (missing, archived, deleted) gets a card `Integration <branch>` created at the bottom of `kankan` (op-id `control-<branch>`), with members ([§20.1](#201-members-and-mentions)) and the `kankan` checklist with its two items unticked.
 - **Description.** Generated text: ahead and behind counts, one line per card integrated (as in [§15.5](#155-context)), and the closing line; rewritten when it differs (ignoring line endings and trailing whitespace).
-- **Ticks.** A ticked item is handled once: the dispatcher records the item's check state change by the card action ID (`handled` list in `control-cards.json`, the last 200) and runs the merge request (`Update from <default>`: target `<branch>`, no source; `Merge into <default>`: source `<branch>`, no target) with op-id `ctl-<action id>`; a refusal is commented instead (same op-id); then the item is unticked. A crash after the merge request leaves the tick and its action ID unhandled; the retry finds the card by its op-id and only unticks.
+- **Ticks.** A ticked item is handled once: the dispatcher reads `GET /1/cards/{id}/actions?filter=updateCheckItemStateOnCard&limit=50` only when an item is ticked, obtaining the item's check-state action ID, records it (`handled` list in `control-cards.json`, the last 200) and runs the merge request (`Update from <default>`: target `<branch>`, no source; `Merge into <default>`: source `<branch>`, no target) with op-id `ctl-<action id>`; a refusal is commented instead (same op-id); then the item is unticked. A crash after the merge request leaves the tick and its action ID unhandled; the retry finds the card by its op-id and only unticks.
 - **Placement.** `ahead == 0`: the card moves to `Done` (top); reopening ([§15.4](#154-creation-and-reopening)) moves it back to `kankan` bottom with both items unticked. A control card found in a phase list is never dispatched (excluded from eligibility by ID) and `doctor` moves it back.
 
 ## 16. Integration branch and user branches
@@ -562,12 +569,12 @@ Control card ticks call the same function ([§15.6](#156-control-cards)).
 
 ## 17. Branches and worktrees
 
-**Implements F§10.** Reused: `worktrees.py`.
+**Implements F§10.** Reused: `worktrees.py`, `workflow._free_branch_for_review`, `cards.delete_integrated_ref`, `cards.delete_card_ref`.
 - **Names.** `branch_name(short)` = `<YY>kankan-<short>`, `YY` from the local year at creation. `find_branches` lists `refs/heads/??kankan-<short>`.
 - **Creation** (`prepare_branch`, at the activation that needs it): one existing branch is reused; several give `Error` with cause `branches` and the card waits; none: `git branch <name> <integration tip>` and the comment naming it.
 - **Worktrees.** Each instance has its worktree `<root>/<project>/<instance>`, created at the instance's first start with `git worktree add --detach` and removed with it ([agents T§4.5](workflowagents_spec_technical.md#45-worktrees)). An activation checks out the card branch (`git checkout <branch>`) only on a clean worktree (`dirty_files` empty: no modified tracked files, no untracked files outside `.gitignore`), except when resuming the same card ([§19.3](#193-resuming)). A branch checked out elsewhere: a clean `blocked-<short>` worktree without merge is removed; otherwise `Error` with cause `branch_elsewhere`.
 - **Leaving.** `done`, `yield`, `block` (no merge) detach the worktree (`git checkout --detach`), so the branch is free.
-- **Deletion.** kankan deletes a card branch in the question-classification case of [§7.1](#71-classification-and-question-routing) (no commits) and, only when the setting `delete_card_branches` is `yes` (default `no`, [ops T§2.5](workflowops_spec_technical.md#25-settings)), when the record of an integrated card is deleted after `Done`: `git branch -d` (refusing an unmerged branch) when no worktree has it checked out. It never deletes an integration branch.
+- **Deletion.** kankan deletes a card branch in the question-classification case of [§7.1](#71-classification-and-question-routing) (no commits) and, only when the setting `delete_card_branches` is `yes` (default `no`, [ops T§2.5](workflowops_spec_technical.md#25-settings)), when the record of an integrated card is deleted after `Done`, after detaching the integrator's worktree: `git branch -d` (refusing an unmerged branch) when no worktree has it checked out. It never deletes an integration branch.
 
 ## 18. Card instructions
 
@@ -593,11 +600,11 @@ Duplicates are compared after normalization (`implementation` = `impl`, the note
 
 ### 18.4 Errors
 
-The dispatcher parses the description of every task card before assigning it (and every poll for cards in phase lists): an invalid card is skipped with `invalid_headings`; it gets `Error` (or only the comment) with the problems (at most 10, then "and N more"), the valid targets for the configured harnesses and types, and the pointer to `Instructions`. Reused: `card-sections.json` keeps each reported card's description fingerprint (`sha1` of the description and the type list) so each wrong version is reported once (op-id `sections-<cardId>-<fingerprint[:8]>`), and records the `Error` kankan set; a valid description later clears that `Error` (`clear_at_claim_locked` and the sweep). Question cards are never parsed.
+The dispatcher parses the description of every task card before assigning it (and every poll for cards in phase lists): an invalid card is skipped with `invalid_headings`; it gets `Error` (or only the comment) with the problems (at most 10, then "and N more"), the valid targets for the configured harnesses and types, and the pointer to `Instructions`. Reused: `card-sections.json` keeps each reported card's description fingerprint (`sha1` of the description and the harness's offered types) so each wrong version is reported once (op-id `sections-<cardId>-<fingerprint[:8]>`), and records the `Error` kankan set; a valid description later clears that `Error` (`clear_at_claim_locked` and the sweep). Question cards are never parsed. Reused: `cardsections_feedback`'s `Error`-ownership tracking and its handoff to `boardsettings` when a refused card is moved into `kankan`.
 
 ### 18.5 The `Instructions` card
 
-**Implements F§11.5.** The description is generated by `cardsections.instructions_text(harnesses, types)` from the configured harnesses and the effective types, with the sections listed in F§11.5; `init` creates the card, `doctor` rewrites the description when it differs after normalizing line endings and trailing whitespace, and with `--no-fix` only reports it.
+**Implements F§11.5.** The description is generated by `cardsections.help_text(harnesses, types)` (with `cardsections.normalize_help` for comparisons) from the configured harnesses and the effective types, with the sections listed in F§11.5; `init` creates the card, `doctor` rewrites the description when it differs after normalizing line endings and trailing whitespace, and with `--no-fix` only reports it.
 
 ## 19. HOLD and user moves
 
@@ -605,7 +612,7 @@ The dispatcher parses the description of every task card before assigning it (an
 
 **Implements F§12.**
 - **Choosing:** `hold` is an eligibility reason ([§5.4](#54-eligibility)).
-- **Held cards:** the holder's launcher checks `HOLD` at every forwarding poll (`wait_poll_seconds`) and before each prompt; agent commands check it from their live reads (`on_hold`). On `HOLD` the launcher sends the suspension request (commit the work in progress and `yield`, [agents T§5.6](workflowagents_spec_technical.md#56-suspension)); a `waitinguser` holder is released at once by the launcher: it sends the same request, and an analyst or question agent that does not yield within `idle_ready_minutes` is released by the launcher with `kankan yield` semantics (no commit needed for a question agent). `yield` releases the instance and leaves the card in its list (`cause=hold`).
+- **Held cards:** the holder's launcher checks `HOLD` at every forwarding poll (`wait_poll_seconds`) and before each prompt; agent commands check it from their live reads (`on_hold`). On `HOLD` the launcher sends the suspension request (commit the work in progress and `yield`, [agents T§5.6](workflowagents_spec_technical.md#56-suspension)); a `waitinguser` holder is released as in [agents T§5.6](workflowagents_spec_technical.md#56-suspension): on a question card or a task card with a clean worktree the launcher releases it directly (detaching the clean worktree, clearing the holder and removing the prefix); on a task card with a dirty worktree it receives the suspension request (`commit WIP and kankan yield`) so uncommitted work is saved on the card branch, with the `inactivity` fallback. `yield` releases the instance and leaves the card in its list (`cause=hold`).
 - **During a usage limit:** the request is written to the instance state (`suspend_requested`) and sent after the limit ([agents T§5.8](workflowagents_spec_technical.md#58-usage-limits)).
 - **Before merging:** `integrate` checks `HOLD` under the project lock ([§10.4](#104-integrate)).
 - **After integration:** convergence of a record with `merge` set whose card got `HOLD` before reaching `Done`: the card still goes to `Done` top with the comment "HOLD arrived after integration into `<branch>`; to undo: `git revert -m 1 <merge>`" (op-id `holdlate-<merge>`).
@@ -613,16 +620,16 @@ The dispatcher parses the description of every task card before assigning it (an
 
 ### 19.2 Convergence
 
-**Implements F§13.1, ops F§8.** Reused: `cards.converge`, run by each launcher for its own card at every poll, by the dispatcher for every record at every poll, and by `reconcile --fix`. For each record, from a max-age snapshot, re-checked live under the project lock before acting:
+**Implements F§13.1, ops F§8.** Reused: `cards.converge`, `cards._settled`, `cards.delete_card_ref`, `cards.delete_integrated_ref`, `cards._hold_after_integration`, run by each launcher for its own card at every poll, by the dispatcher for every record at every poll, and by `reconcile --fix`. For each record, from a max-age snapshot, re-checked live under the project lock before acting:
 - **Who converges.** A held record is converged by its holder's launcher; the dispatcher converges unheld records and records whose holder is not alive, so it never races an agent command finishing its own transition.
 - **Pending move** (`target_list` set): the card is in `from_list` → retry the move, then the pending comment (count failures in the actor's state; at `CONVERGENCE_FAILURE_LIMIT` = 3, `Error` and no task); in `target_list` → post the pending comment, then `confirm_move`; elsewhere → the user moved it: treat as below and drop the pending move (the pending comment is still posted).
-- **Held card moved by the user** (list ≠ record's list and no pending move), archived or deleted (live read 404, `closed`): the holder's launcher sends the suspension request; a `waitinguser` holder is released at once. The record follows the new list: a phase list or `Normalization` → `stage` updated, card queued there; `Done` → closed without integration: kankan labels removed, record deleted; `Blocked` → `stage=blocked`; any other list, archived, deleted, or another board → out of the workflow: record deleted (branch kept), attachments directory deleted, files freed. The prefix is removed by the releasing launcher.
+- **Held card moved by the user** (list ≠ record's list and no pending move), archived or deleted (live read 404, `closed`): the holder's launcher sends the suspension request when work must be committed; a `waitinguser` holder is released directly on a question card or a task card with a clean worktree, and receives that request when its worktree is dirty ([agents T§5.6](workflowagents_spec_technical.md#56-suspension)). The record follows the new list: a phase list or `Normalization` → `stage` updated, card queued there; `Done` → closed without integration: kankan labels removed, record deleted; `Blocked` → `stage=blocked`; any other list, archived, deleted, or another board → out of the workflow: record deleted (branch kept), attachments directory deleted, files freed. The prefix is removed by the releasing launcher.
 - **Unheld card moved by the user:** the same record update, without suspension.
 - Convergence never moves a card back: a user's move prevails.
 
 ### 19.3 Resuming
 
-A launcher activating a card it already held (restart, recovery) keeps the worktree as it is: when the worktree is on the card branch, nothing is checked out; when it is dirty and on another branch, the activation fails with `needs_reconciliation` and `Error`. The task's `resumed` is true and `dirty_files` lists the uncommitted files ([skills T§6](workflowskills_spec_technical.md#6-the-task)).
+A launcher activating a card it already held (restart, recovery) keeps the worktree as it is: when the worktree is on the card branch, nothing is checked out; when it is dirty and on another branch, the activation fails with `needs_reconciliation` and `Error`. When resuming a card whose instance was `waitinguser` (`ask`, `fail`, `approve_A`, `approve_revised_plan`), the launcher first checks whether a new board-member comment or approval tick arrived; if not, it re-enters `waiting_human` (`waitinguser`) without re-prompting the agent (matching [§11.7](#117-restarts)). The task's `resumed` is true and `dirty_files` lists the uncommitted files ([skills T§6](workflowskills_spec_technical.md#6-the-task)).
 
 ## 20. Communication through Trello
 
@@ -640,7 +647,7 @@ A launcher activating a card it already held (restart, recovery) keeps the workt
 
 ### 20.4 The cache note
 
-**Implements F§14.4.** The comment that makes an instance wait (`ask`, `fail`, an approval request, the last part of an answer) ends with `Prompt cache expires at HH:MM (<TZ>).` (exact expiry) or `Prompt cache may expire at HH:MM (<TZ>).` (estimated), where the time is the expiry computed when the comment is written ([agents T§5.7](workflowagents_spec_technical.md#57-prompt-cache)) in the machine's local time and `<TZ>` the IANA name from `/etc/timezone`, `timedatectl show -p Timezone --value` or the `TZ` variable, falling back to the abbreviation of `time.strftime('%Z')`.
+**Implements F§14.4.** The comment that makes an instance wait (`ask`, `fail`, an approval request, the last part of an answer) ends with `Prompt cache expires at HH:MM (<TZ>).` (exact expiry) or `Prompt cache may expire at HH:MM (<TZ>).` (estimated). The expiry is computed when the comment is written ([agents T§5.7](workflowagents_spec_technical.md#57-prompt-cache)): for an `estimated` harness (or `exact` with no reading yet), a comment posted mid-turn by an agent command (`ask`, `fail`, `done --spec/--technical/--plan`, `done --plan`, `answer`) computes the estimate as `now + lifetime_minutes`, since the current turn has not ended yet, while the launcher uses `turn_ended_at + lifetime_minutes` once the turn ends for harness-prompt comments, title prefixes and `status`. The time is shown in the machine's local time and `<TZ>` is the IANA name from `/etc/timezone`, `timedatectl show -p Timezone --value` or the `TZ` variable, falling back to the abbreviation of `time.strftime('%Z')`.
 
 ## 21. Test strategy
 
