@@ -45,6 +45,9 @@ def test_wheel_installs_and_runs_outside_source_tree(tmp_path, isolated_home):
     assert metadata.strip() == version
     help_out = subprocess.run([str(kankan), "--help"], capture_output=True, text=True, cwd=tmp_path)
     assert help_out.returncode == 0 and "init" in help_out.stdout and "supervisor" not in help_out.stdout
+    v2_out = subprocess.run([str(kankan), "v2", "--version"], capture_output=True, text=True, cwd=tmp_path)  # hidden, until the swap
+    assert v2_out.returncode == 0, v2_out.stderr
+    assert v2_out.stdout == f"kankan {version}\n"
     screen = ROOT / "tests" / "fixtures" / "screens" / "ready__codex_ready.txt"
     check = subprocess.run([str(kankan), "adapter", "check", str(screen), "--json"], capture_output=True, text=True,
                            cwd=tmp_path)

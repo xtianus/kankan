@@ -175,6 +175,9 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] in ("supervisor", "launcher"):
         return _internal(argv)
+    if argv and argv[0] == "v2":  # hidden until the swap: the v0.2 workflow; before the parser, so v1 flags never shadow v2's
+        from kankan.v2 import cli as v2_cli
+        return v2_cli.main(argv[1:])
     if argv and argv[0] == "pool-remove" and len(argv) == 2:  # hidden: the router's removal of a gone member
         from kankan import qapool
         return qapool.remove_member_main(os.getcwd(), argv[1])

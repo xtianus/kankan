@@ -1,0 +1,128 @@
+"""User-facing texts of the v0.2 workflow, in one place (they move into ``kankan/messages.py`` at the swap)."""
+
+# ---------------------------------------------------------------------- the hidden ``kankan v2`` command line
+
+V2_DESCRIPTION = "kankan v0.2, the phase workflow (hidden until it replaces version 1)."
+V2_NO_COMMAND = "no command given; run `kankan v2 --help`"
+
+# ---------------------------------------------------------------------- kankan.tune: the properties files
+
+TUNE_LOCAL_MARK = "(usually set in config.local.properties)"
+TUNE_WORKFLOW_DESCRIPTION = "Tick `{item}` on new cards."
+
+TUNE_HEADER_COMMITTED = (
+    "# kankan settings of this repository: commit this file with the rest of the kankan.tune folder.",
+    "# Every setting is listed below with its description and its default, commented out. To change one, write its",
+    "# value as `key=value` on a line of its own under the default line.",
+    "# config.local.properties, which Git ignores, overrides this file for this clone only.",
+    "# kankan keeps these documentation lines up to date and never changes a line you wrote.",
+)
+TUNE_HEADER_LOCAL = (
+    "# kankan settings of this clone only: Git ignores this file (see .gitignore), and what it sets wins over",
+    "# config.properties. It suits what depends on the machine or the person.",
+    "# Every setting is listed below with its description and its default, commented out. To change one, write its",
+    "# value as `key=value` on a line of its own under the default line.",
+    "# kankan keeps these documentation lines up to date and never changes a line you wrote.",
+)
+
+# What the descriptions say, by setting key (the keys of the table are in kankan/v2/tune.py). A key marked local gets
+# ``TUNE_LOCAL_MARK`` appended.
+TUNE_DESCRIPTIONS = {
+    "test_command": "Shell command that runs the project's tests, run by `bash -c` in the worktree; empty: no tests.",
+    "test_timeout": "Seconds after which a test run is stopped.",
+    "doc_globs": "Git pathspec globs of the documentation files: a change that touches only them runs no tests.",
+    "spec_dir": "Directory of the specifications, relative to the repository root.",
+    "plan_dir": "Directory of the implementation plans, relative to the repository root.",
+    "push_main": "Push the integration branch to origin after each integration.",
+    "main_moved_retries": "How many times an integration is retried when the integration branch moved meanwhile.",
+    "delete_card_branches": "Delete a card's branch once it is integrated and the card is in Done.",
+    "project_name": "Name of the project in session and worktree names; empty: the name of the clone directory.",
+    "worktree_root": "Directory of the agents' worktrees: an absolute path or `~/...`, outside <git common dir>/kankan.",
+    "session_prefix": "Prefix of kankan's tmux session names: letters, digits or `_`, then `-`.",
+    "idle_ready_minutes": "Minutes an agent may show a ready screen without a signal before its card gets an Error label.",
+    "idle_exit_minutes": "Minutes an idle agent instance lives before it is asked to exit; empty: never.",
+    "screen_blocked_minutes": "Minutes an unrecognized screen may last before the agent counts as blocked and its card is reported.",
+    "ready_settle_seconds": "Seconds a ready screen must last without interruption before kankan's first write to an agent without a status channel.",
+    "harness_ready_seconds": "Seconds a ready screen held without a signal after a harness prompt turns into a question for the user.",
+    "write_quiet_seconds": "Seconds of typing pause in an attached pane before kankan writes to it.",
+    "tail_lines": "Number of screen lines read to tell an agent's state.",
+    "teamreview_timeout_minutes": "Minutes a team review round may take before it is stopped.",
+    "login_poll_minutes": "Minutes between the checks of the harnesses' logins.",
+    "login_attempt_minutes": "Minutes a sign-in attempt started from the Login card waits for the user.",
+    "login_probe_seconds": "Seconds a probe of a harness that was logged out may take to show it works again.",
+    "poll_seconds": "Seconds between polls of the board for new cards.",
+    "wait_poll_seconds": "Seconds between polls of the cards that agents hold and of the replies to waiting agents.",
+    "settings_poll_seconds": "Seconds between polls of the setting cards.",
+    "trello_timeout": "Seconds before a request to Trello times out (decimal).",
+    "alert_min_interval_minutes": "Minutes between two alerts of the same kind; 0 posts every occurrence.",
+    "attachment_max_bytes": "Largest attachment kankan downloads for an agent, in bytes; a larger file is not downloaded.",
+}
+
+# {file} is a path such as kankan.tune/config.properties.
+TUNE_UNREADABLE = "{file}: cannot be read ({reason}); its settings are ignored"
+TUNE_NOT_KEY_VALUE = "{file}: line {line} is not `key=value`; ignored"
+TUNE_UNKNOWN_KEY = "{file}: unknown key `{key}` (line {line}); ignored"
+TUNE_DUPLICATE_KEY = "{file}: `{key}` is set {count} times; the last line wins"
+TUNE_INVALID_VALUE = "{file}: `{key}` is `{value}`, which is not valid ({values}); {consequence}"
+TUNE_CONSEQUENCE_DEFAULT = "the default `{default}` applies"
+TUNE_CONSEQUENCE_REFUSED = "kankan commands refuse until it is fixed"
+TUNE_CONSEQUENCE_OVERRULED = "another file overrules it"
+TUNE_REFUSED = "invalid setting `{key}` in {file}: `{value}` ({values}); fix it before running kankan commands"
+
+# ---------------------------------------------------------------------- kankan.tune: the readme files
+
+TUNE_SKILL_COVERS = {
+    "kankan-workflow": "the protocol every agent follows: reading its task, publishing notes, asking, failing, blocking and yielding",
+    "kankan-analysis": "the analysis of a card: its functional specification, technical specification and implementation plan",
+    "kankan-implementation": "the implementation of a card on its branch, and the answering of question cards and merge requests",
+    "kankan-review": "the review of a card's implementation against its specification",
+    "kankan-integration": "the integration of a card's branch into the integration branch, with its tests",
+    "kankan-teamreview": "team review: the second opinions on a specification, a plan or an implementation",
+}
+
+TUNE_README = """# kankan.tune
+
+This folder customizes kankan for this repository. Commit it with the rest of the repository.
+
+- `config.properties`: the repository's workflow defaults and settings, committed.
+- `config.local.properties`: the settings of this clone only. Git ignores it (see `.gitignore`), and what it sets wins over `config.properties`.
+- `agents.json`: optional, the project's override of the harness adapters.
+- `skills-override/<skill>/SKILL.md` replaces the default skill of that name entirely.
+- `skills-extend/<skill>/SKILL.md` is appended to the skill of that name (the default, or the override when both exist), after a separating line naming its origin.
+
+Only folders named after a kankan skill count: `kankan-workflow`, `kankan-analysis`, `kankan-implementation`, `kankan-review`, `kankan-integration` and `kankan-teamreview`. `readme.md` files are never part of a skill.
+
+kankan reads this folder from the working tree of the main checkout, so an edit you save applies from the next task or poll, without being committed.
+"""
+
+TUNE_README_OVERRIDE = """# kankan.tune/skills-override
+
+A `SKILL.md` in one of the skill folders here replaces the default skill of that name entirely. Keep the front matter (`name`, `description`) of the default skill; a file without front matter gets the default one.
+
+Other files in a skill folder (scripts, references) are available to the agent next to the effective skill. `readme.md` files are never part of a skill.
+"""
+
+TUNE_README_EXTEND = """# kankan.tune/skills-extend
+
+A `SKILL.md` in one of the skill folders here is appended to the skill of that name (the default, or the override when both exist), after a line naming its origin. Its front matter, if any, is dropped.
+
+Other files in a skill folder (scripts, references) are available to the agent next to the effective skill. `readme.md` files are never part of a skill.
+"""
+
+TUNE_README_OVERRIDE_SKILL = """# kankan.tune/skills-override/{skill}
+
+The skill `{skill}` covers {covers}.
+
+Create `SKILL.md` in this folder to replace the default `{skill}` skill entirely. Keep the front matter (`name`, `description`) of the default skill; without front matter, the default one is used.
+
+Other files in this folder (scripts, references) are available to the agent next to the effective skill. This `readme.md` is never part of the skill.
+"""
+
+TUNE_README_EXTEND_SKILL = """# kankan.tune/skills-extend/{skill}
+
+The skill `{skill}` covers {covers}.
+
+Create `SKILL.md` in this folder to append its text to the `{skill}` skill (the default, or the override when both exist), after a line naming its origin. Its front matter, if any, is dropped.
+
+Other files in this folder (scripts, references) are available to the agent next to the effective skill. This `readme.md` is never part of the skill.
+"""
