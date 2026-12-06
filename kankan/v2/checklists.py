@@ -39,13 +39,14 @@ _SHORTCUT_HARNESSES = ("claude", "codex")
 
 def _checklists(card: Card, name: str) -> list[Checklist]:
     """The checklists of that exact name, in board order (position; a tie keeps the card's order)."""
-    return sorted((checklist for checklist in card.checklists if checklist.name.strip() == name),
+    return sorted((checklist for checklist in card.checklists if checklist.name == name),
                   key=lambda checklist: checklist.pos)
 
 
 def items(card: Card, checklist_name: str) -> list[CheckItem]:
     """The items of the checklists named ``checklist_name``, merged in board order: the checklists by position, the
-    items of each by position. Checklist names are matched exactly after trimming spaces, case-sensitively."""
+    items of each by position. A checklist is recognized by its exact name (case-sensitive, no trimming: the names are
+    kankan's own); an item by its name after trimming spaces."""
     return [item for checklist in _checklists(card, checklist_name)
             for item in sorted(checklist.items, key=lambda item: item.pos)]
 

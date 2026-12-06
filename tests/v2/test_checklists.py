@@ -28,11 +28,12 @@ def test_workflow_items_are_the_thirteen_of_the_specification_in_order():
         "automatically approve implementation plan in implementation")
 
 
-def test_items_merge_same_name_checklists_in_board_order_and_match_after_trimming():
+def test_items_merge_same_name_checklists_in_board_order_and_match_items_after_trimming():
     card = card_with(("Workflow", 20, [("skip all tests", "incomplete", 2), (" skip review phase ", "complete", 1)]),
                      ("Other", 5, [("x", "incomplete", 1)]),
                      ("Workflow", 10, [("skip analysis phase", "complete", 1)]),
-                     ("workflow", 1, [("lower case is another checklist", "incomplete", 1)]))
+                     ("workflow", 1, [("lower case is another checklist", "incomplete", 1)]),
+                     (" Workflow ", 2, [("a padded name is another checklist", "incomplete", 1)]))
     assert [item.name for item in checklists.items(card, "Workflow")] == [
         "skip analysis phase", " skip review phase ", "skip all tests"]
     assert checklists.items(card, "User Commands") == []
