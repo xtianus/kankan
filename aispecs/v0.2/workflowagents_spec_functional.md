@@ -88,7 +88,7 @@ An **instance** is one agent of one type running in a tmux session for one phase
 
 `kankan status` shows whether the dispatcher runs, and each instance with its type and running model version, its state, its card and, when `waitinguser`, its cache (warm until hh:mm, or cold).
 
-A `waitinguser` instance is **never closed to make room**: it stays until its card is released (the user ticks `Question done`, moves, archives or deletes the card, puts `HOLD` on it, or the instance finishes the card after the user's answer). A `waitinguser` instance that gets the user's answer resumes working on its card even when another instance of its type and phase is working: the one-working rule of [§6](#6-capacity-and-dispatch) applies to taking new cards only.
+A `waitinguser` instance is **never closed to make room** and its type is never changed, its session never reset: it stays until its card is released (the user ticks `Question done`, moves, archives or deletes the card, puts `HOLD` on it, or the instance finishes the card after the user's answer). A `waitinguser` instance that gets the user's answer resumes working on its card even when another instance of its type and phase is working: the one-working rule of [§6](#6-capacity-and-dispatch) applies to taking new cards only.
 
 ### 5.3 Prompt cache
 
