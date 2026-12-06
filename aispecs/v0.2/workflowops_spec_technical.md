@@ -1,45 +1,85 @@
-# Phase workflow (not implemented) — technical specification draft: operations
+# Phase workflow (not implemented) — technical specification: operations
 
-**Draft.** This file is not yet the technical specification of [`workflowops_spec_functional.md`](workflowops_spec_functional.md). It holds, verbatim, the passages moved out of that file when the set was limited to what the user observes ([workflow §6.3](workflow_spec_functional.md#63-specification-files)), in particular the exact syntax of the user commands, as material for writing the technical specification; see [`workflow_spec_technical.md`](workflow_spec_technical.md) for how the drafts are organised.
+**Set.** The technical specification of [`workflowops_spec_functional.md`](workflowops_spec_functional.md): setup, settings, board version and migration, checks and repairs, the board reader, destruction, errors and the command reference. Conventions, state directory, records and locks are in [`workflow_spec_technical.md`](workflow_spec_technical.md) ([§3](workflow_spec_technical.md#3-persistent-state)). Each section names the functional sections it implements.
 
-## From functional §2.1
+## 1. Scope
 
-#### 2.1 `kankan init <board-url> [--credentials <file>] [--takeover] [--reauth]`
+**Implements F§1.** User commands parse their arguments with `argparse` (`cli.py`), open the project with `Project.open(cwd)` (finding the clone through `git rev-parse --git-common-dir` and the main checkout through `git worktree list --porcelain`'s first entry), and answer with the statuses of [skills T§7](workflowskills_spec_technical.md#7-statuses). Every command except `--version`, `migrate`, `doctor`, `destroy` and `status` checks the binding and the board version first ([§3](#3-board-version-and-kankan-migrate)).
 
-Run once in the project clone (kankan extracts the board's short link from the URL). Under the project lock it:
+## 2. Setup
 
-8. writes the project configuration and `git config kankan.integrationBranch` (the `test_command` and `doc_globs` answers go to `kankan.tune/config.properties`, [functional §2.5](workflowops_spec_functional.md#25-workflow-customization));
-9. installs the `pre-push` hook that refuses pushing `refs/agent-*` and pushing to the default integration branch or to an `integration:` branch kankan created except from `integrate`;
+### 2.1 `kankan init`
 
-`init` is idempotent. `init --reauth` repeats only the credential acquisition.
+**Implements F§2.1.** Changed: `init.py`. `kankan init <board-url> [--credentials <file>] [--takeover] [--reauth]`; the board's short link is extracted from the URL (`https://trello.com/b/<shortLink>[/…]`, `usage_error` otherwise). Under the project lock, in this order:
+1. credentials ([§2.2](#22-credentials));
+2. binding: reads the board (live); refuses a block with another `registry-id` unless `--takeover` ([§2.3](#23-board-binding)); writes the registry block with a new or the existing `registry-id` and `board-version: 2`, waits 3 seconds (the internal `settle_seconds`), reads it back live, and stops with `needs_reconciliation` on a different value; a board of another board version is refused naming `kankan migrate` (older) or "upgrade kankan" (newer);
+3. normalization question `Use the Normalization list? [Y/n]` (default yes, or the saved answer; without a terminal the saved answer, or yes); the lists: for each list of the default order (skipping `Normalization` when not used), the ID saved in `config.json` when it is open, else an open list with that exact name (offered for adoption: `Adopt the existing list "<name>"? [Y/n]`; without a terminal adopted), else created with the placement of [workflow T§4.1](workflow_spec_technical.md#41-lists-and-their-order); turning normalization off archives the list when empty and refuses (`needs_action`, naming the cards) otherwise;
+4. labels `HOLD`, `question`, `Answer needed`, `Error`: saved IDs, else by exact name, else created (`HOLD` black, `Error` red and `Answer needed` blue as in the seat layout, whose blue `Question` label `migrate` renames to `Answer needed`; `question` sky);
+5. kankan's account: `GET /1/members/me`, saved as `kankan_member_id`; a warning when it is an admin of the board;
+6. the test command and the documentation globs, asked with the values in force as defaults (without a terminal: kept), written to `config.properties` ([§2.5](#25-settings));
+7. the default integration branch (default `kankan-agents`), the user branch (`main` if it exists, else the checked-out branch); a missing integration branch is created from `origin/<name>` when that exists, else from the user branch (`git branch`), never reset or force-pushed; changing it is refused while an instance runs, a record holds a card, or an ownership ref exists;
+8. `config.json` ([§2.4](#24-project-configuration)) and `git config kankan.integrationBranch <branch>`;
+9. the `pre-push` hook ([workflow T§15.1](workflow_spec_technical.md#151-the-pre-push-hook)) in `<gcd>/hooks/pre-push` when `core.hooksPath` is unset (with `core.hooksPath` set, a manual step); an existing different hook is reported, never overwritten;
+10. `info/exclude`: kankan's pair of lines `# kankan` and `/.kankan/` appended when missing (reused: `init.add_excludes`); warnings for integration branches checked out ([workflow T§16](workflow_spec_technical.md#16-integration-branch-and-user-branches));
+11. the `kankan.tune` structure ([skills T§3.4](workflowskills_spec_technical.md#34-the-folder)) and both properties files;
+12. the `Workflow customization` title and, for each fixed-name `Workflow` item, `<item> [y/N]` (or `[Y/n]` when the file says `yes`), the answers written as `workflow.<item>` value lines; without a terminal nothing is asked;
+13. `Populating board...`: the `Instructions` and `Alerts` cards created when missing ([workflow T§18.5](workflow_spec_technical.md#185-the-instructions-card), [agents T§10](workflowagents_spec_technical.md#10-alerts)).
 
+`init` is idempotent: each step finds what exists before creating. `init --reauth` runs only step 1.
 
-## From functional §2.3
+### 2.2 Credentials
 
-when the `registry-id` does not match, commands answer `config_error` and instances stop
+**Implements F§2.2.** Reused: `config.load_credentials`. Lookup: `KANKAN_TRELLO_KEY`/`KANKAN_TRELLO_TOKEN`; the `.properties` file given with `--credentials` (keys `kankan.trello.key` and `kankan.trello.token`, or the names given by `kankan.trello.key.name`/`kankan.trello.token.name` in the same file), whose path is saved in `config.json` `credentials_path`; `~/.config/kankan/credentials` (properties format, mode 600, refused when group or world readable). When missing or invalid (`GET /1/members/me` answering 401), `init` asks for the key and prints the authorization URL `https://trello.com/1/authorize?expiration=never&scope=read,write&response_type=token&key=<key>&name=kankan`, checks the token and saves both to `~/.config/kankan/credentials` (mode 600). The project configuration's `trello_base_url` (default `https://api.trello.com`, never documented to users) points the client to the fake server in tests.
 
+### 2.3 Board binding
 
-## Settings (functional §2.5)
+**Implements F§2.3.** Reused: the registry block ([workflow T§4.5](workflow_spec_technical.md#45-registry-block)) and `check_registry`. `--takeover` first lists what the other clone leaves stranded: records cannot be read from another clone, so kankan lists the cards of phase lists carrying an instance prefix, the cards in `Blocked` without a local `blocked-<short>` worktree, and the default and `integration:` branches named by labels of cards in the workflow that are missing from `origin` (`git ls-remote origin`); then asks `Take over anyway? [y/N]` (no terminal or no: `needs_action`, board unchanged). A mismatch seen by any board read makes commands answer `config_error` and makes the dispatcher and launchers stop after their current task with alert A4.
+
+### 2.4 Project configuration
+
+**Implements F§2.4.** `<gcd>/kankan/config.json`, written only by `init`, `up`, `migrate` and `destroy` under the project lock:
+
+| Key | Content |
+|---|---|
+| `schema` | `2` |
+| `board_id`, `board_short`, `registry_id` | the bound board |
+| `lists` | `{normalization?, analysis, blocked, kankan, impl, review, integration, done}` → list IDs |
+| `labels` | `{hold, question, answer_needed, error}` → label IDs |
+| `kankan_member_id` | kankan's account |
+| `integration_branch`, `user_branch` | the default integration branch and the user branch |
+| `normalization` | boolean, default `true` |
+| `agents` | the configuration saved by `up` ([agents T§7.1](workflowagents_spec_technical.md#71-kankan-up)) |
+| `credentials_path`, `credentials_keys` | the credentials file given to `init` and its key names, or `null` |
+| `trello_base_url` | the API origin; changed only by tests |
+
+The `integration:` branches kankan created are recorded by ownership refs ([workflow T§15.2](workflow_spec_technical.md#152-ownership)) and each card's integration branch in its record ([workflow T§3.2](workflow_spec_technical.md#32-card-records)), not in this file. A version-1 `config.json` (no `schema`) is read only by `migrate`, `doctor`, `destroy` and `status`.
+
+### 2.5 Settings
+
+**Implements F§2.5.** New: `tune.py` (with `properties.py`, reused).
 
 **Files and resolution.** `kankan.tune/config.properties` (committed) and `kankan.tune/config.local.properties` (ignored through a committed `kankan.tune/.gitignore` listing it, created by `init` and `doctor`) share the keys below. A key is resolved from the local file, then the committed file, then the default in the table. Each non-comment line is `key=value`, the value being everything after the first `=` with surrounding spaces removed; `#` starts a comment line; a key set twice in one file is reported by `doctor` and the last line wins. Booleans are `yes` or `no`; durations are whole numbers in the unit the key names; lists are comma-separated, spaces around items removed.
 
-**Layout (sshd-like).** Keys are grouped in sections, in the order of the table, each opened by a comment line `# === <Section> ===`. Each key has a comment line describing it (ending with `(usually set in config.local.properties)` for the keys marked local), then a comment line with the full default setting (`#test_timeout=1800`), then, only when the key is set in that file, its value line. `init` and `doctor` create both files with every key commented out and keep them complete: they add the description and default lines of a key a newer kankan introduced, in its section, and rewrite a default line whose default changed; they never change or move a value line or a line the user wrote. `doctor`, asked only to report, reports missing lines and a local file that Git does not ignore. When `init` saves an answer, it writes the value line right after the key's default line, replacing the one already there.
+**Layout (sshd-like).** Keys are grouped in sections, in the order of the table, each opened by a comment line `# === <Section> ===`. Each key has a comment line describing it (ending with `(usually set in config.local.properties)` for the keys marked local), then a comment line with the full default setting (`#test_timeout=1800`), then, only when the key is set in that file, its value line. `init` and `doctor` create both files with every key commented out and keep them complete: they add the description and default lines of a key a newer kankan introduced, in its section, and rewrite a default line whose default changed; they never change or move a value line or a line the user wrote. `doctor`, asked only to report, reports missing lines and a local file that Git does not ignore (`git check-ignore`). When `init` saves an answer, it writes the value line right after the key's default line, replacing the one already there.
 
-**Reading.** kankan reads both files from the working tree of the main checkout each time it needs a value, never from an agent's worktree or a branch, so a saved edit applies without a commit and an agent's edit applies only once merged there. Agents never read the files: `kankan task` gives them the values they need (such as `doc_globs`). A value is used from kankan's next read: the next task for task values (`test_command`, `test_timeout`, `doc_globs`, `spec_dir`, `plan_dir`), the next poll for the poll settings, the next session started for `session_prefix` (running sessions keep their names). A workflow default is read when a card is normalized and, for a card without the item, when the option is evaluated ([workflow technical](workflow_spec_technical.md)); cards already normalized keep their ticks.
+**Reading.** kankan reads both files from the working tree of the main checkout each time it needs a value (cached per process by modification time), never from an agent's worktree or a branch, so a saved edit applies without a commit and an agent's edit applies only once merged there. Agents never read the files: `kankan task` gives them the values they need (such as `doc_globs`). A value is used from kankan's next read: the next task for task values (`test_command`, `test_timeout`, `doc_globs`, `spec_dir`, `plan_dir`), the next poll for the poll settings, the next session started for `session_prefix` and `project_name` (running sessions keep their names), the next worktree created for `worktree_root`. A workflow default is read when a card is normalized and, for a card without the item, when the option is evaluated ([workflow T§4.3](workflow_spec_technical.md#43-checklists)); cards already normalized keep their ticks.
 
-**Invalid values.** A value outside the stated values, or an unknown key, is reported by `doctor` and `status`; an invalid value takes the default (`no` for a workflow default) and an unknown key is ignored, except an invalid `session_prefix`, which commands refuse with `config_error`.
+**Invalid values.** A value outside the stated values, or an unknown key, is reported by `doctor` and `status`; an invalid value takes the default (`no` for a workflow default) and an unknown key is ignored, except an invalid `session_prefix`, `project_name` or `worktree_root`, which commands refuse with `config_error`.
 
 | Section | Key | Values | Default | Local |
 | --- | --- | --- | --- | --- |
-| Workflow | `workflow.<item>`, one per fixed-name `Workflow` item (workflow functional §4.3), spaces as `-` | `yes`, `no` | `no` | |
-| Tests | `test_command` | shell command, run by `sh -c` in the worktree; empty: no tests | empty | |
+| Workflow | `workflow.<item>`, one per fixed-name `Workflow` item (workflow F§4.3), spaces as `-` | `yes`, `no` | `no` | |
+| Tests | `test_command` | shell command, run by `bash -c` in the worktree; empty: no tests | empty | |
 | Tests | `test_timeout` | seconds, ≥ 1 | `1800` | |
 | Documents | `doc_globs` | Git pathspec globs | `*.md`, `*.txt`, `*.doc`, `*.docx`, `*.pdf`, `docs/**`, `aispecs/**`, `aiplans/**`, `aiknowledge/**` | |
 | Documents | `spec_dir` | path relative to the repository root | `aispecs` | |
 | Documents | `plan_dir` | path relative to the repository root | `aiplans` | |
 | Integration | `push_main` | `yes`, `no` | `no` | yes |
 | Integration | `main_moved_retries` | count, ≥ 1 | `5` | |
-| Agents | `session_prefix` | letters, digits or `_`, then `-` (agents technical, Prefix) | `kk-` | yes |
+| Integration | `delete_card_branches` | `yes`, `no`: delete a card's branch once it is integrated and in `Done` | `no` | |
+| Agents | `project_name` | letters, digits, `_`, `-`; empty: the clone directory's name | empty | yes |
+| Agents | `worktree_root` | absolute path or `~/…`, outside `<gcd>/kankan` | `~/coding/.kankan` | yes |
+| Agents | `session_prefix` | letters, digits or `_`, then `-` ([agents T§4.3](workflowagents_spec_technical.md#43-tmux-sessions)) | `kk-` | yes |
 | Agents | `idle_ready_minutes` | minutes, ≥ 1: the inactivity time | `10` | |
 | Agents | `idle_exit_minutes` | minutes, ≥ 1, or empty: never | empty | yes |
 | Agents | `screen_blocked_minutes` | minutes, ≥ 1 | `3` | yes |
@@ -58,119 +98,135 @@ when the `registry-id` does not match, commands answer `config_error` and instan
 | Alerts | `alert_min_interval_minutes` | minutes, ≥ 0; `0` posts every occurrence | `5` | yes |
 | Attachments | `attachment_max_bytes` | bytes, ≥ 0 | `26214400` | |
 
-`init` writes `test_command` and `doc_globs`, and the `workflow.*` keys it asks about, in `config.properties`. `migrate` carries these keys over from a version-1 `config.json` under the same names; `seat_cap`, `qa_poll_seconds`, `qa_prefix_warm`, `qa_prefix_cold`, `list_prefix`, `user_branch`, `integration_branch`, `project_name` and `worktree_root` are not settings of version 2 and are dropped (the branches stay in the project configuration).
+`init` writes `test_command` and `doc_globs`, and the `workflow.*` keys it asks about, in `config.properties`. `migrate` carries over from a version-1 `config.json`, under the same names, every key of this table that the old file set (`project_name` and `worktree_root` to `config.local.properties`); `seat_cap`, `qa_poll_seconds`, `qa_prefix_warm`, `qa_prefix_cold`, `list_prefix`, `settings_list` and `settle_seconds` are not settings of version 2 and are dropped; `user_branch`, `integration_branch` and the IDs stay in the project configuration.
 
-## From functional §3
+## 3. Board version and `kankan migrate`
 
-refuses every command except `migrate`, `doctor`, `destroy`, `status` and `--version`, with `config_error`: "board version 1,
+**Implements F§3.** New: `migrate.py`.
 
-converts a version-1 board to version 2, under the project lock:
-1. refuses while an agent of the old layout runs or a card is held (`kankan stop --graceful` first),
+**Refusal.** `check_registry` reads `board-version` from the block (absent: 1). A difference makes every command except `migrate`, `doctor`, `destroy`, `status` and `--version` answer `config_error` with "board version 1, this kankan needs 2: run `kankan migrate`" or "the board was set up by a newer kankan (board version 3): upgrade kankan"; the dispatcher and launchers exit with `FATAL_EXIT` and alert A1.
 
+**`kankan migrate`**, under the project lock, each step printed when done and recorded in `config.json` `migration = {from: 1, done: [steps]}` so a rerun does only what is left:
+1. **Refusals:** a live seat or instance (sessions with `@kankan_repo`, or flocks held), any `refs/agent-cards/*` with an owner, or a binding to another clone → `needs_action` with the step (`kankan stop --graceful`).
+2. **Lists:** the normalization question; then the lists of the default order: `Done`, `Blocked` and the settings list (renamed `kankan` when it had the version-1 name) kept by ID; `Normalization`, `Analysis`, `Implementation`, `Review`, `Integration` adopted by name or created; the eight lists placed once in the default order at the position of the old lists' first one (Trello `pos` values assigned increasing from that position), user lists untouched.
+3. **Cards**, recorded per card ID in `migration.cards` before each move so none moves twice: `Backlog` cards, in order, to `Analysis` top (moved bottom-first in reverse order so the order is kept); `Q&A` cards to `Analysis` with the `question` label; cards of each `Implemented <seat>` list to `Review` bottom (with a record: `kind=task`, their branch, `implementer_type` from the old ref, no analysis files); cards still in `In Progress <seat>` or `Review <seat>` lists to `Analysis` top with a comment.
+4. **Labels:** `Question` renamed `Answer needed` (by ID); `question` created.
+5. **Setting cards:** the old `Implementation Agents`, `Review Agents`, `Q&A Agents` cards read; each harness's tick converted to a compact type: a versioned model kept, an alias resolved through the catalog to the version it names now; the old cards archived; the phase cards created with those ticks (analysis and integration seeded from the implementation tick); `Q&A Agents` seeds nothing. The next `kankan up` completes them.
+6. **Old state:** the old lists archived (`Backlog`, `Q&A`, every seat list); old seat refs, seat state files and seat worktrees removed (`git worktree remove`, refused on uncommitted changes, which are reported); old `refs/agent-cards/*` records of the cards moved in step 3 converted to schema 2, others deleted; settings carried to the properties files ([§2.5](#25-settings)) unless already set there, then removed from `config.json`; `config.json` rewritten with `schema: 2`.
+7. **`board-version: 2`** written into the block, last.
+A board already at version 2: "nothing to migrate", success.
 
-## From functional §4
+## 4. `kankan doctor`
 
-### 4. `kankan doctor [--no-fix] [--offline]`
+**Implements F§4.** Changed: `doctor.py`. `kankan doctor [--no-fix] [--offline]`. Exit 0 when no manual step remains, 14 (`needs_action`) otherwise; warnings do not fail. `--no-fix` writes nothing and asks nothing; `--offline` skips Trello.
+- **Machine:** `git --version` ≥ 2.38, `tmux -V` ≥ 3.2; each configured harness on the `PATH` with every `full_access` argument in its command; `kankan` on the login `PATH` (`bash -lc 'command -v kankan'`; agents also get the wrapper, [agents T§4.4](workflowagents_spec_technical.md#44-agent-environment)); each harness's `login_check` (warning); skill links ([skills T§2](workflowskills_spec_technical.md#2-skill-files-and-commands)); `loginctl show-user -p KillUserProcesses` (warning when `yes`) and `Linger` when an autostart unit exists.
+- **Project:** binding and board version; adapters ([agents T§2.1](workflowagents_spec_technical.md#21-layers)); both properties files ([§2.5](#25-settings)); the hook; `info/exclude`; the default integration branch (exists, not checked out, divergence with the user branch); each owned `integration:` branch (not checked out, ahead and behind, deleted → information); the autostart unit ([agents T§7.2](workflowagents_spec_technical.md#72-kankan-autostart)); the `kankan.tune` structure; malformed state files and records.
+- **Online:** credentials; kankan's account (admin → manual step); the workflow lists (unarchived with `PUT /1/lists/{id}/closed`, or recreated with the placement rule; `Normalization` only while used); the `kankan` list and its cards: setting cards ([agents T§3](workflowagents_spec_technical.md#3-phase-setting-cards): recreated, checklists synchronized with the configuration and the catalog, withdrawn ticks replaced, model checks run, effective types printed), `Instructions` and `Alerts` (created, descriptions rewritten, never moved), a `Login` card without reason (archived), control cards ([workflow T§15.6](workflow_spec_technical.md#156-control-cards)); labels recreated; the reconcile report as warnings.
 
-Checks the machine and, inside a clone, the project; fixes what is safe and prints the manual steps for the rest. Exit 0 when no manual step remains, 14 (`needs_action`) otherwise; warnings do not fail.
+## 5. Reconciliation and administration
 
-`kankan` on the login `PATH` (agents also get a private `kankan` wrapper first on their `PATH`),
+### 5.1 `kankan reconcile`
 
-`--no-fix` changes nothing and asks nothing; `--offline` skips the board.
+**Implements F§5.1.** Changed: `diag.reconcile`. `kankan reconcile [--fix]` reads every record, instance ref, worktree and the board (live), and reports:
+- records whose card is not in the record's list for more than one dispatcher cycle (`updated` older than `2 × poll_seconds`); records held by an instance that is not alive; cards with an instance prefix and no live holder;
+- cards in `Blocked` without a record and without a local `blocked-<short>` worktree; records of cards deleted, archived or on another board;
+- cards in `Done` with no first-parent merge carrying `Kankan-Card: <short>` in their integration branch (from the record, else from the `integration:` label, else the default), except cards labelled `question`, cards whose last move into `Done` was made by a person (`updateCard:idList` action by a member other than kankan's account), and control cards; a card whose merge is in its `integration:` branch but not in the default one is not reported;
+- dead or `unavailable` instances; unsatisfiable dependencies (cycles, `deps.dep_status`); several `??kankan-<short>` branches; `blocked-…` worktrees of cards not in `Blocked`;
+- `Answer needed` or `Error` older than 7 days; failed pushes (audit log `push_failed` without a later success); an integration branch checked out; an owned `integration:` branch whose first-parent commits since its creation include a commit that is neither a kankan merge (trailers) nor a reopen merge; an invalid binding; attachment directories of cards without record.
+With `--fix`, under the project lock, skipping cards a live instance holds: deletes records of integrated cards already in `Done` and of cards confirmed archived, deleted or on another board; deletes unused or expired `Resume` labels; removes kankan's labels from cards in `Done`; removes stale instance prefixes; deletes orphan attachment directories; moves stranded cards (held by a dead instance whose worktree is missing, or by no instance, and `Blocked` cards whose worktree is in another clone) to `Analysis` top with a comment, clearing their holder. The dispatcher applies the same repairs at every cycle ([agents T§6.2](workflowagents_spec_technical.md#62-the-dispatch-cycle)).
 
+### 5.2 Administration commands
 
-## From functional §5.1
+**Implements F§5.2.** All under the project lock and recorded in the audit log:
+- `kankan release <card> --force`: `<card>` is a short link or URL; clears the record's holder (and rotates the holder's lease session, fencing its agent commands and a pending `integrate`), removes the prefix; the card stays where it is. Without `--force`: `usage_error`.
+- `kankan instance recover <instance> [--kill]`: [agents T§7.5](workflowagents_spec_technical.md#75-kankan-instance-recover).
+- `kankan resolve <shortLink> [--done]`: [workflow T§13.2](workflow_spec_technical.md#132-resolve).
+- `kankan purge-remote [--remote <name>]` (default `origin`): `git ls-remote <remote> 'refs/agent-*'` and `git push <remote> --delete` for each, with `KANKAN_PUSH=1`.
+- `kankan claims`: every record with `stage`, holder (and its state), age (`updated`), card branch and integration branch.
 
-#### 5.1 `kankan reconcile [--fix]`
+## 6. Board reader
 
-With `--fix`, under the project lock and skipping cards a live instance holds, it repairs
+**Implements F§6.** Reused: `boardreader.py`. The only caller of `TrelloClient`'s read methods.
+- **Freshness.** Every read states `LIVE` (a request sent after the call) or `max_age(seconds)`; a cached result is used when its request's send time is within the age and no write mark of the units it covers is newer ([workflow T§2](workflow_spec_technical.md#2-trello-access)).
+- **Who reads what.** The dispatcher: snapshots at `max_age(poll_seconds)`, held cards at `max_age(wait_poll_seconds)`; waiting launchers: their card's comments at `max_age(wait_poll_seconds)` through the board-wide comment log (`new_comments`, one request for all cards; a card absent from the day-long log costs one request of its own); setting cards at `max_age(settings_poll_seconds)`; every command and every step under the project lock: `LIVE`.
+- **Sharing.** The cache `<gcd>/kankan/board-cache/` (per unit: board, card, thread, list, settings, comment log) is shared by the project's processes; concurrent pollers of one unit wait for one fetch (`board-fetch-<kind>.lock`, at most the client's timeout plus 2 seconds, then fetch themselves); a live read never waits for another process's fetch. A fetch overtaken by a write to its unit is fetched again; after `REFETCH_LIMIT` (3) overtaken fetches the read fails with `trello_error` ("the board changed during every read"), so no result predating kankan's own write is ever returned.
+- **Board view.** A snapshot is the board read (`lists`, open cards with `checklists`, labels, the description); when cards were written since, at most 3 stale cards are re-read one by one, else the whole board.
+- **Comments.** The comment log reads `GET /1/boards/{id}/actions?filter=commentCard` pages (1000) since its horizon, keeping a day; cursors are comment dates; `updateComment` actions never produce new comments; the thread of a card (`kankan task`) is read live.
+- **Errors.** A read that cannot be satisfied at its freshness raises `network_error`; nothing acts on older data.
+- **Cache safety.** Marks and locks live outside `board-cache/`, so deleting the cache only loses data; files of cards absent from board reads for a day are pruned.
 
+## 7. `kankan destroy`
 
-## From functional §5.2
+**Implements F§7.** Reused: `destroy.py`, extended to v0.2 state. `kankan destroy [--confirm <phrase>]…`.
+- **Removed in the clone:** instance worktrees and `blocked-…` worktrees (`git worktree remove --force` after the work-at-risk step), every `refs/agent-*` ref (cards, instances, dispatcher, integration ownership), the state directory `<gcd>/kankan/` except its empty lock files, the hook when it is byte-identical to kankan's (in this repository's own hooks folder only), `git config --unset kankan.integrationBranch`, the `info/exclude` block. Kept: branches, `kankan.tune`, credentials, `~/.config/kankan/agents.json`, `~/.cache/kankan/`.
+- **On the board** (only when the block carries this clone's `registry-id`, or no block after an interrupted run): every card of kankan's lists, archived ones included (`GET /1/lists/{id}/cards?filter=all`), deleted after a live re-read of each (a card moved out of kankan's lists is skipped and reported); lists kept; labels kept except labels named exactly `Resume YYYY-MM-DD hh:mm` not carried by a card outside kankan's lists; the registry block removed, the rest of the description kept.
+- **Steps:** (1) refuse with any live instance, the dispatcher, a project session or the autostart unit; (2) inventory with counts per list; (3) work at risk per worktree: `git status --porcelain=v2 --ignored` (ignored counted only), operations in progress (`MERGE_HEAD`, `rebase-merge`, `CHERRY_PICK_HEAD`, …), checked-out submodules, detached commits not reachable from any branch (`git rev-list HEAD --not --branches`), a missing directory's admin dir (index, `HEAD`), and the instances' block snapshots, each printed with commands to inspect, revert or keep, then the phrase `discard uncommitted work`; (4) the phrase `destroy <board name>` (the name read live, never printed; the URL printed without its name part), or `remove local kankan state` when the board is not touched; (5) any other answer, Ctrl-C or end of input: "nothing changed", success; (6) under the project lock, recheck the inventory (any new card, record, ref, worktree or configuration change stops the run), then delete on the board (a Trello failure stops before any local removal), re-enumerate kankan's lists live right before removing the registry block (a card that appeared meanwhile stops the run with the block and the local state intact), then worktrees, refs, hook and Git entries, the state directory last; (7) report, with `kankan init <board-url>` and how to restart from a clean integration branch; the branches' presence on `origin` checked with `git ls-remote` with `GIT_TERMINAL_PROMPT=0` and no credential helper.
+- **Without a terminal** every phrase must be given with `--confirm "<phrase>"`; there is no `--yes`; unparsable arguments give `usage_error` with a message that never repeats them.
+- **Refusals before any change:** a damaged block; a board that changed while read (description or list set differing between two reads); refs not stored as files, symbolic refs or symbolic links in kankan's state directory; a worktree root overlapping `<gcd>/kankan`; 1000 or more archived cards in kankan's lists; Trello not answering.
+- **Repeatable:** the configuration is removed last; with nothing left, "nothing to destroy".
 
-Under the project lock, recorded in the audit log:
-- `kankan release <card> --force`: releases the card from its instance; the card stays where it is;
-- `kankan instance recover <instance> [--kill]`: [agents §7.5](workflowagents_spec_functional.md#75-kankan-instance-recover);
-- `kankan resolve <shortLink> [--done]`: [workflow §9.4](workflow_spec_functional.md#94-unresolvable-conflicts);
-- `kankan purge-remote [--remote <name>]`: deletes from the remote any `refs/agent-*` published by mistake;
-- `kankan claims`: the cards kankan records, with their phase, holder, age, card branch and integration branch.
+## 8. Errors and recovery
 
+**Implements F§8.** Where each situation is handled:
 
-## From functional §6
-
-Every kankan process of a project needs board data: the dispatcher at every poll, the instances waiting for the user, the setting cards every 20 seconds, every command. kankan reads the board through one **board reader** shared by every kankan process of the project on the machine, which keeps what it read with the time of the read. Every read states how old its data may be: a recent enough copy is used, otherwise Trello is asked and the answer kept for the others.
-- **Polls accept old data:** the dispatcher accepts data as old as `poll_seconds` (default 60) for new cards; instances waiting for the user and their cards' comments `wait_poll_seconds` (default 20); setting cards `settings_poll_seconds` (default 20). A reaction to a user's change takes at most about twice the setting.
-- **Commands and decisions read live:** every user or agent command, and every step under the project lock that changes Trello or kankan's records (taking a card, a move), reads Trello after the request; never a copy older than kankan's own last change.
-- **One request for many pollers:** processes polling the same data at the same time share one Trello request; a live read never waits for another process's request.
-- **Comments:** the new comments of every card are found by one board-wide request, so watching many cards costs the same as one; a card quiet for more than a day costs one request of its own at its next poll. Edited or deleted comments are seen when the card's thread is read, as every `kankan task` does; an edited comment is never a new comment.
-- **Errors:** when Trello cannot be reached, a read that needs fresher data gets the error; kankan never acts on data older than it asked for.
-- **Cache:** kept in `<git common dir>/kankan/board-cache/`, private to the clone; deleting it is harmless, also while agents run.
-
-
-## From functional §7
-
-### 7. `kankan destroy [--confirm <phrase>]…`
-
-In the clone: the instances' and `blocked-…` worktrees, the `refs/agent-*` refs, kankan's project state (configuration, records, audit log, attachments, board cache, stop record) except its empty lock files, kankan's own `pre-push` hook (only the exact hook kankan installs, in this repository's own hooks folder), `git config kankan.integrationBranch` and kankan's `info/exclude` block are **removed**.
-
-Without a terminal, every needed phrase must be given with `--confirm`, quoted as one argument; there is no `--yes`. Arguments `destroy` cannot parse give `usage_error` with a message that never repeats them.
-
-a symbolic-link agent ref; refs not stored as files; a symbolic link where
-
-
-## From functional §8
-
-| A question card leaves `Implementation` during a turn | The late `answer` or `handoff` gets `not_owner` and posts nothing. |
-
-
-## From functional §9
-
-### 9. Command reference
-
-#### 9.1 User commands
-
-| Command | Description |
+| Situation | Mechanism |
 |---|---|
-| `kankan --version` | Prints `kankan <version>` and exits successfully, from any directory. |
-| `kankan init <url> [--credentials <file>] [--takeover] [--reauth]` | Project setup ([§2.1](workflowops_spec_functional.md#21-kankan-init)). |
-| `kankan migrate` | Converts the board to the current board version ([§3](workflowops_spec_functional.md#3-board-version-and-kankan-migrate)). |
-| `kankan up [<phase>=<type>[:<max>][,…] …] [teamreview=<type>,…]` | Saves the agent configuration and starts what the board needs ([agents §7.1](workflowagents_spec_functional.md#71-kankan-up)). |
-| `kankan autostart enable` / `disable` | Start at boot with the saved configuration. |
-| `kankan stop [--graceful] [--yes]` | Stops every instance and the dispatcher, disables autostart. |
-| `kankan start` | Starts again what the last `stop` stopped. |
-| `kankan instance recover <instance> [--kill]` | Recovers a stuck instance. |
-| `kankan status` | The dispatcher's state; per phase: its types with their running model version and maximum, its instances (state, card, cache), the waiting cards with their reason (`hold`, `no_description`, `invalid_headings`, `integration_label`, `dependency`, `overlaps <shortLink>`, `type <type> busy`, `max reached`, `not verified`, `harness logged out`); the setting cards with their effective values and errors; the logged-out harnesses; the `integration:` branches with their commits ahead of and behind the default integration branch and a warning for any checked-out integration branch; the board version. |
-| `kankan claims` | The cards kankan records, with phase, holder, age, card branch and integration branch. |
-| `kankan resolve <shortLink> [--done]` | Manual resolution of a blocked merge. |
-| `kankan reconcile [--fix]` | [§5.1](workflowops_spec_functional.md#51-kankan-reconcile). |
-| `kankan doctor [--no-fix] [--offline]` | [§4](workflowops_spec_functional.md#4-kankan-doctor). |
-| `kankan merge-request [<source>] [--into <branch>] [--remote] [--bottom]` | Creates a merge-request card: without `--into`, `Merge branch <source> into <default integration branch>` (source default: the user branch); with `--into <branch>`, `Merge branch <source> into <branch>` labelled `integration:<branch>` (source default: the default integration branch), creating `<branch>` when missing and refusing a branch kankan did not create ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)). |
-| `kankan adapter check <instance>\|<file> [--harness <harness>]` | Screen classification. |
-| `kankan skill install [--force]`, `kankan skill show <skill>` | [skills §2](workflowskills_spec_functional.md#2-skills). |
-| `kankan release <card> --force`, `kankan purge-remote [--remote <name>]` | [§5.2](workflowops_spec_functional.md#52-administration-commands). |
-| `kankan destroy [--confirm <phrase>]…` | [§7](workflowops_spec_functional.md#7-kankan-destroy). |
+| another instance takes the card first | the assignment's ref transaction fails: `already_claimed`, next card ([agents T§6.4](workflowagents_spec_technical.md#64-assignment)) |
+| crash between a record change and the Trello move | the pending move (`target_list`) completed by convergence ([workflow T§19.2](workflow_spec_technical.md#192-convergence)) |
+| a move failing 3 times, an inconsistent re-read | `Error`, no task on the card |
+| crash after the integration branch advanced | `integrate`'s repair path; `done` and convergence bring the card to `Done` |
+| processes die, reboot | [agents T§5.1](workflowagents_spec_technical.md#51-process-chain), [§6.2](workflowagents_spec_technical.md#62-the-dispatch-cycle) |
+| stuck agent | inactivity or unrecognized screen `Error`; `instance recover` |
+| usage limit, logout, harness prompt, other kankan | [agents T§5.8](workflowagents_spec_technical.md#58-usage-limits), [§8](workflowagents_spec_technical.md#8-logged-out-harnesses), [§9](workflowagents_spec_technical.md#9-harness-prompts), [§11](workflowagents_spec_technical.md#11-version-mismatch) |
+| integration branch moving beyond the limit | `main_moved_retries` ([workflow T§10.5](workflow_spec_technical.md#105-main-moved)) |
+| invalid `integration:` label, control card refusal | [workflow T§15.3](workflow_spec_technical.md#153-labels), [§15.6](workflow_spec_technical.md#156-control-cards) |
+| conflict, third report, third failure | [workflow T§13](workflow_spec_technical.md#13-blocks-and-resolve), [§9](workflow_spec_technical.md#9-review-phase), [§10.6](workflow_spec_technical.md#106-test-failures) |
+| binding, board version, workflow list | `config_error`, A4/A1, `FATAL_EXIT` |
+| `kankan` list missing, invalid setting card, rejected combination | [agents T§3](workflowagents_spec_technical.md#3-phase-setting-cards) |
+| malformed record | `needs_reconciliation`; reported by `reconcile`; no automatic action |
+| Trello unreachable | `network_error`; polls retry at their interval |
+| question card leaving during a turn, crash while posting, committed checkout | [workflow T§11](workflow_spec_technical.md#11-question-cards) |
 
-Removed: `kankan agent`, `kankan seat start|stop|remove|recover`, the `qa=` and `<type>=<n>` arguments of `up` and `autostart enable`.
+## 9. Command reference
 
-#### 9.2 Agent commands
+**Implements F§9, F§9.1.**
 
-[skills §5](workflowskills_spec_technical.md).
+| Command | Section |
+|---|---|
+| `kankan --version` | prints `kankan <version>` from `kankan/VERSION`, from any directory, before any project check |
+| `kankan init <url> [--credentials <file>] [--takeover] [--reauth]` | [§2.1](#21-kankan-init) |
+| `kankan migrate` | [§3](#3-board-version-and-kankan-migrate) |
+| `kankan up [<phase>=<type>[:<max>][,…] …] [teamreview=<type>,…]` | [agents T§7.1](workflowagents_spec_technical.md#71-kankan-up) |
+| `kankan autostart enable` / `disable` | [agents T§7.2](workflowagents_spec_technical.md#72-kankan-autostart) |
+| `kankan stop [--graceful] [--yes]` | [agents T§7.3](workflowagents_spec_technical.md#73-kankan-stop) |
+| `kankan start` | [agents T§7.4](workflowagents_spec_technical.md#74-kankan-start) |
+| `kankan instance recover <instance> [--kill]` | [agents T§7.5](workflowagents_spec_technical.md#75-kankan-instance-recover) |
+| `kankan status [--verbose] [--json]` | [§9.1](#91-kankan-status) |
+| `kankan claims [--json]` | [§5.2](#52-administration-commands) |
+| `kankan resolve <shortLink> [--done]` | [workflow T§13.2](workflow_spec_technical.md#132-resolve) |
+| `kankan reconcile [--fix]` | [§5.1](#51-kankan-reconcile) |
+| `kankan doctor [--no-fix] [--offline]` | [§4](#4-kankan-doctor) |
+| `kankan merge-request [<source>] [--into <branch>] [--remote] [--bottom]` | [workflow T§14](workflow_spec_technical.md#14-merge-requests) |
+| `kankan adapter check <instance>\|<file> [--harness <harness>]` | [agents T§2.4](workflowagents_spec_technical.md#24-kankan-adapter-check) |
+| `kankan skill install [--force]`, `kankan skill show <skill>` | [skills T§2](workflowskills_spec_technical.md#2-skill-files-and-commands) |
+| `kankan release <card> --force`, `kankan purge-remote [--remote <name>]` | [§5.2](#52-administration-commands) |
+| `kankan destroy [--confirm <phrase>]…` | [§7](#7-kankan-destroy) |
+| agent commands | [skills T§5](workflowskills_spec_technical.md#5-agent-commands) |
+| internal, hidden from help: `kankan supervisor`, `kankan launcher`, `kankan dispatcher`, `kankan statusline` | [agents T§5.1](workflowagents_spec_technical.md#51-process-chain), [§6.1](workflowagents_spec_technical.md#61-process), [§5.7](workflowagents_spec_technical.md#57-prompt-cache) |
 
-#### 9.3 Version
+Removed: `kankan agent`, `kankan seat start|stop|remove|recover`, the `qa=` and `<type>=<n>` arguments of `up` and `autostart enable`; they answer `usage_error` naming their replacement.
 
-The installed version is the single line of `kankan/VERSION`; each commit changing the installed program carries a new version. The board version ([§3](workflowops_spec_functional.md#3-board-version-and-kankan-migrate)) is independent of it.
+### 9.1 `kankan status`
 
+Reads `dispatcher.state.json`, the instance states and process records, the records, `board-settings.json`, `agent-login.json` and a `max_age(poll_seconds)` snapshot, and prints: the dispatcher (running, cycle age, `gave_up`); per phase its types with their running model display name and maximum, its instances (state, card, cache `warm until hh:mm` or `cold`, last status heard and age or `silent`, `blocked: unrecognized screen since <time>`), the waiting cards with their reason (`hold`, `no_description`, `invalid_headings`, `integration_label`, `dependency`, `overlaps <shortLink>`, `merge not completed`, `type <type> busy`, `workflow agent unavailable`, `workflow agents conflict`, `max reached`, `not verified`, `harness logged out`; a dependent card whose dependency integrated into another branch says so); the setting cards with effective values and errors; logged-out harnesses and login attempts; the owned `integration:` branches with ahead/behind and checked-out warnings; settings problems; the board version and binding. `--verbose` adds the last screen lines of blocked instances; `--json` prints the same as data.
 
-## From functional §10
+### 9.2 Version
 
-2. A second clone's `init` on the same board is refused; with `--takeover` it lists a card held in a phase list by the other clone and asks; declining leaves the board unchanged; after a takeover, the old clone's instances stop at their next cycle and `reconcile --fix` returns the stranded card to the top of `Analysis`.
+**Implements F§9.2.** `kankan/VERSION` holds one line; every commit that changes the installed program or its packaging increments it. The board version is independent.
 
-3. A version-1 board: `kankan up`, `kankan status` and agent commands refuse with "run `kankan migrate`" (`status` reports it); `migrate` refuses while a seat runs; after `stop --graceful` it moves `Backlog` cards in order to `Analysis`, `Q&A` cards to `Analysis` with `question`, cards of `Implemented` lists to `Review`, renames `Question` to `Answer needed`, replaces the setting cards, archives the old lists and writes `board-version: 2`; interrupted after step 3 and run again, it finishes without moving a card twice.
+## 10. Test strategy
 
-7. Board reader: the dispatcher and three waiting instances read the board about once per `wait_poll_seconds`, not once each; a user's move is seen by a command at once; after kankan moves a card, no poll returns the former list; with the cache deleted, the agents keep working.
-
-12. Repeating a record change after an ambiguous failure recognizes kankan's own change; a conditional change does not modify a record replaced meanwhile; an `integrate` started before `instance recover` or `release --force` does not advance the integration branch.
-
-20. A user attached and typing postpones kankan's writes; a signal carrying an old task ID is ignored; `kankan adapter check` recognizes the states from saved screens and an override in `agents.json` changes the classification.
-
-24. Without a terminal, `destroy` refuses unless every needed phrase is given with `--confirm`; an unquoted phrase gives a `usage_error` whose message does not repeat the arguments.
+**Implements F§10.**
+- **Unit:** properties layout maintenance (adding a key, a changed default, user lines kept, value line placement), resolution order and invalid values, `init` question defaults, migration step bookkeeping, reconcile classification, destroy refusals, status reasons.
+- **Integration** with the fake Trello and real Git/tmux: every acceptance test of F§10; ownership tests 11–16 with parallel processes and fault points at every transaction boundary; the hook test pushing to a bare remote; `airesumer.sh` session matching with both prefixes.
+- **Migration:** a version-1 board fixture (seat lists, `Backlog`, `Q&A`, `Implemented` lists, old setting cards) migrated, interrupted after each step and rerun.

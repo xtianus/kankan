@@ -1,80 +1,263 @@
-# Phase workflow (not implemented) — technical specification draft: agents
+# Phase workflow (not implemented) — technical specification: agents
 
-**Draft.** This file is not yet the technical specification of [`workflowagents_spec_functional.md`](workflowagents_spec_functional.md). It holds, verbatim, the passages moved out of that file when the set was limited to what the user observes ([workflow §6.3](workflow_spec_functional.md#63-specification-files)), as material for writing the technical specification; see [`workflow_spec_technical.md`](workflow_spec_technical.md) for how the drafts are organised.
+**Set.** The technical specification of [`workflowagents_spec_functional.md`](workflowagents_spec_functional.md); conventions, state directory, card records, ref transactions and lock order are in [`workflow_spec_technical.md`](workflow_spec_technical.md) ([§3](workflow_spec_technical.md#3-persistent-state)). Each section names the functional sections it implements and marks each mechanism reused, changed or new.
 
-## From functional §2
+## 1. Overview
 
-- the login check command (exit 0 = logged in), the new-conversation command (`/clear`, `/new`), the exit command, the submit key;
+**Implements F§1.** Seats are replaced by **instances**, created and removed by a per-project **dispatcher**; the launcher and supervisor of a seat become those of an instance with few changes. What a seat chose for itself (which card, when to start) moves to the dispatcher; what it did with its card (activation, the agent's terminal, signals, forwarding, convergence of its own card) stays in the launcher, so running instances go on while the dispatcher is down (F§5.5).
 
-- the screen indicators that tell kankan what the agent is doing ([§5.6](workflowagents_spec_functional.md#56-the-agents-terminal)), the known dialogs with their automatic answer, and the agent's **status channel** when it has one.
+## 2. Adapters
 
-`kankan adapter check <instance>|<file> [--harness <harness>]` shows how kankan classifies an instance's screen (or a saved screen) and which indicator fired, and whether the harness has a status channel and the last status heard.
+**Implements F§2, F§3.** Reused: `adapters.py`, `adapters_default.json`, `model_catalog.py`.
 
+### 2.1 Layers
 
-## From functional §4.5
+The adapter of a harness is the shipped `adapters_default.json` entry, deep-merged with `~/.config/kankan/agents.json` and then with `kankan.tune/agents.json` of the main checkout (objects merged key by key, other values replaced; a `null` deletes the key). An adapter that fails validation (missing required key, a `command` without every `full_access` argument, an invalid regular expression) stops the launchers and the dispatcher of that harness with `config_error` and alert A1; `doctor` reports it.
 
-kankan checks it with a tiny one-shot request to that harness (about 2,300–2,800 tokens), run in an empty temporary directory with every option that keeps skills, instruction files, memory, tools, plugins and settings out of it.
+### 2.2 Keys
 
-The request is the adapter's `model_check` argument template, so its options can be changed by an override without a kankan release. The shipped templates are:
+| Key | Use |
+|---|---|
+| `command`, `full_access` | start command; it must contain every `full_access` argument |
+| `model_args`, `effort_args` | argument templates with `{model}`, `{effort}` |
+| `models`, `models_from` | the adapter's model list, or the harness's catalog (`command` printing it, or a cached `file`), each model with `family`, `version`, `variant`, `display`, `efforts` |
+| `login_check`, `login_check_confirms`, `login_command`, `login_url`, `login_user_code`, `login_code_prompt`, `login_files`, `logged_out`, `logged_out_layout`, `login_expiring` | login detection and attempts ([§8](#8-logged-out-harnesses)) |
+| `new_conversation`, `exit_command`, `submit_key`, `queue_while_working`, `restart_keep` | driving the agent ([§5](#5-the-launcher)) |
+| `ready`, `working`, `limit`, `limit_reset`, `known` (dialogs with their answer keys), `harness_prompt`, `harness_operation`, `trust`, `trust_answer`, `prompt_line` | screen classification ([§5.4](#54-screen-classification)) |
+| `status` | the status channel ([§5.5](#55-writes-and-confirmed-delivery)) |
+| `prompt_cache` | `expiry` (`exact`, `estimated`), `lifetime_minutes`, `reporter` ([§5.7](#57-prompt-cache)) |
+| `model_check`, `model_check_home` | the one-shot check ([§3.6](#36-model-checks)) |
+| `version_command` | the harness version, recorded per check |
+| `model_check_timeout_seconds` | the model check's timeout (90) |
+| `skills_dir` | the harness's user skill folder (`~/.claude/skills`, `~/.codex/skills`), [skills T§2](workflowskills_spec_technical.md#2-skill-files-and-commands) |
+| `teamreview` | the team review command template ([skills T§9.1](workflowskills_spec_technical.md#91-kankan-teamreview)) |
+| `label_color` | colour of the agent type labels (new; `orange` for `claude`, `green` for `codex`) |
 
-- Claude Code: `claude -p --no-session-persistence --model <model> --effort <effort> --setting-sources "" --settings '{"autoMemoryEnabled":false}' --tools "" --strict-mcp-config --disable-slash-commands --exclude-dynamic-system-prompt-sections "Reply OK"`; `--disable-slash-commands` keeps skills out (about 2,800 tokens);
-- Codex: `codex exec --ephemeral --skip-git-repo-check -c skills.bundled.enabled=false --model <model> -c model_reasoning_effort="<effort>" "Reply OK"`, with `CODEX_HOME` pointing to a temporary directory holding only a symlink to `auth.json`, so the user's `AGENTS.md` and skills are not found. Without `-c skills.bundled.enabled=false`, Codex copies its bundled skills (`imagegen`, `openai-docs`, `skill-creator`, `skill-installer`, …) into `CODEX_HOME/skills/.system/` and puts them in the request's context; with it, no `skills` directory is created and the request takes about 2,300 tokens instead of 2,900 (measured with codex-cli 0.174.0).
+### 2.3 Types
 
+**Implements F§3.** A type is parsed with `^([a-z][a-z0-9]*)-([a-z]+)(\d*)([a-z]*)-([a-z]+)$` into harness, family, version digits, variant and effort; it is valid when the harness has an adapter, a model of the catalog has that family, the version digits equal its version without dots, the variant equals its variant (empty when none), and the effort is in its `efforts`. The compact name of a model is `family + version without dots + variant` (`opus55`, `gpt61sol`). The display name for claim comments, `status` and review headers is the model's `display` from the catalog, or `<family> <version>` with the variant appended. A model alias without a version (`sonnet`) is never a type; `migrate` resolves it to the version it names ([ops T§3](workflowops_spec_technical.md#3-board-version-and-kankan-migrate)).
 
-## From functional §5.3
+### 2.4 `kankan adapter check`
 
-- **exact:** the agent reports it. Claude Code reports its cache's expiry to its status line; kankan starts Claude Code with a status line of its own that records the expiry and then shows the user's own status line, so the pane looks as it would without kankan.
+`kankan adapter check <instance>|<file> [--harness <harness>]` captures the instance's pane (or reads the saved screen; `--harness` is required for a file), runs the classifier ([§5.4](#54-screen-classification)) on its last `tail_lines` lines and prints the classification, the indicator and pattern that fired, and, for an instance, whether the harness has a status channel and the last status heard with its age.
 
+## 3. Phase setting cards
 
-## From functional §5.5
+**Implements F§4.** Changed: `boardsettings.py`, `boardconfig.py`, `seeds.py`, `settings_setup.py`; reused: the evaluation rules, the activity age and the feedback journal.
 
-Each instance runs as a chain inside its tmux session: a **supervisor** that restarts the **launcher** if it dies, and the launcher, which starts the agent, observes its screen and drives its tasks. `kankan supervisor` and `kankan launcher` are internal commands hidden from help.
+### 3.1 Cards
 
-| A command started before a recovery | Refused with `not_owner`. |
+**Implements F§4.1.** Titles `Analysis Agents`, `Implementation Agents`, `Review Agents`, `Integration Agents`, `Team Review Agents`, keys `analysis`, `impl`, `review`, `integration`, `teamreview`. A phase card has one checklist per harness configured for the phase in `config.json` (`agents.phases.<phase>`); `Team Review Agents` one per harness with an adapter. Items are full type names, ordered by the catalog's family order (most powerful first: the adapter's `models` order), then version descending, then effort in the adapter's `efforts` order (highest first). The description is generated help text.
 
+### 3.2 Reading and judging
 
-## tmux session names (functional §5.1 and §5.5)
+**Implements F§4.2, F§4.3, F§4.7.** A changed value applies at the next activation of the phase and harness (the activation reads the effective type and the launcher restarts an agent whose model or effort differs, a planned restart before the task's prompt); holders keep their type until release. `board-settings.json` holds, per card, its ID, the last judged state and `last_activity`, the **value in force** per harness, the pending feedback, and the model check results. Setting cards are read with `board.settings_cards(kankan_list, max_age(settings_poll_seconds))` by the dispatcher (while at least one instance runs) and by every launcher as a fallback when the dispatcher is not alive, and live by `doctor` and `up`. A card is judged only when its `dateLastActivity` is at least 10 seconds old. Judgement per checklist: exactly one tick of a valid, offered item (phase cards) or zero or one (team review) → valid. A valid change updates the value in force and queues the comment "applied: `<old>` → `<new>`, from the next task"; an invalid card keeps the value in force, gets `Error` (cause `settings`) and the comment of F§4.2 (op-id from the card's checklist state hash), once per state. Fixing the card removes the `Error` with that cause. Comments are posted by the feedback journal (`boardsettings.drain_actions`) outside the project lock; each card keeps the latest 10 of kankan's comments (older ones deleted), never deleting people's comments.
 
-**Prefix.** Every tmux session kankan creates starts with the prefix in the setting `session_prefix` of `kankan.tune/config.properties` (default `kk-`). The value ends with `-`, and the characters before it are letters, digits or `_`, at least one; `doctor` and every command that reads the configuration refuse another value with `config_error`. kankan derives the **hidden prefix** from it by putting `x` before the final `-`: `kk-` gives `kkx-`, `ai-` gives `aix-`.
+### 3.3 Missing and unknown cards
 
-**Which prefix.** Only sessions whose pane runs an agent instance use the prefix; every other session kankan creates uses the hidden prefix, so that `airesumer.sh`, which acts on the sessions whose name starts with `ai-` or `kk-` and whose pane has an agent among its descendants, never writes to a session kankan drives in another way:
+A setting card deleted, archived or moved out of `kankan` keeps its value in force; `doctor` recreates it with that value ticked. Unknown and duplicate cards: [workflow T§4.4](workflow_spec_technical.md#44-the-kankan-list).
+
+### 3.4 Seeds
+
+**Implements F§4.4.** `kankan up` saves the seeds in `config.json` and, under the project lock, creates a missing card with the seeds ticked, adds the checklist of a newly configured harness ticked with its seed, and ticks the seed item (unticking the others of that checklist) when `up` names another type for a harness than the value in force. A card invalid from creation leaves the seeds in force. `up` and `doctor` print each effective value with its origin (`card`, `seed`, `card invalid: seed`).
+
+### 3.5 Effective values
+
+`effective(phase, harness)`: the value in force from `board-settings.json`, or the seed when the card was never valid. The **types of a phase** are the effective types of its configured harnesses, in the order of `up`. A harness removed from a phase by `up` keeps its checklist until no record holds a card in that phase with a holder of that harness; the dispatcher then removes the checklist.
+
+### 3.6 Model checks
+
+**Implements F§4.5, F§4.6.** Reused: `modelcheck.py`. A check runs the adapter's `model_check` template in an empty temporary directory, with `model_check_home` preparing a private home (for Codex, `CODEX_HOME` pointing to a temporary directory with only a symlink to `auth.json`), under the adapter's `model_check_timeout_seconds` (90). The shipped templates:
+- Claude Code: `claude -p --no-session-persistence --model <model> --effort <effort> --setting-sources "" --settings '{"autoMemoryEnabled":false}' --tools "" --strict-mcp-config --disable-slash-commands --exclude-dynamic-system-prompt-sections "Reply OK"` (`--disable-slash-commands` keeps skills out; about 2,800 tokens);
+- Codex: `codex exec --ephemeral --skip-git-repo-check -c skills.bundled.enabled=false --model <model> -c model_reasoning_effort="<effort>" "Reply OK"` (without the `skills.bundled.enabled=false` option Codex copies its bundled skills into `CODEX_HOME/skills/.system/` and the request grows from about 2,300 to 2,900 tokens; measured with codex-cli 0.174.0).
+
+Results are kept in `board-settings.json` `checks[<harness>][<model>/<effort>]` with the harness version (`version_command`), the time and `ok`, `rejected` (with the harness's message) or `timeout`. A combination needs a check when it has none for the current harness version; the dispatcher runs needed checks in a background thread, never under a lock and never delaying `HOLD`, moves or stop requests; a `timeout` is retried after 10 minutes. Until `ok`, the combination's type waits with `not verified`; `rejected` sets `Error` on the setting card with the message, and the type waits with `not verified` until the tick or the harness version changes. `doctor` runs the checks of every effective combination in the foreground.
+
+**Withdrawn combinations.** When the catalog changes (detected by a hash of the adapter's model list in `board-settings.json`), the cards are judged again at once; `doctor` adds new items unticked, deletes items no longer offered, restores the order, and for a deleted ticked item with no other tick, ticks the value in force when still offered, otherwise the seed, printing and commenting (without mentions or members added) the text of F§4.6.
+
+## 4. Instances
+
+**Implements F§5.1, F§5.5.** Changed from `seats.py` (now `instances.py`) and `seatstate.py` (now `instancestate.py`).
+
+### 4.1 Names
+
+**Implements F§5, F§5.1.** `<phase>-<harness>-<n>`, phase one of `analysis`, `impl`, `review`, `integration`, `n` ≥ 1; valid names match `^(analysis|impl|review|integration)-[a-z][a-z0-9]*-[1-9][0-9]*$`. The dispatcher picks, under the project lock, the lowest `n` for which no `refs/agent-instances/<name>` exists.
+
+### 4.2 Instance leases
+
+**Reused:** the seat lease (ref + flock + session token).
+- The ref `refs/agent-instances/<instance>` points to a blob `{schema: 2, instance, phase, harness, type, session, host, boot_id, created}`. The dispatcher creates it (with `session: null`) when it assigns a card to a new instance or starts an instance; the ref exists for as long as the instance does.
+- **Occupation.** A launcher starting for an instance takes the flock `instances/<instance>.lock` (non-blocking; held for the process's life), then, under the project lock, in one ref transaction replaces the ref with a new `session` (16 random hex bytes), its `boot_id` and its own identity, and rewrites the `session` of every record the instance holds with `held=active` to the new one; the old session is thereby fenced out: every agent command and every record transaction verifies the ref's oid ([workflow T§3.3](workflow_spec_technical.md#33-ref-transactions)), while the resumed card stays the instance's.
+- **Liveness** (`instances.liveness`, reused): `alive` (the flock is held), `free` (no flock, no process of the recorded session), `unavailable` (no flock but processes of the recorded pane session survive: they are terminated before the worktree is reused, checking `boot_id` and each process's start time so a recycled PID is never killed), `dead` (the ref names a session whose launcher is gone).
+- **Process record** `instances/<instance>.proc.json`: supervisor and launcher PIDs with start times, the pane, the tmux session, the launcher's code identity (`build.identity()`), `gave_up`.
+
+### 4.3 tmux sessions
+
+**Implements F§5.1, ops F§10 tests 15, 19.** Reused: `tmux.py`.
+- **Prefix.** The setting `session_prefix` (default `kk-`, [ops T§2.5](workflowops_spec_technical.md#25-settings)) must match `^[A-Za-z0-9_]+-$`; commands that read the configuration refuse another value with `config_error`. The **hidden prefix** puts `x` before the final `-` (`kk-` → `kkx-`, `ai-` → `aix-`), so a hidden name never starts with the prefix.
+- **Names.** `<project>` is the `project_name` setting (default: the clone directory's name), sanitized (characters other than letters, digits, `_` and `-` replaced by `_`).
 
 | Session | Name |
 |---|---|
-| Agent instance | `<prefix><project>-<instance>` (e.g. `kk-myapp-impl-claude-2`) |
-| Instance starting, before its launcher renames the session | `<hidden><project>-<instance>-starting-<hex>` |
-| Login attempt | `<hidden><project>-login-<harness>` |
-| Login probe | `<hidden><project>-probe-<harness>` |
+| agent instance | `<prefix><project>-<instance>` |
+| instance starting, before its launcher renames it | `<hidden><project>-<instance>-starting-<6 hex>` |
+| dispatcher | `kankan-<project>` (F§7.1; its pane runs no agent, so `airesumer.sh`, which acts only on `ai-`/`kk-` sessions with an agent among the pane's descendants, ignores it) |
+| login attempt, login probe | `<hidden><project>-login-<harness>`, `<hidden><project>-probe-<harness>` |
 | `kankan resolve` | `<hidden><project>-resolve-<shortLink>` |
 
-`<project>` is the configured project name and every part is sanitized as in [functional §5.1](workflowagents_spec_functional.md#51-instances-names-and-worktrees). The launcher renames its starting session to the instance's name before it starts the agent, so an agent never runs in a session under the hidden prefix. The probe runs a real agent, so it must not be visible to `airesumer.sh`: the hidden prefix is what keeps it out. Because the hidden prefix is the prefix with one more character before the `-`, a name under it never starts with the prefix itself.
+- The launcher renames its starting session to the instance name before it starts the agent, so an agent never runs under the hidden prefix; the probe runs a real agent under the hidden prefix, which keeps it out of `airesumer.sh`.
+- **Finding sessions.** Every session gets the option `@kankan_repo` (the clone path) at creation; `stop`, `status`, `destroy` and recovery find the project's sessions by that option (`sessions_with_option`), never by name. A changed prefix loses no session: running ones keep their names. A wanted name taken by a session of another clone or of nobody stops the launcher with `config_error`, naming the session and its owner and suggesting the `project_name` setting.
 
-**Finding sessions.** kankan never recognizes its sessions by name. Each session gets the tmux option `@kankan_repo` set to the clone's path when it is created, and `stop`, `status`, `destroy` and recovery find the project's sessions by that option. Changing `session_prefix` therefore loses no session: the running ones keep their names until they end, and an instance gets the new name at its next start. Two instances of the same project can never have the same name, whatever the prefix. If a session with the wanted name exists and belongs to another clone or to nobody, the launcher stops with `config_error` naming the session and its owner and suggesting `project_name`.
+### 4.4 Agent environment
 
+Reused: `agents_cmd.agent_path`, `kankan-agent.json`. The agent runs with `KANKAN_INSTANCE`, `KANKAN_SESSION`, `KANKAN_PROJECT` (the clone path) and a `PATH` whose first entry is `<gcd>/kankan/bin`, holding only a `kankan` wrapper that execs `build.command()`, so agents run the launcher's kankan without seeing its interpreter's tools. For harnesses that run commands without the environment (Codex's daemon), the launcher writes `kankan-agent.json` (`instance`, `session`) in the worktree's private Git directory (`git rev-parse --git-dir`); agent commands use it when the variables are absent and the current directory is in that worktree.
 
-## From functional §5.6
+### 4.5 Worktrees
 
-kankan reads the instance's screen periodically, considering only its last lines (default 30), and classifies it with the adapter, in this order: known dialogs with an automatic answer; harness prompts ([§9](workflowagents_spec_functional.md#9-harness-prompts)); usage limit; logged out; working; ready; anything else is **unrecognized**.
+Created by the launcher at the instance's first start (`git worktree add --detach <root>/<project>/<instance> <default integration tip>`), kept across restarts, removed when the instance is removed (`git worktree remove --force` only after checking the instance holds no card and the worktree has no uncommitted change; otherwise kept and reported by `doctor`). The worktree root must not overlap `<gcd>/kankan` (checked by `up` and `destroy`).
 
-While a user attached to the session has typed recently, kankan's writes wait until the keyboard has been quiet for a few seconds. Multi-line texts arrive whole. Each task
+### 4.6 Instance state
 
-**Inactivity.** When a `working` instance's screen is ready without a kankan signal for the inactivity time
+`instances/<instance>.state.json`, changed only through `instancestate.update_state` under `<instance>.state.lock` (reused from `seatstate`). Fields:
 
-**Status channel at startup.** A harness such as Codex (0.173 and later) can report that it is ready, busy or exiting. Before the first write after a start, kankan waits for a ready screen and for the latest statement to be ready for the settle time (default 2 seconds). When Codex's trust window closes, its channel can briefly report `clear`, which kankan reads as `exited`. The launcher keeps waiting for the ready statement and applies the usual settle time when it arrives. A channel that reports an unknown value or stays quiet for 20 seconds after the first ready screen is **silent** until the next start. kankan then relies on the screen. For Codex this requires the real interface's hint line (`← for agents · ? for shortcuts`). `kankan status` shows the last status heard and its age, or `silent`.
+| Field | Meaning |
+|---|---|
+| `task` | the activated task: `id`, `card`, `phase`, `kind`, `assignment`, `prompted_at` |
+| `assignment_hint` | the dispatcher's assignment for an idle instance (record oid, card), read by the launcher |
+| `launcher_state` | `starting`, `idle`, `working`, `waiting_human`, `limited`, `suspending`, `closing`, `stopping`, `logged_out` |
+| `state` | the instance state shown to the user: `working`, `waitinguser`, `idle`, `stalled` ([§5.3](#53-signals-and-states)) |
+| `signal` | the last agent signal `{task_id, kind, payload}` |
+| `label_causes`, `comment_cursor`, `verifications`, `main_moved_count`, `block_journal`, `policy_seen`, `synced_with` | reused or as described in [workflow T](workflow_spec_technical.md) |
+| `stop_requested`, `suspend_requested`, `delivery`, `task_activity`, `turn_ended_at`, `status_last`, `status_silent`, `screen_blocked`, `prompt_cache`, `prefix_written`, `harness_prompt`, `notes` | [§5](#5-the-launcher) |
 
-**Confirmed delivery.** With a usable status channel, kankan confirms task prompts and question turn prompts. A new-conversation command is confirmed only when its adapter declares a sequence of statuses that shows it was taken. Codex reports changes of condition, and `/new` can leave it idle, so the Codex adapter confirms prompts using `busy` and relies on the screen after `/new`. kankan answers the location dialog if it appears and sends the task prompt on the next ready screen. If Codex drops the prompt while the dialog is open, prompt confirmation can trigger a retry. If Codex ignores `/new`, the task runs in the previous conversation without a delivery error for the command.
+## 5. The launcher
 
-A confirmed write also counts as taken when, within the 15-second confirmation window, the screen shows the agent working or the agent runs a kankan command for the task. If the time runs out, kankan sends the text once more when the screen is ready. A second failure puts `Error` on the card with the last lines of the screen and instructions for manual delivery. kankan removes the delivery error when the agent starts working. Removing the label while the agent is idle gives kankan two more attempts.
+**Implements F§5.2–F§5.7, F§9, F§11.** Changed from `launcher.py`.
 
-From the moment a task prompt is sent, the task counts as started even before confirmation. A stop, `HOLD` or a move then suspends it as a started task and cancels any retry. A stop arriving after the new-conversation command but before the prompt gives the card back as an unstarted task. On a question card kankan confirms the turn's prompt before commenting "forwarded to the agent". While a delivery awaits confirmation, the instance takes no other card and keeps its type.
+### 5.1 Process chain
 
+`kankan supervisor --instance <instance>` is the pane's first process; it runs `kankan launcher --instance <instance>` and restarts it when it exits with a code other than 0 (normal exit) and `FATAL_EXIT` = 3 (configuration error: not restarted, alert A1), giving up after 5 failures in 10 minutes (`MAX_RESTARTS`, `WINDOW_SECONDS`; alert A3, `gave_up` in the process record). Both are internal commands hidden from help. The supervisor ignores `SIGINT`, `SIGTSTP` and `SIGQUIT` so a user's keys in the pane reach the agent.
 
-## From functional §5.7
+### 5.2 The step
 
-**An instance without a card** (idle, or a question agent between conversations) can be blocked too, which would block its next task. Once blocked: `kankan status` shows it as `blocked: unrecognized screen since <time>`, with the screen's last lines under `--verbose`; the audit log records it once per episode; it takes no card while its screen is unrecognized; alert A7 is posted ([§10](workflowagents_spec_functional.md#10-alerts)).
+Every `SCREEN_POLL` (1 second) the launcher runs one step, in this order (reused order, changed content):
+1. refresh settings from the properties files (cheap: by modification time);
+2. lease check: the ref still names its session (otherwise exit 0 at once: recovered elsewhere);
+3. code check ([§11](#11-version-mismatch));
+4. capture and classify the screen ([§5.4](#54-screen-classification)); record the status channel;
+5. login step ([§8](#8-logged-out-harnesses));
+6. delivery confirmation ([§5.5](#55-writes-and-confirmed-delivery));
+7. known dialogs, trust window, unrecognized-screen watch ([§5.9](#59-unrecognized-screens));
+8. usage-limit tracking ([§5.8](#58-usage-limits));
+9. every `wait_poll_seconds`: its card's convergence, `HOLD` and move checks, forwarding ([workflow T§20.3](workflow_spec_technical.md#203-forwarding-comments)), approval ticks, `Question done`, the title prefix;
+10. the handler of its launcher state.
 
+### 5.3 Signals and states
 
-## From functional §7.1
+Agent commands record their outcome as a **signal** in the instance state (`write_signal`, matched by task ID: a signal of another task is ignored):
+
+| Signal | Sent by | Launcher action |
+|---|---|---|
+| `done` | `done` in any phase, `changes`, `tests-failed`, failed `verify`, `block`, `question`, `handoff` | close the task: new conversation at the next task; instance `idle` |
+| `released` | `yield` | as `done` |
+| `waiting` | `ask`, `fail`, an approval request, `answer` | `waiting_human` |
+| `continue` | `make-task`, a hand-over not needing approval | stays `working` |
+
+The instance state is derived: `working` for `starting` with a task, `working`, `suspending`, `closing`; `waitinguser` for `waiting_human`; `idle` for `idle` and `starting` without task; `stalled` for `limited` and `logged_out`. Every change of the derived state updates the title prefix of the held card.
+
+### 5.4 Screen classification
+
+**Implements F§5.6.** Reused: `adapters.classify`. The launcher captures the pane (`tmux capture-pane -p`), keeps the last `tail_lines` non-empty lines, and classifies in this order: known dialogs with an automatic answer; harness prompt; usage limit; logged out; working; ready; trust window; otherwise **unrecognized**. Each class is a list of regular expressions of the adapter, matched on the tail with colours and OSC sequences removed.
+
+### 5.5 Writes and confirmed delivery
+
+**Implements F§5.6 (writes, startup, confirmed delivery).** Reused: `launcher` delivery, `agentstatus.py`.
+- **Writing.** Texts are pasted through a tmux buffer (`load-buffer` then `paste-buffer -p`, bracketed paste) and submitted with `submit_key`, so multi-line texts arrive whole. kankan writes only on a `ready` screen, or, when `queue_while_working` is true, a queued message while working. It never sends `Esc` or interrupt keys. While a client attached to the session typed within `write_quiet_seconds` (`client_activity`), writes wait.
+- **Task start.** The new-conversation command (`/clear`, `/new`), then, on the next ready screen, the prompt `Run the current kankan task (<phase skill> skill).`; an agent started or restarted for the task gets the prompt alone.
+- **Status channel.** For a harness with `status` (Codex ≥ 0.173: OSC 7501 with key `state`), the launcher reads the pane's output through `pipe-pane` into `instances/<instance>.status` and maps values (`idle`, `done` → ready; `working`, `blocked` → busy; `clear` → exited). Before the first write after a start, it waits for a ready screen and a ready statement held for `settle_seconds` (2). A `clear` while the trust window closes is followed by ready and handled the same way. A channel reporting an unknown value, or silent for `silent_seconds` (20) after the first ready screen, is **silent** until the next start; kankan then relies on the screen (for Codex, its hint line `← for agents · ? for shortcuts`). For a harness without a channel, the first write waits for `ready_settle_seconds` of uninterrupted ready screen.
+- **Confirmation.** A task prompt or a question turn prompt is confirmed when, within `confirm_seconds` (15), the status channel shows the adapter's `confirm` sequence (`busy` for Codex prompts), the screen shows the agent working, or the agent runs an agent command for the task (`task_activity`). A new-conversation command is confirmed only when the adapter declares a sequence for it; Codex's `/new` is not confirmed (it can leave Codex idle), so after it the launcher answers a location dialog if one appears and sends the prompt on the next ready screen; an ignored `/new` leaves the task in the previous conversation without error. Without confirmation the text is sent once more on a ready screen; a second failure sets `Error` (cause `delivery`) with the last 15 lines of the screen and how to deliver by hand; the `Error` is removed when the agent starts working; removing it by hand while the agent is idle gives two more attempts.
+- **Started task.** From the moment the task prompt is sent, the task counts as started: a stop, `HOLD` or a move suspends it as started and cancels retries; a stop between the new-conversation command and the prompt gives the card back unstarted (`release_unsent`). While a delivery awaits confirmation the instance takes no other card and keeps its type.
+
+### 5.6 Suspension
+
+**Implements workflow F§12, F§13.1.** The suspension request "kankan: commit your work in progress and run `kankan yield`; the card was <reason>." is written when the screen is ready, or queued while working when the adapter allows it; otherwise at the next ready screen. `suspend_requested` records it so a restart sends it again. A `waitinguser` holder is released by the launcher itself: `yield` semantics (record holder cleared, card left in its list, worktree detached when clean; uncommitted files stay for the next holder's `dirty_files`). An agent that ignores the request is stopped by inactivity ([§5.10](#510-inactivity)).
+
+### 5.7 Prompt cache
+
+**Implements F§5.3, workflow F§14.4.** Reused: `statusline.py`. `exact` (Claude Code): kankan starts Claude Code with `--settings '{"statusLine": {"type": "command", "command": "kankan statusline"}}'`; `kankan statusline` records the cache expiry reported in the status line JSON (`instances/<instance>.cache.json`) and then runs the user's own status line command (the first `statusLine` of type `command` in the worktree's `.claude/settings.local.json`, `.claude/settings.json`, then `~/.claude/settings.json`) and prints its output. `estimated` (Codex, or a Claude Code that reported nothing): the end of the agent's last turn (`turn_ended_at`, from the status channel or the ready screen after working) plus `lifetime_minutes`. A restarted agent is cold. The warm/cold prefix is refreshed by the launcher when the expiry passes.
+
+### 5.8 Usage limits
+
+**Implements F§5.4.** Reused: limit tracking. A `limit` screen makes the instance `limited` (`stalled`); the reset time is read with `limit_reset` from the last limit message (its time zone or the server's; a past time means the next day), and the card gets `Resume YYYY-MM-DD hh:mm` (the previous `Resume` label removed when the time changes). The limit counts only while it is the latest thing on the screen: a submitted prompt line (`prompt_line`) followed by the ready screen, or the agent working, below the message ends it, removes the label and restores the previous state. kankan never writes because a limit ended. While any instance of a harness is `limited`, the dispatcher starts no new instance of that harness. A stop request pending 30 minutes in `limited` with a card gets one comment (op-id `stoplimit-<task>`) with `kankan instance recover <instance> --kill`.
+
+### 5.9 Unrecognized screens
+
+**Implements F§5.7.** New in v0.2 (the corresponding seat feature was specified, not implemented).
+- **Episode.** The launcher keeps `screen_blocked = {since, fingerprint, reported, comment_id, error_set}`; `since` is set at the first unrecognized classification and cleared at the first recognized one; a change from one unrecognized screen to another keeps the episode. The instance is **blocked** once `now − since ≥ screen_blocked_minutes`.
+- **With a card.** At blocking: `Error` (cause `screen`) and one comment per episode (op-id `screen-<task>-<since>`) quoting up to the last 15 non-blank lines (colours and URLs removed) and, when kankan's last write was less than one minute before `since`, that write and its age. Recognized again: the `Error` with that cause is removed, the recovery comment posted, and the pending write (new-conversation command or prompt) sent on the next ready screen. An `Error` the user removed during the episode is not set again in it.
+- **`keys:` answers.** While the episode's `Error` is on the card, the forwarding poll also runs on the blocked instance; a member's comment whose first line matches `^keys:\s*(.+)$` is parsed: tokens split on spaces, each a single printable character or one of `Enter`, `Esc`, `Tab`, `Space`, `Up`, `Down`, `Left`, `Right`, `BSpace` (case-insensitive), at most 10. Unknown names get the refusal comment. Otherwise, when the current screen's fingerprint (the hash of its normalized last 15 lines) equals the reported one, the keys are sent with `tmux send-keys` one by one and the confirmation comment posted; otherwise the "screen changed" comment. Each `keys:` comment is used once (its ID kept in `notes.keys_done`). Other comments wait. On a question card a `keys:` comment is never a turn.
+- **Without a card.** `status` shows `blocked: unrecognized screen since <time>`; the audit log records it once per episode; the dispatcher does not assign to a blocked instance; alert A7.
+- **Startup.** While the agent starts, an unrecognized screen is covered by the startup deadline (`harness_ready_seconds`); the failure comment and the audit log add the screen's last lines.
+- **Known dialogs** are answered with their keys (Codex's retirement notice: "Use existing model", its text recorded in the audit log). The **trust window** is answered only when the worktree (resolved) is under the resolved `worktree_root`; otherwise a warning is logged and the launcher waits.
+
+### 5.10 Inactivity
+
+**Implements F§5.6 (inactivity), F§9.** A `working` instance whose screen has been ready without a signal for `idle_ready_minutes` (×3 while `suspending`; time while logged out excluded) sets `Error` with "agent stopped without a signal" (cause `inactivity`); on a question card the conversation goes on. After a harness prompt ([§9](#9-harness-prompts)), a ready screen held for `harness_ready_seconds` without a signal is treated as a question instead.
+
+## 6. The dispatcher
+
+**Implements F§6, F§7.1, workflow F§8.** New: `dispatcher.py`.
+
+### 6.1 Process
+
+`kankan dispatcher`, supervised by `kankan supervisor --dispatcher` in the session `kankan-<project>`. It holds the flock `dispatcher.lock` for its life (a second dispatcher exits 0 at once) and the lease `refs/agent-dispatcher` (blob with session, host, `boot_id`, PID and start time), replaced with a new session at start; every dispatcher transaction verifies it. `dispatcher.proc.json` records its processes and code identity; `dispatcher.state.json` its cycle counter, the waiting reasons, the instances started in the cycle, label causes and reported cards. A board-binding, board-version or list error stops it with exit 3 and alert A1.
+
+### 6.2 The dispatch cycle
+
+Every `wait_poll_seconds` (new cards are seen with `poll_seconds` freshness; held cards with `wait_poll_seconds`), one cycle:
+1. read the configuration, the settings, a snapshot (`max_age(poll_seconds)`), all card records and instance refs, and the liveness of each instance;
+2. **recovery first:** each record held by an instance that is `dead` or `free` gets that instance restarted (same name, same worktree; [§6.5](#65-starting-an-instance)), except an instance whose process record says `gave_up` (its supervisor gave up: it stays stopped with its card until `kankan up` or `kankan start` clears `gave_up`); `unavailable` instances are reported, not restarted;
+3. convergence of every record ([workflow T§19.2](workflow_spec_technical.md#192-convergence)), stale prefixes, normalization, question routing, analysis completions waiting for dependencies, control cards, label validity reports, heading reports, `Resume` GC, setting cards and model checks;
+4. **dispatch** per phase, independently, in the order analysis, impl, review, integration: walk the phase list from the top; for each card compute eligibility ([workflow T§5.4](workflow_spec_technical.md#54-eligibility)); for an eligible card choose a type ([§6.3](#63-choosing-a-type)) and assign ([§6.4](#64-assignment)); a card that cannot be taken records its reason and the walk goes on;
+5. **idle management** ([§6.6](#66-idle-instances)), then write `dispatcher.state.json`.
+
+### 6.3 Choosing a type
+
+For a card in phase *P*, from the types of *P* ([§3.5](#35-effective-values)):
+1. **allowed:** the card's `only use` items for *P* (read live in the assignment) restrict the set: every ticked `only use <type> for <p>` must equal the type, every ticked `only use <harness> for <p>` must name its harness; ticks that no single type satisfies → `workflow agents conflict`; integration has no items; an implementer label (implementation, task cards) restricts to that type; a conflict between the label and the items is `workflow agents conflict`;
+2. **can take:** no instance of the type's harness in *P* is in `working` state, whatever type it runs (so the rule holds across a type change; an instance holding an `assigned` record counts as working; a `waitinguser` instance resuming after an answer is not a new assignment and is not limited by this rule); no instance of its harness is `limited`; its harness is not logged out ([§8](#8-logged-out-harnesses)); its combination check is `ok`. Of the allowed types, when none can take the card the reason is, in order, `harness logged out`, `not verified`, `type <type> busy` (or `workflow agent unavailable` when the items restrict to busy or unavailable types);
+3. **room:** an idle, unblocked instance of the type in *P* exists, or the number of its instances in *P* (all states, holders on an older model of the same harness included) is below its maximum; otherwise `max reached`;
+4. **preference** among the remaining: in review, a type whose harness differs from the implementer label's; then fewest instances in *P*; then the order of `up`.
+Filtering by room before preferring keeps a capped preferred type from leaving the card waiting while another type could take it.
+
+### 6.4 Assignment
+
+Under the project lock, from a live read of the card and a fresh read of records and instance refs:
+1. recheck eligibility and the choice (anything changed → skip the card this cycle);
+2. pick the instance: the idle instance of the chosen type in *P* with the lowest number, or a new name ([§4.1](#41-names));
+3. one ref transaction: `Verify(refs/agent-dispatcher)`; for an idle instance `Verify` its ref, for a new one `Create` its ref (`session: null`); `Create` or `Update` the card record with `holder`, `holder_type`, `assignment` (16 random hex), `held=assigned`. A failed transaction is `already_claimed` for this cycle;
+4. after the lock: for an idle instance, `assignment_hint` in its state; for a new one, start it ([§6.5](#65-starting-an-instance)).
+The assignment counts against capacity from step 3. **Activation** is the launcher's: when its state shows a hint, or when a record names it with `held=assigned` (an idle launcher lists the records every `wait_poll_seconds` with `git for-each-ref refs/agent-cards`, so an assignment whose hint was lost to a dispatcher crash is still found), it runs, under the project lock, a live card read checking that the record still names this holder and assignment, the card is still in its list, and the eligibility rules 2 to 8 of [workflow T§5.4](workflow_spec_technical.md#54-eligibility) still pass (else it releases the assignment: record holder cleared, `release_unsent`), the card's preparation (branch, members, labels, claim order, question checkout, [workflow T](workflow_spec_technical.md)), and the transaction `Verify` own instance ref + `Update` record `held=active`, `session`; then the claim comment and the task start. A record `assigned` to an instance that is not alive is recovered at the next cycle ([§6.2](#62-the-dispatch-cycle)).
+
+### 6.5 Starting an instance
+
+Outside the lock, under the leaf lock `instance-start-<instance>.lock`: if a session with `@kankan_repo` of this clone and the instance's name (or starting name) exists, nothing; otherwise create `<hidden><project>-<instance>-starting-<hex>` in the clone directory running `kankan supervisor --instance <instance>` with the agent environment's `PATH`, set `@kankan_repo`, and record it in `dispatcher.state.json` `started`. The launcher occupies the lease, renames the session, creates the worktree when missing, terminates surviving processes of an `unavailable` predecessor, and starts the agent with the type's model and effort arguments.
+
+### 6.6 Idle instances
+
+At the end of each cycle, per phase and type: idle instances beyond one, and idle instances beyond the type's maximum when it was lowered (held instances finish their cards first), are asked to exit (`stop_requested` in their state; the launcher sends `exit_command`, waits for the agent to end, and exits 0); an idle instance whose type is no longer the effective type of its harness in its phase, or of a harness removed from the phase, is asked to exit; with `idle_exit_minutes` set, an instance idle longer than that is asked to exit. Once its launcher has exited and it holds no record, the dispatcher removes the instance: worktree ([§4.5](#45-worktrees)), state files, process record, and the ref (`Delete` with `Verify` of its lease value).
+
+### 6.7 Other duties
+
+Lowering a maximum takes effect through idle management (held instances finish). Instances of the dispatcher's own project only are considered; two projects never share state, sessions or refs.
+
+## 7. Running the agents
+
+**Implements F§7.** Changed from `agents_cmd.py` (now `agents_up.py`) and `stopall.py`.
+
+### 7.1 `kankan up`
+
+`kankan up [<phase>=<type>[:<max>][,<type>[:<max>]…] …] [teamreview=<type>,…]`, for example:
 
 ```
 kankan up analysis=claude-opus55-high:2 impl=claude-opus55-medium:3,codex-gpt61sol-high:3 \
@@ -82,65 +265,80 @@ kankan up analysis=claude-opus55-high:2 impl=claude-opus55-medium:3,codex-gpt61s
           teamreview=codex-gpt61sol-high,claude-opus55-max
 ```
 
-- One argument per phase, `<phase>=<type>[:<max>]` with types separated by commas; `<max>` defaults to 1. Phase keys: `analysis`, `impl` (or `implementation`), `review`, `integration`; `teamreview` takes types without a maximum and seeds the `Team Review Agents` card ([§4.4](workflowagents_spec_functional.md#44-seeds-and-kankan-up)).
-- Every phase needs at least one type: `up` refuses
+- Phase keys `analysis`, `impl` (or `implementation`), `review`, `integration`; `<max>` defaults to 1 and must be ≥ 1; `teamreview` takes types without maximum.
+- **Validation** (`usage_error` or `config_error` with the manual steps): every type valid ([§2.3](#23-types)); at most one type per harness in a phase; the first `up` names all four phases; a type whose harness is not installed or whose command lacks full access refused (`doctor.preflight`, offline checks of the needed harnesses, and an import check of kankan).
+- **Saving:** `config.json` `agents = {phases: {<phase>: [{type, max}]}, teamreview: [type], order}`; arguments for some phases replace only those; no arguments reuse the saved configuration (none saved: `usage_error` with an example).
+- **Board:** setting cards created or updated with the seeds ([§3.4](#34-seeds)); a harness removed from a phase marked for checklist removal ([§3.5](#35-effective-values)).
+- **Dispatcher:** under `dispatcher-start.lock`, start the session `kankan-<project>` (`kankan supervisor --dispatcher`, `@kankan_repo` set) unless the flock `dispatcher.lock` is held; ten parallel `up` start one dispatcher and no duplicate instance (instance creation is the dispatcher's alone).
+- **Wait:** `up` waits for the dispatcher's next completed cycle (`cycle` counter in its state), then for each instance listed in that cycle's `started` to report its agent ready (`launcher_state` past `starting`) within `harness_ready_seconds` plus 30 seconds, and reports those that did not start.
+- Alerts' rate limit is reset (`alerts.reset_limit`); `gave_up` is cleared in every process record, so given-up instances are restarted. Without a terminal, a failure posts alert A6.
 
+### 7.2 `kankan autostart`
 
-## From functional §7.2
+**Implements F§7.2.** `kankan autostart enable` writes `~/.config/systemd/user/kankan-up@<project>.service` from `kankan/systemd/kankan-up@.service` (reused: `ExecStart` = `build.command("up")` in the clone directory, `Environment=PATH=` with the directories of `kankan` and of each configured harness) and enables it; `disable` disables and deletes it. A generated unit missing `kankan` or a harness on its `PATH` is rewritten by `doctor`, keeping its enabled state.
 
-`kankan autostart enable` installs a systemd user service (`kankan-up@<project>.service`) that runs `kankan up` with the saved configuration at boot; `kankan autostart disable` removes it.
+### 7.3 `kankan stop`
 
+**Implements F§7.3.** `kankan stop [--graceful] [--yes]`. Reused: `stopall.py`, adapted.
+1. **Inventory:** sessions with this clone's `@kankan_repo`, instances with their states, the dispatcher, the autostart unit. Nothing: say so, exit 0.
+2. **Another kankan** (`--graceful`): an instance whose process record's code identity differs from the command's → `usage_error` listing each with both versions and package directories, suggesting `kankan stop` without `--graceful`.
+3. **Confirmation** `[y/N]` with what is stopped and, without `--graceful`, that work in progress is interrupted and resumed at the next start; `--yes` skips it; without a terminal `--yes` is required (`usage_error`).
+4. **Record** `stop.json`: whether autostart was enabled, the time.
+5. **Autostart** disabled and removed; a `systemctl` failure reported, result `needs_action`.
+6. **Immediate:** for each instance holding a card, a comment "kankan: `kankan stop` stopped <instance>; the work resumes at the next start." (op-id `stop-<task>`); the dispatcher session, every instance session, login and probe sessions killed (`kill-session`), then surviving processes of each recorded session terminated (`procutil`, with `boot_id` and start-time checks); records are kept (the cards stay held and are resumed by the next `up`); a pending answer journal is completed at the next start.
+7. **Graceful:** the dispatcher is stopped first (`stop_requested` in its state, then its session killed once it exited); every instance gets `stop_requested`: a working instance finishes its task (a question agent its answer) and exits; waiting and idle instances exit at once keeping their cards; a `limited` one with a task waits for the limit to end. The command prints each instance's state every 5 seconds until all exited; Ctrl-C ends only the waiting (`needs_action`, the requests stay).
+8. **Report:** anything still running listed with what to do (`needs_action`); otherwise what was stopped and `kankan start`.
 
-## From functional §7.3
+### 7.4 `kankan start`
 
-#### 7.3 `kankan stop [--graceful] [--yes]`
+**Implements F§7.4.** Reads `stop.json`: runs `kankan up` with the saved configuration, `kankan autostart enable` when it was enabled, then deletes `stop.json`. Without a record: `needs_action`, printing the commands that start the agents (`kankan up …` from the saved configuration, preceded by `kankan init <board-url>` in an unbound clone).
 
-Stops **every** instance of the project and disables autostart, in one command that can be repeated safely:
-1. **Inventory:** the running instances, the project's tmux sessions, whether autostart is installed. When nothing runs, it says so and succeeds without asking.
-2. **Another kankan** (`--graceful` only): when an instance's launcher runs different kankan code than the command (kankan was upgraded or edited since it started), a graceful stop would wait for ever, since its agent's commands are refused ([§11](workflowagents_spec_functional.md#11-version-mismatch)); it refuses with `usage_error`, naming each such instance with both versions and directories, and says to run `kankan stop` without `--graceful`.
-3. **Confirmation** `[y/N]`, stating what is stopped and, without `--graceful`, that work in progress is interrupted and resumed at the next start. `--yes` skips it; without a terminal `--yes` is required (`usage_error`).
-4. **Stop record:** whether autostart was enabled, for `kankan start`.
-5. **Autostart** is disabled and removed; a `systemctl` failure is reported and makes the result `needs_action`.
+### 7.5 `kankan instance recover`
 
-Ctrl-C ends only the waiting: the stop requests stay; the result is `needs_action`.
-8. **Final check and report:** anything left running is listed with what to do (`needs_action`); otherwise
+**Implements F§7.5.** `kankan instance recover <instance> [--kill]`, under the project lock (reused: `diag.seat_recover`): with `--kill`, kill the instance's session and terminate its recorded processes (`seats.recover_dead` with `kill_alive`, checking `boot_id` and start times; survivors → `needs_action`); then replace the instance ref's session with `null` (fencing every process of the old session: their agent commands get `not_owner`, a pending `integrate` cannot advance a branch; the old launcher, alive without `--kill`, sees its lease lost at its next step and exits), keeping the record's holder; comments on the held card (op-id `admin-recover-<old ref oid>`). The dispatcher restarts the instance at its next cycle ([§6.2](#62-the-dispatch-cycle)) and its launcher resumes the card. Logged in the audit log.
 
+### 7.6 Stop requests during limits and logouts
 
-## From functional §7.4
+**Implements F§7.6.** A `stop_requested` instance that is `limited` with a task waits for the limit's end, then finishes; one that is `logged_out` exits at once keeping its card. A graceful stop with an instance on other code is refused ([§7.3](#73-kankan-stop)).
 
-then deletes the stop record. Without a stop record it answers `needs_action` and prints the commands that start the agents
+## 8. Logged-out harnesses
 
+**Implements F§8.** Changed from `login.py`: per harness instead of a project pause.
 
-## From functional §7.5
+- **State** `agent-login.json` (under `agent-login.lock`): `harnesses.<harness> = {since, episode, host, instance, recovered_at, resend_blocked, stored_login_mtime, announced, last_check, last_check_result, expiring}`, `coordinator`, `login_card`, `attempts.<harness>`, `commands_done`.
+- **Detection** by the launcher: a `logged_out` screen (sign-in screen, or a login message in the tail while not working); for a harness with `login_check_confirms` (Claude Code), the launcher runs `login_check` (`claude auth status`, 15-second timeout) and treats the screen as logged out only when the check fails; for Codex, the `logged_out_layout` pattern decides. A logged-out launcher enters `logged_out` (`stalled`), keeps its card and agent, and `mark_out` records the harness.
+- **Effects:** the dispatcher skips the harness's types (`harness logged out`); no instance of it starts; inactivity time excludes the period; comments to its instances wait (forwarding paused while `logged_out`). Agent commands are no longer held by a project-wide pause (`login.wait_while_paused` is removed).
+- **Coordinator:** the dispatcher when alive, otherwise one launcher elected through `coordinator = {pid, start}` (reused election). It runs the checks every `login_poll_minutes`, keeps the `Login` card (created at the top of `kankan` with members, description generated from the state: harnesses out and since when, waiting cards, how to log in; archived when no harness is out and no warning is fresh), reads its comments, and runs attempts.
+- **Commands on the `Login` card:** comments matching `^\s*(login(?:\s+(\S+))?|code:\s*(\S+)|resume)\s*$` by board admins other than kankan (others get a refusal reply); each used once (`commands_done`). `login <harness>` (or `login` with one harness out) starts `login_command` in `<hidden><project>-login-<harness>` (never an agent's session), reads the link (`login_url`, and for Codex the one-time code `login_user_code`) within 30 seconds and comments it; `code: <code>` is typed into a waiting Claude Code attempt (`login_code_prompt`); a new `login` replaces a running attempt; an attempt without outcome after `login_attempt_minutes` is ended with a comment.
+- **Recovery:** an attempt that succeeds, a passing `login_check`, or for Codex a changed `login_files` modification time followed by an agent starting without the sign-in screen (probe session `<hidden><project>-probe-<harness>`, `login_probe_seconds`). On recovery each launcher of the harness restarts its agent and sends its task prompt again; comments added meanwhile are forwarded. A new logout within 5 minutes of recovery sets `resend_blocked`: no automatic restart; the card says so and an admin's `resume` retries once.
+- **Advance warning:** `login_expiring` seen on a screen creates the card if needed and comments once per harness and day; the card is archived an hour after the warning was last seen unless a harness is out.
+- **Status:** `logged out since <time>` on the harness and its instances, `waiting for login` on cards waiting for it, `login attempt running (<harness>, ends <time>)`.
 
-#### 7.5 `kankan instance recover <instance> [--kill]`
+## 9. Harness prompts
 
-Recovers an instance that is alive but stuck: with `--kill` it first ends the processes of its session.
+**Implements F§9.** Reused: `harness_prompt`, `harness_operation` patterns. A `harness_prompt` screen is recorded in the audit log with its text (once per prompt), and the launcher writes nothing while it shows; `harness_prompt = {seen_at, operation, choices}` is set in the state until the agent's next signal or the end of the task. While it is set, a ready screen held for `harness_ready_seconds` without a signal is turned into a question: on a task card, `Answer needed` (cause `harness_prompt`) and a comment quoting the operation (`harness_operation` capture) and its choices, ending with the cache note; the instance becomes `waitinguser` and the reply is forwarded as usual. On a question card, no label: the instance becomes `waitinguser` with the comment and the reply is the next turn.
 
+## 10. Alerts
 
-## From functional §8
+**Implements F§10.** Reused: `alerts.py`. `alerts.json` (under `alerts.lock`) holds, per alert key (`sha1` of type, instance and problem text), the latest comment ID, the first time, the count and the last post time, and the last 30 comment IDs. Posting: when the same key's latest comment is less than 24 hours old, a new comment ending its first line with `+N since <first time, UTC>` is posted and the previous one deleted; within `alert_min_interval_minutes` of the last post only the count grows (`0` posts every time); `up`, `start` and `stop` reset the interval. Each comment: `kankan alert: <title>[ (<instance>)]`, the problem as shown in the session or printed, what to do, host and kankan version. Posting has a 15-second deadline, never changes what kankan does, and falls back to the audit log. The `Alerts` card is created (top of `kankan`, with members) when missing and an alert is due, and by `init` and `doctor`; its description is fixed text kept by `doctor`.
 
-Since an agent's own output can contain such words, kankan confirms with the harness's login check when it can (`claude auth status`); when the check says logged in,
+| Alert | Posted by | Trigger in code |
+|---|---|---|
+| A1 Launcher stopped | launcher, dispatcher | exit with `FATAL_EXIT` (configuration error, archived list, invalid adapter, board version) |
+| A2 Launcher failed | launcher, dispatcher | an exception other than network errors, before the supervisor restarts it |
+| A3 Instance given up | supervisor | 5 failures in 10 minutes; names the instance or the dispatcher |
+| A4 Board binding lost | launcher, dispatcher | `registry-id` mismatch; the instance stops after its task |
+| A5 Different kankan | agent command | code identity mismatch ([§11](#11-version-mismatch)) |
+| A6 Start at boot failed | `kankan up` | a failure without a terminal |
+| A7 Agent screen not recognized | launcher | an instance without a card blocked ([§5.9](#59-unrecognized-screens)) |
 
+## 11. Version mismatch
 
-## From functional §10
+**Implements F§11.** Reused: `build.identity`, `codecheck.py`. The launcher records its code identity (`version`, package directory, `code_id`: a hash of the package files) in its process record at start. An agent command compares its own `build.code_id()` with the launcher's: a difference refuses with `config_error` naming both versions and directories and asking the agent to stop and wait, posts A5, and, through `codecheck.report`, sets `Error` (cause `code`) on the held card with one comment per pair of identities and card containing `kankan instance recover <instance> --kill`. The launcher also compares, every minute, its identity with the installed one (`codecheck.installed_identity`, from `build.disk_code_id`) and reports the same way. The new launcher removes the `Error` with cause `code` once its agent started. Launchers never restart themselves on a mismatch.
 
-| A5 Different kankan | an agent command refuses because it runs a different kankan than its instance's launcher ([§11](workflowagents_spec_functional.md#11-version-mismatch)) | the agent command |
+## 12. Test strategy
 
-
-## From functional §11
-
-Each instance's launcher records the kankan it runs (version, package directory and an identifier of its code). An agent command that runs different code (kankan upgraded with `pipx` or edited since the launcher started) refuses with `config_error`, naming both versions and directories and asking the agent to stop and wait. kankan also notices when the kankan installed on disk is no longer the code the launcher runs.
-
-
-## From functional §12
-
-1. `kankan up analysis=claude-opus55-high:2 impl=claude-opus55-medium:3,codex-gpt61sol-high:3 review=codex-gpt61sol-high:2 integration=claude-sonnet46-medium:1` creates the four phase cards
-
-
-## From functional §12
-
-15. Status channel: a Codex instance restarted for a task gets the prompt only after its ready statement, without `/new`; a prompt dropped twice sets `Error` within about 30 seconds.
-
-21. A warm Codex instance receives `/new`. With a location dialog followed by no status, kankan answers the dialog and sends the prompt on the next ready screen. With `/new` ignored, the prompt is delivered in the existing conversation. In both cases the prompt is confirmed and `/new` causes neither a retry nor `Error`.
-22. Codex startup with a trust window: after the answer, Codex sends `clear` and then ready. The launcher continues and sends the first prompt after the ready screen and the settle time.
+**Implements F§12.** Reused: the fake harness (a scripted program printing adapter-matching screens and running agent commands), fake tmux-free unit tests of the classifier with saved screens, the supervisor tests, and the fake Trello.
+- **Unit:** type parsing and compact names, setting card judgement (every invalid form of F§4.2), the 10-second activity age, seeds, effective values across a type change, the choice of type (every rule of [§6.3](#63-choosing-a-type), including a capped preferred reviewer), idle management, session names and the hidden prefix, `keys:` parsing, unrecognized-screen episodes, status channel settle and silence, confirmation windows.
+- **Integration:** each acceptance test of F§12 with real tmux and the fake harness; parallel `up` (ops F§10 test 13); dispatcher crash between assignment and instance start; `instance recover` during `integrate` (ops F§10 test 12); two projects with the same instance names (ops F§10 test 15).
+- **Live:** Claude Code and Codex on a real board before a release, including a model check of each shipped template and a login attempt.

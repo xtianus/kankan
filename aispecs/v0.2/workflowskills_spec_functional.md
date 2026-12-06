@@ -111,7 +111,7 @@ Agents work through kankan: each step below is one the agent tells kankan about,
 | analysis files | analysis | the submitted files are attached. The card waits at any applicable approval gate, then completes analysis once all selected files are ready ([workflow §6.2](workflow_spec_functional.md#62-acceptance)) |
 | a checked plan | implementation, task cards with a plan, first time only | the plan is attached again; the card waits for `Revised plan accepted` unless its approval is automatic ([workflow §6.5](workflow_spec_functional.md#65-implementation-and-the-implementer-label)) |
 | an answer | implementation, question cards | the answer is posted; the instance waits for the user |
-| a handoff | implementation, question cards | the summary is posted; the card goes to the bottom of `Analysis` as a task |
+| a handoff | implementation, question cards | the summary is posted; the card goes to the top of `Normalization` as a task, to be normalized (to the bottom of `Analysis` when normalization is not used) |
 | done | implementation, task and merge-request cards | the card goes to `Review` (or `Integration` with `skip review phase`) |
 | done as a plain merge | implementation, merge-request cards only | kankan sends the card directly to `Integration` (ticking `skip review phase` when the card has it) ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)) |
 | a review report | review | attached as `review_<n>.md` with kankan's header naming the reviewer's agent type; the card goes to `Implementation` (or to `Integration` after the third report) |
