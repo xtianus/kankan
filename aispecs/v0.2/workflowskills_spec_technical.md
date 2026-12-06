@@ -207,13 +207,13 @@ The integrator reads the task again after `sync`, since the policy depends on th
 
 `kankan teamreview [--file <prompt>] --json` (analysis and implementation only) creates a **snapshot** of the worktree for the teammates and returns:
 - `cwd`: the snapshot directory `<worktree_root>/<project>/teamreview-<instance>`: a detached worktree at `HEAD` (`git worktree add --detach`, replacing the previous snapshot of the instance) into which kankan applies the author's uncommitted work (`git diff --binary HEAD | git apply --index`, skipped when the diff is empty; untracked non-ignored files copied); the teammates run there, so the author's worktree is never touched; the launcher removes it at the end of the task, and it is also removed at instance removal, by `reconcile --fix` and by `destroy`;
-- `skipped`: `null`, or the reason the step is skipped for the card (`skip teamreview in <phase>` ticked or defaulted, a plain merge, no teammate left);
+- `skipped`: `null`, or the reason the step is skipped for the card (`skip teamreview in <phase>` ticked or defaulted, or no teammate left; plain-merge skipping on merge-request cards is decided by `kankan-implementation`, [§4.3](#43-kankan-implementation));
 - `timeout_seconds`: `teamreview_timeout_minutes` × 60;
-- `teammates`: for each harness ticked on `Team Review Agents` other than the caller's harness, whose command is on the `PATH` and whose model check is not `rejected`: `type`, `harness`, `model`, `effort`, `argv` (the adapter's `teamreview` template filled with model, effort and, with `--file`, the prompt file's absolute path), and `display` (a shell-quoted command line);
+- `teammates`: for each harness ticked on `Team Review Agents` other than the caller's harness, whose command is on the `PATH` and whose model check is not `rejected`: `type`, `harness`, `model`, `effort`, `argv` (the adapter's `teamreview` template filled with model and effort; when `--file` is given, prefixed with `["bash", "<package>/scripts/teamreview-run.sh", "<absolute prompt path>", "--"]` so the generic wrapper redirects stdin from the prompt file and `exec`s the teammate command with no shell syntax in `argv`), and `display` (the shell-quoted `argv`);
 - `notes`: harnesses skipped (`not installed`, `model rejected`, own harness).
-Shipped templates (read-only, ephemeral, one-shot, prompt on stdin from the file; to be checked against each harness's `--help` when implemented, like the model check templates):
-- Claude Code: `claude -p --no-session-persistence --model <model> --effort <effort> --permission-mode plan --disallowedTools Edit,Write,NotebookEdit < <prompt>`;
-- Codex: `codex exec --ephemeral --sandbox read-only --skip-git-repo-check --model <model> -c model_reasoning_effort="<effort>" - < <prompt>`.
+Shipped templates (read-only, ephemeral, one-shot, pure argument arrays without shell syntax; prompt redirected on stdin by `kankan/scripts/teamreview-run.sh`; to be checked against each harness's `--help` when implemented, like the model check templates):
+- Claude Code: `claude -p --no-session-persistence --model {model} --effort {effort} --permission-mode plan --disallowedTools Edit,Write,NotebookEdit`;
+- Codex: `codex exec --ephemeral --sandbox read-only --skip-git-repo-check --color never --model {model} -c model_reasoning_effort="{effort}" -`.
 
 ### 9.2 The skill's procedure
 
