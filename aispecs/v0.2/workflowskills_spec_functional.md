@@ -53,7 +53,7 @@ The analysis skill tells the analyst to:
 
 The implementation skill tells the implementer to:
 1. for a task card, implement from the plan when present, or from the available specifications and the card's description or handoff; when a review report sent the card back to `Implementation`, judge each point in that report, make the fixes and comment the outcome ([§4.1](#41-review-outcomes)); when a test failure sent the card back, fix its cause ([workflow §6.5](workflow_spec_functional.md#65-implementation-and-the-implementer-label));
-2. before implementing a card for the first time, revise any existing plan against the current integration branch to check it is still sound, commit the revision, and keep the plan's `## Affected files` list true whenever the implementation touches other files;
+2. before implementing a card for the first time, revise any existing plan against the current integration branch to check it is still sound, commit the revision, hand the plan to kankan and, unless its approval is automatic, wait for the user's approval, revising the plan when the user requests changes ([workflow §6.5](workflow_spec_functional.md#65-implementation-and-the-implementer-label)); keep the plan's `## Affected files` list true whenever the implementation touches other files;
 3. when enabled, run team review on its changes ([§4](#4-team-review)) and comment its outcome ([§4.1](#41-review-outcomes)) before finishing. Commit and run the tests allowed by the card's workflow. Before declaring the card done, post the final comment listing each file created or modified for the implementation as a Markdown bullet with its repository-relative path ([workflow §6.5](workflow_spec_functional.md#65-implementation-and-the-implementer-label));
 4. for a merge-request card, follow its description ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)); for a plain merge, skip team review and, after the usual commit and test steps, declare the card done as a plain merge;
 5. for a question card: answer the newest unanswered user input (the description on the first turn), keeping the checkout clean and read-only while answering; when the user asks for a code change or removed the `question` label, hand the card over with a self-contained summary; when the user asks for a non-code file, continue with the same conversation and switch to the card branch before writing the requested file ([workflow §7](workflow_spec_functional.md#7-question-cards)); ask for confirmation in an answer when a request is ambiguous; on `HOLD` or a suspension request, give the card back.
@@ -83,7 +83,7 @@ Analysts and implementers ask the **other harnesses** for a review of what they 
 
 **Teammates.** The teammates are the harnesses with a tick on the `Team Review Agents` card ([agents §4](workflowagents_spec_functional.md#4-phase-setting-cards)), each with the model version and effort named by its ticked agent type, whether or not the harness serves a phase. The calling agent **never asks its own harness**, even when it is ticked. A teammate whose harness is not installed is skipped with a note. When no teammate remains, the step is skipped and the agent says so in a comment.
 
-**Review requests.** Each teammate reviews the work using the model and effort selected on the board. Team reviewers follow the card's test policy and leave the working files as they were. A teammate that fails or does not answer within `teamreview_timeout_minutes` (default 15) is skipped with a note. One round per document.
+**Review requests.** Each teammate reviews the work using the model and effort selected on the board. Team reviewers follow the card's test policy and leave the working files as they were. A teammate that fails or does not answer within a configurable time (15 minutes by default, [ops §2.5](workflowops_spec_functional.md#25-workflow-customization)) is skipped with a note. One round per document.
 
 **Judging the findings.** The findings are not a source of truth: the agent checks each one for correctness and soundness against the code and the specification. Each correct finding passes a **cost/benefit screen**: a fix whose cost is too high for its benefit is not applied but logged. **Security findings** are judged with extra care, since their severity may be overstated or understated: when the agent cannot settle whether a risk is acceptable, it asks the user. The agent records the outcome in one comment. It starts with the outcome lines in [§4.1](#41-review-outcomes), then records each teammate's findings that were applied, rejected (with the reason) or logged without a fix.
 
@@ -109,6 +109,7 @@ Agents work through kankan: each step below is one the agent tells kankan about,
 | giving the card back | all | the card stays where it is; the instance is released |
 | a question card | analysis | the card is classified as a question ([workflow §6.1](workflow_spec_functional.md#61-classification)) |
 | analysis files | analysis | the submitted files are attached. The card waits at any applicable approval gate, then completes analysis once all selected files are ready ([workflow §6.2](workflow_spec_functional.md#62-acceptance)) |
+| a checked plan | implementation, task cards with a plan, first time only | the plan is attached again; the card waits for `Revised plan accepted` unless its approval is automatic ([workflow §6.5](workflow_spec_functional.md#65-implementation-and-the-implementer-label)) |
 | an answer | implementation, question cards | the answer is posted; the instance waits for the user |
 | a handoff | implementation, question cards | the summary is posted; the card goes to the bottom of `Analysis` as a task |
 | done | implementation, task and merge-request cards | the card goes to `Review` (or `Integration` with `skip review phase`) |
@@ -132,7 +133,7 @@ The user can attach files and links to a card (screenshots, mock-ups, logs, docu
 | File | uploaded to Trello | downloaded by kankan for the agent |
 | Link | any other URL | passed as a URL; kankan does not fetch it |
 
-Only attachments added by board members, and the files kankan attached itself (specifications, plans, reviews), reach the agents; the others are ignored. A file larger than `attachment_max_bytes` (default 25 MiB) is not downloaded, and the agent is told so. A failed download is retried the next time the agent reads its task; an agent that needs a file that keeps failing asks the user. kankan downloads each file once, outside every worktree, for all the agents of the project; it deletes the local copies of removed attachments, and a card's copies when the card reaches `Done` or leaves the workflow. The agent reads text files and looks at images, and may fetch links.
+Only attachments added by board members, and the files kankan attached itself (specifications, plans, reviews), reach the agents; the others are ignored. A file larger than a configurable size (25 MiB by default, [ops §2.5](workflowops_spec_functional.md#25-workflow-customization)) is not downloaded, and the agent is told so. A failed download is retried the next time the agent reads its task; an agent that needs a file that keeps failing asks the user. kankan downloads each file once, outside every worktree, for all the agents of the project; it deletes the local copies of removed attachments, and a card's copies when the card reaches `Done` or leaves the workflow. The agent reads text files and looks at images, and may fetch links.
 
 ## 7. `kankan.tune`: overriding and extending skills
 
@@ -141,6 +142,10 @@ Only attachments added by board members, and the files kankan attached itself (s
 ```
 kankan.tune/
   readme.md
+  .gitignore           (lists config.local.properties)
+  config.properties    (workflow defaults and settings, committed)
+  config.local.properties (this clone's overrides, not committed)
+  agents.json          (optional: the project's adapter override)
   skills-override/
     readme.md
     kankan-workflow/readme.md
@@ -159,15 +164,17 @@ kankan.tune/
 - Only folders named after a kankan skill count; other folders are reported by `doctor` and ignored. A `SKILL.md` keeps the skill's front matter (`name`, `description`) for an override; an extension's front matter, if any, is dropped. Other files in a skill folder (scripts, references) are available to the agent next to the effective skill. `readme.md` files are never part of a skill.
 - **The readme files** say what goes where: the top one explains the two folders and that an override replaces while an extension appends; each folder's readme names its skill, what that skill covers, and the file name to create (`SKILL.md`).
 
-**Creation.** `kankan init` and `kankan doctor` create the folder structure with every `readme.md` when they are missing, and never change a file the user wrote; `doctor`, asked only to report, reports missing ones. The user commits the folder.
+Files of the folder that are not about skills: `config.properties` and `config.local.properties`, the repository's and the clone's customization of kankan, its workflow defaults and every setting the user may edit ([ops §2.5](workflowops_spec_functional.md#25-workflow-customization)), with the `.gitignore` that keeps the local one out of Git; and `agents.json`, the project's override of the harness adapters ([agents §2](workflowagents_spec_functional.md#2-harnesses-and-adapters)), which the user creates when needed.
 
-**When it applies.** The folder is read from the working tree of the main checkout (the clone bound to the board) at the start of every task, so an edit applies from the next task; an agent already working keeps the skills it read. Each task's claim comment says when the effective skills of the phase are overridden or extended. `kankan skill show <skill>` prints the effective text.
+**Creation.** `kankan init` and `kankan doctor` create the folder structure with every `readme.md` when they are missing, and never change a file the user wrote, except that `init` writes the keys of `config.properties` it asks about, and `init` and `doctor` keep both properties files documented, never changing a value the user set ([ops §2.5](workflowops_spec_functional.md#25-workflow-customization)); `doctor`, asked only to report, reports missing ones. The user commits the folder.
+
+**When it applies.** The folder is read from the working tree of the main checkout (the clone bound to the board) at the start of every task, so an edit applies from the next task (the settings of `config.properties` follow [ops §2.5](workflowops_spec_functional.md#25-workflow-customization)); an agent already working keeps the skills it read. Each task's claim comment says when the effective skills of the phase are overridden or extended. `kankan skill show <skill>` prints the effective text.
 
 **Errors.** An unreadable or empty `SKILL.md` is ignored with a warning in `kankan status` and `doctor`; the default (or the override, for an empty extension) applies. An override does not change the kankan protocol: an agent following an override that skips a step still meets kankan's checks (for example a card not declared done while the worktree has uncommitted changes).
 
 ## 8. The user manual
 
-The user manual gains an advanced section "Customising the agents' skills" that explains: the six skills and what each covers; the `kankan.tune` folder and its two subfolders; how to override a skill (copy the default printed by `kankan skill show` into `skills-override/<skill>/SKILL.md` and edit it); how to extend one (write only the additions in `skills-extend/<skill>/SKILL.md`); that changes apply from the next task once saved in the main checkout; that the protocol (the steps kankan requires of the agents and the never rules) is enforced by kankan whatever the skills say; and how card instructions ([workflow §11](workflow_spec_functional.md#11-card-instructions)) differ (one card, how to work) from skill customisations (every card of the repository).
+The user manual gains an advanced section "Customising the agents' skills" that explains: the six skills and what each covers; the `kankan.tune` folder, its two subfolders and its `config.properties` and `config.local.properties` (workflow defaults and settings, committed or for this clone only, with a pointer to the configuration reference) and `agents.json` files; how to override a skill (copy the default printed by `kankan skill show` into `skills-override/<skill>/SKILL.md` and edit it); how to extend one (write only the additions in `skills-extend/<skill>/SKILL.md`); that changes apply from the next task once saved in the main checkout; that the protocol (the steps kankan requires of the agents and the never rules) is enforced by kankan whatever the skills say; and how card instructions ([workflow §11](workflow_spec_functional.md#11-card-instructions)) differ (one card, how to work) from skill customisations (every card of the repository).
 
 ## 9. Acceptance tests
 

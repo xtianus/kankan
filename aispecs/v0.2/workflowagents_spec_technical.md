@@ -13,7 +13,12 @@
 
 ## From functional §4.5
 
-kankan checks it with a tiny one-shot request to that harness (about 2,500–2,800 tokens), run in an empty temporary directory with every option that keeps instruction files, memory, tools, plugins and settings out of it.
+kankan checks it with a tiny one-shot request to that harness (about 2,300–2,800 tokens), run in an empty temporary directory with every option that keeps skills, instruction files, memory, tools, plugins and settings out of it.
+
+The request is the adapter's `model_check` argument template, so its options can be changed by an override without a kankan release. The shipped templates are:
+
+- Claude Code: `claude -p --no-session-persistence --model <model> --effort <effort> --setting-sources "" --settings '{"autoMemoryEnabled":false}' --tools "" --strict-mcp-config --disable-slash-commands --exclude-dynamic-system-prompt-sections "Reply OK"`; `--disable-slash-commands` keeps skills out (about 2,800 tokens);
+- Codex: `codex exec --ephemeral --skip-git-repo-check -c skills.bundled.enabled=false --model <model> -c model_reasoning_effort="<effort>" "Reply OK"`, with `CODEX_HOME` pointing to a temporary directory holding only a symlink to `auth.json`, so the user's `AGENTS.md` and skills are not found. Without `-c skills.bundled.enabled=false`, Codex copies its bundled skills (`imagegen`, `openai-docs`, `skill-creator`, `skill-installer`, …) into `CODEX_HOME/skills/.system/` and puts them in the request's context; with it, no `skills` directory is created and the request takes about 2,300 tokens instead of 2,900 (measured with codex-cli 0.174.0).
 
 
 ## From functional §5.3
@@ -26,6 +31,25 @@ kankan checks it with a tiny one-shot request to that harness (about 2,500–2,8
 Each instance runs as a chain inside its tmux session: a **supervisor** that restarts the **launcher** if it dies, and the launcher, which starts the agent, observes its screen and drives its tasks. `kankan supervisor` and `kankan launcher` are internal commands hidden from help.
 
 | A command started before a recovery | Refused with `not_owner`. |
+
+
+## tmux session names (functional §5.1 and §5.5)
+
+**Prefix.** Every tmux session kankan creates starts with the prefix in the setting `session_prefix` of `kankan.tune/config.properties` (default `kk-`). The value ends with `-`, and the characters before it are letters, digits or `_`, at least one; `doctor` and every command that reads the configuration refuse another value with `config_error`. kankan derives the **hidden prefix** from it by putting `x` before the final `-`: `kk-` gives `kkx-`, `ai-` gives `aix-`.
+
+**Which prefix.** Only sessions whose pane runs an agent instance use the prefix; every other session kankan creates uses the hidden prefix, so that `airesumer.sh`, which acts on the sessions whose name starts with `ai-` or `kk-` and whose pane has an agent among its descendants, never writes to a session kankan drives in another way:
+
+| Session | Name |
+|---|---|
+| Agent instance | `<prefix><project>-<instance>` (e.g. `kk-myapp-impl-claude-2`) |
+| Instance starting, before its launcher renames the session | `<hidden><project>-<instance>-starting-<hex>` |
+| Login attempt | `<hidden><project>-login-<harness>` |
+| Login probe | `<hidden><project>-probe-<harness>` |
+| `kankan resolve` | `<hidden><project>-resolve-<shortLink>` |
+
+`<project>` is the configured project name and every part is sanitized as in [functional §5.1](workflowagents_spec_functional.md#51-instances-names-and-worktrees). The launcher renames its starting session to the instance's name before it starts the agent, so an agent never runs in a session under the hidden prefix. The probe runs a real agent, so it must not be visible to `airesumer.sh`: the hidden prefix is what keeps it out. Because the hidden prefix is the prefix with one more character before the `-`, a name under it never starts with the prefix itself.
+
+**Finding sessions.** kankan never recognizes its sessions by name. Each session gets the tmux option `@kankan_repo` set to the clone's path when it is created, and `stop`, `status`, `destroy` and recovery find the project's sessions by that option. Changing `session_prefix` therefore loses no session: the running ones keep their names until they end, and an instance gets the new name at its next start. Two instances of the same project can never have the same name, whatever the prefix. If a session with the wanted name exists and belongs to another clone or to nobody, the launcher stops with `config_error` naming the session and its owner and suggesting `project_name`.
 
 
 ## From functional §5.6

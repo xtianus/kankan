@@ -8,7 +8,7 @@
 
 Run once in the project clone (kankan extracts the board's short link from the URL). Under the project lock it:
 
-8. writes the project configuration and `git config kankan.integrationBranch`;
+8. writes the project configuration and `git config kankan.integrationBranch` (the `test_command` and `doc_globs` answers go to `kankan.tune/config.properties`, [functional §2.5](workflowops_spec_functional.md#25-workflow-customization));
 9. installs the `pre-push` hook that refuses pushing `refs/agent-*` and pushing to the default integration branch or to an `integration:` branch kankan created except from `integrate`;
 
 `init` is idempotent. `init --reauth` repeats only the credential acquisition.
@@ -18,6 +18,47 @@ Run once in the project clone (kankan extracts the board's short link from the U
 
 when the `registry-id` does not match, commands answer `config_error` and instances stop
 
+
+## Settings (functional §2.5)
+
+**Files and resolution.** `kankan.tune/config.properties` (committed) and `kankan.tune/config.local.properties` (ignored through a committed `kankan.tune/.gitignore` listing it, created by `init` and `doctor`) share the keys below. A key is resolved from the local file, then the committed file, then the default in the table. Each non-comment line is `key=value`, the value being everything after the first `=` with surrounding spaces removed; `#` starts a comment line; a key set twice in one file is reported by `doctor` and the last line wins. Booleans are `yes` or `no`; durations are whole numbers in the unit the key names; lists are comma-separated, spaces around items removed.
+
+**Layout (sshd-like).** Keys are grouped in sections, in the order of the table, each opened by a comment line `# === <Section> ===`. Each key has a comment line describing it (ending with `(usually set in config.local.properties)` for the keys marked local), then a comment line with the full default setting (`#test_timeout=1800`), then, only when the key is set in that file, its value line. `init` and `doctor` create both files with every key commented out and keep them complete: they add the description and default lines of a key a newer kankan introduced, in its section, and rewrite a default line whose default changed; they never change or move a value line or a line the user wrote. `doctor`, asked only to report, reports missing lines and a local file that Git does not ignore. When `init` saves an answer, it writes the value line right after the key's default line, replacing the one already there.
+
+**Reading.** kankan reads both files from the working tree of the main checkout each time it needs a value, never from an agent's worktree or a branch, so a saved edit applies without a commit and an agent's edit applies only once merged there. Agents never read the files: `kankan task` gives them the values they need (such as `doc_globs`). A value is used from kankan's next read: the next task for task values (`test_command`, `test_timeout`, `doc_globs`, `spec_dir`, `plan_dir`), the next poll for the poll settings, the next session started for `session_prefix` (running sessions keep their names). A workflow default is read when a card is normalized and, for a card without the item, when the option is evaluated ([workflow technical](workflow_spec_technical.md)); cards already normalized keep their ticks.
+
+**Invalid values.** A value outside the stated values, or an unknown key, is reported by `doctor` and `status`; an invalid value takes the default (`no` for a workflow default) and an unknown key is ignored, except an invalid `session_prefix`, which commands refuse with `config_error`.
+
+| Section | Key | Values | Default | Local |
+| --- | --- | --- | --- | --- |
+| Workflow | `workflow.<item>`, one per fixed-name `Workflow` item (workflow functional §4.3), spaces as `-` | `yes`, `no` | `no` | |
+| Tests | `test_command` | shell command, run by `sh -c` in the worktree; empty: no tests | empty | |
+| Tests | `test_timeout` | seconds, ≥ 1 | `1800` | |
+| Documents | `doc_globs` | Git pathspec globs | `*.md`, `*.txt`, `*.doc`, `*.docx`, `*.pdf`, `docs/**`, `aispecs/**`, `aiplans/**`, `aiknowledge/**` | |
+| Documents | `spec_dir` | path relative to the repository root | `aispecs` | |
+| Documents | `plan_dir` | path relative to the repository root | `aiplans` | |
+| Integration | `push_main` | `yes`, `no` | `no` | yes |
+| Integration | `main_moved_retries` | count, ≥ 1 | `5` | |
+| Agents | `session_prefix` | letters, digits or `_`, then `-` (agents technical, Prefix) | `kk-` | yes |
+| Agents | `idle_ready_minutes` | minutes, ≥ 1: the inactivity time | `10` | |
+| Agents | `idle_exit_minutes` | minutes, ≥ 1, or empty: never | empty | yes |
+| Agents | `screen_blocked_minutes` | minutes, ≥ 1 | `3` | yes |
+| Agents | `ready_settle_seconds` | seconds, ≥ 0 | `10` | yes |
+| Agents | `harness_ready_seconds` | seconds, ≥ 1 | `30` | yes |
+| Agents | `write_quiet_seconds` | seconds, ≥ 0: typing pause in an attached pane before kankan writes | `20` | yes |
+| Agents | `tail_lines` | count, ≥ 5: screen lines read to tell an agent's state | `30` | yes |
+| Agents | `teamreview_timeout_minutes` | minutes, ≥ 1 | `15` | |
+| Login | `login_poll_minutes` | minutes, ≥ 1 | `2` | yes |
+| Login | `login_attempt_minutes` | minutes, ≥ 1 | `15` | yes |
+| Login | `login_probe_seconds` | seconds, ≥ 1 | `20` | yes |
+| Board polling | `poll_seconds` | seconds, ≥ 5 | `60` | yes |
+| Board polling | `wait_poll_seconds` | seconds, ≥ 5 | `20` | yes |
+| Board polling | `settings_poll_seconds` | seconds, ≥ 5 | `20` | yes |
+| Board polling | `trello_timeout` | seconds, decimal, > 0 | `5.0` | yes |
+| Alerts | `alert_min_interval_minutes` | minutes, ≥ 0; `0` posts every occurrence | `5` | yes |
+| Attachments | `attachment_max_bytes` | bytes, ≥ 0 | `26214400` | |
+
+`init` writes `test_command` and `doc_globs`, and the `workflow.*` keys it asks about, in `config.properties`. `migrate` carries these keys over from a version-1 `config.json` under the same names; `seat_cap`, `qa_poll_seconds`, `qa_prefix_warm`, `qa_prefix_cold`, `list_prefix`, `user_branch`, `integration_branch`, `project_name` and `worktree_root` are not settings of version 2 and are dropped (the branches stay in the project configuration).
 
 ## From functional §3
 
@@ -70,7 +111,7 @@ Every kankan process of a project needs board data: the dispatcher at every poll
 
 ### 7. `kankan destroy [--confirm <phrase>]…`
 
-In the clone: the instances' and `blocked-…` worktrees, the `refs/agent-*` refs, kankan's project state (configuration, records, audit log, attachments, board cache, stop record, the project's `agents.json` override) except its empty lock files, kankan's own `pre-push` hook (only the exact hook kankan installs, in this repository's own hooks folder), `git config kankan.integrationBranch` and kankan's `info/exclude` block are **removed**.
+In the clone: the instances' and `blocked-…` worktrees, the `refs/agent-*` refs, kankan's project state (configuration, records, audit log, attachments, board cache, stop record) except its empty lock files, kankan's own `pre-push` hook (only the exact hook kankan installs, in this repository's own hooks folder), `git config kankan.integrationBranch` and kankan's `info/exclude` block are **removed**.
 
 Without a terminal, every needed phrase must be given with `--confirm`, quoted as one argument; there is no `--yes`. Arguments `destroy` cannot parse give `usage_error` with a message that never repeats them.
 

@@ -26,9 +26,11 @@ A queued card has no prefix. The prefix displays kankan's record of the holder, 
 
 ## Card-specific workflow (functional §4.3, §5.1 and §6.2)
 
-Read option names and tick states from the card's `Workflow` checklist. Normalization uses the effective phase settings to generate agent selector names and adds missing items without rewriting existing ticks. Evaluate route and claim options against the same card state used for eligibility. Agent selectors filter the phase's eligible types before normal dispatch preferences, including the review harness preference. The implementation label remains a separate eligibility filter.
+Read option names and tick states from the card's `Workflow` checklist. Normalization uses the effective phase settings to generate agent selector names and adds missing items without rewriting existing ticks, ticking a new fixed-name item when its `workflow.<item with spaces as ->` key in `kankan.tune/config.properties` (read from the main checkout's working tree at that poll) is `yes` ([ops §2.5](workflowops_spec_functional.md#25-workflow-customization)). An item absent from the card's checklist takes the value of the same key, read when the option is evaluated; an absent key, an absent file or an invalid value is `no`. Evaluate route and claim options against the same card state used for eligibility. Agent selectors filter the phase's eligible types before normal dispatch preferences, including the review harness preference. The implementation label remains a separate eligibility filter.
 
 Record the current analysis step and the artifact, if any, awaiting approval alongside card progress. On attach, check the corresponding item in `User Commands` before entering `waitinguser`. If it is already ticked, continue directly. Deliver comments and the matching tick through the existing waiting-user path. Repeated handover of the current file replaces its attachment. On resume, pick up the recorded step and retain completed approvals. Evaluate an artifact's workflow options when its step starts and keep those options while handling revisions or waiting for approval.
+
+The revised-plan approval of implementation ([functional §6.5](workflow_spec_functional.md#65-implementation-and-the-implementer-label)) uses the same mechanism: card progress records whether the card's first implementation has handed its checked plan over and whether `Revised plan accepted` was given. On `kankan done --plan <path>` in implementation, kankan replaces the plan's attachment, re-reads the affected files and, unless `automatically approve implementation plan in implementation` applies, adds the unticked `Revised plan accepted` item, comments and enters `waitinguser`. A card whose progress records the plan as handed over (a return from `Review`, `Integration` or `Blocked`) skips the step; implementation `done` is refused with `needs_action` while the step is pending on a card with a plan.
 
 ## From functional §6.1
 
@@ -81,7 +83,7 @@ takes it up again from the comment thread, which `kankan task` returns whole.
 5. On `main_moved` the integrator repeats from step 1; beyond a configurable number of attempts the card gets `Error`.
 6. **`kankan done`** moves the card to the top of `Done`.
 
-**Documentation-only changes.** When every file changed by the card branch against the integration branch matches the project's `doc_globs` (default `*.md`, `docs/**`, `aispecs/**`, `aiplans/**`), `verify` is not required and `integrate` accepts the hash without it; the merge's `Kankan-Tested` trailer says `docs-only`.
+**Documentation-only changes.** When every file changed by the card branch against the integration branch matches the project's `doc_globs` (default `*.md`, `*.txt`, `*.doc`, `*.docx`, `*.pdf`, `docs/**`, `aispecs/**`, `aiplans/**`, `aiknowledge/**`), `verify` is not required and `integrate` accepts the hash without it; the merge's `Kankan-Tested` trailer says `docs-only`.
 
 **Verification policy.** Classify the synchronized diff against the target integration branch, with documentation-only taking precedence over either test skip and `skip all tests` taking precedence over the full-suite skip. Re-evaluate the card's workflow from fresh board state in `verify` and before `integrate`. If the effective policy changed since the integrator read it, return `needs_action` and ask the integrator to refresh the task and repeat the applicable test steps. For a full policy and a configured command, require a successful verification for the exact submitted tip. On all paths preserve the same ownership, tip, synchronization and clean-worktree checks.
 
@@ -103,7 +105,7 @@ When the integrator (or an implementer merging a merge request) cannot resolve a
 
 Without a merge in progress, `block` needs a clean worktree and moves the card to `Blocked`. The card's committed work and the card's integration branch are never touched; the card keeps its integration branch, so whatever happens after the block (`resolve --done`, a move by the user) returns it to that branch's flow.
 
-**`kankan resolve <shortLink>`** prints the files still in conflict, the steps (edit, `git add`, `git commit`) and how to finish, then opens a tmux session `kankan-resolve-<project>-<shortLink>` in the blocked worktree. **`kankan resolve <shortLink> --done`** checks that the merge is complete and the worktree clean (otherwise it repeats the instructions), removes the blocked worktree and moves the card to the bottom of `Integration`.
+**`kankan resolve <shortLink>`** prints the files still in conflict, the steps (edit, `git add`, `git commit`) and how to finish, then opens a tmux session `<hidden><project>-resolve-<shortLink>` ([agents, tmux session names](workflowagents_spec_technical.md#tmux-session-names-functional-51-and-55)) in the blocked worktree. **`kankan resolve <shortLink> --done`** checks that the merge is complete and the worktree clean (otherwise it repeats the instructions), removes the blocked worktree and moves the card to the bottom of `Integration`.
 
 
 ## From functional §9.6
@@ -164,6 +166,15 @@ kankan merges the default integration branch into `<branch>` with a `--no-ff` me
 - **Resuming with a dirty worktree** (the previous agent died): `kankan task` lists the files and the agent evaluates them.
 
 
+## From functional §11.2
+
+**Agent heading line.** A line made of, in order: up to three spaces; one to six `#`; optional spaces or tabs; the word `agent`; a colon, spaces or tabs, or both; the target; optional closing hashes. Case never matters anywhere in the line, and extra spaces and tabs between words are ignored. So `## agent: review`, `##agent:review`, `##agent: review`, `## AGENT: Review`, `## agent review` and `##agent review` are the same heading. A line without a space after its hashes (`##agent: review`) is not a heading for Trello, which shows it as plain text, but it is an agent heading for kankan. The word `agent` must be followed by a colon, a space or a tab, or end the line: `## Agents` and `## Agentic tools` are ordinary text, but `## Agent notes` is an agent heading with the invalid target `notes`, and `## agent` alone is an agent heading with no target ([functional §11.4](workflow_spec_functional.md#114-errors)). The same rule finds the heading candidates of §11.3.
+
+**Phase and harness targets.** The phase and the harness are separated by a hyphen, by spaces or tabs, or by a hyphen with any number of spaces or tabs on either side: `impl claude`, `impl  claude`, `impl-claude`, `impl - claude` and `impl -claude` are the same target. A target is read as phase and harness when its first word is a phase name (`implementation` included) and as a type target when it is a harness name; phase and harness names never collide.
+
+**Type targets.** kankan splits the compact model name of a type target (`gptsol`, `gpt61`, `opus55`) with the names the adapter uses for the harness's models: the family is the longest family name the text starts with, then come the version digits if any, then the variant if any, which must be a variant the adapter knows for that family. The target matches a type when harness and family are equal and each part it gives (version, variant, effort) is equal; a part it leaves out matches any value, including a model with no variant. A target that does not split this way, or matches no type the adapter offers for the harness, is invalid.
+
+
 ## From functional §11.3
 
 `kankan task --json` returns `desc`, the specification only; `card_instructions`, the sections that reach the instance, each with its heading line, separated by a blank line, or `null`; and `card_instructions_error`, `null` or the problems when the headings are invalid. The description is read at every `task` call. When a description edited during the task has invalid headings, `task` does not fail: it returns as `desc` the text before the first heading candidate, `card_instructions: null` and the problem; the agent goes on and notes the problem with `kankan note`.
@@ -171,7 +182,7 @@ kankan merges the default integration branch into `<branch>` with a `--no-ff` me
 
 ## From functional §11.6
 
-never over the kankan protocol (the commands and their order, the statuses, the rules on what never to do), and never change the specification. Among the sections an agent gets, the more specific prevails: *P*-*H*, then *T*, then *H*, then *P*, then `all`. When following them would break the protocol, the agent follows the protocol and records the conflict with `kankan note`;
+never over the kankan protocol (the commands and their order, the statuses, the rules on what never to do), and never change the specification. Among the sections an agent gets, the more specific prevails: *P* *H*, then type targets (the one naming more of version, variant and effort first, the later in the description at a tie), then *H*, then *P*, then `all`. When following them would break the protocol, the agent follows the protocol and records the conflict with `kankan note`;
 
 
 ## From functional §12
