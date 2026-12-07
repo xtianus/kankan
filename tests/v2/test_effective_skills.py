@@ -211,12 +211,14 @@ def test_materialize_copies_companion_files_extension_wins_excludes_readme(main,
         "SKILL.md", "references/guide.md", "references/only-override.md", "scripts/check.sh", "scripts/more.sh"]
 
 
-def test_materialize_takes_companions_only_from_folders_that_apply(main, gcd):
-    put(main, OVERRIDE, "")  # ignored: its companion files are not part of the skill
-    put(main, f"kankan.tune/skills-override/{REVIEW}/references/stray.md", "stray")
-    put(main, f"kankan.tune/skills-extend/{REVIEW}/references/no-skill-file.md", "stray")
+def test_materialize_copies_companions_whether_or_not_the_skill_file_applies(main, gcd):
+    put(main, OVERRIDE, "")  # ignored with a warning, yet the folder's scripts and references stay available
+    put(main, f"kankan.tune/skills-override/{REVIEW}/references/from-override.md", "kept")
+    put(main, f"kankan.tune/skills-extend/{REVIEW}/references/from-extension.md", "kept too")  # no SKILL.md at all
     folder = tune.materialize(gcd, REVIEW)
-    assert [path.name for path in folder.rglob("*") if path.is_file()] == ["SKILL.md"]
+    assert (folder / "SKILL.md").read_text() == shipped()
+    assert sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()) == [
+        "SKILL.md", "references/from-extension.md", "references/from-override.md"]
 
 
 def test_materialize_refreshes_when_a_source_changes_and_only_then(main, gcd, monkeypatch, tmp_path):

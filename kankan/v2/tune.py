@@ -662,8 +662,7 @@ def _skill_signature(main_checkout: Path, skill: str) -> list[list[Any]]:
 def materialize(gcd: str | Path, skill: str, main_checkout: str | Path | None = None) -> Path:
     """Make the effective ``skill`` of the project of ``gcd`` (its git common directory) available as the folder
     ``<gcd>/kankan/skills/<skill>/``: the effective ``SKILL.md`` and, copied, the other files of the override and the
-    extension folders that apply (the extension's winning a name clash), so scripts and references sit next to the
-    skill (skills technical §3.2). Under the lock ``<gcd>/kankan/skills.lock``, the folder is built beside the final one
+    extension folders (the extension's winning a name clash), so scripts and references sit next to the skill (skills technical §3.2). Under the lock ``<gcd>/kankan/skills.lock``, the folder is built beside the final one
     and replaced by renames; it is rebuilt only when a source file changed (modification time or size), appeared or
     disappeared, or kankan was upgraded. ``main_checkout`` defaults to the parent of ``gcd``."""
     _check_skill(skill)
@@ -687,9 +686,9 @@ def materialize(gcd: str | Path, skill: str, main_checkout: str | Path | None = 
         old = skills / f".old-{skill}-{os.getpid()}"
         try:
             os.chmod(building, 0o755)
-            for source in result.sources:  # the override first: the extension's files win a name clash
-                folder = (main / source).parent
-                for path in _companions(folder):
+            for kind in (OVERRIDE_DIR, EXTEND_DIR):  # the override first: the extension's files win a name clash
+                folder = main / TUNE_DIR / kind / skill
+                for path in _companions(folder) if folder.is_dir() else []:
                     destination = building / path.relative_to(folder)
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(path, destination)
