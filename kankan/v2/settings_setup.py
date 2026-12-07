@@ -211,3 +211,35 @@ def _sync_checklist(project: Project, card_id: str, checklist: Checklist, offere
                 if item.pos != pos:
                     project.trello.move_check_item(card_id, item.id, pos)
     return reports
+
+
+def ensure_alerts_card(project: Project, *, write: bool) -> Optional[str]:
+    """``init`` and ``doctor`` (agents F§10): create the `Alerts` card at the top of the `kankan` list or rewrite its
+    description; never moved. Two or more are left alone: the `kankan` list's evaluation reports the duplicate. With
+    ``write`` false, only report. None when nothing is due or the list is unavailable."""
+    from kankan import cardsections
+    list_id = project.cfg.lists.get("kankan")
+    if not list_id:
+        return None
+    read = project.board.settings_cards(list_id, LIVE)
+    if not read.list_available:
+        return None
+    cards = [card for card in read.cards if card.name == messages.ALERTS_TITLE and not card.closed]
+    if len(cards) > 1:
+        return None
+    if not cards:
+        if not write:
+            return messages.ALERTS_CARD_MISSING
+        created = project.trello._write_once(
+            lambda: project.trello.create_card(list_id, messages.ALERTS_TITLE, messages.ALERTS_DESC, pos="top"),
+            lambda: next((c for c in project.board.settings_cards(list_id, LIVE).cards
+                          if c.name == messages.ALERTS_TITLE and not c.closed), None))
+        from kankan.v2 import notify
+        notify.ensure_members(project, created.id)
+        return messages.ALERTS_CARD_CREATED
+    if cardsections.normalize_help(cards[0].desc) == cardsections.normalize_help(messages.ALERTS_DESC):
+        return None
+    if not write:
+        return messages.ALERTS_CARD_OUTDATED
+    project.trello.set_card_desc(cards[0].id, messages.ALERTS_DESC)
+    return messages.ALERTS_CARD_UPDATED

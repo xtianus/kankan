@@ -330,3 +330,96 @@ SETTINGS_EFFECTIVE = "{phase}: {harness} `{type}` ({origin})"
 SETTINGS_EFFECTIVE_NONE = "{phase}: {harness} none ({origin})"
 SETTINGS_NO_SEED = ("{phase}: no agent type of {harness} is configured or ticked; run `kankan up` naming one")
 SETTINGS_SEED_INVALID = "{phase}: the seed `{type}` of {harness} is not offered any more: {error}"
+
+# ---------------------------------------------------------------------- logged-out harnesses, the `Login` card (agents F§8, T§8)
+
+LOGIN_TITLE = "Login"
+LOGIN_OUT = ("kankan: {harness} is logged out on `{host}`; its agents wait and take no new card, the other harnesses go "
+             "on. Reply `{command}` to sign in from here.")
+LOGIN_LINK_CLAUDE = ("kankan: open this link and sign in with the account for {harness}: {url} If the page shows a code, "
+                     "reply here with `code: <the code>`. This attempt ends at {ends}.")
+LOGIN_LINK_DEVICE = ("kankan: open {url}, sign in with the account for {harness} and enter the code `{code}`. Nothing "
+                     "to reply here. The code expires at {ends}.")
+LOGIN_ATTEMPT_OK = "kankan: {harness} is logged in."
+LOGIN_ATTEMPT_FAILED = "kankan: {harness}'s login failed: `{line}`. Reply `login {harness}` to try again."
+LOGIN_ATTEMPT_EXPIRED = "kankan: the sign-in link of {harness} has expired. Reply `login {harness}` for a new one."
+LOGIN_NOT_ADMIN = "kankan: only board admins can sign in the agents."
+LOGIN_NO_ATTEMPT = "kankan: no sign-in waits for a code; reply `login <harness>` to start one."
+LOGIN_WHICH_HARNESS = "kankan: which harness? Reply with one of: {choices}."
+LOGIN_NOT_NEEDED = "kankan: {harness} {reason}; nothing to sign in."
+LOGIN_NOT_CONFIGURED = "is not a harness of this project"
+LOGIN_NOT_OUT = "is logged in"
+LOGIN_NO_COMMAND = "kankan: {harness} has no login command configured; sign in from a terminal of `{host}`."
+LOGIN_CODE_SENT = "kankan: code sent to the sign-in of {harness}."
+LOGIN_REFUSED_AGAIN = ("kankan: {harness} was logged out again within 5 minutes of its login, so its agents are not "
+                       "restarted by themselves. Reply `login {harness}` to sign in again, or `resume` to retry once "
+                       "with the current login.")
+LOGIN_RESUMED = "kankan: {harness} is logged in again; its agents resumed."
+LOGIN_EXPIRING = ("kankan: {harness}'s login on `{host}` expires in {left}. Reply `{command}` to renew it now; nothing "
+                  "waits until it expires.")
+LOGIN_DESC_OUT = ("{harness} is logged out on `{host}` since {since}: its agents wait and take no new card; the other "
+                  "harnesses go on.")
+LOGIN_DESC_BLOCKED = "{harness} was logged out again right after its login: reply `resume` to retry once."
+LOGIN_DESC_EXPIRING = "{harness}'s login on `{host}` expires in {left} (seen {seen}); nothing waits for it yet."
+LOGIN_DESC_WAITING = "Cards waiting:"
+LOGIN_DESC_NONE_WAITING = "No card waits."
+LOGIN_DESC_HOW = "How to sign in {harness}:"
+LOGIN_DESC_BOARD = ("- from the board: reply `{command}` on this card; kankan answers with a sign-in link (board admins "
+                    "only; whoever opens the link chooses the account, so on a board readable by people you do not "
+                    "trust, sign in from a terminal);")
+LOGIN_DESC_TERMINAL = "- in a terminal of `{host}`: `{login}`, or `/login` in an agent's session (`tmux attach -t {session}`)."
+LOGIN_DESC_TERMINAL_ALONE = "- in a terminal of `{host}`: `{login}`, or `/login` in an agent's session."
+LOGIN_DESC_END = "This card is maintained by kankan: it is archived after the login; edits to it are overwritten."
+LOGIN_CARD_ORPHAN = "a `Login` card is open with no logged-out harness and no login warning"
+LOGIN_CARD_ARCHIVED = "`Login` card archived: no harness is logged out"
+
+# ---------------------------------------------------------------------- the `Alerts` card (agents F§10, T§10)
+
+ALERTS_TITLE = "Alerts"
+ALERTS_DESC = ("kankan posts here the problems of its agents that do not belong to one card: a launcher that stops or "
+               "keeps failing, an agent refused because it runs a different kankan, agents that fail to start at "
+               "boot, an agent screen kankan does not recognize. Each comment is one alert and says what to do; a "
+               "problem that repeats keeps one comment with a counter (`+N since <time>`), and kankan keeps its latest "
+               "30 alerts.\n\n"
+               "Trello notifies the members of this card: leave it to stop receiving alerts, join it to receive them. "
+               "You may delete comments or archive the card: kankan creates a new one at the next alert. kankan does "
+               "not read replies here.\n\n"
+               "This card is maintained by `kankan doctor`: edits to it are overwritten, deleting it is safe.")
+ALERTS_CARD_CREATED = "Alerts card created"
+ALERTS_CARD_UPDATED = "Alerts card updated"
+ALERTS_CARD_MISSING = "Alerts card missing"
+ALERTS_CARD_OUTDATED = "Alerts card outdated"
+ALERT_FIRST_LINE = "kankan alert: {title}"
+ALERT_INSTANCE = " ({instance})"
+ALERT_REPEAT = " +{count} since {since} UTC"
+ALERT_FOOTER = "Host `{host}`, kankan {version}."
+ALERT_SUBJECT_INSTANCE = "the instance {instance}"
+ALERT_SUBJECT_DISPATCHER = "the dispatcher"
+ALERT_SUBJECT_NONE = "the agents of this project"
+ALERT_TITLES = {
+    "launcher_stopped": "Launcher stopped",
+    "launcher_failed": "Launcher failed",
+    "instance_given_up": "Instance given up",
+    "registry_lost": "Board binding lost",
+    "code_mismatch": "Different kankan",
+    "up_failed": "Start at boot failed",
+    "screen_unrecognized": "Agent screen not recognized",
+}
+ALERT_ACTIONS = {
+    "launcher_stopped": ("{subject} stays stopped until the problem is fixed and the agents are started again "
+                         "(`kankan up`)."),
+    "launcher_failed": "The supervisor restarts {subject}.",
+    "instance_given_up": ("{subject} stays stopped: read the audit log (`<git dir>/kankan/log.jsonl`) on the machine, "
+                          "then start the agents again (`kankan up`)."),
+    "registry_lost": ("{subject} stops after its current task. To bind this clone to the board again, run "
+                      "`kankan init` in it."),
+    "code_mismatch": ("Restart the agents so that they all run the same kankan: `kankan stop`, then `kankan start`, "
+                      "in the clone of {subject}."),
+    "up_failed": ("The agents of this project did not start. Run `kankan up` in a terminal of the machine to see the "
+                  "problem."),
+    "screen_unrecognized": ("{subject} takes no card while its agent shows this screen: answer it in the agent's "
+                            "session (`tmux attach -t <the instance's session>`); `kankan adapter check` shows how "
+                            "kankan classifies it."),
+}
+ALERT_GAVE_UP = "the launcher failed {count} times in {minutes} minutes (last exit code {code})"
+ALERT_UNEXPECTED = "unexpected error {kind}: {error}"

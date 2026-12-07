@@ -12,3 +12,9 @@ Design: [functional §30](../aispecs/spec_functional.md#30-alerts) and [technica
 - `boardsettings._prune` (10 comments per setting card) skips `kankan:alert-` markers; the alerts module prunes its own comments to 30.
 - `settings_setup.ensure` creates the `Instructions` card and then the `Alerts` card at the top (`Alerts` ends up first on a new board); nothing in the `kankan` list is moved afterwards.
 - Tests: `tests/test_alerts.py` (fake server with `nested_comments` = `serve`/`refuse`/`ignore`, `clock.now` patched for the 5-minute and 24-hour windows), `tests/test_alerts_points.py` (posting points with a stand-in launcher class, the supervisor's give-up, the code mismatch through `cli.main`, `up` with `sys.stdin` replaced). Under pytest stdin is not a TTY, so a failing `kankan up` in a test posts A6 (harmless without a `kankan` list).
+
+## Version 0.2
+
+- Code: `kankan/v2/alerts.py`, a copy of the version 1 module. Spec: agents functional §10, technical §10. `post(project, kind, text, *, instance=None)` names an instance, `dispatcher` or nothing; kinds `launcher_stopped`, `launcher_failed`, `instance_given_up`, `registry_lost`, `code_mismatch`, `up_failed` (never an instance), `screen_unrecognized`. `reset(project)` takes the project.
+- The card is on the `kankan` list (`cfg.lists["kankan"]`); the interval is the `alert_min_interval_minutes` setting. `settings_setup.ensure_alerts_card(project, write=...)` creates it (with members) or rewrites its description for `init` and `doctor`.
+- Alert comments keep the `kankan alert: <title>` first line (agents F§10), not the `kankan: ` prefix of the other comments.
