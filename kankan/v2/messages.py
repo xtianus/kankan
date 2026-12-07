@@ -453,8 +453,7 @@ SUMMARY_AUTO = "approved automatically"
 SUMMARY_AFFECTED = "- affected files: {files}"
 SUMMARY_NO_FILES = "none listed"
 SUMMARY_NOTHING = "- no specification or plan was selected"
-QUESTION_LABEL_REMOVED = ("kankan: the `question` label was removed: this card is now a task. Its analysis reads the "
-                          "conversation above.")
+QUESTION_LABEL_REMOVED = "kankan: the `question` label was removed; the card goes to analysis as a task."  # WT§11.6
 ILABEL_REPORT = ("kankan: this card is not started: its `integration:` labels are invalid: {problems}. Fix the labels; "
                  "kankan removes `Error` once they are valid.")
 

@@ -15,6 +15,7 @@ import socket
 import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Union
 
 from kankan import attachments, build, clock, faults, gitutil, procutil
@@ -26,8 +27,8 @@ from kankan.refstore import (INSTANCE_PREFIX, Create, Delete, Op, RefValue, Upda
 from kankan.tmux import Tmux
 from kankan.trello import Card, Snapshot
 from kankan.v2 import (alerts, boardsettings, build_cmd, cards, cardsections, cardsections_feedback, config,
-                       controlcards, dispatcherstate, ibranches, instances, instancestate, labels, login, messages,
-                       normalize, notify, prefix, tmux_names, unheld, workflow)
+                       controlcards, deps, dispatcherstate, ibranches, instances, instancestate, labels, login,
+                       messages, normalize, notify, prefix, tmux_names, unheld, workflow)
 from kankan.v2.model_catalog import AgentType, offered_types, parse_type
 from kankan.v2.workflow import Context, InstanceView
 
@@ -284,9 +285,12 @@ def next_claim(project: Project, records: Mapping[str, cards.Record]) -> int:
     return number
 
 
-def _fresh_context(project: Project, ctx: Context, fresh: Card) -> Context:
+def _fresh_context(project: Project, ctx: Context, fresh: Card,
+                   deps_of: Optional[Mapping[str, deps.DepStatus]] = None) -> Context:
     """The cycle's context with the live card, the records, overlaps and instances read again (agents T§6.4 step 1);
-    Trello-derived facts (members, comments, dependencies of other cards) are the cycle's."""
+    Trello-derived facts (members, comments, the dependency results of other cards) are the cycle's, and
+    ``deps_of`` gives the dependency results computed outside the project lock for the card in question. Nothing here
+    reads Trello: under the project lock only the live read of the card itself is made (workflow T§3.4)."""
     snapshot = replace(ctx.snapshot, cards={**ctx.snapshot.cards, fresh.id: fresh})
     records, oids = workflow.parse_records(cards.parse_records(project))
     cfg = project.cfg
@@ -298,7 +302,8 @@ def _fresh_context(project: Project, ctx: Context, fresh: Card) -> Context:
     fresh_ctx = replace(ctx, snapshot=snapshot, records=records, oids=oids,
                         overlaps=workflow.overlaps(project, snapshot, records, label_branch),
                         instances=instance_views(project, records, restarted=frozenset(
-                            view.name for view in ctx.instances if view.restarted)), _deps={})
+                            view.name for view in ctx.instances if view.restarted)),
+                        _deps={**ctx._deps, **dict(deps_of or {})})
     return fresh_ctx
 
 
@@ -310,12 +315,19 @@ def assign(project: Project, card: Card, phase: str, agent_type: AgentType, acto
     name; then one ref transaction verifying the dispatcher's lease, verifying the idle instance's ref or creating the
     new one (``session: null``), and creating or updating the record (``held=assigned``, ``claim_order`` for an
     unstarted task card in `Implementation`). A failed transaction is ``already_claimed``: None. Step 4 (the hint or
-    the start) is the caller's, outside the lock."""
+    the start) is the caller's, outside the lock.
+
+    The card's dependencies are read before the lock (a live read of the card, then of its linked cards not in the
+    snapshot); under the lock the card is read live again and, its links changed meanwhile, it is skipped."""
+    pre = project.board.card(card.id, LIVE)
+    if pre is None or pre.closed or pre.list_id != card.list_id:
+        return None
+    status = deps.dep_status(project, ctx.snapshot, pre, ctx.members)
     with project_lock(project.paths):
         fresh = project.board.card(card.id, LIVE)
-        if fresh is None or fresh.closed or fresh.list_id != card.list_id:
+        if fresh is None or fresh.closed or fresh.list_id != card.list_id or fresh.attachments != pre.attachments:
             return None
-        fresh_ctx = _fresh_context(project, ctx, fresh)
+        fresh_ctx = _fresh_context(project, ctx, fresh, {card.id: status})
         record = fresh_ctx.records.get(card.id)
         if record is not None and (record.stage != phase or record.target_list is not None):
             return None
@@ -746,14 +758,17 @@ def _implementer_labels(cycle: Cycle) -> None:
             current = cards.Record.from_blob(value.meta) if value is not None else None
             if fresh is None or fresh.list_id != impl or (current is not None and current.holder):
                 continue
+            if current is not None and value is not None and current.implementer_type is not None:
+                oid = project.refs.write_blob(current.evolve(implementer_type=None).to_dict())
+                if not project.refs.transaction([Verify(dispatcher_ref(), cycle.actor.ref_oid),
+                                                 Update(card_ref(card.id), oid, value.oid)]):
+                    # the record changed or this dispatcher was fenced: the label stays, the next cycle decides
+                    project.log("implementer_label_kept", card=card.id, reason="record_changed")
+                    continue
             ids = [label for label in fresh.label_ids if label in ctx.snapshot.labels
                    and ctx.snapshot.labels[label].name == labelled[0].name]
             for label in ids:
                 project.trello.remove_label(card.id, label)
-            if current is not None and value is not None and current.implementer_type is not None:
-                oid = project.refs.write_blob(current.evolve(implementer_type=None).to_dict())
-                project.refs.transaction([Verify(dispatcher_ref(), cycle.actor.ref_oid),
-                                          Update(card_ref(card.id), oid, value.oid)])
         project.log("implementer_label_removed", card=card.id, type=labelled[0].name)
         cycle.report.unheld.append((card.id, "implementer_label_removed"))
     cycle.refresh()
@@ -872,16 +887,18 @@ def _idle(cycle: Cycle) -> None:
             _request_stop(project, group[0].name, "idle_exit_minutes")
             cycle.report.stopped.append(group[0].name)
     for view in views:
-        if view.liveness in ("free", "dead") and not view.holds and remove_instance(project, view.name, cycle.tmux):
+        if view.liveness in ("free", "dead") and not view.holds \
+                and remove_instance(project, cycle.actor, view.name, cycle.tmux):
             cycle.report.removed.append(view.name)
 
 
-def remove_instance(project: Project, name: str, tmux: Optional[Tmux] = None) -> bool:
+def remove_instance(project: Project, actor: cards.DispatcherActor, name: str, tmux: Optional[Tmux] = None) -> bool:
     """Remove an instance whose launcher has exited and that holds no record (agents T§6.6): `free` or `dead`, no
     supervisor of it running (a crashed launcher being restarted keeps its instance), no recorded process alive, and
     no session of this clone for it (one still starting); checked under the project lock, the worktree removed
     outside it, then, checked again, its state files and process record, and the ref last (``Delete`` verifying its
-    value). Without ``tmux`` the session check is skipped (tests that start nothing)."""
+    value and the dispatcher's lease, agents T§6.1); the state file and process record are deleted only once that
+    transaction succeeded. Without ``tmux`` the session check is skipped (tests that start nothing)."""
     def removable() -> Optional[RefValue]:
         value = project.refs.read(instance_ref(name))
         if value is None or instances.held_records(project, name) or instances.liveness(project, name) not in (
@@ -901,10 +918,11 @@ def remove_instance(project: Project, name: str, tmux: Optional[Tmux] = None) ->
         value = removable()
         if value is None:
             return False
+        if not project.refs.transaction([Verify(dispatcher_ref(), actor.ref_oid), Delete(instance_ref(name), value.oid)]):
+            project.log("instance_removal_failed", instance=name, reason="lease_or_ref_changed")
+            return False
         for path in (instancestate._path(project.paths, name), instances.proc_path(project.paths, name)):
             path.unlink(missing_ok=True)
-        if not project.refs.transaction([Delete(instance_ref(name), value.oid)]):
-            return False
     project.log("instance_removed", instance=name)
     return True
 
@@ -977,13 +995,33 @@ def cycle(project: Project, actor: Optional[cards.DispatcherActor] = None, *, st
     return run.report
 
 
+def _log_without_project(cwd: Optional[str], err: KankanError) -> None:
+    """Log a start failure in the clone's audit log when the clone can still be found; best effort."""
+    try:
+        from kankan import auditlog
+        from kankan.v2.config import discover
+        auditlog.append(discover(Path(cwd or os.getcwd())), "dispatcher_error", status=err.status.value,
+                        error=err.message)
+    except Exception:  # noqa: BLE001 - nothing more can be said
+        pass
+
+
 def main(cwd: Optional[str] = None) -> int:
     """``kankan dispatcher`` (agents T§6.1): exit 0 at once when another dispatcher runs; otherwise hold
     ``dispatcher.lock`` and a new lease, and run a cycle every ``wait_poll_seconds`` until ``stop_requested``. A
     binding, board-version or list error stops it with ``FATAL_EXIT`` and alert A1 (A4 for a binding taken over);
     another failure posts A2 and lets the supervisor restart it."""
     from kankan.v2.project import Project
-    project = Project.open(cwd or os.getcwd())
+    try:
+        project = Project.open(cwd or os.getcwd())
+    except KankanError as err:
+        # a configuration of another version (BoardVersionError) or any other configuration problem at start: not
+        # restarted by the supervisor; without a project no alert can be posted, so the pane and the log say it
+        print(messages.DISPATCHER_STOPPED.format(status=err.status.value, error=err.message), flush=True)
+        _log_without_project(cwd, err)
+        if err.status in (Status.CONFIG_ERROR, Status.USAGE_ERROR):
+            return FATAL_EXIT
+        return 2
     fd = acquire_singleton(project.paths)
     if fd is None:
         project.log("dispatcher_already_running")

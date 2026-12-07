@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from kankan import gitutil
@@ -74,17 +75,39 @@ def summary(project: Project, record: Record, progress: analysis.Progress) -> st
     return messages.ANALYSIS_SUMMARY.format(lines="\n".join(lines) or messages.SUMMARY_NOTHING)
 
 
+@dataclass(frozen=True)
+class Dependencies:
+    """A card's dependency status computed outside the project lock (workflow T§3.4): from a live read of the card
+    and, for its linked cards, the cycle's snapshot (live reads only for links outside it). ``links`` are the card's
+    links at that read, which the step checks again under the lock on its live read of the card."""
+    links: tuple[str, ...]
+    status: deps.DepStatus
+
+    def still(self, fresh: Card) -> bool:
+        """The card's links are those the status was computed from."""
+        return tuple(fresh.attachments) == self.links
+
+
+def dependencies(project: Project, snapshot: Snapshot, card_id: str,
+                 members: Optional[set[str]] = None) -> Optional[Dependencies]:
+    """The card's dependencies, to call outside the project lock; None when the card is gone."""
+    card = project.board.card(card_id, LIVE)
+    if card is None:
+        return None
+    return Dependencies(tuple(card.attachments), deps.dep_status(project, snapshot, card, members))
+
+
 def complete_analysis(project: Project, actor: cards.Actor, card: Card, value: RefValue, record: Record,
-                      progress: analysis.Progress, *, members: Optional[set[str]] = None) -> bool:
-    """Complete the analysis (workflow T§7.5), the caller holding the project lock with ``card`` read live: the
-    summary (once per set of handed-over files), then, every dependency satisfied, the move to `Implementation`
-    bottom releasing the holder; otherwise the holder released and the card left in `Analysis` at step
-    ``complete``. True when the card moved."""
+                      progress: analysis.Progress, dependencies: Dependencies) -> bool:
+    """Complete the analysis (workflow T§7.5), the caller holding the project lock with ``card`` read live and
+    ``dependencies`` computed before the lock: the summary (once per set of handed-over files), then, every
+    dependency satisfied, the move to `Implementation` bottom releasing the holder; otherwise (or when the card's
+    links changed since ``dependencies`` was computed) the holder released and the card left in `Analysis` at step
+    ``complete``, where the dispatcher moves it once they are satisfied. True when the card moved."""
     progress = analysis.Progress.from_dict({**progress.to_dict(), "step": analysis.COMPLETE})
     digest = hashlib.sha1(repr(sorted((k, v.get("commit")) for k, v in progress.files.items())).encode()).hexdigest()
     project.trello.comment_once(card.id, summary(project, record, progress), f"summary-{card.id}-{digest[:12]}")
-    snapshot = project.board.snapshot(LIVE)
-    status = deps.dep_status(project, snapshot, card, members)
+    status = dependencies.status if dependencies.still(card) else deps.DepStatus(False)
     if status.ok:
         new = record.evolve(stage="impl", analysis=progress.to_dict(), **RELEASED)
         cards.transition(project, actor, card, value, new, None, "analysis-complete")
@@ -128,8 +151,13 @@ class Unheld:
                            ("approvals", self.approvals)):
             for card in step():
                 try:
+                    found = None
+                    if name in ("completions", "approvals"):  # Trello reads before the lock (workflow T§3.4)
+                        found = dependencies(self.project, self.snapshot, card.id, self.members)
+                        if found is None:
+                            continue
                     with project_lock(self.project.paths):
-                        what = getattr(self, f"_{name}")(card)
+                        what = getattr(self, f"_{name}")(card, found) if found else getattr(self, f"_{name}")(card)
                 except KankanError as err:
                     self.project.log("unheld_step_failed", step=name, card=card.id, status=err.status.value,
                                      error=err.message)
@@ -214,7 +242,9 @@ class Unheld:
                     for found in checklist.items:
                         if found.name.strip() == checklists.QUESTION_DONE:
                             project.trello.delete_check_item(checklist.id, found.id, card_id=card.id)
-            stage = "normalization" if cfg.normalization and "normalization" in cfg.lists else "analysis"
+            # workflow T§11.6: `Normalization` top when normalization is used and the list is open, else `Analysis`
+            norm = self.snapshot.lists.get(cfg.lists.get("normalization") or "")
+            stage = "normalization" if cfg.normalization and norm is not None and not norm.closed else "analysis"
             normalize.route_card(project, self.actor, fresh, value, record, stage,
                                  comment=messages.QUESTION_LABEL_REMOVED, kind="question-removed",
                                  changes={"kind": "task", "conversation": None, **RELEASED})
@@ -239,7 +269,7 @@ class Unheld:
                     found.append(card)
         return found
 
-    def _approvals(self, card: Card) -> Optional[str]:
+    def _approvals(self, card: Card, found: Dependencies) -> Optional[str]:
         """An unheld card waiting for an approval whose item is ticked: in `Analysis` the step advances (the analysis
         completing directly when no artifact is left); in `Implementation` the revised plan is approved. The tick is
         read again live: unticked meanwhile, nothing happens."""
@@ -258,7 +288,7 @@ class Unheld:
         artifact = progress.step[len("approve_"):]
         result = analysis.on_tick(progress, artifact, options(project, fresh))
         if isinstance(result, analysis.Complete):
-            moved = complete_analysis(project, self.actor, fresh, value, record, result.progress, members=self.members)
+            moved = complete_analysis(project, self.actor, fresh, value, record, result.progress, found)
             return "analysis_complete" + (" moved" if moved else "")
         if isinstance(result, analysis.Advance):
             _write(project, self.actor, value, record.evolve(analysis=result.progress.to_dict()))
@@ -270,16 +300,15 @@ class Unheld:
     def completions(self) -> list[Card]:
         return [card for card in self._cards("analysis")
                 if (record := self.records.get(card.id)) is not None and not record.holder
-                and record.stage == "analysis" and (record.analysis or {}).get("step") == analysis.COMPLETE
-                and deps.dep_status(self.project, self.snapshot, card, self.members).ok]
+                and record.stage == "analysis" and (record.analysis or {}).get("step") == analysis.COMPLETE]
 
-    def _completions(self, card: Card) -> Optional[str]:
+    def _completions(self, card: Card, found: Dependencies) -> Optional[str]:
         project = self.project
         fresh, value, record = _live(project, card.id)
         if fresh is None or value is None or record is None or record.holder or fresh.list_id != card.list_id \
                 or (record.analysis or {}).get("step") != analysis.COMPLETE:
             return None
-        if not deps.dep_status(project, project.board.snapshot(LIVE), fresh, self.members).ok:
+        if not (found.still(fresh) and found.status.ok):
             return None
         cards.transition(project, self.actor, fresh, value, record.evolve(stage="impl", **RELEASED), None,
                          "analysis-complete")

@@ -140,24 +140,29 @@ def resume_time(name: str) -> datetime | None:
 
 def gc_resume_labels(project: Project) -> list[str]:
     """Delete the ``Resume`` labels carried by no card or whose time is more than an hour past, unless a card outside
-    kankan's lists carries it (workflow T§4.2): the user may use it there. Returns the deleted label IDs."""
+    kankan's lists carries it (workflow T§4.2): the user may use it there. Returns the deleted label IDs.
+
+    The board is read before the project lock, which is held only for the deletions (workflow T§3.4)."""
     deleted = []
+    snap = project.board.snapshot(LIVE)
+    workflow_lists = set(project.cfg.lists.values())
+    used: set[str] = set()
+    kept: set[str] = set()
+    for card in snap.cards.values():
+        used.update(card.label_ids)
+        if card.list_id not in workflow_lists:
+            kept.update(card.label_ids)
+    now = clock.now()
+    doomed = []
+    for label in snap.labels.values():
+        when = resume_time(label.name)
+        if when is None or label.id in kept:
+            continue
+        if label.id not in used or now - when > timedelta(hours=1):
+            doomed.append(label)
     with project_lock(project.paths):
-        snap = project.board.snapshot(LIVE)
-        workflow_lists = set(project.cfg.lists.values())
-        used: set[str] = set()
-        kept: set[str] = set()
-        for card in snap.cards.values():
-            used.update(card.label_ids)
-            if card.list_id not in workflow_lists:
-                kept.update(card.label_ids)
-        now = clock.now()
-        for label in snap.labels.values():
-            when = resume_time(label.name)
-            if when is None or label.id in kept:
-                continue
-            if label.id not in used or now - when > timedelta(hours=1):
-                project.trello.delete_label(label.id)
-                deleted.append(label.id)
-                project.log("resume_label_deleted", label=label.name)
+        for label in doomed:
+            project.trello.delete_label(label.id)
+            deleted.append(label.id)
+            project.log("resume_label_deleted", label=label.name)
     return deleted

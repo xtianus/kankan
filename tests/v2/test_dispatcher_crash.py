@@ -274,3 +274,96 @@ def test_stop_requested_ends_the_dispatcher(project):
     from kankan.v2 import dispatcherstate
     dispatcherstate.update(project.paths, lambda state: setattr(state, "stop_requested", True))
     assert dispatcher.main(str(project.paths.repo)) == 0
+
+
+def test_schema_1_configuration_stops_the_dispatcher_with_fatal_exit(project, capsys):
+    """Review fix 1: `Project.open` refusing a configuration of another version is a fatal start error (exit 3,
+    not restarted), not an uncaught error the supervisor would restart."""
+    import json
+    path = project.paths.kankan_dir / "config.json"
+    data = json.loads(path.read_text())
+    data["schema"] = 1
+    path.write_text(json.dumps(data))
+    assert dispatcher.main(str(project.paths.repo)) == dispatcher.FATAL_EXIT
+    assert "config_error" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("version", ["1", "3", None])
+def test_board_of_another_version_stops_the_dispatcher_with_a1(project, fake, version):
+    from kankan.config import registry_block, write_registry_block
+    board = fake.state["boards"][project.cfg.board_id]
+    block = {**registry_block(board["desc"]), "board-version": version}
+    board["desc"] = write_registry_block(board["desc"], {k: v for k, v in block.items() if v is not None})
+    assert dispatcher.main(str(project.paths.repo)) == dispatcher.FATAL_EXIT
+    alerts = [card for card in fake.state["cards"].values() if card["name"] == "Alerts"]
+    assert alerts and any("version" in comment for comment in fake.card_comments(alerts[0]["id"]))
+
+
+def test_fenced_dispatcher_cannot_remove_an_instance(project):
+    """Review fix 3: the removal's transaction verifies the dispatcher's lease; a fenced dispatcher removes nothing
+    and leaves the instance's files."""
+    actor = dispatcher.occupy_lease(project)
+    instances.create(project, "impl-claude-1", CLAUDE)
+    instancestate.update_state(project.paths, "impl-claude-1", lambda state: setattr(state, "state", "idle"))
+    state_file = instancestate._path(project.paths, "impl-claude-1")
+    dispatcher.occupy_lease(project)  # a newer dispatcher
+    assert not dispatcher.remove_instance(project, actor, "impl-claude-1")
+    assert project.refs.read(instance_ref("impl-claude-1")) is not None and state_file.exists()
+
+
+def test_dependency_reads_happen_outside_the_project_lock(project, fake, monkeypatch):
+    """Review fix 2: assignment and the unheld steps read the board (snapshots, linked cards) only outside the
+    project lock; under it only the live read of the card in question."""
+    from kankan import config
+    from kankan.boardreader import BoardReader
+    from kankan.v2.cards import Record
+    lock = str(project.paths.kankan_dir / "project.lock")
+    under_lock = []
+    real_snapshot, real_card = BoardReader.snapshot, BoardReader.card
+    reading = {}
+
+    def snapshot(self, fresh):
+        if lock in config._LOCK_DEPTH:
+            under_lock.append("snapshot")
+        return real_snapshot(self, fresh)
+
+    def card(self, card_id, fresh):
+        if lock in config._LOCK_DEPTH and card_id != reading.get("card"):
+            under_lock.append(card_id)
+        return real_card(self, card_id, fresh)
+    monkeypatch.setattr(BoardReader, "snapshot", snapshot)
+    monkeypatch.setattr(BoardReader, "card", card)
+    other = fake.add_board("other")
+    foreign_list = fake.add_list(other["id"], "Elsewhere")
+    foreign = fake.add_card(foreign_list["id"], "Foreign")
+    done = fake.add_card(project.cfg.lists["done"], "Done dependency")
+    impl = fake.add_card(project.cfg.lists["impl"], "Impl task")
+    fake.add_attachment(impl["id"], done["url"])
+    complete = fake.add_card(project.cfg.lists["analysis"], "Complete")
+    fake.add_attachment(complete["id"], done["url"])
+    fake.add_attachment(complete["id"], foreign["url"])
+    store(project, Record(card=complete["id"], short=complete["shortLink"], stage="analysis",
+                          analysis={"step": "complete", "selected": {}, "files": {}}))
+    def own(fn):
+        def wrapped(project, card, *args, **kwargs):
+            reading["card"] = card.id
+            try:
+                return fn(project, card, *args, **kwargs)
+            finally:
+                reading.pop("card", None)
+        return wrapped
+    monkeypatch.setattr(dispatcher, "assign", own(dispatcher.assign))
+    from kankan.v2 import unheld
+    for method in ("_completions", "_approvals", "_question_analysis", "_question_impl"):
+        original = getattr(unheld.Unheld, method)
+
+        def bound(self, card, *args, _original=original):
+            reading["card"] = card.id
+            try:
+                return _original(self, card, *args)
+            finally:
+                reading.pop("card", None)
+        monkeypatch.setattr(unheld.Unheld, method, bound)
+    report = dispatcher.cycle(project, dispatcher.occupy_lease(project), start=Starts())
+    assert impl["id"] in {a.card for a in report.assignments}
+    assert under_lock == []

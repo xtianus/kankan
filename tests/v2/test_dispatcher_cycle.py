@@ -106,7 +106,7 @@ def test_question_label_removed_on_unheld_card_goes_back_as_task(project, fake):
     assert items(fake, raw["id"], checklists.USER_COMMANDS) == {}
     record = record_of(project, raw["id"])
     assert (record.kind, record.conversation, record.stage) == ("task", None, "normalization")
-    assert [c for c in fake.card_comments(raw["id"]) if "`question` label was removed" in c]
+    assert [c for c in fake.card_comments(raw["id"]) if "the card goes to analysis as a task" in c]
 
 
 def test_complete_card_moves_when_dependency_done(project, fake):
@@ -324,10 +324,38 @@ def test_exited_instance_kept_while_its_supervisor_or_session_runs(project, fake
     from kankan.v2 import instances
     instances.create(project, "impl-claude-1", CLAUDE)
     monkeypatch.setattr(instances, "supervisor_running", lambda project, name: True)
-    assert not dispatcher.remove_instance(project, "impl-claude-1")
+    actor = dispatcher.occupy_lease(project)
+    assert not dispatcher.remove_instance(project, actor, "impl-claude-1")
     monkeypatch.setattr(instances, "supervisor_running", lambda project, name: False)
     monkeypatch.setattr(dispatcher, "session_running", lambda project, name, tmux: True)
-    assert not dispatcher.remove_instance(project, "impl-claude-1", tmux=object())
+    assert not dispatcher.remove_instance(project, actor, "impl-claude-1", tmux=object())
     assert project.refs.read(instance_ref("impl-claude-1")) is not None
-    assert dispatcher.remove_instance(project, "impl-claude-1")
+    assert dispatcher.remove_instance(project, actor, "impl-claude-1")
     assert project.refs.read(instance_ref("impl-claude-1")) is None
+
+
+def test_question_label_removed_goes_to_analysis_when_normalization_list_closed(project, fake):
+    """Review fix 4 (WT§11.6): `Normalization` only when used and open; otherwise `Analysis` bottom."""
+    cfg = project.cfg
+    fake.state["lists"][cfg.lists["normalization"]]["closed"] = True
+    raw = fake.add_card(cfg.lists["impl"], "Question")
+    store(project, Record(card=raw["id"], short=raw["shortLink"], stage="impl", kind="question", conversation="c1"))
+    add_item(project, raw["id"], checklists.USER_COMMANDS, checklists.QUESTION_DONE)
+    report = run(project)
+    assert (raw["id"], "question_label_removed:analysis") in report.unheld
+    assert list_of(fake, raw["id"]) == cfg.lists["analysis"]
+    assert [c for c in fake.card_comments(raw["id"])
+            if "kankan: the `question` label was removed; the card goes to analysis as a task." in c]
+
+
+def test_question_label_removed_without_normalization(git_repo, fake_trello, monkeypatch):
+    project = bind_project_v2(git_repo, fake_trello, monkeypatch, normalization=False)
+    project.cfg.agents = {"phases": {phase: [{"type": CLAUDE, "max": 1}]
+                                     for phase in ("analysis", "impl", "review", "integration")}}
+    save_config(project.paths, project.cfg)
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    raw = fake_trello.add_card(project.cfg.lists["impl"], "Question")
+    store(project, Record(card=raw["id"], short=raw["shortLink"], stage="impl", kind="question", conversation="c1"))
+    report = run(project)
+    assert (raw["id"], "question_label_removed:analysis") in report.unheld
+    assert list_of(fake_trello, raw["id"]) == project.cfg.lists["analysis"]
