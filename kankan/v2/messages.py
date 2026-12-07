@@ -275,3 +275,24 @@ CONVERGENCE_FAILED = "kankan: cannot move this card to its expected list ({error
 HOLD_AFTER_INTEGRATION = ("kankan: HOLD arrived after integration into `{branch}`; to undo: "
                           "`git revert -m 1 {merge}`")
 MERGE_NOT_COMPLETED = "kankan: merge not completed in `{path}`"
+
+# ---------------------------------------------------------------------- instances and tmux sessions (agents technical §4)
+
+INSTANCE_NOT_REGISTERED = ("instance {instance} does not exist: the dispatcher creates the instances; it was "
+                           "removed, or never started")
+INSTANCE_IN_USE = "instance {instance} is in use or unavailable"
+INSTANCE_NOT_OWNER = "this session no longer owns instance {instance}"
+INSTANCE_REF_CHANGED = "instance ref {ref} or a record it holds changed during the occupation"
+AGENT_ENV_MISSING = ("agent commands need KANKAN_INSTANCE and KANKAN_SESSION (run them inside a kankan agent, in the "
+                     "instance's worktree)")
+RUNNING_LOCK_HELD = "lock held"
+RUNNING_LOCK_UNREADABLE = "lock unreadable"
+RUNNING_RECORD_UNREADABLE = "record unreadable"
+RUNNING_PID_PREFIX = "pid "
+SESSION_PREFIX_INVALID = ("session_prefix {prefix!r} is invalid: it must be letters, digits or `_`, then `-` "
+                          "(set in kankan.tune/config.local.properties)")
+SESSION_NAME_TAKEN = ("tmux session {session} already exists and belongs to {owner}: two projects would share "
+                      "session names. Set the `project_name` setting of this clone "
+                      "(kankan.tune/config.local.properties) to a name no other project uses")
+SESSION_OWNER_CLONE = "the kankan clone {path}"
+SESSION_OWNER_NOBODY = "no kankan clone"
