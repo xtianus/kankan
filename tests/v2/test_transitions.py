@@ -99,6 +99,21 @@ def test_releasing_holder_detaches_its_worktree_first(project, fake, done_card):
     assert worktrees.current_branch(worktree) is None  # the card branch is free for the next phase's instance
 
 
+def test_refused_transition_leaves_the_worktree_alone(project, fake, done_card):
+    """A record changed since the decision (the holder's launcher recorded an approval tick meanwhile) is refused
+    before step 2: the holder keeps the card and its worktree stays on the card branch."""
+    actor, card, expect = done_card
+    branch = Record.from_blob(expect.meta).branch
+    worktree = project.paths.worktree_root / HOLDER
+    gitutil.out(project.paths.repo, ["worktree", "add", "-q", "-b", branch, str(worktree), "kankan-agents"])
+    other = Record.from_blob(expect.meta).evolve(review_seq=5)
+    assert project.refs.update(card_ref(card.id), project.refs.write_blob(other.to_dict()), expect.oid)
+    with pytest.raises(KankanError) as exc:
+        done(project, actor, card, expect)
+    assert exc.value.status == Status.INELIGIBLE
+    assert worktrees.current_branch(worktree) == branch
+
+
 def test_fenced_session_leaves_the_worktree_alone(project, fake, done_card):
     actor, card, expect = done_card
     branch = Record.from_blob(expect.meta).branch

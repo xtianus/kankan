@@ -294,3 +294,34 @@ def test_a_stale_snapshot_never_decides_a_step(project, fake):
     assert converge(project, actor, parse_records(project), stale, liveness=lambda name: "dead",
                     state=MemoryState()) == []
     assert project.refs.read(card_ref(card.id)).oid == value.oid
+
+
+def test_an_unreadable_card_is_left_alone_and_the_others_converge(project, fake):
+    """A card moved to a board kankan's account cannot read answers 401, not 404: it is not confirmed gone (C4). Its
+    record stays, and the pass goes on with the other records."""
+    lost = add_card(project, fake, "impl", "lost")
+    lost_value = store(project, unheld(lost))
+    moved = add_card(project, fake, "impl", "moved")
+    store(project, unheld(moved))
+    fake.user_move(lost.id, project.cfg.lists["review"])
+    fake.user_move(moved.id, project.cfg.lists["review"])
+    snapshot = project.board.snapshot(LIVE)
+    del snapshot.cards[lost.id]  # on another board: not in this board's snapshot
+    fake.inject("GET", f"^/1/cards/{lost.id}$", "401", times=5)
+    events = converge(project, dispatcher_actor(project), parse_records(project), snapshot,
+                      liveness=lambda name: "dead", state=MemoryState())
+    assert Event("read_failed", lost.id) in events and Event("followed", moved.id, "review") in events
+    assert project.refs.read(card_ref(lost.id)).oid == lost_value.oid
+    assert record_of(project, moved).stage == "review"
+
+
+def test_a_trello_failure_while_unticking_is_reported_and_retried(project, fake):
+    card = add_card(project, fake, "impl")
+    user_commands(project, fake, card, {"Functional spec accepted": True})
+    value = store(project, unheld(card, analysis={"step": "complete"}))
+    fake.user_move(card.id, project.cfg.lists["analysis"])
+    fake.inject("PUT", f"^/1/cards/{card.id}/checkItem/", "400")
+    assert converge_all(project) == [Event("read_failed", card.id)]
+    assert project.refs.read(card_ref(card.id)).oid == value.oid
+    assert converge_all(project) == [Event("followed", card.id, "analysis")]
+    assert ticks(project, card) == {"Functional spec accepted": False}

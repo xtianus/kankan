@@ -12,7 +12,7 @@ import re
 import secrets
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, fields, replace
-from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional, Protocol, Sequence, Union
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, NoReturn, Optional, Protocol, Sequence, Union
 
 from kankan import attachments, clock, faults, gitutil
 from kankan.boardreader import LIVE, max_age
@@ -209,7 +209,8 @@ class Event:
     confirmed in ``Done``), ``move_failed``, ``error`` (``Error`` set at the failure limit), ``followed`` (the record
     follows the user's move; ``detail`` is the new stage), ``closed`` (moved to ``Done`` by the user: labels removed,
     record deleted), ``out`` (out of the workflow: record deleted), ``suspend`` (the holder's card was moved by the
-    user: its launcher suspends or releases it; ``detail`` is the holder), ``malformed``."""
+    user: its launcher suspends or releases it; ``detail`` is the holder), ``malformed``, ``read_failed`` (a Trello
+    error on this card: its record is left alone until a later pass)."""
     kind: str
     card: str
     detail: str | None = None
@@ -295,6 +296,8 @@ def transition(project: Project, actor: Actor, card: Card, expect: Optional[RefV
                            clear_kankan_labels, state)
             if again is not None:
                 return again
+            # not this transition's record: it fails, and must fail before step 2 touches the worktree
+            _diagnose(project, actor, card, expect, ())
         if fresh is None or not _where_expected(cfg, fresh, card, expect):
             raise KankanError(Status.INELIGIBLE, messages.TRANSITION_USER_MOVED.format(short=card.short or card.id))
         table = move_pos(new, list_stage(cfg, fresh.list_id))
@@ -342,7 +345,8 @@ def _detach(paths: Paths, instance: str) -> None:
         worktrees.detach(worktree)
 
 
-def _diagnose(project: Project, actor: Actor, card: Card, expect: Optional[RefValue], extra_ops: Sequence[Op]) -> None:
+def _diagnose(project: Project, actor: Actor, card: Card, expect: Optional[RefValue],
+              extra_ops: Sequence[Op]) -> NoReturn:
     """Why the transaction failed (workflow T§3.3), re-reading the refs it named: a replaced lease is ``not_owner``, a
     moved branch ``main_moved``, a changed record ``ineligible`` (``already_claimed`` when creating it)."""
     _check_lease(project, actor)
@@ -474,9 +478,13 @@ def converge(project: Project, actor: Actor, records: Mapping[str, RefValue | Ka
         try:
             events += _converge_record(project, actor, card_id, liveness, state, snapshot.labels)
         except KankanError as err:
-            if err.status != Status.NEEDS_RECONCILIATION:
-                raise
-            events.append(Event("malformed", card_id))
+            if err.status == Status.NEEDS_RECONCILIATION:
+                events.append(Event("malformed", card_id))
+                continue
+            # a card kankan cannot read (another board, a Trello failure) is never taken as gone (C4): its record
+            # stays as it is, and the other records are still converged
+            project.log("converge_failed", card=card_id, status=err.status.value, error=err.message)
+            events.append(Event("read_failed", card_id))
     return events
 
 
