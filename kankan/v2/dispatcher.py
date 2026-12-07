@@ -10,17 +10,19 @@ import fcntl
 import hashlib
 import os
 import secrets
+import shutil
 import socket
 import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Union
 
-from kankan import build, clock, faults, procutil
+from kankan import attachments, build, clock, faults, gitutil, procutil
 from kankan.boardreader import LIVE, max_age
 from kankan.config import Paths, atomic_write_json, file_lock, project_lock, read_json
 from kankan.errors import KankanError, Status
-from kankan.refstore import INSTANCE_PREFIX, Create, Op, RefValue, Update, Verify, card_ref, dispatcher_ref, instance_ref
+from kankan.refstore import (INSTANCE_PREFIX, Create, Delete, Op, RefValue, Update, Verify, card_ref, dispatcher_ref,
+                             instance_ref)
 from kankan.tmux import Tmux
 from kankan.trello import Card, Snapshot
 from kankan.v2 import (alerts, boardsettings, build_cmd, cards, cardsections, cardsections_feedback, config,
@@ -98,6 +100,12 @@ def idle_instance(ctx: Context, phase: str, agent_type: AgentType) -> Optional[I
     return min(idle, key=lambda view: int(view.name.rsplit("-", 1)[1]), default=None)
 
 
+def _counted(ctx: Context, phase: str, harness: str) -> list[InstanceView]:
+    """The instances that count against the maximum: an instance asked to exit that holds no card no longer does,
+    so that stopping an obsolete or extra idle instance frees its room in the same cycle (agents T§6.2 step 3)."""
+    return [view for view in _in_phase(ctx, phase, harness) if not (view.stop_requested and not view.holds)]
+
+
 def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
     """The type that takes ``card`` in ``phase`` (agents T§6.3), or the reason none does: rule 1 (allowed), rule 2
     (can take: no `working` instance of its harness in the phase, none `limited`, harness logged in, check `ok`),
@@ -126,7 +134,7 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
             return NOT_VERIFIED
         return UNAVAILABLE if workflow.only_use(card, phase) else BUSY.format(type=allowed[0].name)
     roomy = [agent_type for agent_type in takers if idle_instance(ctx, phase, agent_type) is not None
-             or len(_in_phase(ctx, phase, agent_type.harness)) < ctx.maxima.get((phase, agent_type.harness), 1)]
+             or len(_counted(ctx, phase, agent_type.harness)) < ctx.maxima.get((phase, agent_type.harness), 1)]
     if not roomy:
         return MAX_REACHED
     implementer = label_types(card, ctx) if phase == "review" else []
@@ -381,6 +389,16 @@ def hint(project: Project, assigned: Assignment) -> None:
 Starter = Callable[["Project", str], bool]
 
 
+def session_running(project: Project, name: str, tmux: Tmux) -> bool:
+    """Whether a tmux session of this clone runs the instance: its own session or a hidden starting one."""
+    settings = project.settings
+    wanted = tmux_names.session_name(settings, project.paths.project, name)
+    starting = wanted.replace(settings.get("session_prefix"), tmux_names.hidden_prefix(
+        settings.get("session_prefix")), 1) + "-starting-"
+    return any(session == wanted or session.startswith(starting)
+               for session in tmux_names.project_sessions(tmux, str(project.paths.repo)))
+
+
 def start_instance(project: Project, name: str, tmux: Optional[Tmux] = None) -> bool:
     """Start the instance ``name`` unless a session of this clone runs it (agents T§6.5): outside the project lock,
     under ``instance-start-<instance>.lock``, a hidden starting session in the clone directory running
@@ -390,12 +408,8 @@ def start_instance(project: Project, name: str, tmux: Optional[Tmux] = None) -> 
     repo = str(project.paths.repo)
     settings = project.settings
     with file_lock(project.paths.kankan_dir / f"instance-start-{name}.lock", timeout=30, what="instance start lock"):
-        wanted = tmux_names.session_name(settings, project.paths.project, name)
-        starting = wanted.replace(settings.get("session_prefix"), tmux_names.hidden_prefix(
-            settings.get("session_prefix")), 1) + "-starting-"
-        for session in tmux_names.project_sessions(tmux, repo):
-            if session == wanted or session.startswith(starting):
-                return False
+        if session_running(project, name, tmux):
+            return False
         session = tmux_names.session_name(settings, project.paths.project, name, starting=True)
         tmux.new_session(session, repo, build_cmd.command("supervisor", f"--instance={name}"),
                          env={"PATH": instances.agent_path(project.paths)})
@@ -545,6 +559,8 @@ class CycleReport:
     started: list[str] = field(default_factory=list)
     normalized: list[tuple[str, str]] = field(default_factory=list)
     unheld: list[tuple[str, str]] = field(default_factory=list)
+    control: list[tuple[str, str]] = field(default_factory=list)
+    repairs: list[tuple[str, str]] = field(default_factory=list)
     stopped: list[str] = field(default_factory=list)  # idle instances asked to exit
     removed: list[str] = field(default_factory=list)  # instances removed
 
@@ -705,6 +721,194 @@ def _heading_reports(cycle: Cycle) -> None:
     cardsections_feedback.drain(project)
 
 
+def _control_cards(cycle: Cycle) -> None:
+    cycle.report.control = controlcards.run(cycle.project, cycle.snapshot)
+
+
+def _implementer_labels(cycle: Cycle) -> None:
+    """Workflow T§8.1: an unheld task card in `Implementation` whose one agent type label names a type that no longer
+    serves the phase (not the effective type of its harness in `impl`) loses the label and ``implementer_type``,
+    under the project lock from a live read, before it is considered."""
+    project = cycle.project
+    ctx = context(project, cycle.snapshot, cycle.raw, restarted=cycle.report.restarted)
+    serving = {agent_type.name for agent_type in ctx.phase_types.get("impl", [])}
+    impl = project.cfg.lists["impl"]
+    for card in [card for card in cycle.snapshot.cards.values() if card.list_id == impl and not card.closed]:
+        record = cycle.records.get(card.id)
+        if (record is not None and record.holder) or ctx.kind(card, record) != "task":
+            continue
+        labelled = label_types(card, ctx)
+        if len(labelled) != 1 or labelled[0].name in serving:
+            continue
+        with project_lock(project.paths):
+            fresh = project.board.card(card.id, LIVE)
+            value = project.refs.read(card_ref(card.id))
+            current = cards.Record.from_blob(value.meta) if value is not None else None
+            if fresh is None or fresh.list_id != impl or (current is not None and current.holder):
+                continue
+            ids = [label for label in fresh.label_ids if label in ctx.snapshot.labels
+                   and ctx.snapshot.labels[label].name == labelled[0].name]
+            for label in ids:
+                project.trello.remove_label(card.id, label)
+            if current is not None and value is not None and current.implementer_type is not None:
+                oid = project.refs.write_blob(current.evolve(implementer_type=None).to_dict())
+                project.refs.transaction([Verify(dispatcher_ref(), cycle.actor.ref_oid),
+                                          Update(card_ref(card.id), oid, value.oid)])
+        project.log("implementer_label_removed", card=card.id, type=labelled[0].name)
+        cycle.report.unheld.append((card.id, "implementer_label_removed"))
+    cycle.refresh()
+
+
+def _repairs(cycle: Cycle) -> None:
+    """Operations T§5.1's automatic cycle repairs: kankan's labels on cards in `Done`, attachment directories of
+    cards without a record, and leftover `teamreview-*` worktrees of no running instance."""
+    project = cycle.project
+    done = project.cfg.lists["done"]
+    for card in [card for card in cycle.snapshot.cards.values() if card.list_id == done and not card.closed]:
+        if card.id in cycle.records or not labels.kankan_label_ids(project, card, cycle.snapshot.labels):
+            continue
+        with project_lock(project.paths):
+            fresh = project.board.card(card.id, LIVE)
+            if fresh is not None and fresh.list_id == done and project.refs.read(card_ref(card.id)) is None:
+                labels.clear_kankan_labels(project, fresh, cycle.snapshot.labels, store=cycle.store)
+                cycle.report.repairs.append((card.id, "done_labels"))
+    with project_lock(project.paths):
+        shorts = {str(value.meta.get("short")) for value in cards.parse_records(project).values()
+                  if isinstance(value, RefValue)}
+        for short in attachments.directories(project.paths):
+            if short not in shorts and attachments.discard(project.paths, short):
+                cycle.report.repairs.append((short, "orphan_attachments"))
+    root = project.paths.worktree_root
+    if root.is_dir():
+        for worktree in sorted(root.glob("teamreview-*")):
+            owner = worktree.name[len("teamreview-"):]  # `teamreview-<instance>` (workflow T§3.1)
+            if instances.NAME_RE.match(owner) and project.refs.read(instance_ref(owner)) is not None \
+                    and instances.liveness(project, owner) not in ("free", "dead"):
+                continue
+            gitutil.run(project.paths.repo, ["worktree", "remove", "--force", str(worktree)], check=False)
+            if worktree.exists():
+                shutil.rmtree(worktree, ignore_errors=True)
+            cycle.report.repairs.append((worktree.name, "teamreview_worktree"))
+        gitutil.run(project.paths.repo, ["worktree", "prune"], check=False)
+
+
+GC_SECONDS = 600  # `Resume` labels are collected every 10 minutes (workflow T§4.2)
+
+
+def _resume_gc(cycle: Cycle) -> None:
+    now = time.time()
+    if (dispatcherstate.load(cycle.project.paths).gc_at or 0) + GC_SECONDS > now:
+        return
+    removed = labels.gc_resume_labels(cycle.project)
+    dispatcherstate.update(cycle.project.paths, lambda state: setattr(state, "gc_at", now))
+    if removed:
+        cycle.project.log("resume_labels_removed", labels=removed)
+
+
+def _settings(cycle: Cycle) -> None:
+    """The setting cards (agents T§3.2), the checklists of harnesses removed from a phase (T§3.5), the model checks
+    (run in a background thread, never holding the project lock) and the login coordinator (T§9)."""
+    project = cycle.project
+    boardsettings.poll(project)
+    removed = boardsettings.remove_retired_checklists(project)
+    if removed:
+        project.log("retired_checklists_removed", checklists=removed)
+    boardsettings.run_needed_checks(project)
+    login.coordinate(project, is_dispatcher=True, tmux=cycle.tmux)
+
+
+def _request_stop(project: Project, name: str, why: str) -> None:
+    def stop(state: instancestate.InstanceState) -> None:
+        state.stop_requested = True
+    instancestate.update_state(project.paths, name, stop)
+    project.log("instance_stop_requested", instance=name, reason=why)
+
+
+def _obsolete(cycle: Cycle) -> None:
+    """End of step 3 (agents T§6.2, §6.6): idle instances whose type is no longer the effective type of their
+    harness in their phase (or whose harness left the phase), and idle instances beyond a lowered maximum, are asked
+    to exit now, so that their room is free for this cycle's dispatch."""
+    project = cycle.project
+    ctx = context(project, cycle.snapshot, cycle.raw, restarted=cycle.report.restarted)
+    for phase in instances.PHASES:
+        serving = {agent_type.name for agent_type in ctx.phase_types.get(phase, [])}
+        configured = {harness for harness, _ in boardsettings.configured(project.cfg.agents, phase)}
+        for view in ctx.instances:
+            if view.phase == phase and view.idle() and (view.type not in serving or view.harness not in configured):
+                _request_stop(project, view.name, "obsolete_type")
+                cycle.report.stopped.append(view.name)
+        for (max_phase, harness), maximum in ctx.maxima.items():
+            if max_phase != phase:
+                continue
+            views = [view for view in ctx.instances if view.phase == phase and view.harness == harness
+                     and view.name not in cycle.report.stopped and not view.stop_requested]
+            extra = len(views) - maximum
+            idle = sorted((view for view in views if view.idle()), key=lambda view: instances.parse_name(view.name)[2],
+                          reverse=True)
+            for view in idle[:max(0, extra)]:
+                _request_stop(project, view.name, "max_lowered")
+                cycle.report.stopped.append(view.name)
+
+
+def _idle(cycle: Cycle) -> None:
+    """Step 5 (agents T§6.6): per phase and type, idle instances beyond one are asked to exit (the lowest number
+    stays), and with ``idle_exit_minutes`` set an instance idle longer than that; then every instance whose launcher
+    has exited and that holds no record is removed."""
+    project = cycle.project
+    cycle.refresh()
+    views = instance_views(project, cycle.records, restarted=cycle.report.restarted)
+    minutes = project.settings.get("idle_exit_minutes")
+    now = time.time()
+    groups: dict[tuple[str, str], list[InstanceView]] = {}
+    for view in views:
+        if view.idle() and view.name not in cycle.report.stopped:
+            groups.setdefault((view.phase, view.type), []).append(view)
+    for group in groups.values():
+        group.sort(key=lambda view: instances.parse_name(view.name)[2])
+        for view in group[1:]:
+            _request_stop(project, view.name, "extra_idle")
+            cycle.report.stopped.append(view.name)
+        if minutes and group[0].idle_since is not None and now - group[0].idle_since > minutes * 60:
+            _request_stop(project, group[0].name, "idle_exit_minutes")
+            cycle.report.stopped.append(group[0].name)
+    for view in views:
+        if view.liveness in ("free", "dead") and not view.holds and remove_instance(project, view.name, cycle.tmux):
+            cycle.report.removed.append(view.name)
+
+
+def remove_instance(project: Project, name: str, tmux: Optional[Tmux] = None) -> bool:
+    """Remove an instance whose launcher has exited and that holds no record (agents T§6.6): `free` or `dead`, no
+    supervisor of it running (a crashed launcher being restarted keeps its instance), no recorded process alive, and
+    no session of this clone for it (one still starting); checked under the project lock, the worktree removed
+    outside it, then, checked again, its state files and process record, and the ref last (``Delete`` verifying its
+    value). Without ``tmux`` the session check is skipped (tests that start nothing)."""
+    def removable() -> Optional[RefValue]:
+        value = project.refs.read(instance_ref(name))
+        if value is None or instances.held_records(project, name) or instances.liveness(project, name) not in (
+                "free", "dead") or instances.supervisor_running(project, name) or instances.running(
+                project.paths, name) or (tmux is not None and session_running(project, name, tmux)):
+            return None
+        return value
+    with project_lock(project.paths):
+        if removable() is None:
+            return False
+    worktree = project.paths.worktree_root / name
+    if worktree.exists():
+        gitutil.run(project.paths.repo, ["worktree", "remove", "--force", str(worktree)], check=False)
+        shutil.rmtree(worktree, ignore_errors=True)
+        gitutil.run(project.paths.repo, ["worktree", "prune"], check=False)
+    with project_lock(project.paths):
+        value = removable()
+        if value is None:
+            return False
+        for path in (instancestate._path(project.paths, name), instances.proc_path(project.paths, name)):
+            path.unlink(missing_ok=True)
+        if not project.refs.transaction([Delete(instance_ref(name), value.oid)]):
+            return False
+    project.log("instance_removed", instance=name)
+    return True
+
+
 def notifying(project: Project, card_id: str, text: str) -> str:
     return normalize.notifying(project, card_id, text)
 
@@ -726,9 +930,16 @@ STEPS: list[tuple[str, Step]] = [
     ("stale_prefixes", _stale_prefixes),
     ("normalization", _normalization),
     ("unheld", _unheld),  # question routing, analysis completions waiting, approvals
+    ("control_cards", _control_cards),
     ("label_reports", _label_reports),
     ("heading_reports", _heading_reports),
+    ("implementer_labels", _implementer_labels),
+    ("repairs", _repairs),
+    ("resume_gc", _resume_gc),
+    ("settings", _settings),
+    ("obsolete_instances", _obsolete),
     ("dispatch", _dispatch),
+    ("idle", _idle),
 ]
 FATAL_STEPS = frozenset({"read"})  # an error there ends the cycle (and, for a configuration error, the dispatcher)
 
@@ -785,7 +996,14 @@ def main(cwd: Optional[str] = None) -> int:
             if dispatcherstate.load(project.paths).stop_requested:
                 project.log("dispatcher_stopped")
                 return 0
-            cycle(project, actor)
+            try:
+                cycle(project, actor)
+            except KankanError as err:
+                if err.status not in (Status.NETWORK_ERROR, Status.TRELLO_ERROR):
+                    raise
+                # agents T§6.1: only a binding, board-version or list error stops the dispatcher; the board being
+                # unreachable is retried at the next poll (an exit would make the supervisor give up in a minute)
+                project.log("dispatcher_cycle_failed", status=err.status.value, error=err.message)
             deadline = time.monotonic() + project.settings.get("wait_poll_seconds")
             while time.monotonic() < deadline and not dispatcherstate.load(project.paths).stop_requested:
                 time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
@@ -796,8 +1014,7 @@ def main(cwd: Optional[str] = None) -> int:
             kind = "registry_lost" if "board_registry" in (err.data or {}) else "launcher_stopped"
             alerts.post(project, kind, err.message, instance="dispatcher")
             return FATAL_EXIT
-        if err.status != Status.NETWORK_ERROR:
-            alerts.post(project, "launcher_failed", err.message, instance="dispatcher")
+        alerts.post(project, "launcher_failed", err.message, instance="dispatcher")
         return 2
     except Exception as err:
         alerts.post(project, "launcher_failed", alerts.problem_of(err), instance="dispatcher")

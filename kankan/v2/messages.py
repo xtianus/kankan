@@ -457,3 +457,9 @@ QUESTION_LABEL_REMOVED = ("kankan: the `question` label was removed: this card i
                           "conversation above.")
 ILABEL_REPORT = ("kankan: this card is not started: its `integration:` labels are invalid: {problems}. Fix the labels; "
                  "kankan removes `Error` once they are valid.")
+
+# workflow functional §9.8.5: the control card
+CONTROL_COUNTS = "`{branch}` is {ahead} commit(s) ahead of `{default}` and {behind} behind."
+CONTROL_CARD_LINE = "- {short}: {title}"
+CONTROL_NO_CARDS = "No card integrated yet."
+CONTROL_CLOSING = "This card is maintained by kankan: edits to it are overwritten."

@@ -7,12 +7,17 @@ description and placement; the ticks of their `kankan` checklist are handled by 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Optional
 
-from kankan.config import Paths, atomic_write_json, read_json
+from kankan import gitutil
+from kankan.boardreader import LIVE
+from kankan.config import Paths, atomic_write_json, project_lock, read_json
+from kankan.errors import KankanError
+from kankan.trello import Card, Snapshot
+from kankan.v2 import checklists, ibranches, messages, notify
 
 if TYPE_CHECKING:
-    pass
+    from kankan.v2.project import Project
 
 FILE = "control-cards.json"
 
@@ -43,3 +48,113 @@ def save(paths: Paths, data: dict[str, Any]) -> None:
 def card_ids(paths: Paths) -> frozenset[str]:
     """The IDs of the control cards: never dispatched, wherever the user moves them (workflow T§15.6)."""
     return frozenset(load(paths)["cards"].values())
+
+
+def title(branch: str) -> str:
+    return f"Integration {branch}"
+
+
+def items(default: str) -> list[str]:
+    """The two items of the card's `kankan` checklist (workflow F§9.8.5)."""
+    return [f"Update from {default}", f"Merge into {default}"]
+
+
+def integrated(repo: Path, default: str, branch: str) -> list[tuple[str, str]]:
+    """The cards integrated into ``branch`` since it left ``default`` (workflow T§15.5): (short link, merge subject) of
+    each first-parent merge with a `Kankan-Card` trailer, oldest first, except the merge requests that brought
+    ``default`` in."""
+    base = gitutil.out(repo, ["merge-base", f"refs/heads/{branch}", f"refs/heads/{default}"]).strip()
+    # separators that str.strip() keeps (it strips \x1c-\x1f as whitespace)
+    fmt = "%s%x01%(trailers:key=Kankan-Card,valueonly,separator=%x2c)%x01" \
+          "%(trailers:key=Kankan-Merge-Request,valueonly,separator=%x2c)%x02"
+    text = gitutil.out(repo, ["log", "--first-parent", "--reverse", f"--format={fmt}", f"{base}..refs/heads/{branch}"])
+    result = []
+    for entry in text.split("\x02"):
+        parts = entry.strip("\n").split("\x01")
+        if len(parts) < 3 or not parts[1].strip():
+            continue
+        if parts[2].strip() and default in [name.strip() for name in parts[2].split(",")]:
+            continue
+        result.append((parts[1].split(",")[0].strip(), parts[0]))
+    return result
+
+
+def description(repo: Path, default: str, branch: str, ahead: int, behind: int) -> str:
+    lines = [messages.CONTROL_COUNTS.format(branch=branch, default=default, ahead=ahead, behind=behind), ""]
+    cards = integrated(repo, default, branch)
+    lines += [messages.CONTROL_CARD_LINE.format(short=short, title=subject) for short, subject in cards] \
+        or [messages.CONTROL_NO_CARDS]
+    lines += ["", messages.CONTROL_CLOSING]
+    return "\n".join(lines)
+
+
+def _same(first: str, second: str) -> bool:
+    """Equal ignoring line endings and trailing whitespace (workflow T§15.6)."""
+    def norm(text: str) -> list[str]:
+        return [line.rstrip() for line in text.replace("\r\n", "\n").rstrip().split("\n")]
+    return norm(first) == norm(second)
+
+
+def _find(snapshot: Snapshot, list_id: str, name: str) -> Optional[Card]:
+    """An open card of that exact name in the `kankan` list: one created before a crash lost its ID."""
+    return next((card for card in sorted(snapshot.cards.values(), key=lambda card: card.pos)
+                 if card.list_id == list_id and not card.closed and card.name == name), None)
+
+
+def run(project: Project, snapshot: Snapshot) -> list[tuple[str, str]]:
+    """Existence, description and placement of the control cards (workflow T§15.6), at every dispatcher cycle and by
+    ``doctor``: for each owned branch, with work pending (``ahead > 0``) a missing card is created at the bottom of
+    `kankan` (members, the `kankan` checklist with its two items unticked) and a card in `Done` is brought back there
+    with its items unticked; the description is rewritten when it differs; with ``ahead == 0`` the card moves to
+    `Done` top. Returns (branch, what) for each change."""
+    cfg = project.cfg
+    repo = project.paths.repo
+    default = cfg.integration_branch
+    kankan_list, done_list = cfg.lists["kankan"], cfg.lists["done"]
+    data = load(project.paths)
+    changes: list[tuple[str, str]] = []
+    for branch in ibranches.owned(project.refs):
+        if gitutil.rev(repo, f"refs/heads/{branch}") is None:
+            continue
+        try:
+            ahead, behind = ibranches.ahead_behind(repo, default, branch)
+        except KankanError as err:
+            project.log("control_card_unreadable", branch=branch, error=err.message)
+            continue
+        card_id = data["cards"].get(branch)
+        card = snapshot.cards.get(card_id) if card_id else None
+        if card is not None and card.closed:
+            card = None
+        if card is None and ahead == 0:
+            continue
+        with project_lock(project.paths):
+            if card is None:
+                card = _find(snapshot, kankan_list, title(branch)) or project.trello.create_card(
+                    kankan_list, title(branch), description(repo, default, branch, ahead, behind), "bottom")
+                data = load(project.paths)
+                data["cards"][branch] = card.id
+                save(project.paths, data)
+                notify.ensure_members(project, card.id)
+                checklists.ensure_items(project.trello, card, checklists.KANKAN,
+                                        [(item, False) for item in items(default)])
+                changes.append((branch, "created"))
+                card = project.trello.card(card.id) or card
+            if ahead == 0:
+                if card.list_id != done_list:
+                    project.trello.move_card(card.id, done_list, "top")
+                    changes.append((branch, "done"))
+                continue
+            if card.list_id == done_list:
+                project.trello.move_card(card.id, kankan_list, "bottom")
+                fresh = project.board.card(card.id, LIVE) or card
+                for item in checklists.items(fresh, checklists.KANKAN):
+                    if item.state == "complete":
+                        project.trello.set_check_item(card.id, item.id, False)
+                changes.append((branch, "reopened"))
+            wanted = description(repo, default, branch, ahead, behind)
+            if not _same(card.desc, wanted):
+                project.trello.set_card_desc(card.id, wanted)
+                changes.append((branch, "description"))
+    for branch, what in changes:
+        project.log("control_card", branch=branch, what=what)
+    return changes

@@ -170,9 +170,10 @@ def test_claim_order_assigned_in_tx_and_cleared_by_release_unsent(project, fake)
     active = Record.from_blob(value.meta).evolve(held="active", session="s")
     assert project.refs.update(card_ref(card), project.refs.write_blob(active.to_dict()), value.oid)
     value = project.refs.read(card_ref(card))
-    reassigned = Record.from_blob(value.meta).evolve(holder="impl-claude-1", held="assigned", assignment="b" * 16,
+    reassigned = Record.from_blob(value.meta).evolve(holder=again.instance, held="assigned", assignment="b" * 16,
                                                      session=None)
     assert project.refs.update(card_ref(card), project.refs.write_blob(reassigned.to_dict()), value.oid)
+    lease = InstanceActor(again.instance, project.refs.read(instance_ref(again.instance)).oid)
     assert dispatcher.release_unsent(project, lease, card, "b" * 16)
     assert record_of(project, card).claim_order == 2
 
@@ -259,3 +260,17 @@ def test_a_launchers_shared_probe_does_not_stop_the_dispatcher(project):
     fd = dispatcher.acquire_singleton(project.paths)
     assert fd is not None
     os.close(fd)
+
+
+def test_archived_workflow_list_stops_the_dispatcher_with_fatal_exit(project, fake):
+    """Workflow T§4.1: an archived workflow list is a configuration error: exit 3 (not restarted) and alert A1."""
+    fake.state["lists"][project.cfg.lists["review"]]["closed"] = True
+    assert dispatcher.main(str(project.paths.repo)) == dispatcher.FATAL_EXIT
+    alerts = [card for card in fake.state["cards"].values() if card["name"] == "Alerts"]
+    assert alerts and any("Review" in comment for comment in fake.card_comments(alerts[0]["id"]))
+
+
+def test_stop_requested_ends_the_dispatcher(project):
+    from kankan.v2 import dispatcherstate
+    dispatcherstate.update(project.paths, lambda state: setattr(state, "stop_requested", True))
+    assert dispatcher.main(str(project.paths.repo)) == 0

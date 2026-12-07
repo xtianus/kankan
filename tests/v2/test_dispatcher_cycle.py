@@ -76,8 +76,6 @@ def test_question_label_routed_to_impl_with_question_done(project, fake):
                           integration_branch="kankan-agents", analysis={"step": "classify"}))
     direct = fake.add_card(cfg.lists["impl"], "Direct question")
     fake.user_label(direct["id"], cfg.labels["question"])
-    project.cfg.agents["phases"]["impl"] = [{"type": CLAUDE, "max": 0}]  # nothing dispatched in impl
-    save_config(project.paths, project.cfg)
     report = run(project)
     assert {(asked["id"], "question_routed"), (yielded["id"], "question_routed branch_deleted"),
             (direct["id"], "question_done_added")} <= set(report.unheld)
@@ -102,8 +100,6 @@ def test_question_label_removed_on_unheld_card_goes_back_as_task(project, fake):
     raw = fake.add_card(cfg.lists["impl"], "Question")
     store(project, Record(card=raw["id"], short=raw["shortLink"], stage="impl", kind="question", conversation="c1"))
     add_item(project, raw["id"], checklists.USER_COMMANDS, checklists.QUESTION_DONE)
-    project.cfg.agents["phases"]["analysis"] = [{"type": CLAUDE, "max": 0}]
-    save_config(project.paths, project.cfg)
     report = run(project)
     assert (raw["id"], "question_label_removed:normalization") in report.unheld
     assert list_of(fake, raw["id"]) == cfg.lists["normalization"]
@@ -120,9 +116,6 @@ def test_complete_card_moves_when_dependency_done(project, fake):
     fake.add_attachment(raw["id"], dependency["url"])
     store(project, Record(card=raw["id"], short=raw["shortLink"], stage="analysis",
                           analysis={"step": "complete", "selected": {}, "files": {}}))
-    project.cfg.agents["phases"]["review"] = [{"type": CLAUDE, "max": 0}]
-    project.cfg.agents["phases"]["impl"] = [{"type": CLAUDE, "max": 0}]
-    save_config(project.paths, project.cfg)
     run(project)
     assert list_of(fake, raw["id"]) == cfg.lists["analysis"]
     fake.user_move(dependency["id"], cfg.lists["done"])
@@ -136,9 +129,6 @@ def test_unheld_approval_tick_advances_and_completes(project, fake):
     """An unheld card at `approve_plan` whose item is ticked: analysis completes directly (summary, move); a card at
     `approve_functional` with the technical step selected advances; the revised plan is approved in `Implementation`."""
     cfg = project.cfg
-    project.cfg.agents["phases"]["impl"] = [{"type": CLAUDE, "max": 0}]
-    project.cfg.agents["phases"]["analysis"] = [{"type": CLAUDE, "max": 0}]
-    save_config(project.paths, project.cfg)
     last = fake.add_card(cfg.lists["analysis"], "Last")
     store(project, Record(card=last["id"], short=last["shortLink"], stage="analysis",
                           analysis={"step": "approve_plan", "selected": {"functional": False, "technical": False,
@@ -217,3 +207,127 @@ def test_integration_label_report_once_and_cleared(project, fake):
     run(project)
     assert cfg.labels["error"] not in fake.state["cards"][raw["id"]]["idLabels"]
     assert raw["id"] not in dispatcherstate.load(project.paths).ilabel_reported
+
+
+# ---------------------------------------------------------------------- instances: obsolete, extra, removed
+
+def idle_instance(project, name, agent_type=CLAUDE):
+    """A running idle instance: its ref, its lease flock held by this test, an idle state."""
+    import os
+    from kankan.v2 import instances, instancestate
+    instances.create(project, name, agent_type)
+    fd = instances._try_flock(project.paths, name)
+    assert fd is not None
+
+    def idle(state):
+        state.state = "idle"
+        state.launcher_state = "idle"
+    instancestate.update_state(project.paths, name, idle)
+    return fd
+
+
+def stop_requested(project, name):
+    from kankan.v2 import instancestate
+    return instancestate.load_state(project.paths, name).stop_requested
+
+
+def close_all(fds):
+    import os
+    for fd in fds:
+        os.close(fd)
+
+
+def test_idle_management_stops_obsolete_type_and_extra_idle(project, fake):
+    """AF§12 test 6: of two idle instances of one type the higher number is asked to exit; an idle instance of a type
+    no longer serving its phase is asked to exit; an exited instance holding nothing is removed."""
+    from kankan.refstore import instance_ref
+    from kankan.v2 import instances
+    project.cfg.agents["phases"]["impl"] = [{"type": CLAUDE, "max": 3}]
+    save_config(project.paths, project.cfg)
+    fds = [idle_instance(project, "impl-claude-1"), idle_instance(project, "impl-claude-2"),
+           idle_instance(project, "review-claude-1", "claude-opus48-medium")]
+    instances.create(project, "integration-claude-1", CLAUDE)  # never started, holds nothing: removed
+    try:
+        report = run(project)
+        assert not stop_requested(project, "impl-claude-1")
+        assert stop_requested(project, "impl-claude-2") and stop_requested(project, "review-claude-1")
+        assert {"impl-claude-2", "review-claude-1"} <= set(report.stopped)
+        assert report.removed == ["integration-claude-1"]
+        assert project.refs.read(instance_ref("integration-claude-1")) is None
+        assert project.refs.read(instance_ref("impl-claude-2")) is not None  # alive: asked to exit, not removed
+    finally:
+        close_all(fds)
+
+
+def test_obsolete_idle_stopped_before_dispatch_frees_room(project, fake):
+    """The obsolete idle instance is asked to exit in step 3, so that the card is assigned in this cycle's dispatch
+    though the harness's maximum is 1."""
+    fds = [idle_instance(project, "impl-claude-1", "claude-opus48-medium")]
+    raw = fake.add_card(project.cfg.lists["impl"], "Card")
+    try:
+        report = run(project)
+        steps = report.steps
+        assert steps.index("obsolete_instances") < steps.index("dispatch") < steps.index("idle")
+        assert "impl-claude-1" in report.stopped
+        [assigned] = report.assignments
+        assert (assigned.card, assigned.instance, assigned.type.name) == (raw["id"], "impl-claude-2", CLAUDE)
+    finally:
+        close_all(fds)
+
+
+def test_label_type_no_longer_serving_removed_when_unheld(project, fake):
+    """WF§15 test 8: a card back in `Implementation` whose labelled type no longer serves the phase loses the label
+    and `implementer_type`, and is taken by the phase's type."""
+    raw = fake.add_card(project.cfg.lists["impl"], "Back")
+    old = fake.add_label(project.cfg.board_id, "claude-opus48-medium", "orange")
+    fake.user_label(raw["id"], old["id"])
+    store(project, Record(card=raw["id"], short=raw["shortLink"], stage="impl",
+                          implementer_type="claude-opus48-medium"))
+    report = run(project)
+    assert (raw["id"], "implementer_label_removed") in report.unheld
+    assert old["id"] not in fake.state["cards"][raw["id"]]["idLabels"]
+    record = record_of(project, raw["id"])
+    assert record.implementer_type is None and record.holder_type == CLAUDE
+
+
+def test_cycle_runs_the_steps_in_order(project):
+    report = run(project)
+    assert report.steps == ["read", "recovery", "convergence", "stale_prefixes", "normalization", "unheld",
+                            "control_cards", "label_reports", "heading_reports", "implementer_labels", "repairs",
+                            "resume_gc", "settings", "obsolete_instances", "dispatch", "idle"]
+    assert report.errors == {}
+    assert dispatcherstate.load(project.paths).cycle == 1
+
+
+def test_automatic_repairs(project, fake):
+    """Operations T§5.1: kankan's labels leave a card in `Done` without a record, attachment directories of cards
+    without a record go, a leftover `teamreview-*` worktree of no running instance goes."""
+    from kankan import attachments
+    raw = fake.add_card(project.cfg.lists["done"], "Done card")
+    fake.user_label(raw["id"], project.cfg.labels["error"])
+    fake.user_label(raw["id"], project.cfg.labels["hold"])
+    attachments.card_dir(project.paths, "Zz99Yy88").mkdir(parents=True)
+    leftover = project.paths.worktree_root / "teamreview-impl-claude-1"
+    gitutil.out(project.paths.repo, ["worktree", "add", "--detach", str(leftover), "kankan-agents"])
+    report = run(project)
+    assert {(raw["id"], "done_labels"), ("Zz99Yy88", "orphan_attachments"),
+            ("teamreview-impl-claude-1", "teamreview_worktree")} <= set(report.repairs)
+    assert fake.state["cards"][raw["id"]]["idLabels"] == [project.cfg.labels["hold"]]
+    assert not leftover.exists()
+    assert "Zz99Yy88" not in attachments.directories(project.paths)
+
+
+def test_exited_instance_kept_while_its_supervisor_or_session_runs(project, fake, monkeypatch):
+    """A free instance holding nothing is not removed while its supervisor runs (a crashed launcher being restarted)
+    or a session of this clone runs it (one still starting)."""
+    from kankan.refstore import instance_ref
+    from kankan.v2 import instances
+    instances.create(project, "impl-claude-1", CLAUDE)
+    monkeypatch.setattr(instances, "supervisor_running", lambda project, name: True)
+    assert not dispatcher.remove_instance(project, "impl-claude-1")
+    monkeypatch.setattr(instances, "supervisor_running", lambda project, name: False)
+    monkeypatch.setattr(dispatcher, "session_running", lambda project, name, tmux: True)
+    assert not dispatcher.remove_instance(project, "impl-claude-1", tmux=object())
+    assert project.refs.read(instance_ref("impl-claude-1")) is not None
+    assert dispatcher.remove_instance(project, "impl-claude-1")
+    assert project.refs.read(instance_ref("impl-claude-1")) is None
