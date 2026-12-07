@@ -296,3 +296,37 @@ SESSION_NAME_TAKEN = ("tmux session {session} already exists and belongs to {own
                       "(kankan.tune/config.local.properties) to a name no other project uses")
 SESSION_OWNER_CLONE = "the kankan clone {path}"
 SESSION_OWNER_NOBODY = "no kankan clone"
+
+# ---------------------------------------------------------------------- phase setting cards (agents F§4, T§3)
+# Comments on setting cards start with `kankan:` (workflow T§20.2) and then quote the texts of agents F§4.2–F§4.6.
+
+SETTINGS_HELP = ("Tick exactly one agent type per harness checklist: it is the model version and effort that harness runs "
+                 "in this phase. A change applies from the next card an agent of this phase takes; an invalid card keeps "
+                 "the last valid value with `Error` until it is fixed. `kankan up` ticks the types it is given.")
+SETTINGS_TEAMREVIEW_HELP = ("Tick at most one agent type per harness checklist: the teammates team review asks. A "
+                            "checklist without a tick: that harness is not a teammate. A change applies from the next "
+                            "team review; an invalid card keeps the last valid value with `Error` until it is fixed.")
+SETTINGS_APPLIED = "kankan: applied: {changes}, from the next task"
+SETTINGS_CHANGE = "{old} → {new}"
+SETTINGS_INVALID = "kankan: {problem}; still using {current}"
+SETTINGS_FIXED = "kankan: fixed; still using {current}"
+SETTINGS_NONE = "no teammate"
+SETTINGS_UNKNOWN = "kankan: unknown setting `{name}`"
+SETTINGS_DUPLICATE = "kankan: duplicate card `{name}`: keep one open card of that name in the `kankan` list"
+SETTINGS_UNKNOWN_CHECKLIST = "unknown checklist `{name}`"
+SETTINGS_MISSING_CHECKLIST = "{harness}: missing checklist"
+SETTINGS_DUPLICATE_CHECKLIST = "{harness}: duplicate checklist"
+SETTINGS_TWO_TICKS = "{harness}: two items ticked"
+SETTINGS_NO_TICK = "{harness}: no item ticked"
+SETTINGS_NOT_OFFERED = "{harness}: `{item}` is not offered"
+SETTINGS_REJECTED = ("kankan: {harness} rejected `{type}`: {message}\n{harness} takes no new card of this card's phase "
+                     "until another item is ticked or {harness} changes version.")
+SETTINGS_RETICKED = "kankan: {harness}: `{withdrawn}` is no longer offered; ticked `{target}`, the value in force"
+SETTINGS_RETICKED_SEED = "kankan: {harness}: `{withdrawn}` is no longer offered; ticked the seed `{target}`"
+SETTINGS_LIST_UNAVAILABLE = "the `kankan` list is missing or archived: run `kankan doctor`"
+SETTINGS_CREATED = "{title}: created with {values}"
+SETTINGS_TICKED = "{title}: ticked {values}"
+SETTINGS_EFFECTIVE = "{phase}: {harness} `{type}` ({origin})"
+SETTINGS_EFFECTIVE_NONE = "{phase}: {harness} none ({origin})"
+SETTINGS_NO_SEED = ("{phase}: no agent type of {harness} is configured or ticked; run `kankan up` naming one")
+SETTINGS_SEED_INVALID = "{phase}: the seed `{type}` of {harness} is not offered any more: {error}"
