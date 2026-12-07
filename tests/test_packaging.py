@@ -53,8 +53,8 @@ def test_wheel_installs_and_runs_outside_source_tree(tmp_path, isolated_home):
                            cwd=tmp_path)
     assert check.returncode == 0 and '"state": "ready"' in check.stdout
     files = subprocess.run([str(python), "-c", "import kankan, pathlib; p = pathlib.Path(kankan.__file__).parent; "
-                            "print(all((p / f).exists() for f in ['adapters_default.json', 'skills/kankan-workflow/SKILL.md', "
-                            "'hooks/pre-push', 'systemd/kankan-up@.service']))"], capture_output=True, text=True,
+                            "print(all((p / f).exists() for f in ['adapters_default.json', 'v2/adapters_default.json', "
+                            "'skills/kankan-workflow/SKILL.md', 'hooks/pre-push', 'systemd/kankan-up@.service']))"], capture_output=True, text=True,
                            cwd=tmp_path)
     assert files.stdout.strip() == "True"
     skills = subprocess.run([str(kankan), "skill", "install", "--json"], capture_output=True, text=True, cwd=tmp_path)

@@ -126,3 +126,12 @@ Create `SKILL.md` in this folder to append its text to the `{skill}` skill (the 
 
 Other files in this folder (scripts, references) are available to the agent next to the effective skill. This `readme.md` is never part of the skill.
 """
+
+# ---------------------------------------------------------------------- agent types (agents technical §2.3)
+
+TYPE_FORMAT = "`{text}` is not an agent type: write `<harness>-<family><version>-<effort>` in lowercase, for example `claude-opus55-high`"
+TYPE_UNKNOWN_HARNESS = "`{text}`: unknown harness `{harness}` (known: {known})"
+TYPE_UNKNOWN_FAMILY = "`{text}`: {harness} offers no model family `{family}` (families: {families})"
+TYPE_NO_VERSION = "`{text}` names no model version: write the version digits after `{family}`, for example `{names}`"
+TYPE_UNKNOWN_MODEL = "`{text}`: {harness} offers no model `{model}` (offered in this family: {names})"
+TYPE_UNKNOWN_EFFORT = "`{text}`: {harness} {display} does not support the effort `{effort}` (supported: {efforts})"
