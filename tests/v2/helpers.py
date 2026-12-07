@@ -76,3 +76,62 @@ def bind_project_v2(repo, fake, monkeypatch=None, normalization=True, **settings
     project = Project.open(repo)
     project.fake_board = board  # the fake board dict; ``project.board`` is the board reader
     return project
+
+
+def lease_ref(project, ref: str) -> str:
+    """Write a new lease blob for ``ref`` (an instance ref or the dispatcher's) and return its oid, as an occupation
+    does: the earlier holder of the ref is fenced out from then on."""
+    from kankan.refstore import Create, Update
+    oid = project.refs.write_blob({"schema": 2, "session": secrets.token_hex(16)})
+    current = project.refs.read(ref)
+    assert project.refs.transaction([Update(ref, oid, current.oid) if current else Create(ref, oid)])
+    return oid
+
+
+def instance_actor(project, name="impl-claude-1"):
+    from kankan.refstore import instance_ref
+    from kankan.v2.cards import InstanceActor
+    return InstanceActor(name, lease_ref(project, instance_ref(name)))
+
+
+def dispatcher_actor(project):
+    from kankan.refstore import dispatcher_ref
+    from kankan.v2.cards import DispatcherActor
+    return DispatcherActor(lease_ref(project, dispatcher_ref()))
+
+
+class MemoryState:
+    """An actor's state in memory (label causes and convergence failure counts), as ``cards.ActorState`` asks."""
+
+    def __init__(self):
+        self.label_causes = {}
+        self.convergence_failures = {}
+
+    def record_cause(self, card_id, label_id, cause):
+        from kankan.v2 import labels
+        labels.note_cause(self.label_causes, card_id, label_id, cause)
+
+    def cause(self, card_id, label_id):
+        from kankan.v2 import labels
+        return labels.cause_in(self.label_causes, card_id, label_id)
+
+    def forget_cause(self, card_id, label_id):
+        from kankan.v2 import labels
+        labels.drop_cause(self.label_causes, card_id, label_id)
+
+    def count_failure(self, card_id):
+        self.convergence_failures[card_id] = self.convergence_failures.get(card_id, 0) + 1
+        return self.convergence_failures[card_id]
+
+    def reset_failures(self, card_id):
+        self.convergence_failures.pop(card_id, None)
+
+
+def kankan_moves(fake, card_id) -> list:
+    """The moves between lists that kankan's account made on the card."""
+    return [action for action in fake.state.get("card_actions", {}).get(card_id, [])
+            if action["type"] == "updateCard" and action["idMemberCreator"] == fake.me["id"]]
+
+
+def comments_with(fake, card_id, text) -> list:
+    return [comment for comment in fake.card_comments(card_id) if text in comment]

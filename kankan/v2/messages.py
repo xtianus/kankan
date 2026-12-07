@@ -260,3 +260,18 @@ BOARD_VERSION_INVALID = "the kankan-registry block of the board description has 
 REGISTRY_MISSING = "the board description has no kankan-registry block: run `kankan init`"
 REGISTRY_OTHER_CLONE = "the board is bound to another kankan registry (another clone ran `kankan init --takeover`)"
 CREDENTIALS_NOT_FOUND = "Trello credentials not found: run `kankan init --reauth`"
+
+# ---------------------------------------------------------------------- card transitions and convergence
+
+TRANSITION_USER_MOVED = "card {short} was moved, archived or deleted by the user"
+TRANSITION_RECORD_CHANGED = "card {short} changed in the meantime"
+TRANSITION_ALREADY_CLAIMED = "card {short} was claimed by someone else"
+TRANSITION_NOT_OWNER = "{actor} no longer holds its lease: another session took it over"
+TRANSITION_BRANCH_MOVED = "branch {branch} moved in the meantime"
+TRANSITION_POS = "a move to the {pos} of {stage} contradicts workflow technical §5.1 ({table})"
+TRANSITION_RECORD_DELETED = "the transition deleted the card record"
+TRANSITION_STAGE_LIST = "stage {stage} has no list on this board"
+CONVERGENCE_FAILED = "kankan: cannot move this card to its expected list ({error})."
+HOLD_AFTER_INTEGRATION = ("kankan: HOLD arrived after integration into `{branch}`; to undo: "
+                          "`git revert -m 1 {merge}`")
+MERGE_NOT_COMPLETED = "kankan: merge not completed in `{path}`"
