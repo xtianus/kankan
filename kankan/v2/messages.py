@@ -435,3 +435,25 @@ SUPERVISOR_GAVE_UP = ("\nkankan: {what} failed {count} times in {minutes} minute
                       "See <git dir>/kankan/log.jsonl.")
 SUPERVISOR_RESTART = "\nkankan: {what} exited with code {code}; restarting in {delay} s..."
 SUPERVISOR_ONE_TARGET = "kankan supervisor needs exactly one of --instance=<instance> and --dispatcher"
+
+# workflow technical §18.4: a card refused for its agent headings
+SECTIONS_INVALID = ("kankan: this card is not started: {problems} (valid targets: {targets}). Fix the heading; see "
+                    "the `Instructions` card in the `kankan` list.")
+
+# workflow functional §5.1: normalization
+NORMALIZED = ("kankan: this card is normalized. Tick or untick the items you want in the `Workflow` checklist, then "
+              "remove the `HOLD` label to send the card on.")
+
+# workflow technical §7.5, §11: the dispatcher's work on unheld cards
+UNHELD_RECORD_CHANGED = "the record of card {card} changed meanwhile; the next cycle reads it again"
+ANALYSIS_SUMMARY = "kankan: analysis complete.\n{lines}"
+SUMMARY_FILE = "- {artifact}: `{path}` ({how})"
+SUMMARY_APPROVED = "accepted"
+SUMMARY_AUTO = "approved automatically"
+SUMMARY_AFFECTED = "- affected files: {files}"
+SUMMARY_NO_FILES = "none listed"
+SUMMARY_NOTHING = "- no specification or plan was selected"
+QUESTION_LABEL_REMOVED = ("kankan: the `question` label was removed: this card is now a task. Its analysis reads the "
+                          "conversation above.")
+ILABEL_REPORT = ("kankan: this card is not started: its `integration:` labels are invalid: {problems}. Fix the labels; "
+                 "kankan removes `Error` once they are valid.")

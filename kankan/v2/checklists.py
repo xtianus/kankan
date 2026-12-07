@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 WORKFLOW = "Workflow"
 USER_COMMANDS = "User Commands"
 KANKAN = "kankan"
+QUESTION_DONE = "Question done"  # in `User Commands`: a question card the user ends (workflow F§7)
 
 # The fixed-name items of the ``Workflow`` checklist, in the order of workflow functional §4.3. Each is also a
 # workflow default of the settings (``workflow.<item>``, spaces as ``-``).

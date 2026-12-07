@@ -7,6 +7,7 @@ under the project lock and writes the assignment in one ref transaction."""
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import os
 import secrets
 import socket
@@ -22,8 +23,9 @@ from kankan.errors import KankanError, Status
 from kankan.refstore import INSTANCE_PREFIX, Create, Op, RefValue, Update, Verify, card_ref, dispatcher_ref, instance_ref
 from kankan.tmux import Tmux
 from kankan.trello import Card, Snapshot
-from kankan.v2 import (alerts, boardsettings, build_cmd, cards, config, controlcards, dispatcherstate, ibranches,
-                       instances, instancestate, login, messages, notify, prefix, tmux_names, workflow)
+from kankan.v2 import (alerts, boardsettings, build_cmd, cards, cardsections, cardsections_feedback, config,
+                       controlcards, dispatcherstate, ibranches, instances, instancestate, labels, login, messages,
+                       normalize, notify, prefix, tmux_names, unheld, workflow)
 from kankan.v2.model_catalog import AgentType, offered_types, parse_type
 from kankan.v2.workflow import Context, InstanceView
 
@@ -541,6 +543,8 @@ class CycleReport:
     assignments: list[Assignment] = field(default_factory=list)
     reasons: dict[str, str] = field(default_factory=dict)
     started: list[str] = field(default_factory=list)
+    normalized: list[tuple[str, str]] = field(default_factory=list)
+    unheld: list[tuple[str, str]] = field(default_factory=list)
     stopped: list[str] = field(default_factory=list)  # idle instances asked to exit
     removed: list[str] = field(default_factory=list)  # instances removed
 
@@ -616,6 +620,95 @@ def _stale_prefixes(cycle: Cycle) -> None:
             project.log("stale_prefix_removed", card=card.id)
 
 
+def _normalization(cycle: Cycle) -> None:
+    records, oids = workflow.parse_records(cycle.raw)
+    cycle.report.normalized = normalize.Normalizer(cycle.project, cycle.actor, cycle.snapshot, records, oids).run()
+    if cycle.report.normalized:
+        cycle.refresh()
+
+
+def _unheld(cycle: Cycle) -> None:
+    members = notify.input_members(cycle.project, max_age(cycle.project.settings.get("poll_seconds")))
+    cycle.report.unheld = unheld.Unheld(cycle.project, cycle.actor, cycle.snapshot, cycle.records, members).run()
+    if cycle.report.unheld:
+        cycle.refresh()
+
+
+def _phase_cards(cycle: Cycle) -> list[Card]:
+    phase_lists = {cycle.project.cfg.lists[phase] for phase in instances.PHASES}
+    return [card for card in cycle.snapshot.cards.values() if card.list_id in phase_lists and not card.closed]
+
+
+def _label_reports(cycle: Cycle) -> None:
+    """Workflow T§15.3: a card of a phase list whose `integration:` labels are invalid gets `Error` (cause
+    `integration_label`; only the comment when it already has `Error`) and a comment, once per version of its labels
+    (op-id ``ilabel-<cardId>-<sha1(sorted label names)[:8]>``, ``ilabel_reported``); valid again (or gone from the
+    phase lists), the `Error` the dispatcher set is removed."""
+    project = cycle.project
+    error = project.cfg.labels["error"]
+    reported = dict(dispatcherstate.load(project.paths).ilabel_reported)
+    seen: set[str] = set()
+    for card in _phase_cards(cycle):
+        seen.add(card.id)
+        names = [cycle.snapshot.labels[label].name for label in card.label_ids if label in cycle.snapshot.labels]
+        record = cycle.records.get(card.id)
+        problems = ibranches.label_branch(names, record, default=project.cfg.integration_branch,
+                                          user=project.cfg.user_branch, store=project.refs)[1]
+        key = hashlib.sha1("\n".join(sorted(ibranches.integration_labels(names))).encode()).hexdigest()[:8]
+        if problems and reported.get(card.id) != key:
+            text = notifying(project, card.id, messages.ILABEL_REPORT.format(problems="; ".join(problems)))
+            with project_lock(project.paths):
+                fresh = project.board.card(card.id, LIVE)
+                if fresh is None or fresh.list_id != card.list_id or [cycle.snapshot.labels[label].name for label in
+                                                                      fresh.label_ids if label in cycle.snapshot.labels
+                                                                      ] != names:
+                    continue
+                op_id = f"ilabel-{card.id}-{key}"
+                if error in fresh.label_ids:
+                    project.trello.comment_once(card.id, text, op_id)
+                else:
+                    labels.set_label(project, card.id, error, "integration_label", cycle.store, text, op_id)
+            dispatcherstate.update(project.paths, lambda state: state.ilabel_reported.__setitem__(card.id, key))
+        elif not problems and card.id in reported:
+            _clear_ilabel(cycle, card.id)
+    for card_id in reported:
+        if card_id not in seen:
+            _clear_ilabel(cycle, card_id)
+
+
+def _clear_ilabel(cycle: Cycle, card_id: str) -> None:
+    labels.clear_label(cycle.project, card_id, cycle.project.cfg.labels["error"], "integration_label", cycle.store)
+    dispatcherstate.update(cycle.project.paths, lambda state: state.ilabel_reported.pop(card_id, None))
+
+
+def _heading_reports(cycle: Cycle) -> None:
+    """Workflow T§18.4: an unheld task card of a phase list whose agent headings are invalid is reported (members
+    given first, then `Error` and the comment, ``cardsections_feedback``); a fixed card's report is cleared."""
+    project = cycle.project
+    harnesses, types = cardsections_feedback.targets(project)
+    question = project.cfg.labels["question"]
+    for card in _phase_cards(cycle):
+        record = cycle.records.get(card.id)
+        if (record is not None and (record.holder or record.kind != "task")) or question in card.label_ids \
+                or workflow.MERGE_REQUEST_MARKER.search(card.desc):
+            continue
+        parsed = cardsections.parse(card.desc, harnesses, types)
+        if parsed.valid:
+            continue
+        with project_lock(project.paths):
+            fresh = project.board.card(card.id, LIVE)
+            if fresh is None or fresh.list_id != card.list_id or fresh.desc != card.desc:
+                continue
+            cardsections_feedback.record_invalid_locked(project, fresh, cardsections.fingerprint(fresh.desc, types),
+                                                        parsed.problems)
+    cardsections_feedback.sweep(project, cycle.snapshot)
+    cardsections_feedback.drain(project)
+
+
+def notifying(project: Project, card_id: str, text: str) -> str:
+    return normalize.notifying(project, card_id, text)
+
+
 def _dispatch(cycle: Cycle) -> None:
     project = cycle.project
     cycle.refresh()
@@ -631,6 +724,10 @@ STEPS: list[tuple[str, Step]] = [
     ("recovery", _recovery),
     ("convergence", _convergence),
     ("stale_prefixes", _stale_prefixes),
+    ("normalization", _normalization),
+    ("unheld", _unheld),  # question routing, analysis completions waiting, approvals
+    ("label_reports", _label_reports),
+    ("heading_reports", _heading_reports),
     ("dispatch", _dispatch),
 ]
 FATAL_STEPS = frozenset({"read"})  # an error there ends the cycle (and, for a configuration error, the dispatcher)
