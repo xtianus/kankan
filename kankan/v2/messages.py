@@ -135,3 +135,19 @@ TYPE_UNKNOWN_FAMILY = "`{text}`: {harness} offers no model family `{family}` (fa
 TYPE_NO_VERSION = "`{text}` names no model version: write the version digits after `{family}`, for example `{names}`"
 TYPE_UNKNOWN_MODEL = "`{text}`: {harness} offers no model `{model}` (offered in this family: {names})"
 TYPE_UNKNOWN_EFFORT = "`{text}`: {harness} {display} does not support the effort `{effort}` (supported: {efforts})"
+
+# ---------------------------------------------------------------------- integration branches and their labels
+
+ILABEL_MANY = "The card has more than one `integration:` label ({labels}); keep only one."
+ILABEL_EMPTY = "The label `{label}` names no branch."
+ILABEL_INVALID = "`{branch}` is not a valid branch name (see `git check-ref-format --branch`)."
+ILABEL_RESERVED = ("`{branch}` cannot be an integration branch: the default integration branch, the user branch and the "
+                   "card branches are reserved.")
+ILABEL_NOT_OWNED = ("The branch `{branch}` exists and kankan did not create it, so cards cannot integrate into it. "
+                    "To bring its work in, run `kankan merge-request {branch} --into <new-branch>`.")
+ILABEL_CHANGED = ("The `integration:` labels changed after the card branch was created: they were {before}, they "
+                  "are {after}. Restore the original labels; the card finishes on the branch it was created from.")
+ILABEL_NONE = "none"
+INTEGRATION_BRANCH_MISSING = "The integration branch `{branch}` does not exist."
+INTEGRATION_NOT_OWNED = "`{branch}` is not an integration branch kankan owns, so it is not moved."
+INTEGRATION_REOPEN_FAILED = "`{branch}` or a verified ref changed while the branch was being reopened."
