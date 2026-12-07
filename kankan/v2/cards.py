@@ -14,14 +14,14 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, NoReturn, Optional, Protocol, Sequence, Union
 
-from kankan import attachments, clock, faults, gitutil
+from kankan import clock, faults, gitutil
 from kankan.boardreader import LIVE, max_age
 from kankan.config import project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import (CARD_PREFIX, Create, Delete, Integration, Op, RefValue, Update, Verify, card_ref,
                              dispatcher_ref, instance_ref)
 from kankan.trello import Card, Label, Snapshot
-from kankan.v2 import checklists, labels, messages, worktrees
+from kankan.v2 import attachments, checklists, labels, messages, worktrees
 from kankan.v2.analysis import reset_for_rework
 
 if TYPE_CHECKING:

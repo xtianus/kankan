@@ -98,7 +98,25 @@ def build_parser() -> argparse.ArgumentParser:
     show.add_argument("skill", metavar="<skill>")
     install = actions.add_parser("install", parents=[_common()], help=messages.SKILL_INSTALL_HELP)
     install.add_argument("--force", action="store_true", help=messages.SKILL_FORCE_HELP)
+    _agent_parsers(sub)
     return parser
+
+
+def _agent_parsers(sub: Any) -> None:
+    """The agent commands (skills technical §5.2)."""
+    sub.add_parser("task", parents=[_common()], help=messages.TASK_HELP)
+    for name, argument, help_text in (("note", "text", messages.NOTE_HELP), ("ask", "question", messages.ASK_HELP),
+                                      ("fail", "reason", messages.FAIL_HELP), ("block", "reason", messages.BLOCK_HELP)):
+        sub.add_parser(name, parents=[_common()], help=help_text).add_argument(argument)
+    sub.add_parser("yield", parents=[_common()], help=messages.YIELD_HELP)
+    sub.add_parser("question", parents=[_common()], help=messages.QUESTION_HELP)
+    done = sub.add_parser("done", parents=[_common()], help=messages.DONE_HELP)
+    done.add_argument("--spec", metavar="<path>")
+    done.add_argument("--technical", metavar="<path>")
+    done.add_argument("--plan", metavar="<path>")
+    done.add_argument("--skip-review", action="store_true")
+    changes = sub.add_parser("changes", parents=[_common()], help=messages.CHANGES_HELP)
+    changes.add_argument("--file", required=True, metavar="<path>")
 
 
 # The keys of the arguments of ``kankan up`` that name a phase or the teammates (agents technical §7.1)
@@ -145,12 +163,14 @@ def is_exempt(args: argparse.Namespace) -> bool:
     return args.command == "adapter" and args.action == "check" and is_saved_screen(args.target)
 
 
-def check_board_version() -> None:
+def check_board_version() -> Project:
     """The binding and the board version, from a live read of the board description (operations technical §1, §3, §6):
     ``config_error`` naming ``kankan migrate`` or an upgrade when the board is of another version, or when the clone
-    is not initialized or its board is bound to another registry."""
+    is not initialized or its board is bound to another registry. Returns the project it opened, which the command
+    reuses."""
     project = Project.open(os.getcwd())  # a version-1 configuration (no schema) is a version-1 board
     check_registry(project.cfg, project.board.snapshot(LIVE).desc)
+    return project
 
 
 def _project_paths() -> Paths | None:
@@ -234,6 +254,87 @@ def _cmd_statusline(args: argparse.Namespace) -> CommandResult:
     raise SystemExit(statusline.main(text, os.getcwd()))
 
 
+# ---------------------------------------------------------------------- agent commands (skills technical §5)
+
+AGENT_COMMANDS = frozenset({"task", "note", "ask", "fail", "block", "yield", "question", "done", "changes"})
+
+
+def _project_of(args: argparse.Namespace) -> Project | None:
+    """The project the version check opened (operations technical §1), reused by the command."""
+    found = getattr(args, "project", None)
+    return found if isinstance(found, Project) else None
+
+
+def _agent(name: str, args: argparse.Namespace, *key_args: Any) -> Any:
+    from kankan.v2 import agentcmds
+    key = agentcmds.command_key(name, *key_args)
+    return agentcmds.context(name, project=_project_of(args), key=key), key
+
+
+def _cmd_task(args: argparse.Namespace) -> CommandResult:
+    from kankan.v2 import agentcmds
+    ctx, _ = _agent("task", args)
+    data = agentcmds.task(ctx)
+    return data, agentcmds.task_text(data)
+
+
+def _cmd_note(args: argparse.Namespace) -> CommandResult:
+    from kankan.v2 import agentcmds
+    ctx, _ = _agent("note", args)
+    return agentcmds.note(ctx, args.text), "note added"
+
+
+def _cmd_ask(args: argparse.Namespace) -> CommandResult:
+    from kankan.v2 import agentcmds
+    ctx, _ = _agent("ask", args)
+    return agentcmds.ask(ctx, args.question), "question posted; wait for the answer"
+
+
+def _cmd_fail(args: argparse.Namespace) -> CommandResult:
+    from kankan.v2 import agentcmds
+    ctx, _ = _agent("fail", args)
+    return agentcmds.fail(ctx, args.reason), "problem reported; wait for the user"
+
+
+def _cmd_block(args: argparse.Namespace) -> CommandResult:
+    from kankan.v2 import agentcmds
+    ctx, key = _agent("block", args, args.reason)
+    return agentcmds.block(ctx, args.reason, key), "card blocked"
+
+
+def _cmd_yield(args: argparse.Namespace) -> CommandResult:
+    from kankan.v2 import agentcmds
+    ctx, key = _agent("yield", args)
+    return agentcmds.yield_(ctx, key), "card given back"
+
+
+def _cmd_question(args: argparse.Namespace) -> CommandResult:
+    from kankan.v2 import agentcmds
+    ctx, key = _agent("question", args)
+    return agentcmds.question(ctx, key), "card classified as a question"
+
+
+def _cmd_done(args: argparse.Namespace) -> CommandResult:
+    from kankan.v2 import agentcmds
+    name = agentcmds.done_form(args.spec, args.technical, args.plan, args.skip_review)
+    ctx, key = _agent(name, args, args.spec, args.technical, args.plan, args.skip_review)
+    data = agentcmds.done(ctx, spec=args.spec, technical=args.technical, plan=args.plan,
+                          skip_review=args.skip_review, key=key)
+    return data, f"done ({data.get('signal') or data.get('stage') or data.get('step')})"
+
+
+def _cmd_changes(args: argparse.Namespace) -> CommandResult:
+    from kankan.v2 import agentcmds
+    ctx, key = _agent("changes", args, args.file)
+    data = agentcmds.changes(ctx, args.file, key)
+    return data, f"{data['report']} attached"
+
+
+for _name, _handler in (("task", _cmd_task), ("note", _cmd_note), ("ask", _cmd_ask), ("fail", _cmd_fail),
+                        ("block", _cmd_block), ("yield", _cmd_yield), ("question", _cmd_question),
+                        ("done", _cmd_done), ("changes", _cmd_changes)):
+    COMMANDS[_name] = _handler
+
 COMMANDS["dispatcher"] = _cmd_dispatcher
 COMMANDS["launcher"] = _cmd_launcher
 COMMANDS["statusline"] = _cmd_statusline
@@ -257,8 +358,11 @@ def main(argv: list[str]) -> int:
         handler = COMMANDS.get(args.command)
         if handler is None:
             raise KankanError(Status.USAGE_ERROR, messages.V2_NOT_IMPLEMENTED.format(command=args.command))
+        if args.command in AGENT_COMMANDS:  # skills technical §5.1: the code identity is checked first
+            from kankan.v2 import agentcmds
+            agentcmds.check_code_first()
         if not is_exempt(args):
-            check_board_version()
+            args.project = check_board_version()
         result = handler(args)
         data, message = result if isinstance(result, tuple) else (result, "")
         out = envelope(data, message)

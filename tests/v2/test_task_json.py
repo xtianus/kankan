@@ -1,0 +1,188 @@
+"""``kankan task`` (skills technical §6): the fields per phase and kind, the verification policy it records
+(``policy_seen``, workflow technical §10.2), the integration context (workflow technical §15.5), the review reports and
+the text form."""
+import contextlib
+import io
+
+import pytest
+
+from kankan import gitutil
+from kankan.v2 import analysis, checklists, cli, ibranches, instancestate
+from tests.v2.agent_helpers import CODEX, Agents, configure, record_of
+from tests.v2.helpers import bind_project_v2
+
+
+@pytest.fixture
+def project(git_repo, fake_trello, monkeypatch):
+    project = bind_project_v2(git_repo, fake_trello, monkeypatch, normalization=False)
+    configure(project, monkeypatch)
+    return project
+
+
+@pytest.fixture
+def fake(fake_trello):
+    return fake_trello
+
+
+@pytest.fixture
+def agents(project, fake, monkeypatch):
+    found = Agents(project, fake, monkeypatch)
+    yield found
+    found.release_all()
+
+
+DESC = ("Build the thing.\n\n## agent: all\nRun the full suite.\n\n## agent: impl claude\nUse the advisor.\n\n"
+        "## agent: review\nCheck the docs.\n\n## agent: none\nA note for people.")
+
+
+def test_task_fields_of_an_analysis_task(project, fake, agents):
+    card = fake.add_card(project.cfg.lists["analysis"], "Analyse me", desc=DESC)
+    agent = agents.activate(card, "analysis")
+    data = agent.ok("task")
+    assert data["phase"] == "analysis" and data["kind"] == "task" and data["step"] == "classify"
+    assert data["workflow"]["analysis"] == {"selected": ["functional", "technical", "plan"],
+                                            "approval_needed": ["functional", "technical", "plan"]}
+    assert data["workflow"]["teamreview"] is True and data["workflow"]["tests"] == "full"
+    assert data["card_id"] == card["id"] and data["short"] == card["shortLink"] and data["title"] == "Analyse me"
+    assert data["desc"] == "Build the thing.\n\n"
+    assert data["card_instructions"] == "## agent: all\nRun the full suite." and data["card_instructions_error"] is None
+    assert data["branch"] == record_of(project, card["id"]).branch and data["integration_branch"] == "kankan-agents"
+    assert data["integration_context"] is None and data["hold"] is False and data["resumed"] is False
+    assert data["files"] == [] and data["reviews"] == [] and data["merge_request"] is None
+    assert data["attachments"] == [] and data["dirty_files"] == [] and data["instructions"]
+    assert [c["role"] for c in data["comments"]] == ["kankan"]  # the claim comment
+    assert "turn" not in data
+    assert agent.state().policy_seen == "full"
+
+
+def test_task_fields_of_implementation_review_and_question(project, fake, agents):
+    card = fake.add_card(project.cfg.lists["impl"], "Implement me", desc=DESC)
+    plan = {"files": {"plan": {"path": "aiplans/x_plan.md", "commit": "c" * 40, "blob": "b" * 40}},
+            "step": "complete", "approved": {"plan": True}}
+    agent = agents.activate(card, "impl", analysis=plan)
+    data = agent.ok("task")
+    assert data["step"] == "check_plan" and data["workflow"]["revised_plan_approval"] is True
+    assert data["files"] == [{"artifact": "plan", "path": "aiplans/x_plan.md", "commit": "c" * 40, "approved": True}]
+    assert data["card_instructions"] == "## agent: all\nRun the full suite.\n\n## agent: impl claude\nUse the advisor."
+    instancestate.update_state(project.paths, agent.instance,
+                               lambda state: setattr(state, "suspend_requested", {"reason": "hold"}))
+    assert agent.ok("task")["kind"] == "hold_wip"
+
+    review = fake.add_card(project.cfg.lists["review"], "Review me", desc=DESC)
+    reviewer = agents.activate(review, "review", name="review-codex-1", agent_type=CODEX)
+    data = reviewer.ok("task")
+    assert "step" not in data and data["workflow"]["teamreview"] is False
+    assert data["card_instructions"] == "## agent: all\nRun the full suite.\n\n## agent: review\nCheck the docs."
+
+    question = fake.add_card(project.cfg.lists["impl"], "Why?", desc="## agent: cluade\nnot parsed")
+    answerer = agents.activate(question, "impl", name="impl-codex-1", agent_type=CODEX, kind="question")
+    data = answerer.ok("task")
+    assert data["kind"] == "question" and data["branch"] is None and data["desc"] == "## agent: cluade\nnot parsed"
+    assert data["card_instructions"] is None and data["card_instructions_error"] is None
+    assert data["question_label_removed"] is False and "turn" in data
+
+
+def test_task_with_invalid_headings_still_answers(project, fake, agents):
+    """Workflow T§18.3: a description broken during the task: the text before the first heading, no instructions,
+    the problems."""
+    card = fake.add_card(project.cfg.lists["impl"], "Card", desc=DESC)
+    agent = agents.activate(card, "impl")
+    fake.state["cards"][card["id"]]["desc"] = "Spec.\n## agent: cluade\nx\n## agent claude review\ny"
+    data = agent.ok("task")
+    assert data["desc"] == "Spec.\n" and data["card_instructions"] is None
+    assert "`cluade`" in data["card_instructions_error"] and "phase before the harness" in data["card_instructions_error"]
+    assert data["card_instructions_error"].count("line ") == 2
+
+
+def test_task_policy_docs_only_and_skips(project, fake, agents):
+    card = fake.add_card(project.cfg.lists["integration"], "Docs")
+    agent = agents.activate(card, "integration")
+    agent.commit("docs/guide.md", "words")
+    data = agent.ok("task")
+    assert data["docs_only"] is True and data["workflow"]["tests"] == "none" and data["workflow"]["verify"] is False
+    assert agent.state().policy_seen == "docs_only"
+    agent.commit("src/code.py", "print(1)")
+    checklists.ensure_items(project.trello, project.trello.card(card["id"]), checklists.WORKFLOW,
+                            [("skip full test suite and kankan verify", True)])
+    data = agent.ok("task")
+    assert data["docs_only"] is False and data["workflow"]["tests"] == "focused"
+    assert agent.state().policy_seen == "focused"
+    assert {"checklist": "Workflow", "name": "skip full test suite and kankan verify", "ticked": True} \
+        in data["checklist"]
+
+
+def _merge(repo, branch, subject, trailers, files):
+    """A first-parent merge of a side commit changing ``files`` into ``branch``, with ``trailers``."""
+    tip = gitutil.out(repo, ["rev-parse", f"refs/heads/{branch}"])
+    gitutil.out(repo, ["checkout", "-q", "--detach", tip])
+    for path, text in files.items():
+        target = repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        gitutil.out(repo, ["add", path])
+    gitutil.out(repo, ["commit", "-q", "-m", f"work for {subject}"])
+    side = gitutil.out(repo, ["rev-parse", "HEAD"])
+    tree = gitutil.out(repo, ["rev-parse", f"{side}^{{tree}}"])
+    message = subject + ("\n\n" + "\n".join(f"{key}: {value}" for key, value in trailers.items()) if trailers else "")
+    merge = gitutil.out(repo, ["commit-tree", tree, "-p", tip, "-p", side, "-m", message])
+    gitutil.out(repo, ["update-ref", f"refs/heads/{branch}", merge, tip])
+    gitutil.out(repo, ["checkout", "-q", "main"])
+    return merge
+
+
+def test_task_integration_context(project, fake, agents):
+    """Workflow F§15 test 29, skills F§9 test 11: the agents of a card of `26-cmsfix` get the base, the cards
+    integrated (not the update merge, nor a reopen merge) and the files changed since the base, specification files
+    marked, and no diff; an unlabelled card has none."""
+    repo = project.paths.repo
+    base = gitutil.out(repo, ["rev-parse", "kankan-agents"])
+    assert ibranches.create(project.refs, "26-cmsfix", base, [])
+    first = _merge(repo, "26-cmsfix", "Card A", {"Kankan-Card": "AAAAaaaa", "Kankan-Tested": "full"},
+                   {"aispecs/a_spec_functional.md": "spec", "src/a.py": "a"})
+    _merge(repo, "kankan-agents", "Elsewhere", {"Kankan-Card": "ZZZZzzzz"}, {"src/z.py": "z"})
+    _merge(repo, "26-cmsfix", "Merge branch kankan-agents into 26-cmsfix",
+           {"Kankan-Card": "MMMMmmmm", "Kankan-Merge-Request": "kankan-agents"}, {"src/m.py": "m"})
+    _merge(repo, "26-cmsfix", "Reopen 26-cmsfix", {}, {"src/r.py": "r"})
+    second = _merge(repo, "26-cmsfix", "Card B", {"Kankan-Card": "BBBBbbbb"}, {"aiplans/b_plan.md": "plan"})
+    card = fake.add_card(project.cfg.lists["impl"], "On the branch")
+    fake.user_label(card["id"], fake.add_label(project.cfg.board_id, "integration:26-cmsfix", "green")["id"])
+    agent = agents.activate(card, "impl", integration_branch="26-cmsfix", label_snapshot=["integration:26-cmsfix"])
+    context = agent.ok("task")["integration_context"]
+    assert context["branch"] == "26-cmsfix" and context["base"] == base
+    assert context["cards"] == [{"short": "AAAAaaaa", "title": "Card A", "merge": first},
+                                {"short": "BBBBbbbb", "title": "Card B", "merge": second}]
+    assert {entry["path"]: entry["spec"] for entry in context["files"]} == {
+        "aispecs/a_spec_functional.md": True, "src/a.py": False, "src/m.py": False, "src/r.py": False,
+        "aiplans/b_plan.md": True}
+    assert "diff" not in context
+    other = fake.add_card(project.cfg.lists["impl"], "Unlabelled")
+    plain = agents.activate(other, "impl", name="impl-codex-1", agent_type=CODEX)
+    data = plain.ok("task")
+    assert data["integration_context"] is None and data["integration_branch"] == "kankan-agents"
+
+
+def test_task_lists_review_reports(project, fake, agents):
+    card = fake.add_card(project.cfg.lists["impl"], "Reviewed")
+    me = fake.me["id"]
+    fake.upload(card["id"], "review_1.md", b"# Review 1 by codex-gpt61sol-high (GPT 6.1 Sol)\n\nfix it", member_id=me)
+    fake.upload(card["id"], "review_2.md", b"no header", member_id=me)
+    fake.upload(card["id"], "review_3.md", b"# Review 3 by someone (x)\n", member_id=fake.owner["id"])
+    agent = agents.activate(card, "impl", review_seq=2, review_cycle=2)
+    fake.user_comment(card["id"], "impl-claude-1: Review outcome: review_1.md by codex-gpt61sol-high: 2 objections, "
+                                  "0 not valid")
+    data = agent.ok("task")
+    assert [(r["n"], r["type"], r["outcome_posted"]) for r in data["reviews"]] == [
+        (1, "codex-gpt61sol-high", True), (2, "unknown", False)]
+    assert all(r["path"] for r in data["reviews"]) and data["review_cycle"] == 2
+
+
+def test_task_text_without_json(project, fake, agents):
+    card = fake.add_card(project.cfg.lists["impl"], "Readable", desc=DESC)
+    agent = agents.activate(card, "impl")
+    agent.env()
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert cli.main(["task"]) == 0
+    text = out.getvalue()
+    assert "Card " + card["shortLink"] in text and "Specification:" in text and "Use the advisor." in text
+    assert analysis.CLASSIFY not in text.split("\n")[0]

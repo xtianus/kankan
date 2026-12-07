@@ -159,5 +159,19 @@ def fingerprint(desc: str, agent_types: Iterable[str]) -> str:
     return hashlib.sha1(data.encode()).hexdigest()[:12]
 
 
+def reaches(target: str, phase: str, agent_type: str) -> bool:
+    """Whether a section with ``target`` reaches an instance of ``agent_type`` in ``phase`` (workflow T§18.3)."""
+    agent_type = agent_type.lower()
+    harness = agent_type.split("-", 1)[0]
+    return target in (ALL, phase, harness, f"{phase}-{harness}", agent_type)
+
+
+def for_instance(parsed: Parsed, phase: str, agent_type: str) -> str | None:
+    """The sections reaching an instance of ``agent_type`` in ``phase``, each with its heading line, in description
+    order, separated by a blank line; None when none does (workflow T§18.3)."""
+    matching = [section.body for section in parsed.sections if reaches(section.target, phase, agent_type)]
+    return "\n\n".join(matching) if matching else None
+
+
 def problems_text(problems: Iterable[Problem]) -> str:
     return "; ".join(f"line {problem.line}: {problem.reason}" for problem in problems)

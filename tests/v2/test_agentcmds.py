@@ -1,0 +1,595 @@
+"""The agent commands of version 0.2 (skills technical §5; workflow technical §7-§9, §13.1): the phase and kind table,
+the binding to the task current when a command starts, the code identity check, and each command's effect, run through
+the command line as an agent runs them."""
+import pytest
+
+from kankan import build, gitutil
+from kankan.errors import KankanError, Status
+from kankan.v2 import activation, agentcmds, checklists, instances, instancestate, worktrees
+from tests.v2.agent_helpers import CODEX, Agents, configure, record_of, write_record
+from tests.v2.helpers import bind_project_v2, comments_with
+
+STAGES = ("analysis", "impl", "review", "integration")
+
+
+@pytest.fixture
+def project(git_repo, fake_trello, monkeypatch):
+    project = bind_project_v2(git_repo, fake_trello, monkeypatch, normalization=False)
+    configure(project, monkeypatch)
+    return project
+
+
+@pytest.fixture
+def fake(fake_trello):
+    return fake_trello
+
+
+@pytest.fixture
+def agents(project, fake, monkeypatch):
+    found = Agents(project, fake, monkeypatch)
+    yield found
+    found.release_all()
+
+
+def card_in(project, fake, stage, name="Card", desc="Card specification."):
+    return fake.add_card(project.cfg.lists[stage], name, desc=desc)
+
+
+def kankan_comments(fake, card_id):
+    return [text for text in fake.card_comments(card_id) if "`kankan:" in text]
+
+
+# ---------------------------------------------------------------------- the table and the binding (skills T§5.1)
+
+def test_every_command_outside_phase_or_kind_is_usage_error(project, fake, agents):
+    """Every command is refused with ``usage_error`` outside its phases and kinds; through the command line the
+    refused command changes nothing: no comment, no label, the record as it was."""
+    for command in agentcmds.COMMANDS:
+        for phase in STAGES:
+            for kind in agentcmds.KINDS:
+                if phase in command.phases and kind in command.kinds:
+                    assert agentcmds.require(command.name, phase, kind) is command
+                    continue
+                with pytest.raises(KankanError) as caught:
+                    agentcmds.require(command.name, phase, kind)
+                assert caught.value.status is Status.USAGE_ERROR, (command.name, phase, kind)
+    card = card_in(project, fake, "impl")
+    agent = agents.activate(card, "impl")
+    before = project.refs.read(f"refs/agent-cards/{card['id']}").oid
+    comments = len(fake.card_comments(card["id"]))
+    for argv in (["changes", "--file", "/tmp/x.md"], ["question"], ["done", "--spec", "aispecs/x_spec_functional.md"],
+                 ["done", "--technical", "a", "--spec", "b"], ["done", "--skip-review"]):
+        code, envelope = agent.run(*argv)
+        assert code == 41 and envelope["status"] == "usage_error", (argv, envelope)
+    assert project.refs.read(f"refs/agent-cards/{card['id']}").oid == before
+    assert len(fake.card_comments(card["id"])) == comments
+    assert agent.signal() is None
+
+    question = card_in(project, fake, "impl", "A question")
+    asker = agents.activate(question, "impl", name="impl-codex-1", agent_type=CODEX, kind="question")
+    code, envelope = asker.run("ask", "what?")
+    assert code == 41 and envelope["status"] == "usage_error"
+
+
+def test_late_command_of_previous_task_has_no_effect(project, fake, agents):
+    """Operations F§10 test 20: a command bound to the instance's earlier task that finishes after the next task began
+    changes neither card (``not_owner``)."""
+    first = card_in(project, fake, "impl", "First")
+    agent = agents.activate(first, "impl")
+    agent.env()
+    late = agentcmds.context("note")  # started during the first task
+    assert activation.release_active(project, agent.lease, first["id"], "test")
+    instancestate.update_state(project.paths, agent.instance, lambda state: setattr(state, "task", None))
+    second = card_in(project, fake, "impl", "Second")
+    agents.activate(second, "impl", name=agent.instance)
+    with pytest.raises(KankanError) as caught:
+        agentcmds.note(late, "late progress")
+    assert caught.value.status is Status.NOT_OWNER
+    assert not comments_with(fake, first["id"], "late progress")
+    assert not comments_with(fake, second["id"], "late progress")
+    code, envelope = agent.run("note", "fresh progress")
+    assert code == 0 and comments_with(fake, second["id"], f"{agent.instance}: fresh progress")
+
+
+def test_session_rotated_and_no_task(project, fake, agents):
+    card = card_in(project, fake, "impl")
+    agent = agents.activate(card, "impl")
+    instancestate.update_state(project.paths, agent.instance, lambda state: setattr(state, "task", None))
+    code, envelope = agent.run("note", "x")
+    assert code == 10 and envelope["status"] == "no_work"
+    agent.lease.session = "another-session"
+    code, envelope = agent.run("task")
+    assert code == 31 and envelope["status"] == "not_owner"
+
+
+def test_code_mismatch_refused_first_with_alert(project, fake, agents, monkeypatch):
+    """Agents T§11: the command's code differs from the launcher's: ``config_error`` before anything else, alert A5 and
+    `Error` with one comment on the held card."""
+    card = card_in(project, fake, "impl")
+    agent = agents.activate(card, "impl")
+    instances.write_proc(project, agent.instance, identity={"code": "0123456789ab", "version": "0.0.1",
+                                                            "package": "/elsewhere/kankan"})
+    posted = []
+    from kankan.v2 import alerts
+    monkeypatch.setattr(alerts, "post", lambda project, kind, text, instance=None: posted.append((kind, instance)))
+    code, envelope = agent.run("note", "hello")
+    assert code == 40 and envelope["status"] == "config_error"
+    assert "kankan instance recover" in envelope["message"] and "0.0.1" in envelope["message"]
+    assert posted == [("code_mismatch", agent.instance)]
+    assert project.cfg.labels["error"] in fake.state["cards"][card["id"]]["idLabels"]
+    assert not comments_with(fake, card["id"], "hello")
+    # the same identity: the command runs
+    instances.write_proc(project, agent.instance, identity=build.identity())
+    assert agent.run("note", "hello")[0] == 0
+
+
+# ---------------------------------------------------------------------- note, ask, fail, yield
+
+def test_note_ask_fail(project, fake, agents):
+    card = card_in(project, fake, "impl")
+    agent = agents.activate(card, "impl")
+    agent.ok("note", "progress")
+    agent.ok("note", "progress")  # the same note of the task is posted once
+    assert len(comments_with(fake, card["id"], f"{agent.instance}: progress")) == 1
+    assert agent.run("note", "   ")[1]["status"] == "needs_action"
+    assert agent.run("note", "x" * 16001)[1]["status"] == "needs_action"
+
+    agent.ok("ask", "Which database?")
+    assert project.cfg.labels["answer_needed"] in fake.state["cards"][card["id"]]["idLabels"]
+    asked = comments_with(fake, card["id"], "asks: Which database?")
+    assert len(asked) == 1 and "Prompt cache " in asked[0]
+    state = agent.state()
+    assert state.signal["kind"] == "waiting" and state.cause(card["id"], project.cfg.labels["answer_needed"]) == "ask"
+    assert state.comment_cursor[card["id"]]
+
+    agent.ok("fail", "The tests cannot run")
+    assert project.cfg.labels["error"] in fake.state["cards"][card["id"]]["idLabels"]
+    assert agent.state().cause(card["id"], project.cfg.labels["error"]) == "fail"
+    assert len(comments_with(fake, card["id"], "needs help: The tests cannot run")) == 1
+
+
+def test_commands_refused_on_hold_or_moved_change_nothing(project, fake, agents):
+    """Review focus 2: a user acting during a step wins: on `HOLD` (``on_hold``) and after a move (``ineligible``)
+    a command posts nothing; ``yield`` still releases the card where the user put it."""
+    card = card_in(project, fake, "impl")
+    agent = agents.activate(card, "impl")
+    agent.commit("work.txt", "work")
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    assert agent.run("note", "on hold")[1]["status"] == "on_hold"
+    assert agent.run("done")[1]["status"] == "on_hold"
+    fake.user_label(card["id"], project.cfg.labels["hold"], add=False)
+    fake.user_move(card["id"], project.cfg.lists["analysis"])
+    assert agent.run("ask", "moved?")[1]["status"] == "ineligible"
+    assert agent.run("done")[1]["status"] == "ineligible"
+    assert not comments_with(fake, card["id"], "moved?") and not comments_with(fake, card["id"], "on hold")
+    assert fake.card_list(card["id"]) == project.cfg.lists["analysis"]
+    instancestate.update_state(project.paths, agent.instance,
+                               lambda state: setattr(state, "suspend_requested", {"reason": "moved"}))
+    data = agent.ok("yield")
+    assert data["cause"] == "user_move" and agent.signal() == "released"
+    record = record_of(project, card["id"])
+    assert record.holder is None and record.cause == "user_move"
+    assert fake.card_list(card["id"]) == project.cfg.lists["analysis"]  # never moved back
+    assert worktrees.current_branch(agent.worktree) is None
+
+
+def test_yield_needs_clean_worktree_and_is_recognized_when_repeated(project, fake, agents):
+    card = card_in(project, fake, "impl")
+    agent = agents.activate(card, "impl")
+    (agent.worktree / "wip.txt").write_text("uncommitted")
+    assert agent.run("yield")[1]["status"] == "needs_action"
+    assert record_of(project, card["id"]).holder == agent.instance
+    (agent.worktree / "wip.txt").unlink()
+    agent.ok("yield")
+    record = record_of(project, card["id"])
+    assert record.holder is None and record.cause == "yield" and fake.card_list(card["id"]) == project.cfg.lists["impl"]
+    # repeated after an ambiguous failure (the task not yet ended by the launcher): recognized, success
+    assert agent.ok("yield")["cause"] == "yield"
+    assert agent.run("note", "after")[1]["status"] == "not_owner"
+
+
+# ---------------------------------------------------------------------- analysis (workflow T§7)
+
+def tick_options(project, card_id, *items):
+    checklists.ensure_items(project.trello, project.trello.card(card_id), checklists.WORKFLOW,
+                            [(item, True) for item in items])
+
+
+def user_tick(project, fake, card_id, item):
+    found = checklists.find(project.trello.card(card_id), checklists.USER_COMMANDS, item)
+    assert found is not None, item
+    fake.user_tick_check_item(card_id, found.id)
+
+
+def item_state(project, card_id, checklist, item):
+    found = checklists.find(project.trello.card(card_id), checklist, item)
+    return None if found is None else found.state
+
+
+def kankan_attachments(fake, card_id, name):
+    return [att for att in fake.state["cards"][card_id]["attachments"]
+            if att["name"] == name and att["idMember"] == fake.me["id"]]
+
+
+def test_kankan_question_routes_and_deletes_empty_branch(project, fake, agents):
+    """Workflow F§15 test 1 (the classification): `kankan question` labels the card `question`, adds `Question done`
+    unticked, deletes the empty card branch and moves the card to the bottom of `Implementation`, releasing the
+    analyst; a card branch with a commit is kept."""
+    card = card_in(project, fake, "analysis", "Why is the sky blue?")
+    agent = agents.activate(card, "analysis")
+    branch = record_of(project, card["id"]).branch
+    assert gitutil.rev(project.paths.repo, f"refs/heads/{branch}")
+    data = agent.ok("question")
+    assert data["branch_deleted"] is True and agent.signal() == "done"
+    record = record_of(project, card["id"])
+    assert record.kind == "question" and record.stage == "impl" and record.holder is None and record.branch is None
+    assert fake.card_list(card["id"]) == project.cfg.lists["impl"]
+    assert project.cfg.labels["question"] in fake.state["cards"][card["id"]]["idLabels"]
+    assert item_state(project, card["id"], checklists.USER_COMMANDS, checklists.QUESTION_DONE) == "incomplete"
+    assert gitutil.rev(project.paths.repo, f"refs/heads/{branch}") is None
+    assert worktrees.current_branch(agent.worktree) is None
+
+    kept = card_in(project, fake, "analysis", "Another")
+    analyst = agents.activate(kept, "analysis", name="analysis-codex-1", agent_type=CODEX)
+    analyst.commit("notes.md", "notes")
+    assert analyst.ok("question")["branch_deleted"] is False
+    assert record_of(project, kept["id"]).branch and gitutil.rev(project.paths.repo,
+                                                                 f"refs/heads/{record_of(project, kept['id']).branch}")
+
+
+def test_uncommitted_spec_refused(project, fake, agents):
+    """Skills F§9 test 8: a functional specification that is not committed is refused (``needs_action``) and the
+    card does not change."""
+    card = card_in(project, fake, "analysis")
+    agent = agents.activate(card, "analysis")
+    before = project.refs.read(f"refs/agent-cards/{card['id']}").oid
+    path = "aispecs/topic_spec_functional.md"
+    (agent.worktree / "aispecs").mkdir()
+    (agent.worktree / path).write_text("draft")
+    code, envelope = agent.run("done", "--spec", path)
+    assert code == 14 and "commit" in envelope["message"]
+    agent.commit(path, "draft")
+    (agent.worktree / path).write_text("edited after the commit")
+    assert agent.run("done", "--spec", path)[1]["status"] == "needs_action"
+    assert agent.run("done", "--spec", "aispecs/topic_functional.md")[1]["status"] == "needs_action"  # its name
+    assert project.refs.read(f"refs/agent-cards/{card['id']}").oid == before
+    assert fake.state["cards"][card["id"]]["attachments"] == []
+    assert checklists.find(project.trello.card(card["id"]), checklists.USER_COMMANDS, "Functional spec accepted") is None
+    assert agent.signal() is None
+
+
+def test_analysis_done_forms_through_cli(project, fake, agents):
+    """Workflow F§15 tests 3-5: each file attached when handed over, its approval item added unticked in `User
+    Commands` (no `Workflow` checklist), the analyst waiting; a revision replaces kankan's attachment and keeps a
+    person's of the same name; an approval ticked before the hand-over lets the analyst go on at once; the last
+    approval completes the analysis: summary, bottom of `Implementation`, analyst released."""
+    card = card_in(project, fake, "analysis", "A task")
+    agent = agents.activate(card, "analysis")
+    spec, technical, plan = "aispecs/topic_spec_functional.md", "aispecs/topic_spec_technical.md", "aiplans/topic_plan.md"
+    agent.commit(spec, "functional v1")
+    assert agent.run("done", "--technical", technical)[1]["status"] == "needs_action"  # functional comes first
+    data = agent.ok("done", "--spec", spec)
+    assert data["signal"] == "waiting" and agent.signal() == "waiting"
+    record = record_of(project, card["id"])
+    assert record.analysis["step"] == "approve_functional" and record.analysis["approval_requested_at"]
+    assert item_state(project, card["id"], checklists.USER_COMMANDS, "Functional spec accepted") == "incomplete"
+    assert checklists.items(project.trello.card(card["id"]), checklists.WORKFLOW) == []
+    attached = kankan_attachments(fake, card["id"], "topic_spec_functional.md")
+    assert len(attached) == 1 and fake.contents[attached[0]["id"]][0] == b"functional v1"
+    request = comments_with(fake, card["id"], "Functional spec accepted")
+    assert len(request) == 1 and "Prompt cache " in request[0]
+
+    # a person attaches a file of the same name; the analyst revises: kankan's attachment replaced, the person's kept
+    fake.upload(card["id"], "topic_spec_functional.md", b"the user's copy")
+    agent.commit(spec, "functional v2")
+    assert agent.ok("done", "--spec", spec)["signal"] == "waiting"
+    attached = kankan_attachments(fake, card["id"], "topic_spec_functional.md")
+    assert len(attached) == 1 and fake.contents[attached[0]["id"]][0] == b"functional v2"
+    assert len([a for a in fake.state["cards"][card["id"]]["attachments"]
+                if a["name"] == "topic_spec_functional.md"]) == 2
+    assert len(comments_with(fake, card["id"], "Functional spec accepted")) == 2  # a fresh request per version
+
+    # ticked: the analyst's next hand-over (as the launcher's prompt makes it go on) moves to the technical file
+    user_tick(project, fake, card["id"], "Functional spec accepted")
+    assert agent.ok("done", "--spec", spec)["signal"] == "continue"
+    assert record_of(project, card["id"]).analysis["step"] == "technical"
+    agent.commit(technical, "technical")
+    assert agent.ok("done", "--technical", technical)["signal"] == "waiting"
+    # workflow F§15 test 4 for the plan: its approval ticked by hand before the plan is attached
+    checklists.ensure_items(project.trello, project.trello.card(card["id"]), checklists.USER_COMMANDS,
+                            [("Implementation plan accepted", True)])
+    user_tick(project, fake, card["id"], "Technical spec accepted")
+    assert agent.ok("done", "--technical", technical)["signal"] == "continue"
+    agent.commit(plan, "# Plan\n\n## Affected files\n\n- src/a.py\n")
+    data = agent.ok("done", "--plan", plan)
+    assert data["signal"] == "done" and agent.signal() == "done"
+    record = record_of(project, card["id"])
+    assert record.stage == "impl" and record.holder is None and record.analysis["step"] == "complete"
+    assert set(record.analysis["files"]) == {"functional", "technical", "plan"}
+    assert fake.card_list(card["id"]) == project.cfg.lists["impl"]
+    summary = comments_with(fake, card["id"], "analysis complete")
+    assert len(summary) == 1 and "`src/a.py`" in summary[0]
+    assert worktrees.current_branch(agent.worktree) is None
+
+
+def test_analysis_skips_and_automatic_approvals(project, fake, agents):
+    """Workflow F§15 tests 40, 41, 45: every file skipped, the analyst classifies with a bare `done`; an automatically
+    approved functional specification is attached without waiting; the technical file and the plan, both approved
+    automatically, are handed over together and complete the analysis."""
+    skipped = card_in(project, fake, "analysis", "Skip all")
+    tick_options(project, skipped["id"], "skip functional specification", "skip technical specification",
+                 "skip implementation plan")
+    agent = agents.activate(skipped, "analysis")
+    assert agent.ok("done")["signal"] == "done"
+    assert fake.card_list(skipped["id"]) == project.cfg.lists["impl"]
+    assert fake.state["cards"][skipped["id"]]["attachments"] == []
+
+    auto = card_in(project, fake, "analysis", "Auto functional")
+    tick_options(project, auto["id"], "automatically approve functional specifications")
+    analyst = agents.activate(auto, "analysis", name="analysis-codex-1", agent_type=CODEX)
+    analyst.commit("aispecs/auto_spec_functional.md", "functional")
+    assert analyst.ok("done", "--spec", "aispecs/auto_spec_functional.md")["signal"] == "continue"
+    assert record_of(project, auto["id"]).analysis["step"] == "technical"
+    assert checklists.find(project.trello.card(auto["id"]), checklists.USER_COMMANDS, "Functional spec accepted") is None
+    analyst.commit("aispecs/auto_spec_technical.md", "technical")
+    assert analyst.run("done", "--technical", "aispecs/auto_spec_technical.md", "--plan", "aiplans/auto_plan.md"
+                       )[1]["status"] == "needs_action"  # the technical file needs its approval
+
+    pair = card_in(project, fake, "analysis", "Pair")
+    tick_options(project, pair["id"], "skip functional specification", "automatically approve technical specification",
+                 "automatically approve implementation plan in analysis")
+    third = agents.activate(pair, "analysis", name="analysis-claude-2")
+    third.commit("aispecs/pair_spec_technical.md", "technical")
+    third.commit("aiplans/pair_plan.md", "plan")
+    data = third.ok("done", "--technical", "aispecs/pair_spec_technical.md", "--plan", "aiplans/pair_plan.md")
+    assert data["signal"] == "done" and fake.card_list(pair["id"]) == project.cfg.lists["impl"]
+    assert kankan_attachments(fake, pair["id"], "pair_spec_technical.md")
+    assert kankan_attachments(fake, pair["id"], "pair_plan.md")
+
+
+def test_dependent_card_analysed_then_waits(project, fake, agents):
+    """Workflow F§15 test 17: the dependent card gets its files, then waits in `Analysis` (step ``complete``) with the
+    analyst idle; once the other card is in `Done` the dispatcher moves it to `Implementation`, where the implementer
+    revises the plan before implementing."""
+    from kankan.boardreader import LIVE
+    from kankan.v2 import cards, unheld, workflow
+    from tests.v2.helpers import dispatcher_actor
+    other = card_in(project, fake, "impl", "The dependency")
+    card = card_in(project, fake, "analysis", "Dependent")
+    fake.add_attachment(card["id"], f"https://trello.com/c/{other['shortLink']}/1-the-dependency")
+    tick_options(project, card["id"], "skip functional specification", "skip technical specification",
+                 "automatically approve implementation plan in analysis")
+    agent = agents.activate(card, "analysis")
+    agent.commit("aiplans/dep_plan.md", "# Plan\n")
+    assert agent.ok("done", "--plan", "aiplans/dep_plan.md")["signal"] == "done"
+    record = record_of(project, card["id"])
+    assert record.stage == "analysis" and record.holder is None and record.analysis["step"] == "complete"
+    assert fake.card_list(card["id"]) == project.cfg.lists["analysis"]
+    assert worktrees.current_branch(agent.worktree) is None
+
+    def cycle():
+        records, _ = workflow.parse_records(cards.parse_records(project))
+        return unheld.Unheld(project, dispatcher_actor(project), project.board.snapshot(LIVE), records).run()
+    cycle()
+    assert fake.card_list(card["id"]) == project.cfg.lists["analysis"]
+    fake.user_move(other["id"], project.cfg.lists["done"])
+    assert (card["id"], "completion_moved") in cycle()
+    assert fake.card_list(card["id"]) == project.cfg.lists["impl"]
+    implementer = agents.activate(card, "impl", name="impl-codex-1", agent_type=CODEX)
+    assert implementer.ok("task")["step"] == "check_plan"
+    assert implementer.run("done")[1]["status"] == "needs_action"
+
+
+def test_revised_plan_preticked_continues(project, fake, agents):
+    """Workflow T§8.2: the checked plan replaces the plan's attachment; with `Revised plan accepted` already ticked
+    the implementer goes on (``continue``, step ``implement``); otherwise the request says whether the plan changed and
+    the implementer waits."""
+    def planned(name):
+        card = card_in(project, fake, "analysis", name)
+        tick_options(project, card["id"], "skip functional specification", "skip technical specification",
+                     "automatically approve implementation plan in analysis")
+        analyst = agents.activate(card, "analysis", name=f"analysis-claude-{name}")
+        analyst.commit("aiplans/p_plan.md", "# Plan\n")
+        analyst.ok("done", "--plan", "aiplans/p_plan.md")
+        return card
+    first = planned("1")
+    checklists.ensure_items(project.trello, project.trello.card(first["id"]), checklists.USER_COMMANDS,
+                            [("Revised plan accepted", True)])
+    agent = agents.activate(first, "impl")
+    assert agent.ok("task")["step"] == "check_plan"
+    agent.commit("aiplans/p_plan.md", "# Plan\n\nrevised\n")
+    assert agent.ok("done", "--plan", "aiplans/p_plan.md")["signal"] == "continue"
+    record = record_of(project, first["id"])
+    assert record.plan["revised"] is True and record.plan["revised_approved"] is True
+    assert agent.ok("task")["step"] == "implement"
+    attached = kankan_attachments(fake, first["id"], "p_plan.md")
+    assert len(attached) == 1 and fake.contents[attached[0]["id"]][0] == b"# Plan\n\nrevised\n"
+
+    second = planned("2")
+    waiting = agents.activate(second, "impl", name="impl-codex-1", agent_type=CODEX)
+    assert waiting.ok("done", "--plan", "aiplans/p_plan.md")["signal"] == "waiting"
+    assert waiting.ok("task")["step"] == "approve_revised_plan"
+    assert len(comments_with(fake, second["id"], "left it unchanged")) == 1
+    assert item_state(project, second["id"], checklists.USER_COMMANDS, "Revised plan accepted") == "incomplete"
+    waiting.commit("src/a.py", "code")
+    assert waiting.run("done")[1]["status"] == "needs_action"  # no implementation before the approval
+
+
+# ---------------------------------------------------------------------- implementation, review, block (WT§8, §9, §13.1)
+
+def test_implementation_done_destinations(project, fake, agents):
+    """Workflow T§8.3: a clean worktree and a commit beyond the integration branch; the card to the bottom of `Review`,
+    or of `Integration` with `skip review phase`; ``--skip-review`` only on a merge request, ticking the item."""
+    card = card_in(project, fake, "impl")
+    agent = agents.activate(card, "impl")
+    assert agent.run("done")[1]["status"] == "needs_action"  # no commit
+    agent.commit("src/a.py", "a")
+    (agent.worktree / "stray.txt").write_text("x")
+    assert agent.run("done")[1]["status"] == "needs_action"  # not clean
+    (agent.worktree / "stray.txt").unlink()
+    code, envelope = agent.run("done", "--skip-review")
+    assert code == 41  # a task card
+    data = agent.ok("done")
+    assert data["stage"] == "review" and agent.signal() == "done"
+    record = record_of(project, card["id"])
+    assert record.stage == "review" and record.holder is None and fake.card_list(card["id"]) == project.cfg.lists["review"]
+    assert len(comments_with(fake, card["id"], "finished implementing")) == 1
+
+    skipping = card_in(project, fake, "impl", "Skips review")
+    tick_options(project, skipping["id"], "skip review phase")
+    second = agents.activate(skipping, "impl", name="impl-codex-1", agent_type=CODEX)
+    second.commit("src/b.py", "b")
+    assert second.ok("done")["stage"] == "integration"
+
+    request = card_in(project, fake, "impl", "Merge branch x into kankan-agents")
+    checklists.ensure_items(project.trello, project.trello.card(request["id"]), checklists.WORKFLOW,
+                            [("skip review phase", False)])
+    mr_branch = worktrees.prepare_branch(project.paths.repo, request["shortLink"], "kankan-agents")
+    third = agents.activate(request, "impl", name="impl-claude-2", kind="merge_request", branch=mr_branch,
+                            integration_branch="kankan-agents",
+                            merge_request={"source": "x", "commit": "c" * 40, "target": "kankan-agents"})
+    third.commit("src/c.py", "c")
+    assert third.ok("done", "--skip-review")["stage"] == "integration"
+    assert item_state(project, request["id"], checklists.WORKFLOW, "skip review phase") == "complete"
+
+
+def test_review_changes_header_and_third_report_to_integration(project, fake, agents, tmp_path):
+    """Workflow F§15 test 34, skills F§9 test 12: each report attached as ``review_<n>.md`` behind the header naming the
+    reviewer's type and model, whatever title the reviewer wrote; the first two send the card to the top of
+    `Implementation`, the third to the bottom of `Integration` with the end-of-cycle comment."""
+    from kankan.v2 import boardsettings
+    from kankan.v2.model_catalog import parse_type
+    display = parse_type(CODEX, boardsettings.adapters_for(project)).display
+    card = card_in(project, fake, "review")
+    report = tmp_path / "report.md"
+    for n in (1, 2, 3):
+        reviewer = agents.activate(card, "review", name="review-codex-1", agent_type=CODEX)
+        report.write_text(f"# My own title\n\nObjection {n}.\n")
+        data = reviewer.ok("changes", "--file", str(report))
+        assert data["report"] == f"review_{n}.md" and reviewer.signal() == "done"
+        attached = kankan_attachments(fake, card["id"], f"review_{n}.md")
+        assert len(attached) == 1
+        assert fake.contents[attached[0]["id"]][0].decode() == (f"# Review {n} by {CODEX} ({display})\n\n"
+                                                                f"# My own title\n\nObjection {n}.\n")
+        record = record_of(project, card["id"])
+        assert record.review_seq == n and record.review_cycle == n
+        if n < 3:
+            assert data["stage"] == "impl" and fake.card_list(card["id"]) == project.cfg.lists["impl"]
+            lists = fake.state["cards"]
+            impl_cards = sorted((c for c in lists.values() if c["idList"] == project.cfg.lists["impl"]),
+                                key=lambda c: c["pos"])
+            assert impl_cards[0]["id"] == card["id"]  # top
+            # the implementer's turn, then the card back in `Review` (the test stands in for both)
+            fake.user_move(card["id"], project.cfg.lists["review"])
+            write_record(project, card["id"], record_of(project, card["id"]).evolve(stage="review"))
+        else:
+            assert data["stage"] == "integration" and fake.card_list(card["id"]) == project.cfg.lists["integration"]
+            assert len(comments_with(fake, card["id"], "maximum of 3 reports")) == 1
+
+
+def test_review_head_moved_refused(project, fake, agents, tmp_path):
+    """Workflow T§9: the reviewer changes nothing on the branch: `changes` and `done` refuse a committed or modified
+    worktree (``needs_action``)."""
+    card = card_in(project, fake, "review")
+    reviewer = agents.activate(card, "review", name="review-codex-1", agent_type=CODEX)
+    report = tmp_path / "r.md"
+    report.write_text("problems")
+    reviewer.commit("src/fix.py", "a fix")
+    assert reviewer.run("done")[1]["status"] == "needs_action"
+    assert reviewer.run("changes", "--file", str(report))[1]["status"] == "needs_action"
+    gitutil.out(reviewer.worktree, ["reset", "-q", "--hard", "HEAD~1"])
+    (reviewer.worktree / "README.md").write_text("edited")
+    assert reviewer.run("done")[1]["status"] == "needs_action"
+    gitutil.out(reviewer.worktree, ["checkout", "--", "README.md"])
+    inside = reviewer.worktree / "report.md"
+    inside.write_text("inside")
+    assert reviewer.run("changes", "--file", str(inside))[1]["status"] == "needs_action"
+    inside.unlink()
+    empty = tmp_path / "empty.md"
+    empty.write_text("  \n")
+    assert reviewer.run("changes", "--file", str(empty))[1]["status"] == "needs_action"
+    assert fake.state["cards"][card["id"]]["attachments"] == []
+    assert reviewer.ok("done")["stage"] == "integration"
+
+
+def test_block_without_merge_and_task_comments_mark_answers_block(project, fake, agents):
+    """Workflow T§13.1 (a block without a merge) and workflow F§15 test 14: the block comment names the phase and how
+    to overrule; the next agent's task marks it (``block``) and the board member's later answer (``answers_block``)."""
+    card = card_in(project, fake, "review")
+    reviewer = agents.activate(card, "review", name="review-codex-1", agent_type=CODEX)
+    (reviewer.worktree / "dirty.txt").write_text("x")
+    assert reviewer.run("block", "The API is wrong")[1]["status"] == "needs_action"
+    (reviewer.worktree / "dirty.txt").unlink()
+    assert reviewer.ok("block", "The API is wrong")["stage"] == "blocked"
+    record = record_of(project, card["id"])
+    assert record.stage == "blocked" and record.claim_order is None and record.holder is None
+    assert record.block == {"comment": None, "merge": False, "phase": "review"}
+    assert fake.card_list(card["id"]) == project.cfg.lists["blocked"]
+    announced = comments_with(fake, card["id"], f"{reviewer.instance} blocked this card during review: The API is wrong")
+    assert len(announced) == 1 and "To overrule" in announced[0] and "kankan resolve" not in announced[0]
+    fake.user_comment(card["id"], "The API is right: keep it.")
+    fake.user_move(card["id"], project.cfg.lists["review"])
+    from kankan.boardreader import LIVE
+    from kankan.v2 import cards
+    from tests.v2.helpers import MemoryState, dispatcher_actor
+    cards.converge(project, dispatcher_actor(project), cards.parse_records(project), project.board.snapshot(LIVE),
+                   liveness=lambda name: "free", state=MemoryState())
+    assert record_of(project, card["id"]).stage == "review"
+    second = agents.activate(card, "review", name="review-claude-1")
+    comments = second.ok("task")["comments"]
+    block = next(c for c in comments if c["block"])
+    answer = next(c for c in comments if c["text"] == "The API is right: keep it.")
+    assert block["role"] == "kankan" and answer["role"] == "user" and answer["answers_block"] == block["id"]
+    assert all(c["answers_block"] is None for c in comments if c["role"] == "kankan")
+
+
+def test_block_with_merge_in_progress_is_refused(project, fake, agents):
+    card = card_in(project, fake, "integration")
+    agent = agents.activate(card, "integration")
+    agent.commit("same.txt", "card side")
+    gitutil.out(project.paths.repo, ["checkout", "-q", "kankan-agents"])
+    (project.paths.repo / "same.txt").write_text("other side")
+    gitutil.out(project.paths.repo, ["add", "same.txt"])
+    gitutil.out(project.paths.repo, ["commit", "-q", "-m", "other"])
+    gitutil.out(project.paths.repo, ["checkout", "-q", "main"])
+    gitutil.run(agent.worktree, ["merge", "--no-edit", "kankan-agents"], check=False)
+    assert worktrees.merge_in_progress(agent.worktree)
+    assert agent.run("block", "conflict")[1]["status"] == "needs_action"
+    assert record_of(project, card["id"]).holder == agent.instance
+
+
+@pytest.mark.parametrize("command", ["done-impl", "changes", "block", "question", "done-analysis"])
+def test_rerun_after_crash_recognizes_its_transition(project, fake, agents, monkeypatch, tmp_path, command):
+    """Review focus 3 (workflow T§3.3, ops F§10 test 16): a releasing command killed right after its record transaction
+    is repeated: it recognizes its own record and completes the move and the comment once, with the op-id stored in
+    the record; the upload is not repeated."""
+    from kankan import faults
+    stage = {"done-impl": "impl", "changes": "review", "block": "impl", "question": "analysis",
+             "done-analysis": "analysis"}[command]
+    card = card_in(project, fake, stage)
+    if command == "done-analysis":
+        tick_options(project, card["id"], "skip functional specification", "skip technical specification",
+                     "skip implementation plan")
+    agent = agents.activate(card, stage, name=f"{stage}-codex-1", agent_type=CODEX)
+    if command in ("done-impl", "block"):
+        agent.commit("src/a.py", "a")
+    report = tmp_path / "report.md"
+    report.write_text("fix it")
+    argv = {"done-impl": ["done"], "changes": ["changes", "--file", str(report)], "block": ["block", "stuck"],
+            "question": ["question"], "done-analysis": ["done"]}[command]
+    monkeypatch.setenv("KANKAN_FAULT", "v2_transition_after_tx")
+    with pytest.raises(faults.SimulatedCrash):
+        agent.run(*argv)
+    monkeypatch.delenv("KANKAN_FAULT")
+    assert record_of(project, card["id"]).target_list is not None  # the move is pending
+    data = agent.ok(*argv)
+    assert data and agent.signal() in ("done", "released")
+    record = record_of(project, card["id"])
+    assert record.target_list is None and record.holder is None
+    moves = [a for a in fake.state.get("card_actions", {}).get(card["id"], []) if a["type"] == "updateCard"]
+    assert len(moves) == 1
+    texts = kankan_comments(fake, card["id"])
+    assert len(texts) == len(set(texts))
+    if command == "changes":
+        assert len(kankan_attachments(fake, card["id"], "review_1.md")) == 1
+        assert record.review_seq == 1

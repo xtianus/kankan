@@ -538,3 +538,87 @@ KEYS_CHANGED = "kankan: the screen changed since it was reported; keys not sent.
 KEYS_CHANGED_SCREEN = "{text} Last lines of the screen:\n```\n{excerpt}\n```"
 KEYS_UNKNOWN = "kankan: not sent: unknown key `{key}`; use a single character or {names}."
 KEYS_TOO_MANY = "kankan: not sent: {count} keys; at most {limit} keys per comment."
+
+# skills technical §5-§8: the agent commands
+AGENT_CODE_SIDE = "{version} from {package}"
+AGENT_CODE_MISMATCH = ("this command runs a different kankan than the {instance} launcher: the launcher runs kankan "
+                       "{launcher}, this command runs kankan {command}. kankan reports it on the card the instance holds; "
+                       "no work is lost. Stop and wait: the user restarts the instance with "
+                       "`kankan instance recover {instance} --kill`, and the card resumes from the work left in the "
+                       "worktree")
+AGENT_NO_TASK = "no task is assigned to this instance: stop"
+AGENT_NOT_OWNER = "the task {task} is over: its card is no longer held by this instance's session; stop"
+AGENT_NOT_HELD = "the card of the current task is no longer held by this instance"
+AGENT_USAGE = "`kankan {command}` is not for {what}: it is for {allowed}"
+AGENT_USAGE_WHAT = "a {kind} card in {phase}"
+AGENT_DONE_FORMS = ("`kankan done` takes `--spec`, `--technical`, `--plan` (or `--technical` with `--plan`), "
+                    "`--skip-review`, or no option")
+AGENT_CARD_LEFT = "card {short} left {list}, or was archived or deleted: stop"
+AGENT_ON_HOLD = "card {short} is on HOLD: commit your work in progress and run `kankan yield`"
+AGENT_NOT_CLEAN = "the worktree is not clean: commit or remove these files: {files}"
+AGENT_NOTE_EMPTY = "the note is empty"
+AGENT_NOTE_TOO_LONG = "the note has {length} characters; at most {limit} fit in one comment: shorten it"
+AGENT_MERGE_IN_PROGRESS = ("a merge is in progress in the worktree; blocking a card with a merge in progress is not "
+                           "available in this kankan: finish or abort the merge (`git merge --abort`), then block again")
+AGENT_FILE_NAME = ("`{path}` is not a name the analysis accepts for {artifact}: write `<topic>{suffix}` under `{folder}`")
+AGENT_FILE_NOT_COMMITTED = "`{path}` is not committed on the card branch `{branch}`: commit it, then hand it over again"
+AGENT_NOT_ON_BRANCH = "the worktree is on {current}, not on the card branch `{branch}`: check out `{branch}`"
+AGENT_NO_COMMITS = "branch `{branch}` has no commit beyond `{base}`: commit your work first"
+AGENT_PLAN_STEP = ("the implementation plan waits for its check (step `{step}`): hand over the checked plan with "
+                   "`kankan done --plan <path>`, then wait for `Revised plan accepted`")
+AGENT_NO_PLAN = "this card has no implementation plan to revise"
+AGENT_HEAD_MOVED = ("the reviewer changes nothing on the branch: HEAD is {head}, the review started at {review_head}; "
+                    "reset the worktree to `{review_head}` and report the changes with `kankan changes --file <report>`")
+AGENT_REPORT_INSIDE = "the report `{path}` is inside the worktree: write it outside the worktree"
+AGENT_REPORT_UNREADABLE = "the report `{path}` cannot be read: {reason}"
+AGENT_REPORT_EMPTY = "the report `{path}` is empty"
+AGENT_REPORT_TOO_LARGE = "the report `{path}` has {size} bytes; at most {limit} bytes are accepted"
+AGENT_REPORT_NOT_UTF8 = "the report `{path}` is not UTF-8 text"
+AGENT_CLOSED_MESSAGE = "done: the card goes to {list}"
+ASK = "kankan: {instance} asks: {text}\nAnswer with a comment on this card (or in the agent's tmux session)."
+FAIL = "kankan: {instance} needs help: {text}"
+APPROVAL_REQUEST = ("kankan: {instance} attached `{name}` ({artifact}, `{path}`). Tick `{item}` in `User Commands` to "
+                    "accept it, or comment the changes you want.")
+REVISED_PLAN_REQUEST = ("kankan: {instance} checked the implementation plan `{path}` against the integration branch and "
+                        "{changed}. Tick `Revised plan accepted` in `User Commands` to let it implement, or comment the "
+                        "changes you want.")
+REVISED_PLAN_CHANGED = "revised it (the attachment is replaced)"
+REVISED_PLAN_UNCHANGED = "left it unchanged"
+IMPLEMENTED = "kankan: {instance} finished implementing on `{branch}`; the card goes to {list}."
+REVIEW_PASSED = "kankan: {instance} found no problem; the card goes to integration."
+REVIEW_HEADER = "# Review {n} by {type} ({display})"
+REVIEW_CYCLE_MAX = ("kankan: the review cycle reached its maximum of 3 reports; the card goes to integration without "
+                    "further fixes.")
+BLOCKED_PHASE = "kankan: {instance} blocked this card during {phase}: {reason}\n{overrule}"
+BLOCK_OVERRULE = ("To overrule: comment your decision on this card, then move it back to a phase list (for example "
+                  "`{list}`).")
+PHASE_NAMES = {"analysis": "analysis", "impl": "implementation", "review": "review", "integration": "integration"}
+ANALYSIS_FILE_NAMES = {"functional": "functional specification", "technical": "technical specification",
+                       "plan": "implementation plan"}
+TASK_INSTRUCTIONS = {
+    "analysis": ("Classify the card: `kankan question` for a question, otherwise hand over the selected files with "
+                 "`kankan done --spec|--technical|--plan <path>` (committed on the card branch), then `kankan done`."),
+    "impl": ("Implement the card on the card branch in your worktree (check the plan first when the step is "
+             "`check_plan`), commit, run the tests the workflow allows, then `kankan done`."),
+    "question": "Answer the newest user input on the card; never commit.",
+    "review": ("Review the card branch against the integration branch without changing it: `kankan done` when there is "
+               "no problem, otherwise `kankan changes --file <report>`."),
+    "integration": ("Synchronize with `kankan sync`, run the tests the workflow allows, verify and integrate, then "
+                    "`kankan done`."),
+    "hold_wip": "The card was suspended: commit your work in progress (WIP commit) and run `kankan yield`.",
+}
+INSTRUCTIONS_NO_COMMIT = ("The card branch has no commit beyond `{base}`: block the card with `kankan block \"<reason>\"`.")
+ATTACHMENT_NOT_MEMBER = "added by someone who is not a board member: not available to the agents"
+ATTACHMENT_UNEXPECTED_URL = "the URL is not Trello's download URL for this card's attachment: not fetched"
+ATTACHMENT_NOT_YET = "not downloaded yet: run `kankan task` again"
+ATTACHMENT_UNSAFE = "unsafe attachment path"
+ATTACHMENT_INVALID_ID = "invalid attachment id"
+TASK_HELP = "show the current task (agent command)"
+NOTE_HELP = "comment on the card (agent command)"
+ASK_HELP = "ask the user a question and wait (agent command)"
+FAIL_HELP = "report a problem that needs the user and wait (agent command)"
+BLOCK_HELP = "move the card to Blocked with the reason (agent command)"
+YIELD_HELP = "give the card back where it is (agent command)"
+QUESTION_HELP = "classify the card as a question (agent command)"
+DONE_HELP = "hand over an analysis file, or declare the phase's work done (agent command)"
+CHANGES_HELP = "attach a review report and send the card back (agent command)"
