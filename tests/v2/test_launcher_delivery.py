@@ -238,3 +238,28 @@ def test_failed_give_back_on_hold_sends_no_prompt_until_the_hold_is_undone(proje
     fake.state["cards"][card["id"]]["idLabels"].remove(project.cfg.labels["hold"])
     run_steps(launcher, 10)
     assert launcher.tmux.pastes == ["/clear", PROMPT] and launcher.unsent_pending is None
+
+
+def test_give_back_cancelled_before_the_new_conversation_sends_it_too(project, fake, launchers):
+    """Round 3, finding 3: when the failed give-back held back the new-conversation command as well (the user was
+    typing, so nothing was sent yet), undoing `HOLD` sends `/clear` and then the prompt, as an activation does."""
+    from kankan.v2 import launcher as launcher_mod
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    launcher = launchers()
+    launcher.tmux.activity = launcher_mod._wall()  # an attached user typing: no write yet
+    reserve(project, card, launcher.instance, "i" * 16)
+    hint(project, launcher.instance, card["id"], "i" * 16)
+    run_steps(launcher, 1)
+    assert launcher.task is not None and launcher.tmux.pastes == []
+    scratch = project.paths.worktree_root / launcher.instance / "scratch.txt"
+    scratch.write_text("x")
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    launcher.next_board_check = 0.0
+    run_steps(launcher, 3)
+    assert launcher.unsent_pending == "hold" and launcher.writes == []
+    scratch.unlink()
+    fake.state["cards"][card["id"]]["idLabels"].remove(project.cfg.labels["hold"])
+    launcher.tmux.activity = None
+    works_on_prompt(launcher)
+    run_steps(launcher, 10)
+    assert launcher.tmux.pastes == ["/clear", PROMPT]

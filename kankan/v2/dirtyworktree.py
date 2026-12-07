@@ -21,9 +21,13 @@ if TYPE_CHECKING:
 FILES_SHOWN = 20
 
 
+UNREADABLE = "(Git cannot read the worktree)"
+
+
 def dirty(project: Project, name: str) -> list[str]:
-    """The uncommitted files of the instance's worktree that make it blocked: none without a worktree, for a
-    question checkout's leftovers, or when Git cannot read it (the activation's own check then decides)."""
+    """The uncommitted files of the instance's worktree that make it blocked: none without a worktree or for a
+    question checkout's leftovers; a worktree Git cannot read counts as dirty (fail closed: never removed, no card
+    taken)."""
     worktree = project.paths.worktree_root / name
     if not (worktree / ".git").exists():
         return []
@@ -32,17 +36,18 @@ def dirty(project: Project, name: str) -> list[str]:
     try:
         return worktrees.dirty_files(worktree)
     except KankanError:
-        return []
+        return [UNREADABLE]
 
 
 def files_text(files: list[str]) -> str:
-    shown = ", ".join(f"`{name}`" for name in files[:FILES_SHOWN])
+    shown = ", ".join(name if name == UNREADABLE else f"`{name}`" for name in files[:FILES_SHOWN])
     return shown + (f" and {len(files) - FILES_SHOWN} more" if len(files) > FILES_SHOWN else "")
 
 
-def check(project: Project, name: str, files: Optional[list[str]] = None) -> bool:
+def check(project: Project, name: str, files: Optional[list[str]] = None, *, removing: bool = False) -> bool:
     """Open or end the instance's episode from its worktree (``files``, read now when None): True while blocked. A new
-    episode is logged and posted as A8; its end is logged."""
+    episode is logged and posted as A8 (``removing``: the dispatcher kept the worktree instead of removing the
+    instance, and says so); its end is logged."""
     found = dirty(project, name) if files is None else files
 
     def change(state: instancestate.InstanceState) -> tuple[bool, bool]:
@@ -60,8 +65,8 @@ def check(project: Project, name: str, files: Optional[list[str]] = None) -> boo
     if began:
         worktree = project.paths.worktree_root / name
         project.log("worktree_blocked", instance=name, worktree=str(worktree), files=found[:FILES_SHOWN])
-        alerts.post(project, "worktree_dirty", messages.WORKTREE_ALERT.format(path=worktree, files=files_text(found)),
-                    instance=name)
+        text = messages.WORKTREE_KEPT if removing else messages.WORKTREE_ALERT
+        alerts.post(project, "worktree_dirty", text.format(path=worktree, files=files_text(found)), instance=name)
     return bool(found)
 
 

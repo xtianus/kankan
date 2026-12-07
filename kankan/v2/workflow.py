@@ -112,6 +112,8 @@ class BranchView:
             for path in self.checked_out(branch):
                 if mine is not None and path.resolve() == mine.resolve():
                     continue
+                if path.name == f"blocked-{short}":
+                    continue  # rule 7's (`merge not completed`), reported by WT§13.3, never twice
                 if self.unclean(path):
                     return BRANCH_ELSEWHERE, f"{branch} {path}"
         except KankanError:

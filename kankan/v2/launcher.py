@@ -152,6 +152,7 @@ class Launcher:
         self.reconcile_waiting = False  # the resumed task was `waitinguser` (workflow T§19.3)
         self.next_reconcile_check = 0.0
         self.unsent_pending: Optional[str] = None  # a give-back that could not release the card yet (agents T§5.5)
+        self.unsent_writes: List[Write] = []  # the writes it held back, sent if the user undoes the change
         self.next_worktree_check = 0.0
 
     # ------------------------------------------------------------------ helpers
@@ -1079,7 +1080,8 @@ class Launcher:
         if self.unsent_pending is not None:  # the user undid the change before the card could be given back
             self.log("give_back_cancelled", card=card_id, reason=self.unsent_pending)
             self.unsent_pending = None
-            self.writes = [Write("prompt", activation.task_prompt(task["phase"]))]
+            self.writes = self.unsent_writes or [Write("prompt", activation.task_prompt(task["phase"]))]
+            self.unsent_writes = []
         self.delivery_label_removed(card)
         self.refresh_prefix(card)
 
@@ -1093,6 +1095,8 @@ class Launcher:
         released directly; otherwise the suspension request is sent (now or at the next ready screen)."""
         if self.unstarted():
             if not self.give_back(reason):  # retried at the next board check
+                if self.unsent_pending is None:
+                    self.unsent_writes = list(self.writes)  # `/clear` too when it was not sent yet
                 self.unsent_pending = reason
                 self.writes.clear()  # the prompt is not pasted meanwhile
                 self.reset_delivery()

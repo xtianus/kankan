@@ -965,7 +965,7 @@ def remove_instance(project: Project, actor: cards.DispatcherActor, name: str, t
         if removable() is None:
             return False
     worktree = project.paths.worktree_root / name
-    if dirtyworktree.check(project, name):  # agents T§4.5: a worktree with uncommitted changes is never removed
+    if dirtyworktree.check(project, name, removing=True):  # agents T§4.5: a worktree with uncommitted changes is never removed
         project.log("instance_removal_refused", instance=name, reason="dirty_worktree")
         return False
     if worktree.exists():

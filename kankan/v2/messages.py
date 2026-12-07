@@ -422,7 +422,8 @@ ALERT_ACTIONS = {
                             "session (`tmux attach -t <the instance's session>`); `kankan adapter check` shows how "
                             "kankan classifies it."),
     "worktree_dirty": ("{subject} takes no card while its worktree has uncommitted changes: commit them on a branch "
-                       "or discard them in that worktree; {subject} takes cards again once it is clean."),
+                       "or discard them in that worktree; once it is clean, {subject} takes cards again, or kankan "
+                       "removes it when it is no longer needed."),
 }
 ALERT_GAVE_UP = "the launcher failed {count} times in {minutes} minutes (last exit code {code})"
 ALERT_UNEXPECTED = "unexpected error {kind}: {error}"
@@ -529,6 +530,8 @@ SCREEN_BLOCKED = ("kankan: {instance}'s agent shows a screen kankan does not rec
 SCREEN_LAST_WRITE = ("kankan's last write to the agent was `{text}` {age} before the screen appeared.\n")
 SCREEN_RECOVERED = "kankan: the agent's screen is recognized again; the task goes on."
 WORKTREE_ALERT = "its worktree `{path}` has uncommitted changes ({files}) while it holds no card."  # agents T§5.9
+WORKTREE_KEPT = ("kankan kept its worktree `{path}` instead of removing the instance: the worktree has uncommitted "
+                 "changes ({files}).")  # agents T§4.5
 SCREEN_ALERT = "its agent shows a screen kankan does not recognize. Last lines of the screen:\n```\n{excerpt}\n```"
 KEYS_SENT = "kankan: sent the keys `{keys}` to the agent."
 KEYS_CHANGED = "kankan: the screen changed since it was reported; keys not sent."

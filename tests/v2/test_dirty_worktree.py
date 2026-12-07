@@ -5,6 +5,7 @@ rule 8). In-process launchers with a fake tmux and virtual time."""
 import pytest
 
 from kankan import gitutil
+from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
 from kankan.v2 import activation, alerts, boardsettings, dispatcher, dispatcherstate, instances, instancestate, \
     worktrees
@@ -228,3 +229,38 @@ def test_activation_recheck_applies_the_branch_rule_without_a_card_error(project
     assert cycle(project).reasons[card["id"]] == "branches"
     assert len([t for t in fake.card_comments(card["id"]) if "more than one branch" in t]) == 1
     assert activation.assigned_to(project, launcher.instance) == []
+
+
+def test_blocked_worktree_card_waits_with_merge_not_completed_only(project, fake, made):
+    """Round 3, finding 1: a card whose branch is checked out in its `blocked-<short>` worktree with uncommitted files
+    waits with ``merge not completed`` (rule 7) and is never reported as ``branch_elsewhere`` by the branch reports."""
+    card = fake.add_card(project.cfg.lists["impl"], "Back from Blocked")
+    branch = worktrees.branch_name(card["shortLink"])
+    gitutil.out(project.paths.repo, ["branch", branch, "kankan-agents"])
+    blocked = project.paths.worktree_root / f"blocked-{card['shortLink']}"
+    blocked.parent.mkdir(parents=True, exist_ok=True)
+    gitutil.out(project.paths.repo, ["worktree", "add", "-q", str(blocked), branch])
+    (blocked / "conflict.txt").write_text("x")
+    project.refs.create(card_ref(card["id"]), project.refs.write_blob(Record(
+        card=card["id"], short=card["shortLink"], stage="impl", branch=branch,
+        integration_branch="kankan-agents").to_dict()))
+    for _ in range(2):
+        assert cycle(project).reasons[card["id"]] == "merge not completed"
+    assert dispatcherstate.load(project.paths).branch_reported == {}
+    assert not any("is checked out in" in text for text in fake.card_comments(card["id"]))
+
+
+def test_unreadable_worktree_is_kept_and_reported_as_kept(project, fake, posted, monkeypatch):
+    """Round 3, findings 4 and 5: a worktree Git cannot read counts as dirty (never force-removed), and the A8 of a
+    refused removal says that kankan kept the worktree instead of removing the instance."""
+    instances.create(project, "impl-claude-3", CLAUDE)
+    worktree = instances.ensure_worktree(project, "impl-claude-3")
+
+    def unreadable(path):
+        raise KankanError(Status.INTERNAL_ERROR, "git status failed")
+    monkeypatch.setattr(worktrees, "dirty_files", unreadable)
+    actor = dispatcher.occupy_lease(project)
+    assert dispatcher.remove_instance(project, actor, "impl-claude-3") is False
+    assert worktree.exists()
+    assert [(kind, instance) for kind, instance, _ in posted] == [("worktree_dirty", "impl-claude-3")]
+    assert "kept its worktree" in posted[0][2] and "Git cannot read" in posted[0][2]
