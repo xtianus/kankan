@@ -504,8 +504,70 @@ def test_survivor_marks_unavailable(project, monkeypatch):
     with pytest.raises(KankanError) as exc:
         instances.occupy(project, NAME)
     assert exc.value.status == Status.CONFIG_ERROR
-    assert instances.liveness(project, NAME) == "unavailable"
-    assert project.refs.read(instance_ref(NAME)).oid == lease.ref_oid  # the lease is not replaced while busy
+    assert instances.liveness(project, NAME) == "unavailable"  # the flock is given back, the survivors are recorded
+    # the old session is fenced all the same: the rotation comes before the kill, and the instance is nobody's now
+    assert project.refs.read(instance_ref(NAME)).oid != lease.ref_oid
+    with pytest.raises(KankanError) as fenced:
+        instances.verify_owner(project, NAME, lease.session)
+    assert fenced.value.status == Status.NOT_OWNER
+
+
+TAKE_PROJECT_LOCK = """
+import sys
+sys.path.insert(0, {root!r})
+from kankan.config import project_lock
+from kankan.errors import KankanError
+from kankan.v2.config import discover
+try:
+    with project_lock(discover({repo!r}), timeout=1):
+        print('taken')
+except KankanError:
+    print('held')
+"""
+
+
+def takes_the_project_lock(repo):
+    """Whether a new process (a forked one would inherit the in-process record of a lock held here) can take the
+    project lock within a second."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    code = TAKE_PROJECT_LOCK.format(root=root, repo=str(repo))
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30).stdout.strip()
+
+
+def test_occupy_fences_first_and_kills_outside_the_project_lock(project, git_repo, monkeypatch):
+    """The ref and the held=active records rotate under the project lock; the lock is then released (the flock stays,
+    so probes see the instance alive) and the predecessor's processes are terminated without it (agents T§6.5)."""
+    first = occupy(project)
+    active = store(project, CARD, holder=NAME, held="active", session=first.session)
+    old = subprocess.Popen([sys.executable, "-c", HELPER], start_new_session=True, stdout=subprocess.PIPE, text=True)
+    assert old.stdout.readline().strip() == "ready"
+    die(first, project, sid=old.pid, agent=old.pid)
+    seen = {}
+    real = procutil.terminate_session
+
+    def terminate_and_look(sid, exclude, grace=5.0):
+        try:
+            instances.verify_owner(project, NAME, first.session)
+            seen["old_session_fenced"] = False
+        except KankanError as err:
+            seen["old_session_fenced"] = err.status == Status.NOT_OWNER
+        seen["record_session"] = session_of(project, active)
+        seen["ref_session"] = project.refs.read(instance_ref(NAME)).meta["session"]
+        seen["project_lock"] = takes_the_project_lock(git_repo)
+        seen["liveness"] = instances.liveness(project, NAME)  # a probe during the kill: the flock is held
+        seen["old_processes"] = len(procutil.pids_in_session(old.pid))
+        return real(sid, exclude, grace=grace)
+
+    monkeypatch.setattr(procutil, "terminate_session", terminate_and_look)
+    second = instances.occupy(project, NAME)
+    assert seen["old_session_fenced"] is True
+    assert seen["ref_session"] == second.session != first.session and seen["record_session"] == second.session
+    assert seen["project_lock"] == "taken"
+    assert seen["liveness"] == "alive"
+    assert seen["old_processes"] == 3  # still there when the old session was already fenced
+    old.wait(5)
+    assert procutil.pids_in_session(old.pid) == []  # and gone when occupy returned
+    assert instances.read_proc(project, NAME)["launcher"]["pid"] == os.getpid()  # the new record, after the kill
 
 
 def test_reused_sid_not_killed(project):
@@ -579,6 +641,41 @@ def test_recover_without_kill_reports_recorded_survivors_untouched(project):
 
 
 # ---------------------------------------------------------------- process data, running, held locks
+
+def test_proc_record_holds_pane_tmux_session_identity_and_gave_up(project):
+    from kankan.build import identity
+    instances.write_proc(project, NAME, reset=True, supervisor=os.getpid(), launcher=os.getpid(), pane="%7",
+                         tmux_session="kk-proj-impl-claude-1", identity=identity())
+    proc = instances.read_proc(project, NAME)
+    assert proc["boot_id"] == procutil.boot_id()
+    assert proc["supervisor"] == proc["launcher"] == {"pid": os.getpid(), "start": procutil.start_time(os.getpid())}
+    assert proc["pane"] == "%7" and proc["tmux_session"] == "kk-proj-impl-claude-1" and proc["identity"] == identity()
+    assert "gave_up" not in proc
+    # an update of the pids (or of one field) keeps the others
+    instances.write_proc(project, NAME, agent=os.getpid())
+    instances.write_proc(project, NAME, pane="%8")
+    proc = instances.read_proc(project, NAME)
+    assert proc["agent"]["pid"] == os.getpid() and proc["pane"] == "%8"
+    assert proc["tmux_session"] == "kk-proj-impl-claude-1" and proc["identity"] == identity() and "launcher" in proc
+    # `gave_up` (the supervisor's, cleared by `up` and `start`) and its time
+    instances.write_proc(project, NAME, gave_up=True)
+    proc = instances.read_proc(project, NAME)
+    assert proc["gave_up"] is True and proc["gave_up_at"].endswith("Z") and proc["pane"] == "%8"
+    assert not instances.supervisor_running(project, NAME)
+    instances.write_proc(project, NAME, gave_up=False)
+    proc = instances.read_proc(project, NAME)
+    assert "gave_up" not in proc and "gave_up_at" not in proc and instances.supervisor_running(project, NAME)
+    # an empty value removes a field; a pid of None removes that pid
+    instances.write_proc(project, NAME, pane="", tmux_session="", identity={}, agent=None)
+    proc = instances.read_proc(project, NAME)
+    assert not {"pane", "tmux_session", "identity", "agent"} & set(proc) and "launcher" in proc
+    # a recovery that records survivors keeps the rest of the record, and a new occupation starts a new one
+    instances.write_proc(project, NAME, pane="%9", gave_up=True)
+    instances.recover_dead(project, NAME)
+    assert instances.read_proc(project, NAME)["pane"] == "%9"
+    instances.write_proc(project, NAME, reset=True)
+    assert set(instances.read_proc(project, NAME)) == {"boot_id"}
+
 
 def test_running_reports_why_an_instance_counts_as_running(project):
     assert instances.running(project.paths, NAME) == []  # nothing recorded

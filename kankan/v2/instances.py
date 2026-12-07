@@ -172,15 +172,23 @@ def held_records(project: Project, instance: str) -> dict[str, RefValue]:
 # ---------------------------------------------------------------------- occupation (§4.2)
 
 def occupy(project: Project, name: str, pids: Optional[dict[str, Any]] = None) -> Lease:
-    """Occupy the instance ``name`` for the launcher of this process: under the project lock, the flock (non-blocking;
-    held until ``release``), the end of a dead predecessor's processes (``recover_dead``, which also terminates the
-    recorded survivors of an ``unavailable`` predecessor), and one ref transaction that replaces the instance ref with a
-    new session, this boot's ID and this host, and rewrites the ``session`` of every record the instance holds with
-    ``held=active`` (a record ``held=assigned`` keeps ``session: null`` until its activation, agents T§6.4). The old
-    session is thereby fenced out. ``config_error`` (which the supervisor does not retry) when the instance does not
-    exist, is alive elsewhere, or has processes that survive; ``needs_reconciliation`` when a ref changed under the
-    transaction. The flock is taken inside the project lock, as liveness probes do (``liveness``), so a probe never
-    makes an occupation believe the instance is alive. No Trello call."""
+    """Occupy the instance ``name`` for the launcher of this process (agents technical §4.2, §6.5).
+
+    Under the project lock: the flock (non-blocking; held until ``release``) and one ref transaction that replaces
+    the instance ref with a new session, this boot's ID and this host, and rewrites the ``session`` of every record
+    the instance holds with ``held=active`` (a record ``held=assigned`` keeps ``session: null`` until its activation,
+    agents T§6.4). The old session is thereby fenced out. Then the project lock is released, the flock kept (so
+    liveness probes and other occupations see the instance alive), and outside the lock a dead predecessor's
+    processes are terminated (``recover_dead`` with ``kill_alive``: the session's processes and the recorded
+    survivors of an ``unavailable`` predecessor, each checked against its boot ID and start time) before the
+    launcher reuses the worktree; the process record is then rewritten. A kill never waits under the project lock.
+
+    ``config_error`` (which the supervisor does not retry) when the instance does not exist, is alive elsewhere, or
+    has processes that survive the kill (the flock is given back, the survivors stay recorded and ``liveness`` says
+    ``unavailable``; the ref was rotated already, so the old session is fenced all the same);
+    ``needs_reconciliation`` when a ref changed under the transaction. The flock is taken inside the project lock, as
+    liveness probes do (``liveness``), so a probe never makes an occupation believe the instance is alive. No Trello
+    call."""
     phase, harness, _ = parse_name(name)
     with project_lock(project.paths):
         fd = _try_flock(project.paths, name)
@@ -192,8 +200,6 @@ def occupy(project: Project, name: str, pids: Optional[dict[str, Any]] = None) -
             if current is None:
                 raise KankanError(Status.CONFIG_ERROR, messages.INSTANCE_NOT_REGISTERED.format(instance=name))
             recovering = current.meta.get("session") is not None or read_proc(project, name) is not None
-            if recovering and recover_dead(project, name, kill_alive=True):
-                raise KankanError(Status.CONFIG_ERROR, messages.INSTANCE_IN_USE.format(instance=name))
             session = secrets.token_hex(16)
             meta = {key: value for key, value in current.meta.items() if key != "nonce"}
             meta.update(session=session, boot_id=procutil.boot_id(), host=socket.gethostname())
@@ -205,17 +211,23 @@ def occupy(project: Project, name: str, pids: Optional[dict[str, Any]] = None) -
                     ops.append(Update(card_ref(card_id), project.refs.write_blob(record.to_dict()), value.oid))
             if not project.refs.transaction(ops):
                 raise KankanError(Status.NEEDS_RECONCILIATION, messages.INSTANCE_REF_CHANGED.format(ref=ref))
-            if recovering:
-                project.log("instance_recovered", instance=name, old=current.oid, new=oid)
-            info: dict[str, Any] = {"launcher": os.getpid(), "sid": pane_sid()}
-            info.update(pids or {})
-            write_proc(project, name, reset=True, **info)
-            project.log("instance_acquired", instance=name, session=session)
-            return Lease(instance=name, phase=phase, harness=harness, type=str(meta.get("type", "")), session=session,
-                         ref_oid=oid, fd=fd)
         except BaseException:
             _release_fd(fd)
             raise
+    try:
+        if recovering:
+            if recover_dead(project, name, kill_alive=True):
+                raise KankanError(Status.CONFIG_ERROR, messages.INSTANCE_IN_USE.format(instance=name))
+            project.log("instance_recovered", instance=name, old=current.oid, new=oid)
+        info: dict[str, Any] = {"launcher": os.getpid(), "sid": pane_sid()}
+        info.update(pids or {})
+        write_proc(project, name, reset=True, **info)
+        project.log("instance_acquired", instance=name, session=session)
+    except BaseException:
+        _release_fd(fd)
+        raise
+    return Lease(instance=name, phase=phase, harness=harness, type=str(meta.get("type", "")), session=session,
+                 ref_oid=oid, fd=fd)
 
 
 def release(project: Project, lease: Lease) -> None:
@@ -268,8 +280,17 @@ def read_proc(project: Project, instance: str) -> Optional[dict[str, Any]]:
     return cast("dict[str, Any]", data) if isinstance(data, dict) else None
 
 
-def write_proc(project: Project, instance: str, reset: bool = False, **pids: Optional[int]) -> None:
-    """Record pids (with start times), the pane session id and the boot id for recovery."""
+def write_proc(project: Project, instance: str, reset: bool = False, *, pane: Optional[str] = None,
+               tmux_session: Optional[str] = None, identity: Optional[dict[str, Any]] = None,
+               gave_up: Optional[bool] = None, **pids: Optional[int]) -> None:
+    """Change the process record ``instances/<instance>.proc.json`` (agents technical §4.2): the boot ID is always
+    set, and what is not named is kept (``reset`` starts a new record).
+
+    ``supervisor``, ``launcher`` and ``agent`` take a pid and record it with its start time (``None`` removes it);
+    ``sid`` takes the pane's session ID and records its leader's start time. ``pane`` (the tmux pane ID),
+    ``tmux_session`` and ``identity`` (the launcher's code identity, ``build.identity()``) are kept as given: an empty
+    value removes the field, ``None`` leaves it as it is. ``gave_up`` True records that the supervisor gave up
+    (with ``gave_up_at``), False removes both: ``kankan up`` and ``kankan start`` clear it."""
     data = {} if reset else (read_proc(project, instance) or {})
     data["boot_id"] = procutil.boot_id()
     for name, pid in pids.items():
@@ -280,6 +301,17 @@ def write_proc(project: Project, instance: str, reset: bool = False, **pids: Opt
             data[name] = {"pid": pid, "start": procutil.start_time(pid)}
         else:
             data.pop(name, None)
+    for key, value in (("pane", pane), ("tmux_session", tmux_session), ("identity", identity)):
+        if value:
+            data[key] = value
+        elif value is not None:
+            data.pop(key, None)
+    if gave_up:
+        data["gave_up"] = True
+        data["gave_up_at"] = clock.iso(clock.now())
+    elif gave_up is not None:
+        data.pop("gave_up", None)
+        data.pop("gave_up_at", None)
     atomic_write_json(proc_path(project.paths, instance), data)
 
 
