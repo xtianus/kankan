@@ -16,6 +16,8 @@ Top-level options include "start_screen" (instead of ready at startup), "status"
 "retirement": seconds (Codex's model retirement notice, shown that long after the agent first looks ready; a step's
 "final_screen": "retirement" shows it after the step). The notice takes one key without Enter, as Codex does: `2`
 ("Use existing model") or `1`/Enter ("Try new model") closes it, other keys are ignored; logged as "retirement_answer".
+Input written during the delay is read as dialog keys (a prompt's Enter tries the new model): use 0, or write only once
+the notice is on screen.
 With "status", Codex's trust window states blocked, then clear without app=codex once answered; a Codex `/new` states idle and nothing after the location dialog's answer, and a value equal to
 the last one stated is not written again (Codex 0.174).
 Commands run with the inherited environment (KANKAN_SEAT or KANKAN_INSTANCE, KANKAN_SESSION...). In ``do`` argv
@@ -304,13 +306,13 @@ def uses_turn(step):
 
 def substitute(step, prompt, scenario=None, log=lambda event, **fields: None):
     """``{turn}``: the token named in ``prompt``, else (for a v0.2 instance, or with "turn_from_task") the turn of
-    ``kankan task --json``, else empty; ``{file}``: a file holding ``text``."""
+    ``kankan task --json``, looked up once at the first command that needs it (after the step's screen is shown),
+    else empty; ``{file}``: a file holding ``text``."""
     found = TURN.search(prompt or "")
     values = {"{turn}": found.group(1) if found else ""}
     from_task = step.get("turn_from_task", (scenario or {}).get("turn_from_task",
                                                                 bool(os.environ.get("KANKAN_INSTANCE"))))
-    if not found and from_task and uses_turn(step):
-        values["{turn}"] = task_turn(log)
+    pending = [not found and from_task and uses_turn(step)]
     if "text" in step:
         handle = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8")
         handle.write(step["text"])
@@ -318,6 +320,9 @@ def substitute(step, prompt, scenario=None, log=lambda event, **fields: None):
         values["{file}"] = handle.name
 
     def fill(item):
+        if pending[0] and "{turn}" in item:
+            pending[0] = False
+            values["{turn}"] = task_turn(log)
         for key, value in values.items():
             item = item.replace(key, value)
         return item

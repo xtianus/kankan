@@ -30,7 +30,7 @@ class V1Board:
     branches: dict = field(default_factory=dict)  # role -> card branch
 
 
-def build_v1_board(repo, fake, monkeypatch, *, seat_refs=True) -> V1Board:
+def build_v1_board(repo, fake, monkeypatch, *, seat_refs=True, held=True) -> V1Board:
     """Bind ``repo`` to a version-1 board on ``fake``, as version 1's ``init``, seats and settings leave it.
 
     - Lists: `kk: Backlog`, `kk: Done`, `kk: Blocked`, `kk: Q&A`, the three lists of each work seat (`claude-1`,
@@ -44,7 +44,9 @@ def build_v1_board(repo, fake, monkeypatch, *, seat_refs=True) -> V1Board:
       `claude-1 · Review` (phase ``review``, held by `claude-1`, implemented by `codex-1`), ``blocked`` in `Blocked`
       (phase ``parked``, cause ``block``) and ``done`` in `Done` (no record). Each card with a record has its
       branch (``V1Board.branches``), one commit ahead of `kankan-agents`. The records are schema 1, written by
-      version 1's ``cards.transition``.
+      version 1's ``cards.transition``. Two records have an owner, which `kankan migrate` refuses (operations
+      technical §3 step 1); with ``held=False`` the ``in_progress`` and ``review`` cards stay in their lists with
+      their branches but without a record, as migrate's step 4 finds cards still in such lists.
     - Seats: each work seat has its worktree and state file and, with ``seat_refs``, the seat ref its stopped
       launcher left behind (no flock held, no live process recorded): the board is quiescent."""
     gitutil.out(repo, ["branch", "kankan-agents", "main"])
@@ -84,10 +86,14 @@ def build_v1_board(repo, fake, monkeypatch, *, seat_refs=True) -> V1Board:
                                   implementer_type="claude", target_list=cfg.blocked)),
     }
     for role, (actor, fields) in records.items():
-        card = project.board.card(fake.add_card(cfg.backlog, f"The {role.replace('_', ' ')} card")["id"], LIVE)
+        owned = "owner" in fields
+        card = project.board.card(fake.add_card(fields["target_list"] if owned and not held else cfg.backlog,
+                                                f"The {role.replace('_', ' ')} card")["id"], LIVE)
         branch = worktrees.branch_name(card.short)
         _commit_branch(repo, branch, f"{role} work")
-        transition(project, actor, card, None, CardMeta(card=card.id, short=card.short, branch=branch, **fields), None)
+        if held or not owned:
+            transition(project, actor, card, None, CardMeta(card=card.id, short=card.short, branch=branch, **fields),
+                       None)
         board.cards[role] = card.id
         board.branches[role] = branch
 
