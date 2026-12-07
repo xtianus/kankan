@@ -40,7 +40,10 @@ COMMANDS: dict[str, CommandHandler] = {}
 EXEMPT_COMMANDS = frozenset({"migrate", "doctor", "destroy", "status", "stop", "skill", "statusline"})
 # ``init`` binds the clone and reads the registry block of the board it is given itself (operations technical §2.3):
 # there is no binding to check before it runs, and a clone whose board another clone took over must still reach it.
-SELF_CHECKING_COMMANDS = frozenset({"init"})
+# The hidden ``dispatcher`` and ``supervisor`` check the board themselves at every cycle and stop with ``FATAL_EXIT``
+# and alert A1 on a board of another version (operations technical §3, agents technical §6.1): a refusal by the
+# frame would only make the supervisor restart them.
+SELF_CHECKING_COMMANDS = frozenset({"init", "dispatcher", "supervisor"})
 
 
 def _common() -> argparse.ArgumentParser:
@@ -83,6 +86,10 @@ def build_parser() -> argparse.ArgumentParser:
     adapter.add_argument("target", metavar="<instance>|<file>")
     adapter.add_argument("--harness", help=messages.ADAPTER_HARNESS_HELP)
     sub.add_parser("statusline", parents=[_common()])  # hidden: Claude Code's status line (agents technical §5.7)
+    sub.add_parser("dispatcher", parents=[_common()])  # hidden: the dispatcher (agents technical §6.1)
+    supervisor = sub.add_parser("supervisor", parents=[_common()])  # hidden: agents technical §5.1, §6.1
+    supervisor.add_argument("--instance")
+    supervisor.add_argument("--dispatcher", action="store_true")
     skill = sub.add_parser("skill", help=messages.SKILL_COMMAND_HELP)
     actions = skill.add_subparsers(dest="action", parser_class=parser_class, metavar="<action>", required=True)
     show = actions.add_parser("show", parents=[_common()], help=messages.SKILL_SHOW_HELP)
@@ -189,6 +196,27 @@ def _cmd_skill(args: argparse.Namespace) -> CommandResult:
 
 
 COMMANDS["skill"] = _cmd_skill
+
+
+def _cmd_dispatcher(args: argparse.Namespace) -> CommandResult:
+    """``kankan dispatcher``: runs until stopped; its exit code is the process's (agents technical §6.1)."""
+    from kankan.v2 import dispatcher
+    raise SystemExit(dispatcher.main())
+
+
+def _cmd_supervisor(args: argparse.Namespace) -> CommandResult:
+    """``kankan supervisor --instance=<instance> | --dispatcher``: the first process of an instance's or the
+    dispatcher's tmux pane."""
+    from kankan.v2 import instances, supervisor
+    if bool(args.instance) == bool(args.dispatcher):
+        raise KankanError(Status.USAGE_ERROR, messages.SUPERVISOR_ONE_TARGET)
+    if args.instance:
+        instances.parse_name(args.instance)
+    raise SystemExit(supervisor.run(os.getcwd(), args.instance or None))
+
+
+COMMANDS["dispatcher"] = _cmd_dispatcher
+COMMANDS["supervisor"] = _cmd_supervisor
 
 
 def main(argv: list[str]) -> int:

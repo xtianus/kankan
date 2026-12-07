@@ -55,6 +55,9 @@ class Record:
     label_snapshot: list[str] | None = None
     implementer_type: str | None = None
     claim_order: int | None = None
+    # workflow T§12.1: the assignment that gave ``claim_order``; ``release_unsent`` clears the order only while this
+    # assignment is the record's own, unactivated (agents T§6.4)
+    claim_assignment: str | None = None
     review_cycle: int = 0
     review_seq: int = 0
     test_failures: int = 0
@@ -588,7 +591,7 @@ def _follow(project: Project, actor: Actor, ref: str, value: RefValue, record: R
         return [Event("closed", card_id)] if _delete(project, actor, ref, value) else []
     changes: dict[str, Any] = {**_RELEASED, **_SETTLED, "stage": dest, "cause": "user_move"}
     if dest == "blocked":
-        changes["claim_order"] = None
+        changes.update(claim_order=None, claim_assignment=None)
     elif record.stage == "blocked":
         changes.update(review_cycle=0, test_failures=0, block=None)
         _merge_not_completed(project, card, record, value.oid)

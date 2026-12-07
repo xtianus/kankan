@@ -423,3 +423,15 @@ ALERT_ACTIONS = {
 }
 ALERT_GAVE_UP = "the launcher failed {count} times in {minutes} minutes (last exit code {code})"
 ALERT_UNEXPECTED = "unexpected error {kind}: {error}"
+
+# agents technical §6: the dispatcher
+DISPATCHER_LEASE_CHANGED = "the dispatcher lease `refs/agent-dispatcher` changed while it was replaced; try again"
+DISPATCHER_LIST_UNAVAILABLE = "the workflow list {name!r} ({list}) is archived or deleted: restore it (`kankan doctor`)"
+DISPATCHER_STOPPED = "kankan dispatcher: {status}: {error}"
+SUPERVISOR_ALERT_NOT_POSTED = "kankan: the alert could not be posted: {error}"
+SUPERVISOR_FATAL = ("\nkankan: {what} stopped because of a configuration problem (see the message above); this window "
+                    "closes in 10 minutes.")
+SUPERVISOR_GAVE_UP = ("\nkankan: {what} failed {count} times in {minutes} minutes (last exit code {code}); giving up. "
+                      "See <git dir>/kankan/log.jsonl.")
+SUPERVISOR_RESTART = "\nkankan: {what} exited with code {code}; restarting in {delay} s..."
+SUPERVISOR_ONE_TARGET = "kankan supervisor needs exactly one of --instance=<instance> and --dispatcher"

@@ -1,0 +1,261 @@
+"""Assignment and its crashes (agents technical §6.4, workflow technical §12.1, §12.3): one holder whatever happens
+between the assignment's transaction and the instance's start, capacity reserved once, the claim order given in the
+transaction and taken back only by ``release_unsent``, overlapping cards, parallel assignments (operations functional
+§10 test 11) and the dispatcher's singleton (agents technical §6.1)."""
+import fcntl
+import os
+import threading
+import time
+
+import pytest
+
+from kankan import faults, gitutil
+from kankan.boardreader import LIVE
+from kankan.config import read_json
+from kankan.refstore import INSTANCE_PREFIX, card_ref, instance_ref
+from kankan.v2 import boardsettings, dispatcher, instances, instancestate
+from kankan.v2.cards import InstanceActor, Record
+from kankan.v2.config import save_config
+from tests.v2.helpers import bind_project_v2
+
+CLAUDE = "claude-opus55-medium"
+CODEX = "codex-gpt61sol-high"
+
+
+@pytest.fixture
+def project(git_repo, fake_trello, monkeypatch):
+    project = bind_project_v2(git_repo, fake_trello, monkeypatch)
+    project.cfg.agents = {"phases": {"analysis": [{"type": "claude-opus55-high", "max": 1}],
+                                     "impl": [{"type": CLAUDE, "max": 2}],
+                                     "review": [{"type": CODEX, "max": 1}],
+                                     "integration": [{"type": CLAUDE, "max": 1}]}}
+    save_config(project.paths, project.cfg)
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    return project
+
+
+@pytest.fixture
+def fake(fake_trello):
+    return fake_trello
+
+
+class Starts(list):
+    def __call__(self, project, name):
+        self.append(name)
+        return True
+
+
+def record_of(project, card_id):
+    value = project.refs.read(card_ref(card_id))
+    return None if value is None else Record.from_blob(value.meta)
+
+
+def instance_names(project):
+    return sorted(ref[len(INSTANCE_PREFIX):] for ref in project.refs.list_raw(INSTANCE_PREFIX))
+
+
+def idle_instance(project, name, agent_type=CLAUDE):
+    """A running idle instance: its ref, its lease flock held (by this test) and an idle state."""
+    instances.create(project, name, agent_type)
+    fd = instances._try_flock(project.paths, name)
+    assert fd is not None
+
+    def idle(state):
+        state.state = "idle"
+        state.launcher_state = "idle"
+    instancestate.update_state(project.paths, name, idle)
+    return fd
+
+
+def crash_cycle(project, monkeypatch, actor, start):
+    monkeypatch.setenv("KANKAN_FAULT", "v2_dispatch_after_assign_tx")
+    with pytest.raises(faults.SimulatedCrash):
+        dispatcher.cycle(project, actor, start=start)
+    monkeypatch.delenv("KANKAN_FAULT")
+
+
+def store(project, record):
+    oid = project.refs.write_blob(record.to_dict())
+    project.refs.create(card_ref(record.card), oid)
+
+
+def plan_branch(project, short, files):
+    repo = project.paths.repo
+    branch = f"26kankan-{short}"
+    blob = gitutil.out(repo, ["hash-object", "-w", "--stdin"],
+                       input="## Affected files\n" + "".join(f"- {name}\n" for name in files))
+    tree = gitutil.out(repo, ["mktree"], input=f"100644 blob {blob}\tplan.md\n")
+    commit = gitutil.out(repo, ["commit-tree", tree, "-p", "kankan-agents", "-m", "plan"])
+    gitutil.out(repo, ["branch", branch, commit])
+    return branch
+
+
+def test_assignment_crash_after_tx_recovered_by_idle_scan(project, fake, monkeypatch):
+    """Review focus 1, idle instance: the hint is lost with the dispatcher; the record names the instance with
+    `held=assigned`, which the idle launcher's record scan finds; the next cycle assigns nothing twice and counts the
+    instance as working, so the capacity is reserved once."""
+    fd = idle_instance(project, "impl-claude-1")
+    try:
+        first = fake.add_card(project.cfg.lists["impl"], "First")["id"]
+        second = fake.add_card(project.cfg.lists["impl"], "Second")["id"]
+        actor = dispatcher.occupy_lease(project)
+        starts = Starts()
+        crash_cycle(project, monkeypatch, actor, starts)
+        record = record_of(project, first)
+        assert (record.holder, record.held, record.holder_type) == ("impl-claude-1", "assigned", CLAUDE)
+        assert instancestate.load_state(project.paths, "impl-claude-1").assignment_hint is None  # lost
+        assert list(instances.held_records(project, "impl-claude-1")) == [first]  # what the launcher's scan finds
+        oid = project.refs.read(card_ref(first)).oid
+        report = dispatcher.cycle(project, actor, start=starts)
+        assert report.assignments == [] and starts == []
+        assert project.refs.read(card_ref(first)).oid == oid
+        assert record_of(project, second) is None
+        assert report.reasons[second] == f"type {CLAUDE} busy"
+        assert instance_names(project) == ["impl-claude-1"]
+    finally:
+        os.close(fd)
+
+
+def test_assignment_crash_before_new_instance_start_restarts_it_once(project, fake, monkeypatch):
+    """Review focus 1, new instance: the ref was created with `session: null` in the transaction; the next cycle's
+    recovery starts that same instance and no other card or instance is added."""
+    first = fake.add_card(project.cfg.lists["impl"], "First")["id"]
+    second = fake.add_card(project.cfg.lists["impl"], "Second")["id"]
+    actor = dispatcher.occupy_lease(project)
+    starts = Starts()
+    crash_cycle(project, monkeypatch, actor, starts)
+    assert starts == []
+    assert instance_names(project) == ["impl-claude-1"]
+    assert project.refs.read(instance_ref("impl-claude-1")).meta["session"] is None
+    report = dispatcher.cycle(project, actor, start=starts)
+    assert report.errors == {}
+    assert starts == ["impl-claude-1"] and report.restarted == frozenset({"impl-claude-1"})
+    assert report.assignments == [] and record_of(project, second) is None
+    assert report.reasons[second] == f"type {CLAUDE} busy"
+    assert instance_names(project) == ["impl-claude-1"]
+    assert record_of(project, first).holder == "impl-claude-1"
+
+
+def test_crash_after_tx_and_before_start_point(project, fake, monkeypatch):
+    """The fault point after the lock: the assignment is written, the start not made; recovery starts it."""
+    fake.add_card(project.cfg.lists["impl"], "Card")
+    actor = dispatcher.occupy_lease(project)
+    starts = Starts()
+    monkeypatch.setenv("KANKAN_FAULT", "v2_dispatch_before_start")
+    with pytest.raises(faults.SimulatedCrash):
+        dispatcher.cycle(project, actor, start=starts)
+    monkeypatch.delenv("KANKAN_FAULT")
+    assert starts == []
+    dispatcher.cycle(project, actor, start=starts)
+    assert starts == ["impl-claude-1"]
+
+
+def test_claim_order_assigned_in_tx_and_cleared_by_release_unsent(project, fake):
+    card = fake.add_card(project.cfg.lists["impl"], "Card")["id"]
+    actor = dispatcher.occupy_lease(project)
+    report = dispatcher.cycle(project, actor, start=Starts())
+    [assigned] = report.assignments
+    record = record_of(project, card)
+    assert (record.claim_order, record.claim_assignment) == (1, assigned.assignment)
+    assert read_json(project.paths.kankan_dir / "sequence.json", {}) == {"next": 2}
+    lease = InstanceActor("impl-claude-1", project.refs.read(instance_ref("impl-claude-1")).oid)
+    assert dispatcher.release_unsent(project, lease, card, assigned.assignment)
+    record = record_of(project, card)
+    assert (record.holder, record.held, record.claim_order, record.claim_assignment) == (None, None, None, None)
+    assert not dispatcher.release_unsent(project, lease, card, assigned.assignment)  # once
+    # assigned again: a new order (the counter only grows); activated, a later unsent assignment keeps it
+    [again] = dispatcher.cycle(project, actor, start=Starts()).assignments
+    assert record_of(project, card).claim_order == 2
+    value = project.refs.read(card_ref(card))
+    active = Record.from_blob(value.meta).evolve(held="active", session="s")
+    assert project.refs.update(card_ref(card), project.refs.write_blob(active.to_dict()), value.oid)
+    value = project.refs.read(card_ref(card))
+    reassigned = Record.from_blob(value.meta).evolve(holder="impl-claude-1", held="assigned", assignment="b" * 16,
+                                                     session=None)
+    assert project.refs.update(card_ref(card), project.refs.write_blob(reassigned.to_dict()), value.oid)
+    assert dispatcher.release_unsent(project, lease, card, "b" * 16)
+    assert record_of(project, card).claim_order == 2
+
+
+def test_two_overlapping_unstarted_cards_not_both_assigned(project, fake):
+    """Workflow T§12.1: the claim order given in the assignment's transaction makes the second overlapping card wait
+    in the same cycle, though an instance could take it."""
+    project.cfg.agents["phases"]["impl"] = [{"type": CLAUDE, "max": 2}, {"type": CODEX, "max": 2}]
+    save_config(project.paths, project.cfg)
+    impl = project.cfg.lists["impl"]
+    first = fake.add_card(impl, "A")
+    second = fake.add_card(impl, "B")
+    for raw, files in ((first, ["kankan/launcher.py"]), (second, ["kankan/*.py"])):
+        store(project, Record(card=raw["id"], short=raw["shortLink"], stage="impl",
+                              branch=plan_branch(project, raw["shortLink"], files), plan={"path": "plan.md"}))
+    report = dispatcher.cycle(project, dispatcher.occupy_lease(project), start=Starts())
+    assert [a.card for a in report.assignments] == [first["id"]]
+    assert report.reasons[second["id"]] == f"overlaps {first['shortLink']}"
+    assert record_of(project, second["id"]).claim_order is None
+
+
+def test_active_overlapping_cards_finish_then_earlier_claim_goes_first(project, fake):
+    """Workflow F§15 test 11: two started overlapping cards both back in `Implementation`: the earlier claim goes
+    first even below the other; a card without affected files never waits."""
+    project.cfg.agents["phases"]["impl"] = [{"type": CLAUDE, "max": 2}, {"type": CODEX, "max": 2}]
+    save_config(project.paths, project.cfg)
+    impl = project.cfg.lists["impl"]
+    later = fake.add_card(impl, "Later claim")
+    earlier = fake.add_card(impl, "Earlier claim")
+    free = fake.add_card(impl, "No files")
+    for raw, order in ((earlier, 1), (later, 2)):
+        store(project, Record(card=raw["id"], short=raw["shortLink"], stage="impl", claim_order=order,
+                              branch=plan_branch(project, raw["shortLink"], ["kankan/launcher.py"]),
+                              plan={"path": "plan.md"}))
+    report = dispatcher.cycle(project, dispatcher.occupy_lease(project), start=Starts())
+    assert {a.card for a in report.assignments} == {earlier["id"], free["id"]}
+    assert report.reasons[later["id"]] == f"overlaps {earlier['shortLink']}"
+
+
+def test_twenty_parallel_assignments_one_succeeds(project, fake):
+    """Operations F§10 test 11: twenty assignments of one card at once, one wins; one record, one instance."""
+    raw = fake.add_card(project.cfg.lists["impl"], "Card")
+    actor = dispatcher.occupy_lease(project)
+    snap = project.board.snapshot(LIVE)
+    ctx = dispatcher.context(project, snap)
+    card = snap.cards[raw["id"]]
+    agent_type = dispatcher.choose_type(card, "impl", ctx)
+    barrier = threading.Barrier(20)
+    results = []
+
+    def run():
+        barrier.wait()
+        results.append(dispatcher.assign(project, card, "impl", agent_type, actor, ctx))
+    threads = [threading.Thread(target=run) for _ in range(20)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len([r for r in results if r is not None]) == 1
+    assert instance_names(project) == ["impl-claude-1"]
+    assert record_of(project, raw["id"]).holder == "impl-claude-1"
+
+
+def test_second_dispatcher_exits_at_once(project):
+    lock = project.paths.kankan_dir / "dispatcher.lock"
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        started = time.monotonic()
+        assert dispatcher.main(str(project.paths.repo)) == 0
+        assert time.monotonic() - started < 5
+    finally:
+        os.close(fd)
+
+
+def test_a_launchers_shared_probe_does_not_stop_the_dispatcher(project):
+    """A launcher probing `dispatcher.lock` shared (login.dispatcher_alive) for a moment never makes the starting
+    dispatcher believe another one runs."""
+    lock = project.paths.kankan_dir / "dispatcher.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    probe = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(probe, fcntl.LOCK_SH)
+    threading.Timer(0.3, lambda: os.close(probe)).start()
+    fd = dispatcher.acquire_singleton(project.paths)
+    assert fd is not None
+    os.close(fd)

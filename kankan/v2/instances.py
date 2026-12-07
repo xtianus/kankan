@@ -524,3 +524,24 @@ class AgentEnv:
             raise KankanError(Status.USAGE_ERROR, messages.AGENT_ENV_MISSING)
         parse_name(instance)
         return instance, session, project
+
+
+def agent_path(paths: Paths, path: Optional[str] = None) -> str:
+    """The agents' ``PATH`` (agents technical §4.4): ``<gcd>/kankan/bin``, holding only a ``kankan`` wrapper that execs
+    this installation's kankan v0.2 (``build_cmd.command()``), comes first, so agents run the launcher's kankan
+    without seeing its interpreter's tools. ``path`` defaults to this process's ``PATH``."""
+    import shlex
+
+    from kankan.v2 import build_cmd
+    path = os.environ.get("PATH", "/usr/bin:/bin") if path is None else path
+    bin_dir = paths.kankan_dir / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    wrapper = bin_dir / "kankan"
+    content = f"#!/bin/sh\nexec {' '.join(shlex.quote(arg) for arg in build_cmd.command())} \"$@\"\n"
+    if not wrapper.exists() or wrapper.read_text() != content:
+        tmp = bin_dir / f".kankan.{os.getpid()}"
+        tmp.write_text(content)
+        tmp.chmod(0o755)
+        os.replace(tmp, wrapper)
+    here = str(bin_dir)
+    return os.pathsep.join([here] + [part for part in path.split(os.pathsep) if part and part != here])

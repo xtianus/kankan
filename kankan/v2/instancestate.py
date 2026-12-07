@@ -136,3 +136,11 @@ def update_state(paths: Paths, instance: str, fn: Callable[[InstanceState], T]) 
         result = fn(state)
         atomic_write_json(_path(paths, instance), dataclasses.asdict(state))
         return result
+
+
+def reset_state(paths: Paths, instance: str) -> None:
+    """Start the state of a new instance empty: a state file left by an earlier instance of the same name (a
+    ``stop_requested``, a task) never applies to it."""
+    with file_lock(instances_dir(paths) / f"{validate_instance(instance)}.state.lock", timeout=30,
+                   what="instance state lock"):
+        atomic_write_json(_path(paths, instance), dataclasses.asdict(InstanceState()))

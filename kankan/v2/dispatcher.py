@@ -6,15 +6,24 @@ under the project lock and writes the assignment in one ref transaction."""
 
 from __future__ import annotations
 
+import fcntl
+import os
+import secrets
+import socket
 import time
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Mapping, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Union
 
-from kankan.boardreader import max_age
-from kankan.errors import KankanError
-from kankan.refstore import INSTANCE_PREFIX, RefValue
+from kankan import build, clock, faults, procutil
+from kankan.boardreader import LIVE, max_age
+from kankan.config import Paths, atomic_write_json, file_lock, project_lock, read_json
+from kankan.errors import KankanError, Status
+from kankan.refstore import INSTANCE_PREFIX, Create, Op, RefValue, Update, Verify, card_ref, dispatcher_ref, instance_ref
+from kankan.tmux import Tmux
 from kankan.trello import Card, Snapshot
-from kankan.v2 import boardsettings, cards, controlcards, ibranches, instances, instancestate, login, notify, workflow
+from kankan.v2 import (alerts, boardsettings, build_cmd, cards, config, controlcards, dispatcherstate, ibranches,
+                       instances, instancestate, login, messages, notify, prefix, tmux_names, workflow)
 from kankan.v2.model_catalog import AgentType, offered_types, parse_type
 from kankan.v2.workflow import Context, InstanceView
 
@@ -232,3 +241,469 @@ def context(project: Project, snapshot: Snapshot, raw: Optional[Mapping[str, Uni
         maxima=maxima(cfg.agents), instances=instance_views(project, records, restarted=restarted),
         logged_out=set(login.out(project.paths)), check=lambda agent_type: boardsettings.check_status(project, agent_type),
         label_type=label_type)
+
+
+# ---------------------------------------------------------------------- assignment (agents T§6.4)
+
+@dataclass(frozen=True)
+class Assignment:
+    card: str
+    instance: str
+    type: AgentType
+    assignment: str
+    new: bool  # a new instance (to start), else an idle one (to hint)
+    record_oid: str
+
+
+SEQUENCE = "sequence.json"
+
+
+def next_claim(project: Project, records: Mapping[str, cards.Record]) -> int:
+    """The next claim order (workflow T§12.1), the caller holding the project lock: ``sequence.json`` ``next`` (never
+    below an order a record holds), written ``n+1`` before the assignment's transaction, so a crash burns a number but
+    never gives one twice."""
+    path = project.paths.kankan_dir / SEQUENCE
+    try:
+        data = read_json(path, {})
+    except ValueError:
+        data = {}
+    stored = data.get("next") if isinstance(data, dict) else None
+    number = stored if isinstance(stored, int) and stored >= 1 else 1
+    number = max([number] + [record.claim_order + 1 for record in records.values() if record.claim_order is not None])
+    atomic_write_json(path, {"next": number + 1})
+    return number
+
+
+def _fresh_context(project: Project, ctx: Context, fresh: Card) -> Context:
+    """The cycle's context with the live card, the records, overlaps and instances read again (agents T§6.4 step 1);
+    Trello-derived facts (members, comments, dependencies of other cards) are the cycle's."""
+    snapshot = replace(ctx.snapshot, cards={**ctx.snapshot.cards, fresh.id: fresh})
+    records, oids = workflow.parse_records(cards.parse_records(project))
+    cfg = project.cfg
+
+    def label_branch(card: Card, record: Optional[cards.Record]) -> Optional[str]:
+        names = [snapshot.labels[label].name for label in card.label_ids if label in snapshot.labels]
+        return ibranches.label_branch(names, record, default=cfg.integration_branch, user=cfg.user_branch,
+                                      store=project.refs)[0]
+    fresh_ctx = replace(ctx, snapshot=snapshot, records=records, oids=oids,
+                        overlaps=workflow.overlaps(project, snapshot, records, label_branch),
+                        instances=instance_views(project, records, restarted=frozenset(
+                            view.name for view in ctx.instances if view.restarted)), _deps={})
+    return fresh_ctx
+
+
+def assign(project: Project, card: Card, phase: str, agent_type: AgentType, actor: cards.DispatcherActor,
+           ctx: Context) -> Optional[Assignment]:
+    """Assign ``card`` to an instance of ``agent_type`` (agents T§6.4 steps 1–3): under the project lock, from a live
+    read of the card and a fresh read of records and instance refs, recheck the eligibility and the choice (anything
+    changed: None, the card is skipped this cycle); pick the lowest idle instance of the type in the phase, or a new
+    name; then one ref transaction verifying the dispatcher's lease, verifying the idle instance's ref or creating the
+    new one (``session: null``), and creating or updating the record (``held=assigned``, ``claim_order`` for an
+    unstarted task card in `Implementation`). A failed transaction is ``already_claimed``: None. Step 4 (the hint or
+    the start) is the caller's, outside the lock."""
+    with project_lock(project.paths):
+        fresh = project.board.card(card.id, LIVE)
+        if fresh is None or fresh.closed or fresh.list_id != card.list_id:
+            return None
+        fresh_ctx = _fresh_context(project, ctx, fresh)
+        record = fresh_ctx.records.get(card.id)
+        if record is not None and (record.stage != phase or record.target_list is not None):
+            return None
+        chosen = decide(fresh, phase, fresh_ctx)
+        if isinstance(chosen, str) or chosen.name != agent_type.name:
+            project.log("assignment_skipped", card=card.id, phase=phase, reason=chosen if isinstance(chosen, str)
+                        else chosen.name)
+            return None
+        view = idle_instance(fresh_ctx, phase, agent_type)
+        name = view.name if view is not None else instances.next_name(project.refs, phase, agent_type.harness)
+        assignment = secrets.token_hex(8)
+        base = record or cards.Record(card=fresh.id, short=fresh.short, stage=phase,
+                                      kind=fresh_ctx.kind(fresh, None))
+        changes: dict[str, Any] = {"holder": name, "holder_type": agent_type.name, "assignment": assignment,
+                                   "held": "assigned", "session": None, "cause": None}
+        if phase == "impl" and base.kind == "task" and base.claim_order is None:
+            changes.update(claim_order=next_claim(project, fresh_ctx.records), claim_assignment=assignment)
+        new = base.evolve(**changes)
+        oid = project.refs.write_blob(new.to_dict())
+        ops: list[Op] = [Verify(dispatcher_ref(), actor.ref_oid)]
+        if view is not None:
+            ops.append(Verify(instance_ref(name), view.ref_oid))
+        else:
+            instancestate.reset_state(project.paths, name)  # a name reused: nothing of an earlier instance applies
+            ops.append(Create(instance_ref(name), project.refs.write_blob(instances.new_blob(name, agent_type.name))))
+        expect = fresh_ctx.oids.get(card.id)
+        ops.append(Update(card_ref(card.id), oid, expect) if expect else Create(card_ref(card.id), oid))
+        if not project.refs.transaction(ops):
+            project.log("assignment_failed", card=card.id, instance=name, status="already_claimed")
+            return None
+        project.log("assigned", card=card.id, instance=name, type=agent_type.name, assignment=assignment,
+                    new=view is None, claim_order=new.claim_order)
+        faults.point("v2_dispatch_after_assign_tx")
+        return Assignment(card.id, name, agent_type, assignment, view is None, oid)
+
+
+def release_unsent(project: Project, actor: cards.Actor, card_id: str, assignment: str) -> bool:
+    """Cancel an unactivated assignment (agents T§6.4: the activation found the card no longer eligible): the
+    record's holder fields cleared, and its ``claim_order`` too when this assignment gave it (workflow T§12.1). The
+    transaction verifies the actor's lease. False when the record no longer holds this assignment."""
+    ref = card_ref(card_id)
+    with project_lock(project.paths):
+        value = project.refs.read(ref)
+        if value is None:
+            return False
+        record = cards.Record.from_blob(value.meta)
+        if record.assignment != assignment or record.held != "assigned":
+            return False
+        changes: dict[str, Any] = {"holder": None, "assignment": None, "held": None, "session": None,
+                                   "holder_type": None}
+        if record.claim_assignment == assignment:
+            changes.update(claim_order=None, claim_assignment=None)
+        oid = project.refs.write_blob(record.evolve(**changes).to_dict())
+        lease = cards._verify(actor)
+        if not project.refs.transaction([*lease, Update(ref, oid, value.oid)]):
+            return False
+        project.log("release_unsent", card=card_id, assignment=assignment, holder=record.holder)
+        return True
+
+
+def hint(project: Project, assigned: Assignment) -> None:
+    """Step 4 for an idle instance: the assignment hint in its state (agents T§6.4), which its launcher reads."""
+    def put(state: instancestate.InstanceState) -> None:
+        state.assignment_hint = {"card": assigned.card, "record": assigned.record_oid,
+                                 "assignment": assigned.assignment}
+    instancestate.update_state(project.paths, assigned.instance, put)
+
+
+# ---------------------------------------------------------------------- starting an instance (agents T§6.5)
+
+Starter = Callable[["Project", str], bool]
+
+
+def start_instance(project: Project, name: str, tmux: Optional[Tmux] = None) -> bool:
+    """Start the instance ``name`` unless a session of this clone runs it (agents T§6.5): outside the project lock,
+    under ``instance-start-<instance>.lock``, a hidden starting session in the clone directory running
+    ``kankan supervisor --instance=<instance>`` with the agents' ``PATH``, marked with ``@kankan_repo``. True when a
+    session was created."""
+    tmux = tmux or Tmux()
+    repo = str(project.paths.repo)
+    settings = project.settings
+    with file_lock(project.paths.kankan_dir / f"instance-start-{name}.lock", timeout=30, what="instance start lock"):
+        wanted = tmux_names.session_name(settings, project.paths.project, name)
+        starting = wanted.replace(settings.get("session_prefix"), tmux_names.hidden_prefix(
+            settings.get("session_prefix")), 1) + "-starting-"
+        for session in tmux_names.project_sessions(tmux, repo):
+            if session == wanted or session.startswith(starting):
+                return False
+        session = tmux_names.session_name(settings, project.paths.project, name, starting=True)
+        tmux.new_session(session, repo, build_cmd.command("supervisor", f"--instance={name}"),
+                         env={"PATH": instances.agent_path(project.paths)})
+        tmux.set_option(session, tmux_names.REPO_OPTION, repo)
+    project.log("instance_started", instance=name, session=session)
+    return True
+
+
+def recover(project: Project, records: Mapping[str, cards.Record], start: Starter) -> frozenset[str]:
+    """Step 2 of the cycle (agents T§6.2): every instance holding a record that is `dead` or `free` is restarted (same
+    name, same worktree), unless its supervisor gave up (it stays stopped with its card until `up` or `start` clears
+    `gave_up`); an `unavailable` one is reported. Returns the instances restarted."""
+    restarted = set()
+    for name in sorted({record.holder for record in records.values() if record.holder}):
+        if not instances.NAME_RE.match(name) or project.refs.read(instance_ref(name)) is None:
+            project.log("holder_unknown", instance=name)
+            continue
+        state = instances.liveness(project, name)
+        if state == "unavailable":
+            project.log("instance_unavailable_reported", instance=name)
+        elif state in ("dead", "free") and not (instances.read_proc(project, name) or {}).get("gave_up"):
+            start(project, name)
+            restarted.add(name)
+    return frozenset(restarted)
+
+
+# ---------------------------------------------------------------------- dispatch (agents T§6.2 step 4)
+
+def dispatch(project: Project, actor: cards.DispatcherActor, ctx: Context, start: Starter
+             ) -> tuple[list[Assignment], dict[str, str]]:
+    """Per phase, independently, in the order analysis, impl, review, integration: walk the phase list from the top
+    (Trello ``pos``); an eligible card gets a type and an assignment, a card that cannot be taken records its reason
+    and the walk goes on. The records and instances are read again after each assignment, so the next card sees the
+    capacity and the claim order it took. Returns the assignments and the reasons."""
+    done: list[Assignment] = []
+    reasons: dict[str, str] = {}
+    for phase in instances.PHASES:
+        list_id = project.cfg.lists[phase]
+        queue = sorted((card for card in ctx.snapshot.cards.values() if card.list_id == list_id and not card.closed),
+                       key=lambda card: card.pos)
+        for card in queue:
+            chosen = decide(card, phase, ctx)
+            if isinstance(chosen, str):
+                if chosen not in (workflow.HELD, workflow.NOT_QUEUED, workflow.CONTROL_CARD):
+                    reasons[card.id] = chosen
+                continue
+            try:
+                assigned = assign(project, card, phase, chosen, actor, ctx)
+            except KankanError as err:
+                project.log("assignment_error", card=card.id, status=err.status.value, error=err.message)
+                continue
+            if assigned is None:
+                continue
+            done.append(assigned)
+            ctx = _fresh_context(project, ctx, card)
+            faults.point("v2_dispatch_before_start")
+            if assigned.new:
+                start(project, assigned.instance)
+            else:
+                hint(project, assigned)
+    return done, reasons
+
+
+# ---------------------------------------------------------------------- the process (agents T§6.1)
+
+FATAL_EXIT = 3  # a configuration problem: the supervisor does not restart the dispatcher
+SINGLETON_TRIES = 10  # a launcher's shared probe of `dispatcher.lock` lasts a moment: retry before giving way
+SINGLETON_PAUSE = 0.1
+
+
+def acquire_singleton(paths: Paths) -> Optional[int]:
+    """The flock ``dispatcher.lock`` for the process's life (agents T§6.1), or None when another dispatcher holds it.
+    A launcher probing whether a dispatcher runs holds it shared for a moment, so the attempt is repeated for about a
+    second before concluding that another dispatcher runs."""
+    lock = paths.kankan_dir / "dispatcher.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    for attempt in range(SINGLETON_TRIES):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if attempt + 1 < SINGLETON_TRIES:
+                time.sleep(SINGLETON_PAUSE)
+    os.close(fd)
+    return None
+
+
+def occupy_lease(project: Project) -> cards.DispatcherActor:
+    """Replace the lease ``refs/agent-dispatcher`` with a new session (agents T§6.1): every transaction of the
+    dispatcher verifies it, so an earlier dispatcher's writes are fenced out."""
+    pid = os.getpid()
+    meta = {"schema": 2, "session": secrets.token_hex(16), "host": socket.gethostname(),
+            "boot_id": procutil.boot_id(), "pid": pid, "start": procutil.start_time(pid)}
+    with project_lock(project.paths):
+        current = project.refs.read(dispatcher_ref())
+        oid = project.refs.write_blob(meta)
+        op: Op = Update(dispatcher_ref(), oid, current.oid) if current is not None else Create(dispatcher_ref(), oid)
+        if not project.refs.transaction([op]):
+            raise KankanError(Status.NEEDS_RECONCILIATION, messages.DISPATCHER_LEASE_CHANGED)
+    project.log("dispatcher_lease", session=meta["session"])
+    return cards.DispatcherActor(oid)
+
+
+def write_proc(project: Project) -> None:
+    """``dispatcher.proc.json``: its processes with their start times and its code identity (agents T§6.1)."""
+    data: dict[str, Any] = {"boot_id": procutil.boot_id(), "identity": build.identity()}
+    pids = {"dispatcher": os.getpid()}
+    supervisor = os.environ.get(instances.SUPERVISOR_ENV, "")
+    if supervisor.isdigit():
+        pids["supervisor"] = int(supervisor)
+    for name, pid in pids.items():
+        data[name] = {"pid": pid, "start": procutil.start_time(pid)}
+    atomic_write_json(project.paths.kankan_dir / "dispatcher.proc.json", data)
+
+
+def check_lists(project: Project, snapshot: Snapshot) -> None:
+    """Workflow T§4.1: every workflow list exists and is open, ``config_error`` otherwise, except the `kankan` list
+    (logged: the last valid settings stay in force) and `Normalization` (normalization pauses)."""
+    for key, list_id in project.cfg.lists.items():
+        found = snapshot.lists.get(list_id)
+        if found is not None and not found.closed:
+            continue
+        if key in ("kankan", "normalization"):
+            project.log("list_unavailable", list=key)
+            continue
+        raise KankanError(Status.CONFIG_ERROR, messages.DISPATCHER_LIST_UNAVAILABLE.format(
+            name=config.LIST_NAMES.get(key, key), list=list_id), {"list": list_id})
+
+
+def list_open(snapshot: Snapshot, list_id: Optional[str]) -> bool:
+    found = snapshot.lists.get(list_id) if list_id else None
+    return found is not None and not found.closed
+
+
+# ---------------------------------------------------------------------- the cycle (agents T§6.2)
+
+@dataclass
+class CycleReport:
+    cycle: int = 0
+    steps: list[str] = field(default_factory=list)  # the steps run, in order
+    errors: dict[str, str] = field(default_factory=dict)  # step -> the error that ended it (logged)
+    restarted: frozenset[str] = frozenset()
+    events: list[cards.Event] = field(default_factory=list)
+    assignments: list[Assignment] = field(default_factory=list)
+    reasons: dict[str, str] = field(default_factory=dict)
+    started: list[str] = field(default_factory=list)
+    stopped: list[str] = field(default_factory=list)  # idle instances asked to exit
+    removed: list[str] = field(default_factory=list)  # instances removed
+
+
+class Cycle:
+    """One dispatch cycle: the facts it read and what it did, passed from step to step."""
+
+    def __init__(self, project: Project, actor: cards.DispatcherActor, start: Starter, tmux: Optional[Tmux]) -> None:
+        self.project = project
+        self.actor = actor
+        self.tmux = tmux
+        self.store = dispatcherstate.Store(project.paths)
+        self.report = CycleReport()
+        self.snapshot: Snapshot = Snapshot(board_id=project.cfg.board_id, desc="")
+        self.raw: dict[str, Union[RefValue, KankanError]] = {}
+        self.records: dict[str, cards.Record] = {}
+
+        def started(project: Project, name: str) -> bool:
+            created = start(project, name)
+            self.report.started.append(name)
+            return created
+        self.start: Starter = started
+
+    def refresh(self, live: bool = False) -> None:
+        """Read the board (``poll_seconds`` freshness, or live) and every record again."""
+        self.snapshot = self.project.board.snapshot(LIVE if live else max_age(self.project.settings.get("poll_seconds")))
+        self.raw = cards.parse_records(self.project)
+        self.records = workflow.parse_records(self.raw)[0]
+
+    def holder_alive(self, card_id: str) -> bool:
+        record = self.records.get(card_id)
+        return record is not None and record.holder is not None \
+            and instances.liveness(self.project, record.holder) == "alive"
+
+
+def _read(cycle: Cycle) -> None:
+    """Step 1: the configuration, the settings, the board (binding, version, lists) and every record."""
+    project = cycle.project
+    project.reload_config()
+    cycle.refresh()
+    config.check_registry(project.cfg, cycle.snapshot.desc)
+    check_lists(project, cycle.snapshot)
+
+
+def _recovery(cycle: Cycle) -> None:
+    cycle.report.restarted = recover(cycle.project, cycle.records, cycle.start)
+
+
+def _convergence(cycle: Cycle) -> None:
+    cycle.report.events = cards.converge(cycle.project, cycle.actor, cycle.raw, cycle.snapshot,
+                                         liveness=instances.liveness_of(cycle.project), state=cycle.store)
+    cycle.refresh()
+
+
+def _stale_prefixes(cycle: Cycle) -> None:
+    """Workflow T§4.6: an instance prefix on a card of a phase list that no live instance holds is removed, from a
+    live read and a fresh record under the project lock (a launcher that just activated the card keeps its prefix);
+    the `✅ ` of a card in `Normalization` is never touched here."""
+    project = cycle.project
+    phase_lists = {project.cfg.lists[phase] for phase in instances.PHASES}
+    for card in list(cycle.snapshot.cards.values()):
+        if card.list_id not in phase_lists or prefix.plain_title(card.name) == card.name or cycle.holder_alive(card.id):
+            continue
+        with project_lock(project.paths):
+            value = project.refs.read(card_ref(card.id))
+            holder = value.meta.get("holder") if value is not None else None
+            if isinstance(holder, str) and instances.liveness(project, holder) == "alive":
+                continue
+            fresh = project.board.card(card.id, LIVE)
+            if fresh is None or fresh.list_id not in phase_lists or prefix.plain_title(fresh.name) == fresh.name:
+                continue
+            project.trello.set_card_name(card.id, prefix.plain_title(fresh.name))
+            project.log("stale_prefix_removed", card=card.id)
+
+
+def _dispatch(cycle: Cycle) -> None:
+    project = cycle.project
+    cycle.refresh()
+    ctx = context(project, cycle.snapshot, cycle.raw, restarted=cycle.report.restarted)
+    cycle.report.assignments, cycle.report.reasons = dispatch(project, cycle.actor, ctx, cycle.start)
+
+
+Step = Callable[[Cycle], None]
+# Agents T§6.2, in this exact order: step 1 (read), step 2 (recovery), step 3 (the upkeep, ending with the stop of
+# obsolete idle instances so that their room is free for step 4), step 4 (dispatch), step 5 (idle management).
+STEPS: list[tuple[str, Step]] = [
+    ("read", _read),
+    ("recovery", _recovery),
+    ("convergence", _convergence),
+    ("stale_prefixes", _stale_prefixes),
+    ("dispatch", _dispatch),
+]
+FATAL_STEPS = frozenset({"read"})  # an error there ends the cycle (and, for a configuration error, the dispatcher)
+
+
+def cycle(project: Project, actor: Optional[cards.DispatcherActor] = None, *, start: Optional[Starter] = None,
+          tmux: Optional[Tmux] = None) -> CycleReport:
+    """One dispatch cycle (agents T§6.2): the steps of ``STEPS`` in order. A Trello or state error in a step after the
+    read is logged and the cycle goes on with the next step; an error of the read propagates. Then the cycle counter,
+    its time, the reasons and the instances started are written to ``dispatcher.state.json``. Without ``actor`` the
+    lease is taken now (tests; the dispatcher's ``main`` keeps the lease of its start)."""
+    actor = actor or occupy_lease(project)
+    if tmux is None and start is None:
+        tmux = Tmux()
+    starter: Starter = start if start is not None else (lambda project, name: start_instance(project, name, tmux))
+    run = Cycle(project, actor, starter, tmux)
+    for name, step in STEPS:
+        run.report.steps.append(name)
+        if name in FATAL_STEPS:
+            step(run)
+            continue
+        try:
+            step(run)
+        except (KankanError, OSError) as err:
+            message = err.message if isinstance(err, KankanError) else str(err)
+            run.report.errors[name] = message
+            project.log("dispatcher_step_failed", step=name, error=message)
+
+    def finish(state: dispatcherstate.DispatcherState) -> int:
+        state.cycle += 1
+        state.cycle_at = clock.iso(clock.now())
+        state.reasons = dict(run.report.reasons)
+        state.started = list(dict.fromkeys(run.report.started))
+        return state.cycle
+    run.report.cycle = dispatcherstate.update(project.paths, finish)
+    return run.report
+
+
+def main(cwd: Optional[str] = None) -> int:
+    """``kankan dispatcher`` (agents T§6.1): exit 0 at once when another dispatcher runs; otherwise hold
+    ``dispatcher.lock`` and a new lease, and run a cycle every ``wait_poll_seconds`` until ``stop_requested``. A
+    binding, board-version or list error stops it with ``FATAL_EXIT`` and alert A1 (A4 for a binding taken over);
+    another failure posts A2 and lets the supervisor restart it."""
+    from kankan.v2.project import Project
+    project = Project.open(cwd or os.getcwd())
+    fd = acquire_singleton(project.paths)
+    if fd is None:
+        project.log("dispatcher_already_running")
+        return 0
+    try:
+        write_proc(project)
+        actor = occupy_lease(project)
+        project.log("dispatcher_started", pid=os.getpid())
+        while True:
+            if dispatcherstate.load(project.paths).stop_requested:
+                project.log("dispatcher_stopped")
+                return 0
+            cycle(project, actor)
+            deadline = time.monotonic() + project.settings.get("wait_poll_seconds")
+            while time.monotonic() < deadline and not dispatcherstate.load(project.paths).stop_requested:
+                time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+    except KankanError as err:
+        project.log("dispatcher_error", status=err.status.value, error=err.message)
+        print(messages.DISPATCHER_STOPPED.format(status=err.status.value, error=err.message), flush=True)
+        if err.status in (Status.CONFIG_ERROR, Status.USAGE_ERROR):
+            kind = "registry_lost" if "board_registry" in (err.data or {}) else "launcher_stopped"
+            alerts.post(project, kind, err.message, instance="dispatcher")
+            return FATAL_EXIT
+        if err.status != Status.NETWORK_ERROR:
+            alerts.post(project, "launcher_failed", err.message, instance="dispatcher")
+        return 2
+    except Exception as err:
+        alerts.post(project, "launcher_failed", alerts.problem_of(err), instance="dispatcher")
+        raise
+    finally:
+        os.close(fd)

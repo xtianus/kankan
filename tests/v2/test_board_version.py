@@ -21,7 +21,7 @@ SCREEN = "SCREEN"  # replaced by the path of a saved screen file
 
 # every command the frame knows how to parse
 PARSED = ("init", "migrate", "up", "autostart", "stop", "start", "status", "doctor", "destroy", "adapter",
-          "statusline", "skill")
+          "statusline", "skill", "dispatcher", "supervisor")
 
 # operations technical §1 and §3: what runs on a board of another version (the invocation is the evidence)
 EXEMPT = [
@@ -33,6 +33,8 @@ EXEMPT = [
     ["statusline"],
     ["skill", "install"], ["skill", "install", "--force"], ["skill", "show", "implementation"],
     ["adapter", "check", SCREEN, "--harness", "claude"],
+    # the hidden processes check the board themselves (agents technical §6.1)
+    ["dispatcher"], ["supervisor", "--dispatcher"], ["supervisor", "--instance=impl-claude-1"],
 ]
 # every other command is refused, `adapter check` of an instance among them
 REFUSED = [

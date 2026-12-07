@@ -19,7 +19,8 @@ def make(**changes):
 def test_the_fields_are_those_of_the_specification():
     assert [field.name for field in dataclasses.fields(Record)] == [
         "card", "short", "stage", "kind", "holder", "assignment", "held", "session", "holder_type", "branch",
-        "integration_branch", "label_snapshot", "implementer_type", "claim_order", "review_cycle", "review_seq",
+        "integration_branch", "label_snapshot", "implementer_type", "claim_order", "claim_assignment", "review_cycle",
+        "review_seq",
         "test_failures", "analysis", "plan", "conversation", "handoff", "merge_request", "target_list", "from_list",
         "pending_comment", "merge", "tested", "cause", "block", "pos", "normalization_stay", "created", "updated",
         "schema", "nonce"]
