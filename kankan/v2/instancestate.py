@@ -66,6 +66,7 @@ class InstanceState:
     signal: dict[str, Any] | None = None  # {task_id, kind, payload}
     label_causes: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
     comment_cursor: Dict[str, str] = field(default_factory=dict)
+    attachment_cursor: Dict[str, str] = field(default_factory=dict)  # newest forwarded attachment date (T§20.3)
     verifications: dict[str, dict[str, Any]] = field(default_factory=dict)
     main_moved_count: int = 0
     block_journal: dict[str, Any] | None = None

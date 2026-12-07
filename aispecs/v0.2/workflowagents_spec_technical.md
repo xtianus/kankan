@@ -129,7 +129,7 @@ Created by the launcher at the instance's first start (`git worktree add --detac
 | `launcher_state` | `starting`, `idle`, `working`, `waiting_human`, `limited`, `suspending`, `closing`, `stopping`, `logged_out` |
 | `state` | the instance state shown to the user: `working`, `waitinguser`, `idle`, `stalled` ([§5.3](#53-signals-and-states)) |
 | `signal` | the last agent signal `{task_id, kind, payload}` |
-| `label_causes`, `comment_cursor`, `verifications`, `main_moved_count`, `block_journal`, `policy_seen`, `synced_with` | reused or as described in [workflow T](workflow_spec_technical.md) |
+| `label_causes`, `comment_cursor`, `verifications`, `main_moved_count`, `block_journal`, `policy_seen`, `synced_with` | reused or as described in [workflow T](workflow_spec_technical.md); `attachment_cursor` (per card, the date of the newest member attachment forwarded, [workflow T§20.3](workflow_spec_technical.md#203-forwarding-comments)) goes with `comment_cursor` |
 | `stop_requested`, `suspend_requested`, `delivery`, `task_activity`, `turn_ended_at`, `status_last`, `status_silent`, `status_period`, `screen_blocked`, `worktree_blocked`, `question_checkout`, `prompt_cache`, `prefix_written`, `harness_prompt`, `notes` | [§5](#5-the-launcher) |
 | `pending_forward` | the card's comments read for a `waitinguser` holder and not yet pasted (`card`, `task_id`, `text`, `status` `queued` or `sending`, `cursor`, `newest`); a forward found `sending` at a launcher's start is dropped, never sent twice ([workflow T§20.3](workflow_spec_technical.md#203-forwarding-comments)) |
 

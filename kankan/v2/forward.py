@@ -26,11 +26,32 @@ def _clear_waiting_labels(launcher: Launcher) -> None:
     launcher.clear_card_label("error", "fail")
 
 
-def _prompt(comments: list[Comment]) -> str:
-    parts = [messages.FORWARD_INTRO]
+def _prompt(comments: list[Comment], added: Optional[list[dict[str, Any]]] = None) -> str:
+    parts = [messages.FORWARD_INTRO] if comments else []
     parts += [messages.FORWARD_COMMENT.format(author=c.username or c.member_id, date=c.date, text=c.text)
               for c in comments]
+    if added:
+        lines = [messages.FORWARD_ATTACHMENT.format(
+            name=entry.get("name"), where=entry.get("path") or entry.get("url") or entry.get("message") or "-",
+            status=entry.get("status")) for entry in added]
+        parts.append(messages.FORWARD_ATTACHMENTS + "\n" + "\n".join(lines))
     return "\n\n".join(parts)
+
+
+def new_attachments(launcher: Launcher, card_id: str, after: str, fresh: Any) -> tuple[list[dict[str, Any]], str]:
+    """The attachments board members other than kankan's account added to the card after ``after`` (an attachment
+    date), the files among them downloaded (outside the project lock, within the download budget): what the forwarded
+    prompt lists as name and local path (workflow T§20.3); and the newest date seen, the next ``after``."""
+    project = launcher.project
+    card = project.board.card(card_id, LIVE)
+    if card is None:
+        return [], after
+    members = notify.input_members(project, fresh)
+    found = [att for att in card.attachment_items if att.member_id in members and (att.date or "") > after]
+    if not found:
+        return [], after
+    from kankan.v2 import attachments
+    return attachments.serve(project, card, {att.id for att in found}), max(att.date or "" for att in found)
 
 
 def poll(launcher: Launcher) -> None:
@@ -48,6 +69,8 @@ def poll(launcher: Launcher) -> None:
     try:
         new, newest = project.board.new_comments(card_id, cursor, fresh)
         wanted = notify.answers(project, new, fresh) if new else []
+        attachment_cursor = state.attachment_cursor.get(card_id) or cursor
+        added, attachment_newest = new_attachments(launcher, card_id, attachment_cursor, fresh)
     except KankanError as err:
         launcher.log("comments_failed", error=err.message)
         return
@@ -57,9 +80,11 @@ def poll(launcher: Launcher) -> None:
         if st.comment_cursor.get(card_id) != read_cursor:
             return  # a cursor saved meanwhile (a question's comment) wins
         st.comment_cursor[card_id] = newest
-        if wanted:
-            st.pending_forward = {"card": card_id, "task_id": task["id"], "text": _prompt(wanted),
-                                  "status": "queued", "cursor": newest, "newest": wanted[-1].id}
+        st.attachment_cursor[card_id] = attachment_newest
+        if wanted or added:
+            st.pending_forward = {"card": card_id, "task_id": task["id"], "text": _prompt(wanted, added),
+                                  "status": "queued", "cursor": newest,
+                                  "newest": wanted[-1].id if wanted else added[-1]["id"]}
     launcher.update(save)
     faults.point("v2_after_cursor_save")
 
@@ -77,7 +102,13 @@ def has_new_input(launcher: Launcher, record: Record) -> bool:
         cursor = launcher.load().comment_cursor.get(card_id) or ""
         fresh = max_age(launcher.setting("wait_poll_seconds"))
         new, _ = project.board.new_comments(card_id, cursor, fresh)
-        return bool(notify.answers(project, new, fresh)) if new else False
+        if new and notify.answers(project, new, fresh):
+            return True
+        card = project.board.card(card_id, fresh)
+        members = notify.input_members(project, fresh)
+        after = launcher.load().attachment_cursor.get(card_id) or cursor
+        return card is not None and any(att.member_id in members and (att.date or "") > after
+                                        for att in card.attachment_items)
     except KankanError as err:
         launcher.log("comments_failed", error=err.message)
         return True  # unreadable: prompt again rather than wait for nothing
