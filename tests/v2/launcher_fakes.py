@@ -20,6 +20,7 @@ class FakeTmux:
         self.keys = []
         self.activity = None  # wall time of the attached user's last keystroke
         self.on_paste = None  # called with the text: the agent's reaction
+        self.runs = []  # other tmux commands, such as the `send-keys` of a `keys:` answer
 
     def show(self, name_or_text):
         self.text = SCREENS[self.harness].get(name_or_text, name_or_text).replace("{n}", "3")
@@ -45,7 +46,11 @@ class FakeTmux:
         pass
 
     def run(self, args, **kwargs):
+        self.runs.append(list(args))
         return SimpleNamespace(stdout="", returncode=0)
+
+    def sent_keys(self):
+        return [args[-1] for args in self.runs if args and args[0] == "send-keys"]
 
 
 def make_launcher(project, name, *, harness="claude", agent_type="claude-opus55-medium", state="idle"):
@@ -60,7 +65,8 @@ def make_launcher(project, name, *, harness="claude", agent_type="claude-opus55-
     launcher.pane = "%1"
     launcher.session = f"kk-{name}"
     launcher.settled = True
-    launcher.set_state(state)
+    if state is not None:
+        launcher.set_state(state)
     return launcher
 
 

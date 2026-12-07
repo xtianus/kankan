@@ -14,6 +14,7 @@ launcher's own claims (``workflow.tick``) and its idle self-exit (the dispatcher
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 import signal
@@ -31,10 +32,10 @@ from kankan.config import atomic_write_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
 from kankan.tmux import Tmux
-from kankan.v2 import (activation, alerts, boardsettings, cards, instances, labels, messages, prefix, promptcache,
-                       tmux_names)
-from kankan.v2.adapters import Adapter, Classification, classify, clean, harness_excerpt, load_adapter, \
-    parse_resume, start_command
+from kankan.v2 import (activation, alerts, boardsettings, cards, instances, labels, login, messages, prefix,
+                       promptcache, screenwatch, tmux_names)
+from kankan.v2.adapters import Adapter, Classification, classify, clean, expiring, harness_excerpt, \
+    load_adapter, parse_resume, start_command, tail
 from kankan.v2.instancestate import DeliveryState, InstanceState, StatusLast, Store, load_state, update_state
 from kankan.v2.model_catalog import parse_type
 from kankan.v2.project import Project
@@ -130,8 +131,15 @@ class Launcher:
         self.next_scan = 0.0
         self.next_lease_check = 0.0
         self.next_comment_poll = 0.0
+        self.next_keys_poll = 0.0
+        self.next_duties = 0.0
+        self.next_expiring_note = 0.0
+        self.login_check: Optional[login.Check] = None
+        self.login_in_until = 0.0
         self.last_screen = ""
         self.last_write_at: Optional[float] = None  # wall time of kankan's last write (agents T§5.9)
+        self.last_write_mono: Optional[float] = None
+        self.unknown_since: Optional[float] = None  # monotonic start of the current unrecognized screen
         self.last_write_text = ""
         self.exit_now = False
         self.stop_error: Optional[str] = None
@@ -219,8 +227,16 @@ class Launcher:
     def paste(self, text: str) -> None:
         self.tmux.paste(self.pane, text, self.adapter.submit_key)
         self.fresh_agent = False
-        self.last_write_at, self.last_write_text = _wall(), text
+        self.last_write_at, self.last_write_mono, self.last_write_text = _wall(), clock.monotonic(), text
         self.log("pane_write", text=text[:200])
+
+    def send_user_key(self, key: str) -> None:
+        """A key a board member asked for in a `keys:` comment (agents T§5.9): sent as given, `Escape` included,
+        since the user chose it (kankan's own writes never send it)."""
+        if self.pane is None:
+            return
+        self.tmux.run(["send-keys", "-t", self.pane, *(["-l"] if len(key) == 1 else []), key])
+        self.last_write_at, self.last_write_mono, self.last_write_text = _wall(), clock.monotonic(), key
 
     def stop_requested(self) -> bool:
         return bool(self.load().stop_requested)
@@ -257,7 +273,7 @@ class Launcher:
         instances.write_agent_file(self.project, self.instance, self.held_lease.session, worktree)
         instances.write_proc(self.project, self.instance, pane=self.pane, tmux_session=self.session,
                              identity=self.code_identity)
-        self.resume_held()
+        self.resume_held(previous)
         self.spawn_agent()
 
     def agent_command(self) -> List[str]:
@@ -303,7 +319,8 @@ class Launcher:
         if self.status_gate(cls):
             self.agent_ready()
             return
-        if self.start_deadline is not None and clock.monotonic() >= self.start_deadline:
+        if self.start_deadline is not None and clock.monotonic() >= self.start_deadline \
+                and not login.harness_out(self.project, self.harness):
             self.close_status_period("deadline")
             self.failed_start("it was not ready before its startup deadline", screen=True)
 
@@ -423,11 +440,12 @@ class Launcher:
         return True
 
     # ------------------------------------------------------------------ resuming a held card (workflow T§19.3)
-    def resume_held(self) -> None:
+    def resume_held(self, before: Optional[InstanceState] = None) -> None:
         """At start: the task of a card this instance holds ``active`` resumes (its record's session was rotated by
         ``occupy``), with the task ID's restart counter increased; a ``waitinguser`` task without new input goes back
-        to waiting without a prompt. A task in the state whose record no longer names this instance is dropped."""
-        state = self.load()
+        to waiting without a prompt. A task in the state whose record no longer names this instance is dropped.
+        ``before`` is the state as the previous launcher left it (read before this one wrote ``starting``)."""
+        state = before or self.load()
         held = activation.assigned_to(self.project, self.instance, ("active",))
         previous = state.task or {}
         if not held:
@@ -521,6 +539,12 @@ class Launcher:
             return True
         self.check_code()
         cls = self.screen() if self.agent is not None or self.state != "starting" else Classification("unknown")
+        self.fallback_duties()
+        cls = self.login_step(cls)
+        if self.state == "logged_out":
+            if self.task is not None:
+                self.board_check()
+            return self.stop_requested()  # agents T§7.6: a stop exits at once, keeping the card
         self.check_delivery(cls)
         dialog = self.answer_dialogs(cls)
         if self.state == "starting":
@@ -530,6 +554,12 @@ class Launcher:
             return self.exit_now
         if dialog:
             return False
+        if screenwatch.step(self, cls):  # blocked: no write, no forwarding; the card's checks go on
+            if self.state == "idle":
+                return self.stop_requested()
+            if self.task is not None:
+                self.board_check()
+            return self.exit_now
         self.track_turn(cls)
         self.track_limit(cls)
         if self.state == "limited":
@@ -601,6 +631,93 @@ class Launcher:
             return True
         self.known_answered = None
         return False
+
+    # ------------------------------------------------------------------ the dispatcher's duties as a fallback
+    def fallback_duties(self) -> None:
+        """While no dispatcher is alive, a launcher reads the setting cards (agents T§3.2) and may be elected login
+        coordinator (agents T§8); with a dispatcher alive both are the dispatcher's."""
+        now = clock.monotonic()
+        if now < self.next_duties:
+            return
+        self.next_duties = now + self.setting("settings_poll_seconds")
+        try:
+            if login.dispatcher_alive(self.project.paths):
+                return
+            boardsettings.poll(self.project)
+        except KankanError as err:
+            self.log("settings_fallback_failed", status=err.status.value, error=err.message)
+        login.coordinate(self.project, is_dispatcher=False, tmux=self.tmux)
+
+    # ------------------------------------------------------------------ logged-out harness (agents T§8)
+    def login_step(self, cls: Classification) -> Classification:
+        """A logged-out screen, confirmed by the harness's ``login_check`` when it has ``login_check_confirms``:
+        ``mark_out``, the instance ``logged_out`` (``stalled``), keeping its card and agent; the advance warning;
+        the recovery once the harness is no longer out (the agent restarted when the adapter says so, the task's
+        prompt sent again)."""
+        now = clock.monotonic()
+        if self.last_screen and now >= self.next_expiring_note:
+            left = expiring(self.adapter, self.last_screen, self.setting("tail_lines"))
+            if left:
+                self.next_expiring_note = now + 60
+                login.note_expiring(self.project.paths, self.harness, left)
+        if cls.state == "logged_out":
+            cls = self.confirm_logged_out(cls)
+        if self.state == "logged_out" and not login.harness_out(self.project, self.harness):
+            self.after_login()
+        return cls
+
+    def without_login_words(self) -> Classification:
+        return classify(dataclasses.replace(self.adapter, logged_out=[]), self.last_screen,
+                        self.setting("tail_lines"), clock.now())
+
+    def confirm_logged_out(self, cls: Classification) -> Classification:
+        if self.state == "logged_out":
+            return cls
+        if not login.harness_out(self.project, self.harness):
+            now = clock.monotonic()
+            if now < self.login_in_until:
+                return self.without_login_words()
+            if self.adapter.login_check_confirms and self.adapter.login_check:
+                if self.login_check is None:
+                    self.login_check = login.Check(list(self.adapter.login_check))
+                result = self.login_check.poll()
+                if result is None:
+                    return Classification("unknown")
+                self.login_check = None
+                if result == "in":
+                    self.log("login_pattern_unconfirmed", pattern=cls.pattern)
+                    self.login_in_until = now + self.setting("login_poll_minutes") * 60
+                    return self.without_login_words()
+        login.mark_out(self.project, self.harness, self.instance, excerpt=tail(self.last_screen, 15),
+                       pattern=cls.pattern, login_files=self.adapter.login_files)
+        if self.state == "starting":
+            self.start_deadline = None  # no failed start while logged out
+        else:
+            self.prev_state = self.state if self.state != "limited" else self.prev_state
+            self.set_state("logged_out")
+        return cls
+
+    def after_login(self) -> None:
+        """The harness is logged in again: the agent restarts when the adapter says so, and the task's prompt is sent
+        again (comments added meanwhile are forwarded at the next wait)."""
+        self.log("login_recovered", restart=self.adapter.login_restart)
+        self.ready_since = None
+        self.inactivity_reported = False
+        self.reset_delivery()
+        if self.task is not None:
+            self.writes = [Write("prompt", activation.task_prompt(self.task["phase"]))]
+            self.prompt_sent = False
+            self.task["resumed"] = True
+        if self.adapter.login_restart and self.agent is not None:
+            agent = self.agent
+            procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=instances.KILL_GRACE,
+                                          keep=self.adapter.restart_keep, own=set())
+            agent.poll()
+            self.resume_state = "working" if self.task is not None else None
+            self.set_state("starting")
+            self.spawn_agent()
+            return
+        self.set_state("working" if self.task is not None else "idle")
 
     # ------------------------------------------------------------------ idle: activation (agents T§6.4)
     def idle(self, cls: Classification) -> bool:

@@ -512,3 +512,17 @@ CODE_MISMATCH_CARD = ("kankan: the {instance} launcher runs kankan {launcher}, b
                       "uncommitted changes included) are kept. To fix it, restart the instance on the installed "
                       "kankan:\n\n`kankan instance recover {instance} --kill`\n\nThe dispatcher starts it again and "
                       "the card resumes from the work left in the worktree.")
+# agents functional §5.7: unrecognized screens
+SCREEN_BLOCKED = ("kankan: {instance}'s agent shows a screen kankan does not recognize, and its task cannot go on. "
+                  "Last lines of the screen:\n```\n{excerpt}\n```\n{last_write}Answer it in the agent's session "
+                  "(`tmux attach -t {session}`), or reply on this card with `keys:` and the keys to press, for example "
+                  "`keys: 2` or `keys: Down Enter`. To answer this screen automatically next time, add it as a known "
+                  "dialog (`kankan adapter check {instance}` shows how kankan classifies it).")
+SCREEN_LAST_WRITE = ("kankan's last write to the agent was `{text}` {age} before the screen appeared.\n")
+SCREEN_RECOVERED = "kankan: the agent's screen is recognized again; the task goes on."
+SCREEN_ALERT = "its agent shows a screen kankan does not recognize. Last lines of the screen:\n```\n{excerpt}\n```"
+KEYS_SENT = "kankan: sent the keys `{keys}` to the agent."
+KEYS_CHANGED = "kankan: the screen changed since it was reported; keys not sent."
+KEYS_CHANGED_SCREEN = "{text} Last lines of the screen:\n```\n{excerpt}\n```"
+KEYS_UNKNOWN = "kankan: not sent: unknown key `{key}`; use a single character or {names}."
+KEYS_TOO_MANY = "kankan: not sent: {count} keys; at most {limit} keys per comment."
