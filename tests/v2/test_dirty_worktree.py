@@ -1,0 +1,230 @@
+"""Fix round 2 of task 13, with real dispatcher cycles: a dirty worktree of an idle instance blocks the instance, not
+the card (agents T§5.9, alert A8; workflow T§19.3), so the card never loops back to it; the card branch's Git
+conditions make the card wait with their reason, reported once, and eligible again once fixed (workflow T§5.4
+rule 8). In-process launchers with a fake tmux and virtual time."""
+import pytest
+
+from kankan import gitutil
+from kankan.refstore import card_ref
+from kankan.v2 import activation, alerts, boardsettings, dispatcher, dispatcherstate, instances, instancestate, \
+    worktrees
+from kankan.v2.cards import Record
+from kankan.v2.config import save_config
+from tests.v2.helpers import bind_project_v2
+from tests.v2.launcher_fakes import make_launcher, release, run_steps
+
+CLAUDE = "claude-opus55-medium"
+
+
+def configure(project, maximum):
+    project.cfg.agents = {"phases": {phase: [{"type": CLAUDE, "max": maximum}]
+                                     for phase in ("analysis", "impl", "review", "integration")}}
+    save_config(project.paths, project.cfg)
+
+
+@pytest.fixture
+def project(git_repo, fake_trello, monkeypatch, virtual_time):
+    project = bind_project_v2(git_repo, fake_trello, monkeypatch, normalization=False, ready_settle_seconds=2,
+                              wait_poll_seconds=5, poll_seconds=5, idle_ready_minutes=5)
+    configure(project, 1)
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    return project
+
+
+@pytest.fixture
+def fake(fake_trello):
+    return fake_trello
+
+
+@pytest.fixture
+def posted(monkeypatch):
+    found = []
+    monkeypatch.setattr(alerts, "post", lambda project, kind, text, instance=None: found.append(
+        (kind, instance, text)) or True)
+    return found
+
+
+@pytest.fixture
+def made(project):
+    launchers = []
+    yield launchers
+    for launcher in launchers:
+        release(project, launcher)
+
+
+class Starts(list):
+    def __call__(self, project, name):
+        self.append(name)
+        return True
+
+
+def cycle(project, starts=None):
+    return dispatcher.cycle(project, start=starts if starts is not None else Starts())
+
+
+def record_of(project, card_id):
+    value = project.refs.read(card_ref(card_id))
+    return None if value is None else Record.from_blob(value.meta)
+
+
+def label_names(fake, card_id):
+    return [fake.state["labels"][l]["name"] for l in fake.state["cards"][card_id]["idLabels"]
+            if l in fake.state["labels"]]
+
+
+def kankan_comments(fake, card_id):
+    return [text for text in fake.card_comments(card_id) if text.startswith("kankan")]
+
+
+def idle_launcher(project, made, name="impl-claude-1"):
+    launcher = make_launcher(project, name)
+    made.append(launcher)
+    launcher.fresh_agent = True
+    launcher.tmux.on_paste = lambda text: launcher.tmux.show("working") if text.startswith("Run") else None
+    return launcher
+
+
+def test_dirty_idle_instance_is_blocked_and_the_card_waits_without_a_loop(project, fake, made, posted):
+    """(a) The only instance allowed (maximum 1) has uncommitted changes in its worktree: the assignment the
+    dispatcher made before it knew is given back by the launcher (``release_unsent``, nothing on the card), the
+    instance is blocked (``worktree_blocked``, alert A8 once), and the following cycles leave the card waiting with
+    ``max reached`` instead of giving it to the same instance again. Clean again, the instance takes the card."""
+    launcher = idle_launcher(project, made)
+    worktree = project.paths.worktree_root / launcher.instance
+    (worktree / "left.txt").write_text("x")
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    report = cycle(project)
+    assert record_of(project, card["id"]).holder == launcher.instance  # not yet known as blocked
+    run_steps(launcher, 2)
+    record = record_of(project, card["id"])
+    assert record.holder is None and record.held is None and launcher.task is None
+    state = instancestate.load_state(project.paths, launcher.instance)
+    assert state.worktree_blocked["files"] == ["left.txt"]
+    assert [(kind, instance) for kind, instance, _ in posted] == [("worktree_dirty", launcher.instance)]
+    assert str(worktree) in posted[0][2] and "`left.txt`" in posted[0][2]
+    for _ in range(3):
+        report = cycle(project)
+        run_steps(launcher, 6)
+        assert record_of(project, card["id"]).holder is None
+        assert report.reasons[card["id"]] == "max reached"
+    assert len(posted) == 1
+    assert "Error" not in label_names(fake, card["id"]) and kankan_comments(fake, card["id"]) == []
+    (worktree / "left.txt").unlink()
+    run_steps(launcher, 6)
+    assert instancestate.load_state(project.paths, launcher.instance).worktree_blocked is None
+    cycle(project)
+    run_steps(launcher, 4)
+    assert record_of(project, card["id"]).held == "active" and launcher.task["card"] == card["id"]
+    assert launcher.tmux.pastes == ["Run the current kankan task (kankan-implementation skill)."]
+
+
+def test_card_of_a_dirty_instance_goes_to_another_one(project, fake, made, posted):
+    """(a) With room for two instances, the card refused by the blocked instance is given to another (here a new
+    one the cycle starts), never back to the blocked one."""
+    configure(project, 2)
+    launcher = idle_launcher(project, made)
+    (project.paths.worktree_root / launcher.instance / "left.txt").write_text("x")
+    run_steps(launcher, 1)  # the idle poll finds the dirty worktree
+    assert instancestate.load_state(project.paths, launcher.instance).worktree_blocked is not None
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    starts = Starts()
+    cycle(project, starts)
+    assert record_of(project, card["id"]).holder == "impl-claude-2" and starts == ["impl-claude-2"]
+    run_steps(launcher, 3)
+    assert record_of(project, card["id"]).holder == "impl-claude-2"
+    assert len(posted) == 1
+
+
+def test_removal_keeps_a_dirty_worktree_and_reports_it(project, fake, posted):
+    """Agents T§4.5: the dispatcher's removal of an instance never force-removes a worktree with uncommitted changes;
+    it keeps the files and reports them with A8."""
+    instances.create(project, "impl-claude-3", CLAUDE)
+    worktree = instances.ensure_worktree(project, "impl-claude-3")
+    (worktree / "work.txt").write_text("x")
+    actor = dispatcher.occupy_lease(project)
+    assert dispatcher.remove_instance(project, actor, "impl-claude-3") is False
+    assert (worktree / "work.txt").exists() and project.refs.read("refs/agent-instances/impl-claude-3") is not None
+    assert [(kind, instance) for kind, instance, _ in posted] == [("worktree_dirty", "impl-claude-3")]
+    (worktree / "work.txt").unlink()
+    assert dispatcher.remove_instance(project, actor, "impl-claude-3") is True
+    assert not worktree.exists()
+
+
+def test_question_checkout_leftovers_are_no_block_and_are_discarded(project, fake, made, posted):
+    """Workflow T§11.2: what a question conversation left in the worktree is no dirty block; the next task's
+    activation discards it."""
+    launcher = idle_launcher(project, made)
+    worktree = project.paths.worktree_root / launcher.instance
+    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(state, "question_checkout", True))
+    (worktree / "answer-notes.txt").write_text("x")
+    card = fake.add_card(project.cfg.lists["impl"], "Task after a question")
+    cycle(project)
+    run_steps(launcher, 4)
+    assert posted == []
+    assert record_of(project, card["id"]).held == "active" and not (worktree / "answer-notes.txt").exists()
+    assert instancestate.load_state(project.paths, launcher.instance).question_checkout is False
+
+
+def test_branch_conditions_make_the_card_wait_reported_once_then_eligible(project, fake, made):
+    """(b) Workflow T§5.4 rule 8: a card with two `??kankan-<short>` branches waits with ``branches`` (the next card
+    is dispatched instead), gets `Error` and one comment over several cycles; with one branch deleted the `Error`
+    kankan set is removed and only the type rules hold the card. ``branch_missing`` and ``branch_elsewhere`` (the branch checked
+    out with uncommitted changes in another worktree) are reasons too."""
+    configure(project, 2)
+    first = fake.add_card(project.cfg.lists["impl"], "Two branches")
+    second = fake.add_card(project.cfg.lists["impl"], "Fine")
+    one, two = (worktrees.branch_name(first["shortLink"], year) for year in (2025, 2026))
+    for branch in (one, two):
+        gitutil.out(project.paths.repo, ["branch", branch, "kankan-agents"])
+    starts = Starts()
+    report = cycle(project, starts)
+    assert report.reasons[first["id"]] == "branches"
+    assert record_of(project, first["id"]) is None or record_of(project, first["id"]).holder is None
+    assert record_of(project, second["id"]).holder == "impl-claude-1"
+    for _ in range(3):
+        assert cycle(project, starts).reasons[first["id"]] == "branches"
+    assert "Error" in label_names(fake, first["id"])
+    reports = [text for text in fake.card_comments(first["id"]) if "more than one branch" in text]
+    assert len(reports) == 1 and one in reports[0] and two in reports[0]
+    gitutil.out(project.paths.repo, ["branch", "-D", one])
+    report = cycle(project, starts)
+    assert "Error" not in label_names(fake, first["id"])
+    assert dispatcherstate.load(project.paths).branch_reported == {}
+    # eligible again: it now waits only for the type rules (one working instance per harness and phase)
+    assert report.reasons[first["id"]] == f"type {CLAUDE} busy"
+
+    missing = fake.add_card(project.cfg.lists["review"], "Branch gone")
+    project.refs.create(card_ref(missing["id"]), project.refs.write_blob(Record(
+        card=missing["id"], short=missing["shortLink"], stage="review", branch="26kankan-gone0000",
+        integration_branch="kankan-agents").to_dict()))
+    elsewhere = fake.add_card(project.cfg.lists["review"], "Branch busy")
+    branch = worktrees.branch_name(elsewhere["shortLink"])
+    gitutil.out(project.paths.repo, ["branch", branch, "kankan-agents"])
+    other = project.paths.worktree_root / "somewhere"
+    other.parent.mkdir(parents=True, exist_ok=True)
+    gitutil.out(project.paths.repo, ["worktree", "add", "-q", str(other), branch])
+    (other / "wip.txt").write_text("x")
+    project.refs.create(card_ref(elsewhere["id"]), project.refs.write_blob(Record(
+        card=elsewhere["id"], short=elsewhere["shortLink"], stage="review", branch=branch,
+        integration_branch="kankan-agents").to_dict()))
+    report = cycle(project, starts)
+    assert report.reasons[missing["id"]] == "branch_missing"
+    assert report.reasons[elsewhere["id"]] == "branch_elsewhere"
+    assert len([t for t in fake.card_comments(elsewhere["id"]) if str(other) in t]) == 1
+
+
+def test_activation_recheck_applies_the_branch_rule_without_a_card_error(project, fake, made):
+    """The launcher's recheck uses the same rule: a condition that appeared after the assignment gives the card back
+    (``release_unsent``); only the dispatcher reports it, once."""
+    launcher = idle_launcher(project, made)
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    cycle(project)
+    assert record_of(project, card["id"]).holder == launcher.instance
+    for year in (2025, 2026):
+        gitutil.out(project.paths.repo, ["branch", worktrees.branch_name(card["shortLink"], year), "kankan-agents"])
+    run_steps(launcher, 3)
+    assert record_of(project, card["id"]).holder is None and launcher.task is None
+    assert "Error" not in label_names(fake, card["id"])
+    assert cycle(project).reasons[card["id"]] == "branches"
+    assert len([t for t in fake.card_comments(card["id"]) if "more than one branch" in t]) == 1
+    assert activation.assigned_to(project, launcher.instance) == []

@@ -2,7 +2,7 @@
 cycle to decide it: the ``Context``. Changed from ``workflow.choose``: the dispatcher alone chooses (agents T§6).
 
 ``eligibility`` is a pure decision over the ``Context``: the rules in the order of §5.4, each with the reason name of
-``kankan status``. The type rules (§5.4 rule 10) are the dispatcher's (``dispatcher.choose_type``), which evaluates
+``kankan status``. The type rules (§5.4 rule 11) are the dispatcher's (``dispatcher.choose_type``), which evaluates
 them with capacity."""
 
 from __future__ import annotations
@@ -10,8 +10,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Literal, Mapping, Optional, Sequence, Union
 
+from kankan import gitutil
 from kankan.errors import KankanError
 from kankan.refstore import RefValue
 from kankan.trello import Card, Comment, Label, Snapshot
@@ -34,6 +36,87 @@ INVALID_HEADINGS = "invalid_headings"
 INTEGRATION_LABEL = "integration_label"
 DEPENDENCY = "dependency"
 MERGE_NOT_COMPLETED = "merge not completed"
+# Rule 8, the card branch (workflow T§5.4): its activation could not check it out
+BRANCHES = "branches"  # more than one `??kankan-<short>` branch
+BRANCH_MISSING = "branch_missing"  # the record's branch no longer exists
+BRANCH_ELSEWHERE = "branch_elsewhere"  # checked out in another worktree with uncommitted changes or a merge
+_KANKAN_BRANCH = re.compile(r"^..kankan-(.+)$")
+
+
+class BranchView:
+    """The local branches and worktrees as one cycle (or one activation recheck) sees them, read lazily once: rule 8
+    of workflow T§5.4 costs at most two Git commands per cycle plus a status of each worktree holding a card branch."""
+
+    def __init__(self, repo: Path) -> None:
+        self.repo = repo
+        self._heads: Optional[set[str]] = None
+        self._kankan: dict[str, list[str]] = {}
+        self._checkouts: Optional[dict[str, list[Path]]] = None
+        self._unclean: dict[Path, bool] = {}
+
+    def heads(self) -> set[str]:
+        if self._heads is None:
+            out = gitutil.out(self.repo, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+            self._heads = {line for line in out.splitlines() if line}
+            for name in sorted(self._heads):
+                found = _KANKAN_BRANCH.match(name)
+                if found:
+                    self._kankan.setdefault(found.group(1), []).append(name)
+        return self._heads
+
+    def kankan_branches(self, short: str) -> list[str]:
+        """The `??kankan-<short>` branches (``worktrees.find_branches``)."""
+        self.heads()
+        return self._kankan.get(short, [])
+
+    def checked_out(self, branch: str) -> list[Path]:
+        if self._checkouts is None:
+            self._checkouts = {}
+            for entry in worktrees.worktree_list(self.repo):
+                head = entry.get("branch")
+                if isinstance(head, str) and head.startswith("refs/heads/"):
+                    self._checkouts.setdefault(head[len("refs/heads/"):], []).append(Path(str(entry["worktree"])))
+        return self._checkouts.get(branch, [])
+
+    def unclean(self, path: Path) -> bool:
+        """A merge in progress or uncommitted files (an unreadable worktree counts as unclean)."""
+        if path not in self._unclean:
+            try:
+                self._unclean[path] = worktrees.merge_in_progress(path) or bool(worktrees.dirty_files(path))
+            except KankanError:
+                self._unclean[path] = True
+        return self._unclean[path]
+
+    def condition(self, short: str, record: Optional[Record], kind: str,
+                  mine: Optional[Path] = None) -> Optional[tuple[str, str]]:
+        """Rule 8: the reason (``branches``, ``branch_missing``, ``branch_elsewhere``) and its detail (the branches,
+        the branch, or the branch and the worktree) when the card branch cannot be checked out by an activation, else
+        None. Question cards (their own checkout) and merge requests without a branch have none. ``mine``, the
+        activating instance's worktree, is not "elsewhere"; a clean worktree holding the branch is freed by the
+        activation, and a `blocked-<short>` one with changes is rule 7's."""
+        if kind == "question":
+            return None
+        branch = record.branch if record is not None else None
+        try:
+            if branch is None:
+                if kind == "merge_request":
+                    return None
+                found = self.kankan_branches(short)
+                if len(found) > 1:
+                    return BRANCHES, ", ".join(found)
+                if not found:
+                    return None
+                branch = found[0]
+            elif branch not in self.heads():
+                return BRANCH_MISSING, branch
+            for path in self.checked_out(branch):
+                if mine is not None and path.resolve() == mine.resolve():
+                    continue
+                if self.unclean(path):
+                    return BRANCH_ELSEWHERE, f"{branch} {path}"
+        except KankanError:
+            return None  # Git unreadable: the activation's own checks decide
+        return None
 OVERLAPS = "overlaps {short}"
 AWAITING_APPROVAL = "awaiting approval"
 MERGE_REQUEST_MARKER = re.compile(r"^kankan-merge-request: ", re.MULTILINE)  # workflow T§14 step 4
@@ -51,7 +134,8 @@ class InstanceView:
     state: Optional[str] = None  # working, waitinguser, idle, stalled (its state file)
     launcher_state: Optional[str] = None
     gave_up: bool = False
-    blocked: bool = False  # an unrecognized screen held for `screen_blocked_minutes` (agents T§5.9)
+    # an unrecognized screen held for `screen_blocked_minutes`, or a dirty worktree without a card (agents T§5.9)
+    blocked: bool = False
     stop_requested: bool = False
     hint: bool = False  # an `assignment_hint` waits in its state
     holds: list[str] = field(default_factory=list)  # card IDs of the records naming it as holder
@@ -97,7 +181,9 @@ class Context:
     logged_out: set[str] = field(default_factory=set)
     check: Callable[[AgentType], str] = lambda agent_type: "ok"
     label_type: Callable[[str], Optional[AgentType]] = lambda name: None  # an agent type label's type
+    own_worktree: Optional[Path] = None  # an activation recheck: the activating instance's worktree (rule 8)
     _deps: dict[str, deps.DepStatus] = field(default_factory=dict)
+    _branches: Optional[BranchView] = None
 
     @property
     def labels(self) -> Mapping[str, Label]:
@@ -126,6 +212,12 @@ class Context:
             return False
         after = _date(since)
         return any(after is None or (_date(c.date) or after) > after for c in self.comments(card.id))
+
+    def branch_condition(self, card: Card, record: Optional[Record]) -> Optional[tuple[str, str]]:
+        """Rule 8 (``BranchView.condition``), the view read once per context."""
+        if self._branches is None:
+            self._branches = BranchView(self.project.paths.repo)
+        return self._branches.condition(card.short, record, self.kind(card, record), self.own_worktree)
 
     def label_problems(self, card: Card, record: Optional[Record]) -> list[str]:
         cfg = self.project.cfg
@@ -164,8 +256,8 @@ def approval_waiting(record: Record, phase: str) -> Optional[tuple[str, Optional
 
 def eligibility(card: Card, record: Optional[Record], phase: str, snapshot: Snapshot,
                 ctx: Context) -> Union[Literal["eligible"], str]:
-    """``eligible`` or the first waiting reason of workflow T§5.4 (rules 1–9, in that order) for ``card`` in the phase
-    list of ``phase``; ``record`` is its record (None without one). Rule 10, the type rules, is
+    """``eligible`` or the first waiting reason of workflow T§5.4 (rules 1–10, in that order) for ``card`` in the phase
+    list of ``phase``; ``record`` is its record (None without one). Rule 11, the type rules, is
     ``dispatcher.choose_type``'s."""
     cfg = ctx.project.cfg
     if card.id in ctx.control_cards:
@@ -190,6 +282,9 @@ def eligibility(card: Card, record: Optional[Record], phase: str, snapshot: Snap
         return DEPENDENCY
     if _merge_open(ctx.project, card):
         return MERGE_NOT_COMPLETED
+    branch = ctx.branch_condition(card, record)
+    if branch is not None:
+        return branch[0]
     if phase == "impl" and card.id in ctx.overlaps:
         return OVERLAPS.format(short=ctx.overlaps[card.id])
     if record is not None:

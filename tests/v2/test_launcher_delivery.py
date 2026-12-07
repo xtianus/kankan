@@ -211,3 +211,30 @@ def test_signals_of_the_task_only(project, fake, launchers):
     run_steps(launcher, 4)
     assert launcher.state == "idle" and launcher.task is None
     assert not fake.state["cards"][card["id"]]["name"].startswith(("\U0001F477", "\U0001F7E2", "⚪"))
+
+
+def test_failed_give_back_on_hold_sends_no_prompt_until_the_hold_is_undone(project, fake, launchers):
+    """Round-2 minor fix: `HOLD` added between the new-conversation command and the prompt, with a give-back that
+    cannot release the card (a dirty worktree): the prompt is dropped, not pasted in the same pass; the give-back is
+    retried at the board checks; once `HOLD` is removed the prompt is queued again and sent."""
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    launcher = launchers()
+    reserve(project, card, launcher.instance, "h" * 16)
+    scratch = project.paths.worktree_root / launcher.instance / "scratch.txt"
+
+    def hold_after_clear(text):
+        if text == "/clear":
+            scratch.write_text("x")
+            fake.user_label(card["id"], project.cfg.labels["hold"])
+            launcher.next_board_check = 0.0
+        elif text == PROMPT:
+            launcher.tmux.show("working")
+    launcher.tmux.on_paste = hold_after_clear
+    run_steps(launcher, 20)
+    assert launcher.tmux.pastes == ["/clear"] and launcher.writes == []
+    assert launcher.unsent_pending == "hold"
+    assert record_of(project, card["id"]).held == "active"
+    scratch.unlink()
+    fake.state["cards"][card["id"]]["idLabels"].remove(project.cfg.labels["hold"])
+    run_steps(launcher, 10)
+    assert launcher.tmux.pastes == ["/clear", PROMPT] and launcher.unsent_pending is None

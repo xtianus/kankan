@@ -32,8 +32,8 @@ from kankan.config import atomic_write_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
 from kankan.tmux import Tmux
-from kankan.v2 import (activation, alerts, boardsettings, cards, instances, labels, login, messages, prefix,
-                       promptcache, screenwatch, tmux_names)
+from kankan.v2 import (activation, alerts, boardsettings, cards, dirtyworktree, dispatcher, instances, labels, login,
+                       messages, prefix, promptcache, screenwatch, tmux_names)
 from kankan.v2.adapters import Adapter, Classification, classify, clean, expiring, harness_excerpt, \
     load_adapter, parse_resume, start_command, tail
 from kankan.v2.instancestate import DeliveryState, InstanceState, StatusLast, Store, load_state, update_state
@@ -149,7 +149,10 @@ class Launcher:
         self.unsafe = False
         self.reconcile: Optional[activation.Failure] = None  # a resume refused by the worktree (workflow T§19.3)
         self.reconcile_attempt = 0
+        self.reconcile_waiting = False  # the resumed task was `waitinguser` (workflow T§19.3)
         self.next_reconcile_check = 0.0
+        self.unsent_pending: Optional[str] = None  # a give-back that could not release the card yet (agents T§5.5)
+        self.next_worktree_check = 0.0
 
     # ------------------------------------------------------------------ helpers
     @staticmethod
@@ -496,6 +499,7 @@ class Launcher:
         failure = activation.resume_worktree(self.project, record, worktree)
         if failure is not None:
             self.resume_state = "waiting_human"
+            self.reconcile_waiting = waiting
             self.hold_for_reconciliation(failure)
             return
         if waiting and not self.new_input(record):
@@ -517,9 +521,11 @@ class Launcher:
         self.prompt_sent = False
         self.log("resume_refused", card=task["card"], status=Status.NEEDS_RECONCILIATION.value, cause=failure.cause)
         try:
+            # one comment per holding and report: a restart repeats the first op-id (no new comment), a check after
+            # the `Error` was removed that fails again comments anew
             labels.set_label(self.project, task["card"], self.project.cfg.labels["error"], failure.cause, self.store,
                              comment=failure.comment,
-                             op_id=f"resume-{failure.cause}-{task['id']}-{self.reconcile_attempt}")
+                             op_id=f"resume-{failure.cause}-{task['assignment']}-{self.reconcile_attempt}")
         except KankanError as err:
             self.log("label_failed", error=err.message)
 
@@ -544,13 +550,18 @@ class Launcher:
         value = self.project.refs.read(card_ref(task["card"]))
         if value is None:
             return self.exit_now
-        failure = activation.resume_worktree(self.project, cards.Record.from_blob(value.meta),
-                                             self.project.paths.worktree_root / self.instance)
+        record = cards.Record.from_blob(value.meta)
+        failure = activation.resume_worktree(self.project, record, self.project.paths.worktree_root / self.instance)
         if failure is not None:
             self.hold_for_reconciliation(failure)
             return self.exit_now
         self.reconcile = None
-        self.log("resume_reconciled", card=task["card"])
+        self.log("resume_reconciled", card=task["card"], waiting=self.reconcile_waiting)
+        if self.reconcile_waiting and not self.new_input(record):
+            # workflow T§19.3: a `waitinguser` task without new input waits again, without a prompt
+            self.waiting_saw_ready = True
+            self.set_state("waiting_human")
+            return self.exit_now
         self.writes = [Write("prompt", activation.task_prompt(task["phase"]))]
         self.prompt_sent = False
         self.set_state("working")
@@ -814,6 +825,11 @@ class Launcher:
             self.next_scan = now + self.setting("wait_poll_seconds")
             candidates += [(record.card, record.assignment or "")
                            for record in activation.assigned_to(self.project, self.instance)]
+        if (candidates or now >= self.next_worktree_check) and self.worktree_blocked():
+            for card_id, assignment in candidates:  # given back as it came: nothing on the card
+                released = dispatcher.release_unsent(self.project, self.held_lease.actor(), card_id, assignment)
+                self.log("assignment_refused", card=card_id, reason="dirty_worktree", released=released)
+            candidates = []
         for card_id, assignment in candidates:
             if self.try_activate(card_id, assignment):
                 break
@@ -823,6 +839,12 @@ class Launcher:
         if self.task is not None:
             return self.flush(cls)
         return False
+
+    def worktree_blocked(self) -> bool:
+        """Agents T§5.9: at each idle poll (every ``wait_poll_seconds``) and before an assignment is accepted, the
+        worktree is checked; uncommitted changes block the instance (alert A8 once per episode) until it is clean."""
+        self.next_worktree_check = clock.monotonic() + self.setting("wait_poll_seconds")
+        return dirtyworktree.check(self.project, self.instance)
 
     def try_activate(self, card_id: str, assignment: str) -> bool:
         try:
@@ -889,8 +911,8 @@ class Launcher:
 
     def unstarted(self) -> bool:
         """The task's prompt is still to be sent for the first time: the card can go back unstarted."""
-        return not self.prompt_sent and not (self.task or {}).get("resumed") \
-            and any(write.kind == "prompt" for write in self.writes)
+        return self.unsent_pending is not None or (not self.prompt_sent and not (self.task or {}).get("resumed")
+                                                   and any(write.kind == "prompt" for write in self.writes))
 
     def save_delivery(self, delivery: Optional[DeliveryState]) -> None:
         self.delivery = delivery
@@ -1054,6 +1076,10 @@ class Launcher:
                 and self.project.cfg.labels["question"] in card.label_ids:
             self.user_action("question")
             return
+        if self.unsent_pending is not None:  # the user undid the change before the card could be given back
+            self.log("give_back_cancelled", card=card_id, reason=self.unsent_pending)
+            self.unsent_pending = None
+            self.writes = [Write("prompt", activation.task_prompt(task["phase"]))]
         self.delivery_label_removed(card)
         self.refresh_prefix(card)
 
@@ -1066,7 +1092,10 @@ class Launcher:
         is not yet sent is given back; a ``waitinguser`` holder on a question card or with a clean worktree is
         released directly; otherwise the suspension request is sent (now or at the next ready screen)."""
         if self.unstarted():
-            self.give_back(reason)  # retried at the next board check when the record could not be released
+            if not self.give_back(reason):  # retried at the next board check
+                self.unsent_pending = reason
+                self.writes.clear()  # the prompt is not pasted meanwhile
+                self.reset_delivery()
             return
         if self.reconcile is not None:  # the agent never got this task: the card is released where it is
             if activation.release_active(self.project, self.held_lease, self.held_task["card"], reason,
@@ -1108,6 +1137,7 @@ class Launcher:
             return False
         self.writes.clear()
         self.reset_delivery()
+        self.unsent_pending = None
         self.end_task(clear_prefix=released)
         return True
 

@@ -293,8 +293,9 @@ def test_label_type_no_longer_serving_removed_when_unheld(project, fake):
 def test_cycle_runs_the_steps_in_order(project):
     report = run(project)
     assert report.steps == ["read", "recovery", "convergence", "stale_prefixes", "normalization", "unheld",
-                            "control_cards", "label_reports", "heading_reports", "implementer_labels", "repairs",
-                            "resume_gc", "settings", "obsolete_instances", "dispatch", "idle"]
+                            "control_cards", "label_reports", "branch_reports", "heading_reports",
+                            "implementer_labels", "repairs", "resume_gc", "settings", "obsolete_instances", "dispatch",
+                            "idle"]
     assert report.errors == {}
     assert dispatcherstate.load(project.paths).cycle == 1
 

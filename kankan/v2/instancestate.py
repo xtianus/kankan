@@ -80,6 +80,8 @@ class InstanceState:
     status_silent: bool = False
     status_period: StatusPeriod | None = None
     screen_blocked: dict[str, Any] | None = None  # {since, fingerprint, reported, comment_id, error_set} (§5.9)
+    worktree_blocked: dict[str, Any] | None = None  # {since, files}: a dirty worktree without a card (§5.9)
+    question_checkout: bool = False  # the worktree holds a question card's checkout (workflow T§11.2)
     prompt_cache: dict[str, Any] | None = None
     prefix_written: Dict[str, str] = field(default_factory=dict)  # card ID -> the last title prefix written for it
     harness_prompt: dict[str, Any] | None = None  # {seen_at, operation, choices} (§9)

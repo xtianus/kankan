@@ -1,5 +1,5 @@
 """The activation of an assignment by its instance's launcher (agents technical §6.4): the recheck of eligibility
-rules 2 to 9 and of the type match against ``holder_type`` (else ``release_unsent``, which clears the ``claim_order``
+rules 2 to 10 and of the type match against ``holder_type`` (else ``release_unsent``, which clears the ``claim_order``
 it gave), the record scan that finds an assignment without a hint (review focus 1), the card's preparation, the
 members, the implementer label and the claim comment."""
 import pytest

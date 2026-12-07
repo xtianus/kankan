@@ -27,8 +27,8 @@ from kankan.refstore import (INSTANCE_PREFIX, Create, Delete, Op, RefValue, Upda
 from kankan.tmux import Tmux
 from kankan.trello import Card, Snapshot
 from kankan.v2 import (alerts, boardsettings, build_cmd, cards, cardsections, cardsections_feedback, config,
-                       controlcards, deps, dispatcherstate, ibranches, instances, instancestate, labels, login,
-                       messages, normalize, notify, prefix, tmux_names, unheld, workflow)
+                       controlcards, deps, dirtyworktree, dispatcherstate, ibranches, instances, instancestate, labels,
+                       login, messages, normalize, notify, prefix, tmux_names, unheld, workflow)
 from kankan.v2.model_catalog import AgentType, offered_types, parse_type
 from kankan.v2.workflow import Context, InstanceView
 
@@ -148,7 +148,7 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
 
 
 def decide(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
-    """Eligibility (workflow T§5.4 rules 1–9), then the type rules (rule 10): the type that takes the card, or the
+    """Eligibility (workflow T§5.4 rules 1–10), then the type rules (rule 11): the type that takes the card, or the
     first reason it waits."""
     reason = workflow.eligibility(card, ctx.records.get(card.id), phase, ctx.snapshot, ctx)
     if reason != workflow.ELIGIBLE:
@@ -196,7 +196,8 @@ def instance_views(project: Project, records: Mapping[str, cards.Record], *,
         views.append(InstanceView(
             name=name, phase=phase, harness=harness, type=str(value.meta.get("type") or ""),
             liveness=instances.liveness(project, name), state=state.state, launcher_state=state.launcher_state,
-            gave_up=bool(proc.get("gave_up")), blocked=since is not None and now - since >= blocked_after,
+            gave_up=bool(proc.get("gave_up")),
+            blocked=(since is not None and now - since >= blocked_after) or state.worktree_blocked is not None,
             stop_requested=state.stop_requested, hint=state.assignment_hint is not None, holds=holds,
             assigned=any(records[card_id].held == "assigned" for card_id in holds), restarted=name in restarted,
             ref_oid=oid, idle_since=_wall((state.notes or {}).get("idle_since"))))
@@ -303,7 +304,7 @@ def _fresh_context(project: Project, ctx: Context, fresh: Card,
                         overlaps=workflow.overlaps(project, snapshot, records, label_branch),
                         instances=instance_views(project, records, restarted=frozenset(
                             view.name for view in ctx.instances if view.restarted)),
-                        _deps={**ctx._deps, **dict(deps_of or {})})
+                        _deps={**ctx._deps, **dict(deps_of or {})}, _branches=None)
     return fresh_ctx
 
 
@@ -709,6 +710,60 @@ def _clear_ilabel(cycle: Cycle, card_id: str) -> None:
     dispatcherstate.update(cycle.project.paths, lambda state: state.ilabel_reported.pop(card_id, None))
 
 
+def _branch_reports(cycle: Cycle) -> None:
+    """Workflow T§5.4 rule 8: an unheld card of a phase list whose card branch cannot be checked out (``branches``,
+    ``branch_missing``, ``branch_elsewhere``) gets `Error` (with that cause; only the comment when it already has
+    `Error`) and a comment, once per distinct condition (op-id ``branch-<cardId>-<cause>-<sha1(detail)[:8]>``,
+    ``branch_reported``); once the condition is gone (or the card left the phase lists, or is held), the `Error` the
+    dispatcher set for it is removed. The card waits with that reason meanwhile, the next card being considered."""
+    project = cycle.project
+    error = project.cfg.labels["error"]
+    reported = dict(dispatcherstate.load(project.paths).branch_reported)
+    view = workflow.BranchView(project.paths.repo)
+    seen: set[str] = set()
+    for card in _phase_cards(cycle):
+        record = cycle.records.get(card.id)
+        if record is not None and record.held:
+            continue
+        kind = record.kind if record is not None else "question" if project.cfg.labels["question"] in card.label_ids \
+            else "merge_request" if workflow.MERGE_REQUEST_MARKER.search(card.desc) else "task"
+        condition = view.condition(card.short, record, kind)
+        if condition is None:
+            continue
+        seen.add(card.id)
+        cause, detail = condition
+        key = f"{cause}-{hashlib.sha1(detail.encode()).hexdigest()[:8]}"
+        previous = reported.get(card.id)
+        if previous == key:
+            continue
+        if previous is not None and previous.rsplit("-", 1)[0] != cause:
+            labels.clear_label(project, card.id, error, previous.rsplit("-", 1)[0], cycle.store)
+        text = notifying(project, card.id, _branch_text(cause, detail))
+        op_id = f"branch-{card.id}-{key}"
+        with project_lock(project.paths):
+            fresh = project.board.card(card.id, LIVE)
+            if fresh is None or fresh.list_id != card.list_id:
+                continue
+            if error in fresh.label_ids:
+                project.trello.comment_once(card.id, text, op_id)
+            else:
+                labels.set_label(project, card.id, error, cause, cycle.store, text, op_id)
+        dispatcherstate.update(project.paths, lambda state: state.branch_reported.__setitem__(card.id, key))
+    for card_id, value in reported.items():
+        if card_id not in seen:
+            labels.clear_label(project, card_id, error, value.rsplit("-", 1)[0], cycle.store)
+            dispatcherstate.update(project.paths, lambda state: state.branch_reported.pop(card_id, None))
+
+
+def _branch_text(cause: str, detail: str) -> str:
+    if cause == workflow.BRANCHES:
+        return messages.ACTIVATION_BRANCHES.format(branches=detail)
+    if cause == workflow.BRANCH_MISSING:
+        return messages.ACTIVATION_BRANCH_MISSING.format(branch=detail)
+    branch, _, path = detail.partition(" ")
+    return messages.ACTIVATION_BRANCH_ELSEWHERE.format(branch=branch, path=path)
+
+
 def _heading_reports(cycle: Cycle) -> None:
     """Workflow T§18.4: an unheld task card of a phase list whose agent headings are invalid is reported (members
     given first, then `Error` and the comment, ``cardsections_feedback``); a fixed card's report is cleared."""
@@ -910,6 +965,9 @@ def remove_instance(project: Project, actor: cards.DispatcherActor, name: str, t
         if removable() is None:
             return False
     worktree = project.paths.worktree_root / name
+    if dirtyworktree.check(project, name):  # agents T§4.5: a worktree with uncommitted changes is never removed
+        project.log("instance_removal_refused", instance=name, reason="dirty_worktree")
+        return False
     if worktree.exists():
         gitutil.run(project.paths.repo, ["worktree", "remove", "--force", str(worktree)], check=False)
         shutil.rmtree(worktree, ignore_errors=True)
@@ -950,6 +1008,7 @@ STEPS: list[tuple[str, Step]] = [
     ("unheld", _unheld),  # question routing, analysis completions waiting, approvals
     ("control_cards", _control_cards),
     ("label_reports", _label_reports),
+    ("branch_reports", _branch_reports),
     ("heading_reports", _heading_reports),
     ("implementer_labels", _implementer_labels),
     ("repairs", _repairs),

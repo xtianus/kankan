@@ -1,8 +1,9 @@
 """A launcher's start with a held card and the robustness of the activation (review fixes of task 13): the after-lock
 steps tolerate Trello failures and are retried live and after a restart (agents T§6.4); the implementer label is
 added only by the activation that set ``implementer_type`` (workflow T§8.1); a restarted launcher writes ``starting``
-with its task (derived ``working``, agents T§5.3); a dirty worktree on another branch gets `Error` on both the fresh
-and the resume path, without an endless retry (workflow T§19.3). In-process with a fake tmux and virtual time."""
+with its task (derived ``working``, agents T§5.3); a resume finding a dirty worktree on another branch keeps the card
+with `Error` and checks again once the `Error` is removed (workflow T§19.3; the fresh path is the instance block of
+``test_dirty_worktree.py``). In-process with a fake tmux and virtual time."""
 from types import SimpleNamespace
 
 import pytest
@@ -187,28 +188,6 @@ def test_implementer_label_removed_by_the_user_is_not_added_again(project, fake,
     assert CLAUDE not in label_names(fake, card["id"])
 
 
-def test_dirty_worktree_on_another_branch_fails_the_fresh_activation_with_error(project, fake, made):
-    """Finding 4, fresh path: an activation finding uncommitted changes in its worktree on another branch gives the
-    card back with `Error` and the comment naming the files, before any branch is created; the record no longer
-    names the instance, so the launcher does not retry it."""
-    card = fake.add_card(project.cfg.lists["impl"], "Dirty worktree")
-    launcher = make_launcher(project, "impl-claude-1")
-    made.append(launcher)
-    (project.paths.worktree_root / launcher.instance / "left.txt").write_text("x")
-    reserve(project, card, launcher.instance, "e" * 16)
-    run_steps(launcher, 3)
-    assert launcher.task is None and launcher.tmux.pastes == []
-    record = record_of(project, card["id"])
-    assert record.holder is None and record.held is None
-    assert "Error" in label_names(fake, card["id"])
-    comments = [text for text in fake.card_comments(card["id"]) if "uncommitted changes" in text]
-    assert len(comments) == 1 and "`left.txt`" in comments[0] and "is not started" in comments[0]
-    assert worktrees.find_branches(project.paths.repo, card["shortLink"]) == []
-    assert activation.assigned_to(project, launcher.instance) == []
-    run_steps(launcher, 3)
-    assert len([text for text in fake.card_comments(card["id"]) if "uncommitted changes" in text]) == 1
-
-
 def test_dirty_worktree_on_another_branch_holds_the_resume_until_the_error_is_removed(project, fake, made,
                                                                                        monkeypatch):
     """Finding 4, resume path (workflow T§19.3): a restarted launcher whose worktree has uncommitted changes on
@@ -237,3 +216,31 @@ def test_dirty_worktree_on_another_branch_holds_the_resume_until_the_error_is_re
     run_steps(launcher, 10)
     assert worktrees.current_branch(worktree) == branch
     assert launcher.tmux.pastes == [PROMPT] and launcher.state == "working" and launcher.reconcile is None
+
+
+def test_resume_refused_twice_comments_once_and_a_waiting_task_waits_again(project, fake, made, monkeypatch):
+    """Round-2 minor fixes: the resume `Error`'s op-id names the holding, not the task ID, so a second restart before
+    the `Error` is removed posts no second comment; once the worktree passes, a task that was `waitinguser` without
+    new input re-enters ``waiting_human`` without a prompt (workflow T§19.3)."""
+    card = fake.add_card(project.cfg.lists["impl"], "Waiting")
+    activated(project, card)
+    instancestate.update_state(project.paths, "impl-claude-1", lambda state: (
+        setattr(state, "state", "waitinguser"), setattr(state, "launcher_state", "waiting_human")))
+    worktree = project.paths.worktree_root / "impl-claude-1"
+    gitutil.out(worktree, ["checkout", "-q", "--detach"])
+    (worktree / "left.txt").write_text("x")
+    first, _ = restarted(project, made, monkeypatch)
+    assert first.reconcile is not None
+    release(project, first)
+    made.remove(first)
+    instancestate.update_state(project.paths, "impl-claude-1", lambda state: (
+        setattr(state, "state", "waitinguser"), setattr(state, "launcher_state", "waiting_human")))
+    launcher, _ = restarted(project, made, monkeypatch)
+    assert launcher.reconcile is not None and launcher.reconcile_waiting
+    assert len([text for text in fake.card_comments(card["id"]) if "is not resumed" in text]) == 1
+    run_steps(launcher, 5)
+    (worktree / "left.txt").unlink()
+    fake.state["cards"][card["id"]]["idLabels"].remove(project.cfg.labels["error"])
+    run_steps(launcher, 10)
+    assert launcher.reconcile is None and launcher.state == "waiting_human"
+    assert launcher.tmux.pastes == [] and launcher.writes == []

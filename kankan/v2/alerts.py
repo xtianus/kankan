@@ -1,4 +1,4 @@
-"""Alerts A1–A7: problems of kankan's agents that belong to no card, posted on the `Alerts` card of the `kankan` list
+"""Alerts A1–A8: problems of kankan's agents that belong to no card, posted on the `Alerts` card of the `kankan` list
 (agents functional §10, technical §10), the version 0.2 copy of ``kankan.alerts``: an alert names an instance (or
 the dispatcher) instead of a seat, and the interval is the ``alert_min_interval_minutes`` setting.
 

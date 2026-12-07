@@ -5,7 +5,7 @@ The dispatcher reserves a card for an instance (record ``held=assigned``, ``hold
 ``assignment``); the instance's launcher finds it through its ``assignment_hint`` or by listing the records
 (``assigned_to``), then ``activate`` does the rest: before the project lock the reads that need Trello beyond the card
 (the cycle's context, the card's dependencies) and the worktree; under the lock one live read of the card, the
-eligibility rules 2 to 9 (workflow technical §5.4) with the reservation itself discounted, the ``only use`` items and
+eligibility rules 2 to 10 (workflow technical §5.4) with the reservation itself discounted, the ``only use`` items and
 the implementer label against ``holder_type``, the card's preparation (branch, review head, conversation) and the
 transaction ``Verify`` own instance ref + ``Update`` record ``held=active`` with the lease's session, the instance state
 naming the task written just before it; after the lock the members, the implementer label and the claim comment. A
@@ -18,7 +18,7 @@ process kill (``instances.occupy`` is never called here)."""
 from __future__ import annotations
 
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -28,7 +28,7 @@ from kankan.config import project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import Update, card_ref, instance_ref
 from kankan.trello import Card
-from kankan.v2 import (boardsettings, cards, deps, dispatcher, ibranches, instancestate, labels, messages, notify,
+from kankan.v2 import (boardsettings, cards, deps, dispatcher, ibranches, instancestate, messages, notify,
                        tune, workflow, worktrees)
 from kankan.v2.cards import Record
 from kankan.v2.instances import Lease, parse_name
@@ -124,8 +124,8 @@ def type_match(card: Card, record: Record, phase: str, ctx: workflow.Context) ->
 
 
 def recheck(card: Card, record: Record, phase: str, ctx: workflow.Context) -> Optional[str]:
-    """Rules 2 to 9 of workflow T§5.4 with the reservation discounted, then the type match: None when the card may
-    still be activated, else the reason."""
+    """Rules 2 to 10 of workflow T§5.4 (rule 8 without the activating instance's own worktree) with the reservation
+    discounted, then the type match: None when the card may still be activated, else the reason."""
     unheld = record.evolve(**HOLDER_FIELDS)
     reason = workflow.eligibility(card, unheld, phase, ctx.snapshot, ctx)
     if reason != workflow.ELIGIBLE:
@@ -256,8 +256,10 @@ def _context(project: Project) -> workflow.Context:
 def activate(project: Project, lease: Lease, card_id: str, assignment: str,
              store: Optional[instancestate.Store] = None, *, restarts: int = 0) -> Optional[Activated]:
     """Activate the assignment ``assignment`` of ``card_id`` to the lease's instance (agents T§6.4): None when the
-    record no longer holds it (nothing to do) or when the card was given back (``release_unsent``, with `Error` for a
-    preparation that cannot be done). The instance state names the task before the record says ``held=active``."""
+    record no longer holds it (nothing to do) or when the card was given back (``release_unsent``): rules 2 to 10 no
+    longer pass, including rule 8, the card branch, which the dispatcher reports on the card; or a preparation that
+    cannot be done, which leaves the card's labels alone (a dirty worktree is the instance's block,
+    ``dirtyworktree``). The instance state names the task before the record says ``held=active``."""
     instance = lease.instance
     value, record = _read(project, card_id)
     if record is None or not _mine(record, instance, assignment):
@@ -272,12 +274,13 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
     ctx = _context(project)
     status = deps.dep_status(project, ctx.snapshot, pre, ctx.members) \
         if phase == "impl" and ctx.kind(pre, record) == "task" else deps.DepStatus(True)
-    ctx = dispatcher._fresh_context(project, ctx, pre, {card_id: status})
+    worktree = instancestate_worktree(project, instance)
+    ctx = replace(dispatcher._fresh_context(project, ctx, pre, {card_id: status}), own_worktree=worktree)
     early = recheck(pre, record, phase, ctx)  # also reads, outside the lock, the comments an approval may need
     if early is not None:
         _give_back(project, lease, card_id, assignment, early)
         return None
-    worktree = instancestate_worktree(project, instance)
+    question_checkout = instancestate.load_state(project.paths, instance).question_checkout
     failure: Optional[Failure] = None
     with project_lock(project.paths):
         fresh = project.board.card(card_id, LIVE)
@@ -287,12 +290,17 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
         if fresh is None or fresh.closed or fresh.list_id != list_id or fresh.attachments != pre.attachments:
             reason: Optional[str] = "moved" if fresh is None or fresh.closed or fresh.list_id != list_id else "links"
         else:
-            fresh_ctx = dispatcher._fresh_context(project, ctx, fresh, {card_id: status})
+            fresh_ctx = replace(dispatcher._fresh_context(project, ctx, fresh, {card_id: status}),
+                                own_worktree=worktree)
             reason = recheck(fresh, record, phase, fresh_ctx)
         if reason is not None:
             _give_back(project, lease, card_id, assignment, reason)
             return None
         assert fresh is not None
+        if question_checkout and record.kind != "question":
+            # workflow T§11.2: what the last question conversation left in the worktree is discarded
+            worktrees.reset_detached(worktree, "HEAD")
+            project.log("question_checkout_discarded", instance=instance, card=card_id)
         prepared = prepare(project, lease, fresh, record, worktree, ctx.label_names(fresh))
         if isinstance(prepared, Failure):
             failure = prepared
@@ -319,6 +327,8 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
                 state.launcher_state, state.state = "working", "working"
                 state.task_activity = None
                 state.delivery = None
+                state.question_checkout = record.kind == "question"
+                state.worktree_blocked = None
             instancestate.update_state(project.paths, instance, put)
             oid = project.refs.write_blob(new.to_dict())
             if not project.refs.transaction([*cards._verify(lease.actor()), Update(card_ref(card_id), oid, value.oid)]):
@@ -327,13 +337,11 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
                 return None
             project.log("activated", instance=instance, card=card_id, assignment=assignment, phase=phase)
     if failure is not None:
+        # nothing on the card: a branch condition is rule 8, reported by the dispatcher once per condition (workflow
+        # T§5.4); a dirty worktree is this instance's block (``dirtyworktree``), which its launcher reports
         release = dispatcher.release_unsent(project, lease.actor(), card_id, assignment)
-        op_id = f"activation-{failure.cause}-{instance}-{record.short}" if failure.cause == "worktree" \
-            else f"activation-{failure.cause}-{assignment}"
-        labels.set_label(project, card_id, project.cfg.labels["error"], failure.cause, store,
-                         comment=failure.comment, op_id=op_id)
         project.log("activation_refused", instance=instance, card=card_id, cause=failure.cause, released=release,
-                    status=Status.NEEDS_RECONCILIATION.value if failure.cause == "worktree" else None)
+                    status=Status.NEEDS_RECONCILIATION.value)
         return None
     activated = Activated(task=task, record=new, set_implementer=set_implementer)
     after_lock(project, lease, activated)
