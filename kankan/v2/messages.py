@@ -151,3 +151,25 @@ ILABEL_NONE = "none"
 INTEGRATION_BRANCH_MISSING = "The integration branch `{branch}` does not exist."
 INTEGRATION_NOT_OWNED = "`{branch}` is not an integration branch kankan owns, so it is not moved."
 INTEGRATION_REOPEN_FAILED = "`{branch}` or a verified ref changed while the branch was being reopened."
+
+# ---------------------------------------------------------------------- analysis steps (workflow technical §7.3)
+
+ANALYSIS_ARTIFACTS = {
+    "functional": "the functional specification (`--spec`)",
+    "technical": "the technical specification (`--technical`)",
+    "plan": "the implementation plan (`--plan`)",
+}
+ANALYSIS_REFUSED = "The analysis is at step `{step}`: {hint}"
+ANALYSIS_HINT_FIRST = "hand over {artifact} first, the first artifact the card selects."
+ANALYSIS_HINT_HAND_OVER = "hand over {artifact}."
+ANALYSIS_HINT_APPROVAL = ("{artifact} waits for approval: answer the comments and hand it over again to revise it, "
+                          "otherwise wait.")
+ANALYSIS_HINT_NONE_SELECTED = "the card selects no artifact: run `kankan done` without options."
+ANALYSIS_HINT_COMPLETE = "the analysis is complete: run `kankan done` without options."
+ANALYSIS_HINT_PAIR_APPROVAL = ("the technical specification needs approval, so hand it over alone (`--technical`) and "
+                               "the plan after it is approved.")
+ANALYSIS_HINT_PAIR_STEP = ("the technical specification is attached and awaits approval: hand it over alone "
+                           "(`--technical`) to revise it; the plan follows once it is approved.")
+ANALYSIS_HINT_PAIR_PLAN_SKIPPED = ("the card skips the implementation plan, so hand over the technical specification "
+                                   "alone (`--technical`).")
+ANALYSIS_HINT_COMBINATION = "`kankan done` hands over one artifact, or `--technical` together with `--plan`."
