@@ -174,6 +174,40 @@ def test_change_applies_from_next_card_comment(project, fake_trello):
     assert kankan_comments(fake_trello, impl, "kankan: fixed; still using")
 
 
+def _project_lock_free(project):
+    """Whether another process can take the project lock now (``file_lock`` is reentrant within this one)."""
+    import subprocess
+    import sys
+    code = ("import fcntl, os, sys\nfd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT)\n"
+            "try:\n    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\nexcept BlockingIOError:\n    sys.exit(1)\n")
+    return subprocess.run([sys.executable, "-c", code, str(project.paths.kankan_dir / "project.lock")]).returncode == 0
+
+
+def test_feedback_written_outside_the_project_lock(project, fake_trello, monkeypatch):
+    """Agents T§3.2: the `Error` label and the comment of an invalid card are written while the project lock is free,
+    so a transition is never held up by the settings feedback."""
+    up(project)
+    judge(project, fake_trello)
+    impl = card(project, fake_trello, IMPL)["id"]
+    tick(fake_trello, impl, "claude", "claude-opus5-medium")
+    seen = []
+    trello = project.trello
+    for name in ("add_label", "add_comment", "remove_label"):
+        original = getattr(trello, name)
+
+        def spy(*args, _original=original, _name=name, **kwargs):
+            seen.append((_name, _project_lock_free(project)))
+            return _original(*args, **kwargs)
+        monkeypatch.setattr(trello, name, spy)
+    judge(project, fake_trello)
+    assert has_error(project, fake_trello, impl) and kankan_comments(fake_trello, impl, "two items ticked")
+    tick(fake_trello, impl, "claude", "claude-opus5-medium", False)
+    judge(project, fake_trello)
+    assert not has_error(project, fake_trello, impl)
+    assert {name for name, _ in seen} == {"add_label", "add_comment", "remove_label"}
+    assert all(free for _, free in seen), seen
+
+
 @pytest.mark.parametrize("form", ["two_ticks", "unknown_item", "missing", "duplicate", "unknown_harness", "no_tick"])
 def test_every_invalid_form_sets_error_once(project, fake_trello, form):
     up(project)
@@ -440,6 +474,33 @@ def scenario(tmp_path, monkeypatch, **claude):
     write_user_adapters(Path.home(), {"claude": {
         "version_command": ["claude", "--version"],
         "model_check": ["claude", "-p", "--model", "{model}", "--effort", "{effort}", "Reply OK"]}})
+
+
+def test_credential_echoed_by_a_rejected_check_never_reaches_the_cache_or_the_board(
+        project, fake_trello, agent_path, tmp_path, monkeypatch, isolated_home):
+    """The shared sandbox of kankan.modelcheck: every string value of a credential file linked into the check's
+    home is redacted, also one the harness echoes alone (not matched by the generic token patterns)."""
+    token = "eyJhbGciOiJSUzI1NiJ9.c2lnbmVkLWlk.dG9rZW4tc2ln"
+    account = "acct-7f3e2a9c41"
+    credentials = tmp_path / "harness-home"
+    credentials.mkdir()
+    (credentials / "auth.json").write_text(json.dumps({"tokens": {"id_token": token, "account_id": account}}))
+    monkeypatch.setenv("KK_TEST_HARNESS_HOME", str(credentials))
+    up(project)
+    judge(project, fake_trello)
+    scenario(tmp_path, monkeypatch, probe_exit=1, probe_message=f"refused: account {account} id {token}")
+    write_user_adapters(isolated_home, {"claude": {
+        "model_check_home": {"env": "KK_TEST_HARNESS_HOME", "files": ["auth.json"]}}})
+    statuses = boardsettings.run_checks(project)
+    assert statuses["claude-opus55-medium"] == "rejected"
+    cache = boardsettings.check_cache_path().read_text()
+    assert "[redacted]" in cache and token not in cache and account not in cache
+    judge(project, fake_trello)
+    impl = card(project, fake_trello, IMPL)["id"]
+    [rejected] = kankan_comments(fake_trello, impl, "rejected")
+    assert "[redacted]" in rejected
+    everything = json.dumps(fake_trello.state)
+    assert token not in everything and account not in everything
 
 
 def test_rejected_check_sets_error_and_not_verified(project, fake_trello, agent_path, tmp_path, monkeypatch,

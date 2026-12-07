@@ -249,6 +249,66 @@ def _isolated_directory(prefix: str) -> tempfile.TemporaryDirectory[str]:
     raise OSError('no temporary directory outside repositories and instruction files is available')
 
 
+@dataclass
+class CheckSandbox:
+    """Where one model check runs (shared by version 1's ``PendingCheck`` and version 0.2's checks): an empty work
+    directory and a private home outside every repository, the environment pointing at them, and the secrets a
+    failure message must never carry (every string value of the credential files linked into the home)."""
+    work: tempfile.TemporaryDirectory[str]
+    home: tempfile.TemporaryDirectory[str]
+    env: dict[str, str]
+    secrets: set[str]
+
+    def message(self, output: BinaryIO) -> str:
+        """The last 8 KiB of the check's output, credentials redacted and cut to its last lines."""
+        output.seek(0, os.SEEK_END)
+        output.seek(max(0, output.tell()-8192))
+        return _sanitize(output.read().decode('utf-8', 'replace'), self.secrets)
+
+    def cleanup(self) -> None:
+        self.work.cleanup()
+        self.home.cleanup()
+
+
+def check_sandbox(model_check_home: Mapping[str, Any] | None) -> CheckSandbox:
+    """Prepare a model check's sandbox for an adapter's ``model_check_home`` (``{"env": ..., "files": [...]}``)."""
+    work = _isolated_directory('kankan-model-check-')
+    home = _isolated_directory('kankan-model-home-')
+    env = dict(os.environ)
+    secrets: set[str] = set()
+    if model_check_home:
+        variable = model_check_home['env']
+        source = Path(env.get(variable, str(Path.home()/'.codex')))
+        for name in model_check_home.get('files', []):
+            original = source / name
+            if original.is_file():
+                # A CLI failure can echo credential data; none of it belongs in the result cache.
+                try:
+                    raw = original.read_text()
+                    secrets.add(raw.strip())
+
+                    def collect(value: object) -> None:
+                        if isinstance(value, str):
+                            secrets.add(value)
+                        elif isinstance(value, dict):
+                            for item in value.values():
+                                collect(item)
+                        elif isinstance(value, list):
+                            for item in value:
+                                collect(item)
+                    collect(json.loads(raw))
+                except (OSError, ValueError):
+                    pass
+                target = Path(home.name)/name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.symlink_to(original.resolve())
+        env[variable] = home.name
+    for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR'):
+        env.pop(key, None)
+    env.update(PWD=work.name, TMPDIR=work.name, TEMP=work.name, TMP=work.name)
+    return CheckSandbox(work, home, env, secrets)
+
+
 class PendingCheck(PolledCommand):
     def __init__(self, adapter: Adapter, pair: ModelEffort, version: str, lock_fd: int) -> None:
         self.adapter: Adapter = adapter
@@ -256,39 +316,11 @@ class PendingCheck(PolledCommand):
         self.version: str = version
         self.lock_fd: int | None = lock_fd
         self.result: CheckResult | None = None
-        self.work: tempfile.TemporaryDirectory[str] = _isolated_directory('kankan-model-check-')
-        self.home: tempfile.TemporaryDirectory[str] = _isolated_directory('kankan-model-home-')
-        env = dict(os.environ)
-        self.secrets: set[str] = set()
-        if adapter.model_check_home:
-            variable = adapter.model_check_home['env']
-            source = Path(env.get(variable, str(Path.home()/'.codex')))
-            for name in adapter.model_check_home.get('files', []):
-                original = source / name
-                if original.is_file():
-                    # A CLI failure can echo credential data; none of it belongs in the result cache.
-                    try:
-                        raw = original.read_text()
-                        self.secrets.add(raw.strip())
-                        def collect(value: object) -> None:
-                            if isinstance(value, str):
-                                self.secrets.add(value)
-                            elif isinstance(value, dict):
-                                for item in value.values():
-                                    collect(item)
-                            elif isinstance(value, list):
-                                for item in value:
-                                    collect(item)
-                        collect(json.loads(raw))
-                    except (OSError, ValueError):
-                        pass
-                    target = Path(self.home.name)/name
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.symlink_to(original.resolve())
-            env[variable] = self.home.name
-        for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR'):
-            env.pop(key, None)
-        env.update(PWD=self.work.name, TMPDIR=self.work.name, TEMP=self.work.name, TMP=self.work.name)
+        self.sandbox: CheckSandbox = check_sandbox(adapter.model_check_home)
+        self.work: tempfile.TemporaryDirectory[str] = self.sandbox.work
+        self.home: tempfile.TemporaryDirectory[str] = self.sandbox.home
+        self.secrets: set[str] = self.sandbox.secrets
+        env = self.sandbox.env
         super().__init__(expand(adapter.model_check, model=pair.model, effort=pair.effort),
             adapter.model_check_timeout_seconds, cwd=self.work.name, env=env, output_dir=self.work.name)
         if self.process is None:
@@ -298,8 +330,7 @@ class PendingCheck(PolledCommand):
 
     def _cleanup(self) -> None:
         self.output.close()
-        self.work.cleanup()
-        self.home.cleanup()
+        self.sandbox.cleanup()
         if self.lock_fd is not None:
             os.close(self.lock_fd)
             self.lock_fd = None
@@ -320,9 +351,7 @@ class PendingCheck(PolledCommand):
             return None
         if self.timed_out:
             return self._finish(CheckResult('timeout', self.version, retry_at=time.time()+self.adapter.model_check_retry_seconds))
-        self.output.seek(0, os.SEEK_END)
-        self.output.seek(max(0, self.output.tell()-8192))
-        message = _sanitize(self.output.read().decode('utf-8', 'replace'), self.secrets)
+        message = self.sandbox.message(self.output)
         return self._finish(CheckResult('passed' if code == 0 else 'failed', self.version, '' if code == 0 else message))
 
     def cancel(self) -> None:

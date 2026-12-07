@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional
 from kankan.boardreader import LIVE, max_age
 from kankan.config import atomic_write_json, file_lock, project_lock, read_json
 from kankan.errors import KankanError, Status
-from kankan.modelcheck import PolledCommand, _isolated_directory, _sanitize
+from kankan.modelcheck import PolledCommand, check_sandbox
 from kankan.refstore import INTEGRATION_PREFIX
 from kankan.trello import SettingsRead, marker
 from kankan.v2 import boardconfig, messages, notify
@@ -147,10 +147,77 @@ def _prune(project: Project, card_id: str) -> None:
         project.trello.delete_comment(card_id, comment.id)
 
 
-def drain_actions(project: Project) -> None:
-    """Post the pending feedback, outside the project lock for the network writes; one failed action never blocks
-    the others."""
+def _pending_action(project: Project, ident: str) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
+    """Under the project lock: the pending action ``ident`` (None when done meanwhile) and a copy of its card's
+    record."""
+    with project_lock(project.paths):
+        state = load(project)
+        action = next((a for a in state.pending if a["id"] == ident), None)
+        record = dict(state.cards.get(action["card_id"], {})) if action else {}
+        return (dict(action) if action else None), record
+
+
+def _finish_action(project: Project, action: Mapping[str, Any], changes: Mapping[str, Any], *,
+                   prune: bool = False) -> None:
+    """Under the project lock: apply ``changes`` to the card's current record and drop the action."""
+    with project_lock(project.paths):
+        state = load(project)
+        record = state.cards.get(action["card_id"])
+        if record is not None:
+            record.update(changes)
+        state.pending = [a for a in state.pending if a["id"] != action["id"]]
+        if prune:
+            state.pending.append(dataclasses.asdict(boardconfig.SettingsAction(
+                "prune-" + action["id"], "prune", action["card_id"], action["revision"])))
+        _save(project, state)
+
+
+def _drain_one(project: Project, ident: str) -> None:
     error = project.cfg.labels["error"]
+    action, record = _pending_action(project, ident)
+    if action is None:
+        return
+    card_id, kind = action["card_id"], action["kind"]
+    card = project.board.card(card_id, LIVE)
+    if card is None:
+        _finish_action(project, action, {})
+        return
+    if kind == "add_error" and record.get("invalid"):
+        if error in card.label_ids and not (record.get("error_confirmed") or record.get("error_write_started")):
+            # The label appeared after the judgement, before our first write: it belongs to a person.
+            _finish_action(project, action, {"owned_error": False, "observed_error": True})
+            return
+        with project_lock(project.paths):  # recorded before the write: a crash after it still owns the label
+            state = load(project)
+            current = state.cards.get(card_id)
+            if current is not None:
+                current["error_write_started"] = True
+                _save(project, state)
+        project.trello.add_label(card_id, error)
+        _finish_action(project, action, {"error_confirmed": True, "observed_error": True})
+    elif kind == "remove_error" and not record.get("invalid") and record.get("owned_error"):
+        changes: dict[str, Any] = {"owned_error": False, "error_confirmed": False, "error_write_started": False}
+        if record.get("error_confirmed") or record.get("error_write_started"):
+            project.trello.remove_label(card_id, error)
+            changes["observed_error"] = False
+        _finish_action(project, action, changes)
+    elif kind == "comment":
+        me = notify.kankan_member_id(project)
+        existing = next((c for c in project.board.thread(card_id, LIVE)
+                         if c.member_id == me and c.text.rstrip().endswith(marker(ident))), None)
+        if not existing:
+            mention = notify.mention(project, card_id) if record.get("invalid") else ""
+            project.trello.add_comment(card_id, action["text"] + ("\n" + mention if mention else ""), ident,
+                                       member_id=me)
+        _finish_action(project, action, {}, prune=True)
+    else:
+        _finish_action(project, action, {})
+
+
+def drain_actions(project: Project) -> None:
+    """Post the pending feedback (agents T§3.2): the project lock is taken only to read an action and to record what
+    was done, never across a Trello read or write; the comments are idempotent through their op-id marker. One failed
+    action never blocks the others. ``settings-feedback.lock`` keeps one drainer at a time."""
     with file_lock(project.paths.kankan_dir / "settings-feedback.lock", what="settings feedback lock"):
         with project_lock(project.paths):
             pending = load(project).pending
@@ -160,44 +227,7 @@ def drain_actions(project: Project) -> None:
             notify.ensure_members(project, card_id)
         for ident in ids:
             try:
-                with project_lock(project.paths):
-                    state = load(project)
-                    action = next((a for a in state.pending if a["id"] == ident), None)
-                    if action is None:
-                        continue
-                    card_id, kind = action["card_id"], action["kind"]
-                    record = state.cards.get(card_id, {})
-                    card = project.board.card(card_id, LIVE)
-                    if card:
-                        if kind == "add_error" and record.get("invalid"):
-                            if error in card.label_ids and not (record.get("error_confirmed") or record.get("error_write_started")):
-                                # The label appeared after the judgement, before our first write: it belongs to a person.
-                                record["owned_error"] = False
-                            else:
-                                record["error_write_started"] = True
-                                _save(project, state)
-                                project.trello.add_label(card_id, error)
-                                record["error_confirmed"] = True
-                            record["observed_error"] = True
-                        elif kind == "remove_error" and not record.get("invalid") and record.get("owned_error"):
-                            if record.get("error_confirmed") or record.get("error_write_started"):
-                                project.trello.remove_label(card_id, error)
-                                record["observed_error"] = False
-                            record["owned_error"] = False
-                            record["error_confirmed"] = False
-                            record["error_write_started"] = False
-                        elif kind == "comment":
-                            me = notify.kankan_member_id(project)
-                            existing = next((c for c in project.board.thread(card_id, LIVE)
-                                             if c.member_id == me and c.text.rstrip().endswith(marker(ident))), None)
-                            if not existing:
-                                mention = notify.mention(project, card_id) if record.get("invalid") else ""
-                                project.trello.add_comment(card_id, action["text"] + ("\n" + mention if mention else ""),
-                                                           ident, member_id=me)
-                            state.pending.append(dataclasses.asdict(boardconfig.SettingsAction(
-                                "prune-" + ident, "prune", card_id, action["revision"])))
-                    state.pending = [a for a in state.pending if a["id"] != ident]
-                    _save(project, state)
+                _drain_one(project, ident)
             except KankanError as err:
                 project.log("settings_feedback_failed", action=ident, error=err.message)
         with project_lock(project.paths):
@@ -459,47 +489,24 @@ def _run_check(adapter: Adapter, agent_type: AgentType, version: str) -> Optiona
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return None
-        work = _isolated_directory("kankan-model-check-")
-        home = _isolated_directory("kankan-model-home-")
+        sandbox = check_sandbox(adapter.model_check_home)
         try:
-            env = dict(os.environ)
-            secrets: set[str] = set()
-            if adapter.model_check_home:
-                variable = adapter.model_check_home["env"]
-                source = Path(env.get(variable, str(Path.home() / ".codex")))
-                for name in adapter.model_check_home.get("files", []):
-                    original = source / name
-                    if original.is_file():
-                        try:  # a CLI failure can echo credential data; none of it belongs in the cache
-                            secrets.add(original.read_text().strip())
-                        except OSError:
-                            pass
-                        target = Path(home.name) / name
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        target.symlink_to(original.resolve())
-                env[variable] = home.name
-            for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
-                env.pop(name, None)
-            env.update(PWD=work.name, TMPDIR=work.name, TEMP=work.name, TMP=work.name)
+            work = sandbox.work.name
             command = PolledCommand(expand(adapter.model_check, model=agent_type.model, effort=agent_type.effort),
-                                    adapter.model_check_timeout_seconds, cwd=work.name, env=env, output_dir=work.name)
+                                    adapter.model_check_timeout_seconds, cwd=work, env=sandbox.env, output_dir=work)
             if command.process is None:
-                status, message, code = "timeout", "cannot run the model check", None
+                status, message = "timeout", "cannot run the model check"
             else:
                 while True:
                     finished, code = command.poll_exit()
                     if finished:
                         break
                     time.sleep(0.05)
-                command.output.seek(0, os.SEEK_END)
-                command.output.seek(max(0, command.output.tell() - 8192))
-                text = _sanitize(command.output.read().decode("utf-8", "replace"), secrets)
                 status = "timeout" if command.timed_out else "ok" if code == 0 else "rejected"
-                message = text if status == "rejected" else ""
+                message = sandbox.message(command.output) if status == "rejected" else ""
             command.output.close()
         finally:
-            work.cleanup()
-            home.cleanup()
+            sandbox.cleanup()
         now = time.time()
         entry: dict[str, Any] = {
             "harness": adapter.type, "version": version, "template": _template_hash(adapter),
