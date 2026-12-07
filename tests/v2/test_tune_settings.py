@@ -446,7 +446,7 @@ def test_readme_texts_name_their_skill_the_file_to_create_and_what_it_covers():
         for kind, verb in (("skills-override", "replace"), ("skills-extend", "append")):
             text = tune.readme_text(kind, skill)
             assert skill in text and "SKILL.md" in text and verb in text
-            assert messages.TUNE_SKILL_COVERS[skill] in text
+            assert tune.skill_covers(skill) in text  # from the skill's description (skills technical §3.4)
     assert "replace" in tune.readme_text("skills-override") and "append" in tune.readme_text("skills-extend")
     assert tune.SKILLS == tuple(SKILLS)
     with pytest.raises(ValueError):

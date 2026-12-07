@@ -1,5 +1,6 @@
-"""``kankan.tune`` (operations technical §2.5, skills technical §3.4): the table of settings, the two properties files
-that hold them, their sshd-like layout and the folder structure around them.
+"""``kankan.tune`` (operations technical §2.5, skills technical §3): the table of settings, the two properties files
+that hold them, their sshd-like layout and the folder structure around them, and the effective skills of a project
+(the shipped skill, its override and its extension) with their materialization for the agents.
 
 The files are plain ``key=value`` text, not Java ``.properties`` (``kankan.properties`` escapes backslashes, accepts
 ``:`` and spaces as separators, treats ``!`` as a comment and keeps credentials at mode 600): a shell ``test_command``
@@ -8,13 +9,18 @@ keeps its backslashes and colons, and a committed file stays readable by the tea
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
 import stat
-from dataclasses import dataclass
+import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from kankan import __version__
+from kankan.config import file_lock
 from kankan.errors import KankanError, Status
 from kankan.v2 import messages
 from kankan.v2.checklists import WORKFLOW_ITEMS
@@ -24,6 +30,18 @@ COMMITTED_FILE = "config.properties"
 LOCAL_FILE = "config.local.properties"
 SKILLS: tuple[str, ...] = ("kankan-workflow", "kankan-analysis", "kankan-implementation", "kankan-review",
                            "kankan-integration", "kankan-teamreview")
+OVERRIDE_DIR = "skills-override"
+EXTEND_DIR = "skills-extend"
+SKILL_FILE = "SKILL.md"
+LOADER_FILE = "LOADER.md"
+# The skills an agent reads in each phase, besides ``kankan-workflow`` (skills technical §3.3). The task's ``phase``
+# names them; a question agent works in ``impl``. Team review is done by analysts and implementers.
+PHASE_SKILLS: dict[str, tuple[str, ...]] = {
+    "analysis": ("kankan-analysis", "kankan-teamreview"),
+    "impl": ("kankan-implementation", "kankan-teamreview"),
+    "review": ("kankan-review",),
+    "integration": ("kankan-integration",),
+}
 # The settings whose invalid value commands refuse (``config_error``) instead of replacing it by the default.
 STRICT_KEYS = frozenset({"session_prefix", "project_name", "worktree_root"})
 
@@ -459,7 +477,7 @@ def readme_text(kind: str, skill: str | None = None) -> str:
         template = messages.TUNE_README_EXTEND if skill is None else messages.TUNE_README_EXTEND_SKILL
     else:
         raise ValueError(f"unknown readme {kind}")
-    return template.format(skill=skill, covers=messages.TUNE_SKILL_COVERS.get(skill or "", ""))
+    return template.format(skill=skill, covers=skill_covers(skill) if skill else "")
 
 
 def ensure_structure(main_checkout: str | Path, *, write: bool = True) -> list[str]:
@@ -490,3 +508,200 @@ def ensure_structure(main_checkout: str | Path, *, write: bool = True) -> list[s
         for skill in SKILLS:
             create(f"{kind}/{skill}/readme.md", readme_text(kind, skill))
     return changed
+
+
+# ---------------------------------------------------------------------- effective skills
+
+_FRONT_MATTER_DELIMITER = "---"
+_HEADER_COMMENT = re.compile(r"<!-- kankan skill [^\n]* -->\r?\n")
+_COVERS = re.compile(r"Covers (.+?)\. Use when .+\.")
+
+
+def shipped_skills_dir() -> Path:
+    """The folder of the shipped skills in the installed package: ``<skill>/SKILL.md`` and ``<skill>/LOADER.md``."""
+    return Path(__file__).parent / "skills"
+
+
+def _check_skill(skill: str) -> None:
+    if skill not in SKILLS:
+        raise KankanError(Status.USAGE_ERROR, messages.SKILL_UNKNOWN.format(skill=skill, skills=", ".join(SKILLS)))
+
+
+def split_front_matter(text: str) -> tuple[str, str]:
+    """``(front matter, body)``: the front matter is the block from a first line ``---`` to the next line ``---``
+    inclusive, or empty when the text does not start with one (a block that is never closed is not front matter).
+    ``front + body`` is always ``text``."""
+    lines = text.splitlines(keepends=True)
+    if lines and lines[0].rstrip() == _FRONT_MATTER_DELIMITER:
+        for index in range(1, len(lines)):
+            if lines[index].rstrip() == _FRONT_MATTER_DELIMITER:
+                return "".join(lines[:index + 1]), "".join(lines[index + 1:])
+    return "", text
+
+
+def skill_covers(skill: str) -> str:
+    """What ``skill`` covers, as its shipped ``description`` says it (``Covers <what>. Use when <when>.``): the text of
+    the ``kankan.tune`` readmes of the skill (skills technical §3.4)."""
+    front = split_front_matter((shipped_skills_dir() / skill / SKILL_FILE).read_text(encoding="utf-8"))[0]
+    for line in front.splitlines():
+        match = _COVERS.fullmatch(line[len("description: "):]) if line.startswith("description: ") else None
+        if match:
+            return match.group(1)
+    raise KankanError(Status.INTERNAL_ERROR, messages.SKILL_NO_DESCRIPTION.format(skill=skill))
+
+
+@dataclass
+class EffectiveSkill:
+    """The skill a project's agents read. ``origin`` is ``default``, ``overridden``, ``extended`` or ``overridden and
+    extended``; ``sources`` are the files of ``kankan.tune`` it is made of, relative to the main checkout (the override
+    first); ``warnings`` say which files were ignored; ``folder`` is where ``materialize`` puts the skill for the
+    git common directory given (``None`` without one)."""
+    skill: str
+    text: str
+    origin: str
+    sources: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    folder: Path | None = None
+
+
+def _skill_source(main_checkout: Path, kind: str, skill: str) -> tuple[str, str | None, str | None]:
+    """The file ``<kind>/<skill>/SKILL.md`` of ``kankan.tune``: ``(label, text, warning)``. The text is ``None`` when
+    the file is missing (no warning), unreadable, not UTF-8 or empty after its front matter (a warning)."""
+    label = f"{TUNE_DIR}/{kind}/{skill}/{SKILL_FILE}"
+    try:
+        raw = (main_checkout / label).read_bytes()
+    except (FileNotFoundError, NotADirectoryError):
+        return label, None, None
+    except OSError as err:
+        return label, None, messages.SKILL_WARNING_UNREADABLE.format(file=label, reason=err.strerror or err)
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return label, None, messages.SKILL_WARNING_NOT_UTF8.format(file=label)
+    header = _HEADER_COMMENT.match(text)  # the first line of what ``skill show`` prints, when it was copied whole
+    text = text[header.end():] if header else text
+    if not split_front_matter(text)[1].strip():
+        return label, None, messages.SKILL_WARNING_EMPTY.format(file=label)
+    return label, text, None
+
+
+def effective(main_checkout: str | Path | None, skill: str, gcd: str | Path | None = None) -> EffectiveSkill:
+    """The effective skill of a project (skills technical §3.1), read from the working tree of its main checkout (never
+    from an agent's worktree): the override when it is valid, else the shipped skill, then the extension appended after
+    a line naming its file. An override keeps its own front matter, or gets the shipped one when it has none; an
+    extension's front matter is dropped. A file that is unreadable or empty is ignored with a warning. Without a main
+    checkout (outside any project) the result is the shipped skill. UsageError for a name that is not a skill."""
+    _check_skill(skill)
+    shipped = (shipped_skills_dir() / skill / SKILL_FILE).read_text(encoding="utf-8")
+    result = EffectiveSkill(skill, shipped, messages.SKILL_ORIGIN_DEFAULT,
+                            folder=Path(gcd) / "kankan" / "skills" / skill if gcd is not None else None)
+    if main_checkout is None:
+        return result
+    root = Path(main_checkout)
+    label, override, warning = _skill_source(root, OVERRIDE_DIR, skill)
+    if warning:
+        result.warnings.append(warning)
+    if override is not None:
+        front, body = split_front_matter(override)
+        result.text = override if front else split_front_matter(shipped)[0] + body
+        result.origin = messages.SKILL_ORIGIN_OVERRIDDEN
+        result.sources.append(label)
+    label, extension, warning = _skill_source(root, EXTEND_DIR, skill)
+    if warning:
+        result.warnings.append(warning)
+    if extension is not None:
+        marker = messages.SKILL_EXTENSION_MARKER.format(source=label)
+        result.text = f"{result.text.rstrip()}\n\n{marker}\n\n{split_front_matter(extension)[1].strip()}\n"
+        result.origin = (messages.SKILL_ORIGIN_BOTH if override is not None else messages.SKILL_ORIGIN_EXTENDED)
+        result.sources.append(label)
+    return result
+
+
+def claim_note(main_checkout: str | Path | None, phase: str) -> str:
+    """What the claim comment says of the skills of ``phase`` (``analysis``, ``impl``, ``review`` or ``integration``)
+    that are overridden or extended, for example ``(skills: kankan-review overridden, kankan-workflow extended)``
+    (skills technical §3.3); empty when all of them are the defaults. ValueError for another phase."""
+    if phase not in PHASE_SKILLS:
+        raise ValueError(f"unknown phase {phase}")
+    parts = []
+    for skill in sorted({"kankan-workflow", *PHASE_SKILLS[phase]}):
+        origin = effective(main_checkout, skill).origin
+        if origin != messages.SKILL_ORIGIN_DEFAULT:
+            parts.append(f"{skill} {origin}")
+    return messages.SKILL_CLAIM_NOTE.format(skills=", ".join(parts)) if parts else ""
+
+
+def _companions(folder: Path) -> list[Path]:
+    """The files of an override or extension folder that belong next to the effective skill: everything but its
+    ``SKILL.md`` and its ``readme.md`` (kankan's own documentation of the folder)."""
+    found = []
+    for path in sorted(folder.rglob("*")):
+        relative = path.relative_to(folder)
+        if path.is_file() and not (len(relative.parts) == 1 and relative.name.lower() in (SKILL_FILE.lower(), "readme.md")):
+            found.append(path)
+    return found
+
+
+def _skill_signature(main_checkout: Path, skill: str) -> list[list[Any]]:
+    """What the materialized folder is made of, as ``[file, modification time, size]`` of the shipped skill and of
+    every file of the two source folders (so an added or removed file is noticed too), plus the kankan version."""
+    entries: list[list[Any]] = [["kankan", __version__, 0]]
+    paths = [shipped_skills_dir() / skill / SKILL_FILE]
+    for kind in (OVERRIDE_DIR, EXTEND_DIR):
+        folder = main_checkout / TUNE_DIR / kind / skill
+        paths += sorted(path for path in folder.rglob("*") if path.is_file()) if folder.is_dir() else []
+    for path in paths:
+        try:
+            info = os.stat(path)
+            entries.append([str(path), info.st_mtime_ns, info.st_size])
+        except OSError:
+            entries.append([str(path), None, None])
+    return entries
+
+
+def materialize(gcd: str | Path, skill: str, main_checkout: str | Path | None = None) -> Path:
+    """Make the effective ``skill`` of the project of ``gcd`` (its git common directory) available as the folder
+    ``<gcd>/kankan/skills/<skill>/``: the effective ``SKILL.md`` and, copied, the other files of the override and the
+    extension folders that apply (the extension's winning a name clash), so scripts and references sit next to the
+    skill (skills technical §3.2). Under the lock ``<gcd>/kankan/skills.lock``, the folder is built beside the final one
+    and replaced by renames; it is rebuilt only when a source file changed (modification time or size), appeared or
+    disappeared, or kankan was upgraded. ``main_checkout`` defaults to the parent of ``gcd``."""
+    _check_skill(skill)
+    gcd = Path(gcd)
+    main = Path(main_checkout) if main_checkout is not None else gcd.parent
+    skills = gcd / "kankan" / "skills"
+    target = skills / skill
+    stamp = skills / f".{skill}.stamp"
+    with file_lock(gcd / "kankan" / "skills.lock", what="skills lock"):
+        signature = _skill_signature(main, skill)  # before reading the texts: a change in between shows up next time
+        try:
+            if json.loads(stamp.read_text(encoding="utf-8")) == signature and target.is_dir():
+                return target
+        except (OSError, ValueError):
+            pass
+        skills.mkdir(parents=True, exist_ok=True)
+        for leftover in [*skills.glob(f".build-{skill}-*"), *skills.glob(f".old-{skill}-*")]:
+            shutil.rmtree(leftover, ignore_errors=True)  # a build that crashed: nobody else builds under the lock
+        result = effective(main, skill, gcd)
+        building = Path(tempfile.mkdtemp(prefix=f".build-{skill}-", dir=skills))
+        old = skills / f".old-{skill}-{os.getpid()}"
+        try:
+            os.chmod(building, 0o755)
+            for source in result.sources:  # the override first: the extension's files win a name clash
+                folder = (main / source).parent
+                for path in _companions(folder):
+                    destination = building / path.relative_to(folder)
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, destination)
+            (building / SKILL_FILE).write_text(result.text, encoding="utf-8")
+            if os.path.lexists(target):
+                os.rename(target, old)
+            os.rename(building, target)
+        except BaseException:
+            shutil.rmtree(building, ignore_errors=True)
+            if os.path.lexists(old) and not os.path.lexists(target):
+                os.rename(old, target)  # keep the previous folder when the swap itself failed
+            raise
+        shutil.rmtree(old, ignore_errors=True)
+        stamp.write_text(json.dumps(signature), encoding="utf-8")
+    return target

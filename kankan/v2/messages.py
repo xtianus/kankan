@@ -71,15 +71,6 @@ TUNE_REFUSED = "invalid setting `{key}` in {file}: `{value}` ({values}); fix it 
 
 # ---------------------------------------------------------------------- kankan.tune: the readme files
 
-TUNE_SKILL_COVERS = {
-    "kankan-workflow": "the protocol every agent follows: reading its task, publishing notes, asking, failing, blocking and yielding",
-    "kankan-analysis": "the analysis of a card: its functional specification, technical specification and implementation plan",
-    "kankan-implementation": "the implementation of a card on its branch, and the answering of question cards and merge requests",
-    "kankan-review": "the review of a card's implementation against its specification",
-    "kankan-integration": "the integration of a card's branch into the integration branch, with its tests",
-    "kankan-teamreview": "team review: the second opinions on a specification, a plan or an implementation",
-}
-
 TUNE_README = """# kankan.tune
 
 This folder customizes kankan for this repository. Commit it with the rest of the repository.
@@ -126,6 +117,38 @@ Create `SKILL.md` in this folder to append its text to the `{skill}` skill (the 
 
 Other files in this folder (scripts, references) are available to the agent next to the effective skill. This `readme.md` is never part of the skill.
 """
+
+# ---------------------------------------------------------------------- skills (skills technical §2, §3, §4)
+
+SKILL_COMMAND_HELP = "the skills kankan gives to its agents: show the effective text, install the loaders"
+SKILL_SHOW_HELP = "print the effective skill of this project (the default, the override and the extension)"
+SKILL_INSTALL_HELP = "link the skills into the skill folder of each harness (a loader that runs `kankan skill show`)"
+SKILL_FORCE_HELP = "rename what is in the way of a skill to <skill>.kankan-backup-<timestamp> and install it"
+SKILL_UNKNOWN = "`{skill}` is not a kankan skill (skills: {skills})"
+SKILL_ORIGIN_DEFAULT = "default"
+SKILL_ORIGIN_OVERRIDDEN = "overridden"
+SKILL_ORIGIN_EXTENDED = "extended"
+SKILL_ORIGIN_BOTH = "overridden and extended"
+SKILL_HEADER = "<!-- kankan skill {skill}: {origin}{sources}{where} -->"
+SKILL_HEADER_SOURCES = " ({sources})"
+SKILL_HEADER_MATERIALIZED = " — materialized at {folder}/"
+SKILL_HEADER_NOT_MATERIALIZED = " — not materialized ({reason})"
+SKILL_EXTENSION_MARKER = "<!-- extension from {source} -->"
+SKILL_WARNING_UNREADABLE = "{file}: cannot be read ({reason}); ignored"
+SKILL_WARNING_NOT_UTF8 = "{file}: is not UTF-8 text; ignored"
+SKILL_WARNING_EMPTY = "{file}: has no text after its front matter; ignored"
+SKILL_CLAIM_NOTE = "(skills: {skills})"
+SKILL_WARNING_LINE = "warning: {text}"
+SKILL_NO_DESCRIPTION = "the shipped skill {skill} has no description saying what it covers; reinstall kankan"
+SKILL_LOADER_MISSING = "this kankan installation lacks {loader}; reinstall kankan"
+SKILL_INSTALLED = "{link} -> {loader}"
+SKILL_ALREADY_INSTALLED = "{target}: already installed"
+SKILL_OLD_LINK_REPLACED = "{target}: replaced the link to the old installation ({old})"
+SKILL_STALE_LINK_REPLACED = "{link}: replaced the stale link ({old})"
+SKILL_LEGACY_REMOVED = "{path}: removed old link"
+SKILL_CONFLICT = ("warning: {path} exists and was not made by kankan; left unchanged (`kankan skill install --force` "
+                  "renames it to `{skill}.kankan-backup-<timestamp>`)")
+SKILL_BACKED_UP = "{path}: renamed to {backup}"
 
 # ---------------------------------------------------------------------- agent types (agents technical §2.3)
 

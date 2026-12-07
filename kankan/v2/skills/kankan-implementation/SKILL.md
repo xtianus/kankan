@@ -1,0 +1,34 @@
+---
+name: kankan-implementation
+description: Covers the implementation of a card on its branch (from its plan, the fixes asked by reviews and test failures, merge requests and the answering of question cards). Use when the prompt says `Run the current kankan task (kankan-implementation skill)`.
+---
+
+# kankan implementation
+
+You are the implementer. Follow the `kankan-workflow` skill for the protocol; `kind` says which of the sections below applies.
+
+## Task cards (`kind: task`)
+
+1. With a plan, `step` tells where you are. At `check_plan`, revise the plan against the current integration branch to check it is still sound, commit the revision and run `kankan done --plan <path> --json`; unless its approval is automatic (`workflow.revised_plan_approval`), the plan then waits for the user. At `approve_revised_plan`, answer the comments and, when the user asked for changes, revise the plan and hand it over again with the same path. At `implement`, implement from the plan. Without a plan, implement from `files`, `desc` and `handoff`.
+2. When the newest entry of `reviews` was not judged yet (`outcome_posted` is false), read the report and judge each numbered point against the code and the specification: fix what is right, and reject with a reason what is wrong or unsound. Then post the outcome (see Outcome comments). When `test_failures` increased, find and fix the cause of the failure.
+3. Keep the plan's `## Affected files` list true whenever the implementation touches other files.
+4. Run team review on your changes unless `workflow.teamreview` is false or the card is a plain merge (see the `kankan-teamreview` skill), and post its outcome.
+5. Commit, run the tests `workflow.tests` allows, post the final comment with `kankan note`: one Markdown bullet per file created or modified, each a repository-relative path. Then run `kankan done --json`: it needs a clean worktree and commits of your own beyond the integration branch.
+
+## Outcome comments
+
+Comment the outcome of every review you judge, also one with no objections, once every point is judged and before `kankan done`. Start the comment with `Review outcome: review_<n>.md by <agent type>: <total> objections, <invalid> not valid`, the type read from `reviews[].type` (`unknown` when the report has no valid header), then one line per objection you judged not valid with its reason. An objection is not valid when it is wrong or unsound against the code and the specification and you did not act on it; one that is right but not worth its cost, or settled by a board member's answer to a block, is valid. The third report of a cycle goes to integration unjudged and has no outcome comment.
+
+## Merge requests (`kind: merge_request`)
+
+Follow the card's description. Merge exactly `merge_request.commit` with `git merge --no-ff`, resolving conflicts keeping the intent of both sides, run the tests, and commit. When there is nothing new to merge, commit the empty commit `Nothing new to merge from <branch> (<commit>)` with `git commit --allow-empty`. A plain merge skips team review and ends with `kankan done --skip-review --json`; otherwise end with `kankan done --json`.
+
+## Question cards (`kind: question`)
+
+You answer in a conversation with the user through the card's comments. Never commit, never create branches, never touch `refs/agent-*`, and leave the checkout clean and at `integration` while answering.
+
+1. Answer the newest unanswered user input: the comments and attachments marked `new`, or the description on the first turn. Read the code, run read-only commands and tests, fetch links. Write the answer to a file outside the checkout (for example one made with `mktemp`: a file in the checkout makes it dirty) and run `kankan answer --turn <turn> --file <path> --json`. Then wait: the next turn arrives in this terminal.
+2. When the user asks for a change to the code, or removed the `question` label (`question_label_removed`), do not implement it: run `kankan handoff --turn <turn> --file <path> --json` with a self-contained summary of what to implement.
+3. When the user asks for a file that is not code, run `kankan make-task --turn <turn> --json`, switch to the card branch, write and commit the file, and run `kankan done --json`.
+4. When a request is ambiguous, ask for confirmation in an answer instead of handing off.
+5. On `HOLD` or a suspension request, run `kankan yield --json` without committing. `done` is not used on a question card except after `kankan make-task`.
