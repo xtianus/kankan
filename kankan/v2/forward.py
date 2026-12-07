@@ -43,7 +43,7 @@ def new_attachments(launcher: Launcher, card_id: str, after: str, fresh: Any) ->
     date), the files among them downloaded (outside the project lock, within the download budget): what the forwarded
     prompt lists as name and local path (workflow T§20.3); and the newest date seen, the next ``after``."""
     project = launcher.project
-    card = project.board.card(card_id, LIVE)
+    card = project.board.card(card_id, fresh)  # the poll's freshness: no extra Trello read per wait poll
     if card is None:
         return [], after
     members = notify.input_members(project, fresh)

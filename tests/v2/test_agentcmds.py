@@ -512,7 +512,7 @@ def test_review_head_moved_refused(project, fake, agents, tmp_path):
     assert reviewer.ok("done")["stage"] == "integration"
 
 
-def test_block_without_merge_and_task_comments_mark_answers_block(project, fake, agents):
+def test_task_comments_mark_answers_block(project, fake, agents):
     """Workflow T§13.1 (a block without a merge) and workflow F§15 test 14: the block comment names the phase and how
     to overrule; the next agent's task marks it (``block``) and the board member's later answer (``answers_block``)."""
     card = card_in(project, fake, "review")
@@ -558,36 +558,54 @@ def test_block_with_merge_in_progress_is_refused(project, fake, agents):
     assert record_of(project, card["id"]).holder == agent.instance
 
 
-@pytest.mark.parametrize("command", ["done-impl", "changes", "block", "question", "done-analysis"])
+@pytest.mark.parametrize("command", ["done-impl", "changes", "block", "question", "done-analysis", "done-plan",
+                                     "done-plan-waiting"])
 def test_rerun_after_crash_recognizes_its_transition(project, fake, agents, monkeypatch, tmp_path, command):
     """Review focus 3 (workflow T§3.3, ops F§10 test 16): a releasing command killed right after its record transaction
     is repeated: it recognizes its own record and completes the move and the comment once, with the op-id stored in
     the record; the upload is not repeated."""
     from kankan import faults
     stage = {"done-impl": "impl", "changes": "review", "block": "impl", "question": "analysis",
-             "done-analysis": "analysis"}[command]
+             "done-analysis": "analysis", "done-plan": "analysis", "done-plan-waiting": "analysis"}[command]
     card = card_in(project, fake, stage)
     if command == "done-analysis":
         tick_options(project, card["id"], "skip functional specification", "skip technical specification",
                      "skip implementation plan")
+    if command.startswith("done-plan"):
+        tick_options(project, card["id"], "skip functional specification", "skip technical specification",
+                     "automatically approve implementation plan in analysis")
+    if command == "done-plan-waiting":
+        other = card_in(project, fake, "impl", "Dependency")
+        fake.add_attachment(card["id"], f"https://trello.com/c/{other['shortLink']}/1-dependency")
     agent = agents.activate(card, stage, name=f"{stage}-codex-1", agent_type=CODEX)
     if command in ("done-impl", "block"):
         agent.commit("src/a.py", "a")
+    if command.startswith("done-plan"):
+        agent.commit("aiplans/x_plan.md", "# Plan\n")
     report = tmp_path / "report.md"
     report.write_text("fix it")
     argv = {"done-impl": ["done"], "changes": ["changes", "--file", str(report)], "block": ["block", "stuck"],
-            "question": ["question"], "done-analysis": ["done"]}[command]
-    monkeypatch.setenv("KANKAN_FAULT", "v2_transition_after_tx")
-    with pytest.raises(faults.SimulatedCrash):
-        agent.run(*argv)
-    monkeypatch.delenv("KANKAN_FAULT")
-    assert record_of(project, card["id"]).target_list is not None  # the move is pending
+            "question": ["question"], "done-analysis": ["done"], "done-plan": ["done", "--plan", "aiplans/x_plan.md"],
+            "done-plan-waiting": ["done", "--plan", "aiplans/x_plan.md"]}[command]
+    if command == "done-plan-waiting":  # no move: the release is one record write, repeated after it succeeded
+        assert agent.ok(*argv)["signal"] == "done"
+    else:
+        monkeypatch.setenv("KANKAN_FAULT", "v2_transition_after_tx")
+        with pytest.raises(faults.SimulatedCrash):
+            agent.run(*argv)
+        monkeypatch.delenv("KANKAN_FAULT")
+        assert record_of(project, card["id"]).target_list is not None  # the move is pending
     data = agent.ok(*argv)
     assert data and agent.signal() in ("done", "released")
     record = record_of(project, card["id"])
     assert record.target_list is None and record.holder is None
     moves = [a for a in fake.state.get("card_actions", {}).get(card["id"], []) if a["type"] == "updateCard"]
-    assert len(moves) == 1
+    assert len(moves) == (0 if command == "done-plan-waiting" else 1)
+    if command.startswith("done-plan"):
+        assert len(kankan_attachments(fake, card["id"], "x_plan.md")) == 1
+        assert record.analysis["step"] == "complete"
+        assert record.analysis["files"]["plan"]["attachment"] == kankan_attachments(fake, card["id"], "x_plan.md")[0]["id"]
+        assert len(comments_with(fake, card["id"], "analysis complete")) == 1
     texts = kankan_comments(fake, card["id"])
     assert len(texts) == len(set(texts))
     if command == "changes":

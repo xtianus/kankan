@@ -633,6 +633,10 @@ def analysis_done(ctx: AgentContext, artifacts: Sequence[tuple[str, str]], key: 
         for effect in effects:
             if isinstance(effect, analysis.Upload):
                 file = files[effect.artifact]
+                done_before = _uploaded_by_first_run(ctx, fresh, effect.artifact, file)
+                if done_before is not None:  # a rerun: the first run's attachment, not a second upload
+                    progress.files[effect.artifact] = done_before
+                    continue
                 attachment = upload(ctx, fresh, file.name, _file_content(ctx, file))
                 progress.files[effect.artifact] = _file_entry(file, attachment)
                 if effect.artifact == analysis.PLAN:
@@ -664,6 +668,23 @@ def analysis_done(ctx: AgentContext, artifacts: Sequence[tuple[str, str]], key: 
     signal(ctx, outcome)
     return {"card": ctx.card_id, "step": progress.step if outcome != "done" else analysis.COMPLETE,
             "signal": outcome}
+
+
+def _uploaded_by_first_run(ctx: AgentContext, card: Card, artifact: str, file: Committed) -> Optional[dict[str, Any]]:
+    """On a rerun, the entry the first run recorded for ``file`` when its attachment is still on the card: the rerun
+    reuses it, so its record change is the first run's (``cards.same_effect``) and nothing is uploaded twice."""
+    if not ctx.rerun:
+        return None
+    current = ctx.project.refs.read(card_ref(ctx.card_id))
+    if current is None:
+        return None
+    try:
+        entry = (Record.from_blob(current.meta).analysis or {}).get("files", {}).get(artifact)
+    except KankanError:
+        return None
+    if not entry or entry.get("commit") != file.commit or entry.get("blob") != file.blob:
+        return None
+    return dict(entry) if any(att.id == entry.get("attachment") for att in card.attachment_items) else None
 
 
 def _analysis_outcome(ctx: AgentContext, record: Record, card: Optional[Card], artifacts: Sequence[str]
