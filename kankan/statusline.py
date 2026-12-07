@@ -34,11 +34,32 @@ def _seat(cwd: str) -> Optional[str]:
         return None
 
 
-def _agent(paths: Paths, seat: str) -> Optional[dict[str, Any]]:
-    """The seat's current agent process (``proc.json``) when it is an ancestor of this command (or this process)."""
+def _instance(cwd: str) -> Optional[str]:
+    """The version 0.2 instance running this command (agents technical §5.7): ``KANKAN_INSTANCE``, or the
+    ``instance`` of the agent file in the worktree's Git directory; None for a seat or outside kankan."""
+    name = os.environ.get("KANKAN_INSTANCE")
+    if name:
+        return name
+    try:
+        from kankan.v2.instances import read_agent_file
+        data = read_agent_file(cwd) or {}
+    except Exception:  # noqa: BLE001 - not a kankan agent: nothing to record
+        return None
+    found = data.get("instance")
+    return found if isinstance(found, str) and found else None
+
+
+def _folder(paths: Paths, instance: bool) -> Path:
+    """Where the process and cache records live: ``instances/`` for an instance, the seats directory for a seat."""
+    return paths.kankan_dir / "instances" if instance else paths.seats_dir
+
+
+def _agent(paths: Paths, seat: str, instance: bool = False) -> Optional[dict[str, Any]]:
+    """The seat's (or instance's) current agent process (``proc.json``) when it is an ancestor of this command (or
+    this process)."""
     from kankan.config import read_json
     try:
-        proc = read_json(paths.seats_dir / f"{seat}.proc.json", None) or {}
+        proc = read_json(_folder(paths, instance) / f"{seat}.proc.json", None) or {}
     except ValueError:
         return None
     entry = proc.get("agent")
@@ -50,16 +71,16 @@ def _agent(paths: Paths, seat: str) -> Optional[dict[str, Any]]:
     return {"pid": entry["pid"], "start": procutil.start_time(entry["pid"])}
 
 
-def record(paths: Paths, seat: str, data: dict[str, Any]) -> None:
-    """Write ``<seat>.cache.json``: ``expires_at`` (Unix seconds, None before the first request), ``ttl``, the
-    agent process and the time of the reading."""
+def record(paths: Paths, seat: str, data: dict[str, Any], instance: bool = False) -> None:
+    """Write ``<seat>.cache.json`` (``instances/<instance>.cache.json`` for an instance): ``expires_at`` (Unix
+    seconds, None before the first request), ``ttl``, the agent process and the time of the reading."""
     cache = data.get("prompt_cache") if isinstance(data, dict) else None
     cache = cache if isinstance(cache, dict) else {}
     expires = cache.get("expires_at")
     if isinstance(expires, bool) or not isinstance(expires, (int, float)):
         expires = None
-    atomic_write_json(paths.seats_dir / f"{seat}.cache.json",
-                      {"expires_at": expires, "ttl": cache.get("ttl"), "agent": _agent(paths, seat),
+    atomic_write_json(_folder(paths, instance) / f"{seat}.cache.json",
+                      {"expires_at": expires, "ttl": cache.get("ttl"), "agent": _agent(paths, seat, instance),
                        "read_at": time.time()})
 
 
@@ -87,11 +108,12 @@ def run(stdin_text: str, cwd: str) -> str:
         paths = _paths(cwd)
     except Exception:  # noqa: BLE001 - outside a kankan clone: only the user's status line
         paths = None
-    seat = _seat(cwd) if paths is not None else None
+    instance = _instance(cwd) if paths is not None else None
+    seat = instance or (_seat(cwd) if paths is not None else None)
     if paths is not None and seat is not None:  # seat is None whenever paths is
         try:
             data = json.loads(stdin_text)
-            record(paths, seat, data)
+            record(paths, seat, data, instance is not None)
         except Exception as err:  # noqa: BLE001 - the status line never fails
             auditlog.append(paths, "statusline_failed", seat=seat, error=f"{type(err).__name__}: {err}")
     command = user_command(cwd)

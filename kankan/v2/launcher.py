@@ -149,6 +149,11 @@ class Launcher:
         self.unsafe = False
 
     # ------------------------------------------------------------------ helpers
+    @staticmethod
+    def task_prompt(phase: str) -> str:
+        """"Run the current kankan task (<phase skill> skill)." (agents T§5.5)."""
+        return activation.task_prompt(phase)
+
     @property
     def held_lease(self) -> instances.Lease:
         if self.lease is None:
@@ -333,6 +338,10 @@ class Launcher:
                     labels.clear_label(self.project, card_id, self.project.cfg.labels["error"], "startup", self.store)
                 except KankanError as err:
                     self.log("label_failed", error=err.message)
+        from kankan.v2 import codecheck
+        installed = codecheck.installed_identity()
+        if installed is not None and installed["code"] == self.code_identity.get("code"):
+            codecheck.clear(self.project, self.instance)  # agents T§11: the instance runs the installed kankan
         if self.task is not None:
             self.set_state(self.resume_state or "working")
         else:
@@ -637,16 +646,15 @@ class Launcher:
         """While no dispatcher is alive, a launcher reads the setting cards (agents T§3.2) and may be elected login
         coordinator (agents T§8); with a dispatcher alive both are the dispatcher's."""
         now = clock.monotonic()
-        if now < self.next_duties:
-            return
-        self.next_duties = now + self.setting("settings_poll_seconds")
-        try:
-            if login.dispatcher_alive(self.project.paths):
-                return
-            boardsettings.poll(self.project)
-        except KankanError as err:
-            self.log("settings_fallback_failed", status=err.status.value, error=err.message)
-        login.coordinate(self.project, is_dispatcher=False, tmux=self.tmux)
+        if now >= self.next_duties:
+            self.next_duties = now + self.setting("settings_poll_seconds")
+            try:
+                if not login.dispatcher_alive(self.project.paths):
+                    boardsettings.poll(self.project)
+            except KankanError as err:
+                self.log("settings_fallback_failed", status=err.status.value, error=err.message)
+        if self.pane is not None and isinstance(self.tmux, Tmux):  # the coordinator drives real tmux sessions
+            login.coordinate(self.project, is_dispatcher=False, tmux=self.tmux)
 
     # ------------------------------------------------------------------ logged-out harness (agents T§8)
     def login_step(self, cls: Classification) -> Classification:
