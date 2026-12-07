@@ -96,24 +96,58 @@ def test_record_scan_activates_without_hint_and_fresh_agent_gets_the_prompt_alon
     assert record_of(project, card["id"]).held == "active"
 
 
-def test_stop_between_new_conversation_and_prompt_gives_the_card_back(project, fake, launchers):
-    """Agents T§5.5: the new-conversation command sent, a stop before the prompt gives the card back unstarted (its
-    ``claim_order`` kept, the prefix removed); the launcher exits."""
-    card = fake.add_card(project.cfg.lists["impl"], "Task")
-    launcher = launchers()
-    reserve(project, card, launcher.instance, "c" * 16, claim_order=3, claim_assignment="c" * 16)
-
-    def stop_after_clear(text):
+def stop_after_clear(project, launcher):
+    def react(text):
         if text == "/clear":
             instancestate.update_state(project.paths, launcher.instance,
                                        lambda state: setattr(state, "stop_requested", True))
-    launcher.tmux.on_paste = stop_after_clear
+    launcher.tmux.on_paste = react
+
+
+def test_stop_between_new_conversation_and_prompt_gives_the_card_back(project, fake, launchers):
+    """Agents T§5.5: the new-conversation command sent, a stop before the prompt gives the card back unstarted like
+    ``release_unsent``: the ``claim_order`` this assignment gave is cleared (workflow T§12.1), one given by an earlier
+    assignment is kept; the prefix is removed and the launcher exits."""
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    launcher = launchers()
+    reserve(project, card, launcher.instance, "c" * 16, claim_order=3, claim_assignment="c" * 16)
+    stop_after_clear(project, launcher)
     assert run_steps(launcher, 6) is True
     assert launcher.tmux.pastes == ["/clear"]
     record = record_of(project, card["id"])
-    assert record.holder is None and record.claim_order == 3
+    assert record.holder is None and record.held is None
+    assert record.claim_order is None and record.claim_assignment is None
     assert not fake.state["cards"][card["id"]]["name"].startswith("\U0001F477")
     assert instancestate.load_state(project.paths, launcher.instance).task is None
+
+    other = fake.add_card(project.cfg.lists["impl"], "Older order")
+    second = launchers("impl-claude-2")
+    reserve(project, other, second.instance, "e" * 16, claim_order=5, claim_assignment="f" * 16)
+    stop_after_clear(project, second)
+    assert run_steps(second, 6) is True
+    record = record_of(project, other["id"])
+    assert record.holder is None and record.claim_order == 5 and record.claim_assignment == "f" * 16
+
+
+def test_give_back_that_cannot_release_keeps_the_task(project, fake, launchers):
+    """A give-back whose release fails while the record still names the instance (here a dirty worktree) does not
+    end the task locally: the card stays ``active`` with this holder and the instance state keeps the task, so a
+    restarted launcher resumes it."""
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    launcher = launchers()
+    reserve(project, card, launcher.instance, "g" * 16)
+
+    def dirty_after_clear(text):
+        if text == "/clear":
+            (project.paths.worktree_root / launcher.instance / "scratch.txt").write_text("x")
+            instancestate.update_state(project.paths, launcher.instance,
+                                       lambda state: setattr(state, "stop_requested", True))
+    launcher.tmux.on_paste = dirty_after_clear
+    assert run_steps(launcher, 6) is True
+    record = record_of(project, card["id"])
+    assert record.holder == launcher.instance and record.held == "active"
+    assert instancestate.load_state(project.paths, launcher.instance).task["card"] == card["id"]
+    assert launcher.task is not None
 
 
 def test_prompt_unconfirmed_twice_sets_error_then_removal_retries_and_work_recovers(project, fake, launchers):

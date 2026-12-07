@@ -12,10 +12,13 @@ from kankan.refstore import card_ref
 from kankan.v2 import alerts, boardsettings, dispatcher, instances, instancestate, launcher, supervisor
 from kankan.v2.cards import Record
 from kankan.v2.config import save_config
-from tests.launcher_helpers import wait_for
+from kankan.v2.tune import TUNE_DIR
+from tests.launcher_helpers import agent_inputs, wait_for
 from tests.v2.helpers import bind_project_v2
 
 CLAUDE = "claude-opus55-medium"
+CODEX = "codex-gpt61sol-high"
+PROMPT = "Run the current kankan task (kankan-implementation skill)."
 
 
 @pytest.fixture
@@ -119,3 +122,43 @@ def test_dispatcher_starts_an_instance_that_activates_and_delivers(project, fake
     assert proc["identity"]["code"] and proc["tmux_session"]
     assert wait_for(lambda: (project.paths.kankan_dir / "instances" / "impl-claude-1.cache.json").exists(),
                     timeout=30)
+
+
+@pytest.mark.tmux
+@pytest.mark.slow
+def test_codex_status_channel_gates_the_first_write_and_confirms_the_prompt(project, fake_trello, tmux_server,
+                                                                           agent_path, tmp_path, monkeypatch):
+    """Agents T§5.5 with Codex's status channel (OSC 7501) on: through a splash that discards input, the first write
+    waits for a ready statement held for ``settle_seconds`` (the start's status period closes ``ready``), the prompt
+    is confirmed by the channel's busy statement (its period closes ``confirmed``), the channel is never declared
+    silent, and the fresh agent receives the prompt alone and once (AF§12 test 15)."""
+    monkeypatch.setenv("KANKAN_SCREEN_POLL", "0.2")
+    project.cfg.agents = {"phases": {phase: [{"type": CODEX, "max": 1}]
+                                     for phase in ("analysis", "impl", "review", "integration")}}
+    save_config(project.paths, project.cfg)
+    (project.main_checkout / TUNE_DIR / "agents.json").write_text(json.dumps({"codex": {"status": {
+        "settle_seconds": 0.4, "silent_seconds": 0.8, "confirm_seconds": 3}}}))
+    scenarios = tmp_path / "scenarios"
+    scenarios.mkdir()
+    log = tmp_path / "agent.log"
+    (scenarios / "impl-codex-1.json").write_text(json.dumps({"log": str(log), "status": True, "splash": 2,
+                                                             "steps": [{"screen": "working", "sleep": 1}]}))
+    tmux_server.run(["start-server"], check=False)
+    monkeypatch.setenv("FAKE_AGENT_SCENARIO_DIR", str(scenarios))
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    card = fake_trello.add_card(project.cfg.lists["impl"], "Codex task")
+    dispatcher.cycle(project, start=lambda project, name: dispatcher.start_instance(project, name, tmux_server))
+    assert Record.from_blob(project.refs.read(card_ref(card["id"])).meta).holder == "impl-codex-1"
+
+    def events(name):
+        lines = (project.paths.kankan_dir / "log.jsonl").read_text().splitlines()
+        return [entry for entry in map(json.loads, lines)
+                if entry.get("event") == name and entry.get("instance") == "impl-codex-1"]
+    assert wait_for(lambda: log.exists() and PROMPT in log.read_text(), timeout=60)
+    assert wait_for(lambda: any(e.get("reason") == "confirmed" for e in events("status_period_closed")), timeout=30)
+    reasons = [e.get("reason") for e in events("status_period_closed")]
+    assert reasons.index("ready") < reasons.index("confirmed")
+    assert [e.get("reason") for e in events("status_period_opened")][:2] == ["start", "confirmation"]
+    assert events("status_channel_silent") == [] and events("write_unconfirmed") == []
+    assert agent_inputs(log) == [PROMPT]
+    assert wait_for(lambda: instancestate.load_state(project.paths, "impl-codex-1").state == "working", timeout=30)

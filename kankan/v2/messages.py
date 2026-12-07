@@ -476,6 +476,11 @@ ACTIVATION_BRANCH_ELSEWHERE = ("kankan: this card is not started: its branch `{b
                                "worktree (`git checkout --detach`), then remove `Error`.")
 ACTIVATION_BRANCH_MISSING = ("kankan: this card is not started: its branch `{branch}` does not exist any more. Restore "
                              "it, or move the card back to an earlier phase, then remove `Error`.")
+ACTIVATION_WORKTREE_DIRTY = ("kankan: this card is not started: the worktree `{path}` is on {current} with uncommitted "
+                             "changes ({files}). Commit or discard them, then remove `Error`.")  # workflow T§19.3
+RESUME_WORKTREE_DIRTY = ("kankan: this card is not resumed: the worktree `{path}` is on {current} with uncommitted "
+                         "changes ({files}) instead of the card branch `{branch}`. Commit or discard them, or check out "
+                         "`{branch}`, then remove `Error`.")  # workflow T§19.3
 CACHE_EXACT = "Prompt cache expires at {time} ({zone})."  # workflow technical §20.4
 CACHE_ESTIMATED = "Prompt cache may expire at {time} ({zone})."
 SUSPEND_REASONS = {"hold": "put on HOLD", "moved": "moved by a user", "gone": "archived or deleted",

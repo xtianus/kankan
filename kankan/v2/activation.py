@@ -61,11 +61,20 @@ class Failure:
 
 @dataclass
 class Activated:
-    """An activated task: ``task`` as written to the instance state, ``record`` the record written."""
+    """An activated task: ``task`` as written to the instance state, ``record`` the record written;
+    ``set_implementer`` when this activation set the record's ``implementer_type`` (only then is the implementer
+    label added, workflow T§8.1); ``pending`` the after-lock steps a Trello failure left to retry."""
     task: dict[str, Any]
     record: Record
     claim: Optional[str] = None
     notes: list[str] = field(default_factory=list)
+    set_implementer: bool = False
+    pending: list[str] = field(default_factory=list)
+
+
+# The steps after the activation's transaction, in this order (the members before the claim comment, notifications
+# F§3); the task's ``after_lock`` lists those still to do.
+AFTER_LOCK_STEPS = ("members", "label", "claim")
 
 
 def assigned_to(project: Project, instance: str, held: tuple[str, ...] = ("assigned",)) -> list[Record]:
@@ -178,27 +187,63 @@ def prepare(project: Project, lease: Lease, card: Card, record: Record, worktree
     if branch is None:
         if record.kind == "merge_request":
             return changes  # its target and source are prepared by its own commands (workflow T§10)
+        found = worktrees.find_branches(project.paths.repo, card.short)
+        if len(found) > 1:
+            return Failure("branches", messages.ACTIVATION_BRANCHES.format(branches=", ".join(found)))
+        dirty = _dirty_elsewhere(worktree, found[0] if found else None, messages.ACTIVATION_WORKTREE_DIRTY)
+        if dirty is not None:
+            return dirty  # before the branch is created (workflow T§17, §19.3)
         label, _ = ibranches.label_branch(label_names, record, default=cfg.integration_branch, user=cfg.user_branch,
                                           store=project.refs)
         _integration_branch(project, lease, label)
         base = label or cfg.integration_branch
-        found = worktrees.find_branches(project.paths.repo, card.short)
-        if len(found) > 1:
-            return Failure("branches", messages.ACTIVATION_BRANCHES.format(branches=", ".join(found)))
         branch = worktrees.prepare_branch(project.paths.repo, card.short, base)
         changes.update(branch=branch, integration_branch=base,
                        label_snapshot=sorted(ibranches.integration_labels(label_names)))
     elif gitutil.rev(project.paths.repo, f"refs/heads/{branch}") is None:
         return Failure("branch_missing", messages.ACTIVATION_BRANCH_MISSING.format(branch=branch))
+    else:
+        dirty = _dirty_elsewhere(worktree, branch, messages.ACTIVATION_WORKTREE_DIRTY)
+        if dirty is not None:
+            return dirty
     failure = _free_branch(project, branch, worktree)
     if failure is not None:
         return failure
-    if worktrees.current_branch(worktree) != branch:
-        if worktrees.dirty_files(worktree):
-            # workflow T§19.3: a dirty worktree on another branch is never checked out over
-            raise KankanError(Status.NEEDS_RECONCILIATION, f"the worktree {worktree} has uncommitted changes")
-        worktrees.checkout(worktree, branch)
+    worktrees.checkout(worktree, branch)
     return changes
+
+
+def _dirty_elsewhere(worktree: Path, branch: Optional[str], text: str) -> Optional[Failure]:
+    """Workflow T§19.3: a worktree with uncommitted changes on another branch than ``branch`` is never checked out
+    over: `Error` (cause ``worktree``, status ``needs_reconciliation``) naming its branch and files."""
+    current = worktrees.current_branch(worktree)
+    if branch is not None and current == branch:
+        return None
+    dirty = worktrees.dirty_files(worktree)
+    if not dirty:
+        return None
+    files = ", ".join(f"`{name}`" for name in dirty[:10]) + (f" and {len(dirty) - 10} more" if len(dirty) > 10 else "")
+    return Failure("worktree", text.format(path=worktree, current=f"`{current}`" if current else "a detached HEAD",
+                                           files=files, branch=branch or "?"))
+
+
+def resume_worktree(project: Project, record: Record, worktree: Path) -> Optional[Failure]:
+    """Workflow T§19.3, a launcher resuming a card it holds: the worktree on the card branch is kept as it is; a
+    clean worktree on another branch gets the card branch (freed elsewhere first); a dirty one on another branch is a
+    ``Failure`` (cause ``worktree``), as is a card branch that no longer exists. Under the project lock."""
+    branch = record.branch
+    if record.kind == "question" or not branch or worktrees.current_branch(worktree) == branch:
+        return None
+    with project_lock(project.paths):
+        if gitutil.rev(project.paths.repo, f"refs/heads/{branch}") is None:
+            return Failure("branch_missing", messages.ACTIVATION_BRANCH_MISSING.format(branch=branch))
+        failure = _dirty_elsewhere(worktree, branch, messages.RESUME_WORKTREE_DIRTY) \
+            or _free_branch(project, branch, worktree)
+        if failure is not None:
+            return failure
+        worktrees.checkout(worktree, branch)
+    project.log("resume_checkout", card=record.card, branch=branch, worktree=str(worktree))
+    return None
 
 
 # ---------------------------------------------------------------------- activation (agents T§6.4)
@@ -253,16 +298,19 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
             failure = prepared
         else:
             changes = dict(prepared)
-            if phase == "impl" and record.kind == "task" and record.implementer_type is None:
+            set_implementer = phase == "impl" and record.kind == "task" and record.implementer_type is None \
+                and bool(record.holder_type)
+            if set_implementer:
                 changes["implementer_type"] = record.holder_type
             new = record.evolve(held="active", session=lease.session, cause=None, **changes)
             extra: dict[str, Any] = {"integration_branch": new.integration_branch or project.cfg.integration_branch}
             if phase == "review" and new.branch:  # workflow T§9: the card branch tip at activation
                 extra["review_head"] = gitutil.rev(project.paths.repo, f"refs/heads/{new.branch}")
             ident = task_id(assignment, restarts)
+            steps = [step for step in AFTER_LOCK_STEPS if step != "label" or set_implementer]
             task = {"id": ident, "card": card_id, "short": record.short, "phase": phase,
                     "kind": record.kind, "assignment": assignment, "branch": new.branch,
-                    "worktree": str(worktree), "type": record.holder_type, **extra}
+                    "worktree": str(worktree), "type": record.holder_type, "after_lock": steps, **extra}
 
             def put(state: instancestate.InstanceState) -> None:
                 state.task = task
@@ -280,12 +328,15 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
             project.log("activated", instance=instance, card=card_id, assignment=assignment, phase=phase)
     if failure is not None:
         release = dispatcher.release_unsent(project, lease.actor(), card_id, assignment)
+        op_id = f"activation-{failure.cause}-{instance}-{record.short}" if failure.cause == "worktree" \
+            else f"activation-{failure.cause}-{assignment}"
         labels.set_label(project, card_id, project.cfg.labels["error"], failure.cause, store,
-                         comment=failure.comment, op_id=f"activation-{failure.cause}-{assignment}")
-        project.log("activation_refused", instance=instance, card=card_id, cause=failure.cause, released=release)
+                         comment=failure.comment, op_id=op_id)
+        project.log("activation_refused", instance=instance, card=card_id, cause=failure.cause, released=release,
+                    status=Status.NEEDS_RECONCILIATION.value if failure.cause == "worktree" else None)
         return None
-    activated = Activated(task=task, record=new)
-    after_lock(project, lease, fresh, activated)
+    activated = Activated(task=task, record=new, set_implementer=set_implementer)
+    after_lock(project, lease, activated)
     return activated
 
 
@@ -345,43 +396,63 @@ def implementer_label(project: Project, card_id: str, holder_type: str) -> None:
         project.trello.add_label(card_id, label_id)
 
 
-def after_lock(project: Project, lease: Lease, card: Card, activated: Activated) -> None:
-    """After the activation's transaction: the card's members (notifications F§3, before its first comment), the
-    implementer label of a new implementation task and the claim comment (op-id ``claim-<assignment>``). Each step is
-    idempotent: a launcher restarted in between does them again."""
-    record = activated.record
-    notify.ensure_members(project, card.id)
-    if record.stage == "impl" and record.kind == "task" and record.implementer_type == record.holder_type \
-            and record.holder_type and not any(t.name == record.holder_type for t in _labelled(project, card)):
-        try:
-            implementer_label(project, card.id, record.holder_type)
-        except KankanError as err:
-            project.log("implementer_label_failed", card=card.id, error=err.message)
-    text = claim_text(project, lease.instance, record)
-    activated.claim = text
-    project.trello.comment_once(card.id, text, f"claim-{record.assignment}")
+def after_lock(project: Project, lease: Lease, activated: Activated) -> None:
+    """After the activation's transaction (agents T§6.4): the steps of the task's ``after_lock`` list (``finish``).
+    A Trello failure never undoes the activation: the failed steps stay listed, and the launcher retries them at its
+    board checks and after a restart."""
+    activated.pending = finish(project, lease, activated.record, activated.task, activated)
 
 
-def _labelled(project: Project, card: Card) -> list[Any]:
-    names = {label.name for label in project.board.snapshot(LIVE).labels.values() if label.id in card.label_ids}
-    adapters = boardsettings.adapters_for(project)
-    found = []
-    for name in names:
-        try:
-            found.append(parse_type(name, adapters))
-        except KankanError:
+def finish(project: Project, lease: Lease, record: Record, task: dict[str, Any],
+           activated: Optional[Activated] = None) -> list[str]:
+    """Run the after-lock steps still listed in ``task["after_lock"]``, each on its own: ``members`` (the card's
+    members, notifications F§3, before its first comment, so a failed ``members`` postpones ``claim``), ``label``
+    (the implementer label, listed only when the activation set ``implementer_type``: a label the user removed later
+    is never added again, workflow T§8.1) and ``claim`` (the claim comment, op-id ``claim-<assignment>``, idempotent).
+    The steps left are written back to the task (here and in the instance state) and returned."""
+    pending = [step for step in task.get("after_lock") or [] if step in AFTER_LOCK_STEPS]
+    done: list[str] = []
+    for step in pending:
+        if step == "claim" and "members" in pending and "members" not in done:
             continue
-    return found
+        try:
+            if step == "members":
+                notify.ensure_members(project, record.card)
+            elif step == "label" and record.holder_type:
+                implementer_label(project, record.card, record.holder_type)
+            elif step == "claim":
+                text = claim_text(project, lease.instance, record)
+                project.trello.comment_once(record.card, text, f"claim-{record.assignment}")
+                if activated is not None:
+                    activated.claim = text
+        except KankanError as err:
+            project.log("after_lock_failed", instance=lease.instance, card=record.card, step=step,
+                        status=err.status.value, error=err.message)
+            continue
+        done.append(step)
+    remaining = [step for step in pending if step not in done]
+    if remaining != list(task.get("after_lock") or []):
+        task["after_lock"] = remaining
+        ident = task.get("id")
+
+        def put(state: instancestate.InstanceState) -> None:
+            if state.task and state.task.get("id") == ident:
+                state.task["after_lock"] = remaining
+        instancestate.update_state(project.paths, lease.instance, put)
+    return remaining
 
 
 # ---------------------------------------------------------------------- releases after activation (agents T§5.5, §5.6)
 
-def release_active(project: Project, lease: Lease, card_id: str, reason: str, *, detach: bool = True) -> bool:
-    """Give back a card this instance activated, where it is (the record's holder fields cleared, ``claim_order``
-    kept, stage and list unchanged): for a stop between the new-conversation command and the prompt, and for the
-    direct release of a ``waitinguser`` holder (a question card, or a task card with a clean worktree). Under the
-    project lock, the record must still name this instance and session; the worktree is detached first when it is
-    clean. The transaction verifies the instance ref. False when the record no longer names this holder, or the
+def release_active(project: Project, lease: Lease, card_id: str, reason: str, *, detach: bool = True,
+                   unsent: bool = False) -> bool:
+    """Give back a card this instance activated, where it is (the record's holder fields cleared, stage and list
+    unchanged): for the direct release of a ``waitinguser`` holder (a question card, or a task card with a clean
+    worktree), which keeps ``claim_order``, and with ``unsent`` for a task whose prompt was never delivered (a stop or
+    a user's change between the activation and the prompt, agents T§5.5), which gives the card back unstarted like
+    ``dispatcher.release_unsent``: ``claim_order`` is cleared when this assignment gave it (workflow T§12.1). Under
+    the project lock, the record must still name this instance and session; the worktree is detached first when it
+    is clean. The transaction verifies the instance ref. False when the record no longer names this holder, or the
     worktree is dirty (the caller then asks the agent to yield)."""
     with project_lock(project.paths):
         value, record = _read(project, card_id)
@@ -394,12 +465,21 @@ def release_active(project: Project, lease: Lease, card_id: str, reason: str, *,
                     return False
                 if record.branch and worktrees.current_branch(worktree) == record.branch:
                     worktrees.detach(worktree)
-        oid = project.refs.write_blob(record.evolve(**HOLDER_FIELDS).to_dict())
+        changes = dict(HOLDER_FIELDS)
+        if unsent and record.claim_assignment is not None and record.claim_assignment == record.assignment:
+            changes.update(claim_order=None, claim_assignment=None)
+        oid = project.refs.write_blob(record.evolve(**changes).to_dict())
         if not project.refs.transaction([*cards._verify(lease.actor()), Update(card_ref(card_id), oid, value.oid)]):
             return False
-    project.log("released", instance=lease.instance, card=card_id, reason=reason)
+    project.log("released", instance=lease.instance, card=card_id, reason=reason, unsent=unsent)
     return True
 
 
-__all__ = ["Activated", "activate", "assigned_to", "claim_text", "recheck", "release_active", "task_id",
-           "task_prompt", "type_match", "instance_ref"]
+def still_held(project: Project, lease: Lease, card_id: str) -> bool:
+    """The card's record still names this instance and session as its holder."""
+    _, record = _read(project, card_id)
+    return record is not None and record.holder == lease.instance and record.session == lease.session
+
+
+__all__ = ["Activated", "Failure", "activate", "assigned_to", "claim_text", "finish", "recheck", "release_active",
+           "resume_worktree", "still_held", "task_id", "task_prompt", "type_match", "instance_ref"]

@@ -147,6 +147,9 @@ class Launcher:
         self.next_code_check = 0.0
         self.code_reported: Set[tuple[str, str]] = set()
         self.unsafe = False
+        self.reconcile: Optional[activation.Failure] = None  # a resume refused by the worktree (workflow T§19.3)
+        self.reconcile_attempt = 0
+        self.next_reconcile_check = 0.0
 
     # ------------------------------------------------------------------ helpers
     @staticmethod
@@ -265,6 +268,10 @@ class Launcher:
         if previous.status_period and previous.status_period.get("pid") != os.getpid() and self.pane:
             if _wall() < previous.status_period["hard_deadline"] and self.tmux.pane_pipe(self.pane):
                 self.tmux.pipe_close(self.pane)
+        worktree = instances.ensure_worktree(self.project, self.instance)
+        # the held task first, so that ``starting`` is written with it (derived ``working``, agents T§5.3): the
+        # dispatcher never sees this instance idle while it resumes a card
+        self.resume_held(previous)
         self.set_state("starting")
         if self.pane is not None:
             current = self.tmux.run(["display-message", "-p", "-t", self.pane, "#{session_name}"]).stdout.strip()
@@ -274,11 +281,9 @@ class Launcher:
                 self.tmux.rename_session(current, wanted)
             self.session = wanted
             self.tmux.set_option(wanted, "@kankan_repo", str(self.project.paths.repo))
-        worktree = instances.ensure_worktree(self.project, self.instance)
         instances.write_agent_file(self.project, self.instance, self.held_lease.session, worktree)
         instances.write_proc(self.project, self.instance, pane=self.pane, tmux_session=self.session,
                              identity=self.code_identity)
-        self.resume_held(previous)
         self.spawn_agent()
 
     def agent_command(self) -> List[str]:
@@ -470,9 +475,14 @@ class Launcher:
             except (IndexError, ValueError):
                 restarts = 1
         worktree = self.project.paths.worktree_root / self.instance
-        task = {**previous, "id": activation.task_id(record.assignment or "", restarts), "card": record.card,
-                "short": record.short, "phase": record.stage, "kind": record.kind, "assignment": record.assignment,
-                "branch": record.branch, "worktree": str(worktree), "type": record.holder_type, "resumed": True}
+        same = previous.get("assignment") == record.assignment
+        # the after-lock steps a crash or a Trello failure left (agents T§6.4); without a trace of them, the
+        # idempotent members and claim comment are done again (never the implementer label, workflow T§8.1)
+        steps = list(previous.get("after_lock") or []) if same and "after_lock" in previous else ["members", "claim"]
+        task = {**(previous if same else {}), "id": activation.task_id(record.assignment or "", restarts),
+                "card": record.card, "short": record.short, "phase": record.stage, "kind": record.kind,
+                "assignment": record.assignment, "branch": record.branch, "worktree": str(worktree),
+                "type": record.holder_type, "resumed": True, "after_lock": steps}
         waiting = state.state == "waitinguser" or state.launcher_state == "waiting_human"
         self.task = task
 
@@ -481,6 +491,13 @@ class Launcher:
             s.signal = None
         self.update(put)
         self.log("task_resumed", card=record.card, task=task["id"], waiting=waiting)
+        if steps:
+            activation.finish(self.project, self.held_lease, record, task)
+        failure = activation.resume_worktree(self.project, record, worktree)
+        if failure is not None:
+            self.resume_state = "waiting_human"
+            self.hold_for_reconciliation(failure)
+            return
         if waiting and not self.new_input(record):
             self.resume_state = "waiting_human"
             self.waiting_saw_ready = True
@@ -488,6 +505,56 @@ class Launcher:
         self.resume_state = "working"
         self.writes = [Write("prompt", activation.task_prompt(record.stage))]
         self.prompt_sent = False
+
+    def hold_for_reconciliation(self, failure: activation.Failure) -> None:
+        """Workflow T§19.3: the held card cannot be resumed in this worktree (``needs_reconciliation``): the card gets
+        `Error` with the failure's comment and keeps its holder; the agent gets no prompt. The worktree is checked
+        again when a board member removes that `Error` (``reconcile_step``), never in a loop."""
+        task = self.held_task
+        self.reconcile = failure
+        self.reconcile_attempt += 1
+        self.writes = []
+        self.prompt_sent = False
+        self.log("resume_refused", card=task["card"], status=Status.NEEDS_RECONCILIATION.value, cause=failure.cause)
+        try:
+            labels.set_label(self.project, task["card"], self.project.cfg.labels["error"], failure.cause, self.store,
+                             comment=failure.comment,
+                             op_id=f"resume-{failure.cause}-{task['id']}-{self.reconcile_attempt}")
+        except KankanError as err:
+            self.log("label_failed", error=err.message)
+
+    def reconcile_step(self) -> bool:
+        """While the resume waits for the worktree: a stop exits keeping the card; every ``wait_poll_seconds``, once
+        the card has no `Error` any more, the worktree is checked again and the task's prompt queued when it passes."""
+        if self.stop_requested():
+            self.log("stop_honoured")
+            return True
+        now = clock.monotonic()
+        if now < self.next_reconcile_check:
+            return self.exit_now
+        self.next_reconcile_check = now + self.setting("wait_poll_seconds")
+        task = self.held_task
+        try:
+            card = self.project.board.card(task["card"], LIVE)
+        except KankanError as err:
+            self.log("board_check_failed", error=err.message)
+            return self.exit_now
+        if card is None or self.project.cfg.labels["error"] in card.label_ids:
+            return self.exit_now
+        value = self.project.refs.read(card_ref(task["card"]))
+        if value is None:
+            return self.exit_now
+        failure = activation.resume_worktree(self.project, cards.Record.from_blob(value.meta),
+                                             self.project.paths.worktree_root / self.instance)
+        if failure is not None:
+            self.hold_for_reconciliation(failure)
+            return self.exit_now
+        self.reconcile = None
+        self.log("resume_reconciled", card=task["card"])
+        self.writes = [Write("prompt", activation.task_prompt(task["phase"]))]
+        self.prompt_sent = False
+        self.set_state("working")
+        return self.exit_now
 
     def new_input(self, record: cards.Record) -> bool:
         """A board member's comment after the card's comment cursor, or a ticked approval item, arrived while the
@@ -583,6 +650,8 @@ class Launcher:
             self.board_check()
         if self.exit_now:
             return True
+        if self.reconcile is not None and self.task is not None:
+            return self.reconcile_step()
         if self.writes:
             return self.flush(cls)
         if self.state in ("working", "suspending"):
@@ -700,9 +769,9 @@ class Launcher:
                        pattern=cls.pattern, login_files=self.adapter.login_files)
         if self.state == "starting":
             self.start_deadline = None  # no failed start while logged out
-        else:
-            self.prev_state = self.state if self.state != "limited" else self.prev_state
-            self.set_state("logged_out")
+            self.close_status_period("replaced")
+        self.prev_state = self.state if self.state != "limited" else self.prev_state
+        self.set_state("logged_out")  # an agent that starts logged out too: the recovery restarts it (agents T§8)
         return cls
 
     def after_login(self) -> None:
@@ -712,20 +781,24 @@ class Launcher:
         self.ready_since = None
         self.inactivity_reported = False
         self.reset_delivery()
-        if self.task is not None:
+        if self.task is not None and self.prev_state != "starting" and self.reconcile is None:
+            # an agent that started logged out keeps the writes its start decided (resume_held)
             self.writes = [Write("prompt", activation.task_prompt(self.task["phase"]))]
             self.prompt_sent = False
             self.task["resumed"] = True
-        if self.adapter.login_restart and self.agent is not None:
+        if (self.adapter.login_restart or self.prev_state == "starting") and self.agent is not None:
+            # agents T§8: each launcher of the harness restarts its agent; one that never became ready always does
             agent = self.agent
             procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=instances.KILL_GRACE,
                                           keep=self.adapter.restart_keep, own=set())
             agent.poll()
-            self.resume_state = "working" if self.task is not None else None
+            if self.task is not None:
+                self.resume_state = "waiting_human" if self.reconcile is not None else self.resume_state \
+                    if self.prev_state == "starting" and self.resume_state else "working"
             self.set_state("starting")
             self.spawn_agent()
             return
-        self.set_state("working" if self.task is not None else "idle")
+        self.set_state("idle" if self.task is None else "waiting_human" if self.reconcile is not None else "working")
 
     # ------------------------------------------------------------------ idle: activation (agents T§6.4)
     def idle(self, cls: Classification) -> bool:
@@ -960,6 +1033,8 @@ class Launcher:
             self.log("task_lost", card=card_id)
             self.end_task(clear_prefix=False)
             return
+        if task.get("after_lock"):
+            activation.finish(self.project, self.held_lease, record, task)  # agents T§6.4: failed steps retried
         try:
             snapshot = self.project.board.snapshot(max_age(self.setting("wait_poll_seconds")))
             raw: Dict[str, Any] = {card_id: value}
@@ -991,7 +1066,14 @@ class Launcher:
         is not yet sent is given back; a ``waitinguser`` holder on a question card or with a clean worktree is
         released directly; otherwise the suspension request is sent (now or at the next ready screen)."""
         if self.unstarted():
-            self.give_back(reason)
+            self.give_back(reason)  # retried at the next board check when the record could not be released
+            return
+        if self.reconcile is not None:  # the agent never got this task: the card is released where it is
+            if activation.release_active(self.project, self.held_lease, self.held_task["card"], reason,
+                                         detach=False):
+                self.log("released_unresumed", reason=reason)
+                self.reconcile = None
+                self.end_task(clear_prefix=True)
             return
         if self.writes:  # the prompt was sent: the task counts as started, retries are cancelled
             self.writes.clear()
@@ -1013,14 +1095,21 @@ class Launcher:
             return True
         return False
 
-    def give_back(self, reason: str) -> None:
-        """The task's prompt was never sent: the card goes back unstarted (agents T§5.5)."""
+    def give_back(self, reason: str) -> bool:
+        """The task's prompt was never sent: the card goes back unstarted (agents T§5.5), its ``claim_order``
+        cleared like ``release_unsent`` (workflow T§12.1). False, keeping the task, when the record still names this
+        instance but could not be released (a dirty worktree, a lost transaction); a record that names another
+        holder ends the task here."""
         task = self.held_task
-        released = activation.release_active(self.project, self.held_lease, task["card"], reason)
+        released = activation.release_active(self.project, self.held_lease, task["card"], reason, unsent=True)
         self.log("released_unsent", card=task["card"], reason=reason, released=released)
+        if not released and activation.still_held(self.project, self.held_lease, task["card"]):
+            self.log("give_back_failed", card=task["card"], reason=reason)
+            return False
         self.writes.clear()
         self.reset_delivery()
         self.end_task(clear_prefix=released)
+        return True
 
     def suspend_pending(self) -> Optional[Dict[str, Any]]:
         pending = self.load().suspend_requested

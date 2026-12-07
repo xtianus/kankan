@@ -1,6 +1,7 @@
 """Usage limits (agents technical §5.8; AF§12 test 11), harness prompts (agents T§9; AF§12 test 13), inactivity
 (agents T§5.10) and Codex's prompts (AF§12 tests 15, 21, 22), in-process with a fake tmux and virtual time."""
 import dataclasses
+import json
 
 import pytest
 
@@ -55,6 +56,11 @@ def working(project, fake, launcher, title="Task", holder_type=CLAUDE):
     run_steps(launcher, 4)
     assert launcher.state == "working"
     return card
+
+
+def record_of(project, card_id):
+    value = project.refs.read(card_ref(card_id))
+    return None if value is None else Record.from_blob(value.meta)
 
 
 def label_names(fake, card_id):
@@ -169,9 +175,9 @@ def test_inactivity_timer_suspending_3x_and_logged_out_excluded(project, fake, l
 
 
 def test_codex_prompt_only_when_ready_and_new_ignored_still_prompts(project, fake, launchers):
-    """AF§12 tests 15, 21, 22: `/new` then the prompt, each only on a ready screen (never on the splash or while
-    working); the location dialog after `/new` is answered and the prompt follows; a `/new` Codex ignores (it stays
-    ready) still gets the prompt."""
+    """AF§12 test 21 (and the "only once ready" part of test 15): `/new` then the prompt, each only on a ready screen
+    (never on the splash or while working); the location dialog after `/new` is answered and the prompt follows; a
+    `/new` Codex ignores (it stays ready) still gets the prompt. Tests 15 and 22 proper follow."""
     project.cfg.agents = {"phases": {phase: [{"type": CODEX, "max": 2}]
                                      for phase in ("analysis", "impl", "review", "integration")}}
     save_config(project.paths, project.cfg)
@@ -210,3 +216,97 @@ def test_codex_prompt_only_when_ready_and_new_ignored_still_prompts(project, fak
     ignored.tmux.on_paste = lambda text: ignored.tmux.show("working") if text.startswith("Run") else None
     run_steps(ignored, 6)
     assert ignored.tmux.pastes == ["/new", "Run the current kankan task (kankan-implementation skill)."]
+
+
+def starting(launcher):
+    """The launcher just after it started its agent (a stand-in process): ``starting``, first write not settled."""
+    from types import SimpleNamespace
+    launcher.agent = SimpleNamespace(poll=lambda: None, pid=0)
+    launcher.fresh_agent = True
+    launcher.settled = False
+    launcher.set_state("starting")
+
+
+def test_restarted_codex_gets_the_prompt_alone_once_ready(project, fake, launchers):
+    """AF§12 test 15: a Codex instance restarted for a task it holds gets the task prompt only once its screen is
+    ready, and without `/new` (a fresh conversation)."""
+    codex = launchers("impl-codex-1", harness="codex", agent_type=CODEX, state=None)
+    codex.adapter = dataclasses.replace(codex.adapter, status=None)
+    card = fake.add_card(project.cfg.lists["impl"], "Restarted")
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", holder=codex.instance, holder_type=CODEX,
+                    assignment="e" * 16, held="active", session=codex.held_lease.session)
+    project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
+    codex.resume_held()
+    starting(codex)
+    assert codex.load().state == "working"
+    codex.tmux.show("splash")
+    codex.tmux.on_paste = lambda text: codex.tmux.show("working") if text.startswith("Run") else None
+    run_steps(codex, 4)
+    assert codex.tmux.pastes == []
+    codex.tmux.show("ready")
+    run_steps(codex, 6)
+    assert codex.tmux.pastes == ["Run the current kankan task (kankan-implementation skill)."]
+    assert codex.state == "working"
+
+
+def test_codex_trust_window_answered_then_first_prompt(project, fake, launchers):
+    """AF§12 test 22: a Codex instance started in a folder it is asked to trust answers the trust window (its worktree
+    is under kankan's root) and gets its first prompt once Codex is ready, alone and once."""
+    codex = launchers("impl-codex-1", harness="codex", agent_type=CODEX, state=None)
+    codex.adapter = dataclasses.replace(codex.adapter, status=None)
+    starting(codex)
+    card = fake.add_card(project.cfg.lists["impl"], "Trusted")
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", holder=codex.instance, holder_type=CODEX,
+                    assignment="f" * 16, held="assigned")
+    project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
+    codex.tmux.show("trust")
+    run_steps(codex, 3)
+    assert len(codex.tmux.keys) == 1 and codex.tmux.pastes == []
+    codex.tmux.show("ready")
+    codex.tmux.on_paste = lambda text: codex.tmux.show("working") if text.startswith("Run") else None
+    run_steps(codex, 8)
+    assert codex.tmux.pastes == ["Run the current kankan task (kankan-implementation skill)."]
+    assert len(codex.tmux.keys) == 1 and codex.state == "working"
+
+
+def confirm(launcher, state, tries=40):
+    """Steps until ``launcher.state`` is ``state``: the login check runs as a real process."""
+    import time
+    for _ in range(tries):
+        run_steps(launcher, 1)
+        if launcher.state == state:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_login_words_with_a_passing_check_are_no_logout(project, fake, launchers):
+    """The port of v1's test of the same name (agents T§8, F§11 test 11): a logged-out screen that Claude's login
+    check contradicts is no logout: the harness is not marked out, the instance keeps working and the other rules
+    apply (here the screen is read again without the login words)."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.adapter = dataclasses.replace(launcher.adapter, login_check_confirms=True, login_check=["true"])
+    launcher.tmux.show("logged_out")
+    assert not confirm(launcher, "logged_out")
+    assert login.out(project.paths) == [] and launcher.state == "working"
+    events = [json.loads(line)["event"] for line in (project.paths.kankan_dir / "log.jsonl").read_text().splitlines()]
+    assert "login_pattern_unconfirmed" in events
+    assert record_of(project, card["id"]).holder == launcher.instance
+
+
+def test_stop_while_logged_out_exits_at_once_keeping_the_card(project, fake, launchers):
+    """The port of v1's stop during the pause (agents T§7.6, §8): a stop request to a ``logged_out`` instance ends
+    its launcher at once; the card keeps its holder (``held=active``) and the instance state its task."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.adapter = dataclasses.replace(launcher.adapter, login_check_confirms=True, login_check=["false"],
+                                           login_restart=False)
+    launcher.tmux.show("logged_out")
+    assert confirm(launcher, "logged_out")
+    assert login.out(project.paths) == ["claude"]
+    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(state, "stop_requested", True))
+    assert run_steps(launcher, 1) is True
+    record = record_of(project, card["id"])
+    assert record.holder == launcher.instance and record.held == "active"
+    assert instancestate.load_state(project.paths, launcher.instance).task["card"] == card["id"]
