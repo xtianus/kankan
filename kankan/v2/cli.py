@@ -43,7 +43,7 @@ EXEMPT_COMMANDS = frozenset({"migrate", "doctor", "destroy", "status", "stop", "
 # The hidden ``dispatcher`` and ``supervisor`` check the board themselves at every cycle and stop with ``FATAL_EXIT``
 # and alert A1 on a board of another version (operations technical §3, agents technical §6.1): a refusal by the
 # frame would only make the supervisor restart them.
-SELF_CHECKING_COMMANDS = frozenset({"init", "dispatcher", "supervisor"})
+SELF_CHECKING_COMMANDS = frozenset({"init", "dispatcher", "supervisor", "launcher"})
 
 
 def _common() -> argparse.ArgumentParser:
@@ -87,6 +87,8 @@ def build_parser() -> argparse.ArgumentParser:
     adapter.add_argument("--harness", help=messages.ADAPTER_HARNESS_HELP)
     sub.add_parser("statusline", parents=[_common()])  # hidden: Claude Code's status line (agents technical §5.7)
     sub.add_parser("dispatcher", parents=[_common()])  # hidden: the dispatcher (agents technical §6.1)
+    launcher = sub.add_parser("launcher", parents=[_common()])  # hidden: an instance's launcher (agents technical §5)
+    launcher.add_argument("--instance", required=True)
     supervisor = sub.add_parser("supervisor", parents=[_common()])  # hidden: agents technical §5.1, §6.1
     supervisor.add_argument("--instance")
     supervisor.add_argument("--dispatcher", action="store_true")
@@ -215,7 +217,26 @@ def _cmd_supervisor(args: argparse.Namespace) -> CommandResult:
     raise SystemExit(supervisor.run(os.getcwd(), args.instance or None))
 
 
+def _cmd_launcher(args: argparse.Namespace) -> CommandResult:
+    """``kankan launcher --instance=<instance>``: runs until its instance stops; its exit code is the process's
+    (agents technical §5.1)."""
+    from kankan.v2 import launcher
+    raise SystemExit(launcher.main(args.instance))
+
+
+def _cmd_statusline(args: argparse.Namespace) -> CommandResult:
+    """``kankan statusline``: Claude Code's status line command (agents technical §5.7)."""
+    from kankan import statusline
+    try:
+        text = sys.stdin.read()
+    except Exception:  # noqa: BLE001 - the status line always exits 0
+        text = ""
+    raise SystemExit(statusline.main(text, os.getcwd()))
+
+
 COMMANDS["dispatcher"] = _cmd_dispatcher
+COMMANDS["launcher"] = _cmd_launcher
+COMMANDS["statusline"] = _cmd_statusline
 COMMANDS["supervisor"] = _cmd_supervisor
 
 

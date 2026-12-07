@@ -85,6 +85,9 @@ class InstanceState:
     harness_prompt: dict[str, Any] | None = None  # {seen_at, operation, choices} (§9)
     notes: Dict[str, str] = field(default_factory=dict)
     convergence_failures: Dict[str, int] = field(default_factory=dict)
+    # comments read for a `waitinguser` holder and not yet pasted: {card, task_id, text, status, cursor, newest}
+    # (workflow T§20.3); ``status`` ``sending`` while the paste may have reached the agent, never sent twice
+    pending_forward: dict[str, Any] | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "InstanceState":
@@ -109,6 +112,44 @@ class InstanceState:
 
     def reset_failures(self, card_id: str) -> None:
         self.convergence_failures.pop(card_id, None)
+
+
+SIGNALS = ("done", "released", "waiting", "continue")  # agents technical §5.3
+
+
+class Store:
+    """An instance's ``cards.ActorState`` written through to its state file: each label cause or convergence failure
+    it records is saved at once (under the state lock), like ``dispatcherstate.Store``."""
+
+    def __init__(self, paths: Paths, instance: str) -> None:
+        self.paths = paths
+        self.instance = instance
+
+    def record_cause(self, card_id: str, label_id: str, cause: str) -> None:
+        update_state(self.paths, self.instance, lambda state: state.record_cause(card_id, label_id, cause))
+
+    def cause(self, card_id: str, label_id: str) -> str | None:
+        return load_state(self.paths, self.instance).cause(card_id, label_id)
+
+    def forget_cause(self, card_id: str, label_id: str) -> None:
+        update_state(self.paths, self.instance, lambda state: state.forget_cause(card_id, label_id))
+
+    def count_failure(self, card_id: str) -> int:
+        return update_state(self.paths, self.instance, lambda state: state.count_failure(card_id))
+
+    def reset_failures(self, card_id: str) -> None:
+        if card_id in load_state(self.paths, self.instance).convergence_failures:
+            update_state(self.paths, self.instance, lambda state: state.reset_failures(card_id))
+
+
+def write_signal(paths: Paths, instance: str, task_id: str, kind: str,
+                 payload: Optional[dict[str, Any]] = None) -> None:
+    """An agent command's outcome for the launcher (agents technical §5.3): ``kind`` is one of ``SIGNALS``; the
+    launcher takes it only while ``task_id`` is its current task's."""
+    if kind not in SIGNALS:
+        raise ValueError(f"unknown signal {kind!r}")
+    update_state(paths, instance, lambda state: setattr(state, "signal",
+                                                        {"task_id": task_id, "kind": kind, "payload": payload or {}}))
 
 
 def instances_dir(paths: Paths) -> Path:

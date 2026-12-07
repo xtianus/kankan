@@ -131,6 +131,7 @@ Created by the launcher at the instance's first start (`git worktree add --detac
 | `signal` | the last agent signal `{task_id, kind, payload}` |
 | `label_causes`, `comment_cursor`, `verifications`, `main_moved_count`, `block_journal`, `policy_seen`, `synced_with` | reused or as described in [workflow T](workflow_spec_technical.md) |
 | `stop_requested`, `suspend_requested`, `delivery`, `task_activity`, `turn_ended_at`, `status_last`, `status_silent`, `status_period`, `screen_blocked`, `prompt_cache`, `prefix_written`, `harness_prompt`, `notes` | [§5](#5-the-launcher) |
+| `pending_forward` | the card's comments read for a `waitinguser` holder and not yet pasted (`card`, `task_id`, `text`, `status` `queued` or `sending`, `cursor`, `newest`); a forward found `sending` at a launcher's start is dropped, never sent twice ([workflow T§20.3](workflow_spec_technical.md#203-forwarding-comments)) |
 
 ## 5. The launcher
 

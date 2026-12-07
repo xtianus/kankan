@@ -1,0 +1,1210 @@
+"""The launcher of one agent instance (agents technical §5), the version 0.2 copy of ``kankan.launcher``.
+
+``kankan launcher --instance <instance>`` runs under the instance's supervisor in its tmux pane: it occupies the
+instance's lease, renames the session, starts the agent with the instance type's model and effort, and then runs one
+step every ``SCREEN_POLL``: the lease check, the code check, the screen's classification, delivery confirmation, known
+dialogs and the trust window, usage limits, the card's checks every ``wait_poll_seconds`` and the handler of its
+launcher state. An idle instance activates the assignment the dispatcher reserved for it (``activation``), from its
+``assignment_hint`` or by listing the records; a working one watches its agent's signals, suspension requests,
+harness prompts and inactivity; a ``waitinguser`` one forwards the card's new comments and approval ticks
+(``forward``).
+
+Removed from version 1: seats, the Q&A pool, model checks and pair restarts, the project-wide login pause, the
+launcher's own claims (``workflow.tick``) and its idle self-exit (the dispatcher manages idle instances)."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import signal
+import subprocess
+import time
+from collections import deque
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Dict, List, NoReturn, Optional, Set
+
+from kankan import build, clock, procutil
+from kankan.agentstatus import Event, OscChannel, match
+from kankan.boardreader import LIVE, max_age
+from kankan.config import atomic_write_json
+from kankan.errors import KankanError, Status
+from kankan.refstore import card_ref
+from kankan.tmux import Tmux
+from kankan.v2 import (activation, alerts, boardsettings, cards, instances, labels, messages, prefix, promptcache,
+                       tmux_names)
+from kankan.v2.adapters import Adapter, Classification, classify, clean, harness_excerpt, load_adapter, \
+    parse_resume, start_command
+from kankan.v2.instancestate import DeliveryState, InstanceState, StatusLast, Store, load_state, update_state
+from kankan.v2.model_catalog import parse_type
+from kankan.v2.project import Project
+
+
+def _screen_poll() -> float:
+    """Seconds between two steps: 1 s; tests shorten it with ``KANKAN_SCREEN_POLL`` (0.05 to 1)."""
+    try:
+        value = float(os.environ.get("KANKAN_SCREEN_POLL", ""))
+    except ValueError:
+        return 1.0
+    return value if 0.05 <= value <= 1.0 else 1.0
+
+
+SCREEN_POLL = _screen_poll()
+FATAL_EXIT = 3  # configuration problems: the supervisor does not restart the launcher (agents T§5.1)
+LIMIT_STOP_REPORT_SECONDS = 1800  # agents T§5.8: a stop request pending this long in `limited` is reported
+CONFIRM_SECONDS = 15.0  # agents T§5.5, for a harness without a status channel
+CLOSING_SECONDS = 60.0
+# agents T§5.3: the derived state of each launcher state (``starting`` depends on the task)
+DERIVED = {"idle": "idle", "working": "working", "suspending": "working", "closing": "working",
+           "waiting_human": "waitinguser", "limited": "stalled", "logged_out": "stalled"}
+
+
+def _wall() -> float:
+    return time.time()
+
+
+def _supervisor_pid() -> Optional[int]:
+    """The parent, only if it is the kankan supervisor (never record e.g. the user's shell)."""
+    parent = os.getppid()
+    return parent if os.environ.get(instances.SUPERVISOR_ENV) == str(parent) else None
+
+
+@dataclass(frozen=True)
+class AwaitingWrite:
+    kind: str  # new_conversation, prompt
+    sent_at: float  # monotonic
+    wall_at: float
+
+
+@dataclass
+class Write:
+    kind: str  # new_conversation, prompt
+    text: str
+
+
+class Launcher:
+    """One instance's launcher. ``tmux`` may be a fake in tests, ``pane`` None outside tmux."""
+
+    def __init__(self, project: Project, tmux: Tmux, instance: str, adapter: Optional[Adapter] = None) -> None:
+        self.project = project
+        self.tmux = tmux
+        self.instance = instance
+        self.harness = instances.parse_name(instance)[1]
+        self.adapter: Adapter = adapter or load_adapter(project.main_checkout, self.harness)
+        self.lease: Optional[instances.Lease] = None
+        self.store = Store(project.paths, instance)
+        self.agent: Optional[subprocess.Popen[bytes]] = None
+        self.pane: Optional[str] = os.environ.get("TMUX_PANE")
+        self.session: Optional[str] = None
+        self.state = "starting"
+        self.prev_state: Optional[str] = None
+        self.task: Optional[Dict[str, Any]] = None
+        self.writes: List[Write] = []
+        self.prompt_sent = False
+        self.fresh_agent = False
+        self.awaiting: Optional[AwaitingWrite] = None
+        self.delivery: Optional[DeliveryState] = None
+        self.delivery_failures = 0
+        self.next_flush = 0.0
+        self.settle_ready: Optional[float] = None
+        self.settled = False
+        self.status_channel: Optional[OscChannel] = None
+        self.status_silent = False
+        self.status_listening = False
+        self.status_events: deque[Event] = deque(maxlen=256)
+        self.status_ready_since: Optional[float] = None
+        self.start_deadline: Optional[float] = None
+        self.ready_since: Optional[float] = None
+        self.last_cls = "unknown"
+        self.inactivity_reported = False
+        self.waiting_saw_ready = False
+        self.closing_since = 0.0
+        self.known_answered: Optional[str] = None
+        self.trust_warned = False
+        self.harness_episode: Optional[Dict[str, Any]] = None
+        self.resume_label: Optional[str] = None
+        self.resume_window: Optional[str] = None
+        self.limit_stop_since: Optional[float] = None
+        self.limit_stop_reported = False
+        self.next_board_check = 0.0
+        self.next_scan = 0.0
+        self.next_lease_check = 0.0
+        self.next_comment_poll = 0.0
+        self.last_screen = ""
+        self.last_write_at: Optional[float] = None  # wall time of kankan's last write (agents T§5.9)
+        self.last_write_text = ""
+        self.exit_now = False
+        self.stop_error: Optional[str] = None
+        self.code_identity: Dict[str, Any] = build.identity()
+        self.next_code_check = 0.0
+        self.code_reported: Set[tuple[str, str]] = set()
+        self.unsafe = False
+
+    # ------------------------------------------------------------------ helpers
+    @property
+    def held_lease(self) -> instances.Lease:
+        if self.lease is None:
+            raise KankanError(Status.INTERNAL_ERROR, "the launcher holds no lease")
+        return self.lease
+
+    @property
+    def held_task(self) -> Dict[str, Any]:
+        if self.task is None:
+            raise KankanError(Status.INTERNAL_ERROR, "the launcher has no task")
+        return self.task
+
+    def setting(self, key: str) -> Any:
+        return self.project.settings.get(key)
+
+    def log(self, event: str, /, **fields: Any) -> None:
+        self.project.log(event, instance=self.instance, **fields)
+
+    def load(self) -> InstanceState:
+        return load_state(self.project.paths, self.instance)
+
+    def update(self, fn: Callable[[InstanceState], Any]) -> Any:
+        return update_state(self.project.paths, self.instance, fn)
+
+    def derived(self, state: Optional[str] = None) -> str:
+        state = state or self.state
+        if state == "starting":
+            return "working" if self.task else "idle"
+        return DERIVED.get(state, "idle")
+
+    def set_state(self, state: str) -> None:
+        old = self.derived()
+        if state != self.state:
+            self.log("launcher_state", old=self.state, new=state)
+        self.state = state
+        derived = self.derived()
+
+        def put(s: InstanceState) -> None:
+            s.launcher_state, s.state = state, derived
+            if state == "idle" and not s.notes.get("idle_since"):
+                s.notes["idle_since"] = clock.iso(clock.now())
+            elif state != "idle":
+                s.notes.pop("idle_since", None)
+        self.update(put)
+        if derived != old and self.task is not None:
+            self.refresh_prefix()
+
+    def screen(self) -> Classification:
+        text = self.tmux.capture(self.pane) if self.pane is not None else ""
+        self.last_screen = text or ""
+        return classify(self.adapter, self.last_screen, self.setting("tail_lines"), clock.now())
+
+    def quiet(self) -> bool:
+        """No attached client typed during the last ``write_quiet_seconds`` (operations F§10 test 20)."""
+        if not self.session:
+            return True
+        activity = self.tmux.client_activity(self.session)
+        return activity is None or _wall() - activity >= self.setting("write_quiet_seconds")
+
+    def can_write(self, cls: Classification, queue: bool = False) -> bool:
+        """A write is allowed on a ready screen (or a queued one while working, when the adapter allows it), with no
+        user typing; the first write after a start waits ``ready_settle_seconds`` of uninterrupted ready screen when
+        the harness has no status channel (agents T§5.5)."""
+        ready = cls.state == "ready" or (queue and self.adapter.queue_while_working and cls.state == "working")
+        if not self.settled:
+            if cls.state != "ready":
+                self.settle_ready = None
+                return False
+            now = clock.monotonic()
+            self.settle_ready = self.settle_ready if self.settle_ready is not None else now
+            if now - self.settle_ready < self.setting("ready_settle_seconds"):
+                return False
+            self.settled = True
+        return ready and self.quiet()
+
+    def paste(self, text: str) -> None:
+        self.tmux.paste(self.pane, text, self.adapter.submit_key)
+        self.fresh_agent = False
+        self.last_write_at, self.last_write_text = _wall(), text
+        self.log("pane_write", text=text[:200])
+
+    def stop_requested(self) -> bool:
+        return bool(self.load().stop_requested)
+
+    # ------------------------------------------------------------------ startup
+    def start(self) -> None:
+        """Occupy the lease, rename the session, prepare the worktree, start the agent (agents T§6.5)."""
+        procutil.set_child_subreaper()
+        self.lease = instances.occupy(self.project, self.instance, {"supervisor": _supervisor_pid()})
+        previous = self.load()
+
+        def reset(state: InstanceState) -> None:
+            state.status_period = None
+            state.status_silent = False
+            state.delivery = None
+            state.screen_blocked = None
+            state.harness_prompt = None
+            if state.pending_forward and state.pending_forward.get("status") == "sending":
+                state.pending_forward = None  # it may have reached the agent: never sent twice
+        self.update(reset)
+        if previous.status_period and previous.status_period.get("pid") != os.getpid() and self.pane:
+            if _wall() < previous.status_period["hard_deadline"] and self.tmux.pane_pipe(self.pane):
+                self.tmux.pipe_close(self.pane)
+        self.set_state("starting")
+        if self.pane is not None:
+            current = self.tmux.run(["display-message", "-p", "-t", self.pane, "#{session_name}"]).stdout.strip()
+            wanted = tmux_names.session_name(self.project.settings, self.project.paths.project, self.instance)
+            if current != wanted:
+                tmux_names.check_name_free(self.tmux, wanted, self.project.paths.repo)
+                self.tmux.rename_session(current, wanted)
+            self.session = wanted
+            self.tmux.set_option(wanted, "@kankan_repo", str(self.project.paths.repo))
+        worktree = instances.ensure_worktree(self.project, self.instance)
+        instances.write_agent_file(self.project, self.instance, self.held_lease.session, worktree)
+        instances.write_proc(self.project, self.instance, pane=self.pane, tmux_session=self.session,
+                             identity=self.code_identity)
+        self.resume_held()
+        self.spawn_agent()
+
+    def agent_command(self) -> List[str]:
+        agent_type = parse_type(self.held_lease.type, boardsettings.adapters_for(self.project))
+        command = start_command(self.adapter, agent_type.model, agent_type.effort)
+        if self.adapter.prompt_cache.get("reporter") == "claude_status_line":
+            command += ["--settings", '{"statusLine": {"type": "command", "command": "kankan statusline"}}']
+        return command
+
+    def spawn_agent(self) -> None:
+        worktree = self.project.paths.worktree_root / self.instance
+        env = dict(os.environ)
+        env.update(KANKAN_INSTANCE=self.instance, KANKAN_SESSION=self.held_lease.session,
+                   KANKAN_PROJECT=self.project.paths.project)
+        env["PATH"] = instances.agent_path(self.project.paths, env.get("PATH"))
+        env.pop(instances.SUPERVISOR_ENV, None)
+        launcher_pid = os.getpid()
+
+        def child_setup() -> None:
+            procutil.set_pdeathsig(signal.SIGKILL)
+            if os.getppid() != launcher_pid:
+                os._exit(1)
+            for sig in (signal.SIGINT, signal.SIGTSTP, signal.SIGQUIT):
+                signal.signal(sig, signal.SIG_DFL)
+
+        command = self.agent_command()
+        self.status_silent = False
+        self.settled = self.adapter.status is not None  # a status channel gates the first write instead
+        self.settle_ready = None
+        self.fresh_agent = True
+        self.update(lambda state: setattr(state, "status_silent", False))
+        listening = self.open_status_period("start", self.adapter.start_timeout_seconds + 10)
+        self.agent = subprocess.Popen(command, cwd=str(worktree), env=env, preexec_fn=child_setup)
+        if listening and self.status_channel is not None:
+            self.status_channel.start_reader()
+        self.start_deadline = clock.monotonic() + self.adapter.start_timeout_seconds
+        instances.write_proc(self.project, self.instance, agent=self.agent.pid)
+        self.log("agent_started", pid=self.agent.pid, command=command)
+
+    def startup_step(self, cls: Classification) -> None:
+        if self.agent is not None and self.agent.poll() is not None:
+            self.failed_start("the agent exited before it was ready")
+        if self.status_gate(cls):
+            self.agent_ready()
+            return
+        if self.start_deadline is not None and clock.monotonic() >= self.start_deadline:
+            self.close_status_period("deadline")
+            self.failed_start("it was not ready before its startup deadline", screen=True)
+
+    def agent_ready(self) -> None:
+        self.log("agent_ready")
+        state = self.load()
+        for card_id, causes in list(state.label_causes.items()):
+            if (causes.get(self.project.cfg.labels["error"]) or {}).get("cause") == "startup":
+                try:
+                    labels.clear_label(self.project, card_id, self.project.cfg.labels["error"], "startup", self.store)
+                except KankanError as err:
+                    self.log("label_failed", error=err.message)
+        if self.task is not None:
+            self.set_state(self.resume_state or "working")
+        else:
+            self.set_state("idle")
+        self.resume_state = None
+
+    resume_state: Optional[str] = None
+
+    def failed_start(self, reason: str, screen: bool = False) -> NoReturn:
+        """The agent did not start: the held card (if any) gets `Error` (cause ``startup``) with the screen's last
+        lines when the start timed out; the launcher fails (the supervisor restarts it)."""
+        self.close_status_period("failed")
+        text = messages.START_FAILED.format(instance=self.instance, reason=reason)
+        if screen:
+            lines = [line.replace("`", "'") for line in clean(self.last_screen).splitlines() if line.strip()]
+            text = messages.START_FAILED_SCREEN.format(text=text, excerpt="\n".join(lines[-15:]))
+            self.log("start_screen", lines=lines[-15:])
+        if self.task is not None:
+            try:
+                labels.set_label(self.project, self.task["card"], self.project.cfg.labels["error"], "startup",
+                                 self.store, comment=text, op_id=f"startup-{self.task['id']}")
+            except KankanError as err:
+                self.log("label_failed", error=err.message)
+        raise KankanError(Status.NEEDS_ACTION, text)
+
+    # ------------------------------------------------------------------ status channel (agents T§5.5)
+    def open_status_period(self, reason: str, duration: float) -> bool:
+        config = self.adapter.status
+        if config is None or self.status_silent or self.pane is None:
+            return False
+        self.close_status_period("replaced")
+        if self.status_channel is None:
+            path = self.project.paths.kankan_dir / "instances" / f"{self.instance}.status.fifo"
+            self.status_channel = OscChannel(config, self.tmux, self.pane, path)
+        now = _wall()
+        if not self.status_channel.listen(reason, clock.monotonic() + duration):
+            if self.status_channel.pipe_error:
+                self.log("status_pipe_failed", error=self.status_channel.pipe_error)
+            return False
+        self.status_listening = True
+        self.status_events.clear()
+        self.status_ready_since = None
+        self.update(lambda state: setattr(state, "status_period",
+                                          {"pid": os.getpid(), "started": now, "hard_deadline": now + duration}))
+        self.log("status_period_opened", reason=reason)
+        return True
+
+    def read_status_events(self) -> None:
+        channel = self.status_channel
+        if channel is None:
+            return
+        events = channel.events()
+        self.status_events.extend(events)
+        if events:
+            last = events[-1]
+            record: StatusLast = {"status": last.status, "value": last.value,
+                                  "at": _wall() + last.at - clock.monotonic()}
+            self.update(lambda state: setattr(state, "status_last", record))
+            if last.status == "ready" and self.state in ("working", "suspending"):
+                self.update(lambda state: setattr(state, "turn_ended_at", record["at"]))
+        unknown = channel.unknown_values()
+        if unknown:
+            self.log("status_value_unknown", value=unknown[0])
+            self.mark_status_silent()
+
+    def mark_status_silent(self) -> None:
+        if not self.status_silent:
+            self.status_silent = True
+            self.update(lambda state: setattr(state, "status_silent", True))
+            self.log("status_channel_silent")
+
+    def close_status_period(self, reason: str) -> None:
+        channel = self.status_channel
+        if channel is None or not self.status_listening:
+            return
+        channel.stop()
+        self.read_status_events()
+        self.status_listening = False
+        self.update(lambda state: setattr(state, "status_period", None))
+        self.log("status_period_closed", reason=reason)
+
+    def status_gate(self, cls: Classification) -> bool:
+        """Before the first write after a start: a ready screen, and with a status channel a ready statement held
+        for ``settle_seconds`` (a silent channel falls back to the screen)."""
+        channel = self.status_channel
+        if channel is None or not self.status_listening:
+            return cls.state == "ready"
+        config = channel.config
+        self.read_status_events()
+        if self.status_silent:
+            self.close_status_period("ready" if cls.state == "ready" else "replaced")
+            return cls.state == "ready"
+        now = clock.monotonic()
+        if cls.state != "ready":
+            self.status_ready_since = None
+            return False
+        self.status_ready_since = now if self.status_ready_since is None else self.status_ready_since
+        last = self.status_events[-1] if self.status_events else None
+        if last is None and now - self.status_ready_since >= config.silent_seconds:
+            self.mark_status_silent()
+        if not self.status_silent and not (last is not None and last.status == "ready"
+                                           and now - last.at >= config.settle_seconds):
+            return False
+        self.close_status_period("ready")
+        return True
+
+    # ------------------------------------------------------------------ resuming a held card (workflow T§19.3)
+    def resume_held(self) -> None:
+        """At start: the task of a card this instance holds ``active`` resumes (its record's session was rotated by
+        ``occupy``), with the task ID's restart counter increased; a ``waitinguser`` task without new input goes back
+        to waiting without a prompt. A task in the state whose record no longer names this instance is dropped."""
+        state = self.load()
+        held = activation.assigned_to(self.project, self.instance, ("active",))
+        previous = state.task or {}
+        if not held:
+            if state.task is not None:
+                self.update(lambda s: setattr(s, "task", None))
+                self.log("task_dropped", task=previous.get("id"))
+            return
+        record = held[0]
+        restarts = 0
+        if previous.get("assignment") == record.assignment:
+            try:
+                restarts = int(str(previous.get("id", "")).rsplit("-", 1)[1]) + 1
+            except (IndexError, ValueError):
+                restarts = 1
+        worktree = self.project.paths.worktree_root / self.instance
+        task = {**previous, "id": activation.task_id(record.assignment or "", restarts), "card": record.card,
+                "short": record.short, "phase": record.stage, "kind": record.kind, "assignment": record.assignment,
+                "branch": record.branch, "worktree": str(worktree), "type": record.holder_type, "resumed": True}
+        waiting = state.state == "waitinguser" or state.launcher_state == "waiting_human"
+        self.task = task
+
+        def put(s: InstanceState) -> None:
+            s.task = task
+            s.signal = None
+        self.update(put)
+        self.log("task_resumed", card=record.card, task=task["id"], waiting=waiting)
+        if waiting and not self.new_input(record):
+            self.resume_state = "waiting_human"
+            self.waiting_saw_ready = True
+            return
+        self.resume_state = "working"
+        self.writes = [Write("prompt", activation.task_prompt(record.stage))]
+        self.prompt_sent = False
+
+    def new_input(self, record: cards.Record) -> bool:
+        """A board member's comment after the card's comment cursor, or a ticked approval item, arrived while the
+        launcher was away (workflow T§19.3)."""
+        from kankan.v2 import forward
+        return forward.has_new_input(self, record)
+
+    # ------------------------------------------------------------------ main loop
+    def run(self) -> int:
+        try:
+            self.start()
+            while True:
+                if self.agent is not None and self.agent.poll() is not None and self.state != "starting":
+                    self.log("agent_exited", code=self.agent.returncode)
+                    return 0
+                if self.step():
+                    return 0
+                clock.sleep(SCREEN_POLL)
+        finally:
+            self.shutdown()
+
+    def shutdown(self) -> None:
+        if self.status_channel is not None:
+            try:
+                self.close_status_period("replaced")
+                self.status_channel.close()
+            except (OSError, KankanError) as err:
+                self.log("status_pipe_failed", error=str(err))
+        if self.lease is None:
+            return
+        pid = self.agent.pid if self.agent is not None else 0
+        started = procutil.start_time(pid) if pid else 0
+        survivors = procutil.terminate_agent_tree(pid, started, grace=instances.KILL_GRACE,
+                                                  keep=self.adapter.restart_keep, own=set())
+        if self.agent is not None:
+            self.agent.poll()
+        sid = os.getsid(0)
+        if sid == instances.pane_sid():
+            survivors += procutil.terminate_session(sid, {os.getpid(), os.getppid()}, grace=instances.KILL_GRACE)
+        if survivors:
+            self.log("agent_leftovers", pids=survivors)
+            data = instances.read_proc(self.project, self.instance) or {}
+            data["unavailable"] = [{"pid": pid, "start": start} for pid in set(survivors)
+                                   if (start := procutil.start_time(pid)) is not None]
+            atomic_write_json(instances.proc_path(self.project.paths, self.instance), data)
+        try:
+            self.update(lambda state: setattr(state, "launcher_state", "stopped"))
+        except Exception:  # noqa: BLE001 - shutdown must release the lease
+            pass
+        instances.release(self.project, self.held_lease)
+        self.lease = None
+
+    def step(self) -> bool:
+        """One pass (agents T§5.2): True when the launcher must exit."""
+        if self.exit_now:
+            return True
+        if self.lease_revoked():
+            return True
+        self.check_code()
+        cls = self.screen() if self.agent is not None or self.state != "starting" else Classification("unknown")
+        self.check_delivery(cls)
+        dialog = self.answer_dialogs(cls)
+        if self.state == "starting":
+            if self.stop_requested() and self.task is None:
+                return True
+            self.startup_step(cls)
+            return self.exit_now
+        if dialog:
+            return False
+        self.track_turn(cls)
+        self.track_limit(cls)
+        if self.state == "limited":
+            stopping = self.stop_requested()
+            self.report_limit_stop(stopping)
+            if self.task is not None:
+                self.board_check()
+            return stopping and self.task is None
+        if self.state == "idle":
+            return self.idle(cls)
+        if self.task is not None:
+            self.board_check()
+        if self.exit_now:
+            return True
+        if self.writes:
+            return self.flush(cls)
+        if self.state in ("working", "suspending"):
+            self.working(cls)
+        elif self.state == "waiting_human":
+            from kankan.v2 import forward
+            forward.step(self, cls)
+        elif self.state == "closing":
+            self.closing(cls)
+        return self.exit_now
+
+    def lease_revoked(self) -> bool:
+        """Every poll interval: the instance ref still names this session (agents T§5.2 step 2)."""
+        now = clock.monotonic()
+        if now < self.next_lease_check:
+            return False
+        self.next_lease_check = now + self.setting("poll_seconds")
+        try:
+            instances.verify_owner(self.project, self.instance, self.held_lease.session)
+        except KankanError:
+            self.log("lease_revoked")
+            return True
+        return False
+
+    def check_code(self) -> None:
+        """Agents T§11: the version check (``codecheck``), at most every poll interval."""
+        from kankan.v2 import codecheck
+        codecheck.step(self)
+
+    def trust_allowed(self) -> bool:
+        worktree = os.path.realpath(self.project.paths.worktree_root / self.instance)
+        root = os.path.realpath(self.project.paths.worktree_root)
+        return worktree.startswith(root + os.sep)
+
+    def answer_dialogs(self, cls: Classification) -> bool:
+        """Known dialogs are answered with their keys once per appearance (Codex's model retirement notice: "Use
+        existing model", logged with its text); the trust window only under ``worktree_root`` (agents T§5.9)."""
+        if cls.state == "trust":
+            if not self.trust_allowed():
+                if not self.trust_warned:
+                    self.log("trust_not_answered", worktree=str(self.project.paths.worktree_root / self.instance))
+                    self.trust_warned = True
+                return True
+            if self.quiet() and self.known_answered != "trust":
+                self.tmux.send_keys(self.pane, cls.answer or [])
+                self.known_answered = "trust"
+                self.log("trust_answered")
+            return True
+        if cls.state == "known":
+            if self.quiet() and self.known_answered != cls.pattern:
+                self.tmux.send_keys(self.pane, cls.answer or [])
+                self.known_answered = cls.pattern
+                lines = [line for line in clean(self.last_screen).splitlines() if line.strip()]
+                self.log("dialog_answered", dialog=cls.pattern, keys=cls.answer, text=lines[-15:])
+            return True
+        self.known_answered = None
+        return False
+
+    # ------------------------------------------------------------------ idle: activation (agents T§6.4)
+    def idle(self, cls: Classification) -> bool:
+        if self.stop_requested():
+            self.log("stop_honoured")
+            return True
+        hint = self.load().assignment_hint
+        now = clock.monotonic()
+        candidates: List[tuple[str, str]] = []
+        if hint:
+            candidates.append((str(hint.get("card")), str(hint.get("assignment"))))
+        if now >= self.next_scan:
+            self.next_scan = now + self.setting("wait_poll_seconds")
+            candidates += [(record.card, record.assignment or "")
+                           for record in activation.assigned_to(self.project, self.instance)]
+        for card_id, assignment in candidates:
+            if self.try_activate(card_id, assignment):
+                break
+        if hint:
+            self.update(lambda state: setattr(state, "assignment_hint", None)
+                        if state.assignment_hint == hint else None)
+        if self.task is not None:
+            return self.flush(cls)
+        return False
+
+    def try_activate(self, card_id: str, assignment: str) -> bool:
+        try:
+            done = activation.activate(self.project, self.held_lease, card_id, assignment, self.store)
+        except KankanError as err:
+            self.log("activation_failed", card=card_id, status=err.status.value, error=err.message)
+            if err.status == Status.CONFIG_ERROR:
+                self.stop_error = err.message
+                self.exit_now = True
+            return False
+        if done is None:
+            return False
+        self.begin_task(done.task)
+        return True
+
+    def begin_task(self, task: Dict[str, Any]) -> None:
+        self.task = task
+        self.ready_since = None
+        self.inactivity_reported = False
+        self.harness_episode = None
+        self.delivery_failures = 0
+        self.prompt_sent = False
+        self.reset_delivery()
+        prompt = Write("prompt", activation.task_prompt(task["phase"]))
+        self.writes = [prompt] if self.fresh_agent else [Write("new_conversation", self.adapter.new_conversation),
+                                                         prompt]
+        self.set_state("working")
+        self.refresh_prefix()
+
+    # ------------------------------------------------------------------ writes and confirmed delivery (agents T§5.5)
+    def flush(self, cls: Classification) -> bool:
+        """Send the pending writes, each on a ready screen, confirming the prompt. A stop before the prompt gives the
+        card back unstarted; once the prompt is sent the task counts as started."""
+        if not self.writes:
+            return self.exit_now
+        if self.stop_requested() and self.unstarted():
+            self.give_back("stop")
+            self.log("stop_honoured")
+            return True
+        if self.awaiting is not None or (self.delivery and self.delivery["failed"]):
+            return self.exit_now
+        if not self.can_write(cls) or clock.monotonic() < self.next_flush:
+            return self.exit_now
+        write = self.writes[0]
+        config = self.adapter.status
+        channel_confirms = config is not None and bool(config.confirm.get(write.kind))
+        if write.kind == "prompt" or channel_confirms:
+            if channel_confirms and config is not None:
+                if self.open_status_period("confirmation", config.confirm_seconds + 10) \
+                        and self.status_channel is not None:
+                    self.status_channel.start_reader()
+            attempt = self.delivery["attempt"] if self.delivery else 1
+            wall_at = _wall()
+            self.save_delivery({"kind": write.kind, "attempt": attempt, "n": self.delivery_failures, "failed": False,
+                                "label_set": False, "text": write.text, "sent_at": wall_at})
+            self.awaiting = AwaitingWrite(write.kind, clock.monotonic(), wall_at)
+        if write.kind == "prompt":
+            self.prompt_sent = True
+        self.paste(write.text)
+        if self.awaiting is None:
+            self.writes.pop(0)
+            self.next_flush = clock.monotonic() + 1.0
+        return self.exit_now
+
+    def unstarted(self) -> bool:
+        """The task's prompt is still to be sent for the first time: the card can go back unstarted."""
+        return not self.prompt_sent and not (self.task or {}).get("resumed") \
+            and any(write.kind == "prompt" for write in self.writes)
+
+    def save_delivery(self, delivery: Optional[DeliveryState]) -> None:
+        self.delivery = delivery
+        self.update(lambda state: setattr(state, "delivery", delivery))
+
+    def reset_delivery(self, reason: str = "replaced") -> None:
+        self.close_status_period(reason)
+        self.awaiting = None
+        if self.delivery is not None:
+            self.save_delivery(None)
+
+    def activity_since(self, sent_at: float) -> bool:
+        """The agent ran an agent command for the task since ``sent_at`` (``task_activity`` or a signal)."""
+        if not self.task:
+            return False
+        state = self.load()
+        activity, sig = state.task_activity, state.signal
+        return bool((activity and activity["task_id"] == self.task["id"] and activity["at"] >= sent_at)
+                    or (sig and sig.get("task_id") == self.task["id"]))
+
+    def confirm_seconds(self) -> float:
+        return self.adapter.status.confirm_seconds if self.adapter.status is not None else CONFIRM_SECONDS
+
+    def check_delivery(self, cls: Classification) -> None:
+        if self.delivery is None:
+            return
+        if self.delivery["failed"]:
+            if cls.state == "working":
+                self.recover_delivery()
+            return
+        awaiting = self.awaiting
+        if awaiting is None:
+            return
+        self.read_status_events()
+        kind = awaiting.kind
+        deadline = awaiting.sent_at + self.confirm_seconds()
+        config = self.adapter.status
+
+        def timely_match() -> bool:
+            sequence = config.confirm.get(kind) if config is not None else None
+            return bool(sequence) and match(sequence or [], (e for e in self.status_events if e.at <= deadline),
+                                            awaiting.sent_at)
+        if timely_match() or (kind == "prompt" and cls.state == "working") or self.activity_since(awaiting.wall_at):
+            self.complete_write("confirmed")
+        elif clock.monotonic() >= deadline:
+            self.close_status_period("timeout")
+            self.awaiting = None
+            attempt = self.delivery["attempt"]
+            self.log("write_unconfirmed", kind=kind, attempt=attempt, card=(self.task or {}).get("card"))
+            if attempt == 1:
+                self.save_delivery({"kind": kind, "attempt": 2, "n": self.delivery_failures, "failed": False,
+                                    "label_set": False})
+            else:
+                self.report_delivery_failure(kind)
+
+    def complete_write(self, reason: str) -> None:
+        self.close_status_period(reason)
+        self.awaiting = None
+        write = self.writes.pop(0) if self.writes else None
+        if self.delivery is not None:
+            self.save_delivery(None)
+        if write is not None and write.kind == "prompt":
+            self.log("prompt_delivered", card=(self.task or {}).get("card"))
+            if self.task and self.delivery_failures:
+                self.clear_card_label("error", "delivery")
+            self.ready_since = None
+            if self.state != "suspending":
+                self.set_state("working")
+
+    def report_delivery_failure(self, kind: str) -> None:
+        task = self.held_task
+        self.delivery_failures += 1
+        failed: DeliveryState = {"kind": kind, "attempt": 2, "n": self.delivery_failures, "failed": True,
+                                 "label_set": False}
+        self.save_delivery(failed)
+        self.log("delivery_failed", kind=kind, card=task["card"])
+        what = messages.DELIVERY_WHAT_PROMPT if kind == "prompt" else \
+            messages.DELIVERY_WHAT_NEW.format(command=self.adapter.new_conversation)
+        lines = [line.replace("`", "'") for line in clean(self.last_screen).splitlines() if line.strip()]
+        text = messages.DELIVERY_FAILED.format(instance=self.instance, what=what, excerpt="\n".join(lines[-15:]),
+                                               session=self.session, prompt=activation.task_prompt(task["phase"]))
+        try:
+            labels.set_label(self.project, task["card"], self.project.cfg.labels["error"], "delivery", self.store,
+                             comment=text, op_id=f"delivery-{task['id']}-{self.delivery_failures}")
+            failed["label_set"] = True
+        except KankanError as err:
+            self.log("label_failed", error=err.message)
+        self.save_delivery(failed)
+
+    def recover_delivery(self) -> None:
+        """The agent works after a failed delivery (the user typed the prompt): the task goes on."""
+        task = self.held_task
+        self.writes.clear()
+        self.reset_delivery()
+        self.clear_card_label("error", "delivery")
+        try:
+            self.project.trello.comment_once(task["card"], messages.DELIVERY_RECOVERED,
+                                             f"delivery-ok-{task['id']}-{self.delivery_failures}")
+        except KankanError as err:
+            self.log("comment_failed", error=err.message)
+        self.log("delivery_recovered", card=task["card"])
+        self.set_state("working")
+
+    def delivery_label_removed(self, card: Any) -> None:
+        """`Error` removed by hand after a failed delivery: two more attempts."""
+        delivery = self.delivery
+        if delivery and delivery["failed"] and delivery["label_set"] \
+                and self.project.cfg.labels["error"] not in card.label_ids:
+            self.reset_delivery()
+            self.log("delivery_retry_requested", card=card.id)
+
+    def clear_card_label(self, key: str, cause: str) -> None:
+        if self.task is None:
+            return
+        try:
+            labels.clear_label(self.project, self.task["card"], self.project.cfg.labels[key], cause, self.store)
+        except KankanError as err:
+            self.log("label_failed", error=err.message)
+
+    # ------------------------------------------------------------------ the card (agents T§5.2 step 9)
+    def board_check(self, *, force: bool = False) -> None:
+        """Every ``wait_poll_seconds``: the card's convergence, `HOLD`, user moves, the `question` label on a held
+        analysis card, a removed delivery `Error`, and the title prefix (refreshed when the cache expiry passes)."""
+        now = clock.monotonic()
+        if not force and now < self.next_board_check:
+            return
+        self.next_board_check = now + self.setting("wait_poll_seconds")
+        task = self.held_task
+        card_id = task["card"]
+        value = self.project.refs.read(card_ref(card_id))
+        record = None
+        if value is not None:
+            try:
+                record = cards.Record.from_blob(value.meta)
+            except KankanError:
+                record = None
+        if record is None or record.holder != self.instance or record.session != self.held_lease.session:
+            if self.take_signal_peek():
+                return  # the agent's own release: its signal ends the task
+            self.log("task_lost", card=card_id)
+            self.end_task(clear_prefix=False)
+            return
+        try:
+            snapshot = self.project.board.snapshot(max_age(self.setting("wait_poll_seconds")))
+            raw: Dict[str, Any] = {card_id: value}
+            events = cards.converge(self.project, self.held_lease.actor(), raw, snapshot,
+                                    liveness=instances.liveness_of(self.project), state=self.store)
+            card = self.project.board.card(card_id, LIVE)
+        except KankanError as err:
+            self.log("board_check_failed", error=err.message)
+            return
+        if any(event.kind == "suspend" for event in events) or card is None or card.closed:
+            self.user_action("gone" if card is None or card.closed else "moved")
+            return
+        if self.project.cfg.labels["hold"] in card.label_ids:
+            self.user_action("hold")
+            return
+        if record.stage == "analysis" and record.kind == "task" \
+                and self.project.cfg.labels["question"] in card.label_ids:
+            self.user_action("question")
+            return
+        self.delivery_label_removed(card)
+        self.refresh_prefix(card)
+
+    def take_signal_peek(self) -> bool:
+        sig = self.load().signal
+        return bool(sig and self.task and sig.get("task_id") == self.task["id"])
+
+    def user_action(self, reason: str) -> None:
+        """`HOLD`, a move, an archive or the `question` label on the held card (workflow T§19): a task whose prompt
+        is not yet sent is given back; a ``waitinguser`` holder on a question card or with a clean worktree is
+        released directly; otherwise the suspension request is sent (now or at the next ready screen)."""
+        if self.unstarted():
+            self.give_back(reason)
+            return
+        if self.writes:  # the prompt was sent: the task counts as started, retries are cancelled
+            self.writes.clear()
+            self.reset_delivery()
+        if self.state == "waiting_human" and self.release_waiting(reason):
+            return
+        task_id = self.held_task["id"]
+
+        def mark(state: InstanceState) -> None:
+            if not state.suspend_requested:
+                state.suspend_requested = {"task_id": task_id, "reason": reason}
+        self.update(mark)
+        self.log("suspend_requested", reason=reason)
+
+    def release_waiting(self, reason: str) -> bool:
+        if activation.release_active(self.project, self.held_lease, self.held_task["card"], reason):
+            self.log("released_waiting", reason=reason)
+            self.end_task(clear_prefix=True)
+            return True
+        return False
+
+    def give_back(self, reason: str) -> None:
+        """The task's prompt was never sent: the card goes back unstarted (agents T§5.5)."""
+        task = self.held_task
+        released = activation.release_active(self.project, self.held_lease, task["card"], reason)
+        self.log("released_unsent", card=task["card"], reason=reason, released=released)
+        self.writes.clear()
+        self.reset_delivery()
+        self.end_task(clear_prefix=released)
+
+    def suspend_pending(self) -> Optional[Dict[str, Any]]:
+        pending = self.load().suspend_requested
+        if pending and self.task and pending.get("task_id") == self.task["id"]:
+            return pending
+        return None
+
+    def send_suspension(self, cls: Classification) -> bool:
+        """The pending suspension request is pasted when the screen allows it: True when sent."""
+        pending = self.suspend_pending()
+        if pending is None or not self.can_write(cls, queue=True):
+            return False
+        reason = messages.SUSPEND_REASONS.get(str(pending.get("reason")), str(pending.get("reason")))
+        self.paste(messages.SUSPEND_REQUEST.format(reason=reason))
+
+        def clear(state: InstanceState) -> None:
+            if state.task is not None:
+                state.task["suspend_cause"] = pending.get("reason")
+            state.suspend_requested = None
+            state.pending_forward = None
+        self.update(clear)
+        self.ready_since = None
+        self.set_state("suspending")
+        return True
+
+    # ------------------------------------------------------------------ title prefixes (agents T§5.3, workflow T§4.6)
+    def refresh_prefix(self, card: Any = None) -> None:
+        """The held card's prefix follows the derived state; it is written only when the wanted prefix differs from
+        the one kankan last wrote, so a prefix the user removed is not put back until the state changes."""
+        if self.task is None:
+            return
+        card_id = self.task["card"]
+        derived = self.derived()
+        warm = derived == "waitinguser" and promptcache.warm(self.project, self.instance, self.adapter)
+        want = prefix.wanted(derived, warm)
+        if self.load().prefix_written.get(card_id) == want:
+            return
+        try:
+            fresh = self.project.board.card(card_id, LIVE)
+            if fresh is None or fresh.closed:
+                return
+            title = want + prefix.plain_title(fresh.name)
+            if title != fresh.name:
+                self.project.trello.set_card_name(card_id, title)
+        except KankanError as err:
+            self.log("prefix_failed", error=err.message)
+            return
+        self.update(lambda state: state.prefix_written.__setitem__(card_id, want))
+
+    def clear_prefix(self, card_id: str) -> None:
+        try:
+            fresh = self.project.board.card(card_id, LIVE)
+            if fresh is not None and not fresh.closed and prefix.plain_title(fresh.name) != fresh.name:
+                self.project.trello.set_card_name(card_id, prefix.plain_title(fresh.name))
+        except KankanError as err:
+            self.log("prefix_failed", error=err.message)
+        self.update(lambda state: state.prefix_written.pop(card_id, None))
+
+    # ------------------------------------------------------------------ working (agents T§5.3, §5.10, §9)
+    def take_signal(self) -> Optional[Dict[str, Any]]:
+        def take(state: InstanceState) -> Optional[Dict[str, Any]]:
+            sig, state.signal = state.signal, None
+            return sig
+        sig = self.update(take)
+        if sig is None:
+            return None
+        if not self.task or sig.get("task_id") != self.task["id"]:
+            self.log("stale_signal_ignored", signal=sig, task=self.task["id"] if self.task else None)
+            return None
+        return dict(sig)
+
+    def handle_signal(self, sig: Dict[str, Any]) -> None:
+        kind = sig.get("kind")
+        self.log("signal_received", kind=kind)
+        self.harness_passed()
+        if kind in ("done", "released"):
+            self.closing_since = clock.monotonic()
+            self.set_state("closing")
+        elif kind == "waiting":
+            self.waiting_saw_ready = False  # the agent usually keeps working a moment after asking
+            self.set_state("waiting_human")
+
+    def working(self, cls: Classification) -> None:
+        sig = self.take_signal()
+        if sig is not None:
+            self.handle_signal(sig)
+            return
+        if self.state == "working" and self.suspend_pending():
+            self.send_suspension(cls)
+            return
+        if self.harness_step(cls):
+            return
+        self.check_inactivity(cls)
+
+    def track_turn(self, cls: Classification) -> None:
+        """The end of the agent's turn (working, then ready) for the estimated cache expiry (agents T§5.7)."""
+        if cls.state == "ready" and self.last_cls == "working" and self.adapter.status is None:
+            self.update(lambda state: setattr(state, "turn_ended_at", _wall()))
+            if self.state == "waiting_human":
+                self.refresh_prefix()
+        if cls.state in ("ready", "working"):
+            self.last_cls = cls.state
+
+    def check_inactivity(self, cls: Classification) -> None:
+        """A working instance whose screen stays ready without a signal for ``idle_ready_minutes`` (×3 while
+        suspending) gets `Error` (cause ``inactivity``), once per task."""
+        now = clock.monotonic()
+        limit = self.setting("idle_ready_minutes") * 60 * (3 if self.state == "suspending" else 1)
+        self.ready_since = (self.ready_since or now) if cls.state == "ready" else None
+        if self.inactivity_reported or not self.task or self.ready_since is None:
+            return
+        if now - self.ready_since >= limit:
+            self.inactivity_reported = True
+            if self.task.get("kind") == "question":
+                return  # the conversation goes on (agents T§5.10)
+            try:
+                labels.set_label(self.project, self.task["card"], self.project.cfg.labels["error"], "inactivity",
+                                 self.store, comment=messages.NO_SIGNAL, op_id=f"inactive-{self.task['id']}")
+            except KankanError as err:
+                self.log("label_failed", error=err.message)
+
+    def harness_step(self, cls: Classification) -> bool:
+        """A harness prompt opens an episode (no write while it shows); a ready screen held for
+        ``harness_ready_seconds`` without a signal afterwards is a question (agents T§9). True while it shows."""
+        now = clock.monotonic()
+        if cls.state == "harness_prompt":
+            op, excerpt = harness_excerpt(self.adapter, self.last_screen)
+            if self.harness_episode is None or self.harness_episode.get("excerpt") != excerpt:
+                self.harness_episode = {"op": op, "excerpt": excerpt, "seen_at": _wall(), "ready_since": None}
+                self.log("harness_prompt", card=self.task["card"] if self.task else None, op=op)
+            self.harness_episode["ready_since"] = None
+            return True
+        if self.harness_episode is None or not self.task:
+            return False
+        if cls.state != "ready":
+            self.harness_episode["ready_since"] = None
+            return False
+        self.harness_episode["ready_since"] = self.harness_episode["ready_since"] or now
+        if now - self.harness_episode["ready_since"] >= self.setting("harness_ready_seconds"):
+            episode, self.harness_episode = self.harness_episode, None
+            try:
+                self.harness_question(episode)
+            except KankanError as err:
+                self.log("harness_question_failed", error=err.message)
+            return True
+        return False
+
+    def harness_passed(self) -> None:
+        if self.harness_episode is not None:
+            self.log("harness_prompt_passed", op=self.harness_episode.get("op"))
+            self.harness_episode = None
+
+    def harness_question(self, episode: Dict[str, Any]) -> None:
+        """The effects of ``ask``: `Answer needed` (cause ``ask``; none on a question card, which answers through its
+        comments), the comment with the cache note, ``waitinguser`` with the comment cursor at the comment."""
+        task = self.held_task
+        card_id = task["card"]
+        excerpt = (episode.get("excerpt") or "").replace("`", "'")[-1500:]
+        session = self.session or tmux_names.session_name(self.project.settings, self.project.paths.project,
+                                                         self.instance)
+        text = messages.HARNESS_QUESTION.format(instance=self.instance, excerpt=excerpt, session=session,
+                                                cli=messages.HARNESS_CLI.get(self.harness, self.harness))
+        text += "\n" + promptcache.note_text(self.project, self.instance, self.adapter, mid_turn=False)
+        op_id = f"harness-{task['id']}-{int(episode['seen_at'])}"
+        if task.get("kind") != "question":
+            labels.set_label(self.project, card_id, self.project.cfg.labels["answer_needed"], "ask", self.store)
+        from kankan.v2 import notify
+        mention = notify.mention(self.project, card_id)
+        comment = self.project.trello.comment_once(card_id, f"{text} {mention}".rstrip(), op_id)
+        self.update(lambda state: state.comment_cursor.__setitem__(card_id, comment.date or comment.id))
+        self.log("harness_question", card=card_id, op=episode.get("op"))
+        self.waiting_saw_ready = True
+        self.set_state("waiting_human")
+
+    # ------------------------------------------------------------------ usage limits (agents T§5.8)
+    def track_limit(self, cls: Classification) -> None:
+        if cls.state == "limit":
+            if self.state != "limited":
+                self.prev_state = self.state
+                self.set_state("limited")
+            self.refresh_resume_label(cls)
+        elif cls.state in ("working", "ready") and self.state == "limited":
+            # adapters.classify ends a stale limit: a prompt line and the ready screen, or working, below it
+            self.set_state(self.prev_state or "working")
+            self.limit_stop_since, self.limit_stop_reported = None, False
+            if self.task and self.resume_label:
+                try:
+                    labels.clear_label(self.project, self.task["card"], self.resume_label, "limit", self.store)
+                except KankanError as err:
+                    self.log("label_failed", error=err.message)
+            self.resume_label = self.resume_window = None
+
+    def refresh_resume_label(self, cls: Classification) -> None:
+        if self.task is None or cls.resume_at is None or cls.resume_window is None:
+            return
+        if self.resume_window is not None:
+            if cls.resume_window == self.resume_window:
+                return
+            now = clock.now()
+            if parse_resume(cls.resume_window, now) == parse_resume(self.resume_window, now):
+                return
+        card = self.task["card"]
+        try:
+            new_label = labels.resume_label(self.project, cls.resume_at)
+            if new_label != self.resume_label:
+                if self.resume_label:
+                    labels.clear_label(self.project, card, self.resume_label, "limit", self.store)
+                labels.set_label(self.project, card, new_label, "limit", self.store)
+                self.resume_label = new_label
+            self.resume_window = cls.resume_window
+        except KankanError as err:
+            self.log("label_failed", error=err.message)
+
+    def report_limit_stop(self, stopping: bool) -> None:
+        """A stop request pending ``LIMIT_STOP_REPORT_SECONDS`` in ``limited`` with a card: one comment
+        (``stoplimit-<task>``) with the command that stops the instance now."""
+        if not stopping or not self.task:
+            self.limit_stop_since, self.limit_stop_reported = None, False
+            return
+        now = clock.monotonic()
+        self.limit_stop_since = self.limit_stop_since if self.limit_stop_since is not None else now
+        if self.limit_stop_reported or now - self.limit_stop_since < LIMIT_STOP_REPORT_SECONDS:
+            return
+        text = messages.LIMIT_STOP_PENDING.format(instance=self.instance,
+                                                  minutes=int((now - self.limit_stop_since) // 60))
+        try:
+            self.project.trello.comment_once(self.task["card"], text, f"stoplimit-{self.task['id']}")
+        except KankanError as err:
+            self.log("limit_stop_report_failed", error=err.message)
+            return
+        self.limit_stop_reported = True
+        self.log("limit_stop_pending", card=self.task["card"])
+
+    # ------------------------------------------------------------------ the end of a task
+    def closing(self, cls: Classification) -> None:
+        if self.task is not None:
+            self.end_task(clear_prefix=True, state="closing")
+        if cls.state in ("ready", "unknown") or clock.monotonic() - self.closing_since > CLOSING_SECONDS:
+            self.set_state("idle")
+
+    def end_task(self, *, clear_prefix: bool, state: str = "idle") -> None:
+        """The task is over (done, released, lost): the prefix removed when this launcher released the card, the
+        team-review worktree removed (skills T§9.1), the state cleared; the next task opens a new conversation."""
+        task = self.task
+        if task is None:
+            return
+        if clear_prefix:
+            self.clear_prefix(task["card"])
+        self.remove_teamreview()
+        self.writes.clear()
+        self.reset_delivery()
+        self.harness_episode = None
+        self.task = None
+
+        def clear(s: InstanceState) -> None:
+            s.task = None
+            s.pending_forward = None
+            s.suspend_requested = None
+            s.signal = None
+            s.harness_prompt = None
+        self.update(clear)
+        self.log("task_ended", card=task["card"], task=task["id"])
+        self.set_state(state)
+
+    def remove_teamreview(self) -> None:
+        path = self.project.paths.worktree_root / f"teamreview-{self.instance}"
+        if not path.exists():
+            return
+        from kankan import gitutil
+        proc = gitutil.run(self.project.paths.repo, ["worktree", "remove", "--force", str(path)], check=False)
+        if proc.returncode != 0:
+            shutil.rmtree(path, ignore_errors=True)
+            gitutil.run(self.project.paths.repo, ["worktree", "prune"], check=False)
+        self.log("teamreview_removed", path=str(path))
+
+
+def main(instance: str, cwd: Optional[str] = None) -> int:
+    """``kankan launcher --instance <instance>``: a configuration error stops it with ``FATAL_EXIT`` and alert A1
+    (A4 for a binding taken over); another failure posts A2 and lets the supervisor restart it."""
+    for sig in (signal.SIGINT, signal.SIGTSTP, signal.SIGQUIT):
+        signal.signal(sig, signal.SIG_IGN)
+    try:
+        project = Project.open(cwd or os.getcwd())
+    except KankanError as err:
+        print(f"kankan launcher: {err.status.value}: {err.message}", flush=True)
+        return FATAL_EXIT if err.status in (Status.CONFIG_ERROR, Status.USAGE_ERROR) else 2
+    launcher: Optional[Launcher] = None
+    try:
+        from kankan.v2.config import check_registry
+        check_registry(project.cfg, project.board.snapshot(LIVE).desc)  # the binding and the board version (OT§3)
+        launcher = Launcher(project, Tmux(), instance)
+        code = launcher.run()
+    except KankanError as err:
+        project.log("launcher_error", instance=instance, status=err.status.value, error=err.message)
+        print(f"kankan launcher: {err.status.value}: {err.message}", flush=True)
+        if err.status in (Status.CONFIG_ERROR, Status.USAGE_ERROR):
+            kind = "registry_lost" if "board_registry" in (err.data or {}) else "launcher_stopped"
+            alerts.post(project, kind, err.message, instance=instance)
+            return FATAL_EXIT
+        if err.status != Status.NETWORK_ERROR:
+            alerts.post(project, "launcher_failed", err.message, instance=instance)
+        return 2
+    except Exception as err:
+        alerts.post(project, "launcher_failed", alerts.problem_of(err), instance=instance)
+        raise
+    if launcher.stop_error is not None:
+        alerts.post(project, "launcher_stopped", launcher.stop_error, instance=instance)
+        return FATAL_EXIT
+    return code
+
+
+__all__ = ["FATAL_EXIT", "Launcher", "main", "Path"]

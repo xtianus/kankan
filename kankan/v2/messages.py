@@ -462,3 +462,53 @@ CONTROL_COUNTS = "`{branch}` is {ahead} commit(s) ahead of `{default}` and {behi
 CONTROL_CARD_LINE = "- {short}: {title}"
 CONTROL_NO_CARDS = "No card integrated yet."
 CONTROL_CLOSING = "This card is maintained by kankan: edits to it are overwritten."
+
+# agents technical §5: the launcher
+TASK_PROMPT = "Run the current kankan task ({skill} skill)."
+CLAIM_VERBS = {"analysis": "analysing", "impl": "implementing", "review": "reviewing", "integration": "integrating",
+               "question": "answering"}
+CLAIM = "kankan: {instance} started {verb} this card on branch `{branch}`, with {harness} `{model}`/`{effort}`"
+CLAIM_NO_BRANCH = "kankan: {instance} started {verb} this card, with {harness} `{model}`/`{effort}`"
+ACTIVATION_BRANCHES = ("kankan: this card has more than one branch ({branches}), so it is not started. Delete all but "
+                       "one, then remove `Error`.")
+ACTIVATION_BRANCH_ELSEWHERE = ("kankan: this card is not started: its branch `{branch}` is checked out in `{path}` with "
+                               "uncommitted changes or an unfinished merge. Commit or discard them and detach that "
+                               "worktree (`git checkout --detach`), then remove `Error`.")
+ACTIVATION_BRANCH_MISSING = ("kankan: this card is not started: its branch `{branch}` does not exist any more. Restore "
+                             "it, or move the card back to an earlier phase, then remove `Error`.")
+CACHE_EXACT = "Prompt cache expires at {time} ({zone})."  # workflow technical §20.4
+CACHE_ESTIMATED = "Prompt cache may expire at {time} ({zone})."
+SUSPEND_REASONS = {"hold": "put on HOLD", "moved": "moved by a user", "gone": "archived or deleted",
+                   "question": "given the `question` label", "stop": "stopped by `kankan stop`"}
+SUSPEND_REQUEST = "kankan: commit your work in progress and run `kankan yield`; the card was {reason}."  # AT§5.6
+FORWARD_INTRO = "New comments on the card:"  # workflow technical §20.3
+FORWARD_COMMENT = "{author} ({date}):\n{text}"
+FORWARDED = "kankan: forwarded to the agent."
+RESUMED = "kankan: resumed (answered from the terminal)."
+APPROVAL_TICKED = "kankan: `{item}` ticked; go on with your task."  # workflow technical §7.3
+NO_SIGNAL = "kankan: agent stopped without a signal; it needs a look."  # agents technical §5.10
+DELIVERY_FAILED = ("kankan: {instance}'s agent did not take {what} twice; the task has not started. "
+                   "Last lines of the screen:\n```\n{excerpt}\n```\n"
+                   "Type `{prompt}` in the agent's session (`tmux attach -t {session}`), "
+                   "or remove `Error` from this card to have kankan try again.")
+DELIVERY_WHAT_PROMPT = "the task prompt"
+DELIVERY_WHAT_NEW = "the new-conversation command `{command}`"
+DELIVERY_RECOVERED = "kankan: the agent took the task; it goes on."
+START_FAILED = "kankan: the agent of {instance} did not start: {reason}."
+START_FAILED_SCREEN = "{text}\nLast lines of the screen:\n```\n{excerpt}\n```"
+LIMIT_STOP_PENDING = ("kankan: {instance} has had a stop request pending for {minutes} minutes, but its agent is "
+                      "waiting for its usage limit to reset, so the current task does not end. To stop it now without "
+                      "losing work: `kankan instance recover {instance} --kill`. The card resumes from the work left in "
+                      "the worktree.")  # agents technical §5.8
+HARNESS_QUESTION = ("kankan: {instance}'s agent stopped after {cli} blocked an operation that it asks to confirm, "
+                    "answering by itself after a countdown:\n```\n{excerpt}\n```\nReply with instructions for "
+                    "continuing, or inspect and answer a new prompt in the live terminal (`tmux attach -t "
+                    "{session}`).")  # agents technical §9
+HARNESS_CLI = {"claude": "Claude Code", "codex": "Codex"}
+# agents technical §11: the version mismatch on the held card
+CODE_MISMATCH_CARD = ("kankan: the {instance} launcher runs kankan {launcher}, but kankan {installed} is installed, so "
+                      "the agent's commands (`kankan done`, `kankan note`, ...) are refused and this card cannot move. "
+                      "No work is lost: the card stays with {instance}, and its branch and the worktree (staged and "
+                      "uncommitted changes included) are kept. To fix it, restart the instance on the installed "
+                      "kankan:\n\n`kankan instance recover {instance} --kill`\n\nThe dispatcher starts it again and "
+                      "the card resumes from the work left in the worktree.")
