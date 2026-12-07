@@ -12,12 +12,19 @@ is not a new-conversation command) consumes the next step:
    "drop_prompt": true (consumes the step but ignores the input), "silent_work": true (omits OSC working)}
 Top-level options include "start_screen" (instead of ready at startup), "status": true (Codex OSC),
 "splash": seconds (discard input while loading), "startup_blip": true or seconds (a startup busy period),
-"status_values": {"idle": "..."} (overrides OSC values), and "drop_new_conversation": true (ignore /new).
+"status_values": {"idle": "..."} (overrides OSC values), "drop_new_conversation": true (ignore /new), and
+"retirement": seconds (Codex's model retirement notice, shown that long after the agent first looks ready; a step's
+"final_screen": "retirement" shows it after the step). The notice takes one key without Enter, as Codex does: `2`
+("Use existing model") or `1`/Enter ("Try new model") closes it, other keys are ignored; logged as "retirement_answer".
 With "status", Codex's trust window states blocked, then clear without app=codex once answered; a Codex `/new` states idle and nothing after the location dialog's answer, and a value equal to
 the last one stated is not written again (Codex 0.174).
-Commands run with the inherited environment (KANKAN_SEAT, KANKAN_SESSION...). In ``do`` argv items and in
-``shell``, ``{turn}`` is replaced by the Q&A turn token found in the received prompt (``turn `<token>```) and
-``{file}`` by a temporary file holding the step's ``text`` (Q&A answers).
+Commands run with the inherited environment (KANKAN_SEAT or KANKAN_INSTANCE, KANKAN_SESSION...). In ``do`` argv
+items and in ``shell``, ``{turn}`` is replaced by the Q&A turn token found in the received prompt (``turn `<token>```)
+or, when the prompt names none and the agent is a v0.2 instance (KANKAN_INSTANCE set) or the step or scenario says
+"turn_from_task": true, by the ``turn`` of ``kankan task --json`` (v0.2 question prompts embed no token, workflow
+T§11.3; empty when the command fails); ``{file}`` is replaced by a temporary file holding the step's ``text``.
+Scenario per agent: ``<FAKE_AGENT_SCENARIO_DIR>/<KANKAN_INSTANCE>.json``, else ``<...>/<KANKAN_SEAT>.json``, else
+FAKE_AGENT_SCENARIO / --scenario (each only when the file exists).
 """
 
 import argparse
@@ -61,6 +68,9 @@ SCREENS = {
                   "  3. Keep current model (never show again)\n\n  enter select · esc back"),
         "new": ("  Where should the new conversation run?\n› 1. Use current Git worktree\n"
                 "  2. Create new Git worktree\n  enter select · esc back"),
+        # Codex 0.172.0's model retirement notice (docs/adapter-notes.md, agents F§5.7)
+        "retirement": (" GPT-5.6 Sol retires on December 23, 2026. Switch to GPT-6.2 Sol to continue working in Codex."
+                       "\n\n › 1. Try new model\n   2. Use existing model\n\n Press enter to confirm"),
     },
 }
 
@@ -71,11 +81,14 @@ def main() -> int:
     parser.add_argument("--scenario", default=os.environ.get("FAKE_AGENT_SCENARIO"))
     args, _ = parser.parse_known_args()
     agent_type = args.type if args.type in SCREENS else "claude"
-    # Per seat: ``<FAKE_AGENT_SCENARIO_DIR>/<KANKAN_SEAT>.json`` when it exists (seats kankan starts itself, such as
-    # the Q&A pool's members), otherwise the scenario of FAKE_AGENT_SCENARIO / --scenario.
-    seat_dir, seat_name = os.environ.get("FAKE_AGENT_SCENARIO_DIR"), os.environ.get("KANKAN_SEAT")
-    if seat_dir and seat_name and os.path.exists(os.path.join(seat_dir, f"{seat_name}.json")):
-        args.scenario = os.path.join(seat_dir, f"{seat_name}.json")
+    # Per instance or seat: ``<FAKE_AGENT_SCENARIO_DIR>/<KANKAN_INSTANCE>.json``, else ``<...>/<KANKAN_SEAT>.json``,
+    # when it exists (agents kankan starts itself, such as v0.2 instances or the Q&A pool's members), otherwise the
+    # scenario of FAKE_AGENT_SCENARIO / --scenario.
+    seat_dir = os.environ.get("FAKE_AGENT_SCENARIO_DIR")
+    for name in (os.environ.get("KANKAN_INSTANCE"), os.environ.get("KANKAN_SEAT")):
+        if seat_dir and name and os.path.exists(os.path.join(seat_dir, f"{name}.json")):
+            args.scenario = os.path.join(seat_dir, f"{name}.json")
+            break
     scenario = {}
     if args.scenario and os.path.exists(args.scenario):
         with open(args.scenario) as handle:
@@ -124,7 +137,8 @@ def main() -> int:
     def on_sigint(signum, frame):
         log("sigint")
     signal.signal(signal.SIGINT, on_sigint)
-    log("start", type=agent_type, pid=os.getpid(), cwd=os.getcwd(), seat=os.environ.get("KANKAN_SEAT"), argv=sys.argv[1:])
+    log("start", type=agent_type, pid=os.getpid(), cwd=os.getcwd(), seat=os.environ.get("KANKAN_SEAT"),
+        instance=os.environ.get("KANKAN_INSTANCE"), argv=sys.argv[1:])
     if scenario.get("trust"):
         show(screens["trust"])
         if status_enabled and agent_type == "codex":  # Codex 0.174's trust window, observed in tmux
@@ -151,6 +165,9 @@ def main() -> int:
             emit_status("working")
             time.sleep(float(scenario["startup_blip"]))
             emit_status("idle")
+    if agent_type == "codex" and scenario.get("retirement") is not None:
+        time.sleep(float(scenario["retirement"]))  # Codex shows it a few seconds after first looking ready
+        retirement_dialog(screens, show, log)
     while True:
         line = sys.stdin.readline()
         if not line:
@@ -191,14 +208,49 @@ def main() -> int:
         if not step.get("silent_work"):
             emit_status("working")
         status_line(scenario, log, step)  # Claude Code runs it after each request, also during a turn
-        run_step(step, screens, show, log, text)
+        run_step(step, screens, show, log, text, scenario)
         status_line(scenario, log, step)
         emit_status("done")
         if step.get("exit"):
             log("exit")
             emit_status("clear")
             return int(step.get("exit_code", 0))
-        show(screens[step.get("final_screen", "ready")])
+        final = step.get("final_screen", "ready")
+        if final == "retirement":
+            retirement_dialog(screens, show, log)
+        else:
+            show(screens[final])
+
+
+def read_key():
+    """One key from the terminal, without waiting for Enter (cbreak mode when stdin is a terminal)."""
+    if not os.isatty(sys.stdin.fileno()):
+        return sys.stdin.read(1)
+    import termios
+    import tty
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd, termios.TCSANOW)  # keeps input already typed
+        return os.read(fd, 1).decode(errors="replace")
+    finally:
+        termios.tcsetattr(fd, termios.TCSANOW, saved)
+
+
+def retirement_dialog(screens, show, log):
+    """Codex's model retirement notice: shown until `2` ("Use existing model") or `1`/Enter ("Try new model"), each
+    taken alone; other keys do nothing. Then the ready screen."""
+    show(screens["retirement"])
+    while True:
+        key = read_key()
+        if not key:
+            return
+        if key in ("1", "2", "\r", "\n"):
+            break
+        log("retirement_key_ignored", key=key)
+    choice = "use existing model" if key == "2" else "try new model"
+    log("retirement_answer", key=key, choice=choice)
+    show(screens["ready"])
 
 
 def discard_input(seconds):
@@ -231,10 +283,34 @@ def status_line(scenario, log, step=None):
     log("status_line", code=proc.returncode, expires_at=cache and cache["expires_at"])
 
 
-def substitute(step, prompt):
-    """``{turn}``: the token named in ``prompt`` (empty when none); ``{file}``: a file holding ``text``."""
+def task_turn(log):
+    """The ``turn`` of ``kankan task --json`` (v0.2 question cards, skills T§6); empty when it fails."""
+    try:
+        proc = subprocess.run(["kankan", "task", "--json"], capture_output=True, text=True, timeout=60)
+        turn = json.loads(proc.stdout)["data"]["turn"]
+        if isinstance(turn, str):
+            log("turn_lookup", turn=turn)
+            return turn
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as err:
+        log("turn_lookup_failed", error=str(err))
+        return ""
+    log("turn_lookup_failed", error=f"no turn: {proc.stdout[-500:]}")
+    return ""
+
+
+def uses_turn(step):
+    return any("{turn}" in item for argv in step.get("do", []) for item in argv) or "{turn}" in step.get("shell", "")
+
+
+def substitute(step, prompt, scenario=None, log=lambda event, **fields: None):
+    """``{turn}``: the token named in ``prompt``, else (for a v0.2 instance, or with "turn_from_task") the turn of
+    ``kankan task --json``, else empty; ``{file}``: a file holding ``text``."""
     found = TURN.search(prompt or "")
     values = {"{turn}": found.group(1) if found else ""}
+    from_task = step.get("turn_from_task", (scenario or {}).get("turn_from_task",
+                                                                bool(os.environ.get("KANKAN_INSTANCE"))))
+    if not found and from_task and uses_turn(step):
+        values["{turn}"] = task_turn(log)
     if "text" in step:
         handle = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8")
         handle.write(step["text"])
@@ -248,9 +324,9 @@ def substitute(step, prompt):
     return fill
 
 
-def run_step(step, screens, show, log, prompt=""):
+def run_step(step, screens, show, log, prompt="", scenario=None):
     """Show the step's screen, run its commands, wait, optionally read input."""
-    fill = substitute(step, prompt)
+    fill = substitute(step, prompt, scenario, log)
     screen = step.get("screen", "working")
     seconds = float(step.get("sleep", 0.5))
     if screen == "limit" and step.get("limit_text"):

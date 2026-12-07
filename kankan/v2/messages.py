@@ -196,3 +196,12 @@ ANALYSIS_HINT_PAIR_STEP = ("the technical specification is attached and awaits a
 ANALYSIS_HINT_PAIR_PLAN_SKIPPED = ("the card skips the implementation plan, so hand over the technical specification "
                                    "alone (`--technical`).")
 ANALYSIS_HINT_COMBINATION = "`kankan done` hands over one artifact, or `--technical` together with `--plan`."
+
+# ---------------------------------------------------------------------- the project configuration (operations T§2.4)
+
+CONFIG_NOT_INITIALIZED = "kankan is not initialized in this repository: run `kankan init <board-url>`"
+CONFIG_INVALID = "invalid {path}: {error}"
+CONFIG_SCHEMA = "schema must be 2, not {schema!r}"
+CONFIG_FIELD_INVALID = "{field} has an invalid value"
+CONFIG_FIELD_MISSING = "{field} is missing"
+CREDENTIALS_NOT_FOUND = "Trello credentials not found: run `kankan init --reauth`"
