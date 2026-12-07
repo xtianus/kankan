@@ -181,7 +181,8 @@ def test_adapter_check_of_an_instance_reaches_the_handler_on_a_version_2_board(v
     assert (args.action, args.target, args.harness) == ("check", "impl-claude-1", None)
 
 
-def test_the_gate_reads_the_description_live(v2_project, fake_trello, recorder, capsys):
+def test_the_gate_reads_the_description_live(v2_project, fake_trello, recorder, capsys, monkeypatch):
+    monkeypatch.delenv("KANKAN_TEST_NO_CACHE")  # the suite reads everything live; this test needs the real freshness
     run(capsys, ["start"])
     set_registry(fake_trello, v2_project.cfg.board_id, **{"board-version": "3"})  # no write mark: only a live read sees it
     assert run(capsys, ["start"])[0] == 40
