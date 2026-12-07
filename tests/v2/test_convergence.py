@@ -280,3 +280,17 @@ def test_a_record_changed_since_the_listing_is_read_again(project, fake):
     assert project.refs.update(card_ref(card.id), project.refs.write_blob(later.to_dict()), current.oid)
     assert converge(project, actor, records, snapshot, liveness=lambda name: "alive", state=MemoryState()) == []
     assert record_of(project, card).holder == HOLDER
+
+
+def test_a_stale_snapshot_never_decides_a_step(project, fake):
+    """The snapshot may be a poll old: a record it does not show settled is decided from a live card read (workflow
+    T§19.2). Here the snapshot saw the user's move to Review, and the user has moved the card back since."""
+    card = add_card(project, fake, "impl")
+    value = store(project, unheld(card))
+    fake.user_move(card.id, project.cfg.lists["review"])
+    stale = project.board.snapshot(LIVE)
+    fake.user_move(card.id, project.cfg.lists["impl"])
+    actor = dispatcher_actor(project)
+    assert converge(project, actor, parse_records(project), stale, liveness=lambda name: "dead",
+                    state=MemoryState()) == []
+    assert project.refs.read(card_ref(card.id)).oid == value.oid

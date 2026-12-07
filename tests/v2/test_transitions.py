@@ -7,7 +7,7 @@ from kankan.boardreader import LIVE
 from kankan.errors import KankanError, Status
 from kankan.refstore import Integration, card_ref, instance_ref
 from kankan.trello import marker
-from kankan.v2 import worktrees
+from kankan.v2 import cards, worktrees
 from kankan.v2.cards import Record, converge, parse_records, transition
 from tests.v2.helpers import (MemoryState, bind_project_v2, comments_with, dispatcher_actor, instance_actor,
                               kankan_moves, lease_ref)
@@ -149,39 +149,46 @@ def test_pos_contradicting_the_table_is_an_internal_error(project, fake, done_ca
     assert project.refs.read(card_ref(card.id)).oid == expect.oid
 
 
-@pytest.mark.parametrize("point", ["v2_transition_after_tx", "v2_transition_after_move"])
-def test_repeat_after_ambiguous_tx_recognizes_own_record_and_reuses_op_id(project, fake, done_card, monkeypatch,
-                                                                          point):
-    actor, card, expect = done_card
-    crash(monkeypatch, point, lambda: done(project, actor, card, expect))
+POINTS = ["v2_transition_after_tx", "v2_transition_after_move", "v2_transition_after_comment"]
+
+
+@pytest.mark.parametrize("scenario,point", [*(("update", point) for point in POINTS),
+                                            *(("create", point) for point in POINTS)])
+def test_repeat_after_ambiguous_tx_recognizes_own_record_and_reuses_op_id(project, fake, monkeypatch, scenario, point):
+    """A rerun after an ambiguous failure computes its record again (another ``updated``, another transition id in the
+    op-id and, for a record it creates, another ``created``) and recognizes the first run's record: it completes it with
+    the stored op-id, so no second comment and no second move (workflow T§3.3). ``same_effect`` compares ``created``,
+    so a record-creating rerun carries the found record's (Task 4's carry)."""
+    if scenario == "update":
+        actor = instance_actor(project, HOLDER)
+        card = add_card(project, fake, "impl")
+        expect = store(project, held(card))
+
+        def run(created):
+            return done(project, actor, card, expect)
+        text, target = DONE_TEXT, "review"
+    else:
+        actor = dispatcher_actor(project)
+        card = add_card(project, fake, "normalization")
+
+        def run(created):
+            new = Record(card=card.id, short=card.short, stage="impl", kind="merge_request",
+                         merge_request={"source": "feature", "commit": "c" * 40, "target": "kankan-agents"},
+                         created=created, updated=created)
+            return transition(project, actor, card, None, new, "kankan: merge request routed.", "route", pos="top")
+        text, target = "kankan: merge request routed.", "impl"
+    crash(monkeypatch, point, lambda: run("2026-12-07T10:00:00Z"))
     op_id = project.refs.read(card_ref(card.id)).meta["pending_comment"]["op_id"]
-    # the rerun computes its record again: another `updated`, and another transition id in the op-id
-    result = done(project, actor, card, expect)
+    result = run("2026-12-07T10:00:05Z")
     assert result.recognized
-    assert fake.card_list(card.id) == project.cfg.lists["review"]
-    [comment] = fake.card_comments(card.id)
+    assert fake.card_list(card.id) == project.cfg.lists[target]
+    [comment] = comments_with(fake, card.id, text)
     assert comment.endswith(marker(op_id))
     assert len(kankan_moves(fake, card.id)) == 1
-    assert record_of(project, card).pending_comment is None
-
-
-def test_repeat_of_a_record_creating_transition_carries_its_created(project, fake, monkeypatch):
-    """Task 4's carry: ``same_effect`` compares ``created``, so the rerun takes the found record's (workflow T§3.3)."""
-    actor = dispatcher_actor(project)
-    card = add_card(project, fake, "normalization")
-
-    def route(created):
-        new = Record(card=card.id, short=card.short, stage="impl", kind="merge_request",
-                     merge_request={"source": "feature", "commit": "c" * 40, "target": "kankan-agents"},
-                     created=created, updated=created)
-        return transition(project, actor, card, None, new, "kankan: merge request routed.", "route", pos="top")
-
-    crash(monkeypatch, "v2_transition_after_tx", lambda: route("2026-12-07T10:00:00Z"))
-    result = route("2026-12-07T10:00:05Z")
-    assert result.recognized
-    assert record_of(project, card).created == "2026-12-07T10:00:00Z"
-    assert len(comments_with(fake, card.id, "merge request routed")) == 1
-    assert len(kankan_moves(fake, card.id)) == 1
+    record = record_of(project, card)
+    assert record.pending_comment is None and record.target_list is None
+    if scenario == "create":
+        assert record.created == "2026-12-07T10:00:00Z"
 
 
 def test_rerun_after_completion_changes_nothing(project, fake, done_card):
@@ -305,6 +312,20 @@ def test_hold_after_integration_goes_to_done_with_revert_hint(project, fake, mon
     assert hint.endswith(marker(f"holdlate-{merge}"))
     assert project.cfg.labels["hold"] in fake.state["cards"][card.id]["idLabels"]
     assert project.refs.read(card_ref(card.id)) is None
+
+
+def test_admin_transition_and_convergence(project, fake, monkeypatch):
+    """``resolve --done`` moves a blocked card to ``Integration`` as an admin, under the project lock, with no lease."""
+    card = add_card(project, fake, "blocked")
+    expect = store(project, Record(card=card.id, short=card.short, stage="blocked", review_cycle=2, test_failures=3,
+                                   block={"comment": "c1", "merge": True, "phase": "integration"}))
+    new = Record.from_blob(expect.meta).evolve(stage="integration", review_cycle=0, test_failures=0, block=None)
+    crash(monkeypatch, "v2_transition_after_tx",
+          lambda: transition(project, cards.AdminActor(), card, expect, new, "kankan: merge resolved.", "resolve"))
+    assert converge_all(project, actor=cards.AdminActor()) == [cards.Event("moved", card.id)]
+    assert fake.card_list(card.id) == project.cfg.lists["integration"]
+    assert len(comments_with(fake, card.id, "merge resolved")) == 1
+    assert record_of(project, card).target_list is None
 
 
 def test_failed_move_leaves_the_comment_pending(project, fake, done_card):
