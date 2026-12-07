@@ -404,6 +404,14 @@ def test_revised_plan_preticked_continues(project, fake, agents):
     assert agent.ok("task")["step"] == "implement"
     attached = kankan_attachments(fake, first["id"], "p_plan.md")
     assert len(attached) == 1 and fake.contents[attached[0]["id"]][0] == b"# Plan\n\nrevised\n"
+    # review finding 1: at `implement` the plan is approved: another `done --plan` is refused and changes nothing
+    agent.commit("aiplans/p_plan.md", "# Plan\n\nchanged after the approval\n")
+    before = project.refs.read(f"refs/agent-cards/{first['id']}").oid
+    code, envelope = agent.run("done", "--plan", "aiplans/p_plan.md")
+    assert envelope["status"] == "needs_action" and "already approved" in envelope["message"]
+    assert project.refs.read(f"refs/agent-cards/{first['id']}").oid == before
+    attached = kankan_attachments(fake, first["id"], "p_plan.md")
+    assert len(attached) == 1 and fake.contents[attached[0]["id"]][0] == b"# Plan\n\nrevised\n"
 
     second = planned("2")
     waiting = agents.activate(second, "impl", name="impl-codex-1", agent_type=CODEX)
@@ -523,10 +531,16 @@ def test_task_comments_mark_answers_block(project, fake, agents):
     assert reviewer.ok("block", "The API is wrong")["stage"] == "blocked"
     record = record_of(project, card["id"])
     assert record.stage == "blocked" and record.claim_order is None and record.holder is None
-    assert record.block == {"comment": None, "merge": False, "phase": "review"}
     assert fake.card_list(card["id"]) == project.cfg.lists["blocked"]
     announced = comments_with(fake, card["id"], f"{reviewer.instance} blocked this card during review: The API is wrong")
     assert len(announced) == 1 and "To overrule" in announced[0] and "kankan resolve" not in announced[0]
+    # review finding 2 (workflow T§13.1): `block.comment` is the block comment's ID
+    block_id = next(c["id"] for c in fake.state["comments"].values() if c["data"]["text"] == announced[0])
+    assert record.block == {"comment": block_id, "merge": False, "phase": "review"}
+    # repeated after it completed (the launcher has not ended the task yet): recognized, nothing posted again
+    assert reviewer.ok("block", "The API is wrong")["stage"] == "blocked"
+    assert len(comments_with(fake, card["id"], "blocked this card during review")) == 1
+    assert record_of(project, card["id"]).block["comment"] == block_id
     fake.user_comment(card["id"], "The API is right: keep it.")
     fake.user_move(card["id"], project.cfg.lists["review"])
     from kankan.boardreader import LIVE
@@ -611,3 +625,28 @@ def test_rerun_after_crash_recognizes_its_transition(project, fake, agents, monk
     if command == "changes":
         assert len(kankan_attachments(fake, card["id"], "review_1.md")) == 1
         assert record.review_seq == 1
+    if command == "block":
+        assert record.block["comment"] and record.block["comment"] in {c["id"] for c in fake.state["comments"].values()}
+
+
+def test_rerun_starts_from_the_record_read_under_the_lock(project, fake, agents, monkeypatch):
+    """Review finding 3: the record changed between the command's start and its lock, still the instance's: the
+    command remembers the record it read under the lock, so its repeat after a crash is recognized."""
+    from kankan import faults
+    from tests.v2.agent_helpers import write_record
+    card = card_in(project, fake, "impl")
+    agent = agents.activate(card, "impl", name="impl-codex-1", agent_type=CODEX)
+    agent.commit("src/a.py", "a")
+    agent.env()
+    key = agentcmds.command_key("block", "stuck")
+    ctx = agentcmds.context("block", key=key)
+    write_record(project, card["id"], record_of(project, card["id"]).evolve(test_failures=1))  # meanwhile
+    monkeypatch.setenv("KANKAN_FAULT", "v2_transition_after_tx")
+    with pytest.raises(faults.SimulatedCrash):
+        agentcmds.block(ctx, "stuck", key)
+    monkeypatch.delenv("KANKAN_FAULT")
+    assert agent.ok("block", "stuck")["stage"] == "blocked"
+    record = record_of(project, card["id"])
+    assert record.target_list is None and record.test_failures == 1 and fake.card_list(card["id"]) == \
+        project.cfg.lists["blocked"]
+    assert len(comments_with(fake, card["id"], "blocked this card")) == 1

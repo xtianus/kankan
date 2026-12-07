@@ -569,6 +569,8 @@ AGENT_NO_COMMITS = "branch `{branch}` has no commit beyond `{base}`: commit your
 AGENT_PLAN_STEP = ("the implementation plan waits for its check (step `{step}`): hand over the checked plan with "
                    "`kankan done --plan <path>`, then wait for `Revised plan accepted`")
 AGENT_NO_PLAN = "this card has no implementation plan to revise"
+AGENT_PLAN_APPROVED = ("the revised plan is already approved: implement it (`kankan done --plan` is for checking the "
+                       "plan and while its approval is pending)")
 AGENT_HEAD_MOVED = ("the reviewer changes nothing on the branch: HEAD is {head}, the review started at {review_head}; "
                     "reset the worktree to `{review_head}` and report the changes with `kankan changes --file <report>`")
 AGENT_REPORT_INSIDE = "the report `{path}` is inside the worktree: write it outside the worktree"

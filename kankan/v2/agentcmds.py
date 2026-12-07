@@ -257,9 +257,10 @@ def context(name: str, *, project: Optional[Project] = None, key: Optional[str] 
     raise _not_owner(task)
 
 
-def _remember(ctx: AgentContext, key: str) -> None:
-    """Record in the task that the command ``key`` starts its record change from ``ctx.value`` (see the module)."""
-    task_id, expect = ctx.task["id"], ctx.value.oid
+def _remember(ctx: AgentContext, key: str, value: RefValue) -> None:
+    """Record in the task that the command ``key`` starts its record change from ``value``, the record read under the
+    project lock (see the module)."""
+    task_id, expect = ctx.task["id"], value.oid
 
     def put(state: InstanceState) -> None:
         if state.task and state.task.get("id") == task_id:
@@ -446,7 +447,7 @@ def yield_(ctx: AgentContext, key: str) -> dict[str, Any]:
     cause = YIELD_CAUSES.get(str(reason), "yield")
     with project_lock(project.paths):
         value, record = _still_bound(ctx)
-        _remember(ctx, key)
+        _remember(ctx, key, value)
         if ctx.kind != "question":
             _detach(ctx)
         write_record(ctx, value, record.evolve(cause=cause, **HOLDER_FIELDS))
@@ -475,7 +476,7 @@ def question(ctx: AgentContext, key: str) -> dict[str, Any]:
                 empty = tip
         new = record.evolve(kind="question", stage="impl", analysis=None,
                             branch=None if empty else record.branch, **HOLDER_FIELDS)
-        _remember(ctx, key)
+        _remember(ctx, key, value)
         _detach(ctx)
         cards.transition(project, ctx.lease.actor(), fresh, value, new, None, "question")
         if empty and record.branch:
@@ -628,7 +629,7 @@ def analysis_done(ctx: AgentContext, artifacts: Sequence[tuple[str, str]], key: 
                                if a not in progress.files})
         if _completes(result):
             require_clean(ctx.worktree)
-            _remember(ctx, key)
+            _remember(ctx, key, value)
         request: Optional[str] = None
         for effect in effects:
             if isinstance(effect, analysis.Upload):
@@ -723,19 +724,27 @@ def plan_step(record: Record) -> Optional[str]:
     return "approve_revised_plan"
 
 
+def _require_plan_step(step: Optional[str]) -> None:
+    """``done --plan`` in implementation is for the steps ``check_plan`` and ``approve_revised_plan`` only (skills
+    T§5.2): ``needs_action`` without a plan, and once the revised plan is approved (``implement``)."""
+    if step is None:
+        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_NO_PLAN)
+    if step not in ("check_plan", "approve_revised_plan"):
+        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_PLAN_APPROVED)
+
+
 def revised_plan(ctx: AgentContext, path: str) -> dict[str, Any]:
     """``kankan done --plan <path>`` in implementation (workflow T§8.2): the checked plan replaces the plan's
     attachment and its affected files are parsed again; then approved at once (automatic approval, or `Revised plan
     accepted` already ticked: signal ``continue``) or requested (signal ``waiting``)."""
     project = ctx.project
-    step = plan_step(ctx.record)
-    if step is None:
-        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_NO_PLAN)
+    _require_plan_step(plan_step(ctx.record))
     check_name(ctx, analysis.PLAN, path)
     file = committed(ctx, ctx.record, path)
     note = cache_note(ctx)
     with project_lock(project.paths):
         fresh, value, record = locked_card(ctx)
+        _require_plan_step(plan_step(record))
         attachment = upload(ctx, fresh, file.name, _file_content(ctx, file))
         overlap.affected_files(project.paths.repo, file.commit, file.path,
                                project.paths.kankan_dir / "affected-files.json")
@@ -743,7 +752,7 @@ def revised_plan(ctx: AgentContext, path: str) -> dict[str, Any]:
         plan: dict[str, Any] = {**(record.plan or {}), "path": file.path, "revised": True,
                                 "file": _file_entry(file, attachment)}
         item = checklists.find(fresh, checklists.USER_COMMANDS, analysis.REVISED_PLAN_ITEM)
-        if checklists.option(fresh, AUTO_REVISED_PLAN, project.settings) or plan.get("revised_approved") \
+        if checklists.option(fresh, AUTO_REVISED_PLAN, project.settings) \
                 or (item is not None and item.state == "complete"):
             plan.update(revised_approved=True, approval_requested_at=None)
             write_record(ctx, value, record.evolve(plan=plan))
@@ -794,7 +803,7 @@ def impl_done(ctx: AgentContext, skip_review: bool, key: str) -> dict[str, Any]:
             else "review"
         new = record.evolve(stage=stage, **HOLDER_FIELDS)
         text = messages.IMPLEMENTED.format(instance=ctx.instance, branch=branch, list=LIST_NAMES[stage])
-        _remember(ctx, key)
+        _remember(ctx, key, value)
         cards.transition(project, ctx.lease.actor(), fresh, value, new, text, "implemented")
     signal(ctx, "done")
     return {"card": ctx.card_id, "stage": stage, "branch": branch}
@@ -818,7 +827,7 @@ def review_done(ctx: AgentContext, key: str) -> dict[str, Any]:
     with project_lock(project.paths):
         fresh, value, record = locked_card(ctx)
         new = record.evolve(stage="integration", **HOLDER_FIELDS)
-        _remember(ctx, key)
+        _remember(ctx, key, value)
         cards.transition(project, ctx.lease.actor(), fresh, value, new,
                          messages.REVIEW_PASSED.format(instance=ctx.instance), "reviewed")
     signal(ctx, "done")
@@ -881,7 +890,7 @@ def changes(ctx: AgentContext, path: str, key: str) -> dict[str, Any]:
         cycle = record.review_cycle + 1
         stage = "integration" if cycle >= 3 else "impl"
         new = record.evolve(stage=stage, review_seq=n, review_cycle=cycle, **HOLDER_FIELDS)
-        _remember(ctx, key)
+        _remember(ctx, key, value)
         cards.transition(project, ctx.lease.actor(), fresh, value, new,
                          messages.REVIEW_CYCLE_MAX if stage == "integration" else None, "changes")
     ctx.log("review_reported", n=n, stage=stage)
@@ -891,10 +900,26 @@ def changes(ctx: AgentContext, path: str, key: str) -> dict[str, Any]:
 
 # ---------------------------------------------------------------------- block (workflow technical §13.1)
 
+def _first_block_comment(ctx: AgentContext) -> Optional[str]:
+    """On a rerun, the block comment ID its first run's confirmation recorded (``cards._complete``), so the rerun's
+    record is the first run's and is recognized; None otherwise (the confirmation records it)."""
+    if not ctx.rerun:
+        return None
+    current = ctx.project.refs.read(card_ref(ctx.card_id))
+    if current is None:
+        return None
+    try:
+        found = (Record.from_blob(current.meta).block or {}).get("comment")
+    except KankanError:
+        return None
+    return str(found) if found else None
+
+
 def block(ctx: AgentContext, reason: str, key: str) -> dict[str, Any]:
     """``kankan block "<reason>"`` without a merge in progress: a clean worktree, detached, and the card to the bottom
     of `Blocked` (``stage=blocked``, ``claim_order`` cleared, ``block`` with the phase). The comment names the phase
-    and how to overrule. A block with a merge in progress (the blocked-merge worktree, workflow T§13.1 steps 1-5) is
+    and how to overrule; the transition's confirmation records its ID in ``block.comment`` (null until then, after a
+    crash before it, until convergence completes the transition). A block with a merge in progress (the blocked-merge worktree, workflow T§13.1 steps 1-5) is
     refused here."""
     if worktrees.merge_in_progress(ctx.worktree):
         raise KankanError(Status.NEEDS_ACTION, messages.AGENT_MERGE_IN_PROGRESS)
@@ -907,8 +932,9 @@ def block(ctx: AgentContext, reason: str, key: str) -> dict[str, Any]:
         text = messages.BLOCKED_PHASE.format(instance=ctx.instance, phase=messages.PHASE_NAMES[phase], reason=reason,
                                              overrule=overrule)
         new = record.evolve(stage="blocked", claim_order=None, claim_assignment=None, cause="blocked",
-                            block={"comment": None, "merge": False, "phase": phase}, **HOLDER_FIELDS)
-        _remember(ctx, key)
+                            block={"comment": _first_block_comment(ctx), "merge": False, "phase": phase},
+                            **HOLDER_FIELDS)
+        _remember(ctx, key, value)
         cards.transition(project, ctx.lease.actor(), fresh, value, new,
                          fit(_with_mention(project, ctx.card_id, text)), "block")
     ctx.log("blocked", merge=False)

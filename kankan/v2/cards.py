@@ -421,9 +421,11 @@ def _complete(project: Project, actor: Actor, ref: str, value: RefValue, card: C
         labels.clear_kankan_labels(project, card, board_labels if board_labels is not None else _board_labels(project),
                                    state)
     faults.point("v2_transition_after_move")
+    posted = None
     try:
         if record.pending_comment:
-            project.trello.comment_once(card.id, record.pending_comment["text"], record.pending_comment["op_id"])
+            posted = project.trello.comment_once(card.id, record.pending_comment["text"],
+                                                 record.pending_comment["op_id"])
         if closing and record.merge and cfg.labels["hold"] in card.label_ids:
             branch = record.integration_branch or cfg.integration_branch
             project.trello.comment_once(card.id, messages.HOLD_AFTER_INTEGRATION.format(branch=branch,
@@ -436,6 +438,9 @@ def _complete(project: Project, actor: Actor, ref: str, value: RefValue, card: C
     if closing:
         return (None if _delete(project, actor, ref, value) else value), moved, None
     settled = record.evolve(pos=card.pos, **_SETTLED)
+    if posted is not None and isinstance(record.block, dict) and record.block.get("comment") is None \
+            and str((record.pending_comment or {}).get("op_id", "")).startswith("block-"):
+        settled = settled.evolve(block={**record.block, "comment": posted.id})  # workflow T§13.1: the block comment
     oid = project.refs.write_blob(settled.to_dict())
     if project.refs.transaction([*_verify(actor), Update(ref, oid, value.oid)]):
         return project.refs.read_blob(oid), moved, None
