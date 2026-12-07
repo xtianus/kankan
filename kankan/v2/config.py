@@ -1,7 +1,8 @@
 """The project configuration of version 0.2 (operations technical §2.4): ``<gcd>/kankan/config.json`` with schema 2,
 the paths of the project, and the Trello credentials (operations technical §2.2).
 
-A minimal schema-2 module (plan Task 7, ruling R5); plan Task 8 adds the board-version gate and ``read_v1``. The
+The board version (operations technical §3) is ``BOARD_VERSION``: a ``config.json`` without ``schema`` is a version-1
+project, which only ``migrate``, ``doctor``, ``destroy``, ``status`` and ``stop`` read, through ``read_v1``. The
 settings that version 1 kept in ``config.json`` (``project_name``, ``worktree_root``, ``trello_timeout``...) are
 ``kankan.tune`` settings now (operations technical §2.5)."""
 
@@ -14,12 +15,14 @@ from pathlib import Path
 from typing import Any, Optional, Tuple
 
 from kankan import gitutil
-from kankan.config import CredentialsNotFound, Paths, atomic_write_json, read_json, user_credentials_path
+from kankan.config import (CredentialsNotFound, Paths, atomic_write_json, read_json, registry_block,
+                           user_credentials_path)
 from kankan.errors import KankanError, Status
 from kankan.properties import PropertiesFile
 from kankan.v2 import messages, tune
 
 SCHEMA = 2
+BOARD_VERSION = 2  # the board layout of the phase workflow; a board without the line in its registry block is 1
 DEFAULT_CREDENTIALS_KEYS = ("kankan.trello.key", "kankan.trello.token")
 
 # workflow technical §4.1: the keys of ``config.json`` ``lists``, in the default order of the lists, and the names
@@ -30,6 +33,18 @@ LIST_NAMES = {"normalization": "Normalization", "analysis": "Analysis", "blocked
 # workflow technical §4.2: the keys of ``config.json`` ``labels`` and the names of kankan's own labels
 LABEL_KEYS = ("hold", "question", "answer_needed", "error")
 LABEL_NAMES = {"hold": "HOLD", "question": "question", "answer_needed": "Answer needed", "error": "Error"}
+
+
+class BoardVersionError(KankanError):
+    """The board, or the project configuration that goes with it, is of another version than this kankan's
+    (``config_error``, operations technical §3): older, run ``migrate``; newer, upgrade kankan. ``board_version`` is
+    the version found. The dispatcher and the launchers tell this refusal (alert A1) from a binding mismatch (A4)."""
+
+    def __init__(self, board_version: int) -> None:
+        text = messages.BOARD_VERSION_OLD if board_version < BOARD_VERSION else messages.BOARD_VERSION_NEWER
+        super().__init__(Status.CONFIG_ERROR, text.format(version=board_version, needed=BOARD_VERSION),
+                         {"board_version": board_version})
+        self.board_version = board_version
 
 
 @dataclass
@@ -63,7 +78,12 @@ class Config:
             raise ValueError(messages.CONFIG_FIELD_INVALID.format(field="config.json"))
         if data.get("schema") != SCHEMA:
             raise ValueError(messages.CONFIG_SCHEMA.format(schema=data.get("schema")))
-        known = {f.name for f in dataclasses.fields(cls)}
+        fields = dataclasses.fields(cls)
+        for item in fields:
+            if item.default is dataclasses.MISSING and item.default_factory is dataclasses.MISSING \
+                    and item.name not in data:
+                raise ValueError(messages.CONFIG_FIELD_MISSING.format(field=item.name))
+        known = {item.name for item in fields}
         values = {key: value for key, value in data.items() if key in known}
         keys = values.get("credentials_keys")
         if keys is not None:
@@ -90,10 +110,6 @@ class Config:
         if self.normalization != ("normalization" in self.lists):
             # the list is used exactly when normalization is on (operations technical §2.1 step 3)
             raise ValueError(messages.CONFIG_FIELD_INVALID.format(field="lists.normalization"))
-
-    def list_names(self) -> dict[str, str]:
-        """The workflow lists, list ID -> name, in the default order (workflow technical §4.1)."""
-        return {self.lists[key]: LIST_NAMES[key] for key in LIST_KEYS if key in self.lists}
 
 
 def _check_ids(name: str, ids: object, keys: tuple[str, ...], optional: tuple[str, ...]) -> None:
@@ -127,8 +143,8 @@ def config_path(paths: Paths) -> Path:
     return paths.kankan_dir / "config.json"
 
 
-def load_config(paths: Paths) -> Config:
-    """``config.json`` of schema 2; ``config_error`` when it is missing, malformed or of another schema."""
+def _read_raw(paths: Paths) -> dict[str, Any]:
+    """The parsed ``config.json``; ``config_error`` when it is missing, unreadable or not a JSON object."""
     path = config_path(paths)
     try:
         raw = read_json(path, None)
@@ -136,15 +152,65 @@ def load_config(paths: Paths) -> Config:
         raise KankanError(Status.CONFIG_ERROR, messages.CONFIG_INVALID.format(path=path, error=err))
     if raw is None:
         raise KankanError(Status.CONFIG_ERROR, messages.CONFIG_NOT_INITIALIZED)
+    if not isinstance(raw, dict):
+        raise KankanError(Status.CONFIG_ERROR, messages.CONFIG_INVALID.format(path=path, error=messages.CONFIG_NOT_OBJECT))
+    return raw
+
+
+def _schema(raw: dict[str, Any]) -> Optional[int]:
+    """The schema of a parsed ``config.json``: 1 for a file without ``schema`` (version 1 wrote none), the number
+    when it is an integer of 1 or more, otherwise None (invalid)."""
+    schema = raw.get("schema", 1)
+    return schema if isinstance(schema, int) and not isinstance(schema, bool) and schema >= 1 else None
+
+
+def load_config(paths: Paths) -> Config:
+    """``config.json`` of schema 2. ``config_error`` when it is missing, malformed or invalid; ``BoardVersionError``
+    (also ``config_error``) when it was written by version 1 or by a newer kankan (operations technical §3)."""
+    raw = _read_raw(paths)
+    schema = _schema(raw)
+    if schema is not None and schema != SCHEMA:
+        raise BoardVersionError(schema)
     try:
         return Config.from_dict(raw)
     except (TypeError, ValueError) as err:
-        raise KankanError(Status.CONFIG_ERROR, messages.CONFIG_INVALID.format(path=path, error=err))
+        raise KankanError(Status.CONFIG_ERROR, messages.CONFIG_INVALID.format(path=config_path(paths), error=err))
+
+
+def read_v1(paths: Paths) -> dict[str, Any]:
+    """The ``config.json`` of a version-1 project (no ``schema``), as the file holds it: every key, the ones version 2
+    does not know included. Read only by ``migrate``, ``doctor``, ``destroy``, ``status`` and ``stop``, which handle a
+    board that has not been migrated (operations technical §2.4, agents technical §7.3); ``kankan.config.Paths.discover
+    (cwd, raw=...)`` gives such a project's version-1 paths. ``config_error`` when the file is missing, malformed or
+    not version 1."""
+    raw = _read_raw(paths)
+    if _schema(raw) != 1:
+        raise KankanError(Status.CONFIG_ERROR, messages.CONFIG_NOT_V1.format(path=config_path(paths),
+                                                                             schema=raw.get("schema")))
+    return raw
 
 
 def save_config(paths: Paths, cfg: Config) -> None:
     """Write ``config.json`` atomically (callers hold the project lock, operations technical §2.4)."""
     atomic_write_json(config_path(paths), cfg.to_dict())
+
+
+def check_registry(cfg: Config, desc: str) -> None:
+    """The binding and the board version, from the registry block of the board description (workflow technical §4.5):
+    ``config_error`` when the block is missing, names another registry (another clone took the board over), or has a
+    ``board-version`` other than ``BOARD_VERSION`` (``BoardVersionError``; a block without the line is version 1)."""
+    block = registry_block(desc)
+    if block is None:
+        raise KankanError(Status.CONFIG_ERROR, messages.REGISTRY_MISSING)
+    if block.get("registry-id") != cfg.registry_id:
+        raise KankanError(Status.CONFIG_ERROR, messages.REGISTRY_OTHER_CLONE, {"board_registry": block.get("registry-id")})
+    text = block.get("board-version")
+    if text is None:
+        raise BoardVersionError(1)
+    if not (text.isascii() and text.isdigit()):
+        raise KankanError(Status.CONFIG_ERROR, messages.BOARD_VERSION_INVALID.format(value=text))
+    if int(text) != BOARD_VERSION:
+        raise BoardVersionError(int(text))
 
 
 def load_credentials(cfg: Optional[Config]) -> Tuple[str, str]:

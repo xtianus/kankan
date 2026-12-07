@@ -5,6 +5,50 @@
 V2_DESCRIPTION = "kankan v0.2, the phase workflow (hidden until it replaces version 1)."
 V2_NO_COMMAND = "no command given; run `kankan v2 --help`"
 
+# The help of the commands (operations technical §9).
+INIT_HELP = "bind this clone to a Trello board"
+INIT_CREDENTIALS_HELP = ".properties file holding the Trello key and token"
+INIT_TAKEOVER_HELP = "take over a board bound to another clone"
+INIT_REAUTH_HELP = "only acquire new credentials"
+MIGRATE_HELP = "convert the board to the board version of this kankan"
+UP_HELP = "save the agent configuration (agent types of each phase with their maximum) and start what the board needs"
+AUTOSTART_HELP = "start the agents at boot (systemd user service)"
+STOP_HELP = "stop every instance and the dispatcher, and disable autostart"
+STOP_GRACEFUL_HELP = "wait for each instance to finish its card"
+STOP_YES_HELP = "do not ask for confirmation"
+START_HELP = "start again what the last `kankan stop` stopped"
+STATUS_HELP = "the dispatcher, the instances, the waiting cards, the setting cards and the board version"
+STATUS_VERBOSE_HELP = "add the last screen lines of blocked instances"
+DOCTOR_HELP = "check the installation and this project, fix what is safe, list manual steps"
+DOCTOR_NO_FIX_HELP = "only report, change nothing"
+DOCTOR_OFFLINE_HELP = "skip the checks that need Trello"
+DESTROY_HELP = "remove kankan from this clone and its board"
+DESTROY_CONFIRM_HELP = "a confirmation phrase, quoted as one argument"
+ADAPTER_HELP = "screen classification of an instance or a saved screen"
+ADAPTER_HARNESS_HELP = "the harness of a saved screen"
+
+V2_NOT_IMPLEMENTED = "`kankan v2 {command}` is not implemented yet"
+
+# Removed commands and arguments (operations technical §9): each names its replacement.
+REMOVED_AGENT = ("`kankan agent` was removed: agents are instances that the dispatcher starts for the phases; "
+                 "`kankan up <phase>=<type>[:<max>]` saves the agent configuration and starts them, for example "
+                 "`kankan up analysis=claude-opus55-high`")
+REMOVED_SEAT_START = ("`kankan seat start` was removed: seats are replaced by instances that the dispatcher starts; "
+                      "run `kankan up` (or `kankan start` after a `kankan stop`)")
+REMOVED_SEAT_STOP = "`kankan seat stop` was removed: use `kankan stop [--graceful]`, which stops every instance and the dispatcher"
+REMOVED_SEAT_REMOVE = ("`kankan seat remove` was removed: change the agent types of a phase with "
+                       "`kankan up <phase>=<type>[:<max>]` (an idle instance of a type no longer configured is stopped "
+                       "and removed), or stop everything with `kankan stop [--graceful]`")
+REMOVED_SEAT_RECOVER = "`kankan seat recover` was removed: use `kankan instance recover <instance> [--kill]`"
+REMOVED_SEAT = ("`kankan seat` was removed: seats are replaced by instances; see `kankan up`, `kankan stop` and "
+                "`kankan instance recover <instance>`")
+REMOVED_QA = ("`{word}` was removed: question cards are served by the agents of the implementation phase, so there is "
+              "no Q&A agent to configure")
+REMOVED_TYPE_COUNT = ("`{word}` was removed: name the phase, then the agent type and its maximum, "
+                      "`<phase>=<type>[:<max>]`, for example `kankan up impl=claude-opus55-medium:3`")
+REMOVED_AUTOSTART_ARGS = ("`kankan autostart {action}` takes no arguments (`{words}` was removed): it uses the "
+                          "configuration saved by `kankan up <phase>=<type>[:<max>]`")
+
 # ---------------------------------------------------------------------- kankan.tune: the properties files
 
 TUNE_LOCAL_MARK = "(usually set in config.local.properties)"
@@ -204,4 +248,15 @@ CONFIG_INVALID = "invalid {path}: {error}"
 CONFIG_SCHEMA = "schema must be 2, not {schema!r}"
 CONFIG_FIELD_INVALID = "{field} has an invalid value"
 CONFIG_FIELD_MISSING = "{field} is missing"
+CONFIG_NOT_OBJECT = "not a JSON object"
+CONFIG_NOT_V1 = "{path} is not a version-1 configuration (schema {schema!r})"
+
+# ---------------------------------------------------------------------- the board version and the binding
+# (operations technical §3, §2.3)
+
+BOARD_VERSION_OLD = "board version {version}, this kankan needs {needed}: run `kankan migrate`"
+BOARD_VERSION_NEWER = "the board was set up by a newer kankan (board version {version}): upgrade kankan"
+BOARD_VERSION_INVALID = "the kankan-registry block of the board description has an invalid board-version: {value!r}"
+REGISTRY_MISSING = "the board description has no kankan-registry block: run `kankan init`"
+REGISTRY_OTHER_CLONE = "the board is bound to another kankan registry (another clone ran `kankan init --takeover`)"
 CREDENTIALS_NOT_FOUND = "Trello credentials not found: run `kankan init --reauth`"

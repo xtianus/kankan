@@ -1,6 +1,7 @@
 """Everything a v0.2 command needs about one project, bundled (operations technical §1).
 
-A minimal schema-2 module (plan Task 7, ruling R5); plan Task 8 adds the board-version gate."""
+A schema-2 module (plan Task 7, ruling R5). It checks the configuration only: the board version is checked by the
+command line before each command (``kankan.v2.cli.check_board_version``), from the registry block of the board."""
 
 from __future__ import annotations
 

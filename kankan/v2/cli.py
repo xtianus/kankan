@@ -1,5 +1,8 @@
 """The command line of version 0.2 (operations technical §1), reached by the hidden ``kankan v2 ...`` until the swap.
-A skeleton: the commands are added by the tasks that implement them."""
+
+The frame: the parser, the answer to the removed commands (§9), and the board version check that runs before every
+command not listed in ``EXEMPT_COMMANDS`` (§1, §3). The commands are added by the tasks that implement them: each adds
+its parser to ``build_parser`` and its handler to ``COMMANDS``, and is checked by default."""
 
 from __future__ import annotations
 
@@ -7,12 +10,16 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 from typing import Any, Callable, NoReturn, TypeAlias
 
 from kankan import __version__
+from kankan.boardreader import LIVE
 from kankan.config import Paths
 from kankan.errors import KankanError, Status, envelope
 from kankan.v2 import adapters, messages, skill_install, tune
+from kankan.v2.config import check_registry
+from kankan.v2.project import Project
 
 
 class _Parser(argparse.ArgumentParser):
@@ -24,6 +31,16 @@ CommandData: TypeAlias = dict[str, Any] | list[dict[str, Any]]
 CommandResult: TypeAlias = CommandData | tuple[CommandData, str]
 CommandHandler: TypeAlias = Callable[[argparse.Namespace], CommandResult]
 COMMANDS: dict[str, CommandHandler] = {}
+
+# Operations technical §1 and §3: the commands that run whatever the board's version. ``migrate`` converts the board,
+# ``doctor``, ``destroy``, ``status`` and ``stop`` handle a board that has not been migrated, ``skill`` and
+# ``statusline`` are offline machine commands (``--version`` is answered by the parser, and `adapter check` on a saved
+# screen by ``is_exempt``). Every other command is checked first: a command added later is refused on a board of
+# another version unless it is listed here.
+EXEMPT_COMMANDS = frozenset({"migrate", "doctor", "destroy", "status", "stop", "skill", "statusline"})
+# ``init`` binds the clone and reads the registry block of the board it is given itself (operations technical §2.3):
+# there is no binding to check before it runs, and a clone whose board another clone took over must still reach it.
+SELF_CHECKING_COMMANDS = frozenset({"init"})
 
 
 def _common() -> argparse.ArgumentParser:
@@ -40,6 +57,32 @@ def build_parser() -> argparse.ArgumentParser:
     # Subcommands use _Parser, but their shared parent can be any ArgumentParser.
     parser_class: type[argparse.ArgumentParser] = _Parser
     sub = parser.add_subparsers(dest="command", parser_class=parser_class, metavar="<command>")
+    init = sub.add_parser("init", parents=[_common()], help=messages.INIT_HELP)
+    init.add_argument("url", nargs="?")
+    init.add_argument("--credentials", help=messages.INIT_CREDENTIALS_HELP)
+    init.add_argument("--takeover", action="store_true", help=messages.INIT_TAKEOVER_HELP)
+    init.add_argument("--reauth", action="store_true", help=messages.INIT_REAUTH_HELP)
+    sub.add_parser("migrate", parents=[_common()], help=messages.MIGRATE_HELP)
+    up = sub.add_parser("up", parents=[_common()], help=messages.UP_HELP)
+    up.add_argument("wanted", nargs="*", metavar="<phase>=<type>[:<max>][,...]")
+    autostart = sub.add_parser("autostart", parents=[_common()], help=messages.AUTOSTART_HELP)
+    autostart.add_argument("action", choices=["enable", "disable"])
+    stop = sub.add_parser("stop", parents=[_common()], help=messages.STOP_HELP)
+    stop.add_argument("--graceful", action="store_true", help=messages.STOP_GRACEFUL_HELP)
+    stop.add_argument("--yes", action="store_true", help=messages.STOP_YES_HELP)
+    sub.add_parser("start", parents=[_common()], help=messages.START_HELP)
+    status = sub.add_parser("status", parents=[_common()], help=messages.STATUS_HELP)
+    status.add_argument("--verbose", action="store_true", help=messages.STATUS_VERBOSE_HELP)
+    doctor = sub.add_parser("doctor", parents=[_common()], help=messages.DOCTOR_HELP)
+    doctor.add_argument("--no-fix", action="store_true", help=messages.DOCTOR_NO_FIX_HELP)
+    doctor.add_argument("--offline", action="store_true", help=messages.DOCTOR_OFFLINE_HELP)
+    destroy = sub.add_parser("destroy", parents=[_common()], help=messages.DESTROY_HELP)
+    destroy.add_argument("--confirm", action="append", default=[], metavar="PHRASE", help=messages.DESTROY_CONFIRM_HELP)
+    adapter = sub.add_parser("adapter", parents=[_common()], help=messages.ADAPTER_HELP)
+    adapter.add_argument("action", choices=["check"])
+    adapter.add_argument("target", metavar="<instance>|<file>")
+    adapter.add_argument("--harness", help=messages.ADAPTER_HARNESS_HELP)
+    sub.add_parser("statusline", parents=[_common()])  # hidden: Claude Code's status line (agents technical §5.7)
     skill = sub.add_parser("skill", help=messages.SKILL_COMMAND_HELP)
     actions = skill.add_subparsers(dest="action", parser_class=parser_class, metavar="<action>", required=True)
     show = actions.add_parser("show", parents=[_common()], help=messages.SKILL_SHOW_HELP)
@@ -47,6 +90,58 @@ def build_parser() -> argparse.ArgumentParser:
     install = actions.add_parser("install", parents=[_common()], help=messages.SKILL_INSTALL_HELP)
     install.add_argument("--force", action="store_true", help=messages.SKILL_FORCE_HELP)
     return parser
+
+
+# The keys of the arguments of ``kankan up`` that name a phase or the teammates (agents technical §7.1)
+PHASE_KEYS = frozenset({"analysis", "impl", "implementation", "review", "integration", "teamreview"})
+
+
+def removed_form(argv: list[str]) -> str | None:
+    """The answer to a removed command or argument (operations technical §9), naming its replacement; None when
+    ``argv`` uses none. It reads the words as typed, before parsing, because the old forms have options of their own
+    (``agent claude --qa``, ``seat remove claude-1 --graceful``) that the parser no longer knows."""
+    words = [word for word in argv if word != "--json"]
+    if not words:
+        return None
+    command, rest = words[0], [word for word in words[1:] if not word.startswith("-")]
+    if command == "agent":
+        return messages.REMOVED_AGENT
+    if command == "seat":
+        return {"start": messages.REMOVED_SEAT_START, "stop": messages.REMOVED_SEAT_STOP,
+                "remove": messages.REMOVED_SEAT_REMOVE, "recover": messages.REMOVED_SEAT_RECOVER
+                }.get(rest[0] if rest else "", messages.REMOVED_SEAT)
+    if command == "up":
+        for word in rest:
+            key, equals, value = word.partition("=")
+            if not equals:
+                continue
+            if key == "qa":
+                return messages.REMOVED_QA.format(word=word)
+            if key not in PHASE_KEYS and value.isascii() and value.isdigit():  # <type>=<n>
+                return messages.REMOVED_TYPE_COUNT.format(word=word)
+    if command == "autostart" and len(rest) > 1:
+        return messages.REMOVED_AUTOSTART_ARGS.format(action=rest[0], words=" ".join(rest[1:]))
+    return None
+
+
+def is_saved_screen(target: str) -> bool:
+    """Whether the target of ``kankan adapter check`` is a saved screen (a file) rather than an instance's name."""
+    return Path(target).is_file()
+
+
+def is_exempt(args: argparse.Namespace) -> bool:
+    """Whether the parsed command runs without the board version check (operations technical §1)."""
+    if args.command in EXEMPT_COMMANDS or args.command in SELF_CHECKING_COMMANDS:
+        return True
+    return args.command == "adapter" and args.action == "check" and is_saved_screen(args.target)
+
+
+def check_board_version() -> None:
+    """The binding and the board version, from a live read of the board description (operations technical §1, §3, §6):
+    ``config_error`` naming ``kankan migrate`` or an upgrade when the board is of another version, or when the clone
+    is not initialized or its board is bound to another registry."""
+    project = Project.open(os.getcwd())  # a version-1 configuration (no schema) is a version-1 board
+    check_registry(project.cfg, project.board.snapshot(LIVE).desc)
 
 
 def _project_paths() -> Paths | None:
@@ -100,6 +195,9 @@ def main(argv: list[str]) -> int:
     """Run ``kankan v2 <argv>``: the exit code of the command, its text or JSON envelope printed."""
     as_json = "--json" in argv
     try:
+        removed = removed_form(argv)
+        if removed is not None:
+            raise KankanError(Status.USAGE_ERROR, removed)
         parser = build_parser()
         args = parser.parse_args(argv)
         if args.command is None:
@@ -107,7 +205,12 @@ def main(argv: list[str]) -> int:
                 parser.print_help()
                 return Status.USAGE_ERROR.exit_code
             raise KankanError(Status.USAGE_ERROR, messages.V2_NO_COMMAND)
-        result = COMMANDS[args.command](args)
+        handler = COMMANDS.get(args.command)
+        if handler is None:
+            raise KankanError(Status.USAGE_ERROR, messages.V2_NOT_IMPLEMENTED.format(command=args.command))
+        if not is_exempt(args):
+            check_board_version()
+        result = handler(args)
         data, message = result if isinstance(result, tuple) else (result, "")
         out = envelope(data, message)
         code = 0
