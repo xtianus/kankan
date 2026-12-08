@@ -147,17 +147,23 @@ def acquire_credentials(cfg: Config, timeout: float, ask: _Asker, say: Say, forc
     return client, me, warnings
 
 
-def _reauth_v1(paths: Paths, credentials: Optional[Path], ask: _Asker, say: Say) -> Tuple[Config, List[str]]:
-    """Renew the credentials of a v1 clone without changing the binding or the migration journal (operations T§2.2)."""
+def _renew_for_migration(cfg: Config, timeout: float, credentials: Optional[Path], ask: _Asker, say: Say) -> List[str]:
+    """Renew and select the user credentials when a version-1 board is still being migrated (operations T§2.2)."""
     if os.environ.get("KANKAN_TRELLO_KEY") and os.environ.get("KANKAN_TRELLO_TOKEN"):
         raise KankanError(Status.CONFIG_ERROR, messages.INIT_REAUTH_ENV)
     if credentials is not None:
-        raise KankanError(Status.USAGE_ERROR, messages.INIT_REAUTH_V1_FILE)
+        raise KankanError(Status.USAGE_ERROR, messages.INIT_REAUTH_MIGRATION_FILE)
+    _, _, warnings = acquire_credentials(cfg, timeout, ask, say, force=True)
+    cfg.credentials_path = cfg.credentials_keys = None
+    return warnings
+
+
+def _reauth_v1(paths: Paths, credentials: Optional[Path], ask: _Asker, say: Say) -> Tuple[Config, List[str]]:
     raw = read_v1(paths)
     cfg = Config.v1_binding(raw)
-    _, _, warnings = acquire_credentials(cfg, v1_trello_timeout(raw), ask, say, force=True)
-    cfg.credentials_path = cfg.credentials_keys = None
-    raw.update(credentials_path=None, credentials_keys=None)
+    warnings = _renew_for_migration(cfg, v1_trello_timeout(raw), credentials, ask, say)
+    raw.pop("credentials_path", None)
+    raw.pop("credentials_keys", None)  # v1's loader uses the default pair when the key is absent
     atomic_write_json(config_path(paths), raw)
     return cfg, warnings
 
@@ -526,13 +532,18 @@ def init(cwd: Union[str, Path], url: Optional[str], credentials: Optional[Path] 
             if reauth and err.board_version == 1:
                 return _reauth_v1(paths, credentials, ask, say)
             raise
+        timeout = tune.Settings.load(paths.repo).get("trello_timeout")
+        if (reauth and old is not None and old.migration.get("from") == 1
+                and old.migration.get("done") == list(range(1, 7))):
+            warnings = _renew_for_migration(old, timeout, credentials, ask, say)
+            save_config(paths, old)
+            return old, warnings
         url = url or (old.board_short if old is not None else "")
         if not url and not reauth:
             raise KankanError(Status.USAGE_ERROR, messages.INIT_URL_REQUIRED)
         cfg = Config.from_dict(old.to_dict()) if old is not None else _blank()
         cfg.trello_base_url = base_url or os.environ.get("KANKAN_TRELLO_URL") or cfg.trello_base_url or DEFAULT_URL
         _credentials_file(cfg, credentials)
-        timeout = tune.Settings.load(paths.repo).get("trello_timeout")
         client, me, found = acquire_credentials(cfg, timeout, ask, say, force=reauth)
         warnings += found
         if reauth:

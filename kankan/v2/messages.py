@@ -27,6 +27,7 @@ MIGRATE_HELD = "Release the held card {card} before migrating. Run `kankan stop 
 MIGRATE_PENDING = ("Finish the pending operation at {path} with version-1 kankan before migrating, then run "
                    "`kankan stop --graceful`.")
 MIGRATE_OTHER_CLONE = "The board is bound to another clone. Run `kankan migrate` in the bound clone."
+MIGRATE_BOARD_CHANGED = "The board version changed during migration. Rerun `kankan migrate`."
 MIGRATE_NO_V1 = "The board is version 1 but this clone has no migration in progress. Migrate from the version-1 clone."
 MIGRATE_JOURNAL = "The migration record in config.json is invalid."
 MIGRATE_LIST_MISSING = "Restore the old {name} list before rerunning `kankan migrate`."
@@ -39,7 +40,7 @@ MIGRATE_LEFTOVER = "kankan: this card was left in a seat list when the board was
 MIGRATE_SETTING_DUPLICATE = "Keep one open card named {title} in the kankan list and rerun `kankan migrate`."
 INIT_REAUTH_ENV = ("Unset KANKAN_TRELLO_KEY and KANKAN_TRELLO_TOKEN or renew that pair in your environment. "
                    "The environment takes precedence over credentials saved by `kankan init --reauth`.")
-INIT_REAUTH_V1_FILE = "Use `kankan init --reauth` without `--credentials` to renew credentials for a version-1 clone."
+INIT_REAUTH_MIGRATION_FILE = "Use `kankan init --reauth` without `--credentials` to renew credentials for migration."
 UP_HELP = "save the agent configuration (agent types of each phase with their maximum) and start what the board needs"
 AUTOSTART_HELP = "start the agents at boot (systemd user service)"
 STOP_HELP = "stop every instance and the dispatcher, and disable autostart"

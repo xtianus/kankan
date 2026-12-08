@@ -95,7 +95,10 @@ class Migration:
         return self.raw
 
     def snapshot(self) -> Snapshot:
-        return self.project.board.snapshot(LIVE)
+        snap = self.project.board.snapshot(LIVE)
+        if _version(self.cfg, snap.desc) != 1:
+            raise KankanError(Status.NEEDS_ACTION, messages.MIGRATE_BOARD_CHANGED)
+        return snap
 
     def save(self) -> None:
         if self.raw is None:
@@ -146,7 +149,8 @@ class Migration:
             meta = record.meta
             if meta.get("owner") or meta.get("holder"):
                 raise KankanError(Status.NEEDS_ACTION, messages.MIGRATE_HELD.format(card=ref[len(CARD_PREFIX):]))
-            if meta.get("schema") == 1 and meta.get("cause") == "handoff" and meta.get("target_list"):
+            # v1 confirm_move clears from_list but keeps target_list after the handoff reaches Backlog.
+            if meta.get("schema") == 1 and meta.get("cause") == "handoff" and meta.get("from_list"):
                 self.pending(ref)
         pending = next((self.paths.kankan_dir / "qa").glob("*/pending.json"), None)
         if pending is not None:
@@ -161,13 +165,13 @@ class Migration:
         raise KankanError(Status.NEEDS_ACTION, messages.MIGRATE_PENDING.format(path=path))
 
     def lists(self) -> None:
-        snap = self.snapshot()
         kept = {key: self.old[old_key] for key, old_key in (("blocked", "blocked"), ("kankan", "settings_list"),
                                                           ("done", "done")) if self.old.get(old_key)}
         if "normalization" not in self.journal:
             self.journal["normalization"] = self.ask.yes(messages.INIT_ASK_NORMALIZATION, True)
             self.save()
         self.cfg.normalization = self.journal["normalization"]
+        snap = self.snapshot()
         phase_keys = [key for key in config.LIST_KEYS if self.cfg.normalization or key != "normalization"]
         for key, ident in kept.items():
             current = snap.lists.get(ident)
@@ -220,20 +224,24 @@ class Migration:
         if "ticks" in self.journal:
             return
         cards = self.project.board.settings_cards(self.cfg.lists["kankan"], LIVE).cards
-        ticks: dict[str, dict[str, str]] = {}
-        for title in (OLD_IMPL, OLD_REVIEW):
-            matches = [card for card in cards if card.name == title and not card.closed]
-            ticks[title] = _ticks(matches[0], adapters) if len(matches) == 1 else {}
-        self.journal["ticks"] = ticks
-        self.journal["old_settings_cards"] = [card.id for card in cards if card.name in OLD_SETTINGS and not card.closed]
+        originals: dict[str, Card] = {}
+        for card in cards:
+            if card.closed or card.name not in OLD_SETTINGS:
+                continue
+            if card.name in originals:
+                raise KankanError(Status.NEEDS_ACTION, messages.MIGRATE_SETTING_DUPLICATE.format(title=card.name))
+            originals[card.name] = card
+        self.journal["ticks"] = {title: _ticks(originals[title], adapters) if title in originals else {}
+                                 for title in (OLD_IMPL, OLD_REVIEW)}
+        self.journal["old_settings_cards"] = [card.id for card in originals.values()]
         self.save()
 
     def move_cards(self, adapters: dict[str, Adapter]) -> None:
+        snap = self.snapshot()
         self.read_old_settings(adapters)
         seats = self.seat_lists()
         entries = self.journal["cards"]
         if not self.journal.get("card_plan"):
-            snap = self.snapshot()
             plan: list[str] = []
             for group in ("backlog", "qa", "implemented", "leftover"):
                 for list_id, role in seats.items():
@@ -269,7 +277,15 @@ class Migration:
             self.client.add_label(card.id, self.cfg.labels["question"])
         if card.list_id != destination:
             faults.point("migrate_card_before")
-            self.client.move_card(card.id, destination, pos="bottom" if role in ("qa", "implemented") else "top")
+            try:
+                self.client.move_card(card.id, destination, pos="bottom" if role in ("qa", "implemented") else "top",
+                                      retry=False)
+            except KankanError as err:
+                if err.status != Status.NETWORK_ERROR:
+                    raise
+                fresh = self.project.board.card(card.id, LIVE)
+                if fresh is None or fresh.closed or fresh.list_id != destination:
+                    raise
             faults.point("migrate_card_after")
         if role == "leftover":
             self.client.comment_once(card.id, messages.MIGRATE_LEFTOVER, f"migrate-leftover-{card.id}")
@@ -304,6 +320,7 @@ class Migration:
                       **({"created": meta["created"]} if meta.get("created") else {}))
 
     def settings_cards(self) -> None:
+        self.snapshot()
         list_id = self.cfg.lists["kankan"]
         old_ids = self.journal["old_settings_cards"]
         cards = self.project.board.settings_cards(list_id, LIVE).cards
@@ -440,12 +457,12 @@ class Migration:
                     source=path, target=target, detail=result.stderr.strip()))
 
     def finish_board(self) -> None:
-        desc = self.snapshot().desc
+        desc = self.project.board.snapshot(LIVE).desc
         if _version(self.cfg, desc) == 1:
             block = registry_block(desc)
             assert block is not None
             self.client.set_board_desc(self.cfg.board_id, write_registry_block(desc, {**block, "board-version": "2"}))
-            config.check_registry(self.cfg, self.snapshot().desc)
+            config.check_registry(self.cfg, self.project.board.snapshot(LIVE).desc)
         self.complete()
 
     def complete(self) -> None:
@@ -535,7 +552,7 @@ def _migrate_locked(paths: Paths, adapters: dict[str, Adapter], ask: init._Asker
     entry = raw.get("migration") if raw is not None else cfg.migration or None
     migration = Migration(project, raw, _journal(entry), ask, say, tmux)
     done = migration.journal["done"]
-    if _version(cfg, migration.snapshot().desc) == BOARD_VERSION:
+    if _version(cfg, board.snapshot(LIVE).desc) == BOARD_VERSION:
         if raw is None and 6 in done and 7 not in done:
             migration.complete()  # a successful board write may have lost its response
         return False

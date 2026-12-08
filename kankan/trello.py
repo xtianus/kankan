@@ -955,9 +955,12 @@ class TrelloClient:
         self._ok("PUT", f"/1/lists/{list_id}/pos", body={"value": pos})
 
     @_reports("card", card="card_id")
-    def move_card(self, card_id: str, list_id: str, pos: str = "top") -> Card:
-        """Move to the top (or ``pos="bottom"``) of ``list_id`` and verify with a reread."""
-        self._ok("PUT", f"/1/cards/{card_id}", body={"idList": list_id, "pos": pos})
+    def move_card(self, card_id: str, list_id: str, pos: str = "top", *, retry: bool = True) -> Card:
+        """Move to the top (or ``pos="bottom"``) of ``list_id`` and verify with a reread.
+
+        A caller with its own recovery journal can opt out of retrying an ambiguous write.
+        """
+        self._ok("PUT", f"/1/cards/{card_id}", body={"idList": list_id, "pos": pos}, retry=retry)
         card = self.card(card_id)
         if card is None or card.list_id != list_id:
             raise KankanError(Status.TRELLO_ERROR, f"card {card_id} not in the expected list after the move",

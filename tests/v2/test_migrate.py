@@ -183,6 +183,41 @@ def test_migrate_interrupted_after_each_step_reruns_cleanly(v1, fake_trello, mon
     assert cfg.migration["done"] == list(range(1, 8))
 
 
+def test_migrate_verifies_a_card_move_after_its_reply_is_lost(v1, fake_trello):
+    ident = v1.cards["backlog_2"]  # the first card moved to the top of Analysis
+    fake_trello.inject("PUT", f"^/1/cards/{ident}$", "late_success")
+    since = len(fake_trello.requests)
+
+    assert invoke("migrate") == 0
+
+    cfg = load_config(v1.project.paths)
+    assert_card_conversion(v1, fake_trello, cfg, since)
+
+
+def test_migrate_preserves_duplicate_v1_setting_cards_until_user_chooses(v1, fake_trello, capsys):
+    project = v1.project
+    title = "Implementation Agents"
+    old_ticks(v1, title, "claude", "sonnet · medium")
+    original = next(c for c in project.trello.settings_cards(project.cfg.settings_list).cards if c.name == title)
+    duplicate = fake_trello.add_card(project.cfg.settings_list, title)
+    check = project.trello.create_checklist(duplicate["id"], "claude")
+    project.trello.create_check_item(check.id, "opus · high", True, card_id=duplicate["id"])
+
+    assert invoke("migrate", "--json") == 14
+    result = json.loads(capsys.readouterr().out)
+    assert title in result["message"] and "Keep one open card" in result["message"]
+    assert not fake_trello.state["cards"][original.id]["closed"]
+    assert not fake_trello.state["cards"][duplicate["id"]]["closed"]
+    assert fake_trello.card_list(v1.cards["backlog_1"]) == project.cfg.backlog
+
+    project.trello.archive_card(duplicate["id"])
+    assert invoke("migrate") == 0
+    migrated = Project.open(project.paths.repo)
+    setting = next(c for c in migrated.trello.settings_cards(migrated.cfg.lists["kankan"]).cards if c.name == title)
+    claude = next(c for c in setting.checklists if c.name == "claude")
+    assert [i.name for i in claude.items if i.state == "complete"] == ["claude-sonnet55-medium"]
+
+
 def test_migrate_refuses_live_seat(v1, fake_trello, capsys):
     paths = v1.project.paths
     since = len(fake_trello.requests)
@@ -352,8 +387,41 @@ def test_migrate_refuses_pending_v1_qa_handoff(v1, fake_trello, capsys):
     assert "board-version" not in registry_block(fake_trello.state["boards"][v1.project.cfg.board_id]["desc"])
 
 
-def test_init_reauth_renews_a_v1_binding(v1, fake_trello, tmp_path, monkeypatch, capsys):
-    from kankan.config import user_credentials_path
+@pytest.mark.parametrize("settled", [True, False], ids=["already-confirmed", "unconfirmed-move"])
+def test_migrate_v1_qa_handoff_move(v1, fake_trello, settled, capsys):
+    from kankan.cards import confirm_move
+
+    project = v1.project
+    ident = v1.cards["qa"]
+    card = fake_trello.state["cards"][ident]
+    comment = project.trello.comment_once(ident, "kankan: handoff summary", "qh-settled-handoff")
+    ref = card_ref(ident)
+    old = put_card_ref(project, ident, card["shortLink"], phase="parked", cause="handoff",
+                       from_list=project.cfg.qa_list, target_list=project.cfg.backlog, pos="bottom",
+                       handoff=[comment.id])
+    if settled:
+        project.trello.move_card(ident, project.cfg.backlog, pos="bottom")
+        old = confirm_move(project, ref, old)
+        assert old.meta["target_list"] == project.cfg.backlog and "from_list" not in old.meta
+        assert invoke("migrate", "--json") == 0
+        migrated = Project.open(project.paths.repo)
+        record = migrated.refs.read(ref).meta
+        assert record["stage"] == "analysis" and record["kind"] == "task"
+        assert record["handoff"] == {"comments": [comment.id]}
+        assert fake_trello.card_list(ident) == migrated.cfg.lists["analysis"]
+    else:
+        since = len(fake_trello.requests)
+        assert invoke("migrate", "--json") == 14
+        result = json.loads(capsys.readouterr().out)
+        assert result["status"] == "needs_action" and ref in result["message"]
+        assert project.refs.read(ref).oid == old.oid
+        assert fake_trello.card_list(ident) == project.cfg.qa_list
+        assert all(method == "GET" for method, _ in fake_trello.requests[since:])
+
+
+@pytest.mark.parametrize("local_conversion", [False, True], ids=["v1-config", "pending-board-version"])
+def test_init_reauth_renews_a_v1_binding(v1, fake_trello, tmp_path, monkeypatch, capsys, local_conversion):
+    from kankan import config as v1_config
     from tests.fakes.fake_trello import KEY, TOKEN
 
     cfg_path = v1.project.paths.kankan_dir / "config.json"
@@ -361,9 +429,17 @@ def test_init_reauth_renews_a_v1_binding(v1, fake_trello, tmp_path, monkeypatch,
     old_file.write_text(f"custom.key={KEY}\ncustom.token={TOKEN}\n")
     set_old_config(v1, credentials_path=str(old_file), credentials_keys=["custom.key", "custom.token"],
                    migration={"from": 1, "done": [1], "cards": {}})
-    old_raw = read_json(cfg_path, {})
     monkeypatch.delenv("KANKAN_TRELLO_KEY")
     monkeypatch.delenv("KANKAN_TRELLO_TOKEN")
+    if local_conversion:
+        with monkeypatch.context() as fault:
+            fault.setenv("KANKAN_FAULT", "migrate_step_6")
+            with pytest.raises(faults.SimulatedCrash, match="migrate_step_6"):
+                invoke("migrate")
+        assert load_config(v1.project.paths).migration["done"] == list(range(1, 7))
+        desc = fake_trello.state["boards"][v1.project.cfg.board_id]["desc"]
+        assert "board-version" not in registry_block(desc)
+    old_raw = read_json(cfg_path, {})
     fake_trello.token = TOKEN[:-1] + "1"
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
     answers = iter([KEY, fake_trello.token])
@@ -371,8 +447,15 @@ def test_init_reauth_renews_a_v1_binding(v1, fake_trello, tmp_path, monkeypatch,
     since = len(fake_trello.requests)
     assert invoke("init", "--reauth") == 0
     assert all(method == "GET" for method, _ in fake_trello.requests[since:])
-    assert user_credentials_path().stat().st_mode & 0o777 == 0o600
-    expected = {**old_raw, "credentials_path": None, "credentials_keys": None}
+    assert v1_config.user_credentials_path().stat().st_mode & 0o777 == 0o600
+    expected = dict(old_raw)
+    if local_conversion:
+        expected.update(credentials_path=None, credentials_keys=None)
+    else:
+        expected.pop("credentials_path")
+        expected.pop("credentials_keys")
+        old_cfg = v1_config.load_config(v1.project.paths)
+        assert v1_config.load_credentials(v1.project.paths, old_cfg) == (KEY, fake_trello.token)
     assert read_json(cfg_path, {}) == expected
     assert old_file.read_text() == f"custom.key={KEY}\ncustom.token={TOKEN}\n"
     monkeypatch.setattr("sys.stdin.isatty", lambda: False)
@@ -438,3 +521,19 @@ def test_migrate_normalization_answer_is_saved_and_json_is_clean(v1, fake_trello
     cfg = load_config(v1.project.paths)
     assert not cfg.normalization and "normalization" not in cfg.lists
     assert not ordinary["closed"] and fake_trello.state["cards"][card["id"]]["idList"] == ordinary["id"]
+
+
+def test_migrate_rechecks_binding_after_normalization_prompt(v1, fake_trello, monkeypatch, capsys):
+    board = fake_trello.state["boards"][v1.project.cfg.board_id]
+
+    def take_over_while_prompted():
+        board["desc"] = write_registry_block(board["desc"], {"registry-id": "foreign", "board-version": "2"})
+        return "y"
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", take_over_while_prompted)
+    since = len(fake_trello.requests)
+
+    assert invoke("migrate", "--json") == 14
+    assert "another clone" in json.loads(capsys.readouterr().out)["message"]
+    assert all(method == "GET" for method, _ in fake_trello.requests[since:])
