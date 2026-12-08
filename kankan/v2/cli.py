@@ -308,6 +308,25 @@ def _cmd_up(args: argparse.Namespace) -> CommandResult:
 COMMANDS["up"] = _cmd_up
 
 
+def _cmd_autostart(args: argparse.Namespace) -> CommandResult:
+    """``kankan autostart enable|disable`` (agents technical §7.2)."""
+    from kankan.v2 import agents_up
+    project = _user_project(args)
+    if args.action == "enable":
+        warnings = agents_up.autostart_enable(project)
+        for warning in warnings:
+            print(f"warning: {warning}", file=sys.stderr)
+        unit = agents_up.unit_name(project.paths)
+        return {"unit": unit, "enabled": True, "warnings": warnings}, messages.AUTOSTART_ENABLED.format(unit=unit)
+    removed = agents_up.autostart_disable(project.paths)
+    project.log("autostart_disabled", unit=agents_up.unit_name(project.paths), removed=removed)
+    return {"enabled": False, "removed": removed}, \
+        messages.AUTOSTART_DISABLED if removed else messages.AUTOSTART_NOT_ENABLED
+
+
+COMMANDS["autostart"] = _cmd_autostart
+
+
 def _cmd_stop(args: argparse.Namespace) -> CommandResult:
     """``kankan stop [--graceful] [--yes]`` (agents technical §7.3): exempt from the board-version refusal, so a clone
     still configured by version 1 stops its seats."""
