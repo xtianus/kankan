@@ -64,11 +64,33 @@ class Config:
     credentials_keys: Optional[Tuple[str, str]] = None  # null: DEFAULT_CREDENTIALS_KEYS
     trello_base_url: str = "https://api.trello.com"
     schema: int = SCHEMA
+    migration: dict[str, Any] = field(default_factory=dict)  # operations technical §3
 
     def to_dict(self) -> dict[str, Any]:
         data = dataclasses.asdict(self)
         data["credentials_keys"] = list(self.credentials_keys) if self.credentials_keys is not None else None
+        if not self.migration:
+            data.pop("migration")
         return data
+
+    @classmethod
+    def v1_binding(cls, raw: dict[str, Any]) -> "Config":
+        """The binding retained by migration and used to renew a v1 clone's credentials."""
+        keys = raw.get("credentials_keys")
+        if keys is not None and not (isinstance(keys, (list, tuple)) and len(keys) == 2
+                                     and all(isinstance(key, str) for key in keys)):
+            raise KankanError(Status.CONFIG_ERROR, messages.CONFIG_FIELD_INVALID.format(field="credentials_keys"))
+        values: dict[str, Any] = {key: raw[key] for key in ("board_id", "board_short", "registry_id", "kankan_member_id",
+                                                            "user_branch", "trello_base_url", "credentials_path")
+                                  if key in raw}
+        values["integration_branch"] = raw.get("integration_branch", raw.get("main_branch", "kankan-agents"))
+        for key in ("board_id", "board_short", "registry_id"):
+            if not isinstance(values.get(key), str) or not values[key]:
+                raise KankanError(Status.CONFIG_ERROR, messages.CONFIG_FIELD_INVALID.format(field=key))
+        for key, value in values.items():
+            if not isinstance(value, str) and not (key == "credentials_path" and value is None):
+                raise KankanError(Status.CONFIG_ERROR, messages.CONFIG_FIELD_INVALID.format(field=key))
+        return cls(**values, lists={}, labels={}, credentials_keys=tuple(keys) if keys is not None else None)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Config":
@@ -105,6 +127,8 @@ class Config:
             raise ValueError(messages.CONFIG_FIELD_INVALID.format(field="credentials_path"))
         if not isinstance(self.agents, dict):
             raise ValueError(messages.CONFIG_FIELD_INVALID.format(field="agents"))
+        if not isinstance(self.migration, dict):
+            raise ValueError(messages.CONFIG_FIELD_INVALID.format(field="migration"))
         _check_ids("lists", self.lists, LIST_KEYS, optional=("normalization",))
         _check_ids("labels", self.labels, LABEL_KEYS, optional=())
         if self.normalization != ("normalization" in self.lists):
@@ -188,6 +212,13 @@ def read_v1(paths: Paths) -> dict[str, Any]:
         raise KankanError(Status.CONFIG_ERROR, messages.CONFIG_NOT_V1.format(path=config_path(paths),
                                                                              schema=raw.get("schema")))
     return raw
+
+
+def v1_trello_timeout(raw: dict[str, Any]) -> float:
+    timeout = raw.get("trello_timeout", 5.0)
+    if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
+        raise KankanError(Status.CONFIG_ERROR, messages.CONFIG_FIELD_INVALID.format(field="trello_timeout"))
+    return float(timeout)
 
 
 def save_config(paths: Paths, cfg: Config) -> None:

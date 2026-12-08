@@ -11,6 +11,35 @@ INIT_CREDENTIALS_HELP = ".properties file holding the Trello key and token"
 INIT_TAKEOVER_HELP = "take over a board bound to another clone"
 INIT_REAUTH_HELP = "only acquire new credentials"
 MIGRATE_HELP = "convert the board to the board version of this kankan"
+MIGRATE_DONE = "Migrated the board to version 2."
+MIGRATE_NOTHING = "nothing to migrate"
+MIGRATE_STEPS = (
+    "Checked that the old workflow is stopped and the board is bound to this clone.",
+    "Placed the phase lists.",
+    "Updated the workflow labels.",
+    "Moved the cards into the phase workflow.",
+    "Replaced the old settings cards with the phase settings cards.",
+    "Archived the old lists, migrated the clone settings and removed the old seat state.",
+    "Set the board version to 2.",
+)
+MIGRATE_RUNNING = "Stop the agents with `kankan stop --graceful` before migrating. Still running: {names}."
+MIGRATE_HELD = "Release the held card {card} before migrating. Run `kankan stop --graceful` first."
+MIGRATE_PENDING = ("Finish the pending operation at {path} with version-1 kankan before migrating, then run "
+                   "`kankan stop --graceful`.")
+MIGRATE_OTHER_CLONE = "The board is bound to another clone. Run `kankan migrate` in the bound clone."
+MIGRATE_NO_V1 = "The board is version 1 but this clone has no migration in progress. Migrate from the version-1 clone."
+MIGRATE_JOURNAL = "The migration record in config.json is invalid."
+MIGRATE_LIST_MISSING = "Restore the old {name} list before rerunning `kankan migrate`."
+MIGRATE_LIST_NOT_EMPTY = "Move the remaining cards out of old list {name} and rerun `kankan migrate`: {cards}."
+MIGRATE_WORKTREE_DIRTY = "Seat worktree {path} could not be removed. Save or clean up its changes, then rerun `kankan migrate`."
+MIGRATE_BLOCKED_WORKTREE = "Could not move the blocked merge worktree from {source} to {target}: {detail}"
+MIGRATE_WORKTREE_TARGET_EXISTS = "the destination already exists"
+MIGRATE_CARD_CHANGED = "The record of {card} changed while migrating. Stop the agents and rerun `kankan migrate`."
+MIGRATE_LEFTOVER = "kankan: this card was left in a seat list when the board was migrated. Returned it to Analysis."
+MIGRATE_SETTING_DUPLICATE = "Keep one open card named {title} in the kankan list and rerun `kankan migrate`."
+INIT_REAUTH_ENV = ("Unset KANKAN_TRELLO_KEY and KANKAN_TRELLO_TOKEN or renew that pair in your environment. "
+                   "The environment takes precedence over credentials saved by `kankan init --reauth`.")
+INIT_REAUTH_V1_FILE = "Use `kankan init --reauth` without `--credentials` to renew credentials for a version-1 clone."
 UP_HELP = "save the agent configuration (agent types of each phase with their maximum) and start what the board needs"
 AUTOSTART_HELP = "start the agents at boot (systemd user service)"
 STOP_HELP = "stop every instance and the dispatcher, and disable autostart"

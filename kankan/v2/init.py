@@ -18,11 +18,11 @@ import subprocess
 import sys
 from importlib import resources
 from pathlib import Path
-from typing import Any, Callable, List, Optional, Tuple, Union
+from typing import Any, Callable, Collection, List, Optional, Tuple, Union
 
 from kankan import auditlog, clock, gitutil
 from kankan.boardreader import LIVE, BoardReader
-from kankan.config import CredentialsNotFound, Paths, project_lock, registry_block, user_credentials_path, \
+from kankan.config import CredentialsNotFound, Paths, atomic_write_json, project_lock, registry_block, user_credentials_path, \
     write_registry_block
 from kankan.errors import KankanError, Status
 from kankan.properties import PropertiesFile
@@ -30,7 +30,8 @@ from kankan.refstore import CARD_PREFIX, INTEGRATION_PREFIX, RefStore
 from kankan.trello import Snapshot, TList, TrelloClient
 from kankan.v2 import checklists, ibranches, instances, messages, prefix, tune, worktrees
 from kankan.v2.config import (BOARD_VERSION, DEFAULT_CREDENTIALS_KEYS, LABEL_KEYS, LABEL_NAMES, LIST_KEYS, LIST_NAMES,
-                              BoardVersionError, Config, discover, load_config, load_credentials, save_config)
+                              BoardVersionError, Config, config_path, discover, load_config, load_credentials,
+                              read_v1, save_config, v1_trello_timeout)
 
 DEFAULT_URL = "https://api.trello.com"
 AUTH_URL = "https://trello.com/1/authorize?expiration=never&scope=read,write&response_type=token&key={key}&name=kankan"
@@ -144,6 +145,21 @@ def acquire_credentials(cfg: Config, timeout: float, ask: _Asker, say: Say, forc
         warnings.append(warning)
     say(messages.INIT_CREDENTIALS_SAVED.format(path=target))
     return client, me, warnings
+
+
+def _reauth_v1(paths: Paths, credentials: Optional[Path], ask: _Asker, say: Say) -> Tuple[Config, List[str]]:
+    """Renew the credentials of a v1 clone without changing the binding or the migration journal (operations T§2.2)."""
+    if os.environ.get("KANKAN_TRELLO_KEY") and os.environ.get("KANKAN_TRELLO_TOKEN"):
+        raise KankanError(Status.CONFIG_ERROR, messages.INIT_REAUTH_ENV)
+    if credentials is not None:
+        raise KankanError(Status.USAGE_ERROR, messages.INIT_REAUTH_V1_FILE)
+    raw = read_v1(paths)
+    cfg = Config.v1_binding(raw)
+    _, _, warnings = acquire_credentials(cfg, v1_trello_timeout(raw), ask, say, force=True)
+    cfg.credentials_path = cfg.credentials_keys = None
+    raw.update(credentials_path=None, credentials_keys=None)
+    atomic_write_json(config_path(paths), raw)
+    return cfg, warnings
 
 
 # ---------------------------------------------------------------------- binding (§2.3)
@@ -270,7 +286,8 @@ def list_pos(order: List[str], key: str, present: dict[str, TList], board_lists:
     return "bottom"
 
 
-def ensure_lists(cfg: Config, client: TrelloClient, snap: Snapshot, ask: _Asker) -> None:
+def ensure_lists(cfg: Config, client: TrelloClient, snap: Snapshot, ask: _Asker, *,
+                 exclude_adopt: Collection[str] = ()) -> None:
     """Step 3: each list of the default order (``Normalization`` only when used): the saved one when open, else an
     open list with that exact name (offered for adoption), else created at its place. Turning normalization off
     archives the saved `Normalization` list when it is empty and refuses (``needs_action``, naming its cards)
@@ -286,7 +303,7 @@ def ensure_lists(cfg: Config, client: TrelloClient, snap: Snapshot, ask: _Asker)
             client.archive_list(current.id)
     order = [key for key in LIST_KEYS if cfg.normalization or key != "normalization"]
     board_lists = list(snap.lists.values())
-    taken = {list_id for key, list_id in old.items() if key in order}
+    taken = {list_id for key, list_id in old.items() if key in order} | set(exclude_adopt)
     present: dict[str, TList] = {}
     for key in order:
         saved = snap.lists.get(old.get(key, ""))
@@ -498,12 +515,17 @@ def init(cwd: Union[str, Path], url: Optional[str], credentials: Optional[Path] 
          base_url: Optional[str] = None) -> Tuple[Config, List[str]]:
     """Run the steps of operations technical §2.1 under the project lock; returns the configuration and the
     warnings. ``--reauth`` runs only the credentials step."""
-    paths = discover(Path(cwd))
+    paths = Paths.discover(Path(cwd), raw={}) if reauth else discover(Path(cwd))
     ask = _Asker(prompt, interactive)
     warnings: List[str] = []
     paths.kankan_dir.mkdir(parents=True, exist_ok=True)
     with project_lock(paths):
-        old = _old_config(paths)
+        try:
+            old = _old_config(paths)
+        except BoardVersionError as err:
+            if reauth and err.board_version == 1:
+                return _reauth_v1(paths, credentials, ask, say)
+            raise
         url = url or (old.board_short if old is not None else "")
         if not url and not reauth:
             raise KankanError(Status.USAGE_ERROR, messages.INIT_URL_REQUIRED)

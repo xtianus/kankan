@@ -260,7 +260,7 @@ def _cmd_init(args: argparse.Namespace) -> CommandResult:
     from kankan.v2 import init
     interactive = sys.stdin.isatty()  # without a URL, the saved board (init.init refuses when there is none)
     cfg, warnings = init.init(os.getcwd(), args.url, Path(args.credentials) if args.credentials else None,
-                              args.takeover, args.reauth, interactive=interactive)
+                              args.takeover, args.reauth, prompt=input, interactive=interactive)
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
     text = messages.INIT_DONE.format(short=cfg.board_short) if not args.reauth else messages.INIT_CREDENTIALS_DONE
@@ -268,6 +268,20 @@ def _cmd_init(args: argparse.Namespace) -> CommandResult:
 
 
 COMMANDS["init"] = _cmd_init
+
+
+def _cmd_migrate(_args: argparse.Namespace) -> CommandResult:
+    from kankan.v2 import migrate
+
+    def prompt(question: str) -> str:
+        print(question, end="", file=sys.stderr, flush=True)
+        return input()
+
+    changed = migrate.migrate(os.getcwd(), prompt=prompt, say=_say, interactive=sys.stdin.isatty())
+    return {"migrated": changed}, messages.MIGRATE_DONE if changed else messages.MIGRATE_NOTHING
+
+
+COMMANDS["migrate"] = _cmd_migrate
 
 
 def _say(text: str) -> None:
