@@ -34,6 +34,10 @@ def run(*argv):
     return code, json.loads(out.getvalue().strip().splitlines()[-1])
 
 
+def record_op(project, card_id):
+    return record_of(project, card_id).merge_request["op_id"][len("mr-"):]
+
+
 def cards_titled(fake, title):
     return [c for c in fake.state["cards"].values() if c["name"] == title and not c.get("closed")]
 
@@ -62,7 +66,8 @@ def test_merge_request_cards(git_repo, fake_trello, monkeypatch):
     assert fake.state["cards"][card_id]["name"] == title
     assert ordered(fake, project.cfg.lists["impl"]) == [card_id, other["id"]]  # top of Implementation
     desc = fake.state["cards"][card_id]["desc"]
-    assert desc.endswith(f"kankan-merge-request: my-work {commit} kankan-agents top") and commit in desc
+    assert f"\nkankan-merge-request: my-work {commit} kankan-agents top\n" in desc
+    assert desc.endswith("kankan-merge-request-op: mr-" + record_op(project, card_id))
     record = record_of(project, card_id)
     assert record.kind == "merge_request" and record.stage == "impl" and record.label_snapshot == []
     assert record.integration_branch == "kankan-agents"
@@ -167,3 +172,56 @@ def test_merge_request_crash_after_card_creation_finishes_once(git_repo, fake_tr
     assert len(cards_titled(fake_trello, "Merge branch my-work into 26-cms")) == 1
     assert label_names(fake_trello, card.id) == ["integration:26-cms"]
     assert record_of(project, card.id).kind == "merge_request"
+
+
+def test_merge_request_record_completed_after_a_crash_and_activated(git_repo, fake_trello, monkeypatch):
+    """Review r1 finding 3: a crash right after the card was created, then the dispatcher's own record for it (a
+    merge request by its description, without target): the repeated request completes the record and labels the card;
+    and an activation of a merge-request record without a recorded target takes it from the card's machine line
+    instead of refusing it at every activation."""
+    from kankan import faults
+    from kankan.v2.cards import Record
+    project = make(git_repo, fake_trello, monkeypatch, normalization=False)
+
+    def crash_then_bare(into):
+        monkeypatch.setenv("KANKAN_FAULT", "v2_merge_request_card")
+        with pytest.raises(faults.SimulatedCrash):
+            integrate.merge_request(project, AdminActor(), "my-work", into)
+        monkeypatch.delenv("KANKAN_FAULT")
+        title = f"Merge branch my-work into {into or 'kankan-agents'}"
+        card = next(c for c in fake_trello.state["cards"].values() if c["name"] == title)
+        assert record_of(project, card["id"]) is None
+        # as the dispatcher records a card with the description marker
+        write_record(project, card["id"], Record(card=card["id"], short=card["shortLink"], stage="impl",
+                                                 kind="merge_request"))
+        return card
+
+    card = crash_then_bare("26-cms")
+    assert integrate.merge_request(project, AdminActor(), "my-work", "26-cms").id == card["id"]
+    assert len(cards_titled(fake_trello, "Merge branch my-work into 26-cms")) == 1
+    record = record_of(project, card["id"])
+    assert record.integration_branch == "26-cms" and record.merge_request["target"] == "26-cms"
+    assert record.label_snapshot == ["integration:26-cms"] and label_names(fake_trello, card["id"]) == [
+        "integration:26-cms"]
+
+    plain = crash_then_bare(None)
+    agents = Agents(project, fake_trello, monkeypatch)
+    try:
+        agent = agents.activate(plain, "impl", kind="merge_request")
+        record = record_of(project, plain["id"])
+        assert record.integration_branch == "kankan-agents" and record.merge_request["source"] == "my-work"
+        assert agent.ok("task")["merge_request"]["commit"] == git(git_repo, "rev-parse", "my-work")
+    finally:
+        agents.release_all()
+
+
+def test_merge_request_record_is_fenced(git_repo, fake_trello, monkeypatch):
+    """Review r1 finding 6: a request by an actor whose lease was replaced creates nothing: the lease is checked
+    before the card is created and verified in the record's transaction."""
+    from kankan.errors import KankanError, Status
+    from kankan.v2.cards import DispatcherActor
+    project = make(git_repo, fake_trello, monkeypatch, normalization=False)
+    with pytest.raises(KankanError) as caught:
+        integrate.merge_request(project, DispatcherActor("0" * 40), "my-work")
+    assert caught.value.status is Status.NOT_OWNER
+    assert not cards_titled(fake_trello, "Merge branch my-work into kankan-agents")

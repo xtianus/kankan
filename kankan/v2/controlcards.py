@@ -22,8 +22,9 @@ if TYPE_CHECKING:
 
 FILE = "control-cards.json"
 HANDLED_KEPT = 200
-# a refused merge request is commented on the control card; any other failure leaves the tick for the next cycle
-REFUSALS = (Status.NEEDS_ACTION, Status.USAGE_ERROR, Status.INELIGIBLE, Status.MAIN_MOVED, Status.NOT_OWNER)
+# a refused merge request is commented on the control card; any other failure (a race on a branch, a replaced
+# dispatcher, the network) leaves the tick for the next cycle
+REFUSALS = (Status.NEEDS_ACTION, Status.USAGE_ERROR, Status.INELIGIBLE)
 
 
 def _path(paths: Paths) -> Path:

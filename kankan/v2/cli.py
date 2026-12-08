@@ -249,7 +249,12 @@ def _user_project(args: argparse.Namespace) -> Project:
 def _cmd_resolve(args: argparse.Namespace) -> CommandResult:
     """``kankan resolve <shortLink> [--done]`` (workflow technical §13.2)."""
     from kankan.v2 import integrate
-    return integrate.resolve(_user_project(args), args.short, args.done)
+    data, text = integrate.resolve(_user_project(args), args.short, args.done)
+    if not args.done and not args.json and sys.stdout.isatty():
+        # workflow T§13.2: on a terminal, kankan attaches to the resolve session after the help
+        print(text, flush=True)
+        os.execvp("tmux", ["tmux", "attach-session", "-t", str(data["tmux_session"])])
+    return data, text
 
 
 COMMANDS["resolve"] = _cmd_resolve

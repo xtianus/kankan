@@ -602,6 +602,8 @@ BLOCKED_NO_FILES = "none"
 BLOCK_BUSY = "another `kankan block` is running for this instance: wait for it and retry"
 BLOCK_RESTORE_DIFFERS = ("the state rebuilt in {blocked} differs from the original; the snapshot is kept in {snapshot}")
 BLOCK_NO_JOURNAL = "internal error: no block journal"
+BLOCK_DROPPED = ("the card could not be blocked: {error}. The unfinished merge is in `{path}`, where the user finishes "
+                 "it (`kankan resolve {short}`); your worktree is clean and detached: stop here")
 BLOCK_NOT_HELD = "card {short} is no longer held by this instance: its block cannot be finished"
 INTEGRATE_NOT_A_COMMIT = "--tested must name a commit, got {tested!r}"
 INTEGRATE_POLICY_CHANGED = ("the verification policy is now `{found}`, not `{seen}` as the task said: run `kankan task "
@@ -657,7 +659,7 @@ MR_DESC = ("Merge request created by `kankan merge-request`: merge exactly commi
            "the request was made) into the card branch with `git merge --no-ff {commit}`, resolving conflicts keeping "
            "the intent of both sides. Do not fetch: the commit is already in the repository.\n\n"
            "When there is nothing new to merge, make an empty commit: `git commit --allow-empty -m \"Nothing new to "
-           "merge from {source} ({short_commit})\"`.\n\n{line}")
+           "merge from {source} ({short_commit})\"`.\n\n{line}\n{op}")
 MR_CREATED = "merge request card {short} created: {url}"
 MERGE_REQUEST_HELP = "ask the agents to merge a snapshot of a branch into an integration branch"
 RESOLVE_HELP = ("Card {short} is blocked in {path}.\nFiles still in conflict:\n{files}\n"

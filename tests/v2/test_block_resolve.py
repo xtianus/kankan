@@ -207,3 +207,84 @@ def test_resolve_without_blocked_merge_says_comment_and_move(project, fake, agen
             and "move it to a phase list" in envelope["message"]
     assert project.refs.read(f"refs/agent-cards/{card['id']}").oid == before
     assert fake.card_list(card["id"]) == project.cfg.lists["blocked"]
+
+
+def test_block_on_hold_refused_before_the_worktree_is_touched(project, fake, agents):
+    """Review r1 finding 1: `HOLD`, the list and the lease are checked before the snapshot: a refused block leaves the
+    merge in the instance worktree and no journal."""
+    card, agent = conflicted(project, fake, agents)
+    project.trello.add_label(card["id"], project.cfg.labels["hold"])
+    code, envelope = agent.run("block", "stuck")
+    assert envelope["status"] == "on_hold", envelope
+    assert instancestate.load_state(project.paths, agent.instance).block_journal is None
+    assert git(agent.worktree, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False) != ""
+    assert not blocks.blocked_worktree(project.paths, card["shortLink"]).exists()
+
+
+def _user_moves(project, fake, card):
+    """The user moved the card to `Implementation` and convergence released its holder."""
+    from tests.v2.agent_helpers import write_record
+    record = record_of(project, card["id"])
+    project.trello.move_card(card["id"], project.cfg.lists["impl"], pos="top")
+    write_record(project, card["id"], record.evolve(stage="impl", holder=None, holder_type=None, assignment=None,
+                                                    held=None, session=None))
+
+
+@pytest.mark.parametrize("by", ["agent", "launcher"])
+def test_block_journal_dropped_when_the_card_is_no_longer_held(project, fake, agents, monkeypatch, by):
+    """Review r1 finding 1: a card the instance no longer holds when the journal reaches its transition (a user move
+    racing the block, or found by the launcher's resume) drops the journal: the unfinished merge stays in the
+    blocked worktree, the journal and its snapshot are gone, so later blocks work."""
+    card, agent = conflicted(project, fake, agents)
+    before = state_of(agent.worktree)
+    if by == "agent":
+        real = faults.point
+
+        def racing(name):
+            if name == "block_restore":
+                _user_moves(project, fake, card)
+            real(name)
+        monkeypatch.setattr(faults, "point", racing)
+        code, envelope = agent.run("block", "stuck")
+        assert code != 0 and "blocked-" in envelope["message"], envelope
+    else:
+        monkeypatch.setenv("KANKAN_FAULT", "block_restore")
+        with pytest.raises(faults.SimulatedCrash):
+            agent.run("block", "stuck")
+        monkeypatch.delenv("KANKAN_FAULT")
+        _user_moves(project, fake, card)
+        instances.release(project, agent.lease)
+        lease = agents.occupy(agent.instance, CODEX)
+        assert blocks.resume_block(project, lease)["dropped"] is True
+    blocked = blocks.blocked_worktree(project.paths, card["shortLink"])
+    assert state_of(blocked) == before
+    assert instancestate.load_state(project.paths, agent.instance).block_journal is None
+    assert not (instancestate.instances_dir(project.paths) / f"{agent.instance}.block").exists()
+    assert fake.card_list(card["id"]) == project.cfg.lists["impl"]
+    assert record_of(project, card["id"]).stage == "impl"
+
+
+def test_resolve_attaches_on_a_terminal(project, fake, agents, tmux_server, monkeypatch, capsys):
+    """Review r1 finding 8 (WT§13.2): `kankan resolve <shortLink>` on a terminal without `--json` prints the help and
+    attaches to the resolve session (``exec tmux attach-session``); with `--json` it only answers."""
+    card, agent = conflicted(project, fake, agents)
+    agent.ok("block", "stuck")
+    short = card["shortLink"]
+    monkeypatch.setattr(integrate, "resolve", lambda project, short, done, tmux=None: (
+        {"tmux_session": f"kkx-p-resolve-{short}"}, "HELP"))
+    execs = []
+
+    class Attached(Exception):
+        pass
+
+    def fake_exec(program, argv):
+        execs.append(argv)
+        raise Attached()
+    monkeypatch.setattr(os, "execvp", fake_exec)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    os.chdir(project.paths.repo)
+    with pytest.raises(Attached):
+        cli.main(["resolve", short])
+    assert execs == [["tmux", "attach-session", "-t", f"kkx-p-resolve-{short}"]]
+    assert "HELP" in capsys.readouterr().out
+    assert cli.main(["resolve", short, "--json"]) == 0 and len(execs) == 1

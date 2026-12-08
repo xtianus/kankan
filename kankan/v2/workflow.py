@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Literal, Mapping, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional, Sequence, Union
 
 from kankan import gitutil
 from kankan.errors import KankanError
@@ -126,6 +126,26 @@ class BranchView:
 OVERLAPS = "overlaps {short}"
 AWAITING_APPROVAL = "awaiting approval"
 MERGE_REQUEST_MARKER = re.compile(r"^kankan-merge-request: ", re.MULTILINE)  # workflow T§14 step 4
+_REQUEST_LINE = re.compile(r"^kankan-merge-request: (\S+) ([0-9a-f]{40}) (\S+) (top|bottom)[ \t]*$", re.MULTILINE)
+
+
+def request_line(source: str, commit: str, target: str, bottom: bool) -> str:
+    """The machine line of a merge-request card's description (workflow T§14 step 4)."""
+    return f"kankan-merge-request: {source} {commit} {target} {'bottom' if bottom else 'top'}"
+
+
+def request_op_line(op_id: str) -> str:
+    """The line naming the operation that created a merge-request card, by which its retry finds it (T§15.6)."""
+    return f"kankan-merge-request-op: {op_id}"
+
+
+def parse_request(desc: str) -> Optional[dict[str, Any]]:
+    """The request a merge-request card's machine line names (source, commit, target, bottom), or None."""
+    found = _REQUEST_LINE.search(desc)
+    if found is None:
+        return None
+    return {"source": found.group(1), "commit": found.group(2), "target": found.group(3),
+            "bottom": found.group(4) == "bottom"}
 
 
 @dataclass

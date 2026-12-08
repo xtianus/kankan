@@ -269,3 +269,49 @@ def test_integrate_refuses_unverified_and_unsynced(project, fake, agents):
     code, envelope = agent.run("sync")
     assert code == 14 and envelope["data"]["conflicts"] == ["shared.py"]
     assert gitutil.rev(agent.worktree, "MERGE_HEAD") is not None
+
+
+def test_reintegration_with_the_same_test_value_merges_the_new_commits(project, fake, agents):
+    """Review r1 finding 2: step 3 repairs only a merge of this very commit; a documentation-only card integrated
+    once and sent back to `Integration` with a new commit is merged again, not "repaired" onto its old merge."""
+    card, agent = integrator(project, fake, agents, {"README.md": "one\n"})
+    agent.ok("sync")
+    first = agent.ok("integrate", "--tested", head(agent))["merge"]
+    agent.ok("done")
+    project.trello.move_card(card["id"], project.cfg.lists["integration"], pos="top")
+    again = agents.activate(card, "integration", name="integration-codex-1", agent_type=CODEX)
+    again.commit("README.md", "two\n")
+    again.ok("task")
+    again.ok("sync")
+    data = again.ok("integrate", "--tested", head(again))
+    assert data["merge"] != first and "repaired" not in data
+    assert git(project.paths.repo, "rev-parse", f"{data['merge']}^2") == head(again)
+    assert tip(project) == data["merge"]
+
+
+def test_stale_merge_after_a_user_move_is_not_returned(project, fake, agents):
+    """Review r1 finding 7: an integrated card the user moved back before `done` loses its `merge` when its record
+    follows the move, and `integrate` step 1 returns a recorded merge only for a record still integrated."""
+    card, agent = integrator(project, fake, agents, {"src/a.py": "a\n"})
+    agent.ok("sync")
+    agent.ok("verify", "--tested", head(agent))
+    old = agent.ok("integrate", "--tested", head(agent))["merge"]
+    instances.release(project, agent.lease)  # the integrator is gone: the dispatcher converges the record
+    project.trello.move_card(card["id"], project.cfg.lists["impl"], pos="top")
+    from tests.v2.helpers import MemoryState, dispatcher_actor
+    write_record(project, card["id"], record_of(project, card["id"]).evolve(holder=None, held=None, session=None,
+                                                                             assignment=None))
+    raw = {card["id"]: project.refs.read(card_ref(card["id"]))}
+    cards.converge(project, dispatcher_actor(project), raw, project.board.snapshot(LIVE),
+                   liveness=instances.liveness_of(project), state=MemoryState())
+    record = record_of(project, card["id"])
+    assert record.stage == "impl" and record.merge is None and record.tested is None
+    # and a record still carrying a merge outside `Done` is never answered from step 1
+    write_record(project, card["id"], record.evolve(stage="integration", merge=old, tested=head(agent)))
+    project.trello.move_card(card["id"], project.cfg.lists["integration"], pos="top")
+    again = agents.activate(card, "integration", name="integration-codex-1", agent_type=CODEX)
+    again.commit("src/b.py", "b\n")
+    again.ok("task")
+    again.ok("sync")
+    again.ok("verify", "--tested", head(again))
+    assert again.ok("integrate", "--tested", head(again))["merge"] != old

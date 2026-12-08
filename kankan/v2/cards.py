@@ -595,6 +595,8 @@ def _follow(project: Project, actor: Actor, ref: str, value: RefValue, record: R
         labels.clear_kankan_labels(project, card, board_labels, state)
         return [Event("closed", card_id)] if _delete(project, actor, ref, value) else []
     changes: dict[str, Any] = {**_RELEASED, **_SETTLED, "stage": dest, "cause": "user_move"}
+    if record.merge is not None or record.tested is not None:
+        changes.update(merge=None, tested=None)  # an integration the user moved back is over (workflow T§10.4)
     if dest == "blocked":
         changes.update(claim_order=None, claim_assignment=None)
     elif record.stage == "blocked":

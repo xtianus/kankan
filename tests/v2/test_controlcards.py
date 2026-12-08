@@ -137,3 +137,57 @@ def test_control_card_tick_handled_once_after_crash(project, fake, monkeypatch):
     refused = [text for text in fake.card_comments(card_id) if f"`{update}` was not done" in text]
     assert len(refused) == 1 and "nothing to merge" in refused[0]
     assert not [c for c in fake.state["cards"].values() if c["name"] == f"Merge branch {default} into cms"]
+
+
+def _setup_ahead(project):
+    repo = project.paths.repo
+    default = project.cfg.integration_branch
+    assert ibranches.create(project.refs, "cms", gitutil.rev(repo, f"refs/heads/{default}"), [])
+    commit_on(repo, "cms", "cms work", "Kankan-Card: Ab12Cd34")
+    commit_on(repo, default, "default work")
+    from tests.v2.helpers import dispatcher_actor
+    actor = dispatcher_actor(project)
+    controlcards.run(project, project.board.snapshot(LIVE), actor)
+    return actor, controlcards.load(project.paths)["cards"]["cms"]
+
+
+def test_control_tick_retry_found_by_op_id_after_the_source_moved(project, fake, monkeypatch):
+    """Review r1 finding 4: `Update from <default>` crashed after its card was created; the default branch moves
+    before the retry, which finds the card by its op-id ``ctl-<action id>`` instead of creating a second one."""
+    from kankan import faults
+    actor, card_id = _setup_ahead(project)
+    default = project.cfg.integration_branch
+    update, _ = controlcards.items(default)
+    _tick(project, card_id, update)
+    monkeypatch.setenv("KANKAN_FAULT", "v2_merge_request_card")
+    with pytest.raises(faults.SimulatedCrash):
+        controlcards.run(project, project.board.snapshot(LIVE), actor)
+    monkeypatch.delenv("KANKAN_FAULT")
+    commit_on(project.paths.repo, default, "default moves again")
+    controlcards.run(project, project.board.snapshot(LIVE), actor)
+    title = f"Merge branch {default} into cms"
+    requests = [c for c in fake.state["cards"].values() if c["name"] == title]
+    assert len(requests) == 1 and _ticked(project, card_id) == []
+    handled = controlcards.load(project.paths)["handled"]
+    from tests.v2.agent_helpers import record_of
+    record = record_of(project, requests[0]["id"])
+    assert record.merge_request["op_id"] == f"ctl-{handled[0]}" and record.integration_branch == "cms"
+
+
+@pytest.mark.parametrize("status", ["main_moved", "not_owner", "network_error"])
+def test_control_tick_left_for_a_transient_failure(project, fake, monkeypatch, status):
+    """Review r1 finding 5: a race (`main_moved`), a replaced dispatcher (`not_owner`) or a network failure is not a
+    refusal: no comment, the tick stays and is not recorded as handled."""
+    from kankan.errors import KankanError, Status
+    from kankan.v2 import integrate
+    actor, card_id = _setup_ahead(project)
+    _, merge = controlcards.items(project.cfg.integration_branch)
+    _tick(project, card_id, merge)
+
+    def failing(*args, **kwargs):
+        raise KankanError(Status(status), "transient")
+    monkeypatch.setattr(integrate, "merge_request", failing)
+    controlcards.run(project, project.board.snapshot(LIVE), actor)
+    assert _ticked(project, card_id) == [merge]
+    assert controlcards.load(project.paths)["handled"] == []
+    assert not [text for text in fake.card_comments(card_id) if "was not done" in text]

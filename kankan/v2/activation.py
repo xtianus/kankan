@@ -208,11 +208,17 @@ def prepare(project: Project, lease: Lease, card: Card, record: Record, worktree
         label, problems = ibranches.label_branch(label_names, record, default=cfg.integration_branch,
                                                  user=cfg.user_branch, store=project.refs)
         base = label or cfg.integration_branch
-        if record.kind == "merge_request" and (problems or base != record.integration_branch):
-            # workflow T§14 step 4: the target recorded at creation; a label changed since is `Error` by the label
-            # rule (T§15.3), never a merge into another branch
-            return Failure("integration_label", "; ".join(problems) or messages.ACTIVATION_MR_TARGET.format(
-                target=record.integration_branch, base=base))
+        if record.kind == "merge_request":
+            # workflow T§14 step 4: the target recorded at creation, or the one the card's machine line names when
+            # the record lacks it (one the dispatcher created after a `merge-request` stopped early); a label
+            # changed since is `Error` by the label rule (T§15.3), never a merge into another branch
+            request = record.merge_request or workflow.parse_request(card.desc)
+            expected = record.integration_branch or (request or {}).get("target")
+            if problems or (expected is not None and base != expected):
+                return Failure("integration_label", "; ".join(problems) or messages.ACTIVATION_MR_TARGET.format(
+                    target=expected, base=base))
+            if record.merge_request is None and request is not None:
+                changes["merge_request"] = request
         _integration_branch(project, lease, label)  # a merge request's target created or reopened (T§15.4)
         branch = worktrees.prepare_branch(project.paths.repo, card.short, base)
         changes.update(branch=branch, integration_branch=base)

@@ -82,6 +82,10 @@ def block(ctx: AgentContext, reason: str, key: str) -> dict[str, Any]:
             run_journal(project, ctx.lease, None)  # an earlier task's block, finished first
             journal = None
         if journal is None and worktrees.merge_in_progress(ctx.worktree):
+            with project_lock(project.paths):
+                # `HOLD`, the list and the lease checked before the worktree is touched: a refusal leaves the merge
+                # where it is and no journal
+                agentcmds.locked_card(ctx)
             journal = {"card": ctx.card_id, "short": ctx.short, "branch": ctx.record.branch, "reason": reason,
                        "phase": ctx.phase, "key": key, "task_id": ctx.task["id"], "done": []}
 
@@ -192,7 +196,17 @@ def run_journal(project: Project, lease: Lease, ctx: Optional[AgentContext]) -> 
         faults.point("block_restore")
         journal = _mark(paths, instance, "restore")
     if "transition" not in journal["done"]:
-        _transition(project, lease, journal, ctx)
+        try:
+            _transition(project, lease, journal, ctx)
+        except KankanError as err:
+            if _still_held(project, instance, journal):
+                raise  # `HOLD`, or a lease lost to a new session of this instance (whose launcher resumes it)
+            _drop(project, instance, journal, snap, blocked, err)
+            if ctx is None:
+                return {"card": journal["card"], "dropped": True, "blocked_worktree": str(blocked)}
+            raise KankanError(err.status, messages.BLOCK_DROPPED.format(error=err.message, path=blocked,
+                                                                        short=journal["short"]),
+                              {"blocked_worktree": str(blocked)}) from err
         faults.point("block_transition")
         journal = _mark(paths, instance, "transition")
     if snap.exists():
@@ -201,6 +215,32 @@ def run_journal(project: Project, lease: Lease, ctx: Optional[AgentContext]) -> 
     project.log("blocked_merge", instance=instance, card=journal["card"], worktree=str(blocked))
     return {"card": journal["card"], "stage": "blocked", "merge": True, "blocked_worktree": str(blocked),
             "conflicts": list(journal.get("conflicts") or [])}
+
+
+def _still_held(project: Project, instance: str, journal: dict[str, Any]) -> bool:
+    """Whether the journal's card is still held by the instance (by any of its sessions) or its transition was
+    written (``expect``), so the journal can still finish."""
+    if journal.get("expect"):
+        return True
+    current = project.refs.read(card_ref(journal["card"]))
+    if current is None:
+        return False
+    try:
+        return Record.from_blob(current.meta).holder == instance
+    except KankanError:
+        return False
+
+
+def _drop(project: Project, instance: str, journal: dict[str, Any], snap: Path, blocked: Path,
+          err: KankanError) -> None:
+    """Review r1: a card no longer held when the journal reaches its transition (the user moved it, convergence
+    released it): the unfinished merge stays in the blocked worktree, already restored and checked, where the user
+    finishes it with `kankan resolve`; the journal and the snapshot are forgotten so later blocks work."""
+    if snap.exists():
+        shutil.rmtree(snap)
+    instancestate.update_state(project.paths, instance, lambda state: setattr(state, "block_journal", None))
+    project.log("block_journal_dropped", instance=instance, card=journal["card"], worktree=str(blocked),
+                error=err.message)
 
 
 def _take_snapshot(paths: Paths, instance: str, worktree: Path, snap: Path) -> dict[str, Any]:
