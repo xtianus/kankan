@@ -577,12 +577,13 @@ class Launcher:
         except KankanError as err:
             self.log("label_failed", error=err.message)
 
-    def reconcile_step(self) -> bool:
-        """While the resume waits for the worktree: a stop exits keeping the card; every ``wait_poll_seconds``, once
-        the card has no `Error` any more, the worktree is checked again and the task's prompt queued when it passes."""
+    def reconcile_step(self, cls: Classification) -> bool:
+        """While the resume waits for the worktree: a stop exits keeping the card, as a waiting instance does
+        (``stop_step``); every ``wait_poll_seconds``, once the card has no `Error` any more, the worktree is checked
+        again and the task's prompt queued when it passes."""
         if self.stop_requested():
             self.log("stop_honoured")
-            return True
+            return self.stop_step(cls)
         now = clock.monotonic()
         if now < self.next_reconcile_check:
             return self.exit_now
@@ -712,7 +713,7 @@ class Launcher:
         if self.exit_now:
             return True
         if self.reconcile is not None and self.task is not None:
-            return self.reconcile_step()
+            return self.reconcile_step(cls)
         if self.writes:
             return self.flush(cls)
         if self.state in ("working", "suspending"):

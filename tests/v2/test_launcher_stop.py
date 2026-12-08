@@ -115,10 +115,48 @@ def test_without_an_agent_process_the_stop_is_immediate(project, launcher):
     assert launcher.tmux.pastes == []
 
 
-def test_working_instance_finishes_first(project, launcher):
-    launcher.agent = SimpleNamespace(poll=lambda: None, pid=0)
-    launcher.set_state("working")
-    launcher.tmux.show("working")
+def start_task(project, fake_trello, launcher):
+    card = fake_trello.add_card(project.cfg.lists["impl"], "Task")
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", holder=launcher.instance,
+                    holder_type=CLAUDE, assignment="a" * 16, held="assigned")
+    project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
+
+    def react(text):
+        if text.startswith("Run the current kankan task"):
+            launcher.tmux.show("working")
+    launcher.tmux.on_paste = react
+    run_steps(launcher, 6)
+    assert launcher.state == "working"
+    return card
+
+
+def test_working_instance_finishes_first(project, fake_trello, launcher):
+    """A working instance goes on with its task under a stop request; once the task ends it stops like an idle one,
+    with the exit command."""
+    start_task(project, fake_trello, launcher)
+    agent = launcher.agent = Agent()
+    launcher.tmux.pastes.clear()
+    exits_on(launcher, agent)
     request_stop(project, launcher.instance)
     assert run_steps(launcher, 5) is False
     assert launcher.tmux.pastes == []
+    instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "done")
+    launcher.tmux.show("ready")
+    assert run_steps(launcher, 5) is True
+    assert launcher.tmux.pastes == ["/exit"]
+
+
+def test_stop_while_the_resume_waits_for_reconciliation(project, fake_trello, launcher):
+    """Workflow T§19.3 and agents T§7.3: an instance whose resumed card waits for reconciliation (`Error` on the
+    card) is a waiting one: a stop types the exit command and exits keeping the card."""
+    card = start_task(project, fake_trello, launcher)
+    launcher.reconcile = SimpleNamespace(cause="worktree", comment="")
+    agent = launcher.agent = Agent()
+    launcher.tmux.pastes.clear()
+    launcher.tmux.show("ready")
+    exits_on(launcher, agent)
+    request_stop(project, launcher.instance)
+    assert launcher.reconcile_step(launcher.screen()) is False
+    assert launcher.tmux.pastes == ["/exit"]
+    assert launcher.reconcile_step(launcher.screen()) is True
+    assert Record.from_blob(project.refs.read(card_ref(card["id"])).meta).holder == launcher.instance

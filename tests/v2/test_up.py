@@ -3,6 +3,7 @@ configuration, the setting cards' seeds, stale stop requests and give-ups cleare
 by parallel `up` commands."""
 import json
 import os
+import sys
 import threading
 
 import pytest
@@ -129,6 +130,37 @@ def test_up_preflight_refuses_a_missing_harness(project, monkeypatch, tmp_path):
     with pytest.raises(KankanError) as err:
         run_up(project, FULL)
     assert err.value.status == Status.CONFIG_ERROR and "claude" in err.value.message and "codex" in err.value.message
+
+
+def test_up_preflight_checks_that_kankan_imports(project, monkeypatch):
+    """Agents T§7.1: an import check of kankan, run as the agents' processes run it: a broken installation is a
+    ``config_error`` at once, nothing saved."""
+    from kankan.v2 import build_cmd
+    monkeypatch.delenv("KANKAN_SKIP_PREFLIGHT")
+    monkeypatch.setattr(build_cmd, "command", lambda *args: [sys.executable, "-c", "import kankan.nonexistent"])
+    with pytest.raises(KankanError) as err:
+        run_up(project, FULL)
+    assert err.value.status == Status.CONFIG_ERROR and "kankan.nonexistent" in err.value.message
+    assert saved(project) == {}
+
+
+def test_up_merges_again_under_the_saving_lock(project, monkeypatch):
+    """Two `up` naming different phases at once: each saves its phases over the configuration as it is when it
+    saves, so neither loses the other's change."""
+    run_up(project, FULL)
+    real = agents_up.check_worktree_root
+
+    def concurrent(project_):
+        real(project_)
+        from kankan.v2.config import save_config
+        cfg = load_config(discover(project.paths.repo))
+        cfg.agents = dict(cfg.agents, phases=dict(cfg.agents["phases"], review=[{"type": OPUS, "max": 5}]))
+        save_config(project.paths, cfg)  # another `up` saved meanwhile
+    monkeypatch.setattr(agents_up, "check_worktree_root", concurrent)
+    run_up(project, [f"analysis={OPUS}:2"])
+    agents = saved(project)
+    assert agents["phases"]["analysis"] == [{"type": OPUS, "max": 2}]
+    assert agents["phases"]["review"] == [{"type": OPUS, "max": 5}]
 
 
 def test_up_clears_gave_up_and_stale_stop_requested(project, tmux_server):

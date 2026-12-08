@@ -374,3 +374,22 @@ def test_cli_init_needs_a_url_and_reports(git_repo, env, monkeypatch, capsys):
     assert cli.main(["init"]) == 0  # a bound clone: the saved board
     assert "kankan initialized for board" in capsys.readouterr().out
     assert os.path.exists(git_repo / ".git" / "kankan" / "config.json")
+
+
+def test_init_fetch_of_the_integration_branch_has_a_timeout(git_repo, env, monkeypatch):
+    """Operations T§2.1 step 7 runs under the project lock: the fetch of ``origin/<branch>`` has a timeout, and one
+    that times out counts as an origin without the branch (created from the user branch)."""
+    fake, board = env
+    git(git_repo, "remote", "add", "origin", str(git_repo.parent / "unreachable.git"))
+    real = init.gitutil.run
+    fetches = []
+
+    def git_run(repo, args, *rest, **kwargs):
+        if args and args[0] == "fetch":
+            fetches.append(kwargs.get("timeout"))
+            raise subprocess.TimeoutExpired(args, kwargs.get("timeout") or 0)
+        return real(repo, args, *rest, **kwargs)
+    monkeypatch.setattr(init.gitutil, "run", git_run)
+    run(git_repo, board)
+    assert fetches == [30]
+    assert git(git_repo, "rev-parse", "kankan-agents") == git(git_repo, "rev-parse", "main")

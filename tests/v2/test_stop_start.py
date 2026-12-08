@@ -232,3 +232,31 @@ def test_stop_on_v1_board_stops_seats(git_repo, fake_trello, monkeypatch, tmux_s
     state = json.loads((v1.paths.seats_dir / "codex-1.state.json").read_text())
     assert state["stop_requested"] is True
     assert os.path.exists(v1.paths.kankan_dir / "config.json")  # the clone is still version 1's
+
+
+def test_stop_graceful_on_v1_board_refuses_other_code(git_repo, fake_trello, monkeypatch, tmux_server, capsys):
+    """Agents T§7.3 step 2 on a version-1 clone: a seat whose current launcher's seat file (``kankan-agent.json``,
+    same session as the seat ref) names another kankan makes `--graceful` a usage error; nothing is changed."""
+    from kankan.refstore import RefStore, seat_ref
+    from kankan.v2 import cli
+    from tests.fixtures.v1_board import build_v1_board
+    from tests.helpers import hold as hold_v1
+    monkeypatch.setenv("KANKAN_TMUX_SOCKET", tmux_server.socket)
+    board = build_v1_board(git_repo, fake_trello, monkeypatch, held=False)
+    v1 = board.project
+    monkeypatch.chdir(git_repo)
+    holder = hold_v1(v1, "claude-1")
+    try:
+        session = RefStore(git_repo, "kankan-agents", schema=1).read(seat_ref("claude-1")).meta["session"]
+        gitdir = instances._worktree_gitdir(v1.paths.seat_worktree("claude-1"))
+        (gitdir / instances.AGENT_FILE).write_text(json.dumps({
+            "seat": "claude-1", "session": session, "code": "0" * 12, "version": "0.1.1", "package": "/old/kankan"}))
+        assert cli.main(["stop", "--graceful", "--yes"]) == Status.USAGE_ERROR.exit_code
+        err = capsys.readouterr().err
+        assert "claude-1 runs kankan 0.1.1 from /old/kankan" in err
+        assert holder.poll() is None
+        state = v1.paths.seats_dir / "claude-1.state.json"
+        assert not (state.exists() and json.loads(state.read_text()).get("stop_requested"))
+    finally:
+        holder.kill()
+        holder.wait()

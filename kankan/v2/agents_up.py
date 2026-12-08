@@ -163,10 +163,29 @@ def preflight(project: Project, agents: Mapping[str, Any], adapters: Mapping[str
     if os.environ.get("KANKAN_SKIP_PREFLIGHT") == "1":
         return
     path = instances.agent_path(project.paths)
+    check_import(project, path)
     missing = [f"{harness} ({adapters[harness].command[0]})" for harness in harnesses_of(agents)
                if harness in adapters and shutil.which(adapters[harness].command[0], path=path) is None]
     if missing:
         raise KankanError(Status.CONFIG_ERROR, messages.UP_HARNESS_MISSING.format(harnesses=", ".join(missing)))
+
+
+IMPORT_CHECK_SECONDS = 60.0
+
+
+def check_import(project: Project, path: str) -> None:
+    """The import check of agents T§7.1: this installation's kankan, started as the dispatcher and the launchers are
+    (``build_cmd.command``, the clone as working directory, the agents' ``PATH``), answers ``--version``; otherwise
+    ``config_error`` with what it printed, before anything is saved or started."""
+    argv = build_cmd.command("--version")
+    try:
+        proc = subprocess.run(argv, cwd=str(project.paths.repo), env=dict(os.environ, PATH=path),
+                              capture_output=True, text=True, timeout=IMPORT_CHECK_SECONDS, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise KankanError(Status.CONFIG_ERROR, messages.UP_KANKAN_BROKEN.format(output=str(err)))
+    if proc.returncode != 0:
+        output = (proc.stderr or proc.stdout).strip().splitlines()[-5:]
+        raise KankanError(Status.CONFIG_ERROR, messages.UP_KANKAN_BROKEN.format(output="\n".join(output)))
 
 
 def _overlap(one: Path, other: Path) -> bool:
@@ -314,7 +333,10 @@ def up(project: Project, items: List[str], *, tmux: Optional[Tmux] = None, say: 
     check_worktree_root(project)
     preflight(project, agents, adapters)
     with project_lock(project.paths):
+        # merged again with the configuration as it is now: an `up` that saved meanwhile keeps its phases
         cfg = project.reload_config()
+        current = cfg.agents if isinstance(cfg.agents, dict) else {}
+        agents = merged(current, wanted) if items else dict(current or agents)
         cfg.agents = agents
         save_config(project.paths, cfg)
     project.cfg.agents = agents

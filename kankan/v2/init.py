@@ -37,6 +37,7 @@ AUTH_URL = "https://trello.com/1/authorize?expiration=never&scope=read,write&res
 LABEL_COLORS = {"hold": "black", "question": "sky", "answer_needed": "blue", "error": "red"}  # operations T§2.1 step 4
 HOOK_MARKER = "kankan pre-push hook"  # in this version's hook and in version 1's, which it replaces
 SETTLE_SECONDS = 3.0  # the wait before the registry block is read back (operations T§2.1 step 2)
+FETCH_SECONDS = 30.0  # git calls to origin under the project lock (the branch fetch, `ls-remote`)
 LIST_GAP = 65536  # the ``pos`` step after the last list (workflow T§4.1)
 KEY_NAME, TOKEN_NAME = "kankan.trello.key.name", "kankan.trello.token.name"  # operations T§2.2
 
@@ -164,7 +165,7 @@ def _ls_remote(repo: Path, refs: List[str]) -> Optional[set[str]]:
         return set()
     try:
         proc = gitutil.run(repo, ["ls-remote", "--heads", "origin", *refs], check=False,
-                           env=dict(os.environ, GIT_TERMINAL_PROMPT="0"), timeout=30)
+                           env=dict(os.environ, GIT_TERMINAL_PROMPT="0"), timeout=FETCH_SECONDS)
     except subprocess.TimeoutExpired:
         return None
     if proc.returncode != 0:
@@ -424,8 +425,11 @@ def ensure_integration_branch(paths: Paths, cfg: Config, old: Optional[Config], 
     cfg.integration_branch = name
     if not gitutil.rev(repo, f"refs/heads/{name}"):
         if "origin" in gitutil.out(repo, ["remote"], check=False).split():
-            gitutil.run(repo, ["fetch", "-q", "origin", f"+refs/heads/{name}:refs/remotes/origin/{name}"], check=False,
-                        env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+            try:  # under the project lock: bounded; a timeout counts as an origin without the branch
+                gitutil.run(repo, ["fetch", "-q", "origin", f"+refs/heads/{name}:refs/remotes/origin/{name}"],
+                            check=False, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"), timeout=FETCH_SECONDS)
+            except subprocess.TimeoutExpired:
+                say(messages.INIT_FETCH_TIMEOUT.format(name=name, seconds=int(FETCH_SECONDS)))
         if gitutil.rev(repo, f"refs/remotes/origin/{name}"):
             gitutil.run(repo, ["branch", "--no-track", name, f"refs/remotes/origin/{name}"])
             say(messages.INIT_BRANCH_FROM.format(name=name, start=f"origin/{name}"))

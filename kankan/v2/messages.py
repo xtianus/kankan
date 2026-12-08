@@ -943,3 +943,6 @@ ADMIN_RECOVER_DONE = "{instance} recovered{killed}: the dispatcher restarts it a
 ADMIN_NO_CLAIMS = "kankan records no card"
 ADMIN_PURGED = "deleted from {remote}: {refs}"
 ADMIN_NOTHING_PURGED = "{remote} holds no refs/agent-*"
+UP_KANKAN_BROKEN = ("this kankan installation does not start (`kankan --version` failed, as the agents would run "
+                    "it): reinstall kankan, then run `kankan up` again:\n{output}")
+INIT_FETCH_TIMEOUT = "origin did not answer within {seconds} s: {name} is created from the local branches"

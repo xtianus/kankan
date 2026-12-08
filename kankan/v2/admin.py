@@ -96,11 +96,11 @@ def _find_record(project: Project, card: str) -> RefValue:
 
 
 def release_force(project: Project, card: str, force: bool) -> Dict[str, Any]:
-    """Clear the record's holder (assignment, held, session and holder type with it; ``claim_order`` stays), in the
-    same transaction as the holder's instance ref losing its session when ``holder`` was set (fencing its agent
-    commands and a pending ``integrate``); then detach the old holder's worktree when the instance is ``free`` or
-    ``dead`` and the worktree is clean and on the card branch, and remove the card's title prefix. The card stays
-    where it is."""
+    """Under the project lock: clear the record's holder (assignment, held, session and holder type with it;
+    ``claim_order`` stays), in the same transaction as the holder's instance ref losing its session when ``holder``
+    was set (fencing its agent commands and a pending ``integrate``); then detach the old holder's worktree when the
+    instance is ``free`` or ``dead`` and the worktree is clean and on the card branch. After the lock, the card's
+    title prefix is removed and the release commented. The card stays where it is."""
     if not force:
         raise KankanError(Status.USAGE_ERROR, messages.ADMIN_RELEASE_NEEDS_FORCE)
     with project_lock(project.paths):
@@ -115,14 +115,17 @@ def release_force(project: Project, card: str, force: bool) -> Dict[str, Any]:
                 ops.append(Update(instance_ref(holder), project.refs.write_blob(_without_session(ref)), ref.oid))
         if not project.refs.transaction(ops):
             raise KankanError(Status.INELIGIBLE, messages.ADMIN_RECORD_CHANGED.format(card=record.short))
-        project.log("admin_release", card=record.card, old_holder=holder, old=value.oid)
-    detached = False
-    if holder and instances.NAME_RE.match(holder) and instances.liveness(project, holder) in ("free", "dead"):
-        worktree = project.paths.worktree_root / holder
-        if worktree.exists() and record.branch and worktrees.current_branch(worktree) == record.branch \
-                and not worktrees.dirty_files(worktree):
-            worktrees.detach(worktree)
-            detached = True
+        detached = False
+        # the liveness probe made under the lock we hold (``instances._liveness``), so no launcher occupies the
+        # instance between the probe and the detach
+        if holder and instances.NAME_RE.match(holder) and instances._liveness(project, holder) in ("free", "dead"):
+            worktree = project.paths.worktree_root / holder
+            if worktree.exists() and record.branch and worktrees.current_branch(worktree) == record.branch \
+                    and not worktrees.dirty_files(worktree):
+                worktrees.detach(worktree)
+                detached = True
+        project.log("admin_release", card=record.card, old_holder=holder, old=value.oid, detached=detached)
+    # the Trello writes after the lock (workflow T§3.4), as a transition's comment: the prefix and the comment
     trello_card = project.board.card(record.card, LIVE)
     if trello_card is not None:
         plain = prefix.plain_title(trello_card.name)

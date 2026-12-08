@@ -129,7 +129,29 @@ def test_release_force_detaches_a_clean_worktree_of_a_stopped_instance(project, 
     record = record_of(project, card["id"]).evolve(holder="impl-claude-1", held="assigned")
     project.refs.update(card_ref(card["id"]), project.refs.write_blob(record.to_dict()),
                         project.refs.read(card_ref(card["id"])).oid)
-    assert admin.release_force(project, card["shortLink"], force=True)["detached"] is True
+    real = admin.project_lock
+    held_during = []
+
+    def watched(paths, *args, **kwargs):
+        lock = real(paths, *args, **kwargs)
+
+        class Watch:
+            def __enter__(self):
+                lock.__enter__()
+                held_during.append([])
+                return self
+
+            def __exit__(self, *exc):
+                held_during[-1].append(git(worktree, "symbolic-ref", "-q", "--short", "HEAD", check=False))
+                return lock.__exit__(*exc)
+        return Watch()
+    import kankan.v2.admin as admin_module
+    admin_module.project_lock = watched
+    try:
+        assert admin.release_force(project, card["shortLink"], force=True)["detached"] is True
+    finally:
+        admin_module.project_lock = real
+    assert held_during[-1] == [""]  # detached before the project lock was released (operations T§5.2)
     assert git(worktree, "symbolic-ref", "-q", "--short", "HEAD", check=False) == ""
 
 
