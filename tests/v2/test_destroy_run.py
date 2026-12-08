@@ -17,8 +17,8 @@ from kankan.trello import TrelloClient
 from kankan.v2 import destroy, messages
 from tests.conftest import git
 from tests.v2.helpers import bind_project_v2
-from tests.v2.destroy_helpers import (DESC, IMPL, NAME, RESUME, SHORT, SLUG, answers, Script, agent_refs, board_phrase, branches, disk,
-                                      full_project, only_locks, run, target_lists, writes)  # noqa: F401 - the fixture
+from tests.v2.destroy_helpers import (DESC, IMPL, NAME, RESUME, SHORT, SLUG, Script, agent_refs, answers,  # noqa: F401
+                                      board_phrase, disk, full_project, run, target_lists, writes)
 
 
 def destroy_full(full):
