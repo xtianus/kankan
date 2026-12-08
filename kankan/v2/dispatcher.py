@@ -789,7 +789,7 @@ def _heading_reports(cycle: Cycle) -> None:
 
 
 def _control_cards(cycle: Cycle) -> None:
-    cycle.report.control = controlcards.run(cycle.project, cycle.snapshot)
+    cycle.report.control = controlcards.run(cycle.project, cycle.snapshot, cycle.actor)
 
 
 def _implementer_labels(cycle: Cycle) -> None:

@@ -1,6 +1,6 @@
 """Control cards (workflow technical §15.6): one card `Integration <branch>` per integration branch kankan owns, in the
 `kankan` list while the branch has work the default integration branch lacks. This module keeps their existence,
-description and placement; the ticks of their `kankan` checklist are handled by plan Task 16.
+description, placement and the ticks of their `kankan` checklist.
 
 ``control-cards.json`` maps branches to card IDs (``cards``) and keeps the handled tick actions (``handled``)."""
 
@@ -9,17 +9,21 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
-from kankan import gitutil
+from kankan import faults, gitutil
 from kankan.boardreader import LIVE
 from kankan.config import Paths, atomic_write_json, project_lock, read_json
-from kankan.errors import KankanError
-from kankan.trello import Card, Snapshot
+from kankan.errors import KankanError, Status
+from kankan.trello import Card, CheckItem, Snapshot
 from kankan.v2 import checklists, ibranches, messages, notify
 
 if TYPE_CHECKING:
+    from kankan.v2.cards import Actor
     from kankan.v2.project import Project
 
 FILE = "control-cards.json"
+HANDLED_KEPT = 200
+# a refused merge request is commented on the control card; any other failure leaves the tick for the next cycle
+REFUSALS = (Status.NEEDS_ACTION, Status.USAGE_ERROR, Status.INELIGIBLE, Status.MAIN_MOVED, Status.NOT_OWNER)
 
 
 def _path(paths: Paths) -> Path:
@@ -101,12 +105,13 @@ def _find(snapshot: Snapshot, list_id: str, name: str) -> Optional[Card]:
                  if card.list_id == list_id and not card.closed and card.name == name), None)
 
 
-def run(project: Project, snapshot: Snapshot) -> list[tuple[str, str]]:
+def run(project: Project, snapshot: Snapshot, actor: Optional[Actor] = None) -> list[tuple[str, str]]:
     """Existence, description and placement of the control cards (workflow T§15.6), at every dispatcher cycle and by
     ``doctor``: for each owned branch, with work pending (``ahead > 0``) a missing card is created at the bottom of
     `kankan` (members, the `kankan` checklist with its two items unticked) and a card in `Done` is brought back there
     with its items unticked; the description is rewritten when it differs; with ``ahead == 0`` the card moves to
-    `Done` top. Returns (branch, what) for each change."""
+    `Done` top. With ``actor`` (the dispatcher), the ticks are handled (``ticks``). Returns (branch, what) for each
+    change."""
     cfg = project.cfg
     repo = project.paths.repo
     default = cfg.integration_branch
@@ -155,6 +160,75 @@ def run(project: Project, snapshot: Snapshot) -> list[tuple[str, str]]:
             if not _same(card.desc, wanted):
                 project.trello.set_card_desc(card.id, wanted)
                 changes.append((branch, "description"))
+    if actor is not None:
+        changes += ticks(project, snapshot, actor)
     for branch, what in changes:
         project.log("control_card", branch=branch, what=what)
+    return changes
+
+
+def _tick_action(project: Project, card_id: str, item: CheckItem) -> Optional[str]:
+    """The ID of the action that ticked ``item``: the newest ``complete`` state change of the item, read live."""
+    for action in project.board.check_item_actions(card_id):
+        check = action.data.get("checkItem") or {}
+        if check.get("id") == item.id:
+            return action.id if check.get("state") == "complete" else None
+    return None
+
+
+def ticks(project: Project, snapshot: Snapshot, actor: Actor) -> list[tuple[str, str]]:
+    """Workflow T§15.6: each ticked item of a control card is handled once. Only when an item is ticked is the card's
+    check-state history read (live) to name the tick by its action ID; a new tick runs the merge request (`Update from
+    <default>`: into the branch from the default integration branch; `Merge into <default>`: the branch into the
+    default one) with op-id ``ctl-<action id>``, or comments its refusal with that op-id; then the action is recorded
+    as handled (the last 200 kept) and the item unticked. A crash before the record leaves the tick: the next cycle
+    finds the request's card again by its description line, or the comment by its op-id, and only unticks."""
+    from kankan.v2 import integrate  # integrate imports the agent commands, which the dispatcher does not need
+    default = project.cfg.integration_branch
+    update, merge = items(default)
+    changes: list[tuple[str, str]] = []
+    for branch, card_id in sorted(load(project.paths)["cards"].items()):
+        card = snapshot.cards.get(card_id)
+        if card is None or card.closed:
+            continue
+        for item in checklists.items(card, checklists.KANKAN):
+            name = item.name.strip()
+            if item.state != "complete" or name not in (update, merge):
+                continue
+            try:
+                action_id = _tick_action(project, card_id, item)
+            except KankanError as err:
+                project.log("control_tick_unread", branch=branch, error=err.message)
+                continue
+            if action_id is None:
+                project.log("control_tick_unnamed", branch=branch, item=name)
+                continue
+            op_id = f"ctl-{action_id}"
+            if action_id not in load(project.paths)["handled"]:
+                try:
+                    if name == update:
+                        integrate.merge_request(project, actor, None, branch, op_id=op_id)
+                    else:
+                        integrate.merge_request(project, actor, branch, None, op_id=op_id)
+                    changes.append((branch, "merge_request"))
+                except KankanError as err:
+                    if err.status not in REFUSALS:
+                        project.log("control_tick_failed", branch=branch, item=name, error=err.message)
+                        continue
+                    try:
+                        project.trello.comment_once(card_id, messages.CONTROL_REFUSED.format(item=name,
+                                                                                            reason=err.message), op_id)
+                    except KankanError as failed:
+                        project.log("comment_failed", card=card_id, error=failed.message)
+                        continue
+                    changes.append((branch, "refused"))
+                faults.point("v2_control_tick_handled")
+                with project_lock(project.paths):
+                    data = load(project.paths)
+                    data["handled"] = [*data["handled"], action_id][-HANDLED_KEPT:]
+                    save(project.paths, data)
+            try:
+                project.trello.set_check_item(card_id, item.id, False)
+            except KankanError as err:
+                project.log("control_untick_failed", branch=branch, error=err.message)
     return changes

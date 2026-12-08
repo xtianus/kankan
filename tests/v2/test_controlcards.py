@@ -2,6 +2,7 @@
 import pytest
 
 from kankan import gitutil
+from kankan.boardreader import LIVE
 from kankan.v2 import boardsettings, checklists, controlcards, dispatcher, ibranches
 from tests.v2.helpers import bind_project_v2
 
@@ -81,3 +82,58 @@ def test_control_card_in_a_phase_list_is_never_dispatched(project, fake):
     fake.user_move(card_id, project.cfg.lists["impl"])
     report = dispatcher.cycle(project, start=Starts())
     assert all(a.card != card_id for a in report.assignments) and card_id not in report.reasons
+
+
+def _tick(project, card_id, name):
+    card = project.board.card(card_id, LIVE)
+    item = checklists.find(card, checklists.KANKAN, name)
+    project.trello.set_check_item(card_id, item.id, True)
+    return item.id
+
+
+def _ticked(project, card_id):
+    return [item.name for item in checklists.items(project.board.card(card_id, LIVE), checklists.KANKAN)
+            if item.state == "complete"]
+
+
+def test_control_card_tick_handled_once_after_crash(project, fake, monkeypatch):
+    """Workflow F§15 test 30 (ticks): `Merge into <default>` creates one merge request of the branch even when the
+    dispatcher crashed after creating it; a refused `Update from <default>` is commented once; each tick is unticked
+    and its action recorded as handled."""
+    from kankan import faults
+    from tests.v2.helpers import dispatcher_actor
+    repo = project.paths.repo
+    default = project.cfg.integration_branch
+    assert ibranches.create(project.refs, "cms", gitutil.rev(repo, f"refs/heads/{default}"), [])
+    commit_on(repo, "cms", "cms work", "Kankan-Card: Ab12Cd34")
+    actor = dispatcher_actor(project)
+    controlcards.run(project, project.board.snapshot(LIVE), actor)
+    card_id = controlcards.load(project.paths)["cards"]["cms"]
+    update, merge = controlcards.items(default)
+    _tick(project, card_id, merge)
+    monkeypatch.setenv("KANKAN_FAULT", "v2_control_tick_handled")
+    with pytest.raises(faults.SimulatedCrash):
+        controlcards.run(project, project.board.snapshot(LIVE), actor)
+    monkeypatch.delenv("KANKAN_FAULT")
+    title = f"Merge branch cms into {default}"
+    requests = [c for c in fake.state["cards"].values() if c["name"] == title]
+    assert len(requests) == 1 and _ticked(project, card_id) == [merge]
+    assert controlcards.load(project.paths)["handled"] == []
+    controlcards.run(project, project.board.snapshot(LIVE), actor)
+    assert len([c for c in fake.state["cards"].values() if c["name"] == title]) == 1
+    assert _ticked(project, card_id) == []
+    handled = controlcards.load(project.paths)["handled"]
+    assert len(handled) == 1
+    from tests.v2.agent_helpers import record_of
+    record = record_of(project, requests[0]["id"])
+    assert record.merge_request["op_id"] == f"ctl-{handled[0]}" and record.merge_request["source"] == "cms"
+    controlcards.run(project, project.board.snapshot(LIVE), actor)  # nothing ticked: no read, nothing done
+    assert controlcards.load(project.paths)["handled"] == handled
+
+    _tick(project, card_id, update)  # cms already contains the default branch: nothing to merge
+    controlcards.run(project, project.board.snapshot(LIVE), actor)
+    handled = controlcards.load(project.paths)["handled"]
+    assert len(handled) == 2 and _ticked(project, card_id) == []
+    refused = [text for text in fake.card_comments(card_id) if f"`{update}` was not done" in text]
+    assert len(refused) == 1 and "nothing to merge" in refused[0]
+    assert not [c for c in fake.state["cards"].values() if c["name"] == f"Merge branch {default} into cms"]

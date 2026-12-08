@@ -638,6 +638,7 @@ MAIN_MOVED_LIMIT = ("kankan: `{branch}` kept moving during the integration ({cou
 PUSH_FAILED = "kankan: the integration is done locally but `git push origin {branch}` failed: {error}"
 DONE_NOT_INTEGRATED = "the card is not integrated yet: run `kankan integrate --tested <hash>` first"
 ACTIVATION_MR_TARGET = "the merge request targets `{target}`, but the card's labels now name `{base}`"
+CONTROL_REFUSED = "kankan: `{item}` was not done: {reason}"
 MR_SOURCE_INVALID = "{source!r} is not a branch name"
 MR_SOURCE_CARD = "`{source}` is a card branch: a merge request takes one of your branches or an integration branch"
 MR_SAME = "`{source}` cannot be merged into itself"
