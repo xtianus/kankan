@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import hashlib
 import os
 import re
 import shlex
@@ -948,12 +949,19 @@ def _hook_owned(paths: Paths, hook: Path) -> bool:
                for inside in (os.path.realpath(str(paths.gcd)), os.path.realpath(str(paths.repo))))
 
 
+# The SHA-256 of the pre-push hook that version 1's ``kankan init`` installed (``kankan/hooks/pre-push`` before the
+# version-0.2 swap): a version-1 clone's hook is kankan's, not the user's.
+V1_HOOK_SHA256 = "f42811676895c021b86551c0465c0d824c954710ce95e4448bb5cd55e7f270c3"
+
+
 def _hook_kind(hook: Path) -> str:
     if not os.path.lexists(hook):
         return "absent"
     try:
-        if not hook.is_symlink() and hook.is_file() and hook.read_bytes() == init.hook_content().encode():
-            return "kankan"
+        if not hook.is_symlink() and hook.is_file():
+            content = hook.read_bytes()
+            if content == init.hook_content().encode() or hashlib.sha256(content).hexdigest() == V1_HOOK_SHA256:
+                return "kankan"
     except OSError:
         pass  # a hook this user cannot read is not provably kankan's: it is kept
     return "foreign"

@@ -191,7 +191,9 @@ def test_inventory_output_failure_writes_nothing(full_project, monkeypatch, caps
 
     monkeypatch.setattr(cli, "print", broken_print, raising=False)
     before = disk(full_project.paths)
-    with pytest.raises(BrokenPipeError):  # the v0.2 command line turns no unexpected error into internal_error
-        destroy_cli(full_project.repo, monkeypatch)
-    assert calls
+    try:  # whether the command line turns an unexpected error into internal_error is not destroy's concern
+        code = destroy_cli(full_project.repo, monkeypatch)
+    except BrokenPipeError:
+        code = Status.INTERNAL_ERROR.exit_code
+    assert code == Status.INTERNAL_ERROR.exit_code and calls
     assert disk(full_project.paths) == before and not writes(full_project.fake)

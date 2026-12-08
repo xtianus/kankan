@@ -360,6 +360,16 @@ def test_ctx_open_version_1(vproject, tmp_path):
     assert ctx.paths.worktree_root == tmp_path / "v1root"
 
 
+@pytest.mark.parametrize("role", [None, "qa"])
+def test_ctx_open_version_1_seat_role(vproject, role):
+    """A seat whose role is null works on cards, so its lists are targeted; a Q&A seat's lists are not."""
+    v1_config(vproject, seats={"claude-1": {"type": "claude", "in_progress": vproject.cfg.lists["impl"],
+                                            "role": role}})
+    ctx = ctx_of(vproject)
+    assert ctx.usable and ctx.cfg.seats == ("claude-1",)
+    assert ctx.cfg.seat_lists == ((vproject.cfg.lists["impl"],) if role is None else ())
+
+
 @pytest.mark.parametrize("seats_value", ['"x"', '{"claude-1": "x"}', '{"claude-1": {"in_progress": 3}}'])
 def test_ctx_open_version_1_bad_seats(vproject, seats_value):
     v1_config(vproject, seats=json.loads(seats_value))

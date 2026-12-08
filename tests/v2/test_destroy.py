@@ -405,6 +405,9 @@ def test_destroy_on_a_version_1_board(git_repo, fake_trello, monkeypatch):
     cfg = project.cfg
     paths = project.paths
     fake_trello.state["boards"][cfg.board_id]["name"] = NAME
+    hook = paths.gcd / "hooks" / "pre-push"  # version 1's hook, which version 1's init installed
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text((Path(__file__).parents[1] / "fixtures" / "v1_pre_push").read_text())
     seat_wt = paths.seat_worktree("claude-1")
     assert seat_wt.exists()
     before = branches(git_repo)
@@ -424,3 +427,4 @@ def test_destroy_on_a_version_1_board(git_repo, fake_trello, monkeypatch):
     assert ok, files
     assert branches(git_repo) == before
     assert Path(paths.kankan_dir / "config.json").exists() is False
+    assert report["hook"] == "removed" and not hook.exists()
