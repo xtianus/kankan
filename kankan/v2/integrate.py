@@ -688,11 +688,17 @@ def _source_commit(project: Project, source: str, remote: bool) -> str:
 
 
 def _find_request(project: Project, source: str, commit: str, target: str, op_id: Optional[str]) -> Optional[Card]:
-    """The card of an earlier run of this request, open: with ``op_id``, the card whose description or record carries
-    it (a control card's tick is retried after its source moved, workflow T§15.6); otherwise, or then, the card with
-    the machine line of this source, commit and target."""
+    """The card of an earlier run of this request still in the workflow (open, in a phase list, `Normalization` or
+    `Blocked`; a card in `Done` or out of the workflow is a finished request, and the request falls through to the
+    nothing-to-merge check): with ``op_id``, the card whose description or record carries it (a control card's tick is
+    retried after its source moved, workflow T§15.6); otherwise, or then, the card with the machine line of this
+    source, commit and target."""
     snapshot = project.board.snapshot(LIVE)
-    open_cards = [card for card in snapshot.cards.values() if not card.closed]
+    cfg = project.cfg
+
+    def pending(card: Card) -> bool:
+        return not card.closed and cards.list_stage(cfg, card.list_id) not in (None, "done")
+    open_cards = [card for card in snapshot.cards.values() if pending(card)]
     if op_id:
         marker = workflow.request_op_line(op_id)
         found = next((card for card in open_cards if marker in card.desc.splitlines()), None)
@@ -702,7 +708,7 @@ def _find_request(project: Project, source: str, commit: str, target: str, op_id
             if isinstance(value, KankanError) or (value.meta.get("merge_request") or {}).get("op_id") != op_id:
                 continue
             card = project.board.card(card_id, LIVE)
-            if card is not None and not card.closed:
+            if card is not None and pending(card):
                 return card
     prefix_line = f"kankan-merge-request: {source} {commit} {target} "
     return next((card for card in open_cards if any(line.startswith(prefix_line) for line in card.desc.splitlines())),

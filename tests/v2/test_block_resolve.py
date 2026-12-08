@@ -282,9 +282,15 @@ def test_resolve_attaches_on_a_terminal(project, fake, agents, tmux_server, monk
         raise Attached()
     monkeypatch.setattr(os, "execvp", fake_exec)
     monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setenv("KANKAN_TMUX_SOCKET", "kktest")
+    monkeypatch.delenv("TMUX", raising=False)
     os.chdir(project.paths.repo)
     with pytest.raises(Attached):
         cli.main(["resolve", short])
-    assert execs == [["tmux", "attach-session", "-t", f"kkx-p-resolve-{short}"]]
+    assert execs == [["tmux", "-L", "kktest", "attach-session", "-t", f"kkx-p-resolve-{short}"]]
     assert "HELP" in capsys.readouterr().out
-    assert cli.main(["resolve", short, "--json"]) == 0 and len(execs) == 1
+    monkeypatch.setenv("TMUX", "/tmp/tmux-1/default,1,0")  # inside tmux: switch the client instead
+    with pytest.raises(Attached):
+        cli.main(["resolve", short])
+    assert execs[-1] == ["tmux", "-L", "kktest", "switch-client", "-t", f"kkx-p-resolve-{short}"]
+    assert cli.main(["resolve", short, "--json"]) == 0 and len(execs) == 2

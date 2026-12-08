@@ -191,3 +191,30 @@ def test_control_tick_left_for_a_transient_failure(project, fake, monkeypatch, s
     assert _ticked(project, card_id) == [merge]
     assert controlcards.load(project.paths)["handled"] == []
     assert not [text for text in fake.card_comments(card_id) if "was not done" in text]
+
+
+def test_tick_after_the_earlier_request_is_done_is_refused(project, fake, monkeypatch):
+    """Review r2 finding 1(ii): `Update from <default>` ticked again after its earlier request was integrated (the
+    default branch unmoved) matches the `Done` card no more: the refusal is commented and nothing is recorded on the
+    finished card."""
+    actor, card_id = _setup_ahead(project)
+    default = project.cfg.integration_branch
+    update, _ = controlcards.items(default)
+    _tick(project, card_id, update)
+    controlcards.run(project, project.board.snapshot(LIVE), actor)
+    title = f"Merge branch {default} into cms"
+    request = next(c for c in fake.state["cards"].values() if c["name"] == title)
+    repo = project.paths.repo
+    tree = gitutil.out(repo, ["rev-parse", "refs/heads/cms^{tree}"]).strip()
+    merge = gitutil.out(repo, ["commit-tree", tree, "-p", "refs/heads/cms", "-p", f"refs/heads/{default}",
+                               "-m", "integrated"]).strip()
+    gitutil.out(repo, ["update-ref", "refs/heads/cms", merge])
+    project.trello.move_card(request["id"], project.cfg.lists["done"], pos="top")
+    gitutil.out(repo, ["update-ref", "-d", f"refs/agent-cards/{request['id']}"])
+    _tick(project, card_id, update)
+    controlcards.run(project, project.board.snapshot(LIVE), actor)
+    refused = [text for text in fake.card_comments(card_id) if f"`{update}` was not done" in text]
+    assert len(refused) == 1 and "nothing to merge" in refused[0]
+    assert _ticked(project, card_id) == [] and len(controlcards.load(project.paths)["handled"]) == 2
+    from tests.v2.agent_helpers import record_of
+    assert record_of(project, request["id"]) is None

@@ -252,8 +252,11 @@ def _cmd_resolve(args: argparse.Namespace) -> CommandResult:
     data, text = integrate.resolve(_user_project(args), args.short, args.done)
     if not args.done and not args.json and sys.stdout.isatty():
         # workflow T§13.2: on a terminal, kankan attaches to the resolve session after the help
+        from kankan.tmux import Tmux
         print(text, flush=True)
-        os.execvp("tmux", ["tmux", "attach-session", "-t", str(data["tmux_session"])])
+        # the server the session was created on (``KANKAN_TMUX_SOCKET``); inside tmux the client switches to it
+        action = "switch-client" if os.environ.get("TMUX") else "attach-session"
+        os.execvp("tmux", Tmux()._base() + [action, "-t", str(data["tmux_session"])])
     return data, text
 
 

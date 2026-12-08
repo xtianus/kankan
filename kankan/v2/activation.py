@@ -219,6 +219,8 @@ def prepare(project: Project, lease: Lease, card: Card, record: Record, worktree
                     target=expected, base=base))
             if record.merge_request is None and request is not None:
                 changes["merge_request"] = request
+            if record.label_snapshot is None:  # a record the dispatcher created: the labels it is created with
+                changes["label_snapshot"] = sorted(ibranches.integration_labels(label_names))
         _integration_branch(project, lease, label)  # a merge request's target created or reopened (T§15.4)
         branch = worktrees.prepare_branch(project.paths.repo, card.short, base)
         changes.update(branch=branch, integration_branch=base)

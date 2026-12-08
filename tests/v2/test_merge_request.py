@@ -210,6 +210,7 @@ def test_merge_request_record_completed_after_a_crash_and_activated(git_repo, fa
         agent = agents.activate(plain, "impl", kind="merge_request")
         record = record_of(project, plain["id"])
         assert record.integration_branch == "kankan-agents" and record.merge_request["source"] == "my-work"
+        assert record.label_snapshot == []  # review r2 finding 2: recorded at activation
         assert agent.ok("task")["merge_request"]["commit"] == git(git_repo, "rev-parse", "my-work")
     finally:
         agents.release_all()
@@ -225,3 +226,19 @@ def test_merge_request_record_is_fenced(git_repo, fake_trello, monkeypatch):
         integrate.merge_request(project, DispatcherActor("0" * 40), "my-work")
     assert caught.value.status is Status.NOT_OWNER
     assert not cards_titled(fake_trello, "Merge branch my-work into kankan-agents")
+
+
+def test_finished_request_falls_through_to_nothing_to_merge(git_repo, fake_trello, monkeypatch):
+    """Review r2 finding 1(i): a repeat of a request whose card was integrated and is in `Done` is refused with
+    "nothing to merge", writing no record on the finished card."""
+    project = make(git_repo, fake_trello, monkeypatch, normalization=False)
+    card = integrate.merge_request(project, AdminActor(), "my-work")
+    repo = project.paths.repo
+    tree = git(repo, "rev-parse", "my-work^{tree}")
+    merge = git(repo, "commit-tree", tree, "-p", "kankan-agents", "-p", "my-work", "-m", "integrated")
+    git(repo, "update-ref", "refs/heads/kankan-agents", merge)
+    project.trello.move_card(card.id, project.cfg.lists["done"], pos="top")
+    git(repo, "update-ref", "-d", f"refs/agent-cards/{card.id}")  # convergence deleted the record
+    code, envelope = run("merge-request", "my-work")
+    assert code == 14 and "nothing to merge" in envelope["message"], envelope
+    assert record_of(project, card.id) is None
