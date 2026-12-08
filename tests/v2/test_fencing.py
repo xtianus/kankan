@@ -17,7 +17,9 @@ def project(git_repo, fake_trello, monkeypatch):
 
 
 def recover(project, instance):
-    """What ``kankan instance recover`` writes: the instance ref's session replaced with ``null``."""
+    """What ``kankan instance recover`` writes, without its project lock: the instance ref's session replaced with
+    ``null``. Used inside a command that holds the lock, where the real command would wait for it: the ref's
+    ``Verify`` in the command's transaction is what fences a recover landing between its checks and its write."""
     ref = instance_ref(instance)
     current = project.refs.read(ref)
     meta = {key: value for key, value in current.meta.items() if key != "nonce"}
@@ -41,7 +43,8 @@ def test_recover_during_integrate_cannot_advance_branch(project, fake_trello, mo
         tip = git(project.paths.repo, "rev-parse", "kankan-agents")
         record = project.refs.read(card_ref(card["id"])).oid
         if when == "before_command":
-            recover(project, agent.instance)
+            from kankan.v2 import admin
+            assert admin.instance_recover(project, agent.instance)["cards"] == [card["id"]]
         else:
             real = faults.point
 

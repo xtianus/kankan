@@ -74,6 +74,18 @@ def build_parser() -> argparse.ArgumentParser:
     stop.add_argument("--graceful", action="store_true", help=messages.STOP_GRACEFUL_HELP)
     stop.add_argument("--yes", action="store_true", help=messages.STOP_YES_HELP)
     sub.add_parser("start", parents=[_common()], help=messages.START_HELP)
+    instance = sub.add_parser("instance", parents=[_common()], help=messages.INSTANCE_HELP)
+    instance_sub = instance.add_subparsers(dest="action", parser_class=parser_class, metavar="<action>",
+                                           required=True)
+    recover = instance_sub.add_parser("recover", parents=[_common()], help=messages.INSTANCE_RECOVER_HELP)
+    recover.add_argument("instance")
+    recover.add_argument("--kill", action="store_true", help=messages.INSTANCE_KILL_HELP)
+    release = sub.add_parser("release", parents=[_common()], help=messages.RELEASE_HELP)
+    release.add_argument("card", metavar="<card>")
+    release.add_argument("--force", action="store_true", help=messages.RELEASE_FORCE_HELP)
+    sub.add_parser("claims", parents=[_common()], help=messages.CLAIMS_HELP)
+    purge = sub.add_parser("purge-remote", parents=[_common()], help=messages.PURGE_REMOTE_HELP)
+    purge.add_argument("--remote", default="origin", help=messages.PURGE_REMOTE_REMOTE_HELP)
     status = sub.add_parser("status", parents=[_common()], help=messages.STATUS_HELP)
     status.add_argument("--verbose", action="store_true", help=messages.STATUS_VERBOSE_HELP)
     doctor = sub.add_parser("doctor", parents=[_common()], help=messages.DOCTOR_HELP)
@@ -328,6 +340,49 @@ def _cmd_start(args: argparse.Namespace) -> CommandResult:
 
 
 COMMANDS["start"] = _cmd_start
+
+
+def _cmd_instance(args: argparse.Namespace) -> CommandResult:
+    """``kankan instance recover <instance> [--kill]`` (agents technical §7.5)."""
+    from kankan.v2 import admin
+    data = admin.instance_recover(_user_project(args), args.instance, args.kill)
+    return data, messages.ADMIN_RECOVER_DONE.format(instance=args.instance,
+                                                    killed=" (killed)" if args.kill else "")
+
+
+COMMANDS["instance"] = _cmd_instance
+
+
+def _cmd_release(args: argparse.Namespace) -> CommandResult:
+    """``kankan release <card> --force`` (operations technical §5.2)."""
+    from kankan.v2 import admin
+    data = admin.release_force(_user_project(args), args.card, args.force)
+    return data, messages.ADMIN_RELEASE_DONE.format(
+        short=data["short"], holder=data["old_holder"] or "no instance",
+        detached=messages.ADMIN_RELEASE_DETACHED if data["detached"] else "")
+
+
+COMMANDS["release"] = _cmd_release
+
+
+def _cmd_claims(args: argparse.Namespace) -> CommandResult:
+    from kankan.v2 import admin
+    rows = admin.claims(_user_project(args))
+    return {"claims": rows}, admin.claims_text(rows)
+
+
+COMMANDS["claims"] = _cmd_claims
+
+
+def _cmd_purge_remote(args: argparse.Namespace) -> CommandResult:
+    from kankan.v2 import admin
+    data = admin.purge_remote(_user_project(args), args.remote)
+    text = messages.ADMIN_PURGED.format(remote=data["remote"], refs=", ".join(data["deleted"])) if data["deleted"] \
+        else messages.ADMIN_NOTHING_PURGED.format(remote=data["remote"])
+    return data, text
+
+
+COMMANDS["purge-remote"] = _cmd_purge_remote
 
 
 def _user_project(args: argparse.Namespace) -> Project:
