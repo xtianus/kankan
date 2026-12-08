@@ -420,6 +420,31 @@ def _cmd_status(args: argparse.Namespace) -> CommandResult:
 COMMANDS["status"] = _cmd_status
 
 
+def _cmd_doctor(args: argparse.Namespace) -> CommandResult:
+    """``kankan doctor [--no-fix] [--offline]`` (operations technical §4): exempt from the board-version refusal (a
+    clone of another version is told what to run); ``needs_action`` when a manual step remains."""
+    from kankan.v2 import doctor
+    interactive = not args.no_fix and sys.stdin.isatty() and not args.json
+
+    def ask(question: str) -> bool:
+        print(question, end="", file=sys.stderr, flush=True)
+        try:
+            return input().strip().lower() in ("y", "yes")
+        except EOFError:
+            return False
+
+    checks = doctor.run(Path(os.getcwd()), fix=not args.no_fix, online=not args.offline, ask=ask,
+                        interactive=interactive)
+    data = {"checks": doctor.checks_data(checks)}
+    text = doctor.report_text(checks)
+    if any(check.status == doctor.MANUAL for check in checks):
+        raise KankanError(Status.NEEDS_ACTION, messages.DOCTOR_MANUAL_NEEDED + "\n" + text, data)
+    return data, text
+
+
+COMMANDS["doctor"] = _cmd_doctor
+
+
 def _cmd_reconcile(args: argparse.Namespace) -> CommandResult:
     """``kankan reconcile [--fix]`` (operations technical §5.1)."""
     from kankan.v2 import diag

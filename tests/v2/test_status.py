@@ -115,7 +115,7 @@ def test_status_waiting_reasons_and_dependency_integrated_elsewhere(project, fak
 
 
 def test_status_and_doctor_show_integration_branches(project, fake_trello, capsys, tmp_path):
-    """Operations F§10 test 10 (status part; doctor's in tests/v2/test_doctor.py): each owned `integration:` branch with
+    """Operations F§10 test 10 : each owned `integration:` branch with
     its commits ahead of and behind the default integration branch, a warning when one is checked out, a deleted one
     as information."""
     owned_branch(project, "26-cmsfix", ahead=2)
@@ -134,6 +134,13 @@ def test_status_and_doctor_show_integration_branches(project, fake_trello, capsy
     assert "26-cmsfix: 2 ahead of, 0 behind kankan-agents" in out
     assert f"warning: 26-cmsfix is checked out in {worktree}" in out
     assert "26-gone: deleted" in out
+    from kankan.v2 import doctor
+    checks = doctor.check_branches(project, fix=False)
+    details = {check.detail: check for check in checks if check.name.startswith("integration:")}
+    assert "26-cmsfix: 2 ahead of, 0 behind kankan-agents" in details
+    [warning] = [check for text, check in details.items() if "checked out" in text]
+    assert warning.status == doctor.WARN and str(worktree) in warning.detail
+    assert any(text.startswith("26-gone: deleted") for text in details)
 
 
 def test_status_on_a_version_1_board_names_migrate(git_repo, fake_trello, monkeypatch, capsys):

@@ -1,0 +1,270 @@
+"""`kankan doctor` of version 0.2 (operations technical §4): the board repairs (lists, setting cards, `Instructions`
+and `Alerts`), the `kankan.tune` checks, the integration branches, the older caches, the autostart unit, and the
+promise of `--no-fix`, `--offline` and a board of another version: nothing written."""
+
+import json
+import os
+import subprocess
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from kankan import gitutil
+from kankan.v2 import agents_up, boardsettings, config, doctor, messages, settings_setup, tune
+from kankan.v2.config import save_config
+from tests.v2.helpers import bind_project_v2
+
+OPUS = "claude-opus55-medium"
+CODEX = "codex-gpt61sol-high"
+AGENTS = {"phases": {"analysis": [{"type": OPUS, "max": 1}],
+                     "impl": [{"type": OPUS, "max": 2}, {"type": CODEX, "max": 1}],
+                     "review": [{"type": CODEX, "max": 1}], "integration": [{"type": OPUS, "max": 1}]},
+          "teamreview": [], "order": ["analysis", "impl", "review", "integration"]}
+
+
+@pytest.fixture
+def project(git_repo, fake_trello, monkeypatch):
+    project = bind_project_v2(git_repo, fake_trello, monkeypatch)
+    cfg = json.loads(json.dumps(AGENTS))
+    project.cfg.agents = cfg
+    save_config(project.paths, project.cfg)
+    settings_setup.apply_seeds(project, cfg, None, named=("analysis", "impl", "review", "integration"))
+    # the machine's checks run real programs (`claude auth status`, `loginctl`): tested on their own
+    monkeypatch.setattr(doctor, "machine_checks", lambda *args: [])
+    checks = []
+    monkeypatch.setattr(boardsettings, "run_checks", lambda project, force=False: checks.append(force) or {})
+    project.model_checks = checks
+    return project
+
+
+def by_name(checks, name):
+    return [check for check in checks if check.name == name]
+
+
+def statuses(checks, name):
+    return [check.status for check in by_name(checks, name)]
+
+
+def writes(requests):
+    return [request for request in requests if request[0] != "GET"]
+
+
+def board_cards(fake, project, name):
+    return [card for card in fake.state["cards"].values()
+            if card["idBoard"] == project.cfg.board_id and card["name"] == name and not card["closed"]]
+
+
+def tune_files(project):
+    folder = project.main_checkout / tune.TUNE_DIR
+    return {str(path): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file()}
+
+
+def merged_days_ago(project, days):
+    """A first-parent merge on the default integration branch, committed ``days`` ago and not in the user branch."""
+    repo = project.paths.repo
+    stamp = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+    env = {**os.environ, "GIT_COMMITTER_DATE": stamp, "GIT_AUTHOR_DATE": stamp}
+    tree = gitutil.out(repo, ["rev-parse", "main^{tree}"])
+    side = subprocess.run(["git", "commit-tree", tree, "-p", "main", "-m", "card work"], cwd=repo, env=env,
+                          capture_output=True, text=True, check=True).stdout.strip()
+    merge = subprocess.run(["git", "commit-tree", tree, "-p", "kankan-agents", "-p", side, "-m", "merge card"],
+                           cwd=repo, env=env, capture_output=True, text=True, check=True).stdout.strip()
+    gitutil.out(repo, ["update-ref", "refs/heads/kankan-agents", merge])
+
+
+def test_doctor_recreates_archived_list_setting_card_instructions(project, fake_trello):
+    """Operations F§10 test 5: an archived workflow list is restored under its ID, a deleted setting card recreated
+    with the value in force, the `Instructions` and `Alerts` cards created, the hook and the excludes installed,
+    `config.local.properties` ignored again; the model checks run outside the locks."""
+    analysis = project.cfg.lists["analysis"]
+    fake_trello.state["lists"][analysis]["closed"] = True
+    [impl] = board_cards(fake_trello, project, "Implementation Agents")
+    fake_trello.user_delete(impl["id"])
+    ignore = project.main_checkout / tune.TUNE_DIR / ".gitignore"
+    ignore.write_text("")
+    checks = doctor.run(project.paths.repo, fix=True, online=True)
+    manual = [check for check in checks if check.status == doctor.MANUAL]
+    assert manual == [], manual
+    assert fake_trello.state["lists"][analysis]["closed"] is False
+    assert config.load_config(project.paths).lists["analysis"] == analysis
+    assert statuses(checks, "lists") == [doctor.FIXED]
+    assert len(board_cards(fake_trello, project, "Implementation Agents")) == 1
+    assert len(board_cards(fake_trello, project, "Instructions")) == 1
+    assert len(board_cards(fake_trello, project, messages.ALERTS_TITLE)) == 1
+    assert statuses(checks, "instructions-card") == [doctor.FIXED]
+    assert statuses(checks, "hook") == [doctor.FIXED] and statuses(checks, "exclude") == [doctor.FIXED]
+    assert statuses(checks, "local-ignored") == [doctor.FIXED]
+    assert gitutil.run(project.main_checkout, ["check-ignore", "-q", "kankan.tune/config.local.properties"],
+                       check=False).returncode == 0
+    assert project.model_checks == [False]
+    # a second run finds nothing to repair
+    again = doctor.run(project.paths.repo, fix=True, online=True)
+    assert not [check for check in again if check.status in (doctor.FIXED, doctor.MANUAL)], again
+
+
+def test_doctor_no_fix_offline_and_another_board_version_write_nothing(project, fake_trello):
+    """Operations T§4: `--no-fix` reports the repairs as manual steps and writes neither the board nor a file;
+    `--offline` does not call Trello; a board of version 1 is reported with `kankan migrate` and never repaired."""
+    analysis = project.cfg.lists["analysis"]
+    fake_trello.state["lists"][analysis]["closed"] = True
+    (project.main_checkout / tune.TUNE_DIR / "skills-extend" / "readme.md").unlink()
+    before = tune_files(project)
+    start = len(fake_trello.requests)
+    checks = doctor.run(project.paths.repo, fix=False, online=True)
+    assert writes(fake_trello.requests[start:]) == []
+    assert tune_files(project) == before
+    assert statuses(checks, "lists") == [doctor.MANUAL]
+    assert statuses(checks, "hook") == [doctor.MANUAL]
+    assert statuses(checks, "kankan.tune") == [doctor.WARN]
+    assert project.model_checks == []
+
+    start = len(fake_trello.requests)
+    checks = doctor.run(project.paths.repo, fix=True, online=False)
+    assert fake_trello.requests[start:] == []
+    assert statuses(checks, "board") == [doctor.SKIPPED]
+
+    desc = fake_trello.state["boards"][project.cfg.board_id]["desc"]
+    fake_trello.state["boards"][project.cfg.board_id]["desc"] = desc.replace("board-version: 2\n", "")
+    start = len(fake_trello.requests)
+    checks = doctor.run(project.paths.repo, fix=True, online=True)
+    assert writes(fake_trello.requests[start:]) == []
+    [version] = by_name(checks, "board-version")
+    assert version.status == doctor.MANUAL and version.action == "kankan migrate"
+    assert fake_trello.state["lists"][analysis]["closed"] is True
+
+
+def test_doctor_reports_tune_problems_and_stale_integration(project, fake_trello):
+    """Skills F§7 and workflow T§16: unknown folders of `kankan.tune` and an empty `SKILL.md` are reported (and
+    ignored); the default integration branch with a merge 7 days old not yet in the user branch is a warning with the
+    step `git merge <default> on <user>`; a fresh one is not."""
+    folder = project.main_checkout / tune.TUNE_DIR
+    (folder / "notes").mkdir()
+    (folder / "skills-extend" / "kankan-nonsense").mkdir()
+    empty = folder / "skills-override" / tune.SKILLS[0] / tune.SKILL_FILE
+    empty.write_text("---\nname: x\ndescription: y\n---\n\n")
+    merged_days_ago(project, 1)
+    checks = doctor.run(project.paths.repo, fix=False, online=False)
+    [unknown] = by_name(checks, "kankan.tune-unknown")
+    assert "kankan.tune/notes" in unknown.detail and "kankan.tune/skills-extend/kankan-nonsense" in unknown.detail
+    [blank] = by_name(checks, "kankan.tune-empty")
+    assert f"skills-override/{tune.SKILLS[0]}/SKILL.md" in blank.detail
+    assert statuses(checks, "divergence") == [doctor.OK]
+    merged_days_ago(project, 8)
+    checks = doctor.run(project.paths.repo, fix=False, online=False)
+    [stale] = by_name(checks, "divergence")
+    assert stale.status == doctor.WARN and stale.action == "git merge kankan-agents on main"
+    assert "4 commits ahead of and 0 behind main" in stale.detail and "8 days old" in stale.detail
+
+
+def test_doctor_offers_to_delete_older_caches_and_never_touches_newer(tmp_path):
+    """Operations T§4: version 1's loose cache files and `v1/` are offered for deletion; `v2/` (this kankan's) is
+    kept and a newer `v3/` never touched; with `--no-fix` or without a terminal they are only reported."""
+    root = tmp_path / "cache"
+    for folder in ("v1", "v2", "v3"):
+        (root / folder).mkdir(parents=True)
+        (root / folder / "model-checks.json").write_text("{}")
+    (root / "model-checks.json").write_text("{}")
+    (root / "claude-models.json").write_text("{}")
+    (root / "notes.txt").write_text("mine")
+    old = [root / "claude-models.json", root / "model-checks.json", root / "v1"]
+    assert doctor.older_caches(root) == old
+    asked = []
+
+    def ask(question):
+        asked.append(question)
+        return answer
+
+    answer = True
+    assert doctor.check_caches(False, ask, True, root).status == doctor.WARN
+    assert doctor.check_caches(True, ask, False, root).status == doctor.WARN
+    assert asked == [] and all(path.exists() for path in old)
+    answer = False
+    assert doctor.check_caches(True, ask, True, root).status == doctor.WARN
+    assert len(asked) == 1 and all(path.exists() for path in old)
+    answer = True
+    check = doctor.check_caches(True, ask, True, root)
+    assert check.status == doctor.FIXED
+    assert not any(path.exists() for path in old)
+    assert (root / "v2" / "model-checks.json").exists() and (root / "v3" / "model-checks.json").exists()
+    assert (root / "notes.txt").exists()
+    assert doctor.check_caches(True, ask, True, root).status == doctor.OK
+
+
+def test_doctor_rewrites_properties_default_lines_keeps_user_lines(project):
+    """Operations T§2.5: `doctor` adds a missing key's documentation and rewrites an outdated default line, and never
+    changes a value line or a line the user wrote; with `--no-fix` it only reports."""
+    path = project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE
+    text = path.read_text()
+    assert "#test_timeout=1800\n" in text
+    text = text.replace("#test_timeout=1800\n", "#test_timeout=900\ntest_timeout=60\n# my own note\n")
+    lines = text.splitlines(keepends=True)
+    removed = next(line for line in lines if line.startswith("#poll_seconds="))
+    text = text.replace(removed, "")
+    path.write_text(text)
+    checks = doctor.run(project.paths.repo, fix=False, online=False)
+    assert statuses(checks, f"properties:{tune.COMMITTED_FILE}") == [doctor.WARN]
+    assert path.read_text() == text
+    checks = doctor.run(project.paths.repo, fix=True, online=False)
+    assert statuses(checks, "kankan.tune") == [doctor.FIXED]
+    after = path.read_text()
+    assert "#test_timeout=1800\ntest_timeout=60\n# my own note\n" in after and "#test_timeout=900" not in after
+    assert removed in after
+    assert tune.Settings.load(project.main_checkout).get("test_timeout") == 60
+
+
+@pytest.fixture
+def systemctl(monkeypatch):
+    calls = []
+    monkeypatch.setattr(agents_up, "systemctl", lambda *args: calls.append(args))
+    return calls
+
+
+def test_autostart_unit_path_rewritten_by_doctor(project, systemctl, agent_path):
+    """Agents T§7.2 (carry R10): a generated unit whose `PATH` lacks `kankan` or a harness, or that runs another
+    installation's kankan (`up` or the pre-swap `v2 up`), is rewritten keeping its enabled state; an edited unit is a
+    manual step and left alone; with `--no-fix` nothing changes."""
+    unit = agents_up.unit_path(project.paths)
+    unit.parent.mkdir(parents=True)
+    wanted = agents_up.unit_content(project)
+    stale = wanted.replace(f"Environment=PATH={agents_up.unit_search_path(project)}",
+                           "Environment=PATH=/usr/local/bin:/usr/bin:/bin")
+    stale = stale.replace(f"ExecStart={agents_up.unit_exec()}", 'ExecStart=/old/venv/bin/python -c "x" up')
+    unit.write_text(stale)
+    [check] = by_name(doctor.run(project.paths.repo, fix=False, online=False), "autostart")
+    assert check.status == doctor.MANUAL and unit.read_text() == stale and systemctl == []
+    [check] = by_name(doctor.run(project.paths.repo, fix=True, online=False), "autostart")
+    assert check.status == doctor.FIXED and unit.read_text() == wanted
+    assert systemctl == [("daemon-reload",)]  # never enabled nor disabled
+    [check] = by_name(doctor.run(project.paths.repo, fix=True, online=False), "autostart")
+    assert check.status == doctor.OK
+    edited = stale.replace("[Service]\n", "[Service]\nNice=5\n")
+    unit.write_text(edited)
+    [check] = by_name(doctor.run(project.paths.repo, fix=True, online=False), "autostart")
+    assert check.status == doctor.MANUAL and unit.read_text() == edited
+
+
+def test_doctor_names_the_agents_file_of_a_version_1_models_list(isolated_home):
+    """Agents T§2.1: a version-1 `models` list in `~/.config/kankan/agents.json` is a `config_error`; `doctor`'s step
+    names the file."""
+    path = isolated_home / ".config" / "kankan" / "agents.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"claude": {"models": ["opus", "sonnet"]}}))
+    checks = doctor.check_harnesses(None)
+    [claude] = by_name(checks, "adapter:claude")
+    assert claude.status == doctor.MANUAL and str(path) in claude.detail
+
+
+def test_doctor_in_a_version_1_clone_points_to_migrate(git_repo, fake_trello, monkeypatch, capsys):
+    """Operations F§3: `kankan doctor` in a clone still configured by version 1 needs action and names `kankan
+    migrate`; it changes nothing on the board."""
+    from kankan.v2 import cli as v2_cli
+    from tests.fixtures.v1_board import build_v1_board
+    build_v1_board(git_repo, fake_trello, monkeypatch)
+    monkeypatch.chdir(git_repo)
+    monkeypatch.setattr(doctor, "machine_checks", lambda *args: [])
+    start = len(fake_trello.requests)
+    code = v2_cli.main(["doctor"])
+    out, err = capsys.readouterr()
+    assert code == 14, (out, err)
+    assert "kankan migrate" in out + err
+    assert writes(fake_trello.requests[start:]) == []
