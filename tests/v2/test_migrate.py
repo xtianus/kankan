@@ -537,3 +537,33 @@ def test_migrate_rechecks_binding_after_normalization_prompt(v1, fake_trello, mo
     assert invoke("migrate", "--json") == 14
     assert "another clone" in json.loads(capsys.readouterr().out)["message"]
     assert all(method == "GET" for method, _ in fake_trello.requests[since:])
+
+
+def test_migrate_checks_binding_in_implementer_label_snapshot(v1, fake_trello, monkeypatch, capsys):
+    from kankan.trello import TrelloClient
+
+    cfg = v1.project.cfg
+    ident = v1.cards["implemented"]
+    original_list = fake_trello.card_list(ident)
+    original_labels = list(fake_trello.state["cards"][ident]["idLabels"])
+    old_ticks(v1, "Implementation Agents", "claude", "sonnet · medium")
+    board = fake_trello.state["boards"][cfg.board_id]
+    read_card = TrelloClient.read_card
+    takeover_at = None
+
+    def take_over_after_card_read(client, id_or_short):
+        nonlocal takeover_at
+        read = read_card(client, id_or_short)
+        if id_or_short == ident and takeover_at is None:
+            board["desc"] = write_registry_block(board["desc"], {"registry-id": "foreign", "board-version": "2"})
+            takeover_at = len(fake_trello.requests)
+        return read
+
+    monkeypatch.setattr(TrelloClient, "read_card", take_over_after_card_read)
+
+    assert invoke("migrate", "--json") == 14
+    assert takeover_at is not None
+    assert "another clone" in json.loads(capsys.readouterr().out)["message"]
+    assert fake_trello.card_list(ident) == original_list
+    assert fake_trello.state["cards"][ident]["idLabels"] == original_labels
+    assert all(method == "GET" for method, _ in fake_trello.requests[takeover_at:])

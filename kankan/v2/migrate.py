@@ -272,7 +272,7 @@ class Migration:
         if role == "implemented":
             rec = self.save_implemented(card)
             if rec.implementer_type:
-                activation.implementer_label(self.project, card.id, rec.implementer_type)
+                activation.implementer_label(self.project, card.id, rec.implementer_type, snapshot=self.snapshot())
         elif role == "qa" and self.cfg.labels["question"] not in card.label_ids:
             self.client.add_label(card.id, self.cfg.labels["question"])
         if card.list_id != destination:

@@ -26,7 +26,7 @@ from kankan.boardreader import LIVE, max_age
 from kankan.config import project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import Update, card_ref, instance_ref
-from kankan.trello import Card
+from kankan.trello import Card, Snapshot
 from kankan.v2 import (boardsettings, cards, deps, dispatcher, ibranches, instancestate, messages, notify, qa,
                        tune, workflow, worktrees)
 from kankan.v2.cards import Record
@@ -419,10 +419,10 @@ def claim_text(project: Project, instance: str, record: Record) -> str:
     return f"{text} {note}" if note else text
 
 
-def implementer_label(project: Project, card_id: str, holder_type: str) -> None:
+def implementer_label(project: Project, card_id: str, holder_type: str, *, snapshot: Snapshot | None = None) -> None:
     """The implementer label (workflow T§8.1): the board label named after the type, created on demand with the
-    harness's colour, added to the card."""
-    snap = project.board.snapshot(LIVE)
+    harness's colour, added to the card. Migration supplies the live snapshot whose binding it checked."""
+    snap = snapshot if snapshot is not None else project.board.snapshot(LIVE)
     label_id = next((label.id for label in snap.labels.values() if label.name == holder_type), None)
     if label_id is None:
         color: Optional[str] = None
