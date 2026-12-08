@@ -1099,8 +1099,10 @@ class Launcher:
             if self.take_signal_peek():
                 return  # the agent's own release: its signal ends the task
             self.log("task_lost", card=card_id)
-            # a `done` signal already taken (as a handoff's) keeps ``closing`` until the screen is ready
-            self.end_task(clear_prefix=False, state="closing" if self.state == "closing" else "idle")
+            if self.state == "closing":  # a `done` signal already taken (a handoff's): as ``closing()`` ends it
+                self.end_task(clear_prefix=True, state="closing")
+            else:
+                self.end_task(clear_prefix=False)
             return
         if task.get("after_lock"):
             activation.finish(self.project, self.held_lease, record, task)  # agents T§6.4: failed steps retried
@@ -1183,11 +1185,11 @@ class Launcher:
             if isinstance(err, qa_answer.qa.LockBusy):
                 return False  # a command is still posting: the next board check
             self.log("qa_pending_failed", status=err.status.value, error=err.message)
-        value = self.project.refs.read(card_ref(task["card"]))
-        if value is None:
-            return False
-        record = cards.Record.from_blob(value.meta)
         try:
+            value = self.project.refs.read(card_ref(task["card"]))
+            if value is None:
+                return False
+            record = cards.Record.from_blob(value.meta)
             cards.transition(self.project, self.held_lease.actor(), card, value,
                              record.evolve(stage="done", **activation.HOLDER_FIELDS), None, "question-done",
                              state=self.store)

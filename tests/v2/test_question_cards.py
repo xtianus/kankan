@@ -356,6 +356,7 @@ def test_label_removed_while_held_prompts_handoff(lproject, fake, launcher, monk
     assert (record.kind, record.stage, record.holder, record.conversation) == ("task", "analysis", None, None)
     assert fake.card_list(card["id"]) == project.cfg.lists["analysis"]
     assert [c for c in fake.card_comments(card["id"]) if c.startswith("Implement X as discussed.")]
+    assert fake.state["cards"][card["id"]]["name"] == "Why?"  # the status prefix removed
 
 
 def test_label_removed_while_working_is_noted_without_a_prompt(lproject, fake, launcher, monkeypatch):

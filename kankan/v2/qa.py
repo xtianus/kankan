@@ -545,7 +545,7 @@ def dropped(launcher: Launcher, previous: dict[str, Any]) -> None:
         qa_answer.complete_pending(launcher.project, conversation, lease=launcher.held_lease, task=previous)
     except KankanError as err:
         launcher.log("qa_resume_failed", status=err.status.value, error=err.message)
-    drop_orphan(launcher.project, previous["card"], conversation)
+    _drop_logged(launcher.project, previous["card"], conversation)
 
 
 __all__ = ["CHUNK_PREFIX", "CONVERSATION_LOCK_TIMEOUT", "Inputs", "LockBusy", "QA_MARKER", "answered",
