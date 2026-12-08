@@ -59,6 +59,15 @@ def tune_files(project):
     return {str(path): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file()}
 
 
+def local_state(project):
+    """The refs and kankan's state files (not its caches nor its log)."""
+    refs = gitutil.out(project.paths.repo, ["for-each-ref", "--format=%(refname) %(objectname)"])
+    root = project.paths.kankan_dir
+    files = {path.name: path.read_bytes() for path in sorted(root.glob("*.json")) if path.is_file()
+             and "cache" not in path.name}
+    return refs, files
+
+
 def merged_days_ago(project, days):
     """A first-parent merge on the default integration branch, committed ``days`` ago and not in the user branch."""
     repo = project.paths.repo
@@ -108,11 +117,11 @@ def test_doctor_no_fix_offline_and_another_board_version_write_nothing(project, 
     analysis = project.cfg.lists["analysis"]
     fake_trello.state["lists"][analysis]["closed"] = True
     (project.main_checkout / tune.TUNE_DIR / "skills-extend" / "readme.md").unlink()
-    before = tune_files(project)
+    before = tune_files(project), local_state(project)
     start = len(fake_trello.requests)
     checks = doctor.run(project.paths.repo, fix=False, online=True)
     assert writes(fake_trello.requests[start:]) == []
-    assert tune_files(project) == before
+    assert (tune_files(project), local_state(project)) == before
     assert statuses(checks, "lists") == [doctor.MANUAL]
     assert statuses(checks, "hook") == [doctor.MANUAL]
     assert statuses(checks, "kankan.tune") == [doctor.WARN]
@@ -268,3 +277,33 @@ def test_doctor_in_a_version_1_clone_points_to_migrate(git_repo, fake_trello, mo
     assert code == 14, (out, err)
     assert "kankan migrate" in out + err
     assert writes(fake_trello.requests[start:]) == []
+
+
+def test_doctor_moves_a_control_card_back_from_a_phase_list(project, fake_trello):
+    """Workflow T§15.6: a control card found in a phase list is never dispatched and `doctor` moves it back to the
+    `kankan` list (with `--no-fix` it only warns)."""
+    from tests.v2.test_status import owned_branch
+    owned_branch(project, "26-cmsfix", ahead=1)
+    doctor.run(project.paths.repo, fix=True, online=True)
+    [card] = board_cards(fake_trello, project, "Integration 26-cmsfix")
+    assert card["idList"] == project.cfg.lists["kankan"]
+    fake_trello.user_move(card["id"], project.cfg.lists["analysis"])
+    checks = doctor.run(project.paths.repo, fix=False, online=True)
+    assert statuses(checks, "control-card") == [doctor.WARN]
+    assert fake_trello.state["cards"][card["id"]]["idList"] == project.cfg.lists["analysis"]
+    checks = doctor.run(project.paths.repo, fix=True, online=True)
+    assert doctor.FIXED in statuses(checks, "control-card")
+    assert fake_trello.state["cards"][card["id"]]["idList"] == project.cfg.lists["kankan"]
+
+
+def test_doctor_restores_lists_without_normalization(git_repo, fake_trello, monkeypatch):
+    """A project without the `Normalization` list gets its archived list back and no `Normalization` list."""
+    project = bind_project_v2(git_repo, fake_trello, monkeypatch, normalization=False)
+    monkeypatch.setattr(doctor, "machine_checks", lambda *args: [])
+    review = project.cfg.lists["review"]
+    fake_trello.state["lists"][review]["closed"] = True
+    checks = doctor.run(project.paths.repo, fix=True, online=True)
+    assert statuses(checks, "lists") == [doctor.FIXED]
+    assert fake_trello.state["lists"][review]["closed"] is False
+    names = [lst["name"] for lst in fake_trello.state["lists"].values() if lst["idBoard"] == project.cfg.board_id]
+    assert "Normalization" not in names

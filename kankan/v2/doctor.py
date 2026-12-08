@@ -596,6 +596,31 @@ def _check_lines(statuses: Mapping[str, str]) -> List[Check]:
     return checks
 
 
+def _control_cards_in_phases(project: Project, fix: bool) -> List[Check]:
+    """A control card found in a phase list (never dispatched there) is moved back to the bottom of `kankan`
+    (workflow T§15.6)."""
+    from kankan.v2 import controlcards
+    from kankan.v2.boardconfig import PHASES
+    cfg = project.cfg
+    phase_lists = {cfg.lists[key] for key in ("normalization", *PHASES) if cfg.lists.get(key)}
+    snap = project.board.snapshot(LIVE)
+    checks: List[Check] = []
+    for branch, card_id in sorted(controlcards.load(project.paths)["cards"].items()):
+        card = snap.cards.get(card_id)
+        if card is None or card.closed or card.list_id not in phase_lists:
+            continue
+        if not fix:
+            checks.append(Check("control-card", WARN, messages.DOCTOR_CONTROL_CARD_IN_PHASE.format(branch=branch),
+                                messages.DOCTOR_RUN_FIX))
+            continue
+        with project_lock(project.paths):
+            project.trello.move_card(card_id, cfg.lists["kankan"], "bottom")
+        project.log("control_card", branch=branch, what="moved back")
+        checks.append(Check("control-card", FIXED, messages.DOCTOR_CONTROL_CARD.format(branch=branch,
+                                                                                      what="moved back to kankan")))
+    return checks
+
+
 def online_checks(project: Project, fix: bool) -> List[Check]:
     from kankan.v2 import controlcards, diag, init
     rest = messages.DOCTOR_SKIPPED_BOARD
@@ -623,6 +648,7 @@ def online_checks(project: Project, fix: bool) -> List[Check]:
     if fix:
         for branch, what in controlcards.run(project, project.board.snapshot(LIVE)):
             checks.append(Check("control-card", FIXED, messages.DOCTOR_CONTROL_CARD.format(branch=branch, what=what)))
+    checks += _control_cards_in_phases(project, fix)
     issues = diag.reconcile(project)
     checks.append(Check("reconcile", WARN, messages.DOCTOR_RECONCILE.format(count=len(issues)),
                         messages.DOCTOR_RECONCILE_STEP) if issues else Check("reconcile", OK, messages.DOCTOR_CONSISTENT))
