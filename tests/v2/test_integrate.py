@@ -1,0 +1,271 @@
+"""The integration phase (workflow technical §10): ``kankan sync``, ``verify``, ``integrate``, ``tests-failed`` and
+``done`` in integration, through the version 0.2 command line as an integrator runs them."""
+import pytest
+
+from kankan import faults, gitutil
+from kankan.boardreader import LIVE
+from kankan.refstore import card_ref
+from kankan.v2 import cards, checklists, instances, integrate
+from tests.conftest import git
+from tests.v2.agent_helpers import CLAUDE, CODEX, Agents, configure, record_of, write_record
+from tests.v2.helpers import bind_project_v2, comments_with
+
+FAILING = "test ! -e fail.txt"
+
+
+def make_project(git_repo, fake_trello, monkeypatch, **settings):
+    project = bind_project_v2(git_repo, fake_trello, monkeypatch, normalization=False,
+                              **{"test_command": FAILING, **settings})
+    configure(project, monkeypatch)
+    return project
+
+
+@pytest.fixture
+def project(git_repo, fake_trello, monkeypatch):
+    return make_project(git_repo, fake_trello, monkeypatch)
+
+
+@pytest.fixture
+def fake(fake_trello):
+    return fake_trello
+
+
+@pytest.fixture
+def agents(project, fake, monkeypatch):
+    found = Agents(project, fake, monkeypatch)
+    yield found
+    found.release_all()
+
+
+def integrator(project, fake, agents, files, name="integration-claude-1", agent_type=CLAUDE, title="Card", **fields):
+    """A card in `Integration` activated for ``name``, its branch carrying ``files``; ``kankan task`` read."""
+    card = fake.add_card(project.cfg.lists["integration"], title)
+    agent = agents.activate(card, "integration", name=name, agent_type=agent_type, **fields)
+    for path, text in files.items():
+        agent.commit(path, text, f"add {path}")
+    agent.ok("task")
+    return card, agent
+
+
+def head(agent):
+    return git(agent.worktree, "rev-parse", "HEAD")
+
+
+def tip(project):
+    return git(project.paths.repo, "rev-parse", "kankan-agents")
+
+
+def trailers(project, merge):
+    return git(project.paths.repo, "log", "-1", "--format=%B", merge)
+
+
+def top_of(fake, list_id):
+    found = sorted((c for c in fake.state["cards"].values() if c["idList"] == list_id and not c.get("closed")),
+                   key=lambda c: c["pos"])
+    return found[0]["id"], found[-1]["id"]
+
+
+def tick(project, card_id, item):
+    checklist = project.trello.create_checklist(card_id, checklists.WORKFLOW)
+    project.trello.create_check_item(checklist.id, item, True, card_id=card_id)
+
+
+def test_integration_journey_and_failed_verify_returns_card(project, fake, agents):
+    """Workflow F§15 test 9: sync, verify, integrate and done merge the card into the integration branch with its
+    trailers and close it in `Done`; a failing verify returns the next card to the top of `Implementation` with the
+    output and releases the integrator."""
+    card, agent = integrator(project, fake, agents, {"src/app.py": "print(1)\n"})
+    assert agent.ok("sync")["synced_with"] == tip(project)
+    tested = head(agent)
+    data = agent.ok("verify", "--tested", tested)
+    assert data["ok"] is True and data["skipped"] is False
+    assert agent.state().verifications[tested]["ok"] is True
+    old = tip(project)
+    data = agent.ok("integrate", "--tested", tested)
+    merge = data["merge"]
+    assert tip(project) == merge and git(project.paths.repo, "rev-parse", f"{merge}^1") == old
+    assert git(project.paths.repo, "rev-parse", f"{merge}^2") == tested
+    message = trailers(project, merge)
+    assert message.startswith("Card\n\n") and card["url"] in message
+    assert f"Kankan-Card: {card['shortLink']}" in message and f"Kankan-Tested: {tested}" in message
+    assert "Kankan-Merge-Request" not in message
+    record = record_of(project, card["id"])
+    assert record.stage == "done" and record.merge == merge and record.holder == agent.instance
+    assert record.target_list == project.cfg.lists["done"]
+    assert agent.ok("integrate", "--tested", tested)["merge"] == merge  # repeated: the recorded merge
+    assert tip(project) == merge
+    data = agent.ok("done")
+    assert data["stage"] == "done" and agent.signal() == "done"
+    assert record_of(project, card["id"]) is None
+    assert fake.card_list(card["id"]) == project.cfg.lists["done"]
+    assert top_of(fake, project.cfg.lists["done"])[0] == card["id"]
+    assert len(comments_with(fake, card["id"], f"integrated into `kankan-agents` as `{merge}`")) == 1
+    assert git(agent.worktree, "symbolic-ref", "-q", "HEAD", check=False) == ""  # detached
+
+    other, second = integrator(project, fake, agents, {"src/b.py": "x\n", "fail.txt": "boom\n"},
+                               name="integration-codex-1", agent_type=CODEX, title="Other")
+    second.ok("sync")
+    code, envelope = second.run("verify", "--tested", head(second))
+    assert code == 14 and envelope["status"] == "needs_action" and envelope["data"]["test_failed"] is True
+    assert "stop here" in envelope["message"]
+    assert second.signal() == "done"
+    record = record_of(project, other["id"])
+    assert record.stage == "impl" and record.test_failures == 1 and record.holder is None
+    assert fake.card_list(other["id"]) == project.cfg.lists["impl"]
+    assert top_of(fake, project.cfg.lists["impl"])[0] == other["id"]
+    failed = comments_with(fake, other["id"], "kankan: tests failed (1/3)")
+    assert len(failed) == 1 and "exit code 1" in failed[0]
+
+
+def test_docs_only_and_skip_options(git_repo, fake_trello, monkeypatch):
+    """Workflow F§15 tests 10, 43; skills F§9 test 10: a documentation-only card and the test skips integrate without
+    a test run, the trailer naming why (`docs-only`, `skipped-all`, `skipped-full-suite`)."""
+    project = make_project(git_repo, fake_trello, monkeypatch, test_command="exit 1")
+    agents = Agents(project, fake_trello, monkeypatch)
+    try:
+        cases = [({"README.md": "doc\n"}, None, "docs_only", "docs-only"),
+                 ({"src/a.py": "a\n"}, integrate.SKIP_ALL, "none", "skipped-all"),
+                 ({"src/b.py": "b\n"}, integrate.SKIP_FULL, "focused", "skipped-full-suite")]
+        for files, item, policy, value in cases:
+            card = fake_trello.add_card(project.cfg.lists["integration"], f"Card {policy}")
+            if item:
+                tick(project, card["id"], item)
+            agent = agents.activate(card, "integration")
+            for path, text in files.items():
+                agent.commit(path, text)
+            agent.ok("task")
+            assert agent.state().policy_seen == policy
+            agent.ok("sync")
+            assert agent.ok("verify", "--tested", head(agent)) == {"tested": head(agent), "ok": True,
+                                                                     "skipped": True, "policy": policy}
+            merge = agent.ok("integrate", "--tested", head(agent))["merge"]
+            assert f"Kankan-Tested: {value}" in trailers(project, merge)
+            agent.ok("done")
+            assert record_of(project, card["id"]) is None
+    finally:
+        agents.release_all()
+
+
+def test_third_test_failure_blocks(project, fake, agents, tmp_path):
+    """Workflow T§10.6: the third failure sends the card to the bottom of `Blocked` (``claim_order`` cleared)."""
+    card, agent = integrator(project, fake, agents, {"src/a.py": "a\n"}, test_failures=2)
+    summary = tmp_path / "summary.md"
+    summary.write_text("test_x fails: expected 1, got 2\n")
+    data = agent.ok("tests-failed", "--file", str(summary))
+    assert data == {"card": card["id"], "stage": "blocked", "test_failures": 3}
+    record = record_of(project, card["id"])
+    assert record.stage == "blocked" and record.claim_order is None and record.holder is None
+    assert fake.card_list(card["id"]) == project.cfg.lists["blocked"]
+    assert top_of(fake, project.cfg.lists["blocked"])[1] == card["id"]
+    found = comments_with(fake, card["id"], "kankan: tests failed (3/3)")
+    assert len(found) == 1 and "expected 1, got 2" in found[0]
+    assert agent.signal() == "done"
+
+
+def test_integrate_crash_after_tx_repaired_by_merges_on_main(project, fake, agents, monkeypatch):
+    """Workflow T§10.4 step 3: a crash between the transaction and the rest leaves a merge with this card's trailers;
+    the repeated `integrate` records it instead of merging again (here the record write is lost by restoring it)."""
+    card, agent = integrator(project, fake, agents, {"src/a.py": "a\n"})
+    agent.ok("sync")
+    agent.ok("verify", "--tested", head(agent))
+    before = project.refs.read(card_ref(card["id"]))
+    monkeypatch.setenv("KANKAN_FAULT", "v2_after_integrate_tx")
+    with pytest.raises(faults.SimulatedCrash):
+        agent.run("integrate", "--tested", head(agent))
+    monkeypatch.delenv("KANKAN_FAULT")
+    merge = tip(project)
+    write_record(project, card["id"], cards.Record.from_blob(before.meta))  # as if only the branch had moved
+    data = agent.ok("integrate", "--tested", head(agent))
+    assert data["merge"] == merge and data["repaired"] is True and tip(project) == merge
+    assert record_of(project, card["id"]).merge == merge
+    agent.ok("done")
+    assert fake.card_list(card["id"]) == project.cfg.lists["done"]
+
+
+def test_done_recognizes_converged_card_after_record_deleted(project, fake, agents):
+    """Workflow T§10.4: the launcher's convergence completed the move to `Done` and deleted the record before the
+    integrator's `done`, which recognizes the converged card instead of answering ``not_owner``."""
+    card, agent = integrator(project, fake, agents, {"src/a.py": "a\n"})
+    agent.ok("sync")
+    agent.ok("verify", "--tested", head(agent))
+    agent.ok("integrate", "--tested", head(agent))
+    raw = {card["id"]: project.refs.read(card_ref(card["id"]))}
+    events = cards.converge(project, agent.lease.actor(), raw, project.board.snapshot(LIVE),
+                            liveness=instances.liveness_of(project))
+    assert [event.kind for event in events] == ["moved", "done"]
+    assert record_of(project, card["id"]) is None
+    data = agent.ok("done")
+    assert data["stage"] == "done" and agent.signal() == "done"
+    assert git(agent.worktree, "symbolic-ref", "-q", "HEAD", check=False) == ""
+    other = fake.add_card(project.cfg.lists["review"], "Elsewhere")
+    assert other  # a session that no longer owns the instance is still refused
+    instances.release(project, agent.lease)
+    code, envelope = agent.run("done")
+    assert envelope["status"] in ("not_owner", "no_work") and code != 0
+
+
+def test_two_integrators_one_main_moved(git_repo, fake_trello, monkeypatch):
+    """Workflow F§15 test 12: the second integrator's `integrate` after the first one's answers `main_moved`; it
+    syncs, verifies and integrates on top. Beyond ``main_moved_retries`` the card gets `Error` once per task."""
+    project = make_project(git_repo, fake_trello, monkeypatch, main_moved_retries="1")
+    agents = Agents(project, fake_trello, monkeypatch)
+    try:
+        first_card, first = integrator(project, fake_trello, agents, {"src/a.py": "a\n"}, title="First")
+        second_card, second = integrator(project, fake_trello, agents, {"src/b.py": "b\n"},
+                                         name="integration-codex-1", agent_type=CODEX, title="Second")
+        for agent in (first, second):
+            agent.ok("sync")
+            agent.ok("verify", "--tested", head(agent))
+        first_merge = first.ok("integrate", "--tested", head(first))["merge"]
+        code, envelope = second.run("integrate", "--tested", head(second))
+        assert code == 13 and envelope["status"] == "main_moved" and envelope["data"]["attempt"] == 1
+        assert tip(project) == first_merge and record_of(project, second_card["id"]).merge is None
+        error = project.cfg.labels["error"]
+        assert error not in fake_trello.state["cards"][second_card["id"]]["idLabels"]
+        code, envelope = second.run("integrate", "--tested", head(second))
+        assert envelope["status"] == "main_moved" and envelope["data"]["attempt"] == 2
+        assert error in fake_trello.state["cards"][second_card["id"]]["idLabels"]
+        assert len(comments_with(fake_trello, second_card["id"], "kept moving")) == 1
+        second.ok("sync")
+        second.ok("verify", "--tested", head(second))
+        merge = second.ok("integrate", "--tested", head(second))["merge"]
+        assert git(project.paths.repo, "rev-parse", f"{merge}^1") == first_merge
+        assert second.state().main_moved_count == 0
+    finally:
+        agents.release_all()
+
+
+def test_policy_seen_staleness_refused_in_verify_and_integrate(project, fake, agents):
+    """Workflow T§10.2: a policy changed since the task returned it is refused by `verify` and `integrate` until the
+    agent reads the task again."""
+    card, agent = integrator(project, fake, agents, {"src/a.py": "a\n"})
+    assert agent.state().policy_seen == "full"
+    agent.ok("sync")
+    tick(project, card["id"], integrate.SKIP_ALL)
+    for command in ("verify", "integrate"):
+        code, envelope = agent.run(command, "--tested", head(agent))
+        assert code == 14 and "policy is now `none`" in envelope["message"], envelope
+    assert record_of(project, card["id"]).merge is None
+    assert agent.ok("task")["workflow"]["tests"] == "none" and agent.state().policy_seen == "none"
+    assert agent.ok("verify", "--tested", head(agent))["skipped"] is True
+    merge = agent.ok("integrate", "--tested", head(agent))["merge"]
+    assert "Kankan-Tested: skipped-all" in trailers(project, merge)
+
+
+def test_integrate_refuses_unverified_and_unsynced(project, fake, agents):
+    """Workflow T§10.3–10.4: `verify` needs the integration branch tip in the tested commit; `integrate` a successful
+    verification of it; `sync` reports conflicts with their files, the merge left in progress."""
+    card, agent = integrator(project, fake, agents, {"shared.py": "card\n"})
+    code, envelope = agent.run("integrate", "--tested", head(agent))
+    assert code == 14 and "no successful `kankan verify" in envelope["message"]
+    where = project.paths.worktree_root / "editor"
+    git(project.paths.repo, "worktree", "add", "-q", str(where), "kankan-agents")
+    (where / "shared.py").write_text("main\n")
+    git(where, "add", ".")
+    git(where, "commit", "-qm", "main change")
+    git(project.paths.repo, "worktree", "remove", str(where))
+    code, envelope = agent.run("verify", "--tested", head(agent))
+    assert code == 14 and "run `kankan sync` first" in envelope["message"]
+    code, envelope = agent.run("sync")
+    assert code == 14 and envelope["data"]["conflicts"] == ["shared.py"]
+    assert gitutil.rev(agent.worktree, "MERGE_HEAD") is not None

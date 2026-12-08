@@ -603,6 +603,40 @@ BLOCK_BUSY = "another `kankan block` is running for this instance: wait for it a
 BLOCK_RESTORE_DIFFERS = ("the state rebuilt in {blocked} differs from the original; the snapshot is kept in {snapshot}")
 BLOCK_NO_JOURNAL = "internal error: no block journal"
 BLOCK_NOT_HELD = "card {short} is no longer held by this instance: its block cannot be finished"
+INTEGRATE_NOT_A_COMMIT = "--tested must name a commit, got {tested!r}"
+INTEGRATE_POLICY_CHANGED = ("the verification policy is now `{found}`, not `{seen}` as the task said: run `kankan task "
+                            "--json` again and repeat the steps it asks for")
+SYNC_MERGE_OPEN = ("a merge is in progress: resolve the conflicts, `git add` and `git commit` (or `kankan block` when "
+                   "you cannot resolve them safely)")
+SYNC_CONFLICTS = ("merge conflicts in {files}: resolve them on the card branch, `git add` and `git commit` (or "
+                  "`kankan block \"<reason>\"` when you cannot resolve them safely)")
+SYNC_FAILED = "git merge failed: {error}"
+VERIFY_NOT_HELD = "the card is no longer held by this task"
+VERIFY_NOT_OWNER = "this session no longer owns the instance"
+VERIFY_TASK_CHANGED = "the task changed"
+VERIFY_NOT_ON_BRANCH = "the worktree is not on the card branch `{branch}`"
+VERIFY_NOT_TIP = "the tip of the card branch is not {tested}"
+VERIFY_NOT_SYNCED = "the commit does not contain the tip of `{branch}`: run `kankan sync` first"
+VERIFY_CANNOT = "cannot verify: {problems}"
+VERIFY_CHANGED = "the worktree changed while the tests ran; the result is not recorded: {problems}"
+VERIFY_TIMED_OUT = "timed out after {seconds} s"
+VERIFY_EXIT = "exit code {code}"
+VERIFY_SUMMARY = "`kankan verify` ran the test command: {reason}.\n\n```\n{tail}\n```"
+VERIFY_FAILED = ("the tests failed ({reason}): the card went back to {stage}; stop here, without `kankan tests-failed` "
+                 "or `kankan done`")
+TESTS_FAILED = "kankan: tests failed ({n}/{limit})\n\n{summary}"
+TESTS_FAILED_UNREADABLE = "the summary `{path}` cannot be read: {reason}"
+TESTS_FAILED_EMPTY = "the summary `{path}` is empty"
+INTEGRATE_LABELS_CHANGED = ("the card's `integration:` labels changed since its card branch was created ({before} "
+                            "then, {after} now): it is not merged; the user restores the label")
+INTEGRATE_NOT_VERIFIED = "no successful `kankan verify --tested {tested}`"
+INTEGRATE_CANNOT = "cannot integrate: {problems}"
+INTEGRATED = "kankan: integrated into `{branch}` as `{merge}`."
+MAIN_MOVED = ("`{branch}` moved: run `kankan sync`, the tests, `kankan verify` and `kankan integrate` again")
+MAIN_MOVED_LIMIT = ("kankan: `{branch}` kept moving during the integration ({count} attempts); the card needs a "
+                    "look.")
+PUSH_FAILED = "kankan: the integration is done locally but `git push origin {branch}` failed: {error}"
+DONE_NOT_INTEGRATED = "the card is not integrated yet: run `kankan integrate --tested <hash>` first"
 RESOLVE_HELP = ("Card {short} is blocked in {path}.\nFiles still in conflict:\n{files}\n"
                 "Steps: edit the files, `git add` them, `git commit`, then run `kankan resolve {short} --done` in the "
                 "project clone.")
@@ -642,6 +676,10 @@ NOTE_HELP = "comment on the card (agent command)"
 ASK_HELP = "ask the user a question and wait (agent command)"
 FAIL_HELP = "report a problem that needs the user and wait (agent command)"
 BLOCK_HELP = "move the card to Blocked with the reason (agent command)"
+SYNC_HELP = "merge the integration branch into the card branch (agent command)"
+VERIFY_HELP = "run the test command on the tested commit and record the result (agent command)"
+INTEGRATE_HELP = "merge the tested commit into the integration branch (agent command)"
+TESTS_FAILED_HELP = "return the card to Implementation with the failure summary (agent command)"
 RESOLVE_COMMAND_HELP = "finish a blocked merge by hand in its blocked-<shortLink> worktree"
 RESOLVE_DONE_HELP = "the merge is committed: remove the worktree and send the card to Integration"
 YIELD_HELP = "give the card back where it is (agent command)"

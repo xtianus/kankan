@@ -59,11 +59,14 @@ class Command:
     name: str
     phases: tuple[str, ...]
     kinds: tuple[str, ...]
+    also: tuple[tuple[str, str], ...] = ()  # (phase, kind) pairs allowed beyond phases x kinds
+
+    def allows(self, phase: str, kind: str) -> bool:
+        return (phase in self.phases and kind in self.kinds) or (phase, kind) in self.also
 
 
-# The commands this module implements (the question cards' ``answer``, ``handoff`` and ``make-task`` through
-# ``qa_answer``, workflow T§11). The integration commands (``sync``, ``verify``, ``integrate``, ``tests-failed``,
-# ``done`` in integration) and ``teamreview`` are added by the modules that implement them.
+# The agent commands (the question cards' ``answer``, ``handoff`` and ``make-task`` through ``qa_answer``, workflow
+# T§11; ``block`` in ``blocks``; the integration commands and ``done`` in integration in ``integrate``, T§10).
 COMMANDS: tuple[Command, ...] = (
     Command("task", PHASES, KINDS),
     Command("note", PHASES, KINDS),
@@ -76,12 +79,16 @@ COMMANDS: tuple[Command, ...] = (
     Command("done --technical", ("analysis",), ("task",)),
     Command("done --plan", ("analysis", "impl"), ("task",)),
     Command("done --technical --plan", ("analysis",), ("task",)),
-    Command("done", ("analysis", "impl", "review"), TASK_KINDS),
+    Command("done", ("analysis", "impl", "review", "integration"), TASK_KINDS),
     Command("done --skip-review", ("impl",), ("merge_request",)),
     Command("changes", ("review",), TASK_KINDS),
     Command("answer", ("impl",), ("question",)),
     Command("handoff", ("impl",), ("question",)),
     Command("make-task", ("impl",), ("question",)),
+    Command("sync", ("integration",), TASK_KINDS, also=(("impl", "merge_request"),)),
+    Command("verify", ("integration",), TASK_KINDS),
+    Command("integrate", ("integration",), TASK_KINDS),
+    Command("tests-failed", ("integration",), TASK_KINDS),
 )
 BY_NAME: dict[str, Command] = {command.name: command for command in COMMANDS}
 NAMES = frozenset(command.name.split()[0] for command in COMMANDS)  # the words the command line registers
@@ -99,9 +106,10 @@ def require(name: str, phase: str, kind: str) -> Command:
     command = BY_NAME.get(name)
     if command is None:
         raise KankanError(Status.USAGE_ERROR, messages.AGENT_DONE_FORMS)
-    if phase not in command.phases or kind not in command.kinds:
+    if not command.allows(phase, kind):
+        pairs = [*((p, k) for p in command.phases for k in command.kinds), *command.also]
         allowed = ", ".join(messages.AGENT_USAGE_WHAT.format(kind=k.replace("_", "-"), phase=messages.PHASE_NAMES[p])
-                            for p in command.phases for k in command.kinds)
+                            for p, k in pairs)
         what = messages.AGENT_USAGE_WHAT.format(kind=kind.replace("_", "-"), phase=messages.PHASE_NAMES.get(phase, phase))
         raise KankanError(Status.USAGE_ERROR, messages.AGENT_USAGE.format(command=name, what=what, allowed=allowed))
     return command
@@ -915,6 +923,9 @@ def done(ctx: AgentContext, *, spec: Optional[str] = None, technical: Optional[s
         if plan:
             return revised_plan(ctx, plan)
         return impl_done(ctx, skip_review, key)
+    if ctx.phase == "integration":
+        from kankan.v2 import integrate  # integrate imports this module
+        return integrate.done(ctx)
     return review_done(ctx, key)
 
 

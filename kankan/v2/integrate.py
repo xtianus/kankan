@@ -7,20 +7,27 @@ worktree, a fetch or a wait for an agent."""
 
 from __future__ import annotations
 
+import os
+import re
+import signal
+import subprocess
+import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Literal, Mapping, NoReturn, Optional, Sequence
 
-from kankan import gitutil
-from kankan.boardreader import LIVE
+from kankan import clock, faults, gitutil
+from kankan.boardreader import LIVE, max_age
 from kankan.config import project_lock
 from kankan.errors import KankanError, Status
-from kankan.refstore import validate_short_link
+from kankan.refstore import Integration, RefValue, Update, card_ref, validate_short_link
 from kankan.trello import Card
-from kankan.v2 import blocks, cards, checklists, messages, overlap, tmux_names, worktrees
+from kankan.v2 import (agentcmds, blocks, cards, checklists, ibranches, instances, instancestate, labels, messages,
+                       overlap, prefix, tmux_names, worktrees)
+from kankan.v2.agentcmds import AgentContext
 from kankan.v2.cards import AdminActor, Record
+from kankan.v2.instancestate import InstanceState
 
 if TYPE_CHECKING:
-    from kankan.refstore import RefValue
     from kankan.tmux import Tmux
     from kankan.v2.project import Project
 
@@ -148,3 +155,476 @@ def _resolved(project: Project, short: str) -> tuple[dict[str, Any], str]:
         cards.transition(project, AdminActor(), fresh, value, new, messages.RESOLVED.format(short=short), "resolved")
     project.log("resolved", short=short)
     return {"short": short, "stage": "integration"}, messages.RESOLVE_DONE_MOVED.format(short=short)
+
+
+# ---------------------------------------------------------------------- shared checks
+
+OUTPUT_TAIL = 4000
+_HASH = re.compile(r"^[0-9a-f]{40}$")
+# workflow T§10.2: the `Kankan-Tested` trailer of a policy other than `full`
+TESTED_VALUES: dict[str, str] = {"docs_only": "docs-only", "none": "skipped-all", "focused": "skipped-full-suite"}
+
+
+def integration_branch(ctx: AgentContext, record: Optional[Record] = None) -> str:
+    """The card's integration branch: its record's, else the task's, else the default one."""
+    found = (record or ctx.record).integration_branch or ctx.task.get("integration_branch")
+    return str(found or ctx.project.cfg.integration_branch)
+
+
+def _commit(ctx: AgentContext, tested: str) -> str:
+    full = gitutil.rev(ctx.worktree, f"{tested}^{{commit}}") if tested else None
+    if not full or not _HASH.match(full):
+        raise KankanError(Status.USAGE_ERROR, messages.INTEGRATE_NOT_A_COMMIT.format(tested=tested))
+    return full
+
+
+def _for_task(ctx: AgentContext, fn: Any) -> None:
+    """Change the instance state for this command's task only (a later task's state is never touched)."""
+    task_id = ctx.task["id"]
+
+    def put(state: InstanceState) -> None:
+        if state.task and state.task.get("id") == task_id:
+            fn(state)
+    instancestate.update_state(ctx.project.paths, ctx.instance, put)
+
+
+def _policy_changed(ctx: AgentContext, found: str) -> None:
+    """Workflow T§10.2: ``needs_action`` when the policy differs from the one the task last returned."""
+    seen = ctx.state().policy_seen
+    if seen != found:
+        raise KankanError(Status.NEEDS_ACTION, messages.INTEGRATE_POLICY_CHANGED.format(seen=seen or "none read",
+                                                                                      found=found),
+                          {"policy": found, "policy_seen": seen})
+
+
+def _live_card(ctx: AgentContext) -> Card:
+    card = ctx.project.board.card(ctx.card_id, LIVE)
+    if card is None or card.closed:
+        raise KankanError(Status.INELIGIBLE, messages.AGENT_CARD_LEFT.format(short=ctx.short, list="Integration"))
+    return card
+
+
+# ---------------------------------------------------------------------- sync (workflow T§10.1)
+
+def sync(ctx: AgentContext) -> dict[str, Any]:
+    """``kankan sync``: a clean worktree on the card branch merges the tip of the card's integration branch
+    (``git merge --no-edit``), without the project lock; conflicts are ``needs_action`` with the files, the merge left
+    in progress. The tip merged is recorded (``synced_with``)."""
+    record = ctx.record
+    branch = record.branch or ""
+    base = integration_branch(ctx)
+    worktree = ctx.worktree
+    if worktrees.merge_in_progress(worktree):
+        raise KankanError(Status.NEEDS_ACTION, messages.SYNC_MERGE_OPEN, {"conflicts": blocks.conflicts(worktree)})
+    current = worktrees.current_branch(worktree)
+    if not branch or current != branch:
+        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_NOT_ON_BRANCH.format(
+            current=f"`{current}`" if current else "a detached HEAD", branch=branch))
+    agentcmds.require_clean(worktree)
+    tip = gitutil.rev(ctx.project.paths.repo, f"refs/heads/{base}")
+    if tip is None:
+        raise KankanError(Status.NEEDS_RECONCILIATION, messages.INTEGRATION_BRANCH_MISSING.format(branch=base))
+    agentcmds.record_activity(ctx)
+    proc = gitutil.run(worktree, ["merge", "--no-edit", "-m", f"Merge branch '{base}' into {branch}", tip],
+                       check=False)
+    if proc.returncode != 0:
+        found = blocks.conflicts(worktree)
+        if found:
+            raise KankanError(Status.NEEDS_ACTION, messages.SYNC_CONFLICTS.format(files=", ".join(found)),
+                              {"conflicts": found})
+        raise KankanError(Status.INTERNAL_ERROR, messages.SYNC_FAILED.format(error=proc.stderr.strip()[-500:]))
+    _for_task(ctx, lambda state: setattr(state, "synced_with", tip))
+    ctx.log("synced", integration_branch=base, tip=tip)
+    return {"branch": branch, "head": gitutil.rev(worktree, "HEAD"), "integration_branch": base, "synced_with": tip}
+
+
+# ---------------------------------------------------------------------- verify (workflow T§10.3)
+
+def _preconditions(ctx: AgentContext, tested: str) -> list[str]:
+    """Why a verification of ``tested`` cannot be run or recorded (empty: it can)."""
+    project = ctx.project
+    problems = []
+    value = project.refs.read(card_ref(ctx.card_id))
+    record = Record.from_blob(value.meta) if value is not None else None
+    if not agentcmds._bound(record, ctx.instance, ctx.session, ctx.task):
+        problems.append(messages.VERIFY_NOT_HELD)
+    try:
+        instances.verify_owner(project, ctx.instance, ctx.session)
+    except KankanError:
+        problems.append(messages.VERIFY_NOT_OWNER)
+    if (ctx.state().task or {}).get("id") != ctx.task["id"]:
+        problems.append(messages.VERIFY_TASK_CHANGED)
+    branch = ctx.record.branch
+    if worktrees.current_branch(ctx.worktree) != branch:
+        problems.append(messages.VERIFY_NOT_ON_BRANCH.format(branch=branch))
+    if gitutil.rev(ctx.worktree, "HEAD") != tested:
+        problems.append(messages.VERIFY_NOT_TIP.format(tested=tested))
+    if worktrees.merge_in_progress(ctx.worktree):
+        problems.append(messages.SYNC_MERGE_OPEN)
+    dirty = worktrees.dirty_files(ctx.worktree)
+    if dirty:
+        problems.append(messages.AGENT_NOT_CLEAN.format(files=", ".join(dirty)))
+    base = integration_branch(ctx)
+    tip = gitutil.rev(project.paths.repo, f"refs/heads/{base}")
+    if tip is None or not gitutil.is_ancestor(project.paths.repo, tip, tested):
+        problems.append(messages.VERIFY_NOT_SYNCED.format(branch=base))
+    return problems
+
+
+def _kill_group(pgid: int) -> None:
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(pgid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        if sig == signal.SIGTERM:
+            clock.sleep(0.5)
+
+
+def _run_tests(command: str, worktree: Path, timeout: float) -> tuple[bool, bool, int, str]:
+    """``bash -c <command>`` in the worktree, its own process group, stdin from ``/dev/null``, output to a temporary
+    file (never a pipe: a background child keeping it open must not block), the group killed at the end: (ok, timed
+    out, exit code, the output's last ``OUTPUT_TAIL`` characters)."""
+    timed_out = False
+    with tempfile.TemporaryFile() as output_file:
+        proc = subprocess.Popen(["bash", "-c", command], cwd=str(worktree), stdout=output_file,
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        _kill_group(proc.pid)
+        proc.wait()
+        output_file.seek(0, os.SEEK_END)
+        size = output_file.tell()
+        output_file.seek(max(0, size - OUTPUT_TAIL * 4))
+        output = output_file.read()
+    tail = (output or b"").decode("utf-8", "replace")[-OUTPUT_TAIL:]
+    return proc.returncode == 0 and not timed_out, timed_out, proc.returncode, tail
+
+
+def verify(ctx: AgentContext, tested: str) -> dict[str, Any]:
+    """``kankan verify --tested <hash>``: the checks (ownership, ``<hash>`` the branch tip, clean, no merge, the
+    integration branch tip contained, the policy the task returned); a policy other than ``full`` or no
+    ``test_command`` succeeds with ``skipped`` without running anything. Otherwise the test command runs without any
+    lock, the checks are repeated (a changed worktree discards the result) and the outcome is recorded
+    (``verifications[<hash>]``). A failure is a test failure: the card goes back as with ``tests-failed``."""
+    project = ctx.project
+    tested = _commit(ctx, tested)
+    found = card_policy(project, _live_card(ctx), ctx.record.branch, integration_branch(ctx))
+    _policy_changed(ctx, found)
+    problems = _preconditions(ctx, tested)
+    if problems:
+        raise KankanError(Status.NEEDS_ACTION, messages.VERIFY_CANNOT.format(problems="; ".join(problems)),
+                          {"problems": problems})
+    agentcmds.record_activity(ctx)
+    command = str(project.settings.get("test_command") or "").strip()
+    if found != "full" or not command:
+        return {"tested": tested, "ok": True, "skipped": True, "policy": found}
+    timeout = float(project.settings.get("test_timeout"))
+    ok, timed_out, code, tail = _run_tests(command, ctx.worktree, timeout)
+    problems = _preconditions(ctx, tested)
+    if problems:
+        raise KankanError(Status.NEEDS_ACTION, messages.VERIFY_CHANGED.format(problems="; ".join(problems)),
+                          {"problems": problems, "output_tail": tail})
+    outcome = {"ok": ok, "at": clock.iso(clock.now()), "output_tail": tail}
+    _for_task(ctx, lambda state: state.verifications.__setitem__(tested, outcome))
+    ctx.log("verify", tested=tested, ok=ok, timed_out=timed_out)
+    if ok:
+        return {"tested": tested, "ok": True, "skipped": False}
+    reason = messages.VERIFY_TIMED_OUT.format(seconds=int(timeout)) if timed_out \
+        else messages.VERIFY_EXIT.format(code=code)
+    returned = _return_card(ctx, messages.VERIFY_SUMMARY.format(reason=reason, tail=tail.strip()), None)
+    raise KankanError(Status.NEEDS_ACTION, messages.VERIFY_FAILED.format(reason=reason, stage=returned["stage"]),
+                      {"tested": tested, "test_failed": True, "output_tail": tail, **returned})
+
+
+# ---------------------------------------------------------------------- test failures (workflow T§10.6)
+
+TEST_FAILURE_LIMIT = 3
+
+
+def tests_failed(ctx: AgentContext, path: str, key: str) -> dict[str, Any]:
+    """``kankan tests-failed --file <summary>``: the failure the integrator saw, returned like a failed ``verify``."""
+    try:
+        summary = Path(path).expanduser().read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as err:
+        reason = err.strerror if isinstance(err, OSError) and err.strerror else type(err).__name__
+        raise KankanError(Status.NEEDS_ACTION, messages.TESTS_FAILED_UNREADABLE.format(path=path, reason=reason)) \
+            from err
+    if not summary.strip():
+        raise KankanError(Status.NEEDS_ACTION, messages.TESTS_FAILED_EMPTY.format(path=path))
+    return _return_card(ctx, summary.strip(), key)
+
+
+def _return_card(ctx: AgentContext, summary: str, key: Optional[str]) -> dict[str, Any]:
+    """Under the project lock, ``test_failures+1``, the comment `kankan: tests failed (<n>/3)` with the summary, and
+    the card to the top of `Implementation`, or at the third failure to the bottom of `Blocked` (``claim_order``
+    cleared); the instance released either way (signal ``done``)."""
+    project = ctx.project
+    with project_lock(project.paths):
+        fresh, value, record = agentcmds.locked_card(ctx)
+        n = record.test_failures + 1
+        stage = "blocked" if n >= TEST_FAILURE_LIMIT else "impl"
+        changes: dict[str, Any] = {"claim_order": None, "claim_assignment": None} if stage == "blocked" else {}
+        new = record.evolve(stage=stage, test_failures=n, cause="tests_failed", **changes, **agentcmds.HOLDER_FIELDS)
+        text = agentcmds.fit(messages.TESTS_FAILED.format(n=n, limit=TEST_FAILURE_LIMIT, summary=summary))
+        if key is not None:
+            agentcmds._remember(ctx, key, value)
+        cards.transition(project, ctx.lease.actor(), fresh, value, new, text, "testsfailed")
+    ctx.log("tests_failed", n=n, stage=stage)
+    agentcmds.signal(ctx, "done")
+    return {"card": ctx.card_id, "stage": stage, "test_failures": n}
+
+
+# ---------------------------------------------------------------------- integrate (workflow T§10.4, §10.5)
+
+def merges_on(repo: Path, branch: str, limit: int = 200) -> list[dict[str, str]]:
+    """The first-parent merges of ``branch`` with their kankan trailers, newest first."""
+    fmt = ("%H%x1f%(trailers:key=Kankan-Card,valueonly,separator=%x2c)%x1f"
+           "%(trailers:key=Kankan-Tested,valueonly,separator=%x2c)%x1e")
+    proc = gitutil.run(repo, ["log", "--first-parent", f"-n{limit}", f"refs/heads/{branch}", f"--format={fmt}"],
+                       check=False)
+    result: list[dict[str, str]] = []
+    for entry in proc.stdout.split("\x1e"):
+        entry = entry.strip("\n")
+        if not entry:
+            continue
+        sha, card, tested = (entry.split("\x1f") + ["", ""])[:3]
+        result.append({"merge": sha.strip(), "card": card.strip(), "tested": tested.strip()})
+    return result
+
+
+def card_merged(repo: Path, branch: str, short: str) -> Optional[str]:
+    """The merge of the card ``short`` on the first-parent line of ``branch``, if any."""
+    return next((merge["merge"] for merge in merges_on(repo, branch, 10000) if merge["card"] == short), None)
+
+
+def merge_message(card: Card, record: Record, tested: str) -> str:
+    """Workflow T§10.4 step 6, with `Kankan-Merge-Request` for a merge-request card (§15.5)."""
+    title = prefix.plain_title(card.name) or record.short
+    trailers = f"Kankan-Card: {record.short}\nKankan-Tested: {tested}\n"
+    if record.kind == "merge_request" and record.merge_request and record.merge_request.get("source"):
+        trailers += f"Kankan-Merge-Request: {record.merge_request['source']}\n"
+    return f"{title}\n\n{card.url}\n\n{trailers}"
+
+
+def _label_names(project: Project, card: Card) -> list[str]:
+    board_labels = project.board.snapshot(max_age(project.settings.get("poll_seconds"))).labels
+    return [board_labels[label].name for label in card.label_ids if label in board_labels]
+
+
+def _integrated(project: Project, ctx: AgentContext, record: Record, card: Card, merge: str, tested: str) -> Record:
+    """The record of an integrated card (workflow T§10.4 step 6): ``stage=done``, its move to the top of `Done` and
+    the integration comment pending, the holder kept until ``done``."""
+    branch = integration_branch(ctx, record)
+    text = messages.INTEGRATED.format(branch=branch, merge=merge)
+    return record.evolve(merge=merge, tested=tested, stage="done", from_list=card.list_id,
+                         target_list=project.cfg.lists["done"], pending_comment={"op_id": f"integrated-{merge}",
+                                                                                 "text": text})
+
+
+def integrate(ctx: AgentContext, tested: str) -> dict[str, Any]:
+    """``kankan integrate --tested <hash>`` (workflow T§10.4), under the project lock: a repeat returns the recorded
+    merge; ownership, `Integration`, no `HOLD`, unchanged `integration:` labels; the repair of a crash after the
+    branch moved; the checks; then the merge commit and one transaction moving the integration branch and recording
+    the integration. Publishing (``push_main``) runs after the lock."""
+    project = ctx.project
+    repo = project.paths.repo
+    tested = _commit(ctx, tested)
+    with project_lock(project.paths):
+        value, record = agentcmds._still_bound(ctx)
+        if record.merge:
+            return {"merge": record.merge, "tested": record.tested, "integration_branch": integration_branch(ctx)}
+        fresh, value, record = agentcmds.locked_card(ctx)
+        base = integration_branch(ctx, record)
+        if record.label_snapshot is not None:
+            now = ibranches.integration_labels(_label_names(project, fresh))
+            if now != sorted(record.label_snapshot):
+                raise KankanError(Status.NEEDS_ACTION, messages.INTEGRATE_LABELS_CHANGED.format(
+                    before=", ".join(record.label_snapshot) or "none", after=", ".join(now) or "none"))
+        found = card_policy(project, fresh, record.branch, base)
+        value_tested = TESTED_VALUES.get(found, tested)
+        for earlier in merges_on(repo, base):
+            if earlier["card"] == record.short and earlier["tested"] == value_tested:
+                return _record_integrated(ctx, value, _integrated(project, ctx, record, fresh, earlier["merge"],
+                                                                  value_tested), repaired=True)
+        _policy_changed(ctx, found)
+        problems = []
+        if gitutil.rev(repo, f"refs/heads/{record.branch}") != tested:
+            problems.append(messages.VERIFY_NOT_TIP.format(tested=tested))
+        if worktrees.merge_in_progress(ctx.worktree):
+            problems.append(messages.SYNC_MERGE_OPEN)
+        dirty = worktrees.dirty_files(ctx.worktree)
+        if dirty:
+            problems.append(messages.AGENT_NOT_CLEAN.format(files=", ".join(dirty)))
+        if found == "full" and str(project.settings.get("test_command") or "").strip():
+            verified = ctx.state().verifications.get(tested)
+            if not verified or not verified.get("ok"):
+                problems.append(messages.INTEGRATE_NOT_VERIFIED.format(tested=tested))
+        if problems:
+            raise KankanError(Status.NEEDS_ACTION, messages.INTEGRATE_CANNOT.format(problems="; ".join(problems)),
+                              {"problems": problems})
+        tip = gitutil.rev(repo, f"refs/heads/{base}")
+        if tip is None:
+            raise KankanError(Status.NEEDS_RECONCILIATION, messages.INTEGRATION_BRANCH_MISSING.format(branch=base))
+        if not gitutil.is_ancestor(repo, tip, tested):
+            _main_moved(ctx, base)
+        tree = gitutil.out(repo, ["rev-parse", f"{tested}^{{tree}}"])
+        merge = gitutil.out(repo, ["commit-tree", tree, "-p", tip, "-p", tested, "-F", "-"],
+                            input=merge_message(fresh, record, value_tested))
+        new = _integrated(project, ctx, record, fresh, merge, value_tested)
+        oid = project.refs.write_blob(new.to_dict())
+        faults.point("v2_before_integrate_tx")
+        if not project.refs.transaction([*cards._verify(ctx.lease.actor()), Update(card_ref(ctx.card_id), oid,
+                                                                                   value.oid),
+                                         Integration(base, merge, tip)]):
+            cards._check_lease(project, ctx.lease.actor())
+            current = project.refs.read(card_ref(ctx.card_id))
+            if current is None or current.oid != value.oid:
+                raise KankanError(Status.INELIGIBLE, messages.TRANSITION_RECORD_CHANGED.format(short=record.short))
+            _main_moved(ctx, base)
+        faults.point("v2_after_integrate_tx")
+        _for_task(ctx, lambda state: setattr(state, "main_moved_count", 0))
+        project.log("integrated", card=ctx.card_id, instance=ctx.instance, merge=merge, tested=value_tested,
+                    branch=base, old=tip)
+    if project.settings.get("push_main"):
+        _push(ctx, base, merge)
+    return {"merge": merge, "tested": value_tested, "integration_branch": base}
+
+
+def _record_integrated(ctx: AgentContext, value: RefValue, new: Record, repaired: bool) -> dict[str, Any]:
+    """Step 3, the repair of a crash after the branch moved (a merge of this card with this test value already on the
+    integration branch): the record written as integrated, verifying the lease."""
+    project = ctx.project
+    oid = project.refs.write_blob(new.to_dict())
+    if not project.refs.transaction([*cards._verify(ctx.lease.actor()), Update(card_ref(ctx.card_id), oid,
+                                                                               value.oid)]):
+        cards._check_lease(project, ctx.lease.actor())
+        raise KankanError(Status.INELIGIBLE, messages.TRANSITION_RECORD_CHANGED.format(short=new.short))
+    _for_task(ctx, lambda state: setattr(state, "main_moved_count", 0))
+    project.log("integrate_repaired", card=ctx.card_id, merge=new.merge)
+    return {"merge": new.merge, "tested": new.tested, "integration_branch": integration_branch(ctx, new),
+            "repaired": repaired}
+
+
+def _main_moved(ctx: AgentContext, branch: str) -> NoReturn:
+    """Workflow T§10.5: the integration branch moved since the sync; beyond ``main_moved_retries`` the card gets
+    `Error` (cause ``main_moved``, one comment per task)."""
+    project = ctx.project
+
+    def bump(state: InstanceState) -> int:
+        state.main_moved_count += 1
+        return state.main_moved_count
+    count = instancestate.update_state(project.paths, ctx.instance, bump)
+    if count > int(project.settings.get("main_moved_retries")):
+        try:
+            labels.set_label(project, ctx.card_id, project.cfg.labels["error"], "main_moved",
+                             instancestate.Store(project.paths, ctx.instance),
+                             comment=messages.MAIN_MOVED_LIMIT.format(count=count, branch=branch),
+                             op_id=f"mainmoved-{ctx.task['id']}")
+        except KankanError as err:
+            project.log("label_failed", card=ctx.card_id, error=err.message)
+    raise KankanError(Status.MAIN_MOVED, messages.MAIN_MOVED.format(branch=branch), {"attempt": count})
+
+
+def _push(ctx: AgentContext, branch: str, merge: str) -> None:
+    """``git push origin <merge>:refs/heads/<branch>`` with ``KANKAN_PUSH=1`` (the pre-push hook's exception); a
+    failure is logged (``push_failed``) and commented, never undone."""
+    project = ctx.project
+    proc = gitutil.run(project.paths.repo, ["push", "origin", f"{merge}:refs/heads/{branch}"], check=False, timeout=120,
+                       env={**os.environ, "KANKAN_PUSH": "1"})
+    if proc.returncode == 0:
+        project.log("pushed", branch=branch, merge=merge)
+        return
+    error = proc.stderr.strip()
+    project.log("push_failed", card=ctx.card_id, branch=branch, merge=merge, error=error[-500:])
+    try:
+        project.trello.comment_once(ctx.card_id, messages.PUSH_FAILED.format(branch=branch, error=error[-300:]),
+                                    f"pushfail-{merge}")
+    except KankanError as err:
+        project.log("comment_failed", card=ctx.card_id, error=err.message)
+
+
+# ---------------------------------------------------------------------- done in integration (workflow T§10.4)
+
+def done(ctx: AgentContext) -> dict[str, Any]:
+    """``kankan done`` in integration: the record's ``merge`` required; the worktree detached from the card branch,
+    then the pending move to the top of `Done` completed with its comment (op-id from the merge) and the record
+    deleted once the move is confirmed; ``delete_card_branches`` honoured. A card the user moved since the
+    integration stays where it is: the holder lets go and convergence follows the move."""
+    project = ctx.project
+    deleted = False
+    with project_lock(project.paths):
+        value, record = agentcmds._still_bound(ctx)
+        if not record.merge:
+            raise KankanError(Status.NEEDS_ACTION, messages.DONE_NOT_INTEGRATED)
+        fresh = project.board.card(ctx.card_id, LIVE)
+        _leave_worktree(ctx.worktree, record.branch)
+        if fresh is not None and not fresh.closed and fresh.list_id in (record.from_list, record.target_list):
+            result, _, failed = cards._complete(project, ctx.lease.actor(), card_ref(ctx.card_id), value, fresh,
+                                                clear_labels=False,
+                                                state=instancestate.Store(project.paths, ctx.instance),
+                                                board_labels=None)
+            if failed is not None:
+                raise failed
+            deleted = result is None
+        else:
+            agentcmds.write_record(ctx, value, record.evolve(**agentcmds.HOLDER_FIELDS))
+            project.log("human_moved", card=ctx.card_id, phase="integrated")
+    if deleted:
+        delete_card_branch(project, record.branch, integration_branch(ctx, record))
+    agentcmds.signal(ctx, "done")
+    return {"card": ctx.card_id, "stage": "done" if deleted else "integrated", "merge": record.merge}
+
+
+def done_after_convergence(project: Optional[Project], refused: KankanError) -> dict[str, Any]:
+    """Workflow T§10.4: integration ``done`` recognizing a card that convergence already moved to `Done` and whose
+    record it deleted (the only exception to skills T§5.1's record check): the session still owns the instance, the
+    task is an integration task, the card has no record, is in `Done` and its merge is on the task's integration
+    branch. Anything else raises ``refused``, the binding's own answer."""
+    instance, session, project_dir = instances.AgentEnv.from_environ()
+    if project is None:
+        from kankan.v2.project import Project as ProjectClass
+        project = ProjectClass.open(project_dir or os.getcwd())
+    instances.verify_owner(project, instance, session)
+    task = instancestate.load_state(project.paths, instance).task or {}
+    branch = task.get("integration_branch")
+    if task.get("phase") != "integration" or not branch or not task.get("card") \
+            or project.refs.read(card_ref(str(task["card"]))) is not None:
+        raise refused
+    card = project.board.card(str(task["card"]), LIVE)
+    if card is None or card.list_id != project.cfg.lists["done"] \
+            or card_merged(project.paths.repo, str(branch), str(task.get("short") or card.short)) is None:
+        raise refused
+    worktree = project.paths.worktree_root / instance
+    _leave_worktree(worktree, task.get("branch"))
+    delete_card_branch(project, task.get("branch"), str(branch))
+    instancestate.write_signal(project.paths, instance, str(task["id"]), "done")
+    project.log("integration_done_converged", instance=instance, card=card.id)
+    return {"card": card.id, "stage": "done"}
+
+
+def _leave_worktree(worktree: Path, branch: Optional[str]) -> None:
+    """Detach the instance's worktree only from this task's card branch and only when it is clean (never a newer
+    task's)."""
+    if branch and (worktree / ".git").exists() and worktrees.current_branch(worktree) == branch \
+            and not worktrees.dirty_files(worktree):
+        worktrees.detach(worktree)
+
+
+def delete_card_branch(project: Project, branch: Optional[str], base: Optional[str]) -> None:
+    """Workflow T§17: with ``delete_card_branches``, the integrated card branch deleted when no worktree has it checked
+    out, refusing (as ``git branch -d`` does) a branch whose tip is not in its integration branch ``base``; the
+    deletion is conditional on that tip."""
+    if not branch or not base or not project.settings.get("delete_card_branches"):
+        return
+    repo = project.paths.repo
+    tip = gitutil.rev(repo, f"refs/heads/{branch}")
+    if tip is None:
+        return
+    if worktrees.branch_checked_out(repo, branch) or not gitutil.is_ancestor(repo, tip, f"refs/heads/{base}"):
+        project.log("card_branch_kept", branch=branch)
+        return
+    proc = gitutil.run(repo, ["update-ref", "-d", f"refs/heads/{branch}", tip], check=False)
+    project.log("card_branch_deleted" if proc.returncode == 0 else "card_branch_kept", branch=branch)

@@ -55,7 +55,8 @@ def conflicted(project, fake, agents, stage="integration"):
     git(agent.worktree, "add", ".")
     git(agent.worktree, "commit", "-qm", "card work")
     advance(project, "kankan-agents", {"shared.txt": "main\n", "other.txt": "main other\n"})
-    git(agent.worktree, "merge", "--no-edit", "kankan-agents", check=False)
+    code, envelope = agent.run("sync")  # workflow T§10.1: the conflicts answered, the merge left in progress
+    assert code == 14 and sorted(envelope["data"]["conflicts"]) == ["other.txt", "shared.txt"]
     assert sorted(blocks.conflicts(agent.worktree)) == ["other.txt", "shared.txt"]
     return card, agent
 

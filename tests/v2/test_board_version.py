@@ -23,7 +23,7 @@ SCREEN = "SCREEN"  # replaced by the path of a saved screen file
 PARSED = ("init", "migrate", "up", "autostart", "stop", "start", "status", "doctor", "destroy", "adapter",
           "statusline", "skill", "dispatcher", "supervisor", "launcher",
           "task", "note", "ask", "fail", "block", "yield", "question", "done", "changes", "answer", "handoff",
-          "make-task", "resolve")
+          "make-task", "resolve", "sync", "verify", "integrate", "tests-failed")
 
 # operations technical §1 and §3: what runs on a board of another version (the invocation is the evidence)
 EXEMPT = [
@@ -50,7 +50,8 @@ REFUSED = [
     ["question"], ["done"], ["done", "--spec", "aispecs/a_spec_functional.md"], ["changes", "--file", "/tmp/r.md"],
     ["answer", "--turn", "0123", "the answer"], ["handoff", "--turn", "0123", "--file", "/tmp/s.md"],
     ["make-task", "--turn", "0123"],
-    ["resolve", "Ab12Cd34"], ["resolve", "Ab12Cd34", "--done"],
+    ["resolve", "Ab12Cd34"], ["resolve", "Ab12Cd34", "--done"], ["sync"], ["verify", "--tested", "abc"],
+    ["integrate", "--tested", "abc"], ["tests-failed", "--file", "x.md"],
 ]
 
 

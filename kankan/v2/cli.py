@@ -127,6 +127,12 @@ def _agent_parsers(sub: Any) -> None:
         posting.add_argument("text", nargs="?")
     sub.add_parser("make-task", parents=[_common()], help=messages.MAKE_TASK_HELP).add_argument(
         "--turn", required=True, metavar="<turn>")
+    sub.add_parser("sync", parents=[_common()], help=messages.SYNC_HELP)
+    for name, help_text in (("verify", messages.VERIFY_HELP), ("integrate", messages.INTEGRATE_HELP)):
+        sub.add_parser(name, parents=[_common()], help=help_text).add_argument("--tested", required=True,
+                                                                              metavar="<hash>")
+    sub.add_parser("tests-failed", parents=[_common()], help=messages.TESTS_FAILED_HELP).add_argument(
+        "--file", required=True, metavar="<path>")
 
 
 # The keys of the arguments of ``kankan up`` that name a phase or the teammates (agents technical §7.1)
@@ -281,7 +287,7 @@ def _cmd_statusline(args: argparse.Namespace) -> CommandResult:
 # ---------------------------------------------------------------------- agent commands (skills technical §5)
 
 AGENT_COMMANDS = frozenset({"task", "note", "ask", "fail", "block", "yield", "question", "done", "changes", "answer",
-                            "handoff", "make-task"})
+                            "handoff", "make-task", "sync", "verify", "integrate", "tests-failed"})
 
 
 def _project_of(args: argparse.Namespace) -> Project | None:
@@ -342,7 +348,14 @@ def _cmd_question(args: argparse.Namespace) -> CommandResult:
 def _cmd_done(args: argparse.Namespace) -> CommandResult:
     from kankan.v2 import agentcmds
     name = agentcmds.done_form(args.spec, args.technical, args.plan, args.skip_review)
-    ctx, key = _agent(name, args, args.spec, args.technical, args.plan, args.skip_review)
+    try:
+        ctx, key = _agent(name, args, args.spec, args.technical, args.plan, args.skip_review)
+    except KankanError as err:
+        if err.status != Status.NOT_OWNER or name != "done":
+            raise
+        from kankan.v2 import integrate  # workflow T§10.4: a card convergence already closed
+        data = integrate.done_after_convergence(_project_of(args), err)
+        return data, "done (done)"
     data = agentcmds.done(ctx, spec=args.spec, technical=args.technical, plan=args.plan,
                           skip_review=args.skip_review, key=key)
     return data, f"done ({data.get('signal') or data.get('stage') or data.get('step')})"
@@ -389,10 +402,39 @@ def _cmd_make_task(args: argparse.Namespace) -> CommandResult:
     return data, f"the card is now a task on branch {data['branch']}: produce the file, commit it, then `kankan done`"
 
 
+def _cmd_sync(args: argparse.Namespace) -> CommandResult:
+    from kankan.v2 import integrate
+    ctx, _ = _agent("sync", args)
+    data = integrate.sync(ctx)
+    return data, f"merged `{data['integration_branch']}` into {data['branch']}"
+
+
+def _cmd_verify(args: argparse.Namespace) -> CommandResult:
+    from kankan.v2 import integrate
+    ctx, _ = _agent("verify", args)
+    data = integrate.verify(ctx, args.tested)
+    return data, "verification skipped" if data.get("skipped") else "tests passed"
+
+
+def _cmd_integrate(args: argparse.Namespace) -> CommandResult:
+    from kankan.v2 import integrate
+    ctx, _ = _agent("integrate", args)
+    data = integrate.integrate(ctx, args.tested)
+    return data, f"integrated as {data['merge']}: now run `kankan done`"
+
+
+def _cmd_tests_failed(args: argparse.Namespace) -> CommandResult:
+    from kankan.v2 import integrate
+    ctx, key = _agent("tests-failed", args, args.file)
+    data = integrate.tests_failed(ctx, args.file, key)
+    return data, f"card returned ({data['stage']}); stop here"
+
+
 for _name, _handler in (("task", _cmd_task), ("note", _cmd_note), ("ask", _cmd_ask), ("fail", _cmd_fail),
                         ("block", _cmd_block), ("yield", _cmd_yield), ("question", _cmd_question),
                         ("done", _cmd_done), ("changes", _cmd_changes), ("answer", _cmd_answer),
-                        ("handoff", _cmd_handoff), ("make-task", _cmd_make_task)):
+                        ("handoff", _cmd_handoff), ("make-task", _cmd_make_task), ("sync", _cmd_sync),
+                        ("verify", _cmd_verify), ("integrate", _cmd_integrate), ("tests-failed", _cmd_tests_failed)):
     COMMANDS[_name] = _handler
 
 COMMANDS["dispatcher"] = _cmd_dispatcher

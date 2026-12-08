@@ -47,7 +47,7 @@ def test_every_command_outside_phase_or_kind_is_usage_error(project, fake, agent
     for command in agentcmds.COMMANDS:
         for phase in STAGES:
             for kind in agentcmds.KINDS:
-                if phase in command.phases and kind in command.kinds:
+                if command.allows(phase, kind):
                     assert agentcmds.require(command.name, phase, kind) is command
                     continue
                 with pytest.raises(KankanError) as caught:

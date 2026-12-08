@@ -346,6 +346,9 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
                 state.delivery = None
                 state.question_checkout = record.kind == "question"
                 state.worktree_blocked = None
+                # workflow T§10: the integration counters and records are the task's
+                state.main_moved_count, state.policy_seen, state.synced_with = 0, None, None
+                state.verifications = {}
             instancestate.update_state(project.paths, instance, put)
             oid = project.refs.write_blob(new.to_dict())
             if not project.refs.transaction([*cards._verify(lease.actor()), Update(card_ref(card_id), oid, value.oid)]):
