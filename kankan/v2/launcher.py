@@ -1146,30 +1146,50 @@ class Launcher:
 
     def question_checks(self, card: Any) -> bool:
         """At each board check of a held question card: `Question done` ticked ends it; a removed `question` label is
-        noted for `task` and, while the agent waits for the user, prompts it to hand the card over. True when the task
-        ended."""
+        noted for `task` at once and, as soon as the agent waits for the user (at once, or after the turn it is
+        working on), prompts it once with a new turn to hand the card over or confirm by an answer (workflow T§11.3,
+        F§7). True when the task ended."""
         from kankan.v2 import checklists
         item = checklists.find(card, checklists.USER_COMMANDS, checklists.QUESTION_DONE)
         if item is not None and item.state == "complete":
             return self.question_done(card)
         task = self.held_task
-        if self.project.cfg.labels["question"] in card.label_ids or task.get("question_label_removed"):
+        if self.project.cfg.labels["question"] in card.label_ids:
             return False
-        task["question_label_removed"] = True
+        if not task.get("question_label_removed"):
+            self.mark_task(question_label_removed=True)
+            self.log("question_label_removed", card=card.id)
+        if not task.get("label_prompted") and self.state == "waiting_human" and not self.writes:
+            self.prompt_label_removed()
+        return False
+
+    def mark_task(self, **fields: Any) -> None:
+        task = self.held_task
+        task.update(fields)
         task_id = task["id"]
 
         def mark(state: InstanceState) -> None:
             if state.task and state.task.get("id") == task_id:
-                state.task["question_label_removed"] = True
+                state.task.update(fields)
         self.update(mark)
-        self.log("question_label_removed", card=card.id)
-        if self.state == "waiting_human" and not self.writes:
-            text = messages.QA_LABEL_REMOVED_PROMPT
-            if not self.qa_prompted:
-                text = f"{activation.task_prompt(task['phase'])} {text}"
-            self.writes.append(Write("prompt", text))
-            self.prompt_sent = False
-        return False
+
+    def prompt_label_removed(self) -> None:
+        """The removed-label prompt in a new turn (with the inputs no answer covers, if any), so that the agent's
+        `handoff` or confirming `answer` has a turn of its own."""
+        from kankan.v2 import qa
+        task = self.held_task
+        try:
+            inputs = qa.pending_inputs(self.project, task["card"], str(task.get("conversation") or ""))
+            qa.start_turn(self.project, self.held_lease, task, inputs)
+        except KankanError as err:
+            self.log("qa_turn_failed", status=err.status.value, error=err.message)
+            return
+        self.mark_task(label_prompted=True)
+        text = messages.QA_LABEL_REMOVED_PROMPT
+        if not self.qa_prompted:
+            text = f"{activation.task_prompt(task['phase'])} {text}"
+        self.writes.append(Write("prompt", text))
+        self.prompt_sent = False
 
     def question_done(self, card: Any) -> bool:
         """`Question done` ticked on the held card (workflow T§11.6): an answer still in its journal is completed
@@ -1185,6 +1205,8 @@ class Launcher:
             if isinstance(err, qa_answer.qa.LockBusy):
                 return False  # a command is still posting: the next board check
             self.log("qa_pending_failed", status=err.status.value, error=err.message)
+            if err.status in (Status.NETWORK_ERROR, Status.TRELLO_ERROR):
+                return False  # the journal's remaining parts first: the next board check
         try:
             value = self.project.refs.read(card_ref(task["card"]))
             if value is None:

@@ -441,8 +441,9 @@ def start_turn(project: Project, lease: Lease, task: dict[str, Any], inputs: Inp
         data: dict[str, Any] = {"token": token, "inputs": inputs.to_dict(), "run": task["id"],
                                 "integration": previous.get("integration") or task.get("integration"),
                                 "reflog": previous.get("reflog", task.get("reflog"))}
-        if previous.get("covered") is not None:
-            data["covered"] = previous["covered"]
+        for key in ("covered", "reported"):  # the coverage, and the HEAD the commit check already reported
+            if previous.get(key) is not None:
+                data[key] = previous[key]
         if context is None and previous.get("covered") is None and previous.get("context") is not None:
             context = Inputs.from_dict(previous["context"])  # no answer yet: the first turn's context stays
         if context is not None:

@@ -543,13 +543,13 @@ def make_task(holding: Holding, turn: str) -> dict[str, Any]:
     _precheck(holding)
     with qa.card_conversation_lock(project, holding.card_id, holding.conversation, LOCK_TIMEOUT):
         check_checkout(holding, turn)
+        snap = project.board.snapshot(LIVE)  # the label names, read outside the project lock (WT§3.4)
         with project_lock(project.paths):
             card = _live_card(holding)
             value = project.refs.read(card_ref(holding.card_id))
             record = holding.record()
             if value is None or record is None:
                 raise holding.ended()
-            snap = project.board.snapshot(LIVE)
             names = [snap.labels[label].name for label in card.label_ids if label in snap.labels]
             prepared = activation.prepare(project, holding.lease, card, record.evolve(kind="task", conversation=None),
                                           holding.worktree, names)
@@ -568,16 +568,20 @@ def make_task(holding: Holding, turn: str) -> dict[str, Any]:
                 cards._check_lease(project, holding.lease.actor())
                 raise holding.ended()
             faults.point("v2_qa_after_make_task_tx")
-            activation.implementer_label(project, holding.card_id, holder_type)
             task_id = holding.task["id"]
 
             def put(state: instancestate.InstanceState) -> None:
                 if state.task and state.task.get("id") == task_id:
-                    for key in ("conversation", "turn", "integration", "reflog", "question_label_removed"):
+                    for key in ("conversation", "turn", "integration", "reflog", "question_label_removed",
+                                "label_prompted"):
                         state.task.pop(key, None)
                     state.task.update(kind="task", branch=new.branch, integration_branch=new.integration_branch)
                 state.question_checkout = False
             instancestate.update_state(project.paths, holding.lease.instance, put)
+        try:  # after the project lock: the label's board read (WT§3.4)
+            activation.implementer_label(project, holding.card_id, holder_type)
+        except KankanError as err:
+            project.log("label_failed", card=holding.card_id, error=err.message)
         try:
             project.trello.comment_once(holding.card_id, messages.QA_MADE_TASK.format(
                 instance=holding.lease.instance, branch=new.branch), f"maketask-{holding.conversation}")

@@ -342,12 +342,15 @@ def test_label_removed_while_held_prompts_handoff(lproject, fake, launcher, monk
     from tests.v2.launcher_fakes import run_steps
     project = lproject
     card, agent = held_question(project, fake, launcher, monkeypatch)
+    answered = agent.ok("task")["turn"]
     answered_and_waiting(launcher, agent)
     fake.user_label(card["id"], project.cfg.labels["question"], add=False)
     run_steps(launcher, 6)
     assert launcher.tmux.pastes[-1] == messages.QA_LABEL_REMOVED_PROMPT and launcher.state == "working"
     data = agent.ok("task")
-    assert data["question_label_removed"] is True
+    assert data["question_label_removed"] is True and data["turn"] != answered  # a turn of its own
+    run_steps(launcher, 6)
+    assert launcher.tmux.pastes.count(messages.QA_LABEL_REMOVED_PROMPT) == 1  # prompted once
     result = agent.ok("handoff", "--turn", data["turn"], "Implement X as discussed.")
     assert result["stage"] == "analysis"
     run_steps(launcher, 2)
@@ -359,7 +362,10 @@ def test_label_removed_while_held_prompts_handoff(lproject, fake, launcher, monk
     assert fake.state["cards"][card["id"]]["name"] == "Why?"  # the status prefix removed
 
 
-def test_label_removed_while_working_is_noted_without_a_prompt(lproject, fake, launcher, monkeypatch):
+def test_label_removed_while_working_prompts_once_the_agent_waits(lproject, fake, launcher, monkeypatch):
+    """Workflow F§7, T§11.3 (review fix 1b): a label removed while the agent works is noted in `task` at once; the
+    prompt waits until the agent waits for the user, then comes once, in a new turn."""
+    from kankan.v2 import messages
     from tests.v2.launcher_fakes import run_steps
     project = lproject
     card, agent = held_question(project, fake, launcher, monkeypatch)
@@ -368,6 +374,30 @@ def test_label_removed_while_working_is_noted_without_a_prompt(lproject, fake, l
     run_steps(launcher, 6)
     assert len(launcher.tmux.pastes) == pastes and launcher.state == "working"
     assert agent.ok("task")["question_label_removed"] is True
+    answered_and_waiting(launcher, agent)
+    run_steps(launcher, 6)
+    assert launcher.tmux.pastes[-1] == messages.QA_LABEL_REMOVED_PROMPT and launcher.state == "working"
+    assert launcher.tmux.pastes.count(messages.QA_LABEL_REMOVED_PROMPT) == 1
+
+
+def test_label_removed_confirmation_answer_is_accepted(lproject, fake, launcher, monkeypatch):
+    """Workflow F§7 (review fix 1a): an ambiguous request: the prompted agent asks for confirmation with `answer` in
+    the prompt's new turn, which is accepted and makes the instance wait again; it is not prompted a second time."""
+    from kankan.v2 import messages
+    from tests.v2.launcher_fakes import run_steps
+    project = lproject
+    card, agent = held_question(project, fake, launcher, monkeypatch)
+    answered_and_waiting(launcher, agent)
+    fake.user_label(card["id"], project.cfg.labels["question"], add=False)
+    run_steps(launcher, 6)
+    answered_and_waiting(launcher, agent, "Do you mean X or Y?")
+    assert [c for c in fake.card_comments(card["id"]) if c.startswith("Do you mean X or Y?")]
+    run_steps(launcher, 12)
+    assert launcher.state == "waiting_human"
+    assert launcher.tmux.pastes.count(messages.QA_LABEL_REMOVED_PROMPT) == 1
+    fake.user_comment(card["id"], "X.")
+    run_steps(launcher, 6)
+    assert launcher.tmux.pastes[-1] == messages.QA_TURN_PROMPT
 
 
 def test_label_removed_unheld_dispatcher_moves_without_summary(project, fake):
@@ -488,3 +518,33 @@ def test_restart_completes_the_journal_and_waits_or_prompts(lproject, fake, laun
         if new.lease is not None:
             instances.release(project, new.lease)
             new.lease = None
+
+
+def test_question_done_waits_for_a_journal_hit_by_a_trello_error(lproject, fake, launcher, monkeypatch):
+    """Review fix 3: `Question done` while an answer's journal cannot be completed (a Trello error at a part) leaves
+    the card in `Implementation` and retries at the next board check; the parts are all posted before the move."""
+    from kankan import faults
+    from kankan.errors import KankanError, Status
+    from kankan.v2 import checklists, qa_answer
+    from tests.v2.launcher_fakes import run_steps
+    project = lproject
+    card, agent = held_question(project, fake, launcher, monkeypatch)
+    token = agent.ok("task")["turn"]
+    long = (("word " * 199 + "word") + "\n\n") * 40
+    monkeypatch.setenv("KANKAN_FAULT", "v2_qa_after_part")
+    with pytest.raises(faults.SimulatedCrash):
+        qa_answer.run(qa_answer.Holding(project, launcher.lease, agent.state().task), token, long, "answer")
+    monkeypatch.delenv("KANKAN_FAULT")
+    real = project.trello.comment_once
+
+    def failing(card_id, text, op_id):
+        raise KankanError(Status.TRELLO_ERROR, "boom")
+    monkeypatch.setattr(project.trello, "comment_once", failing)
+    tick(fake, card["id"], checklists.QUESTION_DONE)
+    run_steps(launcher, 6)
+    assert fake.card_list(card["id"]) == project.cfg.lists["impl"] and launcher.task is not None
+    monkeypatch.setattr(project.trello, "comment_once", real)
+    run_steps(launcher, 6)
+    assert fake.card_list(card["id"]) == project.cfg.lists["done"] and launcher.task is None
+    parts = [c for c in fake.card_comments(card["id"]) if "`kankan:qa-" in c]
+    assert [c.split("\n", 1)[0] for c in parts] == ["1/3", "2/3", "3/3"]

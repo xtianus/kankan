@@ -538,3 +538,45 @@ def test_a_commit_before_a_handoff_is_reported_with_handoff_wording(conv):
     texts = conv.fake.card_comments(conv.card["id"])
     assert any(t.startswith(messages.QA_COMMITTED_HANDOFF.format(instance=conv.agent.instance)) for t in texts)
     assert not any(t.startswith(messages.QA_COMMITTED.format(instance=conv.agent.instance)) for t in texts)
+
+
+def test_a_reported_commit_is_not_reported_again_in_a_later_turn(conv):
+    """Review fix 2: the HEAD already reported is carried into the next turn: no second comment, and an `Error` the
+    user removed is not added again."""
+    error = conv.project.cfg.labels["error"]
+    conv.agent.commit("f.txt", "x", "stray")
+    qa_answer.turn_ended(conv.project, conv.agent.lease, conv.agent.state().task)
+    expected = messages.QA_COMMITTED.format(instance=conv.agent.instance)
+    assert sum(t.startswith(expected) for t in conv.fake.card_comments(conv.card["id"])) == 1
+    conv.fake.user_label(conv.card["id"], error, add=False)
+    qa.start_turn(conv.project, conv.agent.lease, conv.agent.state().task, qa.Inputs([conv.question], []))
+    assert turn_file(conv)["reported"]
+    qa_answer.turn_ended(conv.project, conv.agent.lease, conv.agent.state().task)
+    assert sum(t.startswith(expected) for t in conv.fake.card_comments(conv.card["id"])) == 1
+    assert error not in conv.fake.state["cards"][conv.card["id"]]["idLabels"]
+
+
+def test_make_task_reads_the_board_outside_the_project_lock(conv, monkeypatch):
+    """Review fix 4 (WT§3.4): under `project.lock` only the live card read, the transaction, the move and its
+    comment; the label names come from a board read taken before it."""
+    import contextlib
+    held = []
+    real_lock, real_snapshot = qa_answer.project_lock, conv.project.board.snapshot
+
+    @contextlib.contextmanager
+    def tracking(paths):
+        with real_lock(paths):
+            held.append(True)
+            try:
+                yield
+            finally:
+                held.pop()
+    reads = []
+
+    def snapshot(*args, **kwargs):
+        reads.append(bool(held))
+        return real_snapshot(*args, **kwargs)
+    monkeypatch.setattr(qa_answer, "project_lock", tracking)
+    monkeypatch.setattr(conv.project.board, "snapshot", snapshot)
+    qa_answer.make_task(holding(conv), conv.token)
+    assert reads and not any(reads)
