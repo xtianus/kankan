@@ -258,6 +258,78 @@ def _cmd_init(args: argparse.Namespace) -> CommandResult:
 COMMANDS["init"] = _cmd_init
 
 
+def _say(text: str) -> None:
+    print(text, file=sys.stderr, flush=True)
+
+
+def _confirm(args: argparse.Namespace, command: str) -> Callable[[str], bool]:
+    """The ``[y/N]`` question of a command (on stderr); ``--yes`` answers it, and is required without a terminal
+    (``usage_error``)."""
+    def confirm(text: str) -> bool:
+        if args.yes:
+            return True
+        if not sys.stdin.isatty():
+            raise KankanError(Status.USAGE_ERROR, messages.STOP_CONFIRM_NEEDS_TERMINAL.format(command=command))
+        print(text, end="", file=sys.stderr, flush=True)
+        try:
+            return input().strip().lower() in ("y", "yes")
+        except EOFError:
+            return False
+    return confirm
+
+
+def _cmd_up(args: argparse.Namespace) -> CommandResult:
+    """``kankan up [<phase>=<type>[:<max>][,...] ...] [teamreview=<type>,...]`` (agents technical §7.1); without a
+    terminal (in practice at boot, by autostart) a failure posts alert A6."""
+    from kankan.v2 import agents_up
+    project = _user_project(args)
+    try:
+        report = agents_up.up(project, list(args.wanted), say=_say)
+    except KankanError as err:
+        if not sys.stdin.isatty():
+            from kankan.v2 import alerts
+            alerts.post(project, "up_failed", err.message)
+        raise
+    return report, agents_up.up_text(report)
+
+
+COMMANDS["up"] = _cmd_up
+
+
+def _cmd_stop(args: argparse.Namespace) -> CommandResult:
+    """``kankan stop [--graceful] [--yes]`` (agents technical §7.3): exempt from the board-version refusal, so a clone
+    still configured by version 1 stops its seats."""
+    from kankan.v2 import stopall
+    from kankan.v2.config import BoardVersionError, discover, read_v1
+    confirm = _confirm(args, "kankan stop")
+    try:
+        project = Project.open(os.getcwd())
+    except BoardVersionError as err:
+        if (err.data or {}).get("board_version") != 1:
+            raise
+        raw = read_v1(discover(os.getcwd()))
+        report = stopall.stop_v1(Paths.discover(os.getcwd(), raw=raw), raw, graceful=args.graceful, confirm=confirm,
+                                 say=_say)
+        return report, stopall.report_text(report)
+    report = stopall.stop_all(project, graceful=args.graceful, confirm=confirm, say=_say)
+    return report, stopall.report_text(report)
+
+
+COMMANDS["stop"] = _cmd_stop
+
+
+def _cmd_start(args: argparse.Namespace) -> CommandResult:
+    """``kankan start`` (agents technical §7.4)."""
+    from kankan.v2 import stopall
+    report = stopall.start_all(_user_project(args), say=_say)
+    for warning in report["warnings"]:
+        print(f"warning: {warning}", file=sys.stderr)
+    return report, stopall.start_text(report)
+
+
+COMMANDS["start"] = _cmd_start
+
+
 def _user_project(args: argparse.Namespace) -> Project:
     found = getattr(args, "project", None)
     return found if isinstance(found, Project) else Project.open(os.getcwd())

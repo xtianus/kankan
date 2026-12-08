@@ -143,6 +143,11 @@ class Launcher:
         self.unknown_since: Optional[float] = None  # monotonic start of the current unrecognized screen
         self.last_write_text = ""
         self.exit_now = False
+        # a graceful stop of an idle or waiting instance (agents T§7.3 step 7): the deadline of its agent's exit, the
+        # exit command typed once, and the user-visible state kept meanwhile
+        self.stop_deadline: Optional[float] = None
+        self.exit_sent = False
+        self.stop_shown = "idle"
         self.stop_error: Optional[str] = None
         self.code_identity: Dict[str, Any] = build.identity()
         self.next_code_check = 0.0
@@ -189,6 +194,8 @@ class Launcher:
 
     def derived(self, state: Optional[str] = None) -> str:
         state = state or self.state
+        if state == "stopping":  # the instance keeps showing what it was until it exits
+            return self.stop_shown
         if state == "starting":
             return "working" if self.task else "idle"
         return DERIVED.get(state, "idle")
@@ -675,6 +682,8 @@ class Launcher:
             return self.stop_requested()  # agents T§7.6: a stop exits at once, keeping the card
         self.check_delivery(cls)
         dialog = self.answer_dialogs(cls)
+        if self.state == "stopping":
+            return self.stop_step(cls)
         if self.state == "starting":
             if self.stop_requested() and self.task is None:
                 return True
@@ -709,6 +718,9 @@ class Launcher:
         if self.state in ("working", "suspending"):
             self.working(cls)
         elif self.state == "waiting_human":
+            if self.stop_requested():  # agents T§7.3 step 7: a waiting instance exits at once, keeping its card
+                self.log("stop_honoured", task=self.task.get("id") if self.task else None)
+                return self.stop_step(cls)
             from kankan.v2 import forward
             forward.step(self, cls)
         elif self.state == "closing":
@@ -853,10 +865,27 @@ class Launcher:
         self.set_state("idle" if self.task is None else "waiting_human" if self.reconcile is not None else "working")
 
     # ------------------------------------------------------------------ idle: activation (agents T§6.4)
+    def stop_step(self, cls: Classification) -> bool:
+        """A graceful stop of an idle or waiting instance (agents T§7.3 step 7): the launcher enters ``stopping``, types
+        the adapter's ``exit_command`` once on a ready screen and waits up to ``exit_timeout_seconds`` for its agent to
+        exit; then (or at once without an agent process) it exits, and its shutdown ends what is left. The card, if
+        any, stays held. True when the launcher must exit."""
+        if self.state != "stopping":
+            self.stop_shown = self.derived()
+            self.stop_deadline = clock.monotonic() + self.adapter.exit_timeout_seconds
+            self.exit_sent = False
+            self.set_state("stopping")
+        if self.agent is None or self.agent.poll() is not None:
+            return True
+        if not self.exit_sent and cls.state == "ready" and self.quiet():
+            self.paste(self.adapter.exit_command)
+            self.exit_sent = True
+        return self.stop_deadline is not None and clock.monotonic() >= self.stop_deadline
+
     def idle(self, cls: Classification) -> bool:
         if self.stop_requested():
             self.log("stop_honoured")
-            return True
+            return self.stop_step(cls)
         hint = self.load().assignment_hint
         now = clock.monotonic()
         candidates: List[tuple[str, str]] = []
