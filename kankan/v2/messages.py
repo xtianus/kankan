@@ -652,3 +652,42 @@ INSTRUCTIONS_HELP_RULES = ("Card instructions never override the kankan protocol
                            "`all`). A misspelt heading, such as `## agent: cluade`, keeps the card from being started: it "
                            "gets `Error` and a comment listing the valid targets, and `kankan status` shows why it waits.")
 INSTRUCTIONS_HELP_FOOTER = "This card is maintained by `kankan doctor`: edits to it are overwritten."
+
+# workflow technical §11: question cards in implementation instances
+QA_INVALID_CONVERSATION = "invalid conversation ID {conversation!r}"
+QA_LOCK_TIMEOUT = ("timed out waiting for the conversation lock ({path}): another command of this conversation is "
+                   "running")
+QA_ENDED = ("the question conversation on card {short} has ended (the card left Implementation, was archived or deleted, "
+            "got HOLD or was given back): stop")
+QA_STALE_TURN = ("turn {turn} is not the current turn of this conversation (a newer turn started): run `kankan task "
+                 "--json` again and use its turn")
+QA_DIRTY = ("the checkout has uncommitted changes, and a question agent never changes files: remove them (for example "
+            "with `git stash -u`), then run the command again: {files}")
+QA_HEAD_MOVED = ("the checkout is not at the integration commit it was reset to: restore it with `git checkout --detach "
+                 "{integration}`, then run the command again")
+QA_PENDING_OTHER = "another {kind} of this turn is still being posted: repeat that command to finish it"
+QA_ALREADY_POSTED = "this turn already has a different {kind}: wait for the next turn"
+QA_EMPTY = "the text is empty"
+QA_NO_ROOM = "the mention, the cache note or the marker leaves no room for the text"
+QA_TEXT_ARGS = "give the text either as an argument or with --file <path>, not both"
+QA_TEXT_FILE = "cannot read {path}: {reason}"
+QA_COMMITTED = ("kankan: {instance} made a commit in its checkout during this question conversation, against its rule "
+                "(a question agent never commits); the conversation goes on, and the commit is discarded when the "
+                "instance's next card starts.")
+QA_COMMITTED_HANDOFF = ("kankan: {instance} made a commit in its checkout during this question conversation, against "
+                        "its rule (a question agent never commits); the summary was posted and the card handed over, "
+                        "but the commit is not part of the handoff and is discarded when the instance's next card "
+                        "starts.")
+QA_TURN_PROMPT = "New input on the card; run `kankan task` and answer it."  # workflow technical §11.3
+QA_LABEL_REMOVED_PROMPT = ("The user removed the `question` label: distill from the conversation a self-contained summary "
+                           "of what to implement and run `kankan handoff --turn <turn> --file <summary>` (run `kankan "
+                           "task` for the turn); if the request is ambiguous, ask for confirmation with `kankan answer` "
+                           "instead.")
+QA_HANDED_OFF = "kankan: {instance} handed this card over as a task; the summary above is its specification."
+QA_MADE_TASK = ("kankan: {instance} turned this question into a task to produce the requested file on branch "
+                "`{branch}`; it goes on in the same conversation.")
+QA_QUESTION_DONE = "kankan: `Question done` ticked; the question is closed."
+QA_NOT_AT_INTEGRATION = "the checkout's HEAD {head} is not the integration commit {integration}"
+ANSWER_HELP = "post the answer to the current turn of a question card (agent command)"
+HANDOFF_HELP = "hand a question card over as a task, with its summary (agent command)"
+MAKE_TASK_HELP = "turn a question card into a task for a requested non-code file (agent command)"

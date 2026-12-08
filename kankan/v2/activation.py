@@ -17,7 +17,6 @@ process kill (``instances.occupy`` is never called here)."""
 
 from __future__ import annotations
 
-import secrets
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
@@ -28,7 +27,7 @@ from kankan.config import project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import Update, card_ref, instance_ref
 from kankan.trello import Card
-from kankan.v2 import (boardsettings, cards, deps, dispatcher, ibranches, instancestate, messages, notify,
+from kankan.v2 import (boardsettings, cards, deps, dispatcher, ibranches, instancestate, messages, notify, qa,
                        tune, workflow, worktrees)
 from kankan.v2.cards import Record
 from kankan.v2.instances import Lease, parse_name
@@ -70,6 +69,10 @@ class Activated:
     notes: list[str] = field(default_factory=list)
     set_implementer: bool = False
     pending: list[str] = field(default_factory=list)
+
+
+# The key of ``prepare``'s result holding the task's fields of a question card (its checkout), not the record's.
+TASK_FIELDS = "_task"
 
 
 # The steps after the activation's transaction, in this order (the members before the claim comment, notifications
@@ -181,7 +184,16 @@ def prepare(project: Project, lease: Lease, card: Card, record: Record, worktree
     checkout is the question card's own, workflow T§11)."""
     cfg = project.cfg
     if record.kind == "question":
-        return {"conversation": record.conversation or secrets.token_hex(8)}
+        # workflow T§11.1-§11.2: a new conversation, and the checkout of the tip of the card's integration branch
+        # (created or reopened first for a labelled card), reset for every question card
+        label, _ = ibranches.label_branch(label_names, record, default=cfg.integration_branch, user=cfg.user_branch,
+                                          store=project.refs)
+        _integration_branch(project, lease, label)
+        base = label or cfg.integration_branch
+        commit = qa.checkout(project, lease.instance, record, base)
+        return {"conversation": qa.new_conversation(project, record),
+                TASK_FIELDS: {"integration": commit, "reflog": worktrees.reflog_length(worktree),
+                              "integration_branch": base}}
     changes: dict[str, Any] = {}
     branch = record.branch
     if branch is None:
@@ -306,6 +318,7 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
             failure = prepared
         else:
             changes = dict(prepared)
+            task_fields = changes.pop(TASK_FIELDS, {})
             set_implementer = phase == "impl" and record.kind == "task" and record.implementer_type is None \
                 and bool(record.holder_type)
             if set_implementer:
@@ -319,6 +332,8 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
             task = {"id": ident, "card": card_id, "short": record.short, "phase": phase,
                     "kind": record.kind, "assignment": assignment, "branch": new.branch,
                     "worktree": str(worktree), "type": record.holder_type, "after_lock": steps, **extra}
+            if new.kind == "question":
+                task.update(conversation=new.conversation, turn=None, **task_fields)
 
             def put(state: instancestate.InstanceState) -> None:
                 state.task = task

@@ -454,7 +454,7 @@ def _delete(project: Project, actor: Actor, ref: str, value: RefValue) -> bool:
         return False
     attachments.discard(project.paths, value.meta.get("short", ""))
     if value.meta.get("conversation"):
-        from kankan import qa
+        from kankan.v2 import qa  # qa imports this module
         qa.discard_conversation(project.paths, value.meta["conversation"])
     project.log("record_deleted", card=value.meta.get("card"), actor=_actor_name(actor), ref=value.oid)
     return True

@@ -248,6 +248,9 @@ class Unheld:
             normalize.route_card(project, self.actor, fresh, value, record, stage,
                                  comment=messages.QUESTION_LABEL_REMOVED, kind="question-removed",
                                  changes={"kind": "task", "conversation": None, **RELEASED})
+            if record is not None and record.conversation:
+                from kankan.v2 import qa  # workflow T§11.6: the conversation ends with the question
+                qa.discard_conversation(project.paths, record.conversation)
             return f"question_label_removed:{stage}"
         if item is None:
             checklists.ensure_items(project.trello, fresh, checklists.USER_COMMANDS,
