@@ -172,11 +172,24 @@ def test_reopen_strictly_behind_uses_default_tree(git_repo, store, default_tip):
 def test_reopen_failing_transaction_raises_and_a_user_branch_is_never_moved(git_repo, store, default_tip):
     assert ibranches.create(store, "cms-rework", default_tip, [])
     advance(git_repo, DEFAULT, "integrated")
-    # the verified lease changed: not a quiet "nothing to do"
+    # the verified lease changed: not a quiet "nothing to do", and not_owner (workflow T§3.3), not main_moved
     with pytest.raises(KankanError) as exc:
         ibranches.reopen(store, "cms-rework", DEFAULT, [rotated(store)])
-    assert exc.value.status == Status.MAIN_MOVED
+    assert exc.value.status == Status.NOT_OWNER
     assert gitutil.rev(git_repo, "refs/heads/cms-rework") == default_tip
+    # the lease holds but the branch moved under the reopen: main_moved
+    from kankan import faults
+    real_point = faults.point
+
+    def move_branch(name):
+        if name == "ibranch_before_tx":
+            git(git_repo, "update-ref", "refs/heads/cms-rework", git(git_repo, "rev-parse", DEFAULT))
+        real_point(name)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(faults, "point", move_branch)
+        with pytest.raises(KankanError) as exc:
+            ibranches.reopen(store, "cms-rework", DEFAULT, [lease(store)])
+    assert exc.value.status == Status.MAIN_MOVED
     git(git_repo, "branch", "theirs", default_tip)
     with pytest.raises(KankanError) as exc:
         ibranches.reopen(store, "theirs", DEFAULT, [])

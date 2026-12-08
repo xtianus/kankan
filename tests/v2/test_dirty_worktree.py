@@ -8,7 +8,7 @@ from kankan import gitutil
 from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
 from kankan.v2 import activation, alerts, boardsettings, dispatcher, dispatcherstate, instances, instancestate, \
-    worktrees
+    workflow, worktrees
 from kankan.v2.cards import Record
 from kankan.v2.config import save_config
 from tests.v2.helpers import bind_project_v2
@@ -264,3 +264,32 @@ def test_unreadable_worktree_is_kept_and_reported_as_kept(project, fake, posted,
     assert worktree.exists()
     assert [(kind, instance) for kind, instance, _ in posted] == [("worktree_dirty", "impl-claude-3")]
     assert "kept its worktree" in posted[0][2] and "Git cannot read" in posted[0][2]
+
+
+@pytest.mark.parametrize("case", ["deleted_unpruned", "foreign"])
+def test_blocked_named_worktree_not_the_cards_own_is_branch_elsewhere(project, fake, case, tmp_path):
+    """Task 13's ruling, carried to Task 16: only the card's own blocked-merge worktree (``<worktree_root>/blocked-<short>``
+    with its ``.git``) is rule 7's. A blocked directory deleted by hand without ``git worktree prune`` and a foreign
+    ``blocked-<short>`` checkout outside ``worktree_root`` are reported ``branch_elsewhere``."""
+    card = fake.add_card(project.cfg.lists["impl"], "Back from Blocked")
+    branch = worktrees.branch_name(card["shortLink"])
+    gitutil.out(project.paths.repo, ["branch", branch, "kankan-agents"])
+    if case == "foreign":
+        where = tmp_path / "elsewhere" / f"blocked-{card['shortLink']}"
+    else:
+        where = project.paths.worktree_root / f"blocked-{card['shortLink']}"
+    where.parent.mkdir(parents=True, exist_ok=True)
+    gitutil.out(project.paths.repo, ["worktree", "add", "-q", str(where), branch])
+    (where / "conflict.txt").write_text("x")
+    if case == "deleted_unpruned":
+        import shutil
+        shutil.rmtree(where)
+    project.refs.create(card_ref(card["id"]), project.refs.write_blob(Record(
+        card=card["id"], short=card["shortLink"], stage="impl", branch=branch,
+        integration_branch="kankan-agents").to_dict()))
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", branch=branch,
+                    integration_branch="kankan-agents")
+    view = workflow.BranchView(project.paths.repo, project.paths.worktree_root)
+    assert view.condition(card["shortLink"], record, "task") == ("branch_elsewhere", f"{branch} {where}")
+    if case == "foreign":  # (the dispatcher's repairs prune a deleted worktree before its dispatch step)
+        assert cycle(project).reasons[card["id"]] == "branch_elsewhere"

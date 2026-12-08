@@ -232,3 +232,23 @@ def test_release_active_detaches_a_clean_worktree_and_keeps_claim_order(project,
     assert record.holder is None and record.claim_order == 4 and record.stage == "impl"
     assert worktrees.current_branch(worktree) is None
     assert fake.state["cards"][card["id"]]["idList"] == project.cfg.lists["impl"]
+
+
+def test_unexpected_preparation_error_releases_the_assignment(project, fake, monkeypatch):
+    """Task 13's ruling, carried to Task 16: a ``KankanError`` the preparation did not expect is logged and the
+    assignment is given back (``release_unsent``), so the card is not retried by the same launcher forever."""
+    from kankan.errors import KankanError, Status
+    from tests.v2.launcher_fakes import make_launcher, release
+    launcher = make_launcher(project, "impl-claude-1")
+    try:
+        card = fake.add_card(project.cfg.lists["impl"], "Card")
+        reserve(project, card, "impl", "impl-claude-1", "a" * 16)
+
+        def broken(*args, **kwargs):
+            raise KankanError(Status.INTERNAL_ERROR, "unexpected")
+        monkeypatch.setattr(activation, "prepare", broken)
+        assert launcher.try_activate(card["id"], "a" * 16) is False
+        record = record_of(project, card["id"])
+        assert record.holder is None and record.held is None and record.assignment is None
+    finally:
+        release(project, launcher)

@@ -37,7 +37,7 @@ from kankan.errors import KankanError, Status
 from kankan.refstore import RefValue, Update, card_ref
 from kankan.trello import COMMENT_MAX, MARKER_PREFIX, Attachment, Card, Comment
 from kankan.v2 import (activation, analysis, attachments, boardsettings, cards, cardsections, cardsections_feedback,
-                       checklists, deps, instances, instancestate, labels, messages, notify, overlap, policy, prefix,
+                       checklists, deps, instances, instancestate, labels, messages, notify, overlap, prefix,
                        promptcache, unheld, worktrees)
 from kankan.v2.cards import Record
 from kankan.v2.config import LIST_NAMES
@@ -901,50 +901,6 @@ def changes(ctx: AgentContext, path: str, key: str) -> dict[str, Any]:
     return {"card": ctx.card_id, "report": name, "stage": stage}
 
 
-# ---------------------------------------------------------------------- block (workflow technical §13.1)
-
-def _first_block_comment(ctx: AgentContext) -> Optional[str]:
-    """On a rerun, the block comment ID its first run's confirmation recorded (``cards._complete``), so the rerun's
-    record is the first run's and is recognized; None otherwise (the confirmation records it)."""
-    if not ctx.rerun:
-        return None
-    current = ctx.project.refs.read(card_ref(ctx.card_id))
-    if current is None:
-        return None
-    try:
-        found = (Record.from_blob(current.meta).block or {}).get("comment")
-    except KankanError:
-        return None
-    return str(found) if found else None
-
-
-def block(ctx: AgentContext, reason: str, key: str) -> dict[str, Any]:
-    """``kankan block "<reason>"`` without a merge in progress: a clean worktree, detached, and the card to the bottom
-    of `Blocked` (``stage=blocked``, ``claim_order`` cleared, ``block`` with the phase). The comment names the phase
-    and how to overrule; the transition's confirmation records its ID in ``block.comment`` (null until then, after a
-    crash before it, until convergence completes the transition). A block with a merge in progress (the blocked-merge worktree, workflow T§13.1 steps 1-5) is
-    refused here."""
-    if worktrees.merge_in_progress(ctx.worktree):
-        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_MERGE_IN_PROGRESS)
-    require_clean(ctx.worktree)
-    project = ctx.project
-    phase = ctx.phase
-    with project_lock(project.paths):
-        fresh, value, record = locked_card(ctx)
-        overrule = messages.BLOCK_OVERRULE.format(list=LIST_NAMES[phase])
-        text = messages.BLOCKED_PHASE.format(instance=ctx.instance, phase=messages.PHASE_NAMES[phase], reason=reason,
-                                             overrule=overrule)
-        new = record.evolve(stage="blocked", claim_order=None, claim_assignment=None, cause="blocked",
-                            block={"comment": _first_block_comment(ctx), "merge": False, "phase": phase},
-                            **HOLDER_FIELDS)
-        _remember(ctx, key, value)
-        cards.transition(project, ctx.lease.actor(), fresh, value, new,
-                         fit(_with_mention(project, ctx.card_id, text)), "block")
-    ctx.log("blocked", merge=False)
-    signal(ctx, "done")
-    return {"card": ctx.card_id, "stage": "blocked", "merge": False}
-
-
 # ---------------------------------------------------------------------- done: the forms
 
 def done(ctx: AgentContext, *, spec: Optional[str] = None, technical: Optional[str] = None,
@@ -1176,10 +1132,10 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
     kind = "hold_wip" if state.suspend_requested and not is_question else record.kind
     integration_branch = record.integration_branch or current.get("integration_branch") or cfg.integration_branch
     branch = None if is_question else record.branch
+    from kankan.v2 import integrate  # integrate imports this module
     options = {item: checklists.option(card, item, settings) for item in checklists.WORKFLOW_ITEMS}
-    diff = _git_lines(project.paths.repo, ["diff", "--name-only", f"{integration_branch}...{branch}"]) if branch else []
     doc_globs = list(settings.get("doc_globs"))
-    found_policy = policy.policy(diff, doc_globs, options)
+    found_policy = integrate.card_policy(project, card, branch, integration_branch)
     workflow: dict[str, Any] = {
         "tests": "none" if found_policy == "docs_only" else found_policy,
         "verify": found_policy == "full" and bool(str(settings.get("test_command") or "").strip()),

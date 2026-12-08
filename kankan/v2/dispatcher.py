@@ -719,7 +719,7 @@ def _branch_reports(cycle: Cycle) -> None:
     project = cycle.project
     error = project.cfg.labels["error"]
     reported = dict(dispatcherstate.load(project.paths).branch_reported)
-    view = workflow.BranchView(project.paths.repo)
+    view = workflow.BranchView(project.paths.repo, project.paths.worktree_root)
     seen: set[str] = set()
     for card in _phase_cards(cycle):
         record = cycle.records.get(card.id)

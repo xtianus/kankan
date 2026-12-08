@@ -5,7 +5,7 @@ import pytest
 
 from kankan import build, gitutil
 from kankan.errors import KankanError, Status
-from kankan.v2 import activation, agentcmds, checklists, instances, instancestate, worktrees
+from kankan.v2 import activation, agentcmds, blocks, checklists, instances, instancestate, worktrees
 from tests.v2.agent_helpers import CODEX, Agents, configure, record_of, write_record
 from tests.v2.helpers import bind_project_v2, comments_with
 
@@ -557,21 +557,6 @@ def test_task_comments_mark_answers_block(project, fake, agents):
     assert all(c["answers_block"] is None for c in comments if c["role"] == "kankan")
 
 
-def test_block_with_merge_in_progress_is_refused(project, fake, agents):
-    card = card_in(project, fake, "integration")
-    agent = agents.activate(card, "integration")
-    agent.commit("same.txt", "card side")
-    gitutil.out(project.paths.repo, ["checkout", "-q", "kankan-agents"])
-    (project.paths.repo / "same.txt").write_text("other side")
-    gitutil.out(project.paths.repo, ["add", "same.txt"])
-    gitutil.out(project.paths.repo, ["commit", "-q", "-m", "other"])
-    gitutil.out(project.paths.repo, ["checkout", "-q", "main"])
-    gitutil.run(agent.worktree, ["merge", "--no-edit", "kankan-agents"], check=False)
-    assert worktrees.merge_in_progress(agent.worktree)
-    assert agent.run("block", "conflict")[1]["status"] == "needs_action"
-    assert record_of(project, card["id"]).holder == agent.instance
-
-
 @pytest.mark.parametrize("command", ["done-impl", "changes", "block", "question", "done-analysis", "done-plan",
                                      "done-plan-waiting"])
 def test_rerun_after_crash_recognizes_its_transition(project, fake, agents, monkeypatch, tmp_path, command):
@@ -643,7 +628,7 @@ def test_rerun_starts_from_the_record_read_under_the_lock(project, fake, agents,
     write_record(project, card["id"], record_of(project, card["id"]).evolve(test_failures=1))  # meanwhile
     monkeypatch.setenv("KANKAN_FAULT", "v2_transition_after_tx")
     with pytest.raises(faults.SimulatedCrash):
-        agentcmds.block(ctx, "stuck", key)
+        blocks.block(ctx, "stuck", key)
     monkeypatch.delenv("KANKAN_FAULT")
     assert agent.ok("block", "stuck")["stage"] == "blocked"
     record = record_of(project, card["id"])

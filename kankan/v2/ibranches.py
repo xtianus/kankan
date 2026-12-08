@@ -12,7 +12,7 @@ from typing import Iterable, Sequence
 from kankan import clock, faults, gitutil
 from kankan.errors import KankanError, Status
 from kankan.gitutil import PathLike
-from kankan.refstore import INTEGRATION_PREFIX, Create, Integration, Op, RefStore, Update, integration_ref
+from kankan.refstore import INTEGRATION_PREFIX, Create, Integration, Op, RefStore, Update, Verify, integration_ref
 from kankan.v2 import messages, worktrees
 from kankan.v2.cards import SCHEMA, Record
 
@@ -125,8 +125,9 @@ def reopen(store: RefStore, branch: str, default: str, verify_ops: Sequence[Op])
     the default tip's (the merge cannot conflict), first parent the branch's tip and second parent the default tip,
     moved to in one transaction with ``verify_ops``. Returns the commit, or ``None`` when there is nothing to reopen
     (the tips are equal, the branch is ahead of or diverged from the default branch, or the branch does not exist).
-    A transaction that applies nothing (the branch moved, or a verified ref changed) is ``main_moved``, never ``None``;
-    a branch kankan does not own is an internal error, since a user's branch is never moved."""
+    A transaction that applies nothing is diagnosed (workflow T§3.3), never ``None``: a verified ref (the acting lease)
+    that changed is ``not_owner``, otherwise the branch moved: ``main_moved``. A branch kankan does not own is an
+    internal error, since a user's branch is never moved."""
     if store.read(integration_ref(branch)) is None:
         raise KankanError(Status.INTERNAL_ERROR, messages.INTEGRATION_NOT_OWNED.format(branch=branch))
     repo = store.repo
@@ -140,6 +141,9 @@ def reopen(store: RefStore, branch: str, default: str, verify_ops: Sequence[Op])
                                "-m", f"Reopen {branch}"])
     faults.point("ibranch_before_tx")
     if not store.transaction([*verify_ops, Integration(branch, merge, tip)]):
+        for op in verify_ops:
+            if isinstance(op, Verify) and store.list_raw(op.ref).get(op.ref, (None,))[0] != op.oid:
+                raise KankanError(Status.NOT_OWNER, messages.INTEGRATION_REOPEN_NOT_OWNER.format(branch=branch))
         raise KankanError(Status.MAIN_MOVED, messages.INTEGRATION_REOPEN_FAILED.format(branch=branch))
     return merge
 

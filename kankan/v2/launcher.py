@@ -275,6 +275,15 @@ class Launcher:
             if _wall() < previous.status_period["hard_deadline"] and self.tmux.pane_pipe(self.pane):
                 self.tmux.pipe_close(self.pane)
         worktree = instances.ensure_worktree(self.project, self.instance)
+        if previous.block_journal is not None:
+            # workflow T§13.1: a `kankan block` interrupted by a crash is finished before the held card resumes (its
+            # worktree would otherwise get the card branch back, which the blocked-merge worktree needs)
+            from kankan.v2 import blocks
+            try:
+                blocks.resume_block(self.project, self.held_lease)
+            except KankanError as err:
+                self.log("block_resume_failed", status=err.status.value, error=err.message)
+            previous = self.load()
         # the held task first, so that ``starting`` is written with it (derived ``working``, agents T§5.3): the
         # dispatcher never sees this instance idle while it resumes a card
         self.resume_held(previous)
@@ -882,7 +891,14 @@ class Launcher:
         try:
             done = activation.activate(self.project, self.held_lease, card_id, assignment, self.store)
         except KankanError as err:
-            self.log("activation_failed", card=card_id, status=err.status.value, error=err.message)
+            # an error the activation did not expect gives the assignment back (agents T§6.4, nothing on the card):
+            # kept, the card would be retried by this launcher forever; an activated record is left alone
+            try:
+                released = dispatcher.release_unsent(self.project, self.held_lease.actor(), card_id, assignment)
+            except KankanError as release_err:
+                released = False
+                self.log("release_unsent_failed", card=card_id, error=release_err.message)
+            self.log("activation_failed", card=card_id, status=err.status.value, error=err.message, released=released)
             if err.status == Status.CONFIG_ERROR:
                 self.stop_error = err.message
                 self.exit_now = True

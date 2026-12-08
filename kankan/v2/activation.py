@@ -138,16 +138,18 @@ def recheck(card: Card, record: Record, phase: str, ctx: workflow.Context) -> Op
 
 # ---------------------------------------------------------------------- preparation (workflow T§15.4, §17)
 
-def _free_branch(project: Project, branch: str, mine: Path) -> Optional[Failure]:
-    """The card branch checked out in another worktree is freed (workflow T§17): a clean `blocked-<short>` worktree
-    without a merge is removed, another clean worktree (a released dead holder's) is detached; one with uncommitted
-    changes or a merge in progress is `Error` (cause ``branch_elsewhere``)."""
+def _free_branch(project: Project, branch: str, mine: Path, short: str) -> Optional[Failure]:
+    """The card branch checked out in another worktree is freed (workflow T§17): the card's own clean
+    ``<worktree_root>/blocked-<short>`` worktree without a merge is removed, another clean worktree (a released dead
+    holder's) is detached; one with uncommitted changes or a merge in progress is `Error` (cause
+    ``branch_elsewhere``)."""
+    own_blocked = (project.paths.worktree_root / f"blocked-{short}").resolve()
     for path in worktrees.branch_checked_out(project.paths.repo, branch):
         if path.resolve() == mine.resolve():
             continue
         if worktrees.merge_in_progress(path) or worktrees.dirty_files(path):
             return Failure("branch_elsewhere", messages.ACTIVATION_BRANCH_ELSEWHERE.format(branch=branch, path=path))
-        if path.name.startswith("blocked-"):
+        if path.resolve() == own_blocked:
             worktrees.remove_if_clean(project.paths.repo, path)
         else:
             worktrees.detach(path)
@@ -218,7 +220,7 @@ def prepare(project: Project, lease: Lease, card: Card, record: Record, worktree
         dirty = _dirty_elsewhere(worktree, branch, messages.ACTIVATION_WORKTREE_DIRTY)
         if dirty is not None:
             return dirty
-    failure = _free_branch(project, branch, worktree)
+    failure = _free_branch(project, branch, worktree, record.short)
     if failure is not None:
         return failure
     worktrees.checkout(worktree, branch)
@@ -250,7 +252,7 @@ def resume_worktree(project: Project, record: Record, worktree: Path) -> Optiona
         if gitutil.rev(project.paths.repo, f"refs/heads/{branch}") is None:
             return Failure("branch_missing", messages.ACTIVATION_BRANCH_MISSING.format(branch=branch))
         failure = _dirty_elsewhere(worktree, branch, messages.RESUME_WORKTREE_DIRTY) \
-            or _free_branch(project, branch, worktree)
+            or _free_branch(project, branch, worktree, record.short)
         if failure is not None:
             return failure
         worktrees.checkout(worktree, branch)

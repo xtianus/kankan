@@ -217,7 +217,8 @@ ILABEL_CHANGED = ("The `integration:` labels changed after the card branch was c
 ILABEL_NONE = "none"
 INTEGRATION_BRANCH_MISSING = "The integration branch `{branch}` does not exist."
 INTEGRATION_NOT_OWNED = "`{branch}` is not an integration branch kankan owns, so it is not moved."
-INTEGRATION_REOPEN_FAILED = "`{branch}` or a verified ref changed while the branch was being reopened."
+INTEGRATION_REOPEN_FAILED = "`{branch}` moved while the branch was being reopened."
+INTEGRATION_REOPEN_NOT_OWNER = "the lease changed while `{branch}` was being reopened: another session owns it now"
 
 # ---------------------------------------------------------------------- analysis steps (workflow technical §7.3)
 
@@ -560,8 +561,6 @@ AGENT_ON_HOLD = "card {short} is on HOLD: commit your work in progress and run `
 AGENT_NOT_CLEAN = "the worktree is not clean: commit or remove these files: {files}"
 AGENT_NOTE_EMPTY = "the note is empty"
 AGENT_NOTE_TOO_LONG = "the note has {length} characters; at most {limit} fit in one comment: shorten it"
-AGENT_MERGE_IN_PROGRESS = ("a merge is in progress in the worktree; blocking a card with a merge in progress is not "
-                           "available in this kankan: finish or abort the merge (`git merge --abort`), then block again")
 AGENT_FILE_NAME = ("`{path}` is not a name the analysis accepts for {artifact}: write `<topic>{suffix}` under `{folder}`")
 AGENT_FILE_NOT_COMMITTED = "`{path}` is not committed on the card branch `{branch}`: commit it, then hand it over again"
 AGENT_NOT_ON_BRANCH = "the worktree is on {current}, not on the card branch `{branch}`: check out `{branch}`"
@@ -596,6 +595,27 @@ REVIEW_CYCLE_MAX = ("kankan: the review cycle reached its maximum of 3 reports; 
 BLOCKED_PHASE = "kankan: {instance} blocked this card during {phase}: {reason}\n{overrule}"
 BLOCK_OVERRULE = ("To overrule: comment your decision on this card, then move it back to a phase list (for example "
                   "`{list}`).")
+BLOCKED_MERGE = ("kankan: {instance} blocked this card during {phase}: {reason}\nConflicting files: {files}\n"
+                 "To resolve: kankan resolve {short}\nTo overrule: comment your decision on this card, then finish the "
+                 "merge and run `kankan resolve {short} --done`.")
+BLOCKED_NO_FILES = "none"
+BLOCK_BUSY = "another `kankan block` is running for this instance: wait for it and retry"
+BLOCK_RESTORE_DIFFERS = ("the state rebuilt in {blocked} differs from the original; the snapshot is kept in {snapshot}")
+BLOCK_NO_JOURNAL = "internal error: no block journal"
+BLOCK_NOT_HELD = "card {short} is no longer held by this instance: its block cannot be finished"
+RESOLVE_HELP = ("Card {short} is blocked in {path}.\nFiles still in conflict:\n{files}\n"
+                "Steps: edit the files, `git add` them, `git commit`, then run `kankan resolve {short} --done` in the "
+                "project clone.")
+RESOLVE_NO_FILES = "  (none left)"
+RESOLVE_SESSION = "\nA shell is open in the tmux session {session}: `tmux attach -t {session}`."
+RESOLVE_NOTHING = ("Card {short} has no blocked merge worktree: `kankan resolve` only finishes a blocked merge. To "
+                   "unblock the card, comment your decision on it, then move it to a phase list on the board.")
+RESOLVE_MERGE_OPEN = "the merge is not committed yet"
+RESOLVE_UNCLEAN = "uncommitted files: {files}"
+RESOLVED = "kankan: the blocked merge of {short} was finished with `kankan resolve`; the card goes to Integration."
+RESOLVE_DONE_MOVED = "the blocked merge worktree of {short} was removed; the card goes to the bottom of Integration"
+RESOLVE_DONE_LEFT = ("the blocked merge worktree of {short} was removed; the card is no longer in Blocked, so it stays "
+                     "where it is")
 PHASE_NAMES = {"analysis": "analysis", "impl": "implementation", "review": "review", "integration": "integration"}
 ANALYSIS_FILE_NAMES = {"functional": "functional specification", "technical": "technical specification",
                        "plan": "implementation plan"}
@@ -622,6 +642,8 @@ NOTE_HELP = "comment on the card (agent command)"
 ASK_HELP = "ask the user a question and wait (agent command)"
 FAIL_HELP = "report a problem that needs the user and wait (agent command)"
 BLOCK_HELP = "move the card to Blocked with the reason (agent command)"
+RESOLVE_COMMAND_HELP = "finish a blocked merge by hand in its blocked-<shortLink> worktree"
+RESOLVE_DONE_HELP = "the merge is committed: remove the worktree and send the card to Integration"
 YIELD_HELP = "give the card back where it is (agent command)"
 QUESTION_HELP = "classify the card as a question (agent command)"
 DONE_HELP = "hand over an analysis file, or declare the phase's work done (agent command)"

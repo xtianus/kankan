@@ -1,7 +1,7 @@
 """The verification policy (workflow technical §10.2): documentation-only changes, then the test skips."""
 import pytest
 
-from kankan.v2 import checklists, overlap, policy
+from kankan.v2 import checklists, integrate as policy, overlap
 
 SKIP_ALL = "skip all tests"
 SKIP_FULL = "skip full test suite and kankan verify"

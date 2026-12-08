@@ -47,8 +47,9 @@ class BranchView:
     """The local branches and worktrees as one cycle (or one activation recheck) sees them, read lazily once: rule 8
     of workflow T§5.4 costs at most two Git commands per cycle plus a status of each worktree holding a card branch."""
 
-    def __init__(self, repo: Path) -> None:
+    def __init__(self, repo: Path, worktree_root: Path) -> None:
         self.repo = repo
+        self.worktree_root = worktree_root  # where the `blocked-<short>` worktrees of blocked merges live (§3.1)
         self._heads: Optional[set[str]] = None
         self._kankan: dict[str, list[str]] = {}
         self._checkouts: Optional[dict[str, list[Path]]] = None
@@ -93,7 +94,9 @@ class BranchView:
         the branch, or the branch and the worktree) when the card branch cannot be checked out by an activation, else
         None. Question cards (their own checkout) and merge requests without a branch have none. ``mine``, the
         activating instance's worktree, is not "elsewhere"; a clean worktree holding the branch is freed by the
-        activation, and a `blocked-<short>` one with changes is rule 7's."""
+        activation, and the card's own blocked-merge worktree (``<worktree_root>/blocked-<short>``, its ``.git`` present)
+        with changes is rule 7's; a `blocked-<short>` directory elsewhere, or one deleted by hand without
+        ``git worktree prune``, is not."""
         if kind == "question":
             return None
         branch = record.branch if record is not None else None
@@ -112,7 +115,8 @@ class BranchView:
             for path in self.checked_out(branch):
                 if mine is not None and path.resolve() == mine.resolve():
                     continue
-                if path.name == f"blocked-{short}":
+                own = self.worktree_root / f"blocked-{short}"
+                if path.resolve() == own.resolve() and (own / ".git").exists():
                     continue  # rule 7's (`merge not completed`), reported by WT§13.3, never twice
                 if self.unclean(path):
                     return BRANCH_ELSEWHERE, f"{branch} {path}"
@@ -218,7 +222,7 @@ class Context:
     def branch_condition(self, card: Card, record: Optional[Record]) -> Optional[tuple[str, str]]:
         """Rule 8 (``BranchView.condition``), the view read once per context."""
         if self._branches is None:
-            self._branches = BranchView(self.project.paths.repo)
+            self._branches = BranchView(self.project.paths.repo, self.project.paths.worktree_root)
         return self._branches.condition(card.short, record, self.kind(card, record), self.own_worktree)
 
     def label_problems(self, card: Card, record: Optional[Record]) -> list[str]:

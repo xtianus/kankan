@@ -98,6 +98,9 @@ def build_parser() -> argparse.ArgumentParser:
     show.add_argument("skill", metavar="<skill>")
     install = actions.add_parser("install", parents=[_common()], help=messages.SKILL_INSTALL_HELP)
     install.add_argument("--force", action="store_true", help=messages.SKILL_FORCE_HELP)
+    resolve = sub.add_parser("resolve", parents=[_common()], help=messages.RESOLVE_COMMAND_HELP)
+    resolve.add_argument("short", metavar="<shortLink>")
+    resolve.add_argument("--done", action="store_true", help=messages.RESOLVE_DONE_HELP)
     _agent_parsers(sub)
     return parser
 
@@ -227,6 +230,20 @@ def _cmd_skill(args: argparse.Namespace) -> CommandResult:
 COMMANDS["skill"] = _cmd_skill
 
 
+def _user_project(args: argparse.Namespace) -> Project:
+    found = getattr(args, "project", None)
+    return found if isinstance(found, Project) else Project.open(os.getcwd())
+
+
+def _cmd_resolve(args: argparse.Namespace) -> CommandResult:
+    """``kankan resolve <shortLink> [--done]`` (workflow technical §13.2)."""
+    from kankan.v2 import integrate
+    return integrate.resolve(_user_project(args), args.short, args.done)
+
+
+COMMANDS["resolve"] = _cmd_resolve
+
+
 def _cmd_dispatcher(args: argparse.Namespace) -> CommandResult:
     """``kankan dispatcher``: runs until stopped; its exit code is the process's (agents technical §6.1)."""
     from kankan.v2 import dispatcher
@@ -305,9 +322,9 @@ def _cmd_fail(args: argparse.Namespace) -> CommandResult:
 
 
 def _cmd_block(args: argparse.Namespace) -> CommandResult:
-    from kankan.v2 import agentcmds
+    from kankan.v2 import blocks
     ctx, key = _agent("block", args, args.reason)
-    return agentcmds.block(ctx, args.reason, key), "card blocked"
+    return blocks.block(ctx, args.reason, key), "card blocked"
 
 
 def _cmd_yield(args: argparse.Namespace) -> CommandResult:
