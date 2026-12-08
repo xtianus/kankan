@@ -786,7 +786,7 @@ INIT_CREDENTIALS_NEED_TERMINAL = ("the Trello credentials are missing or invalid
                                   "KANKAN_TRELLO_KEY and KANKAN_TRELLO_TOKEN")
 INIT_CREDENTIALS_SAVED = "Credentials saved in {path}"
 INIT_BOUND_ELSEWHERE = ("the board is bound to another clone (host {host}, clone {clone}): stop that clone's agents "
-                        "(`kankan stop --graceful` there), then run `kankan init --takeover`")
+                        "(`kankan stop --graceful` there), then run `kankan init <board-url> --takeover`")
 INIT_REGISTRY_RACE = ("another `kankan init` wrote the board's kankan-registry block at the same time: stop the other "
                       "clone and run `kankan init` again")
 INIT_BOUND = "Board bound to this clone (registry {registry})"
@@ -801,7 +801,7 @@ TAKEOVER_ORIGIN_UNKNOWN = ("  could not ask origin for the integration branches 
                            "push them from the other clone first: {branches}")
 TAKEOVER_ASK = "Take over anyway?"
 TAKEOVER_CANCELLED = ("takeover cancelled: the board is unchanged; act on the list above, then run "
-                      "`kankan init --takeover` again")
+                      "`kankan init <board-url> --takeover` again")
 INIT_ASK_NORMALIZATION = "Use the Normalization list?"
 INIT_ADOPT_LIST = 'Adopt the existing list "{name}"?'
 INIT_NORMALIZATION_NOT_EMPTY = ("the Normalization list still holds cards: move them to another list first, then run "

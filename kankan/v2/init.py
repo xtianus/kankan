@@ -537,13 +537,15 @@ def init(cwd: Union[str, Path], url: Optional[str], credentials: Optional[Path] 
         warnings += checked_out_warnings(paths, cfg)
         ask_workflow_defaults(paths, ask, say)
         auditlog.append(paths, "init", board=cfg.board_id, registry=cfg.registry_id)
-        say(messages.INIT_POPULATING_BOARD)
-        from kankan.v2 import settings_setup
-        from kankan.v2.project import Project
-        project = Project.open(paths.repo)
-        for done in (settings_setup.ensure_instructions_card(project, write=True),
-                     settings_setup.ensure_alerts_card(project, write=True)):
-            if done:
-                say(done)
+    # step 13 after the project lock: the cards' inputs (the settings state, the members) take their own locks, some
+    # of them outer to the project lock (workflow T§3.4); each helper finds before it creates, so a rerun is harmless
+    say(messages.INIT_POPULATING_BOARD)
+    from kankan.v2 import settings_setup
+    from kankan.v2.project import Project
+    project = Project.open(paths.repo)
+    for done in (settings_setup.ensure_instructions_card(project, write=True),
+                 settings_setup.ensure_alerts_card(project, write=True)):
+        if done:
+            say(done)
     return cfg, warnings
 

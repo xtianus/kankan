@@ -256,9 +256,7 @@ COMMANDS["skill"] = _cmd_skill
 def _cmd_init(args: argparse.Namespace) -> CommandResult:
     """``kankan init <board-url> [--credentials <file>] [--takeover] [--reauth]`` (operations technical §2.1)."""
     from kankan.v2 import init
-    interactive = sys.stdin.isatty()
-    if not args.url and not args.reauth:
-        raise KankanError(Status.USAGE_ERROR, messages.INIT_URL_REQUIRED)
+    interactive = sys.stdin.isatty()  # without a URL, the saved board (init.init refuses when there is none)
     cfg, warnings = init.init(os.getcwd(), args.url, Path(args.credentials) if args.credentials else None,
                               args.takeover, args.reauth, interactive=interactive)
     for warning in warnings:

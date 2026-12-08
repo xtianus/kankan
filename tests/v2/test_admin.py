@@ -137,7 +137,9 @@ def test_claims_lists_every_record(project, fake_trello):
     instances.create(project, "impl-claude-1", OPUS)
     lease_ref(project, instance_ref("impl-claude-1"))
     card = held(project, fake_trello, "impl-claude-1", branch="kankan-AbCd1234")
-    rows = admin.claims(project)
+    from kankan.v2 import instancestate
+    instancestate.update_state(project.paths, "impl-claude-1", lambda state: setattr(state, "state", "working"))
+    rows = admin.claims(project)  # a stopped instance's stale state file is not shown
     assert len(rows) == 1
     row = rows[0]
     assert row["short"] == card["shortLink"] and row["stage"] == "impl" and row["holder"] == "impl-claude-1"

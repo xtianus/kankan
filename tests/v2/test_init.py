@@ -371,4 +371,6 @@ def test_cli_init_needs_a_url_and_reports(git_repo, env, monkeypatch, capsys):
     assert "kankan init <board-url>" in capsys.readouterr().err
     assert cli.main(["init", board["url"]]) == 0
     assert "kankan initialized for board" in capsys.readouterr().out
+    assert cli.main(["init"]) == 0  # a bound clone: the saved board
+    assert "kankan initialized for board" in capsys.readouterr().out
     assert os.path.exists(git_repo / ".git" / "kankan" / "config.json")

@@ -160,9 +160,12 @@ def claims(project: Project) -> List[Dict[str, Any]]:
             continue
         meta = value.meta
         holder = meta.get("holder")
-        state = None
+        state: Optional[str] = None
         if holder and instances.NAME_RE.match(holder):
-            state = instancestate.load_state(project.paths, holder).state or instances.liveness(project, holder)
+            # the state file only while the instance runs: a stopped instance's file keeps its last state
+            state = instances.liveness(project, holder)
+            if state == "alive":
+                state = instancestate.load_state(project.paths, holder).state or state
         rows.append({"card": card_id, "short": meta.get("short"), "stage": meta.get("stage"), "kind": meta.get("kind"),
                      "holder": holder, "holder_state": state, "held": meta.get("held"),
                      "age": _age(meta.get("updated")), "branch": meta.get("branch"),
