@@ -774,3 +774,66 @@ QA_QUESTION_DONE = "kankan: `Question done` ticked; the question is closed."
 ANSWER_HELP = "post the answer to the current turn of a question card (agent command)"
 HANDOFF_HELP = "hand a question card over as a task, with its summary (agent command)"
 MAKE_TASK_HELP = "turn a question card into a task for a requested non-code file (agent command)"
+
+# ---------------------------------------------------------------------- `kankan init` (operations technical §2.1–§2.3)
+INIT_URL_REQUIRED = "the board URL is required\nusage: kankan init <board-url>"
+INIT_BAD_URL = "not a Trello board URL: {url!r}"
+INIT_OTHER_BOARD = "this clone is already bound to another board"
+INIT_ASK_KEY = "Trello API key (from https://trello.com/power-ups/admin, signed in as kankan's own Trello account): "
+INIT_ASK_TOKEN = "Trello token (if needed, get it from {url}): "
+INIT_CREDENTIALS_INVALID = "Invalid Trello credentials: {error}"
+INIT_CREDENTIALS_NEED_TERMINAL = ("the Trello credentials are missing or invalid: run `kankan init` in a terminal, or set "
+                                  "KANKAN_TRELLO_KEY and KANKAN_TRELLO_TOKEN")
+INIT_CREDENTIALS_SAVED = "Credentials saved in {path}"
+INIT_BOUND_ELSEWHERE = ("the board is bound to another clone (host {host}, clone {clone}): stop that clone's agents "
+                        "(`kankan stop --graceful` there), then run `kankan init --takeover`")
+INIT_REGISTRY_RACE = ("another `kankan init` wrote the board's kankan-registry block at the same time: stop the other "
+                      "clone and run `kankan init` again")
+INIT_BOUND = "Board bound to this clone (registry {registry})"
+TAKEOVER_INTRO = "Taking the board over would leave this work of the other clone stranded:"
+TAKEOVER_HELD = ("  cards held by the other clone's agents (their work is in that clone; finish them there first with "
+                 "`kankan stop --graceful`): {cards}")
+TAKEOVER_BLOCKED = ("  cards in Blocked whose merge worktree is in the other clone (resolve them there first with "
+                    "`kankan resolve`): {cards}")
+TAKEOVER_MISSING_BRANCHES = ("  integration branches the cards use that origin does not have (push them from the other "
+                             "clone first): {branches}")
+TAKEOVER_ORIGIN_UNKNOWN = ("  could not ask origin for the integration branches the cards use; if origin lacks them, "
+                           "push them from the other clone first: {branches}")
+TAKEOVER_ASK = "Take over anyway?"
+TAKEOVER_CANCELLED = ("takeover cancelled: the board is unchanged; act on the list above, then run "
+                      "`kankan init --takeover` again")
+INIT_ASK_NORMALIZATION = "Use the Normalization list?"
+INIT_ADOPT_LIST = 'Adopt the existing list "{name}"?'
+INIT_NORMALIZATION_NOT_EMPTY = ("the Normalization list still holds cards: move them to another list first, then run "
+                                "`kankan init` again: {cards}")
+INIT_TOKEN_IS_ADMIN = ("the Trello token belongs to an admin of this board, the sign of a person's token: kankan treats "
+                       "every comment of its token's owner as its own, so that person's answers would never reach the "
+                       "agents. Give kankan its own Trello account, invited to the board, then run "
+                       "`kankan init --reauth`")
+INIT_ASK_TEST_COMMAND = "Test command run by `kankan verify` {current}: "
+INIT_EMPTY_FOR_NONE = "(empty for none)"
+INIT_ASK_DOC_GLOBS = "Documentation files (comma-separated Git pathspec globs) [{current}]: "
+INIT_WORKFLOW_TITLE = "Workflow customization"
+INIT_ASK_BRANCH = "Default integration branch, where the agents integrate [{default}]: "
+INIT_BAD_BRANCH = "{name!r} is not a valid branch name"
+INIT_BRANCH_CHANGE_REFUSED = ("the agents integrate into {old}: stop the agents and finish or release their cards before "
+                              "changing it ({reasons})")
+INIT_BRANCH_RUNNING = "running instances: {instances}"
+INIT_BRANCH_HELD = "cards held: {count}"
+INIT_BRANCH_OWNED = "integration branches kankan created: {branches}"
+INIT_BRANCH_FROM = "Branch {name} created from {start}"
+INIT_BRANCH_IS_USER = "the agents integrate into your branch {name}: never keep it checked out while they work"
+INIT_BRANCH_CHECKED_OUT = ("{branch} is checked out in {path}: only kankan moves it, so switch that worktree to one of "
+                           "your branches")
+INIT_HOOK_HOOKS_PATH = ("core.hooksPath is set ({path}): install kankan's pre-push hook there by hand (copy "
+                        "kankan/v2/hooks/pre-push), so that kankan's internal refs and integration branches are not "
+                        "pushed by mistake")
+INIT_HOOK_FOREIGN = ("a pre-push hook already exists at {path}; it was not changed. Add kankan's checks to it (see "
+                     "kankan/v2/hooks/pre-push): refuse refs/agent-* and pushes to the integration branches")
+INIT_POPULATING_BOARD = "Populating board..."
+INIT_DONE = "kankan initialized for board {short}"
+INSTRUCTIONS_CARD_CREATED = "Instructions card created"
+INSTRUCTIONS_CARD_UPDATED = "Instructions card updated"
+INSTRUCTIONS_CARD_MISSING = "Instructions card missing"
+INSTRUCTIONS_CARD_OUTDATED = "Instructions card outdated"
+INIT_CREDENTIALS_DONE = "Trello credentials checked"

@@ -68,6 +68,8 @@ def isolated_home(tmp_path, monkeypatch):
     import types
     from kankan import init as init_mod
     monkeypatch.setattr(init_mod, "clock", types.SimpleNamespace(sleep=lambda seconds: None))
+    from kankan.v2 import init as init_v2
+    monkeypatch.setattr(init_v2, "SETTLE_SECONDS", 0.0)
     # Explicit offline choices; runtime never supplies implicit seeds.
     import json
     import sys

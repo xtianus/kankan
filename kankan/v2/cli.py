@@ -241,6 +241,23 @@ def _cmd_skill(args: argparse.Namespace) -> CommandResult:
 COMMANDS["skill"] = _cmd_skill
 
 
+def _cmd_init(args: argparse.Namespace) -> CommandResult:
+    """``kankan init <board-url> [--credentials <file>] [--takeover] [--reauth]`` (operations technical §2.1)."""
+    from kankan.v2 import init
+    interactive = sys.stdin.isatty()
+    if not args.url and not args.reauth:
+        raise KankanError(Status.USAGE_ERROR, messages.INIT_URL_REQUIRED)
+    cfg, warnings = init.init(os.getcwd(), args.url, Path(args.credentials) if args.credentials else None,
+                              args.takeover, args.reauth, interactive=interactive)
+    for warning in warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    text = messages.INIT_DONE.format(short=cfg.board_short) if not args.reauth else messages.INIT_CREDENTIALS_DONE
+    return {"board_id": cfg.board_id, "registry_id": cfg.registry_id, "lists": cfg.lists, "warnings": warnings}, text
+
+
+COMMANDS["init"] = _cmd_init
+
+
 def _user_project(args: argparse.Namespace) -> Project:
     found = getattr(args, "project", None)
     return found if isinstance(found, Project) else Project.open(os.getcwd())

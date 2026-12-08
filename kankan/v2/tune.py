@@ -195,6 +195,12 @@ def _read_file(path: Path) -> _File:
     return file
 
 
+def file_value(path: Path, key: str) -> str | None:
+    """The value line of ``key`` in one properties file as written (the last one), or None when the file does not set
+    it: what ``init`` offers as the default of a question about that file (operations technical §2.1 step 12)."""
+    return _read_file(Path(path)).values.get(key)
+
+
 def _signature(path: Path) -> tuple[int, int, int] | None:
     try:
         info = os.stat(path)

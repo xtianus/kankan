@@ -213,6 +213,49 @@ def _sync_checklist(project: Project, card_id: str, checklist: Checklist, offere
     return reports
 
 
+def instructions_text(project: Project) -> str:
+    """The description of the `Instructions` card (workflow T§18.5): ``cardsections.help_text`` of the harnesses
+    configured in some phase (every harness with an adapter while ``kankan up`` has configured none) and of the
+    effective types."""
+    from kankan.v2 import cardsections
+    harnesses = list(dict.fromkeys(harness for phase in PHASES
+                                   for harness, _ in boardsettings.configured(project.cfg.agents, phase)))
+    types = [agent_type.name for agent_type in boardsettings.effective_types(project)]
+    return cardsections.help_text(harnesses or adapter_types(project.main_checkout), types)
+
+
+def ensure_instructions_card(project: Project, *, write: bool) -> Optional[str]:
+    """``init`` and ``doctor`` (workflow T§18.5): create the `Instructions` card at the top of the `kankan` list or
+    rewrite its description when it differs after ``normalize_help``; never moved. Two or more are left alone: the
+    `kankan` list's evaluation reports the duplicate. With ``write`` false, only report. None when nothing is due or
+    the list is unavailable."""
+    from kankan.v2 import cardsections
+    list_id = project.cfg.lists.get("kankan")
+    if not list_id:
+        return None
+    read = project.board.settings_cards(list_id, LIVE)
+    if not read.list_available:
+        return None
+    cards = [card for card in read.cards if card.name == boardconfig.INSTRUCTIONS_TITLE and not card.closed]
+    if len(cards) > 1:
+        return None
+    text = instructions_text(project)
+    if not cards:
+        if not write:
+            return messages.INSTRUCTIONS_CARD_MISSING
+        project.trello._write_once(
+            lambda: project.trello.create_card(list_id, boardconfig.INSTRUCTIONS_TITLE, text, pos="top"),
+            lambda: next((c for c in project.board.settings_cards(list_id, LIVE).cards
+                          if c.name == boardconfig.INSTRUCTIONS_TITLE and not c.closed), None))
+        return messages.INSTRUCTIONS_CARD_CREATED
+    if cardsections.normalize_help(cards[0].desc) == cardsections.normalize_help(text):
+        return None
+    if not write:
+        return messages.INSTRUCTIONS_CARD_OUTDATED
+    project.trello.set_card_desc(cards[0].id, text)
+    return messages.INSTRUCTIONS_CARD_UPDATED
+
+
 def ensure_alerts_card(project: Project, *, write: bool) -> Optional[str]:
     """``init`` and ``doctor`` (agents F§10): create the `Alerts` card at the top of the `kankan` list or rewrite its
     description; never moved. Two or more are left alone: the `kankan` list's evaluation reports the duplicate. With
