@@ -17,7 +17,7 @@ import subprocess
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, List, Mapping, Optional
 
 from kankan import gitutil
 from kankan.boardreader import LIVE
@@ -93,11 +93,14 @@ def check_kankan_path() -> Check:
     return Check("kankan-path", OK, found)
 
 
-def check_harnesses(main_checkout: Optional[Path]) -> List[Check]:
-    """Each harness with an adapter: the adapter valid (it refuses a command without its full-access arguments, agents
-    T§2.1), its command on the ``PATH`` and its login (a warning)."""
+def check_harnesses(main_checkout: Optional[Path], configured: Optional[Collection[str]] = None) -> List[Check]:
+    """Each configured harness (``configured``; every harness with an adapter outside a clone or before agents are
+    configured): the adapter valid (it refuses a command without its full-access arguments, agents T§2.1), its command
+    on the ``PATH`` and its login (a warning)."""
     checks: List[Check] = []
     for harness in adapters.adapter_types(main_checkout):
+        if configured and harness not in configured:
+            continue
         try:
             adapter = adapters.load_adapter(main_checkout, harness)
         except KankanError as err:
@@ -249,8 +252,21 @@ def check_caches(fix: bool, ask: Ask, interactive: bool, root: Optional[Path] = 
     return Check("caches", FIXED, messages.DOCTOR_CACHES_DELETED.format(paths=names))
 
 
+def configured_harnesses(main_checkout: Optional[Path]) -> List[str]:
+    """The harnesses the clone's ``config.json`` uses (operations T§4 "each configured harness"); empty outside a clone,
+    without a readable configuration or before agents are configured."""
+    from kankan.v2 import agents_up
+    if main_checkout is None:
+        return []
+    try:
+        return agents_up.harnesses_of(config.load_config(config.discover(main_checkout)).agents or {})
+    except KankanError:
+        return []
+
+
 def machine_checks(main_checkout: Optional[Path], fix: bool, ask: Ask, interactive: bool) -> List[Check]:
-    return [check_git(), check_tmux(), check_kankan_path(), *check_harnesses(main_checkout),
+    return [check_git(), check_tmux(), check_kankan_path(),
+            *check_harnesses(main_checkout, configured_harnesses(main_checkout)),
             check_skills(main_checkout, fix), check_logind(), check_linger(), check_caches(fix, ask, interactive)]
 
 
@@ -563,6 +579,8 @@ def _setting_cards(project: Project, fix: bool) -> List[Check]:
         statuses = boardsettings.run_checks(project)
         checks += _check_lines(statuses)
     else:
+        checks += [Check("setting-cards", MANUAL, messages.DOCTOR_SETTING_CARD_MISSING.format(title=title),
+                         messages.DOCTOR_RUN_FIX) for title in settings_setup.missing_titles(project)]
         types = boardsettings.effective_types(project)
         checks += _check_lines({agent_type.name: boardsettings.check_status(project, agent_type)
                                 for agent_type in types})

@@ -20,15 +20,34 @@ def plain_title(name: str) -> str:
     """The title without any kankan prefix: every prefix at the start is removed, repeatedly, with or without its
     space and with an emoji variation selector tolerated. Tasks, commit messages, comments and status never show them."""
     while True:
-        for emoji in _EMOJI:
-            if name.startswith(emoji):
-                rest = name[len(emoji):]
-                if rest.startswith(_VARIATION_SELECTOR):
-                    rest = rest[1:]
-                name = rest[1:] if rest.startswith(" ") else rest
-                break
-        else:
+        stripped = plain_title_once(name)
+        if stripped is None:
             return name
+        name = stripped
+
+
+def has_instance_prefix(name: str) -> bool:
+    """Whether the title starts with an instance-state prefix, among any kankan prefixes: the ``normalized`` mark is
+    not one (a normalized card the user moved keeps it until the dispatcher sees the card, workflow T§6)."""
+    normalized = PREFIXES["normalized"][:-1]
+    while True:
+        stripped = plain_title_once(name)
+        if stripped is None:
+            return False
+        if not name.startswith(normalized):
+            return True
+        name = stripped
+
+
+def plain_title_once(name: str) -> str | None:
+    """The title without its first kankan prefix, or None when it has none."""
+    for emoji in _EMOJI:
+        if name.startswith(emoji):
+            rest = name[len(emoji):]
+            if rest.startswith(_VARIATION_SELECTOR):
+                rest = rest[1:]
+            return rest[1:] if rest.startswith(" ") else rest
+    return None
 
 
 def wanted(state: str, cache_warm: bool) -> str:

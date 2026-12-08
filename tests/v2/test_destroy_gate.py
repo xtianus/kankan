@@ -11,7 +11,7 @@ import pytest
 from kankan import procutil
 from kankan.errors import KankanError, Status
 from kankan.refstore import instance_ref
-from kankan.v2 import agents_up, destroy, instances
+from kankan.v2 import agents_up, destroy, instances, messages
 from tests.helpers import NoTmux
 from tests.v2.helpers import bind_project_v2
 
@@ -346,6 +346,7 @@ def v1_config(project, **changes):
     data = {"board_id": project.cfg.board_id, "board_short": project.cfg.board_short,
             "registry_id": project.cfg.registry_id, "backlog": project.cfg.lists["analysis"],
             "done": project.cfg.lists["done"], "integration_branch": "kankan-agents", "user_branch": "main",
+            "trello_base_url": project.cfg.trello_base_url,
             "seats": {"claude-1": {"type": "claude", "in_progress": project.cfg.lists["impl"]}}}
     data.update(changes)
     config_path(project).write_text(json.dumps(data))
@@ -380,11 +381,19 @@ def test_ctx_open_version_1_bad_seats(vproject, seats_value):
 @pytest.mark.parametrize("field,value", [("board_id", False), ("trello_base_url", None), ("trello_timeout", "5"),
                                          ("trello_timeout", True), ("worktree_root", 5), ("project_name", 5),
                                          ("backlog", []), ("credentials_keys", ["a"])])
-def test_ctx_open_version_1_invalid_fields(vproject, field, value):
-    v1_config(vproject, **{field: value})
+def test_ctx_open_version_1_invalid_fields(vproject, field, value, tmp_path):
+    """A rejected version-1 configuration is not used for the paths either: a custom ``worktree_root`` beside the
+    invalid field is ignored, the default root kept."""
+    v1_config(vproject, worktree_root=str(tmp_path / "v1root"))
+    custom_root = ctx_of(vproject).paths.worktree_root
+    assert custom_root == tmp_path / "v1root"
+    config_path(vproject).unlink()
+    default_root = ctx_of(vproject).paths.worktree_root
+    v1_config(vproject, **({"worktree_root": str(tmp_path / "v1root")} if field != "worktree_root" else {}),
+              **{field: value})
     ctx = ctx_of(vproject)
     assert ctx.cfg is None and field in ctx.reason and ctx.trello is None and not ctx.usable
-    assert ctx.paths.project == vproject.paths.repo.name
+    assert ctx.paths.project == vproject.paths.repo.name and ctx.paths.worktree_root == default_root
 
 
 def test_ctx_open_version_1_no_board(vproject):
@@ -404,3 +413,48 @@ def test_gate_version_1_seat(vproject, locks):
         {"what": "version-1 seat claude-1 is running (lock held)", "remedy": "kankan stop"},
         {"what": "version-1 seat codex-2 is running (lock held)",
          "remedy": f"kill the process holding {lock} (see `fuser {lock}`)"}]
+
+
+# --- Version-1 seat lists and backlog (ported from the version-1 tests) --------------------------------------------
+
+def v1_seat_lists(project, **changes):
+    """A version-1 configuration whose seat ``claude-1`` has three lists of the board: In Progress, Implemented and
+    Review are the version-0.2 ``impl``, ``review`` and ``integration`` lists."""
+    lists = project.cfg.lists
+    v1_config(project, seats={"claude-1": {"type": "claude", "in_progress": lists["impl"],
+                                           "implemented": lists["review"], "review": lists["integration"]}},
+              **changes)
+    return lists["impl"], lists["review"], lists["integration"]
+
+
+def test_board_plan_version_1_closed_seat_list_not_archived_again(vproject, fake_trello):
+    in_progress, implemented, review = v1_seat_lists(vproject)
+    fake_trello.state["lists"][implemented]["closed"] = True
+    plan, reason = destroy.board_plan(ctx_of(vproject))
+    assert reason is None and sorted(plan.seat_lists) == sorted([in_progress, review])
+
+
+def test_version_1_reopened_seat_list_stops(vproject, fake_trello):
+    from tests.v2.destroy_helpers import Script, run
+    _, _, review = v1_seat_lists(vproject)
+    fake_trello.state["lists"][review]["closed"] = True
+    phrase = f"destroy {fake_trello.state['boards'][vproject.cfg.board_id]['name']}"
+    start = len(fake_trello.requests)
+
+    def reopen():
+        fake_trello.state["lists"][review]["closed"] = False
+        return phrase
+    with pytest.raises(KankanError) as caught:
+        run(vproject.paths.repo, Script(reopen))
+    assert caught.value.status == Status.NEEDS_ACTION
+    assert caught.value.message.startswith(messages.DESTROY_BOARD_CHANGED_AFTER)
+    assert not [r for r in fake_trello.requests[start:] if r[0] != "GET"]
+    assert config_path(vproject).exists()
+
+
+def test_version_1_bad_backlog_is_local_only(vproject):
+    from tests.v2.destroy_helpers import Script, run
+    v1_config(vproject, backlog=[])
+    said = []
+    assert run(vproject.paths.repo, Script(None), said=said) == {"cancelled": True}
+    assert messages.DESTROY_SKIP_NO_CONFIG in "\n".join(said)

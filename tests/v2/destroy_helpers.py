@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from kankan import gitutil
+from kankan.config import user_credentials_path
 from kankan.errors import KankanError, Status
 from kankan.refstore import Create, card_ref, dispatcher_ref
 from kankan.v2 import destroy, ibranches, init, instances, tune
@@ -99,10 +100,14 @@ def make_full_project(repo, fake, monkeypatch, home):
     for path in sentinels:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("keep")
+    credentials = user_credentials_path()  # the user's Trello credentials file (operations F§7: kept)
+    if not credentials.exists():
+        credentials.write_text("TRELLO_API_KEY=key\nTRELLO_TOKEN=token\n")
+    user_files = {path: path.read_bytes() for path in (credentials, home / ".config" / "kankan" / "agents.json")}
     fake.requests.clear()  # the setup's own writes; the tests look at destroy's requests only
     return Full(fake=fake, board=board, project=project, cfg=cfg, repo=repo, paths=project.paths, resume=resume,
                 resume_outside=resume_outside, hiring=hiring, owned_label=owned_label, ideas=ideas,
-                ideas_card=ideas_card, sentinels=sentinels, impl_wt=impl_wt, review_wt=review_wt,
+                ideas_card=ideas_card, sentinels=sentinels, user_files=user_files, impl_wt=impl_wt, review_wt=review_wt,
                 teamreview_wt=teamreview_wt, blocked_wt=blocked_wt, tune=repo / tune.TUNE_DIR)
 
 

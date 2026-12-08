@@ -37,7 +37,7 @@
 
 ### 2.4 Project configuration
 
-**Implements F§2.4.** `<gcd>/kankan/config.json`, written only by `init`, `up`, `migrate` and `destroy` under the project lock:
+**Implements F§2.4.** `<gcd>/kankan/config.json`, written only by `init`, `up`, `migrate`, `doctor` (the IDs of the lists and labels it recreates, [T§4](#4-kankan-doctor)) and `destroy` under the project lock:
 
 | Key | Content |
 |---|---|

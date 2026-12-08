@@ -111,6 +111,75 @@ def test_doctor_recreates_archived_list_setting_card_instructions(project, fake_
     assert not [check for check in again if check.status in (doctor.FIXED, doctor.MANUAL)], again
 
 
+def ticked(fake, card_id):
+    """The ticked items of a card, by checklist name."""
+    return {checklist["name"]: sorted(item["name"] for item in checklist["checkItems"] if item["state"] == "complete")
+            for checklist in fake.state["checklists"].values() if checklist["idCard"] == card_id}
+
+
+def test_doctor_recreates_a_setting_card_with_the_values_in_force(project, fake_trello):
+    """Operations F§10 test 5: the recreated setting card has the values in force ticked, not only the card."""
+    [impl] = board_cards(fake_trello, project, "Implementation Agents")
+    before = ticked(fake_trello, impl["id"])
+    assert any(before.values())
+    fake_trello.user_delete(impl["id"])
+    doctor.run(project.paths.repo, fix=True, online=True)
+    [again] = board_cards(fake_trello, project, "Implementation Agents")
+    assert ticked(fake_trello, again["id"]) == before
+
+
+def test_doctor_recreates_a_deleted_list_and_label_with_new_ids_in_the_config(project, fake_trello):
+    """Operations F§10 test 5, T§4: a deleted workflow list and a deleted kankan label are recreated, and their new
+    IDs are saved in ``config.json``."""
+    review = project.cfg.lists["review"]
+    error = project.cfg.labels["error"]
+    del fake_trello.state["lists"][review]
+    del fake_trello.state["labels"][error]
+    checks = doctor.run(project.paths.repo, fix=True, online=True)
+    assert statuses(checks, "lists") == [doctor.FIXED] and statuses(checks, "labels") == [doctor.FIXED]
+    saved = config.load_config(project.paths)
+    assert saved.lists["review"] not in (review, None) and saved.labels["error"] not in (error, None)
+    assert fake_trello.state["lists"][saved.lists["review"]]["name"] == "Review"
+    assert fake_trello.state["lists"][saved.lists["review"]]["idBoard"] == project.cfg.board_id
+    assert fake_trello.state["labels"][saved.labels["error"]]["name"] == config.LABEL_NAMES["error"]
+
+
+def test_doctor_archives_a_login_card_left_without_reason(project, fake_trello):
+    """Operations F§10 test 5: a `Login` card with no logged-out harness, no warning and no attempt is archived;
+    `--no-fix` only reports it."""
+    card = fake_trello.add_card(project.cfg.lists["kankan"], messages.LOGIN_TITLE)
+    checks = doctor.run(project.paths.repo, fix=False, online=True)
+    assert statuses(checks, "login-card") == [doctor.WARN] and not fake_trello.state["cards"][card["id"]]["closed"]
+    checks = doctor.run(project.paths.repo, fix=True, online=True)
+    assert statuses(checks, "login-card") == [doctor.FIXED] and fake_trello.state["cards"][card["id"]]["closed"]
+
+
+def test_doctor_no_fix_reports_a_missing_setting_card(project, fake_trello):
+    """Operations T§4: `--no-fix` reports a missing setting card as a repair to make, and creates nothing."""
+    [impl] = board_cards(fake_trello, project, "Implementation Agents")
+    fake_trello.user_delete(impl["id"])
+    checks = doctor.run(project.paths.repo, fix=False, online=True)
+    missing = [check for check in by_name(checks, "setting-cards") if "Implementation Agents" in check.detail]
+    assert [check.status for check in missing] == [doctor.MANUAL]
+    assert not board_cards(fake_trello, project, "Implementation Agents")
+
+
+def test_doctor_checks_only_the_configured_harnesses(project, monkeypatch):
+    """Operations T§4: "each configured harness": a clone whose phases use Claude only does not check Codex."""
+    monkeypatch.undo()  # the fixture's stub of the machine's checks
+    monkeypatch.setattr(doctor, "_run", lambda *args, **kwargs: None)
+    claude_only = json.loads(json.dumps(AGENTS))
+    for phase in claude_only["phases"].values():
+        phase[:] = [entry for entry in phase if entry["type"] == OPUS]
+    project.cfg.agents = claude_only
+    save_config(project.paths, project.cfg)
+    names = {check.name for check in doctor.run(project.paths.repo, fix=False, online=False)}
+    assert "harness:claude" in names or "adapter:claude" in names
+    assert not [name for name in names if name.endswith(":codex")], names
+    outside = {check.name for check in doctor.machine_checks(None, False, lambda _q: False, False)}
+    assert {"harness:codex", "harness:claude"} <= outside | {name.replace("adapter:", "harness:") for name in outside}
+
+
 def test_doctor_no_fix_offline_and_another_board_version_write_nothing(project, fake_trello):
     """Operations T§4: `--no-fix` reports the repairs as manual steps and writes neither the board nor a file;
     `--offline` does not call Trello; a board of version 1 is reported with `kankan migrate` and never repaired."""

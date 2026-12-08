@@ -38,7 +38,7 @@ def _wall(value: Any) -> Optional[float]:
 
 
 def _clock(value: Any) -> Optional[str]:
-    """``hh:mm`` local time of a recorded time, or None."""
+    """``YYYY-MM-DD hh:mm`` local time of a recorded time, or None."""
     when = _wall(value)
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(when)) if when is not None else None
 
@@ -371,7 +371,8 @@ def adapter_check(target: str, harness: Optional[str], paths: Optional[Paths], *
         session = str(proc.get("tmux_session") or tmux_names.session_name(project.settings, project.paths.project,
                                                                             target))
         screen = server.capture(server.pane_of_session(session))
-    tail_lines = tune.Settings.load(main_checkout).get("tail_lines") if main_checkout is not None else 30
+    tail_lines = (tune.Settings.load(main_checkout).get("tail_lines") if main_checkout is not None
+                  else int(tune.BY_KEY["tail_lines"].default))
     adapter = adapters.load_adapter(main_checkout, harness)
     result = adapters.classify(adapter, screen, tail_lines)
     channel = asdict(adapter.status) if adapter.status is not None else None
@@ -585,7 +586,7 @@ def _stranded(project: Project, snap: Snapshot, records: Dict[str, Any], livenes
             continue
         record = records.get(card.id)
         if card.list_id in phase_lists:
-            if record is None and prefix.plain_title(card.name) != card.name:
+            if record is None and prefix.has_instance_prefix(card.name):  # `✅ ` is no instance's
                 result.append((card, "another_clone"))
             elif record is not None and record.holder and liveness.get(record.holder, "free") in ("dead", "free") \
                     and not (project.paths.worktree_root / record.holder).exists():
@@ -644,7 +645,7 @@ def reconcile(project: Project, fix: bool = False) -> List[Issue]:
     for card in sorted(snap.cards.values(), key=lambda c: c.pos):
         held = records.get(card.id)
         holder_alive = held is not None and held.holder is not None and liveness.get(held.holder) == "alive"
-        if card.list_id in phase_lists and prefix.plain_title(card.name) != card.name and not holder_alive:
+        if card.list_id in phase_lists and prefix.has_instance_prefix(card.name) and not holder_alive:
             issues.append(Issue("stale_prefix", card.id, messages.RECONCILE_STALE_PREFIX.format(short=card.short)))
     for card, why in _stranded(project, snap, records, liveness):
         issues.append(Issue("stranded_card", card.id, messages.RECONCILE_STRANDED.format(

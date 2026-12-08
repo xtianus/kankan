@@ -124,12 +124,17 @@ def test_destroy_empties_lists_and_removes_local_state_keeps_branches_tune_crede
     assert subprocess.run(["git", "-C", str(full.repo), "config", "--get", "kankan.integrationBranch"],
                           capture_output=True).returncode == 1
     exclude = (paths.gcd / "info" / "exclude").read_text().splitlines()
-    assert "/.kankan/" not in exclude and "*.tmp" in exclude
+    assert "# kankan" not in exclude and "/.kankan/" not in exclude and "*.tmp" in exclude
     assert branches(full.repo) == before_branches and f"refs/heads/{OWNED} " in before_branches
     assert sorted((p.relative_to(full.tune), p.read_bytes()) for p in full.tune.rglob("*") if p.is_file()) \
         == tune_before and tune_before
     assert all(path.read_text() == "keep" for path in full.sentinels)
+    assert {path: path.read_bytes() for path in full.user_files} == full.user_files  # credentials, agents.json
+    assert not (paths.kankan_dir / "log.jsonl").exists() and (paths.kankan_dir / "project.lock").exists()
     board = report["board"]
+    assert board["url"] == f"https://trello.com/b/{cfg.board_short}"
+    assert report["board_skipped"] is None and report["manual_board_cleanup"] is None
+    assert report["next"] == f"kankan init https://trello.com/b/{cfg.board_short}"
     assert board["registry_removed"] and board["labels_deleted"] == [RESUME] and board["lists_archived"] == []
     assert sum(board["cards_deleted"].values()) == 8  # six cards, `Instructions` and `Alerts`
     assert sorted(item["name"] for item in report["kept_lists"]) == sorted(KANKAN_LISTS)
@@ -143,6 +148,7 @@ def test_destroy_empties_lists_and_removes_local_state_keeps_branches_tune_crede
     assert f"kankan init https://trello.com/b/{cfg.board_short}" in text and RESUME_OUTSIDE in text
     assert NAME not in text and NAME not in "\n".join(said + script.prompts)
     assert run(full.repo, Script()) == {"nothing_to_destroy": True}
+    assert destroy.report_text({"cancelled": True}) == "cancelled: nothing changed"
 
 
 def test_destroy_interrupted_run_is_finished_by_the_next(full_project, monkeypatch):
@@ -245,7 +251,8 @@ def test_destroy_ignored_files_alone_ask_nothing(full_project):
     script = Script(board_phrase())
     report = run(full.repo, script, said=said)
     assert len(script.prompts) == 1 and report["state_removed"]
-    assert "1 ignored file" in "\n".join(said) or "build.log" in "\n".join(said)
+    assert f"  remove the worktree {full.impl_wt} (detached HEAD); 1 ignored files deleted with it, e.g. build.log" \
+        in "\n".join(said).split("\n")
 
 
 # --- F§10 test 22 ----------------------------------------------------------------------------------------------
@@ -390,7 +397,9 @@ def test_destroy_removes_teamreview_and_blocked_worktrees(full_project, tmp_path
     git(full.repo, "worktree", "add", "-q", "--detach", str(elsewhere), "main")
     said = []
     report = run(full.repo, Script(board_phrase()), said=said)
-    assert f"  remove {full.teamreview_wt}" in "\n".join(said) or str(full.teamreview_wt) in "\n".join(said)
+    lines = "\n".join(said).split("\n")
+    assert f"  remove the worktree {full.teamreview_wt} (detached HEAD)" in lines
+    assert f"  remove the worktree {full.blocked_wt} (detached HEAD)" in lines
     assert not full.teamreview_wt.exists() and not full.blocked_wt.exists()
     assert str(full.teamreview_wt) in report["worktrees_removed"] and str(full.blocked_wt) in report["worktrees_removed"]
     assert mine.is_dir() and elsewhere.is_dir()

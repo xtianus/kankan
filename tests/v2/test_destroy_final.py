@@ -99,6 +99,7 @@ def test_worktree_left_inside_state_refused_after_root_moved(full_project, tmp_p
     with pytest.raises(KankanError) as caught:
         run(full.repo, script)
     assert caught.value.status == Status.NEEDS_ACTION and script.prompts == []
+    assert "git worktree move" in caught.value.message and str(inside) in caught.value.message
     assert (repr(full.fake.state), disk(full.paths)) == before
     assert (inside / "dirty.txt").read_text() == "work"
 

@@ -207,6 +207,21 @@ def test_reconcile_fix_moves_stranded_to_analysis(project, fake_trello, capsys):
     assert len([c for c in fake_trello.card_comments(other_clone["id"]) if "back to the top" in c]) == 1
 
 
+def test_reconcile_leaves_a_normalized_card_the_user_moved(project, fake_trello):
+    """Workflow F§5.1, T§6: a normalized card the user drags from `Normalization` into a phase list keeps its `✅ `
+    mark until the dispatcher sees it, with no record: it is not stranded, has no stale instance prefix, and
+    `--fix` neither moves it nor comments on it."""
+    lists = project.cfg.lists
+    moved = fake_trello.add_card(lists["impl"], "\u2705 Normalized and moved by the user")
+    issues = diag.reconcile(project)
+    assert moved["id"] not in kinds(issues, "stranded_card")
+    assert moved["id"] not in kinds(issues, "stale_prefix")
+    fixed = diag.reconcile(project, fix=True)
+    assert moved["id"] not in kinds(fixed, "stranded_card_moved")
+    assert fake_trello.state["cards"][moved["id"]]["idList"] == lists["impl"]
+    assert not [c for c in fake_trello.card_comments(moved["id"]) if "back to the top" in c]
+
+
 def test_next_command_sees_user_and_kankan_moves(project, fake_trello, monkeypatch, capsys):
     """Operations F§10 test 7, F§6: after the user moves a card, the next command sees its new list even when the
     board cache holds an older read; after kankan moves a card, later reads (the dispatcher's cached ones included)

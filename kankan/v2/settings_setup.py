@@ -35,6 +35,18 @@ def ensure(project: Project, *, say: Callable[[str], None] = _quiet) -> list[str
     return _construct(project, (), None, say)
 
 
+def missing_titles(project: Project) -> list[str]:
+    """``doctor --no-fix``: the titles of the setting cards ``ensure`` would create, read without writing anything."""
+    read = project.board.settings_cards(boardsettings.kankan_list(project), LIVE)
+    if not read.list_available:
+        return []
+    state = boardsettings.load(project)
+    specs = boardsettings.specs(project, state, boardsettings.adapters_for(project))
+    present = {card.name for card in read.cards if not card.closed}
+    return [TITLES[key] for key in KEYS
+            if not (key in PHASES and not specs[key].harnesses) and TITLES[key] not in present]
+
+
 def apply_seeds(project: Project, agents_cfg: Mapping[str, Any], teamreview: Optional[list[AgentType]], *,
                 named: Collection[str] = (), say: Callable[[str], None] = _quiet) -> list[str]:
     """``kankan up`` (agents T§3.4): ``agents_cfg`` is the configuration ``up`` saved in ``config.json`` (``project.cfg``
