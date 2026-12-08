@@ -81,6 +81,7 @@ class AwaitingWrite:
 class Write:
     kind: str  # new_conversation, prompt
     text: str
+    forwarded: Optional[str] = None  # a question turn's op-id: "forwarded to the agent" once confirmed (workflow T§11.3)
 
 
 class Launcher:
@@ -154,6 +155,7 @@ class Launcher:
         self.unsent_pending: Optional[str] = None  # a give-back that could not release the card yet (agents T§5.5)
         self.unsent_writes: List[Write] = []  # the writes it held back, sent if the user undoes the change
         self.next_worktree_check = 0.0
+        self.qa_prompted = False  # the agent process got the question task's prompt (workflow T§11.3)
 
     # ------------------------------------------------------------------ helpers
     @staticmethod
@@ -318,7 +320,12 @@ class Launcher:
         self.settled = self.adapter.status is not None  # a status channel gates the first write instead
         self.settle_ready = None
         self.fresh_agent = True
-        self.update(lambda state: setattr(state, "status_silent", False))
+        self.qa_prompted = False
+
+        def fresh(state: InstanceState) -> None:
+            state.status_silent = False
+            state.turn_ended_at = None  # agents T§5.7: a restarted agent is cold
+        self.update(fresh)
         listening = self.open_status_period("start", self.adapter.start_timeout_seconds + 10)
         self.agent = subprocess.Popen(command, cwd=str(worktree), env=env, preexec_fn=child_setup)
         if listening and self.status_channel is not None:
@@ -468,6 +475,8 @@ class Launcher:
         previous = state.task or {}
         if not held:
             if state.task is not None:
+                from kankan.v2 import qa
+                qa.dropped(self, previous)
                 self.update(lambda s: setattr(s, "task", None))
                 self.log("task_dropped", task=previous.get("id"))
             return
@@ -503,7 +512,29 @@ class Launcher:
             self.reconcile_waiting = waiting
             self.hold_for_reconciliation(failure)
             return
+        if record.kind == "question":
+            self.resume_question(task, record)
+            return
         if waiting and not self.new_input(record):
+            self.resume_state = "waiting_human"
+            self.waiting_saw_ready = True
+            return
+        self.resume_state = "working"
+        self.writes = [Write("prompt", activation.task_prompt(record.stage))]
+        self.prompt_sent = False
+
+    def resume_question(self, task: Dict[str, Any], record: cards.Record) -> None:
+        """Workflow T§11.7: the journal completed, then no prompt when the latest answer covers every input, otherwise
+        a new turn with the uncovered inputs and the task prompt (the agent rebuilds its context from the thread)."""
+        from kankan.v2 import qa
+        outcome = qa.resume(self, task, record)
+        self.update(lambda s: setattr(s, "task", task) if s.task and s.task.get("id") == task["id"] else None)
+        if outcome == "handoff":
+            self.task = None
+            self.update(lambda s: setattr(s, "task", None))
+            self.log("task_dropped", task=task["id"], reason="handed_off")
+            return
+        if outcome == "waiting":
             self.resume_state = "waiting_human"
             self.waiting_saw_ready = True
             return
@@ -863,6 +894,12 @@ class Launcher:
 
     def begin_task(self, task: Dict[str, Any]) -> None:
         self.task = task
+        if task.get("kind") == "question":  # workflow T§11.3: the first turn, before the prompt
+            from kankan.v2 import qa
+            try:
+                qa.first(self.project, self.held_lease, task)
+            except KankanError as err:
+                self.log("qa_turn_failed", status=err.status.value, error=err.message)
         self.ready_since = None
         self.inactivity_reported = False
         self.harness_episode = None
@@ -977,6 +1014,14 @@ class Launcher:
             self.save_delivery(None)
         if write is not None and write.kind == "prompt":
             self.log("prompt_delivered", card=(self.task or {}).get("card"))
+            self.qa_prompted = True
+            if write.forwarded and self.task:
+                from kankan.v2 import forward
+                forward._clear_waiting_labels(self)
+                try:
+                    self.project.trello.comment_once(self.task["card"], messages.FORWARDED, write.forwarded)
+                except KankanError as err:
+                    self.log("comment_failed", error=err.message)
             if self.task and self.delivery_failures:
                 self.clear_card_label("error", "delivery")
             self.ready_since = None
@@ -1054,7 +1099,8 @@ class Launcher:
             if self.take_signal_peek():
                 return  # the agent's own release: its signal ends the task
             self.log("task_lost", card=card_id)
-            self.end_task(clear_prefix=False)
+            # a `done` signal already taken (as a handoff's) keeps ``closing`` until the screen is ready
+            self.end_task(clear_prefix=False, state="closing" if self.state == "closing" else "idle")
             return
         if task.get("after_lock"):
             activation.finish(self.project, self.held_lease, record, task)  # agents T§6.4: failed steps retried
@@ -1077,6 +1123,8 @@ class Launcher:
                 and self.project.cfg.labels["question"] in card.label_ids:
             self.user_action("question")
             return
+        if record.kind == "question" and self.question_checks(card):
+            return
         if self.unsent_pending is not None:  # the user undid the change before the card could be given back
             self.log("give_back_cancelled", card=card_id, reason=self.unsent_pending)
             self.unsent_pending = None
@@ -1084,6 +1132,87 @@ class Launcher:
             self.unsent_writes = []
         self.delivery_label_removed(card)
         self.refresh_prefix(card)
+
+    # ------------------------------------------------------------------ question cards (workflow T§11)
+    def queue_turn(self, token: str) -> None:
+        """A question turn's prompt (workflow T§11.3): the task prompt for an agent not yet prompted for this task (a
+        restarted one), else the short turn prompt; confirmed as a task prompt, then "forwarded to the agent"."""
+        task = self.held_task
+        text = messages.QA_TURN_PROMPT if self.qa_prompted else activation.task_prompt(task["phase"])
+        self.writes.append(Write("prompt", text, forwarded=f"fwd-{task.get('conversation')}-{token}"))
+        self.prompt_sent = False
+
+    def question_checks(self, card: Any) -> bool:
+        """At each board check of a held question card: `Question done` ticked ends it; a removed `question` label is
+        noted for `task` and, while the agent waits for the user, prompts it to hand the card over. True when the task
+        ended."""
+        from kankan.v2 import checklists
+        item = checklists.find(card, checklists.USER_COMMANDS, checklists.QUESTION_DONE)
+        if item is not None and item.state == "complete":
+            return self.question_done(card)
+        task = self.held_task
+        if self.project.cfg.labels["question"] in card.label_ids or task.get("question_label_removed"):
+            return False
+        task["question_label_removed"] = True
+        task_id = task["id"]
+
+        def mark(state: InstanceState) -> None:
+            if state.task and state.task.get("id") == task_id:
+                state.task["question_label_removed"] = True
+        self.update(mark)
+        self.log("question_label_removed", card=card.id)
+        if self.state == "waiting_human" and not self.writes:
+            text = messages.QA_LABEL_REMOVED_PROMPT
+            if not self.qa_prompted:
+                text = f"{activation.task_prompt(task['phase'])} {text}"
+            self.writes.append(Write("prompt", text))
+            self.prompt_sent = False
+        return False
+
+    def question_done(self, card: Any) -> bool:
+        """`Question done` ticked on the held card (workflow T§11.6): an answer still in its journal is completed
+        first, then the card goes to the top of `Done` (kankan's labels cleared, the record deleted after confirmation
+        and the conversation directory with it); the instance is released, ``closing`` until ready when its agent
+        works. False when it must wait (an answer still being posted, a failed move)."""
+        from kankan.v2 import qa_answer
+        task = self.held_task
+        try:
+            qa_answer.complete_pending(self.project, str(task.get("conversation") or ""), lease=self.held_lease,
+                                       task=task, timeout=0)
+        except KankanError as err:
+            if isinstance(err, qa_answer.qa.LockBusy):
+                return False  # a command is still posting: the next board check
+            self.log("qa_pending_failed", status=err.status.value, error=err.message)
+        value = self.project.refs.read(card_ref(task["card"]))
+        if value is None:
+            return False
+        record = cards.Record.from_blob(value.meta)
+        try:
+            cards.transition(self.project, self.held_lease.actor(), card, value,
+                             record.evolve(stage="done", **activation.HOLDER_FIELDS), None, "question-done",
+                             state=self.store)
+        except KankanError as err:
+            self.log("question_done_failed", status=err.status.value, error=err.message)
+            return False
+        self.log("question_done", card=card.id, working=self.state != "waiting_human")
+        if self.state == "waiting_human":
+            self.end_task(clear_prefix=True)
+        else:
+            self.closing_since = clock.monotonic()
+            self.end_task(clear_prefix=True, state="closing")
+        return True
+
+    def question_turn_ended(self) -> None:
+        """The agent's turn ended on a question card (workflow T§11.4, §11.5): a journal its command left completed,
+        then the commit check."""
+        from kankan.v2 import qa_answer
+        kind = qa_answer.turn_ended(self.project, self.held_lease, self.held_task)
+        if kind == "answer" and self.state == "working":
+            self.waiting_saw_ready = True
+            self.set_state("waiting_human")
+        elif kind == "handoff":
+            self.closing_since = clock.monotonic()
+            self.end_task(clear_prefix=True, state="closing")
 
     def take_signal_peek(self) -> bool:
         sig = self.load().signal
@@ -1225,6 +1354,10 @@ class Launcher:
         elif kind == "waiting":
             self.waiting_saw_ready = False  # the agent usually keeps working a moment after asking
             self.set_state("waiting_human")
+        elif kind == "continue":
+            current = self.load().task  # `make-task` changed the task (workflow T§11.6)
+            if current is not None and self.task is not None and current.get("id") == self.task["id"]:
+                self.task = current
 
     def working(self, cls: Classification) -> None:
         sig = self.take_signal()
@@ -1239,7 +1372,11 @@ class Launcher:
         self.check_inactivity(cls)
 
     def track_turn(self, cls: Classification) -> None:
-        """The end of the agent's turn (working, then ready) for the estimated cache expiry (agents T§5.7)."""
+        """The end of the agent's turn (working, then ready) for the estimated cache expiry (agents T§5.7), and on a
+        question card for its journal and commit check (workflow T§11.5)."""
+        if cls.state == "ready" and self.last_cls == "working" and self.task is not None \
+                and self.task.get("kind") == "question" and self.lease is not None:
+            self.question_turn_ended()
         if cls.state == "ready" and self.last_cls == "working" and self.adapter.status is None:
             self.update(lambda state: setattr(state, "turn_ended_at", _wall()))
             if self.state == "waiting_human":

@@ -683,11 +683,9 @@ QA_LABEL_REMOVED_PROMPT = ("The user removed the `question` label: distill from 
                            "of what to implement and run `kankan handoff --turn <turn> --file <summary>` (run `kankan "
                            "task` for the turn); if the request is ambiguous, ask for confirmation with `kankan answer` "
                            "instead.")
-QA_HANDED_OFF = "kankan: {instance} handed this card over as a task; the summary above is its specification."
 QA_MADE_TASK = ("kankan: {instance} turned this question into a task to produce the requested file on branch "
                 "`{branch}`; it goes on in the same conversation.")
 QA_QUESTION_DONE = "kankan: `Question done` ticked; the question is closed."
-QA_NOT_AT_INTEGRATION = "the checkout's HEAD {head} is not the integration commit {integration}"
 ANSWER_HELP = "post the answer to the current turn of a question card (agent command)"
 HANDOFF_HELP = "hand a question card over as a task, with its summary (agent command)"
 MAKE_TASK_HELP = "turn a question card into a task for a requested non-code file (agent command)"

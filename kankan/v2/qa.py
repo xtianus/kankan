@@ -25,16 +25,18 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple, TypeGuard, cast
 
 from kankan import auditlog, clock, faults, gitutil
-from kankan.boardreader import LIVE, Freshness
+from kankan.boardreader import LIVE, Freshness, max_age
 from kankan.config import Paths, atomic_write_json, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
 from kankan.trello import MARKER_PREFIX, Card, Comment
 from kankan.v2 import deps, instancestate, messages, notify, worktrees
 from kankan.v2.cards import Record
+from kankan.v2.screenwatch import KEYS_LINE
 
 if TYPE_CHECKING:
     from kankan.v2.instances import Lease
+    from kankan.v2.launcher import Launcher
     from kankan.v2.project import Project
 
 # A conversation ID is lowercase hex (16 characters, ``new_conversation``): it names a directory and is part of the
@@ -258,7 +260,8 @@ def candidates(project: Project, card: Card, comments: List[Comment], fresh: Opt
     Comments come by date, with the dates of every comment given (a covered comment may be no candidate any more)."""
     members = notify.input_members(project, fresh)
     marker = f"`{MARKER_PREFIX}"
-    found = [c for c in sorted(comments, key=by_date) if c.member_id in members and marker not in c.text]
+    found = [c for c in sorted(comments, key=by_date) if c.member_id in members and marker not in c.text
+             and not KEYS_LINE.match(c.text.strip().split("\n", 1)[0])]  # agents T§5.9: a `keys:` comment is no turn
     return Inputs([c.id for c in found],
                   [a.id for a in card.attachment_items if a.member_id in members and not deps.attachment_short(a.url)],
                   {c.id: c.date for c in comments if c.date})
@@ -482,8 +485,71 @@ def new_flags(project: Project, conversation: Optional[str]) -> Inputs:
     return Inputs.from_dict((read_turn(project.paths, conversation) or {}).get("inputs"))
 
 
+# ---------------------------------------------------------------------- the launcher's part (workflow T§11.3, §11.7)
+
+def waiting_poll(launcher: Launcher) -> Optional[str]:
+    """At each ``wait_poll_seconds`` poll of a ``waitinguser`` holder of a question card: the inputs that no answer
+    covers, when one of them was not delivered in the current turn, start the next turn (all of them, so the inputs of
+    a turn left unanswered come again). Returns the new turn's token, None when nothing is new."""
+    project, task = launcher.project, launcher.held_task
+    conversation = str(task.get("conversation") or "")
+    if not valid_conversation(conversation):
+        return None
+    try:
+        inputs = pending_inputs(project, task["card"], conversation, max_age(launcher.setting("wait_poll_seconds")))
+        delivered = Inputs.from_dict((read_turn(project.paths, conversation) or {}).get("inputs"))
+        if not any(c not in delivered.comments for c in inputs.comments) \
+                and not any(a not in delivered.attachments for a in inputs.attachments):
+            return None
+        return start_turn(project, launcher.held_lease, task, inputs)
+    except KankanError as err:
+        launcher.log("qa_poll_failed", status=err.status.value, error=err.message)
+        return None
+
+
+def resume(launcher: Launcher, task: dict[str, Any], record: Record) -> Optional[str]:
+    """Workflow T§11.7, a launcher restarting with an active question card: the journal completed first (no signal:
+    the launcher decides), then ``turn.json`` read. ``"handoff"`` when the completed journal handed the card over (the
+    task is over); ``"waiting"`` when the latest answer covers every input (no prompt); ``"prompt"`` when a new turn
+    started with the uncovered inputs (the first turn when none was saved)."""
+    from kankan.v2 import qa_answer  # qa_answer imports this module
+    project, lease = launcher.project, launcher.held_lease
+    conversation = str(record.conversation or "")
+    task["conversation"] = conversation
+    turn = read_turn(project.paths, conversation) if valid_conversation(conversation) else None
+    for key in ("integration", "reflog"):
+        if task.get(key) is None and turn is not None:
+            task[key] = turn.get(key)
+    try:
+        if qa_answer.complete_pending(project, conversation, lease=lease, task=task) == "handoff":
+            return "handoff"
+        if turn is None:
+            first(project, lease, task)
+            return "prompt"
+        if answered(project, conversation) and not pending_inputs(project, task["card"], conversation):
+            return "waiting"
+        start_turn(project, lease, task, pending_inputs(project, task["card"], conversation))
+    except KankanError as err:
+        launcher.log("qa_resume_failed", status=err.status.value, error=err.message)
+    return "prompt"
+
+
+def dropped(launcher: Launcher, previous: dict[str, Any]) -> None:
+    """A question task the restarted launcher no longer holds: a handoff journal it left is completed (the transition
+    happened), then the directory is deleted when no record names its conversation."""
+    from kankan.v2 import qa_answer
+    conversation = previous.get("conversation")
+    if previous.get("kind") != "question" or not valid_conversation(conversation):
+        return
+    try:
+        qa_answer.complete_pending(launcher.project, conversation, lease=launcher.held_lease, task=previous)
+    except KankanError as err:
+        launcher.log("qa_resume_failed", status=err.status.value, error=err.message)
+    drop_orphan(launcher.project, previous["card"], conversation)
+
+
 __all__ = ["CHUNK_PREFIX", "CONVERSATION_LOCK_TIMEOUT", "Inputs", "LockBusy", "QA_MARKER", "answered",
            "candidates", "card_conversation_lock", "checkout", "conversation_dir", "conversation_lock",
            "conversations", "coverage", "discard_conversation", "drop_orphan", "effective_covered", "ended", "first",
            "first_turn", "new_conversation", "new_flags", "ours", "pending_inputs", "read_turn", "record_of",
-           "start_turn", "uncovered", "write_turn"]
+           "dropped", "resume", "start_turn", "uncovered", "waiting_poll", "write_turn"]

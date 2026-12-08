@@ -186,12 +186,19 @@ def step(launcher: Launcher, cls: Classification) -> None:
     now = clock.monotonic()
     if now >= launcher.next_comment_poll:
         launcher.next_comment_poll = now + launcher.setting("wait_poll_seconds")
-        try:
-            if approval(launcher):
+        if launcher.held_task.get("kind") == "question":
+            from kankan.v2 import qa  # workflow T§11.3: new input starts the next turn
+            token = qa.waiting_poll(launcher)
+            if token is not None:
+                launcher.queue_turn(token)
                 return
-        except KankanError as err:
-            launcher.log("approval_failed", error=err.message)
-        poll(launcher)
+        else:
+            try:
+                if approval(launcher):
+                    return
+            except KankanError as err:
+                launcher.log("approval_failed", error=err.message)
+            poll(launcher)
     task = launcher.held_task
     pending: Optional[Dict[str, Any]] = launcher.load().pending_forward
     if pending and (pending.get("card") != task["card"] or pending.get("task_id") != task["id"]):

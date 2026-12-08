@@ -240,3 +240,250 @@ def test_task_marks_the_turn_inputs_new(project, fake, agents):
     assert data["turn"] == second
     assert [(c["id"], c["new"]) for c in data["comments"] if c["role"] == "user"] == [(asked, False), (later, True)]
     assert [c["role"] for c in data["comments"] if "X is fine." in c["text"]] == ["agent"]
+
+
+# ---------------------------------------------------------------------- the launcher (in-process, virtual time)
+
+@pytest.fixture
+def lproject(git_repo, fake_trello, monkeypatch, virtual_time):
+    project = bind_project_v2(git_repo, fake_trello, monkeypatch, normalization=False, ready_settle_seconds=2,
+                              wait_poll_seconds=5, poll_seconds=5, idle_ready_minutes=1)
+    configure(project, monkeypatch)
+    return project
+
+
+@pytest.fixture
+def launcher(lproject):
+    from tests.v2.launcher_fakes import make_launcher, release
+    made = make_launcher(lproject, "impl-claude-1")
+    yield made
+    release(lproject, made)
+
+
+PROMPTS = ("Run the current kankan task", "New input on the card", "The user removed")
+
+
+def held_question(project, fake, launcher, monkeypatch, name="Why?"):
+    """A question card the launcher activated and whose agent took the prompt (working); returns the card and the
+    in-process agent of the launcher's instance."""
+    from kankan.refstore import card_ref
+    from kankan.v2.cards import Record
+    from tests.v2.agent_helpers import CLAUDE, Agent
+    from tests.v2.launcher_fakes import run_steps
+    card = question_card(project, fake, name)
+    with_question_done(project, card)
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", kind="question", holder=launcher.instance,
+                    holder_type=CLAUDE, assignment=card["id"][-16:].rjust(16, "0"), held="assigned")
+    project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
+
+    def react(text):
+        if text.startswith(PROMPTS):
+            launcher.tmux.show("working")
+    launcher.tmux.on_paste = react
+    launcher.fresh_agent = True
+    run_steps(launcher, 6)
+    assert launcher.state == "working" and launcher.task["card"] == card["id"], launcher.state
+    return card, Agent(Agents(project, fake, monkeypatch), launcher.lease)
+
+
+def answered_and_waiting(launcher, agent, text="It works like this."):
+    from tests.v2.launcher_fakes import run_steps
+    agent.ok("answer", "--turn", agent.ok("task")["turn"], text)
+    run_steps(launcher, 1)
+    launcher.tmux.show("ready")
+    run_steps(launcher, 2)
+    assert launcher.state == "waiting_human"
+
+
+def tick(fake, card_id, name):
+    item = next(item for checklist in fake.state["checklists"].values() if checklist["idCard"] == card_id
+                for item in checklist["checkItems"] if item["name"] == name)
+    fake.user_tick_check_item(card_id, item["id"])
+
+
+def test_question_done_while_working_goes_closing_then_idle(lproject, fake, launcher, monkeypatch):
+    """Workflow T§11.6, F§15 test 1 (its end): `Question done` ticked while the holder waits for the user: the card goes
+    to the top of `Done`, its record and conversation deleted, the instance idle; ticked while the agent works: the
+    same, the instance `closing` until its screen is ready, then idle."""
+    from kankan.v2 import checklists
+    from tests.v2.launcher_fakes import run_steps
+    project = lproject
+    done_list = project.cfg.lists["done"]
+    earlier = fake.add_card(done_list, "earlier")
+    card, agent = held_question(project, fake, launcher, monkeypatch)
+    conversation = launcher.task["conversation"]
+    answered_and_waiting(launcher, agent)
+    tick(fake, card["id"], checklists.QUESTION_DONE)
+    run_steps(launcher, 6)
+    assert launcher.state == "idle" and launcher.task is None
+    assert record_of(project, card["id"]) is None and conversation not in qa.conversations(project.paths)
+    in_done = sorted((c for c in fake.state["cards"].values() if c["idList"] == done_list), key=lambda c: c["pos"])
+    assert [c["id"] for c in in_done] == [card["id"], earlier["id"]]
+
+    second, agent = held_question(project, fake, launcher, monkeypatch, "Another?")
+    conversation = launcher.task["conversation"]
+    assert launcher.tmux.pastes[-1] == activation.task_prompt("impl")
+    tick(fake, second["id"], checklists.QUESTION_DONE)
+    run_steps(launcher, 6)
+    assert launcher.state == "closing" and launcher.task is None
+    assert record_of(project, second["id"]) is None and conversation not in qa.conversations(project.paths)
+    assert fake.card_list(second["id"]) == done_list
+    code, envelope = agent.run("answer", "--turn", "0" * 16, "late")
+    assert envelope["status"] in ("no_work", "not_owner")
+    launcher.tmux.show("ready")
+    run_steps(launcher, 2)
+    assert launcher.state == "idle"
+
+
+def test_label_removed_while_held_prompts_handoff(lproject, fake, launcher, monkeypatch):
+    """Workflow T§11.3, §11.6, F§15 test 19: the `question` label removed while the holder waits: noted in `task` and
+    the agent prompted to hand off; its `handoff` posts the summary and sends the card to `Analysis` as a task."""
+    from kankan.v2 import messages
+    from tests.v2.launcher_fakes import run_steps
+    project = lproject
+    card, agent = held_question(project, fake, launcher, monkeypatch)
+    answered_and_waiting(launcher, agent)
+    fake.user_label(card["id"], project.cfg.labels["question"], add=False)
+    run_steps(launcher, 6)
+    assert launcher.tmux.pastes[-1] == messages.QA_LABEL_REMOVED_PROMPT and launcher.state == "working"
+    data = agent.ok("task")
+    assert data["question_label_removed"] is True
+    result = agent.ok("handoff", "--turn", data["turn"], "Implement X as discussed.")
+    assert result["stage"] == "analysis"
+    run_steps(launcher, 2)
+    assert launcher.state == "closing" and launcher.task is None
+    record = record_of(project, card["id"])
+    assert (record.kind, record.stage, record.holder, record.conversation) == ("task", "analysis", None, None)
+    assert fake.card_list(card["id"]) == project.cfg.lists["analysis"]
+    assert [c for c in fake.card_comments(card["id"]) if c.startswith("Implement X as discussed.")]
+
+
+def test_label_removed_while_working_is_noted_without_a_prompt(lproject, fake, launcher, monkeypatch):
+    from tests.v2.launcher_fakes import run_steps
+    project = lproject
+    card, agent = held_question(project, fake, launcher, monkeypatch)
+    pastes = len(launcher.tmux.pastes)
+    fake.user_label(card["id"], project.cfg.labels["question"], add=False)
+    run_steps(launcher, 6)
+    assert len(launcher.tmux.pastes) == pastes and launcher.state == "working"
+    assert agent.ok("task")["question_label_removed"] is True
+
+
+def test_label_removed_unheld_dispatcher_moves_without_summary(project, fake):
+    """Workflow T§11.6, F§15 test 19 (its unheld part): the dispatcher moves an unheld question card whose `question`
+    label was removed to `Analysis` with its comment, without summary; `Question done` removed, the record a task and
+    the conversation ended."""
+    from kankan.boardreader import LIVE
+    from kankan.v2 import checklists, dispatcher, messages
+    from kankan.v2.cards import Record
+    from tests.v2.agent_helpers import write_record
+    card = fake.add_card(project.cfg.lists["impl"], "Why?")
+    with_question_done(project, card)
+    conversation = "0123456789abcdef"
+    write_record(project, card["id"], Record(card=card["id"], short=card["shortLink"], stage="impl", kind="question",
+                                             conversation=conversation))
+    qa.write_turn(project.paths, conversation, {"token": "a" * 16})
+
+    class Starts(list):
+        def __call__(self, project, name):
+            return True
+    report = dispatcher.cycle(project, start=Starts())
+    assert (card["id"], "question_label_removed:analysis") in report.unheld
+    assert fake.card_list(card["id"]) == project.cfg.lists["analysis"]
+    comments = fake.card_comments(card["id"])
+    assert any(c.startswith(messages.QUESTION_LABEL_REMOVED) for c in comments)
+    assert not any("`kankan:qh-" in c for c in comments)
+    record = record_of(project, card["id"])
+    assert (record.kind, record.conversation, record.handoff) == ("task", None, None)
+    assert checklists.find(project.board.card(card["id"], LIVE), checklists.USER_COMMANDS,
+                           checklists.QUESTION_DONE) is None
+    assert qa.conversations(project.paths) == []
+
+
+def test_new_input_while_waiting_starts_the_next_turn(lproject, fake, launcher, monkeypatch):
+    """Workflow T§11.3: a board member's comment while the holder waits starts the next turn with the short prompt,
+    confirmed, then "forwarded to the agent" (op-id ``fwd-<conversation>-<turn>``); a comment while the agent works
+    waits for the turn's end; the commit check runs when the agent's turn ends."""
+    from kankan.v2 import messages
+    from tests.v2.launcher_fakes import run_steps
+    project = lproject
+    card, agent = held_question(project, fake, launcher, monkeypatch)
+    first_turn = agent.ok("task")["turn"]
+    early = fake.user_comment(card["id"], "also Y?")["id"]  # while working: no new turn yet
+    run_steps(launcher, 6)
+    assert agent.ok("task")["turn"] == first_turn
+    answered_and_waiting(launcher, agent)
+    run_steps(launcher, 6)
+    assert launcher.tmux.pastes[-1] == messages.QA_TURN_PROMPT and launcher.state == "working"
+    data = agent.ok("task")
+    assert data["turn"] != first_turn
+    assert [c["id"] for c in data["comments"] if c.get("new")] == [early]
+    conversation = launcher.task["conversation"]
+    assert any(c.endswith(f"`kankan:fwd-{conversation}-{data['turn']}`") and c.startswith(messages.FORWARDED)
+               for c in fake.card_comments(card["id"]))
+    agent.commit("stray.txt", "x\n")
+    launcher.tmux.show("ready")
+    run_steps(launcher, 2)
+    assert project.cfg.labels["error"] in fake.state["cards"][card["id"]]["idLabels"]
+    assert any(c.startswith(messages.QA_COMMITTED.format(instance=launcher.instance))
+               for c in fake.card_comments(card["id"]))
+
+
+def test_make_task_signal_keeps_the_launcher_working_in_the_same_conversation(lproject, fake, launcher, monkeypatch):
+    from tests.v2.launcher_fakes import run_steps
+    project = lproject
+    card, agent = held_question(project, fake, launcher, monkeypatch)
+    pastes = len(launcher.tmux.pastes)
+    agent.ok("make-task", "--turn", agent.ok("task")["turn"])
+    run_steps(launcher, 3)
+    assert launcher.state == "working" and launcher.task["kind"] == "task"
+    assert launcher.task["branch"] == record_of(project, card["id"]).branch
+    assert len(launcher.tmux.pastes) == pastes  # no new conversation, no prompt
+
+
+def restarted(project, old):
+    """A new launcher of the same instance (a restart): it occupies the instance again and resumes its card."""
+    from tests.v2.launcher_fakes import FakeTmux
+    from kankan.v2 import instances
+    from kankan.v2.launcher import Launcher
+    instances.release(project, old.lease)
+    old.lease = None
+    new = Launcher(project, FakeTmux(), old.instance)
+    new.lease = instances.occupy(project, old.instance)
+    new.pane, new.session, new.settled = "%1", f"kk-{old.instance}", True
+    new.resume_held()
+    return new
+
+
+def test_restart_completes_the_journal_and_waits_or_prompts(lproject, fake, launcher, monkeypatch):
+    """Workflow T§11.7: a restarted launcher completes an answer left in its journal and waits without prompting the
+    agent when the latest answer covers every input; with an uncovered input it starts a new turn with the task
+    prompt."""
+    from kankan import faults
+    from kankan.v2 import instances
+    project = lproject
+    card, agent = held_question(project, fake, launcher, monkeypatch)
+    token = agent.ok("task")["turn"]
+    monkeypatch.setenv("KANKAN_FAULT", "v2_qa_after_part")
+    long = (("word " * 199 + "word") + "\n\n") * 40
+    from kankan.v2 import qa_answer
+    holding = qa_answer.Holding(project, launcher.lease, agent.state().task)
+    with pytest.raises(faults.SimulatedCrash):
+        qa_answer.run(holding, token, long, "answer")
+    monkeypatch.delenv("KANKAN_FAULT")
+    new = restarted(project, launcher)
+    try:
+        assert new.resume_state == "waiting_human" and new.writes == []
+        parts = [c for c in fake.card_comments(card["id"]) if "`kankan:qa-" in c]
+        assert [c.split("\n", 1)[0] for c in parts] == ["1/3", "2/3", "3/3"]
+        later = fake.user_comment(card["id"], "and Z?")["id"]
+        again = restarted(project, new)
+        new = again
+        assert again.resume_state == "working"
+        assert [w.text for w in again.writes] == [activation.task_prompt("impl")]
+        turn = qa.read_turn(project.paths, again.task["conversation"])
+        assert turn["inputs"]["comments"] == [later] and turn["token"] != token
+    finally:
+        if new.lease is not None:
+            instances.release(project, new.lease)
+            new.lease = None
