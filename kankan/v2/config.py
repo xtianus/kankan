@@ -216,11 +216,17 @@ def check_registry(cfg: Config, desc: str) -> None:
 def load_credentials(cfg: Optional[Config]) -> Tuple[str, str]:
     """The Trello credentials (operations technical §2.2): the environment, then the ``.properties`` file given to
     ``init``, then ``~/.config/kankan/credentials``. ``config_error`` when no complete pair is found."""
+    return credentials_from(cfg.credentials_path if cfg else None, cfg.credentials_keys if cfg else None)
+
+
+def credentials_from(path: Optional[str], keys: Optional[Tuple[str, str]]) -> Tuple[str, str]:
+    """``load_credentials`` from the ``credentials_path`` and ``credentials_keys`` of a configuration (``destroy``
+    passes those of a version-1 ``config.json``)."""
     key, token = os.environ.get("KANKAN_TRELLO_KEY"), os.environ.get("KANKAN_TRELLO_TOKEN")
     if key and token:
         return key, token
-    key_name, token_name = (cfg.credentials_keys if cfg else None) or DEFAULT_CREDENTIALS_KEYS
-    sources = [Path(cfg.credentials_path)] if cfg and cfg.credentials_path else []
+    key_name, token_name = keys or DEFAULT_CREDENTIALS_KEYS
+    sources = [Path(path)] if path else []
     sources.append(user_credentials_path())
     for source in sources:
         if source.exists():

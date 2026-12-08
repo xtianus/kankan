@@ -442,9 +442,16 @@ def running(paths: Paths, instance: str) -> List[str]:
     start time, the same boot ID and the same start time.
     """
     parse_name(instance)
+    return running_files(_lock_path(paths, instance), proc_path(paths, instance))
+
+
+def running_files(lock: Path, record: Path, names: Tuple[str, ...] = ("supervisor", "launcher", "agent")) -> List[str]:
+    """``running`` for any flock ``lock`` and process record ``record`` (an instance's, the dispatcher's with ``names``
+    ``("supervisor", "dispatcher")``, a version-1 seat's): ``names`` are the record's process entries, besides its
+    ``unavailable`` list. Creates no file and takes no project lock."""
     reasons: List[str] = []
     try:
-        fd = os.open(_lock_path(paths, instance), os.O_RDWR | os.O_CLOEXEC)
+        fd = os.open(lock, os.O_RDWR | os.O_CLOEXEC)
     except FileNotFoundError:
         fd = -1
     except OSError:
@@ -462,7 +469,7 @@ def running(paths: Paths, instance: str) -> List[str]:
         finally:
             os.close(fd)
     try:
-        proc = read_json(proc_path(paths, instance), _ABSENT)
+        proc = read_json(record, _ABSENT)
     except (ValueError, OSError):
         proc = None
     if proc is _ABSENT:
@@ -470,7 +477,7 @@ def running(paths: Paths, instance: str) -> List[str]:
     elif not isinstance(proc, dict):
         reasons.append(RUNNING_RECORD_UNREADABLE)
     elif proc.get("boot_id") == procutil.boot_id():
-        entries: List[Any] = [proc.get(name) for name in ("supervisor", "launcher", "agent")]
+        entries: List[Any] = [proc.get(name) for name in names]
         unavailable = proc.get("unavailable")
         entries += unavailable if isinstance(unavailable, list) else []
         for entry in entries:

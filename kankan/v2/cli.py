@@ -420,6 +420,39 @@ def _cmd_status(args: argparse.Namespace) -> CommandResult:
 COMMANDS["status"] = _cmd_status
 
 
+def _cmd_destroy(args: argparse.Namespace) -> CommandResult:
+    """``kankan destroy [--confirm <phrase>]...`` (operations F§7, T§7): exempt from the board version check, it
+    never opens the project (a version-1 clone, an unbound one or a broken configuration is destroyed too). Without a
+    terminal every phrase must be given with ``--confirm``; the phrase asked for is never the board name."""
+    from kankan.tmux import Tmux
+    from kankan.v2 import destroy
+    ctx = destroy.Ctx.open(os.getcwd())
+
+    def ask(prompt: str) -> str | None:
+        if not sys.stdin.isatty():
+            phrases = {
+                messages.DESTROY_ASK_DISCARD.format(phrase=destroy.DISCARD_PHRASE): destroy.DISCARD_PHRASE,
+                messages.DESTROY_ASK_LOCAL.format(phrase=destroy.LOCAL_PHRASE): destroy.LOCAL_PHRASE,
+                messages.DESTROY_ASK_BOARD: messages.DESTROY_QUESTION_BOARD,
+            }
+            raise KankanError(Status.USAGE_ERROR, messages.DESTROY_NEEDS_TERMINAL.format(phrase=phrases[prompt]))
+        print(prompt, end="", file=sys.stderr, flush=True)
+        try:
+            return input()
+        except (KeyboardInterrupt, EOFError):
+            print(file=sys.stderr)
+            return None
+
+    def say(text: str) -> None:
+        print(text, file=sys.stderr, flush=True)
+
+    report = destroy.destroy(ctx, tmux=Tmux(), ask=ask, say=say, confirm=args.confirm)
+    return report, destroy.report_text(report)
+
+
+COMMANDS["destroy"] = _cmd_destroy
+
+
 def _cmd_doctor(args: argparse.Namespace) -> CommandResult:
     """``kankan doctor [--no-fix] [--offline]`` (operations technical §4): exempt from the board-version refusal (a
     clone of another version is told what to run); ``needs_action`` when a manual step remains."""
@@ -703,7 +736,13 @@ def main(argv: list[str]) -> int:
         if removed is not None:
             raise KankanError(Status.USAGE_ERROR, removed)
         parser = build_parser()
-        args = parser.parse_args(argv)
+        try:
+            args = parser.parse_args(argv)
+        except KankanError as err:
+            if "destroy" in argv and err.status == Status.USAGE_ERROR:
+                # argparse would echo the arguments, and an unquoted --confirm phrase holds the board name
+                raise KankanError(Status.USAGE_ERROR, messages.DESTROY_USAGE) from None
+            raise
         if args.command is None:
             if not as_json:
                 parser.print_help()
