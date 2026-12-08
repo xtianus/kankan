@@ -61,9 +61,9 @@ class Command:
     kinds: tuple[str, ...]
 
 
-# The commands this module implements. The integration commands (``sync``, ``verify``, ``integrate``,
-# ``tests-failed``, ``done`` in integration), the question cards' (``answer``, ``handoff``, ``make-task``) and
-# ``teamreview`` are added by the modules that implement them.
+# The commands this module implements (the question cards' ``answer``, ``handoff`` and ``make-task`` through
+# ``qa_answer``, workflow T§11). The integration commands (``sync``, ``verify``, ``integrate``, ``tests-failed``,
+# ``done`` in integration) and ``teamreview`` are added by the modules that implement them.
 COMMANDS: tuple[Command, ...] = (
     Command("task", PHASES, KINDS),
     Command("note", PHASES, KINDS),
@@ -79,6 +79,9 @@ COMMANDS: tuple[Command, ...] = (
     Command("done", ("analysis", "impl", "review"), TASK_KINDS),
     Command("done --skip-review", ("impl",), ("merge_request",)),
     Command("changes", ("review",), TASK_KINDS),
+    Command("answer", ("impl",), ("question",)),
+    Command("handoff", ("impl",), ("question",)),
+    Command("make-task", ("impl",), ("question",)),
 )
 BY_NAME: dict[str, Command] = {command.name: command for command in COMMANDS}
 NAMES = frozenset(command.name.split()[0] for command in COMMANDS)  # the words the command line registers
@@ -969,6 +972,39 @@ def done_form(spec: Optional[str], technical: Optional[str], plan: Optional[str]
     return name
 
 
+# ---------------------------------------------------------------------- question cards (workflow technical §11)
+
+def _holding(ctx: AgentContext) -> Any:
+    from kankan.v2 import qa_answer
+    return qa_answer.Holding(ctx.project, ctx.lease, dict(ctx.task))
+
+
+def answer(ctx: AgentContext, turn: str, text: str) -> dict[str, Any]:
+    """``kankan answer --turn <t>``: the answer posted (split into parts when long, each part once across crashes,
+    the last ending with the cache note); the instance waits for the user (signal ``waiting``)."""
+    from kankan.v2 import qa_answer
+    record_activity(ctx, turn)
+    return qa_answer.run(_holding(ctx), turn, text, "answer")
+
+
+def handoff(ctx: AgentContext, turn: str, text: str) -> dict[str, Any]:
+    """``kankan handoff --turn <t>``: the summary posted like an answer, then the card handed over as a task to the
+    top of `Normalization` or the bottom of `Analysis`, the instance released (signal ``done``)."""
+    from kankan.v2 import qa_answer
+    record_activity(ctx, turn)
+    return qa_answer.run(_holding(ctx), turn, text, "handoff")
+
+
+def make_task(ctx: AgentContext, turn: str) -> dict[str, Any]:
+    """``kankan make-task --turn <t>``: the question becomes a task of this instance on its card branch, in the same
+    agent conversation (signal ``continue``)."""
+    from kankan.v2 import qa_answer
+    record_activity(ctx, turn)
+    data = qa_answer.make_task(_holding(ctx), turn)
+    signal(ctx, "continue")
+    return data
+
+
 # ---------------------------------------------------------------------- the task (skills technical §6)
 
 def task(ctx: AgentContext) -> dict[str, Any]:
@@ -1212,6 +1248,12 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
         "_policy": found_policy,
     }
     if is_question:
+        from kankan.v2 import qa
+        fresh_inputs = qa.new_flags(project, record.conversation)
+        for entry in comments:
+            entry["new"] = entry["id"] in fresh_inputs.comments
+        for entry in inputs:
+            entry["new"] = entry.get("id") in fresh_inputs.attachments
         data.update(turn=current.get("turn"), integration=current.get("integration"),
                     question_label_removed=bool(current.get("question_label_removed")))
     return data
@@ -1240,6 +1282,6 @@ def task_text(data: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["COMMANDS", "AgentContext", "Command", "changes", "check_code", "check_code_first", "context", "done",
-           "done_form", "fail", "integration_context", "note", "question", "require", "task", "task_data",
+__all__ = ["COMMANDS", "AgentContext", "Command", "answer", "changes", "check_code", "check_code_first", "context", "done",
+           "done_form", "fail", "handoff", "integration_context", "make_task", "note", "question", "require", "task", "task_data",
            "task_text", "thread", "yield_"]

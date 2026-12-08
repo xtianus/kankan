@@ -117,6 +117,13 @@ def _agent_parsers(sub: Any) -> None:
     done.add_argument("--skip-review", action="store_true")
     changes = sub.add_parser("changes", parents=[_common()], help=messages.CHANGES_HELP)
     changes.add_argument("--file", required=True, metavar="<path>")
+    for name, help_text in (("answer", messages.ANSWER_HELP), ("handoff", messages.HANDOFF_HELP)):
+        posting = sub.add_parser(name, parents=[_common()], help=help_text)
+        posting.add_argument("--turn", required=True, metavar="<turn>")
+        posting.add_argument("--file", metavar="<path>")
+        posting.add_argument("text", nargs="?")
+    sub.add_parser("make-task", parents=[_common()], help=messages.MAKE_TASK_HELP).add_argument(
+        "--turn", required=True, metavar="<turn>")
 
 
 # The keys of the arguments of ``kankan up`` that name a phase or the teammates (agents technical §7.1)
@@ -256,7 +263,8 @@ def _cmd_statusline(args: argparse.Namespace) -> CommandResult:
 
 # ---------------------------------------------------------------------- agent commands (skills technical §5)
 
-AGENT_COMMANDS = frozenset({"task", "note", "ask", "fail", "block", "yield", "question", "done", "changes"})
+AGENT_COMMANDS = frozenset({"task", "note", "ask", "fail", "block", "yield", "question", "done", "changes", "answer",
+                            "handoff", "make-task"})
 
 
 def _project_of(args: argparse.Namespace) -> Project | None:
@@ -330,9 +338,44 @@ def _cmd_changes(args: argparse.Namespace) -> CommandResult:
     return data, f"{data['report']} attached"
 
 
+def _posted_text(args: argparse.Namespace) -> str:
+    """The text of ``answer`` or ``handoff``: the argument or the file (``--file``), not both."""
+    if (args.text is None) == (args.file is None):
+        raise KankanError(Status.USAGE_ERROR, messages.QA_TEXT_ARGS)
+    if args.file is None:
+        return str(args.text)
+    try:
+        return Path(args.file).expanduser().read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as err:
+        reason = err.strerror if isinstance(err, OSError) and err.strerror else type(err).__name__
+        raise KankanError(Status.USAGE_ERROR, messages.QA_TEXT_FILE.format(path=args.file, reason=reason)) from err
+
+
+def _cmd_answer(args: argparse.Namespace) -> CommandResult:
+    from kankan.v2 import agentcmds
+    text = _posted_text(args)
+    ctx, _ = _agent("answer", args)
+    return agentcmds.answer(ctx, args.turn, text), "answer posted; wait for the user"
+
+
+def _cmd_handoff(args: argparse.Namespace) -> CommandResult:
+    from kankan.v2 import agentcmds
+    text = _posted_text(args)
+    ctx, _ = _agent("handoff", args)
+    return agentcmds.handoff(ctx, args.turn, text), "card handed over as a task"
+
+
+def _cmd_make_task(args: argparse.Namespace) -> CommandResult:
+    from kankan.v2 import agentcmds
+    ctx, _ = _agent("make-task", args)
+    data = agentcmds.make_task(ctx, args.turn)
+    return data, f"the card is now a task on branch {data['branch']}: produce the file, commit it, then `kankan done`"
+
+
 for _name, _handler in (("task", _cmd_task), ("note", _cmd_note), ("ask", _cmd_ask), ("fail", _cmd_fail),
                         ("block", _cmd_block), ("yield", _cmd_yield), ("question", _cmd_question),
-                        ("done", _cmd_done), ("changes", _cmd_changes)):
+                        ("done", _cmd_done), ("changes", _cmd_changes), ("answer", _cmd_answer),
+                        ("handoff", _cmd_handoff), ("make-task", _cmd_make_task)):
     COMMANDS[_name] = _handler
 
 COMMANDS["dispatcher"] = _cmd_dispatcher

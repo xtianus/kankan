@@ -396,15 +396,22 @@ def drop_orphan(project: Project, card_id: str, conversation: str) -> None:
 def card_conversation_lock(project: Project, card_id: str, conversation: str, timeout: float) -> Iterator[None]:
     """``conversation_lock`` for an operation on the conversation of ``card_id``. On release it deletes the directory
     when no record names the conversation any more: an end while the lock was held could not delete it
-    (``discard_conversation`` only tries the lock), and the operation may have re-created files in it."""
+    (``discard_conversation`` only tries the lock), and the operation may have re-created files in it. A crash (an
+    exception that is not an ``Exception``, as a killed process) leaves the directory and its journal as they are."""
     with conversation_lock(project.paths, conversation, timeout):
         try:
             yield
-        finally:
-            try:
-                drop_orphan(project, card_id, conversation)
-            except KankanError as err:  # never hides the operation's own outcome; reconcile reports a leftover
-                project.log("qa_drop_orphan_failed", card=card_id, conversation=conversation, error=err.message)
+        except Exception:
+            _drop_logged(project, card_id, conversation)
+            raise
+        _drop_logged(project, card_id, conversation)
+
+
+def _drop_logged(project: Project, card_id: str, conversation: str) -> None:
+    try:
+        drop_orphan(project, card_id, conversation)
+    except KankanError as err:  # never hides the operation's own outcome; reconcile reports a leftover
+        project.log("qa_drop_orphan_failed", card=card_id, conversation=conversation, error=err.message)
 
 
 def ended(task: dict[str, Any]) -> KankanError:

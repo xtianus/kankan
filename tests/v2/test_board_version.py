@@ -22,7 +22,8 @@ SCREEN = "SCREEN"  # replaced by the path of a saved screen file
 # every command the frame knows how to parse
 PARSED = ("init", "migrate", "up", "autostart", "stop", "start", "status", "doctor", "destroy", "adapter",
           "statusline", "skill", "dispatcher", "supervisor", "launcher",
-          "task", "note", "ask", "fail", "block", "yield", "question", "done", "changes")
+          "task", "note", "ask", "fail", "block", "yield", "question", "done", "changes", "answer", "handoff",
+          "make-task")
 
 # operations technical §1 and §3: what runs on a board of another version (the invocation is the evidence)
 EXEMPT = [
@@ -47,6 +48,8 @@ REFUSED = [
     # the agent commands (skills technical §5.1); run outside an agent, they skip the code check
     ["task"], ["note", "progress"], ["ask", "which?"], ["fail", "broken"], ["block", "conflict"], ["yield"],
     ["question"], ["done"], ["done", "--spec", "aispecs/a_spec_functional.md"], ["changes", "--file", "/tmp/r.md"],
+    ["answer", "--turn", "0123", "the answer"], ["handoff", "--turn", "0123", "--file", "/tmp/s.md"],
+    ["make-task", "--turn", "0123"],
 ]
 
 
