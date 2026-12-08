@@ -28,7 +28,7 @@ from kankan.tmux import Tmux
 from kankan.trello import Card, Snapshot
 from kankan.v2 import (alerts, boardsettings, build_cmd, cards, cardsections, cardsections_feedback, config,
                        controlcards, deps, dirtyworktree, dispatcherstate, ibranches, instances, instancestate, labels,
-                       login, messages, normalize, notify, prefix, tmux_names, unheld, workflow)
+                       login, messages, normalize, notify, prefix, teamreview, tmux_names, unheld, workflow)
 from kankan.v2.model_catalog import AgentType, offered_types, parse_type
 from kankan.v2.workflow import Context, InstanceView
 
@@ -879,17 +879,15 @@ def repair_teamreview_worktrees(project: Project) -> list[str]:
     """The `teamreview-<instance>` worktrees of no running instance removed (workflow T§3.1). Returns their names."""
     removed: list[str] = []
     root = project.paths.worktree_root
-    if root.is_dir():
-        for worktree in sorted(root.glob("teamreview-*")):
-            owner = worktree.name[len("teamreview-"):]  # `teamreview-<instance>` (workflow T§3.1)
-            if instances.NAME_RE.match(owner) and project.refs.read(instance_ref(owner)) is not None \
-                    and instances.liveness(project, owner) not in ("free", "dead"):
-                continue
-            gitutil.run(project.paths.repo, ["worktree", "remove", "--force", str(worktree)], check=False)
-            if worktree.exists():
-                shutil.rmtree(worktree, ignore_errors=True)
+    for worktree in sorted(root.glob(teamreview.PREFIX + "*")):
+        owner = worktree.name.removeprefix(teamreview.PREFIX)
+        if not instances.NAME_RE.fullmatch(owner):
+            continue
+        if project.refs.read(instance_ref(owner)) is not None and instances.liveness(project, owner) not in (
+                "free", "dead"):
+            continue
+        if teamreview.remove_snapshot(project, owner):
             removed.append(worktree.name)
-        gitutil.run(project.paths.repo, ["worktree", "prune"], check=False)
     return removed
 
 
@@ -1007,6 +1005,9 @@ def remove_instance(project: Project, actor: cards.DispatcherActor, name: str, t
         value = removable()
         if value is None:
             return False
+        snapshot = project.paths.worktree_root / (teamreview.PREFIX + name)
+        if snapshot.exists():
+            teamreview.remove_snapshot(project, name)
         if not project.refs.transaction([Verify(dispatcher_ref(), actor.ref_oid), Delete(instance_ref(name), value.oid)]):
             project.log("instance_removal_failed", instance=name, reason="lease_or_ref_changed")
             return False

@@ -715,7 +715,8 @@ def _worktrees(ctx: Ctx, seat_names: List[str]) -> Tuple[List[Worktree], List[Pa
         if index == 0 or not isinstance(path, str) or not path.startswith(root + os.sep):
             continue  # the main worktree, and worktrees outside the root, are never reported
         parent, name = os.path.split(path)
-        if parent != root or not _target_name(name, seat_names) or os.path.islink(path) or path not in admin:
+        if parent != root or not _target_name(name, seat_names) or os.path.islink(path) or path not in admin \
+                or (name.startswith("teamreview-") and not entry.get("detached")):
             kept.add(path)
         elif not os.path.lexists(path):
             targets.append(_inspect_missing(path, admin[path], repo))

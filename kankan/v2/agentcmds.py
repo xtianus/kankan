@@ -85,6 +85,7 @@ COMMANDS: tuple[Command, ...] = (
     Command("answer", ("impl",), ("question",)),
     Command("handoff", ("impl",), ("question",)),
     Command("make-task", ("impl",), ("question",)),
+    Command("teamreview", ("analysis", "impl"), TASK_KINDS),
     Command("sync", ("integration",), TASK_KINDS, also=(("impl", "merge_request"),)),
     Command("verify", ("integration",), TASK_KINDS),
     Command("integrate", ("integration",), TASK_KINDS),
@@ -1150,8 +1151,8 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
     workflow: dict[str, Any] = {
         "tests": "none" if found_policy == "docs_only" else found_policy,
         "verify": found_policy == "full" and bool(str(settings.get("test_command") or "").strip()),
-        "teamreview": phase in ("analysis", "impl") and not options.get(
-            f"skip teamreview in {messages.PHASE_NAMES[phase]}", False),
+        "teamreview": phase in ("analysis", "impl") and not is_question and not options.get(
+            messages.TEAMREVIEW_SKIP_OPTION.format(phase=messages.PHASE_NAMES[phase]), False),
     }
     step: Optional[str] = None
     progress = analysis.Progress.from_dict(record.analysis)

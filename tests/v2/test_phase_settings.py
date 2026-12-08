@@ -318,6 +318,15 @@ def test_card_invalid_from_creation_leaves_the_seeds(project, fake_trello):
     assert effective_name(project, "impl", "codex") == ("codex-gpt61sol-high", "card invalid: seed")
 
 
+def test_invalid_teamreview_card_reports_seed_origin(project, fake_trello):
+    up(project, teamreview=["codex-gpt61sol-high"])
+    team = card(project, fake_trello, TEAM)["id"]
+    tick(fake_trello, team, "codex", "codex-gpt61sol-medium")
+    judge(project, fake_trello)
+    assert has_error(project, fake_trello, team)
+    assert "teamreview: codex `codex-gpt61sol-high` (card invalid: seed)" in boardsettings.effective_lines(project)
+
+
 def test_deleted_card_keeps_its_value_and_is_recreated_with_it(project, fake_trello):
     up(project)
     judge(project, fake_trello)

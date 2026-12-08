@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import dataclasses
 import os
-import shutil
 import signal
 import subprocess
 import time
@@ -33,7 +32,7 @@ from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
 from kankan.tmux import Tmux
 from kankan.v2 import (activation, alerts, boardsettings, cards, dirtyworktree, dispatcher, instances, labels, login,
-                       messages, prefix, promptcache, screenwatch, tmux_names)
+                       messages, prefix, promptcache, screenwatch, teamreview, tmux_names)
 from kankan.v2.adapters import Adapter, Classification, classify, clean, expiring, harness_excerpt, \
     load_adapter, parse_resume, start_command, tail
 from kankan.v2.instancestate import DeliveryState, InstanceState, StatusLast, Store, load_state, update_state
@@ -1616,15 +1615,9 @@ class Launcher:
         self.set_state(state)
 
     def remove_teamreview(self) -> None:
-        path = self.project.paths.worktree_root / f"teamreview-{self.instance}"
-        if not path.exists():
-            return
-        from kankan import gitutil
-        proc = gitutil.run(self.project.paths.repo, ["worktree", "remove", "--force", str(path)], check=False)
-        if proc.returncode != 0:
-            shutil.rmtree(path, ignore_errors=True)
-            gitutil.run(self.project.paths.repo, ["worktree", "prune"], check=False)
-        self.log("teamreview_removed", path=str(path))
+        path = self.project.paths.worktree_root / (teamreview.PREFIX + self.instance)
+        if path.exists() and teamreview.remove_snapshot(self.project, self.instance):
+            self.log("teamreview_removed", path=str(path))
 
 
 def main(instance: str, cwd: Optional[str] = None) -> int:

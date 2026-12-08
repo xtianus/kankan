@@ -363,9 +363,11 @@ def effective_lines(project: Project) -> list[str]:
             except KankanError as err:
                 lines.append(err.message)
     spec = specs(project, state, adapters)[TEAMREVIEW]
-    stored = state.settings.get(TEAMREVIEW, {}).get("value", {})
+    record = state.settings.get(TEAMREVIEW, {})
+    stored = record.get("value", {})
+    seed_origin: Origin = "card invalid: seed" if record.get("invalid") and record.get("card_id") else "seed"
     for harness, name in boardconfig.in_force(state, spec).items():
-        origin = "card" if harness in stored else "seed"
+        origin = "card" if harness in stored else seed_origin
         template = messages.SETTINGS_EFFECTIVE if name else messages.SETTINGS_EFFECTIVE_NONE
         lines.append(template.format(phase=TEAMREVIEW, harness=harness, type=name, origin=origin))
     return lines

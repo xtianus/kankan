@@ -86,9 +86,9 @@ Every command prints the envelope with `--json` and exits with the code of its s
 | 10 | `no_work` | there is no task: stop |
 | 11 | `already_claimed` | someone else took it: stop |
 | 12 | `ineligible` | the card is no longer yours: stop |
-| 13 | `main_moved` | the integration branch moved: repeat `kankan sync`, the tests, `kankan verify` and `kankan integrate` |
+| 13 | `main_moved` | the integration branch moved. Repeat `kankan sync`, the applicable tests and verification, and `kankan integrate` |
 | 14 | `needs_action` | a check failed that you can fix: do what the message says, then retry |
-| 15 | `on_hold` | the card has `HOLD`: commit the work in progress and run `kankan yield --json` |
+| 15 | `on_hold` | the card has `HOLD`. Commit the work in progress and run `kankan yield --json`. On a question card, yield without committing |
 | 20 | `network_error` | temporary: wait a minute and retry |
 | 21 | `trello_error` | unexpected answer of Trello: retry once, then `kankan fail` |
 | 30 | `needs_reconciliation` | ambiguous state: **stop** and report the message |

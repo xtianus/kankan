@@ -324,6 +324,9 @@ def test_exited_instance_kept_while_its_supervisor_or_session_runs(project, fake
     from kankan.refstore import instance_ref
     from kankan.v2 import instances
     instances.create(project, "impl-claude-1", CLAUDE)
+    snapshot = project.paths.worktree_root / "teamreview-impl-claude-1"
+    gitutil.run(project.paths.repo, ["worktree", "add", "--detach", str(snapshot), "kankan-agents"])
+    (snapshot / "review-output").touch()
     monkeypatch.setattr(instances, "supervisor_running", lambda project, name: True)
     actor = dispatcher.occupy_lease(project)
     assert not dispatcher.remove_instance(project, actor, "impl-claude-1")
@@ -331,8 +334,10 @@ def test_exited_instance_kept_while_its_supervisor_or_session_runs(project, fake
     monkeypatch.setattr(dispatcher, "session_running", lambda project, name, tmux: True)
     assert not dispatcher.remove_instance(project, actor, "impl-claude-1", tmux=object())
     assert project.refs.read(instance_ref("impl-claude-1")) is not None
+    assert snapshot.is_dir()
     assert dispatcher.remove_instance(project, actor, "impl-claude-1")
     assert project.refs.read(instance_ref("impl-claude-1")) is None
+    assert not snapshot.exists()
 
 
 def test_question_label_removed_goes_to_analysis_when_normalization_list_closed(project, fake):
