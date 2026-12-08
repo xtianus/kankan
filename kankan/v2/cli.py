@@ -402,6 +402,35 @@ def _cmd_purge_remote(args: argparse.Namespace) -> CommandResult:
 COMMANDS["purge-remote"] = _cmd_purge_remote
 
 
+def _cmd_status(args: argparse.Namespace) -> CommandResult:
+    """``kankan status [--verbose]`` (operations technical §9.1): exempt from the board-version refusal, so a clone
+    still configured by version 1 is told to run ``kankan migrate``."""
+    from kankan.v2 import diag
+    from kankan.v2.config import BoardVersionError, discover
+    try:
+        project = Project.open(os.getcwd())
+    except BoardVersionError as err:
+        return diag.status_v1(discover(os.getcwd()), err)
+    data = diag.status(project, verbose=args.verbose)
+    return data, diag.status_text(data)
+
+
+COMMANDS["status"] = _cmd_status
+
+
+def _cmd_adapter(args: argparse.Namespace) -> CommandResult:
+    """``kankan adapter check <instance>|<file> [--harness <harness>]`` (agents technical §2.4): a saved screen is
+    classified offline, without any binding (operations technical §1)."""
+    from kankan.v2 import diag
+    if is_saved_screen(args.target):
+        return diag.adapter_check(args.target, args.harness, _project_paths(), saved=True)
+    project = _user_project(args)
+    return diag.adapter_check(args.target, args.harness, project.paths, saved=False, project=project)
+
+
+COMMANDS["adapter"] = _cmd_adapter
+
+
 def _user_project(args: argparse.Namespace) -> Project:
     found = getattr(args, "project", None)
     return found if isinstance(found, Project) else Project.open(os.getcwd())
