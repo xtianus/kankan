@@ -637,6 +637,28 @@ MAIN_MOVED_LIMIT = ("kankan: `{branch}` kept moving during the integration ({cou
                     "look.")
 PUSH_FAILED = "kankan: the integration is done locally but `git push origin {branch}` failed: {error}"
 DONE_NOT_INTEGRATED = "the card is not integrated yet: run `kankan integrate --tested <hash>` first"
+ACTIVATION_MR_TARGET = "the merge request targets `{target}`, but the card's labels now name `{base}`"
+MR_SOURCE_INVALID = "{source!r} is not a branch name"
+MR_SOURCE_CARD = "`{source}` is a card branch: a merge request takes one of your branches or an integration branch"
+MR_SAME = "`{source}` cannot be merged into itself"
+MR_SOURCE_DEFAULT = ("`{source}` is the default integration branch: name the source, or use `--into <branch>` to bring "
+                     "it into an `integration:` branch")
+MR_CHAIN = ("`{source}` is an `integration:` branch: its target is always `{default}` (`kankan merge-request {source}`), "
+            "never another `integration:` branch")
+MR_TARGET_INVALID = "`{target}` cannot be an `integration:` branch (invalid or reserved name)"
+MR_TARGET_NOT_OWNED = ("`{target}` is a branch kankan did not create; bring its work into a new branch with "
+                       "`kankan merge-request {target} --into <new-branch>`")
+MR_FETCH_FAILED = "cannot fetch `{source}` from origin: {error}"
+MR_SOURCE_MISSING = "the branch `{source}` exists neither locally nor on origin"
+MR_NOTHING = "nothing to merge: `{target}` already contains `{source}`"
+MR_TITLE = "Merge branch {source} into {target}"
+MR_DESC = ("Merge request created by `kankan merge-request`: merge exactly commit `{commit}` (branch `{source}` when "
+           "the request was made) into the card branch with `git merge --no-ff {commit}`, resolving conflicts keeping "
+           "the intent of both sides. Do not fetch: the commit is already in the repository.\n\n"
+           "When there is nothing new to merge, make an empty commit: `git commit --allow-empty -m \"Nothing new to "
+           "merge from {source} ({short_commit})\"`.\n\n{line}")
+MR_CREATED = "merge request card {short} created: {url}"
+MERGE_REQUEST_HELP = "ask the agents to merge a snapshot of a branch into an integration branch"
 RESOLVE_HELP = ("Card {short} is blocked in {path}.\nFiles still in conflict:\n{files}\n"
                 "Steps: edit the files, `git add` them, `git commit`, then run `kankan resolve {short} --done` in the "
                 "project clone.")

@@ -199,21 +199,25 @@ def prepare(project: Project, lease: Lease, card: Card, record: Record, worktree
     changes: dict[str, Any] = {}
     branch = record.branch
     if branch is None:
-        if record.kind == "merge_request":
-            return changes  # its target and source are prepared by its own commands (workflow T§10)
         found = worktrees.find_branches(project.paths.repo, card.short)
         if len(found) > 1:
             return Failure("branches", messages.ACTIVATION_BRANCHES.format(branches=", ".join(found)))
         dirty = _dirty_elsewhere(worktree, found[0] if found else None, messages.ACTIVATION_WORKTREE_DIRTY)
         if dirty is not None:
             return dirty  # before the branch is created (workflow T§17, §19.3)
-        label, _ = ibranches.label_branch(label_names, record, default=cfg.integration_branch, user=cfg.user_branch,
-                                          store=project.refs)
-        _integration_branch(project, lease, label)
+        label, problems = ibranches.label_branch(label_names, record, default=cfg.integration_branch,
+                                                 user=cfg.user_branch, store=project.refs)
         base = label or cfg.integration_branch
+        if record.kind == "merge_request" and (problems or base != record.integration_branch):
+            # workflow T§14 step 4: the target recorded at creation; a label changed since is `Error` by the label
+            # rule (T§15.3), never a merge into another branch
+            return Failure("integration_label", "; ".join(problems) or messages.ACTIVATION_MR_TARGET.format(
+                target=record.integration_branch, base=base))
+        _integration_branch(project, lease, label)  # a merge request's target created or reopened (T§15.4)
         branch = worktrees.prepare_branch(project.paths.repo, card.short, base)
-        changes.update(branch=branch, integration_branch=base,
-                       label_snapshot=sorted(ibranches.integration_labels(label_names)))
+        changes.update(branch=branch, integration_branch=base)
+        if record.kind != "merge_request":  # a merge request keeps the snapshot recorded at its creation
+            changes.update(label_snapshot=sorted(ibranches.integration_labels(label_names)))
     elif gitutil.rev(project.paths.repo, f"refs/heads/{branch}") is None:
         return Failure("branch_missing", messages.ACTIVATION_BRANCH_MISSING.format(branch=branch))
     else:

@@ -7,6 +7,7 @@ worktree, a fetch or a wait for an agent."""
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import signal
@@ -628,3 +629,150 @@ def delete_card_branch(project: Project, branch: Optional[str], base: Optional[s
         return
     proc = gitutil.run(repo, ["update-ref", "-d", f"refs/heads/{branch}", tip], check=False)
     project.log("card_branch_deleted" if proc.returncode == 0 else "card_branch_kept", branch=branch)
+
+
+# ---------------------------------------------------------------------- merge requests (workflow T§14)
+
+INTEGRATION_LABEL_COLOR = "purple"  # workflow F§4.2: every `integration:` label kankan creates has this colour
+
+
+def _usage(text: str, **fields: Any) -> NoReturn:
+    raise KankanError(Status.USAGE_ERROR, text.format(**fields))
+
+
+def _validate(project: Project, source: str, into: Optional[str]) -> str:
+    """Step 1: the source and the target named; returns the target."""
+    cfg, repo = project.cfg, project.paths.repo
+    default = cfg.integration_branch
+    target = into or default
+    if source.startswith("-") or gitutil.run(repo, ["check-ref-format", "--branch", source], check=False).returncode:
+        _usage(messages.MR_SOURCE_INVALID, source=source)
+    if worktrees.CARD_BRANCH.match(source):
+        _usage(messages.MR_SOURCE_CARD, source=source)
+    if into is None and source == default:
+        _usage(messages.MR_SOURCE_DEFAULT, source=source)
+    if source == target:
+        _usage(messages.MR_SAME, source=source)
+    if into is None:
+        return target
+    owned = ibranches.owned(project.refs)
+    if source in owned:
+        _usage(messages.MR_CHAIN, source=source, target=target, default=default)
+    if gitutil.run(repo, ["check-ref-format", "--branch", target], check=False).returncode \
+            or worktrees.reserved_branch(target, default=default, user=cfg.user_branch):
+        _usage(messages.MR_TARGET_INVALID, target=target)
+    if gitutil.rev(repo, f"refs/heads/{target}") is not None and target not in owned:
+        _usage(messages.MR_TARGET_NOT_OWNED, target=target)
+    return target
+
+
+def _source_commit(project: Project, source: str, remote: bool) -> str:
+    """Step 2: the local branch, or the one on `origin` (fetched into its remote-tracking ref only) with ``remote`` or
+    when there is no local branch."""
+    repo = project.paths.repo
+    sha = None if remote else gitutil.rev(repo, f"refs/heads/{source}")
+    if sha is None:
+        if "origin" in gitutil.out(repo, ["remote"], check=False).split():
+            proc = gitutil.run(repo, ["fetch", "-q", "origin", f"+refs/heads/{source}:refs/remotes/origin/{source}"],
+                               check=False, timeout=120)
+            if proc.returncode != 0:
+                raise KankanError(Status.NETWORK_ERROR, messages.MR_FETCH_FAILED.format(
+                    source=source, error=proc.stderr.strip()[-300:]))
+        sha = gitutil.rev(repo, f"refs/remotes/origin/{source}")
+    if sha is None:
+        _usage(messages.MR_SOURCE_MISSING, source=source)
+    return gitutil.out(repo, ["rev-parse", f"{sha}^{{commit}}"])
+
+
+def merge_request_line(source: str, commit: str, target: str, bottom: bool) -> str:
+    return f"kankan-merge-request: {source} {commit} {target} {'bottom' if bottom else 'top'}"
+
+
+def _find_request(project: Project, source: str, commit: str, target: str) -> Optional[Card]:
+    """A card of an earlier run of this request: open, with the machine line of this source, commit and target."""
+    prefix_line = f"kankan-merge-request: {source} {commit} {target} "
+    for card in project.board.snapshot(LIVE).cards.values():
+        if not card.closed and any(line.startswith(prefix_line) for line in card.desc.splitlines()):
+            return card
+    return None
+
+
+def _integration_label(project: Project, target: str) -> tuple[str, str]:
+    """The board's `integration:<target>` label (id, name as written), created in the integration colour when
+    missing."""
+    board_labels = project.board.snapshot(LIVE).labels
+    for label in board_labels.values():
+        if ibranches.is_integration_label(label.name) and ibranches.label_branch_name(label.name) == target:
+            return label.id, label.name
+    name = f"{ibranches.LABEL_PREFIX}{target}"
+    created = project.trello.create_label(project.cfg.board_id, name, INTEGRATION_LABEL_COLOR)
+    project.log("label_created", label=name)
+    return created.id, created.name
+
+
+def _prepare_target(project: Project, actor: cards.Actor, target: str) -> None:
+    """Step 3: a missing target created (or recreated) from the default integration tip, one needing it reopened."""
+    store, default = project.refs, project.cfg.integration_branch
+    default_tip = gitutil.rev(project.paths.repo, f"refs/heads/{default}")
+    if default_tip is None:
+        raise KankanError(Status.NEEDS_RECONCILIATION, messages.INTEGRATION_BRANCH_MISSING.format(branch=default))
+    verify = cards._verify(actor)
+    if gitutil.rev(project.paths.repo, f"refs/heads/{target}") is None:
+        made = ibranches.recreate(store, target, default_tip, verify) if target in ibranches.owned(store) \
+            else ibranches.create(store, target, default_tip, verify)
+        if not made:
+            cards._check_lease(project, actor)
+            raise KankanError(Status.MAIN_MOVED, messages.INTEGRATION_REOPEN_FAILED.format(branch=target))
+        project.log("integration_branch_created", branch=target, tip=default_tip)
+    elif ibranches.reopen(store, target, default, verify) is not None:
+        project.log("integration_branch_reopened", branch=target)
+
+
+def merge_request(project: Project, actor: cards.Actor, source: Optional[str] = None, into: Optional[str] = None,
+                  remote: bool = False, bottom: bool = False, op_id: Optional[str] = None) -> Card:
+    """``kankan merge-request [<source>] [--into <target>] [--remote] [--bottom]`` (workflow T§14), also run by the
+    control cards' ticks (``op_id`` ``ctl-<action id>``, T§15.6): the card asking an implementer to merge the source
+    commit into the target, with its record; a repeat finds the card of an earlier run by its description line."""
+    cfg = project.cfg
+    default = cfg.integration_branch
+    source = source or (default if into else cfg.user_branch)
+    target = _validate(project, source, into)
+    commit = _source_commit(project, source, remote)
+    request_id = hashlib.sha1(f"{source}\0{commit}\0{target}".encode()).hexdigest()
+    with project_lock(project.paths):
+        repo = project.paths.repo
+        default_tip = gitutil.rev(repo, f"refs/heads/{default}")
+        target_tip = gitutil.rev(repo, f"refs/heads/{target}")
+        reopening = into is not None and target_tip is not None and default_tip is not None \
+            and target_tip != default_tip and gitutil.is_ancestor(repo, target_tip, default_tip)
+        base = default if into is not None and (target_tip is None or reopening) else target
+        if gitutil.is_ancestor(repo, commit, f"refs/heads/{base}"):
+            raise KankanError(Status.NEEDS_ACTION, messages.MR_NOTHING.format(target=base, source=source),
+                              {"source": source, "commit": commit, "target": target})
+        if into is not None:
+            _prepare_target(project, actor, target)
+        card = _find_request(project, source, commit, target)
+        normalized = bool(cfg.normalization and cfg.lists.get("normalization")) and \
+            not getattr(project.board.snapshot(LIVE).lists.get(cfg.lists.get("normalization", "")), "closed", True)
+        stage = "normalization" if normalized else "impl"
+        if card is None:
+            desc = messages.MR_DESC.format(source=source, commit=commit, short_commit=commit[:12], target=target,
+                                           line=merge_request_line(source, commit, target, bottom))
+            title = messages.MR_TITLE.format(source=source, target=target)
+            pos = "bottom" if normalized or bottom else "top"
+            card = project.trello.create_card(cfg.lists[stage], title, desc=desc, pos=pos)
+            project.log("merge_request", card=card.id, source=source, commit=commit, target=target,
+                        op_id=op_id or f"mr-{request_id}")
+        faults.point("v2_merge_request_card")
+        names: list[str] = []
+        if into is not None:
+            label_id, label_name = _integration_label(project, target)
+            project.trello.add_label(card.id, label_id)
+            names = [label_name]
+        if project.refs.read(card_ref(card.id)) is None:
+            record = Record(card=card.id, short=card.short, stage=stage, kind="merge_request",
+                            merge_request={"source": source, "commit": commit, "target": target, "bottom": bottom,
+                                           "op_id": op_id or f"mr-{request_id}"},
+                            integration_branch=target, label_snapshot=ibranches.integration_labels(names))
+            project.refs.create(card_ref(card.id), project.refs.write_blob(record.to_dict()))
+    return card

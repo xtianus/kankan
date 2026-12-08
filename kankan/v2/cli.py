@@ -98,6 +98,11 @@ def build_parser() -> argparse.ArgumentParser:
     show.add_argument("skill", metavar="<skill>")
     install = actions.add_parser("install", parents=[_common()], help=messages.SKILL_INSTALL_HELP)
     install.add_argument("--force", action="store_true", help=messages.SKILL_FORCE_HELP)
+    request = sub.add_parser("merge-request", parents=[_common()], help=messages.MERGE_REQUEST_HELP)
+    request.add_argument("source", nargs="?", metavar="<source>")
+    request.add_argument("--into", metavar="<branch>")
+    request.add_argument("--remote", action="store_true")
+    request.add_argument("--bottom", action="store_true")
     resolve = sub.add_parser("resolve", parents=[_common()], help=messages.RESOLVE_COMMAND_HELP)
     resolve.add_argument("short", metavar="<shortLink>")
     resolve.add_argument("--done", action="store_true", help=messages.RESOLVE_DONE_HELP)
@@ -248,6 +253,18 @@ def _cmd_resolve(args: argparse.Namespace) -> CommandResult:
 
 
 COMMANDS["resolve"] = _cmd_resolve
+
+
+def _cmd_merge_request(args: argparse.Namespace) -> CommandResult:
+    """``kankan merge-request`` (workflow technical §14)."""
+    from kankan.v2 import integrate
+    from kankan.v2.cards import AdminActor
+    card = integrate.merge_request(_user_project(args), AdminActor(), args.source, args.into, args.remote, args.bottom)
+    return {"card": card.id, "short": card.short, "url": card.url, "list": card.list_id}, \
+        messages.MR_CREATED.format(short=card.short, url=card.url)
+
+
+COMMANDS["merge-request"] = _cmd_merge_request
 
 
 def _cmd_dispatcher(args: argparse.Namespace) -> CommandResult:
