@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
 
+from kankan import clock
 from kankan.trello import Card, SettingsRead
 from kankan.v2 import messages
 
@@ -282,6 +283,10 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
         # Supersede label actions while preserving ordered, deduplicated feedback.
         state.pending = [a for a in state.pending
                          if a.get("card_id") != card.id or a.get("kind") not in ("add_error", "remove_error")]
+        if invalid:
+            record.setdefault("error_at", clock.iso(clock.now()))  # `reconcile`: an `Error` older than 7 days
+        else:
+            record.pop("error_at", None)
         if invalid and not record.get("observed_error"):
             record["owned_error"] = True
             action("add_error", card.id, record)

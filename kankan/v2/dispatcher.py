@@ -629,13 +629,18 @@ def _convergence(cycle: Cycle) -> None:
 
 
 def _stale_prefixes(cycle: Cycle) -> None:
+    remove_stale_prefixes(cycle.project, cycle.snapshot, cycle.holder_alive)
+
+
+def remove_stale_prefixes(project: Project, snapshot: Snapshot, holder_alive: Callable[[str], bool]) -> list[str]:
     """Workflow T§4.6: an instance prefix on a card of a phase list that no live instance holds is removed, from a
     live read and a fresh record under the project lock (a launcher that just activated the card keeps its prefix);
-    the `✅ ` of a card in `Normalization` is never touched here."""
-    project = cycle.project
+    the `✅ ` of a card in `Normalization` is never touched here. Also run by ``kankan reconcile --fix``. Returns the
+    cards whose prefix was removed."""
     phase_lists = {project.cfg.lists[phase] for phase in instances.PHASES}
-    for card in list(cycle.snapshot.cards.values()):
-        if card.list_id not in phase_lists or prefix.plain_title(card.name) == card.name or cycle.holder_alive(card.id):
+    removed: list[str] = []
+    for card in list(snapshot.cards.values()):
+        if card.list_id not in phase_lists or prefix.plain_title(card.name) == card.name or holder_alive(card.id):
             continue
         with project_lock(project.paths):
             value = project.refs.read(card_ref(card.id))
@@ -647,6 +652,8 @@ def _stale_prefixes(cycle: Cycle) -> None:
                 continue
             project.trello.set_card_name(card.id, prefix.plain_title(fresh.name))
             project.log("stale_prefix_removed", card=card.id)
+            removed.append(card.id)
+    return removed
 
 
 def _normalization(cycle: Cycle) -> None:
@@ -833,21 +840,44 @@ def _repairs(cycle: Cycle) -> None:
     """Operations T§5.1's automatic cycle repairs: kankan's labels on cards in `Done`, attachment directories of
     cards without a record, and leftover `teamreview-*` worktrees of no running instance."""
     project = cycle.project
+    cycle.report.repairs += [(card_id, "done_labels") for card_id in
+                             repair_done_labels(project, cycle.snapshot, cycle.records, cycle.store)]
+    cycle.report.repairs += [(short, "orphan_attachments") for short in repair_orphan_attachments(project)]
+    cycle.report.repairs += [(name, "teamreview_worktree") for name in repair_teamreview_worktrees(project)]
+
+
+def repair_done_labels(project: Project, snapshot: Snapshot, records: Mapping[str, Any],
+                       store: Optional[labels.CauseStore]) -> list[str]:
+    """kankan's labels removed from the cards in `Done` without a record (checked again live under the project lock).
+    Returns the cards repaired."""
     done = project.cfg.lists["done"]
-    for card in [card for card in cycle.snapshot.cards.values() if card.list_id == done and not card.closed]:
-        if card.id in cycle.records or not labels.kankan_label_ids(project, card, cycle.snapshot.labels):
+    repaired: list[str] = []
+    for card in [card for card in snapshot.cards.values() if card.list_id == done and not card.closed]:
+        if card.id in records or not labels.kankan_label_ids(project, card, snapshot.labels):
             continue
         with project_lock(project.paths):
             fresh = project.board.card(card.id, LIVE)
             if fresh is not None and fresh.list_id == done and project.refs.read(card_ref(card.id)) is None:
-                labels.clear_kankan_labels(project, fresh, cycle.snapshot.labels, store=cycle.store)
-                cycle.report.repairs.append((card.id, "done_labels"))
+                labels.clear_kankan_labels(project, fresh, snapshot.labels, store=store)
+                repaired.append(card.id)
+    return repaired
+
+
+def repair_orphan_attachments(project: Project) -> list[str]:
+    """The attachment directories of cards without a record deleted, under the project lock. Returns their names."""
+    removed: list[str] = []
     with project_lock(project.paths):
         shorts = {str(value.meta.get("short")) for value in cards.parse_records(project).values()
                   if isinstance(value, RefValue)}
         for short in attachments.directories(project.paths):
             if short not in shorts and attachments.discard(project.paths, short):
-                cycle.report.repairs.append((short, "orphan_attachments"))
+                removed.append(short)
+    return removed
+
+
+def repair_teamreview_worktrees(project: Project) -> list[str]:
+    """The `teamreview-<instance>` worktrees of no running instance removed (workflow T§3.1). Returns their names."""
+    removed: list[str] = []
     root = project.paths.worktree_root
     if root.is_dir():
         for worktree in sorted(root.glob("teamreview-*")):
@@ -858,8 +888,9 @@ def _repairs(cycle: Cycle) -> None:
             gitutil.run(project.paths.repo, ["worktree", "remove", "--force", str(worktree)], check=False)
             if worktree.exists():
                 shutil.rmtree(worktree, ignore_errors=True)
-            cycle.report.repairs.append((worktree.name, "teamreview_worktree"))
+            removed.append(worktree.name)
         gitutil.run(project.paths.repo, ["worktree", "prune"], check=False)
+    return removed
 
 
 GC_SECONDS = 600  # `Resume` labels are collected every 10 minutes (workflow T§4.2)

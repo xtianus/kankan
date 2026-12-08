@@ -88,6 +88,8 @@ def build_parser() -> argparse.ArgumentParser:
     purge.add_argument("--remote", default="origin", help=messages.PURGE_REMOTE_REMOTE_HELP)
     status = sub.add_parser("status", parents=[_common()], help=messages.STATUS_HELP)
     status.add_argument("--verbose", action="store_true", help=messages.STATUS_VERBOSE_HELP)
+    reconcile = sub.add_parser("reconcile", parents=[_common()], help=messages.RECONCILE_HELP)
+    reconcile.add_argument("--fix", action="store_true", help=messages.RECONCILE_FIX_HELP)
     doctor = sub.add_parser("doctor", parents=[_common()], help=messages.DOCTOR_HELP)
     doctor.add_argument("--no-fix", action="store_true", help=messages.DOCTOR_NO_FIX_HELP)
     doctor.add_argument("--offline", action="store_true", help=messages.DOCTOR_OFFLINE_HELP)
@@ -416,6 +418,16 @@ def _cmd_status(args: argparse.Namespace) -> CommandResult:
 
 
 COMMANDS["status"] = _cmd_status
+
+
+def _cmd_reconcile(args: argparse.Namespace) -> CommandResult:
+    """``kankan reconcile [--fix]`` (operations technical §5.1)."""
+    from kankan.v2 import diag
+    issues = diag.reconcile(_user_project(args), fix=args.fix)
+    return diag.issues_data(issues), diag.issues_text(issues)
+
+
+COMMANDS["reconcile"] = _cmd_reconcile
 
 
 def _cmd_adapter(args: argparse.Namespace) -> CommandResult:

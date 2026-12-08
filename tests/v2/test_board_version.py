@@ -24,7 +24,7 @@ PARSED = ("init", "migrate", "up", "autostart", "stop", "start", "status", "doct
           "statusline", "skill", "dispatcher", "supervisor", "launcher",
           "task", "note", "ask", "fail", "block", "yield", "question", "done", "changes", "answer", "handoff",
           "make-task", "resolve", "sync", "verify", "integrate", "tests-failed", "merge-request", "instance",
-          "release", "claims", "purge-remote")
+          "release", "claims", "purge-remote", "reconcile")
 
 # operations technical §1 and §3: what runs on a board of another version (the invocation is the evidence)
 EXEMPT = [
@@ -55,7 +55,7 @@ REFUSED = [
     ["integrate", "--tested", "abc"], ["tests-failed", "--file", "x.md"], ["merge-request", "my-work"],
     # the administration commands (operations technical §5.2)
     ["instance", "recover", "impl-claude-1"], ["instance", "recover", "impl-claude-1", "--kill"],
-    ["release", "Ab12Cd34", "--force"], ["claims"], ["purge-remote"], ["purge-remote", "--remote", "upstream"],
+    ["release", "Ab12Cd34", "--force"], ["claims"], ["reconcile"], ["reconcile", "--fix"], ["purge-remote"], ["purge-remote", "--remote", "upstream"],
 ]
 
 
