@@ -27,7 +27,7 @@ from kankan.config import project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import Update, card_ref, instance_ref
 from kankan.trello import Card, Snapshot
-from kankan import (boardsettings, cards, deps, dispatcher, ibranches, instancestate, messages, notify, qa,
+from kankan import (boardsettings, cards, deps, dirtyworktree, dispatcher, ibranches, instancestate, messages, notify, qa,
                        tune, workflow, worktrees)
 from kankan.cards import Record
 from kankan.instances import Lease, parse_name
@@ -185,6 +185,8 @@ def prepare(project: Project, lease: Lease, card: Card, record: Record, worktree
     integration branch and label snapshot; the review head in review; a conversation for a question card (whose
     checkout is the question card's own, workflow T§11)."""
     cfg = project.cfg
+    if not worktrees.registered_linked(project.paths.repo, worktree):
+        return Failure("worktree", messages.INSTANCE_WORKTREE_UNREGISTERED.format(path=worktree))
     if record.kind == "question":
         # workflow T§11.1-§11.2: a new conversation, and the checkout of the tip of the card's integration branch
         # (created or reopened first for a labelled card), reset for every question card
@@ -235,6 +237,8 @@ def prepare(project: Project, lease: Lease, card: Card, record: Record, worktree
     failure = _free_branch(project, branch, worktree, record.short)
     if failure is not None:
         return failure
+    # Persist this before attaching any writable branch, including during make-task conversion.
+    instancestate.update_state(project.paths, lease.instance, lambda state: setattr(state, "question_checkout", False))
     worktrees.checkout(worktree, branch)
     return changes
 
@@ -258,6 +262,8 @@ def resume_worktree(project: Project, record: Record, worktree: Path) -> Optiona
     clean worktree on another branch gets the card branch (freed elsewhere first); a dirty one on another branch is a
     ``Failure`` (cause ``worktree``), as is a card branch that no longer exists. Under the project lock."""
     branch = record.branch
+    if not worktrees.registered_linked(project.paths.repo, worktree):
+        return Failure("worktree", messages.INSTANCE_WORKTREE_UNREGISTERED.format(path=worktree))
     if record.kind == "question" or not branch or worktrees.current_branch(worktree) == branch:
         return None
     with project_lock(project.paths):
@@ -306,7 +312,6 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
     if early is not None:
         _give_back(project, lease, card_id, assignment, early)
         return None
-    question_checkout = instancestate.load_state(project.paths, instance).question_checkout
     failure: Optional[Failure] = None
     with project_lock(project.paths):
         fresh = project.board.card(card_id, LIVE)
@@ -323,7 +328,7 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
             _give_back(project, lease, card_id, assignment, reason)
             return None
         assert fresh is not None
-        if question_checkout and record.kind != "question":
+        if record.kind != "question" and dirtyworktree.disposable_question(project, instance):
             # workflow T§11.2: what the last question conversation left in the worktree is discarded
             worktrees.reset_detached(worktree, "HEAD")
             project.log("question_checkout_discarded", instance=instance, card=card_id)

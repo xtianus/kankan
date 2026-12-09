@@ -244,3 +244,47 @@ def test_resume_refused_twice_comments_once_and_a_waiting_task_waits_again(proje
     run_steps(launcher, 10)
     assert launcher.reconcile is None and launcher.state == "waiting_human"
     assert launcher.tmux.pastes == [] and launcher.writes == []
+
+
+def test_restart_reconciles_old_question_marker_for_converted_work(project, fake, made, monkeypatch):
+    card = fake.add_card(project.cfg.lists["impl"], "Converted report")
+    task = activated(project, card).task
+    name = "impl-claude-1"
+
+    def old_state(state):
+        state.question_checkout = True
+        state.task.update(kind="question", conversation="9" * 16, turn="a" * 16)
+
+    instancestate.update_state(project.paths, name, old_state)
+    report = project.paths.worktree_root / name / "report.md"
+    report.write_text("keep this")
+    launcher, _ = restarted(project, made, monkeypatch, name=name)
+    assert launcher.task["id"] != task["id"]
+    assert launcher.task["kind"] == "task" and "conversation" not in launcher.task and "turn" not in launcher.task
+    assert launcher.load().question_checkout is False
+    assert report.read_text() == "keep this"
+
+
+def test_restart_finishes_integrated_card_without_a_done_skill(project, fake, made, monkeypatch):
+    from tests.agent_helpers import Agents, configure
+
+    configure(project, monkeypatch)
+    agents = Agents(project, fake, monkeypatch)
+    name = "integration-claude-1"
+    card = fake.add_card(project.cfg.lists["integration"], "Integrated before restart")
+    try:
+        agent = agents.activate(card, "integration", name=name)
+        agent.commit("README.md", "Documentation update.\n")
+        tested = gitutil.rev(agent.worktree, "HEAD")
+        agent.ok("task")
+        agent.ok("sync")
+        merge = agent.ok("integrate", "--tested", tested)["merge"]
+    finally:
+        agents.release_all()
+    assert record_of(project, card["id"]).merge == merge
+    launcher, _ = restarted(project, made, monkeypatch, name=name)
+    run_steps(launcher, 5)
+    assert fake.card_list(card["id"]) == project.cfg.lists["done"]
+    assert record_of(project, card["id"]) is None
+    assert launcher.tmux.pastes == []
+    assert worktrees.current_branch(agent.worktree) is None

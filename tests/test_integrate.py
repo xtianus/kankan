@@ -331,3 +331,45 @@ def test_stale_merge_after_a_user_move_is_not_returned(project, fake, agents):
     again.ok("sync")
     again.ok("verify", "--tested", head(again))
     assert again.ok("integrate", "--tested", head(again))["merge"] != old
+
+
+@pytest.mark.parametrize("recovery", ["repeat", "repair", "converge", "done", "already-published", "push-disabled"])
+def test_crashed_integration_publication_recovers_before_closeout(git_repo, fake_trello, monkeypatch, tmp_path, recovery):
+    project = make_project(git_repo, fake_trello, monkeypatch,
+                           push_main="no" if recovery == "push-disabled" else "yes")
+    origin = tmp_path / "origin.git"
+    branch_ref = "refs/heads/kankan-agents"
+    git(project.paths.repo, "init", "--bare", str(origin))
+    git(project.paths.repo, "remote", "add", "origin", str(origin))
+    agents = Agents(project, fake_trello, monkeypatch)
+    try:
+        card, agent = integrator(project, fake_trello, agents, {"src/a.py": "a\n"})
+        tested = head(agent)
+        agent.ok("sync")
+        agent.ok("verify", "--tested", tested)
+        before = record_of(project, card["id"])
+        monkeypatch.setenv("KANKAN_FAULT", "v2_after_integrate_tx")
+        with pytest.raises(faults.SimulatedCrash):
+            agent.run("integrate", "--tested", tested)
+        monkeypatch.delenv("KANKAN_FAULT")
+        merge = tip(project)
+        assert gitutil.rev(origin, branch_ref) is None
+        expected = merge
+        if recovery == "repair":
+            write_record(project, card["id"], before)
+        elif recovery == "already-published":
+            expected = git(project.paths.repo, "commit-tree", f"{merge}^{{tree}}", "-p", merge, "-m", "Later merge")
+            git(project.paths.repo, "push", "origin", f"{expected}:{branch_ref}")
+        if recovery == "converge":
+            values = {card["id"]: project.refs.read(card_ref(card["id"]))}
+            cards.converge(project, agent.lease.actor(), values, project.board.snapshot(LIVE),
+                           liveness=instances.liveness_of(project))
+            assert record_of(project, card["id"]) is None
+        elif recovery == "done":
+            assert agent.ok("done")["stage"] == "done"
+        else:
+            assert agent.ok("integrate", "--tested", tested)["merge"] == merge
+        assert gitutil.rev(origin, branch_ref) == (None if recovery == "push-disabled" else expected)
+        assert not comments_with(fake_trello, card["id"], "git push origin kankan-agents")
+    finally:
+        agents.release_all()

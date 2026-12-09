@@ -507,18 +507,34 @@ class Launcher:
         # the after-lock steps a crash or a Trello failure left (agents T§6.4); without a trace of them, the
         # idempotent members and claim comment are done again (never the implementer label, workflow T§8.1)
         steps = list(previous.get("after_lock") or []) if same and "after_lock" in previous else ["members", "claim"]
+        integrated = record.stage == "done" and record.merge is not None
         task = {**(previous if same else {}), "id": activation.task_id(record.assignment or "", restarts),
-                "card": record.card, "short": record.short, "phase": record.stage, "kind": record.kind,
+                "card": record.card, "short": record.short, "phase": "integration" if integrated else record.stage,
+                "kind": record.kind,
                 "assignment": record.assignment, "branch": record.branch, "worktree": str(worktree),
-                "type": record.holder_type, "resumed": True, "after_lock": steps}
+                "type": record.holder_type, "resumed": True, "after_lock": steps,
+                "integration_branch": record.integration_branch or self.project.cfg.integration_branch}
+        if integrated:
+            task.update(integration_closeout=True, after_lock=[])
+        if record.kind != "question" and same and previous.get("kind") == "question":
+            from kankan import qa
+            for key in ("conversation", "turn", "integration", "reflog", "question_label_removed", "label_prompted"):
+                task.pop(key, None)
+            if qa.valid_conversation(previous.get("conversation")):
+                qa.drop_orphan(self.project, record.card, previous["conversation"])
         waiting = state.state == "waitinguser" or state.launcher_state == "waiting_human"
         self.task = task
 
         def put(s: InstanceState) -> None:
             s.task = task
             s.signal = None
+            if record.kind != "question":
+                s.question_checkout = False
         self.update(put)
         self.log("task_resumed", card=record.card, task=task["id"], waiting=waiting)
+        if integrated:
+            self.board_check(force=True)
+            return
         if steps:
             activation.finish(self.project, self.held_lease, record, task)
         failure = activation.resume_worktree(self.project, record, worktree)
@@ -1156,6 +1172,12 @@ class Launcher:
             raw: Dict[str, Any] = {card_id: value}
             events = cards.converge(self.project, self.held_lease.actor(), raw, snapshot,
                                     liveness=instances.liveness_of(self.project), state=self.store)
+            if task.get("integration_closeout") and any(event.kind == "done" for event in events):
+                from kankan import integrate
+                integrate.leave_worktree(self.project, Path(task["worktree"]), record.branch)
+                integrate.delete_card_branch(self.project, record.branch, task["integration_branch"])
+                self.end_task(clear_prefix=True)
+                return
             card = self.project.board.card(card_id, LIVE)
         except KankanError as err:
             self.log("board_check_failed", error=err.message)

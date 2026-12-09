@@ -10,7 +10,6 @@ import fcntl
 import hashlib
 import os
 import secrets
-import shutil
 import socket
 import time
 from dataclasses import dataclass, field, replace
@@ -28,7 +27,7 @@ from kankan.tmux import Tmux
 from kankan.trello import Card, Snapshot
 from kankan import (alerts, boardsettings, cards, cardsections, cardsections_feedback, config,
                        controlcards, deps, dirtyworktree, dispatcherstate, ibranches, instances, instancestate, labels,
-                       login, messages, normalize, notify, prefix, teamreview, tmux_names, unheld, workflow)
+                       login, messages, normalize, notify, prefix, teamreview, tmux_names, unheld, workflow, worktrees)
 from kankan.model_catalog import AgentType, offered_types, parse_type
 from kankan.workflow import Context, InstanceView
 
@@ -980,10 +979,9 @@ def _idle(cycle: Cycle) -> None:
 def remove_instance(project: Project, actor: cards.DispatcherActor, name: str, tmux: Optional[Tmux] = None) -> bool:
     """Remove an instance whose launcher has exited and that holds no record (agents T§6.6): `free` or `dead`, no
     supervisor of it running (a crashed launcher being restarted keeps its instance), no recorded process alive, and
-    no session of this clone for it (one still starting); checked under the project lock, the worktree removed
-    outside it, then, checked again, its state files and process record, and the ref last (``Delete`` verifying its
-    value and the dispatcher's lease, agents T§6.1); the state file and process record are deleted only once that
-    transaction succeeded. A busy snapshot lock defers removal. Without ``tmux`` the session check is skipped."""
+    no session of this clone for it (one still starting). The dirty check can post an alert outside the project lock.
+    Under that lock, recheck the same instance and dispatcher lease before Git removal and ref deletion, fencing
+    new occupation until both complete. A busy snapshot lock defers removal. Without ``tmux`` the session check is skipped."""
     def removable() -> Optional[RefValue]:
         value = project.refs.read(instance_ref(name))
         if value is None or instances.held_records(project, name) or instances.liveness(project, name) not in (
@@ -995,20 +993,27 @@ def remove_instance(project: Project, actor: cards.DispatcherActor, name: str, t
         if not acquired:
             return False
         with project_lock(project.paths):
-            if removable() is None:
+            original = removable()
+            if original is None:
                 return False
         worktree = project.paths.worktree_root / name
         if dirtyworktree.check(project, name, removing=True):  # agents T§4.5: keep uncommitted changes
             project.log("instance_removal_refused", instance=name, reason="dirty_worktree")
             return False
-        if worktree.exists():
-            gitutil.run(project.paths.repo, ["worktree", "remove", "--force", str(worktree)], check=False)
-            shutil.rmtree(worktree, ignore_errors=True)
-            gitutil.run(project.paths.repo, ["worktree", "prune"], check=False)
         with project_lock(project.paths):
             value = removable()
-            if value is None:
+            dispatcher_lease = project.refs.read(dispatcher_ref())
+            if value is None or value.oid != original.oid or dispatcher_lease is None or dispatcher_lease.oid != actor.ref_oid:
                 return False
+            if worktree.exists() or worktree.is_symlink():
+                if not worktrees.registered_linked(project.paths.repo, worktree):
+                    return False
+                flags = ["--force"] if dirtyworktree.disposable_question(project, name) else []
+                removed = gitutil.run(project.paths.repo, ["worktree", "remove", *flags, str(worktree)], check=False)
+                if removed.returncode:
+                    project.log("instance_removal_refused", instance=name, reason="git_refused",
+                                error=removed.stderr.strip())
+                    return False
             if not project.refs.transaction([Verify(dispatcher_ref(), actor.ref_oid), Delete(instance_ref(name), value.oid)]):
                 project.log("instance_removal_failed", instance=name, reason="lease_or_ref_changed")
                 return False

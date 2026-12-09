@@ -567,3 +567,13 @@ def test_migrate_checks_binding_in_implementer_label_snapshot(v1, fake_trello, m
     assert fake_trello.card_list(ident) == original_list
     assert fake_trello.state["cards"][ident]["idLabels"] == original_labels
     assert all(method == "GET" for method, _ in fake_trello.requests[takeover_at:])
+
+
+def test_migration_does_not_remove_worktree_at_seat_symlink_target(v1, tmp_path):
+    paths = v1.project.paths
+    seat = paths.seat_worktree("claude-1")
+    other = tmp_path / "other-worktree"
+    gitutil.out(paths.repo, ["worktree", "move", str(seat), str(other)])
+    seat.symlink_to(other, target_is_directory=True)
+    assert invoke("migrate", "--json") == 14
+    assert other.is_dir()

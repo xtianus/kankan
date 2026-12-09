@@ -562,6 +562,7 @@ SCREEN_BLOCKED = ("kankan: {instance}'s agent shows a screen kankan does not rec
                   "dialog (`kankan adapter check {instance}` shows how kankan classifies it).")
 SCREEN_LAST_WRITE = ("kankan's last write to the agent was `{text}` {age} before the screen appeared.\n")
 SCREEN_RECOVERED = "kankan: the agent's screen is recognized again; the task goes on."
+INSTANCE_WORKTREE_UNREGISTERED = "The path `{path}` must be a registered linked worktree of this repository."
 WORKTREE_ALERT = "its worktree `{path}` has uncommitted changes ({files}) while it holds no card."  # agents T§5.9
 WORKTREE_KEPT = ("kankan kept its worktree `{path}` instead of removing the instance: the worktree has uncommitted "
                  "changes ({files}).")  # agents T§4.5

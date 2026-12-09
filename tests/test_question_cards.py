@@ -548,3 +548,17 @@ def test_question_done_waits_for_a_journal_hit_by_a_trello_error(lproject, fake,
     assert fake.card_list(card["id"]) == project.cfg.lists["done"] and launcher.task is None
     parts = [c for c in fake.card_comments(card["id"]) if "`kankan:qa-" in c]
     assert [c.split("\n", 1)[0] for c in parts] == ["1/3", "2/3", "3/3"]
+
+
+def test_make_task_clears_disposable_checkout_before_publishing_conversion(project, fake, agents, monkeypatch):
+    from kankan import faults
+
+    card = question_card(project, fake)
+    agent = agents.activate(card, "impl", kind="question")
+    token = qa.first(project, agent.lease, agent.state().task)
+    monkeypatch.setenv("KANKAN_FAULT", "v2_qa_after_make_task_tx")
+    with pytest.raises(faults.SimulatedCrash):
+        agent.run("make-task", "--turn", token)
+    assert record_of(project, card["id"]).kind == "task"
+    assert worktrees.current_branch(agent.worktree) is not None
+    assert agent.state().question_checkout is False

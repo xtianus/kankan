@@ -390,6 +390,7 @@ def _rerun(project: Project, actor: Actor, ref: str, current: RefValue, expect: 
                                      board_labels=None)
         return TransitionResult(result, moved, recognized=True)
     if found.target_list is None and same_effect(_settled_form(found), _settled_form(probe)):
+        _check_lease(project, actor)
         return TransitionResult(current, False, recognized=True)
     return None
 
@@ -514,7 +515,6 @@ def _settled(cfg: Config, record: Record, card: Optional[Card]) -> bool:
 
 def _converge_record(project: Project, actor: Actor, card_id: str, liveness: Liveness, state: Optional[ActorState],
                      board_labels: Mapping[str, Label]) -> list[Event]:
-    cfg = project.cfg
     ref = card_ref(card_id)
     with project_lock(project.paths):
         value = project.refs.read(ref)  # the listing may be a cycle old
@@ -523,28 +523,46 @@ def _converge_record(project: Project, actor: Actor, card_id: str, liveness: Liv
         record = Record.from_blob(value.meta)
         if not _converges(actor, record, liveness):
             return []
-        card = project.board.card(card_id, LIVE)
-        gone = card is None or card.closed or card.board_id != cfg.board_id
-        if record.target_list is not None:
-            if card is not None and not gone and card.list_id in (record.from_list, record.target_list):
-                return _finish_pending(project, actor, ref, value, card, state, board_labels)
-            # elsewhere: the user's move prevails and the pending move is dropped; its comment is still posted
-            if card is not None and not card.closed and record.pending_comment:
-                try:
-                    project.trello.comment_once(card_id, record.pending_comment["text"],
-                                                record.pending_comment["op_id"])
-                except KankanError as err:
-                    project.log("comment_failed", card=card_id, error=err.message)
-                    return []
-            record = record.evolve(**_SETTLED)
-        elif card is not None and not gone and record.stage != "done" and card.list_id == cfg.lists.get(record.stage):
-            return []
-        if record.holder is not None and isinstance(actor, InstanceActor):
-            if record.to_dict() != Record.from_blob(value.meta).to_dict():
-                _write(project, actor, ref, value, record)
-            return [Event("suspend", card_id, record.holder)]
-        return _follow(project, actor, ref, value, record, card, state, board_labels)
+        if not (record.stage == "done" and record.merge and project.settings.get("push_main")):
+            return _converge_locked(project, actor, card_id, value, record, state, board_labels)
+        _check_lease(project, actor)
 
+    # The merge is durable, but a crash can leave origin behind. Attempt publication before discarding its record.
+    from kankan import integrate
+    integrate.publish(project, card_id, record.integration_branch or project.cfg.integration_branch, record.merge)
+    with project_lock(project.paths):
+        current = project.refs.read(ref)
+        if current is None or current.oid != value.oid or not _converges(actor, record, liveness):
+            return []
+        _check_lease(project, actor)
+        return _converge_locked(project, actor, card_id, current, record, state, board_labels)
+
+
+def _converge_locked(project: Project, actor: Actor, card_id: str, value: RefValue, record: Record,
+                     state: Optional[ActorState], board_labels: Mapping[str, Label]) -> list[Event]:
+    cfg = project.cfg
+    ref = card_ref(card_id)
+    card = project.board.card(card_id, LIVE)
+    gone = card is None or card.closed or card.board_id != cfg.board_id
+    if record.target_list is not None:
+        if card is not None and not gone and card.list_id in (record.from_list, record.target_list):
+            return _finish_pending(project, actor, ref, value, card, state, board_labels)
+        # elsewhere: the user's move prevails and the pending move is dropped; its comment is still posted
+        if card is not None and not card.closed and record.pending_comment:
+            try:
+                project.trello.comment_once(card_id, record.pending_comment["text"],
+                                            record.pending_comment["op_id"])
+            except KankanError as err:
+                project.log("comment_failed", card=card_id, error=err.message)
+                return []
+        record = record.evolve(**_SETTLED)
+    elif card is not None and not gone and record.stage != "done" and card.list_id == cfg.lists.get(record.stage):
+        return []
+    if record.holder is not None and isinstance(actor, InstanceActor):
+        if record.to_dict() != Record.from_blob(value.meta).to_dict():
+            _write(project, actor, ref, value, record)
+        return [Event("suspend", card_id, record.holder)]
+    return _follow(project, actor, ref, value, record, card, state, board_labels)
 
 def _write(project: Project, actor: Actor, ref: str, value: RefValue, record: Record) -> bool:
     oid = project.refs.write_blob(record.to_dict())

@@ -30,7 +30,7 @@ from kankan.config import Paths, atomic_write_json, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
 from kankan.trello import MARKER_PREFIX, Card, Comment
-from kankan import deps, instancestate, messages, notify, worktrees
+from kankan import deps, dirtyworktree, instancestate, messages, notify, worktrees
 from kankan.cards import Record
 from kankan.screenwatch import KEYS_LINE
 
@@ -200,8 +200,17 @@ def checkout(project: Project, instance: str, record: Record, branch: Optional[s
     tip = gitutil.rev(project.paths.repo, f"refs/heads/{base}")
     if tip is None:
         raise KankanError(Status.NEEDS_RECONCILIATION, messages.INTEGRATION_BRANCH_MISSING.format(branch=base))
-    commit, _ = worktrees.reset_detached(project.paths.worktree_root / instance, tip)
-    return commit
+    worktree = project.paths.worktree_root / instance
+    if not worktrees.registered_linked(project.paths.repo, worktree):
+        raise KankanError(Status.NEEDS_RECONCILIATION, messages.INSTANCE_WORKTREE_UNREGISTERED.format(path=worktree))
+    if dirtyworktree.disposable_question(project, instance):
+        commit, _ = worktrees.reset_detached(worktree, tip)
+        return commit
+    dirty = worktrees.dirty_files(worktree)
+    if dirty:
+        raise KankanError(Status.NEEDS_RECONCILIATION, messages.QA_DIRTY.format(files=", ".join(dirty)))
+    gitutil.run(worktree, ["checkout", "-q", "--detach", "--no-overwrite-ignore", tip])
+    return tip
 
 
 # ---------------------------------------------------------------------- inputs and what is new (workflow T§11.3)

@@ -293,3 +293,68 @@ def test_blocked_named_worktree_not_the_cards_own_is_branch_elsewhere(project, f
     assert view.condition(card["shortLink"], record, "task") == ("branch_elsewhere", f"{branch} {where}")
     if case == "foreign":  # (the dispatcher's repairs prune a deleted worktree before its dispatch step)
         assert cycle(project).reasons[card["id"]] == "branch_elsewhere"
+
+
+@pytest.mark.parametrize("kind", ["ordinary", "foreign", "locked", "symlink"])
+def test_instance_cleanup_preserves_worktrees_git_does_not_authorize(project, posted, tmp_path, kind):
+    name = "impl-claude-3"
+    instances.create(project, name, CLAUDE)
+    path = project.paths.worktree_root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "locked":
+        instances.ensure_worktree(project, name)
+        gitutil.out(project.paths.repo, ["worktree", "lock", str(path)])
+    elif kind == "foreign":
+        gitutil.out(tmp_path, ["init", str(path)])
+    elif kind == "symlink":
+        target = tmp_path / "different-checkout"
+        gitutil.out(project.paths.repo, ["worktree", "add", "--detach", str(target), "HEAD"])
+        path.symlink_to(target, target_is_directory=True)
+    else:
+        path.mkdir()
+        (path / "local-work").write_text("keep this")
+
+    actor = dispatcher.occupy_lease(project)
+    assert not dispatcher.remove_instance(project, actor, name)
+    assert path.is_dir()
+    assert project.refs.read(f"refs/agent-instances/{name}") is not None
+    if kind in {"ordinary", "foreign", "symlink"}:
+        with pytest.raises(KankanError):
+            instances.ensure_worktree(project, name)
+
+
+def test_cleanup_rechecks_occupation_before_worktree_removal(project, monkeypatch):
+    from kankan import dirtyworktree
+
+    name = "impl-claude-3"
+    instances.create(project, name, CLAUDE)
+    path = instances.ensure_worktree(project, name)
+    actor = dispatcher.occupy_lease(project)
+    real_check = dirtyworktree.check
+    leases = []
+
+    def check(*args, **kwargs):
+        dirty = real_check(*args, **kwargs)
+        leases.append(instances.occupy(project, name))
+        return dirty
+
+    monkeypatch.setattr(dirtyworktree, "check", check)
+    try:
+        assert not dispatcher.remove_instance(project, actor, name)
+        assert path.is_dir()
+    finally:
+        for lease in leases:
+            instances.release(project, lease)
+
+
+def test_stale_question_marker_on_writable_branch_preserves_changes(project, posted):
+    name = "impl-claude-3"
+    instances.create(project, name, CLAUDE)
+    path = instances.ensure_worktree(project, name)
+    gitutil.out(path, ["checkout", "-b", "converted-card"])
+    instancestate.update_state(project.paths, name, lambda state: setattr(state, "question_checkout", True))
+    (path / "report.md").write_text("keep this")
+
+    actor = dispatcher.occupy_lease(project)
+    assert not dispatcher.remove_instance(project, actor, name)
+    assert (path / "report.md").read_text() == "keep this"

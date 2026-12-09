@@ -387,14 +387,16 @@ class Migration:
         self.raw = None
 
     def remove_seat_worktrees(self) -> None:
-        registered = {Path(entry["worktree"]) for entry in worktrees.worktree_list(self.paths.repo)}
         for name in sorted(self.seat_names()):
-            path = self.paths.seat_worktree(name).resolve()
-            if path in registered:
-                result = gitutil.run(self.paths.repo, ["worktree", "remove", str(path)], check=False)
-                if result.returncode:
-                    raise KankanError(Status.NEEDS_ACTION, messages.MIGRATE_WORKTREE_DIRTY.format(path=path),
-                                      {"worktree": str(path), "git": result.stderr.strip()})
+            path = self.paths.seat_worktree(name)
+            if not path.exists() and not path.is_symlink():
+                continue
+            if not worktrees.registered_linked(self.paths.repo, path):
+                raise KankanError(Status.NEEDS_ACTION, messages.INSTANCE_WORKTREE_UNREGISTERED.format(path=path))
+            result = gitutil.run(self.paths.repo, ["worktree", "remove", str(path)], check=False)
+            if result.returncode:
+                raise KankanError(Status.NEEDS_ACTION, messages.MIGRATE_WORKTREE_DIRTY.format(path=path),
+                                  {"worktree": str(path), "git": result.stderr.strip()})
 
     def convert_records(self, snap: Snapshot) -> None:
         by_list = {ident: stage for stage, ident in self.cfg.lists.items() if stage not in ("kankan", "done")}

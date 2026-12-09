@@ -24,7 +24,7 @@ from kankan import clock, gitutil, procutil
 from kankan.config import Paths, atomic_write_json, project_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import INSTANCE_PREFIX, Op, RefStore, RefValue, Update, card_ref, instance_ref
-from kankan import messages
+from kankan import messages, worktrees
 from kankan.cards import InstanceActor, Record, parse_records
 from kankan.instancestate import instances_dir
 
@@ -262,8 +262,10 @@ def ensure_worktree(project: Project, instance: str) -> Path:
     branch's tip at the instance's first start and kept across restarts."""
     parse_name(instance)
     path = project.paths.worktree_root / instance
-    if path.exists() and (path / ".git").exists():
-        return path
+    if path.exists() or path.is_symlink():
+        if worktrees.registered_linked(project.paths.repo, path):
+            return path
+        raise KankanError(Status.NEEDS_RECONCILIATION, messages.INSTANCE_WORKTREE_UNREGISTERED.format(path=path))
     gitutil.run(project.paths.repo, ["worktree", "prune"])
     path.parent.mkdir(parents=True, exist_ok=True)
     gitutil.run(project.paths.repo, ["worktree", "add", "--detach", str(path), project.cfg.integration_branch])

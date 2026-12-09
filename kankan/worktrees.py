@@ -96,6 +96,32 @@ def worktree_list(repo: PathLike) -> list[dict[str, Any]]:
     return result
 
 
+def registered_linked(repo: PathLike, path: Path) -> bool:
+    """Verify both ends of a linked worktree's registration, without following a symlink at the worktree path."""
+    gitfile = path.parent.resolve() / path.name / ".git"
+    if path.is_symlink() or gitfile.is_symlink() or not gitfile.is_file():
+        return False
+    gitdir = gitutil.run(repo, ["rev-parse", "--resolve-git-dir", str(gitfile)], check=False)
+    if gitdir.returncode:
+        return False
+    admin = Path(gitdir.stdout.strip()).resolve()
+    common = Path(gitutil.out(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).resolve()
+    if admin.parent != common / "worktrees":
+        return False
+    try:
+        registered = Path((admin / "gitdir").read_text().strip())
+    except (OSError, ValueError):
+        return False
+    if registered.is_absolute():
+        return registered == gitfile
+    return (admin / registered).resolve() == gitfile
+
+
+def detached(worktree: PathLike) -> bool:
+    """Git's exit status 1 from symbolic-ref means a detached HEAD."""
+    return gitutil.run(worktree, ["symbolic-ref", "-q", "HEAD"], check=False).returncode == 1
+
+
 def where_checked_out(repo: PathLike, branch: str) -> Optional[Path]:
     for entry in worktree_list(repo):
         if entry.get("branch") == f"refs/heads/{branch}":

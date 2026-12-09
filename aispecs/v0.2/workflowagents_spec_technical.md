@@ -116,7 +116,7 @@ Reused: `agents_cmd.agent_path`, `kankan-agent.json`. The agent runs with `KANKA
 
 ### 4.5 Worktrees
 
-Created by the launcher at the instance's first start (`git worktree add --detach <root>/<project>/<instance> <default integration tip>`), kept across restarts, removed when the instance is removed (`git worktree remove --force` only after checking the instance holds no card and the worktree has no uncommitted change; otherwise kept, its files named by alert A8 ([§5.9](#59-unrecognized-screens)), and reported by `doctor`). The worktree root must not overlap `<gcd>/kankan` (checked by `up` and `destroy`). Any `<worktree_root>/<project>/teamreview-<instance>` snapshot worktree is cleaned up at task end and when the instance is removed.
+Created by the launcher at the instance's first start (`git worktree add --detach <root>/<project>/<instance> <default integration tip>`), kept across restarts, reused and removed only when registered as a linked worktree of this repository. Instance removal rechecks both leases and that the instance holds no card under the project lock. Git removes the worktree, using `--force` only for a registered, detached question checkout. An unreadable or dirty worktree is kept, with its files named by alert A8 ([§5.9](#59-unrecognized-screens)), and reported by `doctor`. A Git removal failure leaves the path and instance record in place. The worktree root must not overlap `<gcd>/kankan` (checked by `up` and `destroy`). Any `<worktree_root>/<project>/teamreview-<instance>` snapshot worktree is cleaned up at task end and when the instance is removed.
 
 ### 4.6 Instance state
 

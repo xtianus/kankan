@@ -24,16 +24,25 @@ FILES_SHOWN = 20
 UNREADABLE = "(Git cannot read the worktree)"
 
 
+def disposable_question(project: Project, name: str) -> bool:
+    """Only a registered, detached question checkout can be discarded."""
+    worktree = project.paths.worktree_root / name
+    return instancestate.load_state(project.paths, name).question_checkout \
+        and worktrees.registered_linked(project.paths.repo, worktree) and worktrees.detached(worktree)
+
+
 def dirty(project: Project, name: str) -> list[str]:
     """The uncommitted files of the instance's worktree that make it blocked: none without a worktree or for a
     question checkout's leftovers; a worktree Git cannot read counts as dirty (fail closed: never removed, no card
     taken)."""
     worktree = project.paths.worktree_root / name
-    if not (worktree / ".git").exists():
-        return []
-    if instancestate.load_state(project.paths, name).question_checkout:
+    if not worktree.exists() and not worktree.is_symlink():
         return []
     try:
+        if not worktrees.registered_linked(project.paths.repo, worktree):
+            return [UNREADABLE]
+        if disposable_question(project, name):
+            return []
         return worktrees.dirty_files(worktree)
     except KankanError:
         return [UNREADABLE]

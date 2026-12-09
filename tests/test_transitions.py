@@ -376,3 +376,13 @@ def test_transition_extra_ops_apply_in_the_same_transaction(project, fake, done_
                    extra_ops=[Integration("kankan-agents", tip, "b" * 40)])
     assert exc.value.status == Status.MAIN_MOVED
     assert project.refs.read(card_ref(card.id)).oid == expect.oid
+
+
+def test_confirmed_rerun_checks_the_lease_before_recognition(project, fake, done_card):
+    actor, card, expect = done_card
+    done(project, actor, card, expect)
+    assert done(project, actor, card, expect).recognized
+    lease_ref(project, instance_ref(HOLDER))
+    with pytest.raises(KankanError) as exc:
+        done(project, actor, card, expect)
+    assert exc.value.status == Status.NOT_OWNER
