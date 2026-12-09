@@ -300,6 +300,10 @@ _LOCK_DEPTH: Dict[str, list[int]] = {}
 _LOCK_GUARD = threading.Lock()
 
 
+class FileLockTimeout(KankanError):
+    """The file lock was busy until the caller's deadline."""
+
+
 @contextlib.contextmanager
 def file_lock(path: Path, timeout: float = 60, what: str = "lock", nofollow: bool = False) -> Iterator[None]:
     """Exclusive flock with a polling deadline; reentrant within one process. The file is never deleted.
@@ -335,7 +339,7 @@ def file_lock(path: Path, timeout: float = 60, what: str = "lock", nofollow: boo
                 break
             except BlockingIOError:
                 if clock.monotonic() >= deadline:
-                    raise KankanError(Status.INTERNAL_ERROR, f"timed out waiting for the {what} ({path})")
+                    raise FileLockTimeout(Status.INTERNAL_ERROR, f"timed out waiting for the {what} ({path})")
                 import time
                 time.sleep(0.05)
         with _LOCK_GUARD:

@@ -1,11 +1,13 @@
 """The dispatch cycle's work on cards no instance holds (agents technical §6.2 step 3): question routing (WF§15 tests 2,
 39), analysis completions waiting for dependencies, approvals, label and heading reports (WF§15 test 23), and the
 user's action winning over a step decided from the snapshot (review focus 2)."""
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
 from kankan import gitutil
 from kankan.boardreader import BoardReader
-from kankan.refstore import card_ref
+from kankan.refstore import card_ref, instance_ref
 from kankan.v2 import analysis, boardsettings, checklists, dispatcher, dispatcherstate, instances, teamreview
 from kankan.v2.cards import Record
 from kankan.v2.config import save_config
@@ -318,10 +320,36 @@ def test_automatic_repairs(project, fake):
     assert "Zz99Yy88" not in attachments.directories(project.paths)
 
 
+def test_cycle_defers_busy_teamreview_cleanup_and_retries_after_release(project):
+    busy, available = "impl-claude-1", "impl-claude-2"
+    for name in (busy, available):
+        instances.create(project, name, CLAUDE)
+        instances.ensure_worktree(project, name)
+        teamreview.snapshot(project, name)
+    root = project.paths.worktree_root
+    busy_snapshot = root / (teamreview.PREFIX + busy)
+    available_snapshot = root / (teamreview.PREFIX + available)
+    with ThreadPoolExecutor(max_workers=1) as dispatcher_thread:
+        with teamreview.snapshot_lock(project.paths, busy):
+            # Keep the actual flock held by this thread until the dispatcher's cycle has returned.
+            report = dispatcher_thread.submit(run, project).result(timeout=5)
+            assert report.steps[-1] == "idle" and report.errors == {}
+            assert (available_snapshot.name, "teamreview_worktree") in report.repairs
+            assert (busy_snapshot.name, "teamreview_worktree") not in report.repairs
+            assert report.removed == [available]
+            assert busy_snapshot.is_dir() and (root / busy).is_dir()
+            assert project.refs.read(instance_ref(busy)) is not None
+            assert not available_snapshot.exists()
+
+        report = dispatcher_thread.submit(run, project).result(timeout=5)
+    assert (busy_snapshot.name, "teamreview_worktree") in report.repairs
+    assert report.removed == [busy] and not busy_snapshot.exists()
+    assert project.refs.read(instance_ref(busy)) is None
+
+
 def test_exited_instance_kept_while_its_supervisor_or_session_runs(project, fake, monkeypatch):
     """A free instance holding nothing is not removed while its supervisor runs (a crashed launcher being restarted)
     or a session of this clone runs it (one still starting)."""
-    from kankan.refstore import instance_ref
     instances.create(project, "impl-claude-1", CLAUDE)
     instances.ensure_worktree(project, "impl-claude-1")
     snapshot = teamreview.snapshot(project, "impl-claude-1")

@@ -728,7 +728,7 @@ def _fix(project: Project, snap: Snapshot, raw: Dict[str, Any], liveness: Mappin
         fixed.append(Issue("stale_prefix_removed", card_id, messages.RECONCILE_PREFIX_REMOVED, True))
     for short in dispatcher.repair_orphan_attachments(project):
         fixed.append(Issue("attachment_dir_deleted", short, messages.RECONCILE_ATTACHMENTS, True))
-    for name in dispatcher.repair_teamreview_worktrees(project):
+    for name in dispatcher.repair_teamreview_worktrees(project, wait=True):
         fixed.append(Issue("teamreview_worktree_removed", name, messages.RECONCILE_TEAMREVIEW, True))
     project.log("reconcile_fix", fixed=len(fixed))
     return fixed

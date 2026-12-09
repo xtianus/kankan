@@ -5,12 +5,13 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, ContextManager
+from typing import TYPE_CHECKING, ContextManager, Iterator
 
 from kankan import gitutil
-from kankan.config import Paths, file_lock, project_lock
+from kankan.config import FileLockTimeout, Paths, file_lock, project_lock
 from kankan.errors import KankanError, Status
 from kankan.trello import Card
 from kankan.v2 import boardsettings, checklists, instances, messages, worktrees
@@ -58,8 +59,23 @@ def snapshot_lock_path(paths: Paths, instance: str) -> Path:
     return paths.kankan_dir / f"{PREFIX}{instance}.lock"
 
 
-def snapshot_lock(paths: Paths, instance: str) -> ContextManager[None]:
-    return file_lock(snapshot_lock_path(paths, instance), what="team review lock", nofollow=True)
+def snapshot_lock(paths: Paths, instance: str, *, timeout: float = 60) -> ContextManager[None]:
+    return file_lock(snapshot_lock_path(paths, instance), timeout=timeout, what="team review lock", nofollow=True)
+
+
+@contextmanager
+def snapshot_cleanup_lock(paths: Paths, instance: str, *, wait: bool = False) -> Iterator[bool]:
+    """Yield False on contention during automatic cleanup. Explicit cleanup uses the normal deadline."""
+    with ExitStack() as stack:
+        try:
+            lock = snapshot_lock(paths, instance) if wait else snapshot_lock(paths, instance, timeout=0)
+            stack.enter_context(lock)
+        except FileLockTimeout:
+            if wait:
+                raise
+            yield False
+        else:
+            yield True
 
 
 def _backlink(admin: Path, dotgit: Path) -> bool:

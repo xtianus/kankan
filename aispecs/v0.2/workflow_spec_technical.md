@@ -150,7 +150,7 @@ A card kankan acts on has a **record**: the ref `refs/agent-cards/<cardId>` poin
 3. an instance's state lock `instances/<instance>.state.lock` (every read-modify-write of its state file);
 4. leaf locks: `board-store.lock`, `board-<kind>.fetch.lock`, `agent-login.lock`, `alerts.lock`, `attachment-locks/<shortLink>.lock`, `skills.lock`.
 
-`dispatcher-start.lock` and `instance-start-<instance>.lock` are taken outside `project.lock` and never nest with it. The project lock is held only for short critical sections: a live card read, the ref transaction, the Trello move and its comment. Anything long (model checks, test runs, downloads, creating and copying a team review snapshot, waiting for an agent) happens outside it and is revalidated inside it afterwards.
+`dispatcher-start.lock` and `instance-start-<instance>.lock` are taken outside `project.lock` and never nest with it. The project lock is held only for short critical sections: a live card read, the ref transaction, the Trello move and its comment. Anything long (model checks, test runs, downloads, creating and copying a team review snapshot, waiting for an agent) happens outside it and is revalidated inside it afterwards. The dispatcher's automatic repair and instance removal try the team review lock once and defer a busy instance to a later cycle. Explicit `reconcile --fix` and `destroy` may wait for the lock up to its deadline.
 
 ## 4. The board
 

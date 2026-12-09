@@ -875,8 +875,8 @@ def repair_orphan_attachments(project: Project) -> list[str]:
     return removed
 
 
-def repair_teamreview_worktrees(project: Project) -> list[str]:
-    """The `teamreview-<instance>` worktrees of no running instance removed (workflow T§3.1). Returns their names."""
+def repair_teamreview_worktrees(project: Project, *, wait: bool = False) -> list[str]:
+    """Remove snapshots of stopped instances (workflow T§3.1). Automatic repair defers a busy lock."""
     removed: list[str] = []
     root = project.paths.worktree_root
     for worktree in sorted(root.glob(teamreview.PREFIX + "*")):
@@ -885,8 +885,9 @@ def repair_teamreview_worktrees(project: Project) -> list[str]:
             continue
         if instances.liveness(project, owner) not in ("free", "dead"):
             continue
-        with teamreview.snapshot_lock(project.paths, owner):
-            if instances.liveness(project, owner) in ("free", "dead") and teamreview.remove_snapshot(project, owner):
+        with teamreview.snapshot_cleanup_lock(project.paths, owner, wait=wait) as acquired:
+            if acquired and instances.liveness(project, owner) in ("free", "dead") \
+                    and teamreview.remove_snapshot(project, owner):
                 removed.append(worktree.name)
     return removed
 
@@ -982,7 +983,7 @@ def remove_instance(project: Project, actor: cards.DispatcherActor, name: str, t
     no session of this clone for it (one still starting); checked under the project lock, the worktree removed
     outside it, then, checked again, its state files and process record, and the ref last (``Delete`` verifying its
     value and the dispatcher's lease, agents T§6.1); the state file and process record are deleted only once that
-    transaction succeeded. Without ``tmux`` the session check is skipped (tests that start nothing)."""
+    transaction succeeded. A busy snapshot lock defers removal. Without ``tmux`` the session check is skipped."""
     def removable() -> Optional[RefValue]:
         value = project.refs.read(instance_ref(name))
         if value is None or instances.held_records(project, name) or instances.liveness(project, name) not in (
@@ -990,7 +991,9 @@ def remove_instance(project: Project, actor: cards.DispatcherActor, name: str, t
                 project.paths, name) or (tmux is not None and session_running(project, name, tmux)):
             return None
         return value
-    with teamreview.snapshot_lock(project.paths, name):
+    with teamreview.snapshot_cleanup_lock(project.paths, name) as acquired:
+        if not acquired:
+            return False
         with project_lock(project.paths):
             if removable() is None:
                 return False
