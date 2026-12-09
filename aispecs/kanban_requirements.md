@@ -1,6 +1,6 @@
 # Kanban backend requirements for kankan
 
-**Status:** Phase workflow, v0.2.1
+**Status:** Phase workflow, v0.2.2
 
 **Related:** [Workflow](v0.2/workflow_spec_technical.md), [agents](v0.2/workflowagents_spec_technical.md), [operations](v0.2/workflowops_spec_technical.md) and [skills](v0.2/workflowskills_spec_technical.md).
 
@@ -143,6 +143,6 @@ An adapter for a new backend is complete when it implements every MUST above beh
 
 ## Board-settings transport implementation
 
-The board reader uses B3 to find the open settings list, select its open cards in position order, and return their checklists and the snapshot’s response date. An absent or archived list is unavailable. Each due alert uses this view live to select the uppermost `Alerts` card. Tests also exercise the lower-level transport helpers `GET /1/lists/{id}` and `GET /1/lists/{id}/cards?checklists=all`, whose list-level reads are optional for an adapter. B3 returns checklists at board level with `idCard`. C1 requests nested `checklists=all` for construction recovery. Checklist creation recovers by C1/name, item creation by `GET /1/checklists/{id}?checkItems=all`/name. C8 creation also supplies `pos`. L2 supports restoration with `value=false`. M6 deletion treats 404 as success. All read dates belong to their individual response. Init and online fixing doctor use L1/C6–C8 to build/repair settings; settings feedback uses T3/M1/M2/M6.
+The board reader uses B3 to find the open settings list, select its open cards in position order, and return their checklists and the snapshot’s response date. An absent or archived list is unavailable. Each due alert uses this view live to select the uppermost `Alerts` card. The manual live runner and Trello transport tests also call `GET /1/lists/{id}` and `GET /1/lists/{id}/cards?checklists=all` directly through the Trello client. Other backends can satisfy L3 and L6 entirely through B3. B3 returns checklists at board level with `idCard`. C1 requests nested `checklists=all` for construction recovery. Checklist creation recovers by C1/name, item creation by `GET /1/checklists/{id}?checkItems=all`/name. C8 creation also supplies `pos`. L2 supports restoration with `value=false`. M6 deletion treats 404 as success. All read dates belong to their individual response. Init and online fixing doctor use L1/C6–C8 to build/repair settings; settings feedback uses T3/M1/M2/M6.
 
 Team review uses live C1 reads with `checklists=all` before and after copying a snapshot to verify the held card's phase and `HOLD` label. The second read supplies the current `Workflow` skip item. Teammate selection uses the value in force from the shared B3 board view (L6) of the `Team Review Agents` card. [Skills technical §9.1](v0.2/workflowskills_spec_technical.md#91-kankan-teamreview)

@@ -297,8 +297,14 @@ def systemctl(monkeypatch):
     return calls
 
 
-@pytest.mark.parametrize("old_command", ["up", "v2 up"])
-def test_autostart_unit_path_rewritten_by_doctor(project, systemctl, agent_path, old_command):
+@pytest.mark.parametrize("interpreter,old_command", [
+    ("/old/venv/bin/python", "up"),
+    ("/old/venv/bin/python", "v2 up"),
+    ("/old/bin/python3.13t", "v2 up"),
+    ("/old/bin/pypy3", "v2 up"),
+    ("/old=x/bin/python", "v2 up"),
+])
+def test_autostart_unit_path_rewritten_by_doctor(project, systemctl, agent_path, interpreter, old_command):
     """Agents T§7.2 (carry R10): a generated unit whose `PATH` lacks `kankan` or a harness, or that runs another
     installation's kankan (`up` or the pre-swap `v2 up`), is rewritten keeping its enabled state; an edited unit is a
     manual step and left alone; with `--no-fix` nothing changes."""
@@ -307,7 +313,8 @@ def test_autostart_unit_path_rewritten_by_doctor(project, systemctl, agent_path,
     wanted = agents_up.unit_content(project)
     stale = wanted.replace(f"Environment=PATH={agents_up.unit_search_path(project)}",
                            "Environment=PATH=/usr/local/bin:/usr/bin:/bin")
-    stale = stale.replace(f"ExecStart={agents_up.unit_exec()}", f'ExecStart=/old/venv/bin/python -c "{build.BOOTSTRAP}" {old_command}')
+    stale = stale.replace(f"ExecStart={agents_up.unit_exec()}",
+                          f'ExecStart={interpreter} -c "{build.BOOTSTRAP}" {old_command}')
     unit.write_text(stale)
     [check] = by_name(doctor.run(project.paths.repo, fix=False, online=False), "autostart")
     assert check.status == doctor.MANUAL and unit.read_text() == stale and systemctl == []
@@ -320,6 +327,17 @@ def test_autostart_unit_path_rewritten_by_doctor(project, systemctl, agent_path,
     unit.write_text(edited)
     [check] = by_name(doctor.run(project.paths.repo, fix=True, online=False), "autostart")
     assert check.status == doctor.MANUAL and unit.read_text() == edited
+
+
+def test_autostart_repairs_generated_command_of_a_custom_named_interpreter(project, monkeypatch, systemctl):
+    monkeypatch.setattr(agents_up.sys, "executable", "/old/bin/project-runtime")
+    unit = agents_up.unit_path(project.paths)
+    unit.parent.mkdir(parents=True)
+    wanted = agents_up.unit_content(project)
+    old = wanted.replace(agents_up.unit_exec(), agents_up.unit_exec().removesuffix(" up") + " v2 up")
+    unit.write_text(old)
+    assert doctor.check_autostart(project, fix=True).status == doctor.FIXED
+    assert unit.read_text() == wanted and systemctl == [("daemon-reload",)]
 
 
 @pytest.mark.parametrize("command", [

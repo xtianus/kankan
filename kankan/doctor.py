@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -444,15 +445,16 @@ def check_branches(project: Project, fix: bool) -> List[Check]:
     return checks
 
 
-_EXEC = re.compile(r'^ExecStart=(?:/[\w.+@-]+)*/python(?:3(?:\.\d+)?)? -c "'
-                   + re.escape(build.BOOTSTRAP) + r'"(?: v2)? up$', re.M)
+# Common interpreter names can identify generated units even after the old installation disappears.
+_PYTHON_PATH = r"(?:/[^/\s]+)*/(?:python|pypy)(?:3(?:\.\d+)?)?(?:[dt]+|-dbg|-c)?"
 
 
 def _normalized_unit(text: str, current_exec: str) -> str:
-    """A unit without the parts ``doctor`` may rewrite: its ``PATH`` line and a generated ``ExecStart`` (any
-    supported Python path with the installed bootstrap, ``up`` or the pre-swap ``v2 up``)."""
+    """Compare generated commands across installation paths and the promotion from ``v2 up`` to ``up``."""
     text = re.sub(r"^Environment=PATH=.*$", "Environment=PATH=", text, flags=re.M)
-    return _EXEC.sub(lambda _: current_exec, text)
+    interpreter = f"(?:{re.escape(sys.executable)}|{_PYTHON_PATH})"
+    command = rf'^ExecStart={interpreter} -c "{re.escape(build.BOOTSTRAP)}"(?: v2)? up$'
+    return re.sub(command, lambda _: current_exec, text, flags=re.M)
 
 
 def check_autostart(project: Project, fix: bool) -> Check:
