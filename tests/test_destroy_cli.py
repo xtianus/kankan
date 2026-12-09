@@ -146,10 +146,11 @@ def test_ref_only_clone_twice(git_repo, monkeypatch, capsys):
     assert capsys.readouterr().out.strip() == messages.DESTROY_REPORT_NOTHING
 
 
-def test_lock_only_clone_nothing_to_destroy(git_repo, monkeypatch, capsys):
+@pytest.mark.parametrize("lock_file", ["qa/c1/op.lock", "conversations/abcd1234/lock"])
+def test_lock_only_clone_nothing_to_destroy(git_repo, monkeypatch, capsys, lock_file):
     tty(monkeypatch, False)
     paths = Paths.discover(git_repo)
-    lock = paths.kankan_dir / "qa" / "c1" / "op.lock"
+    lock = paths.kankan_dir / lock_file
     lock.parent.mkdir(parents=True)
     lock.write_text("")
     for _ in range(2):
@@ -194,3 +195,4 @@ def test_inventory_output_failure_writes_nothing(full_project, monkeypatch, caps
     assert destroy_cli(full_project.repo, monkeypatch) == Status.INTERNAL_ERROR.exit_code
     assert "BrokenPipeError" in capsys.readouterr().err
     assert disk(full_project.paths) == before
+    assert not writes(full_project.fake)

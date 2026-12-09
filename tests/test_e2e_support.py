@@ -72,6 +72,7 @@ def test_bind_adopts_existing_lists(board, tmp_path, virtual_time):
     settings = tune.Settings.load(clone)
     assert settings.get("push_main") and settings.get("project_name") == "kankan-e2e"
     assert settings.get("worktree_root") == str(tmp_path / "worktrees") and settings.get("poll_seconds") == 10
+    assert settings.get("doc_globs") == ["*.md", "docs/**", "user.txt"]
     assert cfg.integration_branch == "kankan-agents"
 
 
@@ -97,16 +98,43 @@ def test_blocking_cards(board):
     assert fake.state["boards"][b["id"]]["desc"] == desc_before
 
 
-def test_create_cards_order_and_names(board, tmp_path, virtual_time):
+def test_create_cards_order_and_names(board, tmp_path, virtual_time, monkeypatch):
     fake, b, creds = board
     clone, _ = es.make_repos(tmp_path)
     cfg = es.bind(clone, tmp_path, b["url"], creds, lambda s: None)
-    cards = es.create_cards(client(fake), cfg, "ke-1-abc", es.scenario())
+    project = Project.open(clone)
+    c = client(fake)
+    create = c.create_card
+    scenario = es.scenario()
+    expected_labels = {"qa": cfg.labels["question"], "attach": cfg.labels["hold"]}
+    labels_by_name = {f"ke-1-abc {card.title}": expected_labels[card.interactive]
+                      for card in scenario if card.interactive in expected_labels}
+
+    def observe_creation(*args, **kwargs):
+        card = create(*args, **kwargs)
+        if card.name in labels_by_name and card.list_id == cfg.lists["analysis"]:
+            assert labels_by_name[card.name] in card.label_ids, "card eligible before its label"
+        return card
+
+    # The dispatcher may route a labeled question immediately after its move. Its lock must cover the reread too.
+    import fcntl
+    move = c.move_card
+
+    def observe_move(*args, **kwargs):
+        with (project.paths.kankan_dir / "project.lock").open("a") as lock:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return move(*args, **kwargs)
+
+    monkeypatch.setattr(c, "create_card", observe_creation)
+    monkeypatch.setattr(c, "move_card", observe_move)
+    cards = es.create_cards(c, project, "ke-1-abc", scenario)
     assert list(cards) == ["hello", "word", "name", "ask", "hold", "attach", "instr", "instr2", "qa"]
     assert cards["hello"].name == "ke-1-abc Say hello" and "greetings.txt" in cards["hello"].desc
     order = sorted((c for c in fake.state["cards"].values() if c["idList"] == cfg.lists["analysis"]), key=lambda c: c["pos"])
     assert [c["id"] for c in order] == [c.id for c in cards.values()]
     assert cfg.labels["question"] in fake.state["cards"][cards["qa"].id]["idLabels"]
+    assert cfg.labels["hold"] in fake.state["cards"][cards["attach"].id]["idLabels"]
 
 
 def test_teardown_board(board):
@@ -180,6 +208,30 @@ def test_verify_run_reports_missing_merge(run):
     assert any("ghost" in p and "merge" in p for p in problems), problems
 
 
+@pytest.mark.parametrize("doc_globs,trailer,valid", [
+    ("*.md", "skipped-all", False),
+    ("*.md", "docs-only", False),
+    ("*.md", "second", True),
+    ("*.txt", "docs-only", True),
+    ("*.txt", "skipped-full-suite", False),
+])
+def test_verify_run_checks_tested_trailer_against_policy(run, doc_globs, trailer, valid):
+    project, fake, c, cards, origin, refs = run
+    repo, branch = project.paths.repo, project.cfg.integration_branch
+    tune.write_value(repo / tune.TUNE_DIR / tune.LOCAL_FILE, "doc_globs", doc_globs)
+    second = git(repo, "rev-parse", f"{branch}^2")
+    tested = second if trailer == "second" else trailer
+    message = f"Merge word\n\nKankan-Card: {cards['word'].short}\nKankan-Tested: {tested}"
+    merge = git(repo, "commit-tree", f"{branch}^{{tree}}", "-p", f"{branch}^1", "-p", second, "-m", message)
+    git(repo, "update-ref", f"refs/heads/{branch}", merge)
+    git(repo, "push", "--force", "origin", branch)
+    problems = es.verify_run(project, c, cards, origin, ask_ran=False, hold_ran=False, user_refs=refs)
+    if valid:
+        assert problems == []
+    else:
+        assert any("Kankan-Tested" in problem for problem in problems), problems
+
+
 def test_verify_run_reports_origin_behind(run):
     project, fake, c, cards, origin, refs = run
     git(origin, "update-ref", "refs/heads/kankan-agents", refs["main"])
@@ -213,7 +265,7 @@ def test_verify_run_attachment_dir_left(run):
 def test_verify_run_reports_a_left_conversation_directory(run):
     project, fake, c, cards, origin, refs = run
     assert es.verify_run(project, c, cards, origin, ask_ran=False, hold_ran=False, user_refs=refs, qa_line=None) == []
-    (project.paths.kankan_dir / "qa" / "abc123").mkdir(parents=True)
+    (project.paths.kankan_dir / "conversations" / "abc123").mkdir(parents=True)
     problems = es.verify_run(project, c, cards, origin, ask_ran=False, hold_ran=False, user_refs=refs)
     assert any("conversation directories left: abc123" in p for p in problems), problems
 
@@ -272,6 +324,27 @@ def test_runner_failure_after_bind_tears_down(board, tmp_path, monkeypatch, caps
     assert agents_e2e.main(["--base", str(tmp_path)]) == 2
     assert registry_block(fake.state["boards"][b["id"]]["desc"]) is None
     assert "run directory kept" in capsys.readouterr().out
+
+
+def test_kept_run_cleanup_removes_its_merge_request(board, tmp_path, monkeypatch):
+    from kankan import agents_up, doctor, prefix
+    from tests.live import agents_e2e
+    fake, b, creds = board
+    tmux = type("Tmux", (), {"sessions": lambda self: []})()
+    monkeypatch.setattr(agents_e2e, "prerequisites", lambda: (b["url"], KEY, TOKEN, creds))
+    monkeypatch.setattr(agents_e2e, "_tmux", lambda: tmux)
+    monkeypatch.setattr(agents_e2e, "TrelloClient", lambda key, token: client(fake))
+    monkeypatch.setattr(doctor, "run", lambda *args, **kwargs: [])
+    monkeypatch.setattr(agents_up, "up", lambda *args, **kwargs: None)
+    args = agents_e2e._parser().parse_args(["--base", str(tmp_path), "--keep", "--no-settings", "--timeout", "0"])
+    assert agents_e2e._main(args, {}) == 1
+    merge = next(c for c in fake.state["cards"].values() if "kankan-merge-request-op:" in c["desc"])
+    other = fake.add_card(merge["idList"], merge["name"], desc="A user's merge request.")
+    owned = next(c for c in fake.state["cards"].values() if c["name"].startswith("ke-"))
+    owned["name"] = prefix.PREFIXES["working"] + owned["name"]
+    assert agents_e2e._main(agents_e2e._parser().parse_args(["--base", str(tmp_path), "--clean-only"]), {}) == 0
+    assert merge["id"] not in fake.state["cards"] and owned["id"] not in fake.state["cards"]
+    assert other["id"] in fake.state["cards"]
 
 
 def test_clean_leftovers(board, tmp_path):
@@ -339,7 +412,7 @@ def test_attach_card_starts_on_hold(board, tmp_path, virtual_time):
     fake, b, creds = board
     clone, _ = es.make_repos(tmp_path)
     cfg = es.bind(clone, tmp_path, b["url"], creds, lambda text: None)
-    cards = es.create_cards(client(fake), cfg, "ke-1", es.scenario(ask=False, hold=False))
+    cards = es.create_cards(client(fake), Project.open(clone), "ke-1", es.scenario(ask=False, hold=False))
     assert cfg.labels["hold"] in fake.state["cards"][cards["attach"].id]["idLabels"]
     assert cfg.labels["hold"] not in fake.state["cards"][cards["hello"].id]["idLabels"]
 

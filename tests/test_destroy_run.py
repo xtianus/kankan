@@ -906,16 +906,16 @@ def test_named_locks_kept_with_inodes(full_project):
     kdir = full.paths.kankan_dir
     names = ["project.lock", "up.lock", "seats/claude-1.lock", "seats/claude-1.state.lock",
              "seats/claude-1.block.lock", f"attachment-locks/{SHORT}.lock", "qa/conv1/op.lock",
-             f"instances/{IMPL}.lock", f"instances/{IMPL}.state.lock", "dispatcher.lock"]
+             "conversations/abcd1234/lock", f"instances/{IMPL}.lock", f"instances/{IMPL}.state.lock", "dispatcher.lock"]
     for name in names:
         (kdir / name).parent.mkdir(parents=True, exist_ok=True)
         (kdir / name).touch()
-    (kdir / "qa" / "conv1" / "turn.json").write_text("{}")
+    (kdir / "conversations" / "abcd1234" / "turn.json").write_text("{}")
     names += sorted({p.name for p in kdir.glob("*.lock")} - set(names))  # those init itself created
     before = {name: os.stat(kdir / name).st_ino for name in names}
     destroy_full(full)
     assert {name: os.stat(kdir / name).st_ino for name in names if (kdir / name).exists()} == before
-    assert not (kdir / "qa" / "conv1" / "turn.json").exists()
+    assert not (kdir / "conversations" / "abcd1234" / "turn.json").exists()
     assert sorted(str(p.relative_to(kdir)) for p in kdir.rglob("*") if p.is_file()) == sorted(names)
 
 

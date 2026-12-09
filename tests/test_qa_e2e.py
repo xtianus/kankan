@@ -22,8 +22,9 @@ def test_question_followup_handoff_and_make_task(git_repo, fake_trello, monkeypa
     cfg = project.cfg
 
     def question(name):
-        card = fake_trello.add_card(cfg.lists["analysis"], name)
+        card = fake_trello.add_card(cfg.lists["kankan"], name)
         fake_trello.user_label(card["id"], cfg.labels["question"])
+        fake_trello.user_move(card["id"], cfg.lists["analysis"])
         return card["id"]
 
     def posted(card, text):

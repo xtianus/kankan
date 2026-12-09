@@ -354,7 +354,7 @@ def _main(args, state) -> int:
                                "review=codex-gpt61sol-high", "integration=claude-opus55-medium"], tmux=tmux)
         if not args.no_settings:
             choose_settings(client, project)
-        cards = es.create_cards(client, cfg, run_id, es.scenario(ask=not args.no_ask, hold=not args.no_hold,
+        cards = es.create_cards(client, project, run_id, es.scenario(ask=not args.no_ask, hold=not args.no_hold,
                                                                  attach=not args.no_attach, qa=not args.no_qa,
                                                                  instructions=not args.no_instructions))
         card_ids += [c.id for c in cards.values()]
@@ -366,7 +366,7 @@ def _main(args, state) -> int:
         subprocess.run(["git", "-C", str(clone), "worktree", "remove", str(wt)], check=True)
         user_refs = {name: subprocess.run(["git", "-C", str(clone), "rev-parse", name], check=True, capture_output=True,
                                           text=True).stdout.strip() for name in ("main", "user-work")}
-        cards["merge"] = merge_request(project, AdminActor(), "user-work")
+        cards["merge"] = merge_request(project, AdminActor(), "user-work", op_id=f"kankan-e2e-{run_id}")
         card_ids.append(cards["merge"].id)
 
         say(f"Board: https://trello.com/b/{cfg.board_short}")

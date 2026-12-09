@@ -15,9 +15,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from kankan import tune
+from kankan import gitutil, prefix, qa, tune
+from kankan.project import Project
 from kankan.refstore import CARD_PREFIX
-from kankan.config import (LIST_NAMES, REGISTRY_END, REGISTRY_START, Config, Paths, load_config, registry_block,
+from kankan.config import (LIST_NAMES, REGISTRY_END, REGISTRY_START, Config, Paths, load_config, project_lock, registry_block,
                            save_config)
 from kankan.init import init
 from kankan.trello import Card, TrelloClient
@@ -217,6 +218,9 @@ def _answer(question: str) -> str:
         return "y"  # the run takes the test board over on purpose (takeover F§25.2)
     if question.startswith("Use the Normalization list?"):
         return "n"
+    if question.startswith("Documentation files"):
+        # The scenario programs write .txt files and must run check.sh. Only the user's merge supplies documentation.
+        return "*.md, docs/**, user.txt"
     if question.startswith("Test command"):
         return TEST_COMMAND
     return ""
@@ -263,17 +267,22 @@ def blocking_cards(client: TrelloClient, board_id: str) -> List[Card]:
     return [c for c in snap.cards.values() if c.list_id in lists and not c.closed]
 
 
-def create_cards(client: TrelloClient, cfg: Config, run_id: str, cards: List[ScenarioCard]) -> Dict[str, Card]:
+def create_cards(client: TrelloClient, project: Project, run_id: str, cards: List[ScenarioCard]) -> Dict[str, Card]:
     """Create the run's cards in Analysis, label the question and hold the attachment card
     before its file."""
+    cfg = project.cfg
     created = {}
+    labels = {"qa": cfg.labels["question"], "attach": cfg.labels["hold"]}
     for c in cards:
+        label = labels.get(c.interactive or "")
         target = cfg.lists["analysis"]
-        created[c.key] = client.create_card(target, f"{run_id} {c.title}", desc=c.desc)
-        if c.interactive == "qa":
-            client.add_label(created[c.key].id, cfg.labels["question"])
-        if c.interactive == "attach":
-            client.add_label(created[c.key].id, cfg.labels["hold"])
+        card = client.create_card(cfg.lists["kankan"] if label else target, f"{run_id} {c.title}", desc=c.desc)
+        if label:
+            client.add_label(card.id, label)
+            # Keep the dispatcher from routing the question between the move and the client's confirming read.
+            with project_lock(project.paths):
+                card = client.move_card(card.id, target, pos="bottom")
+        created[c.key] = card
     return created
 
 
@@ -376,7 +385,8 @@ def cleanup_board(client: TrelloClient, board_id: str) -> List[str]:
     actions = []
     snap = client.snapshot(board_id)
     for card in snap.cards.values():
-        if card.name.startswith(CLEANUP_PREFIXES):
+        run_request = re.search(r"^kankan-merge-request-op: kankan-e2e-ke-[0-9]+-[0-9a-f]{6}$", card.desc, re.M)
+        if prefix.plain_title(card.name).startswith(CLEANUP_PREFIXES) or run_request:
             client.delete_card(card.id)
             actions.append(f"deleted card {card.name}")
     for label in snap.labels.values():
@@ -489,7 +499,7 @@ def verify_run(project, client: TrelloClient, cards: Dict[str, Card], origin: Pa
     ``qa_line``: the first line of the user's upload on the Q&A card (None: the Q&A dialogue did not run).
     """
     from kankan import diag
-    from kankan.integrate import TESTED_VALUES, merges_on
+    from kankan.integrate import TESTED_VALUES, merges_on, policy
     cfg, repo = project.cfg, project.paths.repo
     branch = cfg.integration_branch
     problems: List[str] = []
@@ -507,8 +517,18 @@ def verify_run(project, client: TrelloClient, cards: Dict[str, Card], origin: Pa
         found = [m for m in merges if m["card"] == card.short]
         if len(found) != 1:
             problems.append(f"{card.name}: {len(found)} merges on {branch} instead of 1")
-        elif not found[0]["second"] or found[0]["tested"] not in (found[0]["second"], *TESTED_VALUES.values()):
-            problems.append(f"{card.name}: Kankan-Tested is not the merge's second parent")
+            continue
+        merge = found[0]
+        if not merge["second"]:
+            problems.append(f"{card.name}: missing second parent")
+            continue
+        # The scenario keeps both test-skip options off. A docs-only change is the only permitted skip.
+        diff = gitutil.run(repo, ["diff", "--name-only", "-z", f"{merge['merge']}^1...{merge['second']}"])
+        paths = diff.stdout.split("\0")[:-1]
+        expected_policy = policy(paths, project.settings.get("doc_globs"), {})
+        expected = TESTED_VALUES.get(expected_policy, merge["second"])
+        if merge["tested"] != expected:
+            problems.append(f"{card.name}: Kankan-Tested is {merge['tested']!r}, expected {expected!r} ({expected_policy})")
     answers = user_answers(client, cards["ask"].id, cfg.kankan_member_id) if ask_ran and "ask" in cards else []
     if ask_ran and not answers:
         problems.append("ask: the user's answer was not found on the card")
@@ -544,7 +564,7 @@ def verify_run(project, client: TrelloClient, cards: Dict[str, Card], origin: Pa
     if qa_line is not None and "qa" in cards:
         problems += attachment_dir_problems(project, {"qa": cards["qa"]})
         problems += qa_problems(events, cards["qa"], qa_turns(client, cards["qa"].id, cfg.kankan_member_id))
-    left = sorted(p.name for p in (project.paths.kankan_dir / "qa").glob("*"))
+    left = qa.conversations(project.paths)
     if left:  # deleted when the integrated card's ref is (questions T§22.3)
         problems.append(f"Q&A conversation directories left: {', '.join(left)}")
     problems += [f"reconcile: {issue}" for issue in diag.reconcile(project)]

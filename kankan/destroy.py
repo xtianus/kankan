@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, TypeGuard, Union
 
-from kankan import auditlog, gitutil
+from kankan import auditlog, gitutil, qa
 from kankan.boardreader import BoardReader
 from kankan.config import Paths, project_lock, read_json, registry_state, remove_registry_block
 from kankan.errors import KankanError, Status
@@ -873,11 +873,11 @@ def _blocks(ctx: Ctx, seat_names: List[str]) -> List[Block]:
 
 def _is_lock(parts: tuple[str, ...]) -> bool:
     """kankan's own lock files, which destroy keeps: ``*.lock`` directly in ``<gcd>/kankan/``, ``seats/`` and
-    ``attachment-locks/``, and ``qa/<conversation>/op.lock``."""
+    ``instances/`` and ``attachment-locks/``, and each conversation lock in both layouts."""
     name = parts[-1]
     if len(parts) == 1 or (len(parts) == 2 and parts[0] in _LOCK_DIRS):
         return name.endswith(".lock")
-    return len(parts) == 3 and parts[0] == "qa" and name == "op.lock"
+    return len(parts) == 3 and (parts[0], name) in ((qa.CONVERSATIONS_DIR, "lock"), ("qa", "op.lock"))
 
 
 def _state(kankan_dir: Path) -> List[Path]:

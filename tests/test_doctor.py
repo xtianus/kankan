@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from kankan import gitutil
-from kankan import agents_up, boardsettings, config, doctor, messages, settings_setup, tune
+from kankan import agents_up, boardsettings, build, config, doctor, messages, settings_setup, tune
 from kankan.config import save_config
 from tests.helpers import bind_project
 
@@ -307,7 +307,7 @@ def test_autostart_unit_path_rewritten_by_doctor(project, systemctl, agent_path,
     wanted = agents_up.unit_content(project)
     stale = wanted.replace(f"Environment=PATH={agents_up.unit_search_path(project)}",
                            "Environment=PATH=/usr/local/bin:/usr/bin:/bin")
-    stale = stale.replace(f"ExecStart={agents_up.unit_exec()}", f'ExecStart=/old/venv/bin/python -c "x" {old_command}')
+    stale = stale.replace(f"ExecStart={agents_up.unit_exec()}", f'ExecStart=/old/venv/bin/python -c "{build.BOOTSTRAP}" {old_command}')
     unit.write_text(stale)
     [check] = by_name(doctor.run(project.paths.repo, fix=False, online=False), "autostart")
     assert check.status == doctor.MANUAL and unit.read_text() == stale and systemctl == []
@@ -320,6 +320,22 @@ def test_autostart_unit_path_rewritten_by_doctor(project, systemctl, agent_path,
     unit.write_text(edited)
     [check] = by_name(doctor.run(project.paths.repo, fix=True, online=False), "autostart")
     assert check.status == doctor.MANUAL and unit.read_text() == edited
+
+
+@pytest.mark.parametrize("command", [
+    '/old/venv/bin/python -c "print(42)" up',
+    f'/bin/sh -c "{build.BOOTSTRAP}" v2 up',
+    f'python -c "{build.BOOTSTRAP}" up',
+    "kankan up",
+])
+def test_autostart_keeps_an_edited_command(project, systemctl, agent_path, command):
+    unit = agents_up.unit_path(project.paths)
+    unit.parent.mkdir(parents=True)
+    edited = agents_up.unit_content(project).replace(agents_up.unit_exec(), command)
+    unit.write_text(edited)
+    check = doctor.check_autostart(project, fix=True)
+    assert check.status == doctor.MANUAL and unit.read_text() == edited
+    assert systemctl == []
 
 
 def test_doctor_names_the_agents_file_of_a_version_1_models_list(isolated_home):

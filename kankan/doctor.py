@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, List, Mapping, Optional
 
-from kankan import gitutil
+from kankan import build, gitutil
 from kankan.boardreader import LIVE
 from kankan.config import Paths, project_lock
 from kankan.errors import KankanError, Status
@@ -444,14 +444,15 @@ def check_branches(project: Project, fix: bool) -> List[Check]:
     return checks
 
 
-_EXEC = re.compile(r'^ExecStart=(\S+) -c "(.*)"( v2)? up$', re.M)
+_EXEC = re.compile(r'^ExecStart=(?:/[\w.+@-]+)*/python(?:3(?:\.\d+)?)? -c "'
+                   + re.escape(build.BOOTSTRAP) + r'"(?: v2)? up$', re.M)
 
 
-def _normalized_unit(text: str) -> str:
+def _normalized_unit(text: str, current_exec: str) -> str:
     """A unit without the parts ``doctor`` may rewrite: its ``PATH`` line and a generated ``ExecStart`` (any
-    interpreter, ``up`` or the pre-swap ``v2 up``)."""
+    supported Python path with the installed bootstrap, ``up`` or the pre-swap ``v2 up``)."""
     text = re.sub(r"^Environment=PATH=.*$", "Environment=PATH=", text, flags=re.M)
-    return _EXEC.sub("ExecStart=kankan up", text)
+    return _EXEC.sub(lambda _: current_exec, text)
 
 
 def check_autostart(project: Project, fix: bool) -> Check:
@@ -470,12 +471,13 @@ def check_autostart(project: Project, fix: bool) -> Check:
               if part not in agents_up.SYSTEM_PATH]
     missing = [part for part in needed if part not in have]
     exec_line = re.search(r"^ExecStart=.*$", text, re.M)
-    stale_exec = exec_line is None or exec_line.group(0) != f"ExecStart={agents_up.unit_exec()}"
+    current_exec = f"ExecStart={agents_up.unit_exec()}"
+    stale_exec = exec_line is None or exec_line.group(0) != current_exec
     if not missing and not stale_exec:
         return Check("autostart", OK, str(unit))
     problems = ([messages.DOCTOR_UNIT_PATH.format(dirs=", ".join(missing))] if missing else []) + \
         ([messages.DOCTOR_UNIT_EXEC] if stale_exec else [])
-    if _normalized_unit(text) != _normalized_unit(wanted):
+    if _normalized_unit(text, current_exec) != _normalized_unit(wanted, current_exec):
         return Check("autostart", MANUAL, messages.DOCTOR_UNIT_EDITED.format(unit=unit, problems="; ".join(problems)),
                      messages.DOCTOR_UNIT_EDITED_STEP.format(unit=unit))
     if not fix:
