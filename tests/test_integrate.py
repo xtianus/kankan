@@ -397,3 +397,54 @@ def test_integrate_rechecks_live_label_names_after_the_board_version_read(projec
         integrate.integrate(ctx, tested)
     assert err.value.status == Status.NEEDS_ACTION
     assert gitutil.rev(project.paths.repo, "refs/heads/release-candidate") == original
+
+
+def test_done_refuses_replaced_lease_after_publication(project, fake, agents, monkeypatch):
+    from kankan.refstore import instance_ref
+    from tests.helpers import lease_ref, write_settings
+
+    card, agent = integrator(project, fake, agents, {"src/a.py": "a\n"})
+    tested = head(agent)
+    agent.ok("sync")
+    agent.ok("verify", "--tested", tested)
+    agent.ok("integrate", "--tested", tested)
+    card_id = card["id"]
+    before = project.refs.read(card_ref(card_id))
+    branch = git(agent.worktree, "branch", "--show-current")
+    before_comments = fake.card_comments(card_id)
+    write_settings(project.main_checkout, {"push_main": "yes"})
+
+    def publish(*args):
+        lease_ref(project, instance_ref(agent.instance))
+
+    calls_before = len(fake.requests)
+    monkeypatch.setattr(integrate, "publish", publish)
+    _, result = agent.run("done")
+    assert fake.card_list(card_id) == project.cfg.lists["integration"]
+    assert fake.card_comments(card_id) == before_comments
+    assert git(agent.worktree, "branch", "--show-current") == branch
+    assert all(method == "GET" for method, _ in fake.requests[calls_before:])
+    assert project.refs.read(card_ref(card_id)).oid == before.oid
+    assert result["status"] == "not_owner"
+
+
+def test_integrate_refuses_label_added_after_live_board_snapshot(project, fake, agents, monkeypatch):
+    from kankan import agentcmds
+
+    card, agent = integrator(project, fake, agents, {"src/a.py": "a\n"})
+    tested = head(agent)
+    agent.ok("sync")
+    agent.ok("verify", "--tested", tested)
+    original_tip = tip(project)
+    locked_card = agentcmds.locked_card
+
+    def add_label_then_read(*args, **kwargs):
+        label = fake.add_label(project.cfg.board_id, "integration:release-candidate", "purple")
+        fake.user_label(card["id"], label["id"])
+        return locked_card(*args, **kwargs)
+
+    monkeypatch.setattr(agentcmds, "locked_card", add_label_then_read)
+    _, result = agent.run("integrate", "--tested", tested)
+    assert tip(project) == original_tip
+    assert record_of(project, card["id"]).stage == "integration"
+    assert result["status"] == "needs_action"

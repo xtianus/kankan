@@ -660,6 +660,7 @@ VERIFY_FAILED = ("the tests failed ({reason}): the card went back to {stage}; st
 TESTS_FAILED = "kankan: tests failed ({n}/{limit})\n\n{summary}"
 TESTS_FAILED_UNREADABLE = "the summary `{path}` cannot be read: {reason}"
 TESTS_FAILED_EMPTY = "the summary `{path}` is empty"
+INTEGRATE_LABEL_NAMES_UNAVAILABLE = "the live card has labels missing from the board snapshot. Run `kankan integrate` again"
 INTEGRATE_LABELS_CHANGED = ("the card's `integration:` labels changed since its card branch was created ({before} "
                             "then, {after} now): it is not merged; the user restores the label")
 INTEGRATE_NOT_VERIFIED = "no successful `kankan verify --tested {tested}`"

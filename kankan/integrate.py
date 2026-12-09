@@ -447,9 +447,10 @@ def _integrate_locked(ctx: AgentContext, tested: str, board_labels: Mapping[str,
         return {"merge": record.merge, "tested": record.tested, "integration_branch": integration_branch(ctx, record)}
     fresh, value, record = agentcmds.locked_card(ctx)
     base = integration_branch(ctx, record)
+    if any(label not in board_labels for label in fresh.label_ids):
+        raise KankanError(Status.NEEDS_ACTION, messages.INTEGRATE_LABEL_NAMES_UNAVAILABLE)
     if record.label_snapshot is not None:
-        now = ibranches.integration_labels(board_labels[label].name for label in fresh.label_ids
-                                            if label in board_labels)
+        now = ibranches.integration_labels(board_labels[label].name for label in fresh.label_ids)
         if now != sorted(record.label_snapshot):
             raise KankanError(Status.NEEDS_ACTION, messages.INTEGRATE_LABELS_CHANGED.format(
                 before=", ".join(record.label_snapshot) or "none", after=", ".join(now) or "none"))
@@ -588,6 +589,7 @@ def done(ctx: AgentContext) -> dict[str, Any]:
         cards._check_lease(project, ctx.lease.actor())
     publish(project, ctx.card_id, integration_branch(ctx, record), record.merge)
     with project_lock(project.paths):
+        cards._check_lease(project, ctx.lease.actor())
         value, record = agentcmds._still_bound(ctx)
         if not record.merge:
             raise KankanError(Status.NEEDS_ACTION, messages.DONE_NOT_INTEGRATED)
