@@ -1,6 +1,8 @@
-"""Feedback on invalid agent headings: the project-level record ``card-sections.json`` (card instructions T§23.3).
+"""Feedback on invalid agent headings: the project-level record ``card-sections.json`` (workflow technical §18.4).
+Copied from ``kankan/cardsections_feedback.py``; changed: the phase lists, the instances' and the dispatcher's label
+causes, the phase-aware parser, and the members added before the first comment (workflow T§20.1).
 
-No seat holds a card refused for its headings, so the report lives here, not in a seat state. Every Trello write is
+No instance holds a card refused for its headings, so the report lives here, not in an instance state. Every Trello write is
 a pending action performed by ``drain``: the reads it needs (the card, its comments, the mention) happen first,
 without the project lock; then, under the lock, the action is checked to be still pending for the same report and
 its one write is made and acknowledged. ``sweep`` only schedules removals; ``drain`` confirms them on the reread card.
@@ -13,15 +15,15 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Sequence, TypedDict, cast
 
+from kankan import clock
 from kankan.boardreader import LIVE
-from kankan import boardconfig, clock, messages, notify
-from kankan.adapters import adapter_types
-from kankan.cardsections import Problem, fingerprint, parse
 from kankan.config import Paths, atomic_write_json, project_lock
 from kankan.errors import KankanError, Status
-from kankan.labels import label_cause
-from kankan.seatstate import load_state
+from kankan.refstore import INSTANCE_PREFIX
 from kankan.trello import Card, Snapshot, marker
+from kankan import boardsettings, dispatcherstate, instancestate, labels, messages, notify
+from kankan.cardsections import Problem, fingerprint, parse
+from kankan.model_catalog import offered_types
 
 if TYPE_CHECKING:
     from kankan.project import Project
@@ -69,11 +71,29 @@ def save(paths: Paths, data: _Feedback) -> None:
 
 
 def _claimable(project: Project) -> set[str]:
-    return {project.cfg.backlog} | {seat.implemented for seat in project.cfg.work_seats().values()}
+    """The phase lists: a card's headings are parsed there only (workflow T§18.4)."""
+    return {project.cfg.lists[phase] for phase in ("analysis", "impl", "review", "integration")}
+
+
+def targets(project: Project) -> tuple[list[str], list[str]]:
+    """The configured harnesses and the type names their adapters offer: the valid heading targets."""
+    adapters = boardsettings.adapters_for(project)
+    harnesses = sorted({harness for phase in ("analysis", "impl", "review", "integration")
+                        for harness, _ in boardsettings.configured(project.cfg.agents, phase)})
+    return harnesses, [t.name for harness in harnesses if harness in adapters for t in offered_types(adapters[harness])]
 
 
 def _types(project: Project) -> list[str]:
-    return adapter_types(project.paths)
+    return targets(project)[1]
+
+
+def _valid(project: Project, desc: str) -> bool:
+    harnesses, types = targets(project)
+    return parse(desc, harnesses, types).valid
+
+
+def _question(project: Project, card: Card) -> bool:
+    return project.cfg.labels["question"] in card.label_ids
 
 
 def _code(text: str) -> str:
@@ -91,20 +111,32 @@ def _comment_text(problems: Sequence[Problem], types: Iterable[str]) -> str:
     text = "; ".join(shown)
     if len(problems) > MAX_PROBLEMS:
         text += f"; and {len(problems) - MAX_PROBLEMS} more"
-    return messages.SECTIONS_INVALID.format(problems=text, targets=", ".join(sorted(types) + ["all"]))
+    return messages.SECTIONS_INVALID.format(problems=text, targets=", ".join(
+        ["none", "all", "analysis", "impl", "review", "integration"] + sorted(types)))
 
 
 def _seat_cause(project: Project, card_id: str) -> bool:
-    """Whether a seat state records a cause for ``Error`` on the card (the ``sections`` cause never is one)."""
-    return any(label_cause(load_state(project.paths, seat), card_id, project.cfg.label_error) for seat in project.cfg.seats)
+    """Whether an instance's or the dispatcher's state records a cause for ``Error`` on the card (the ``sections``
+    cause never is one)."""
+    error = project.cfg.labels["error"]
+    if labels.cause_in(dispatcherstate.load(project.paths).label_causes, card_id, error):
+        return True
+    for ref in project.refs.list_raw(INSTANCE_PREFIX):
+        try:
+            state = instancestate.load_state(project.paths, ref[len(INSTANCE_PREFIX):])
+        except (ValueError, KankanError):
+            continue
+        if state.cause(card_id, error):
+            return True
+    return False
 
 
 def _hand_over_to_settings(project: Project, card_id: str) -> bool:
     """A refused card moved into the ``kankan`` list and invalid there: the board settings take over kankan's
-    ``Error`` and remove it when the card becomes valid or leaves the list (card instructions T§23.3, board settings T§21.2).
+    ``Error`` and remove it when the card becomes valid or leaves the list (workflow T§18.4, agents T§3).
     Saves ``board-settings.json`` before the caller drops the record, so a crash in between repeats the handover.
     The caller holds the project lock. True when the label was handed over."""
-    state = boardconfig.load(project.paths)
+    state = boardsettings.load(project)
     entry = state.cards.get(card_id)
     if not (entry and entry.get("invalid")):
         return False
@@ -124,7 +156,7 @@ def record_invalid_locked(project: Project, card: Card, fp: str, problems: Itera
             record["pending"] = [a for a in record.get("pending", []) if a["kind"] != "remove_error"]
             save(project.paths, data)
         return
-    has_error = project.cfg.label_error in card.label_ids
+    has_error = project.cfg.labels["error"] in card.label_ids
     owned = (not has_error) or bool(record and record.get("owned_error"))
     report = clock.now().strftime("%Y%m%dT%H%M%S%f")
     if record and record.get("report") == report:
@@ -145,11 +177,11 @@ def _remove_owned(project: Project, record: dict[str, Any], card: Card) -> bool:
     """Remove the ``Error`` kankan owns on ``card`` if no other cause needs it; True when nothing remains to do."""
     if not (record.get("owned_error") and (record.get("error_write_started") or record.get("error_confirmed"))):
         return True
-    if project.cfg.label_error not in card.label_ids or _seat_cause(project, card.id):
+    if project.cfg.labels["error"] not in card.label_ids or _seat_cause(project, card.id):
         return True
     if _hand_over_to_settings(project, card.id):
         return True
-    project.trello.remove_label(card.id, project.cfg.label_error)  # 400/404: the label is not on the card
+    project.trello.remove_label(card.id, project.cfg.labels["error"])  # 400/404: the label is not on the card
     return True
 
 
@@ -174,7 +206,8 @@ def clear_at_claim_locked(project: Project, card: Card) -> None:
 
 
 def _clear_confirmed(project: Project, card: Card, types: Iterable[str]) -> bool:
-    return card.closed or card.list_id not in _claimable(project) or parse(card.desc, types).valid
+    return card.closed or card.list_id not in _claimable(project) or _question(project, card) \
+        or _valid(project, card.desc)
 
 
 def sweep(project: Project, snap: Snapshot) -> None:
@@ -190,7 +223,8 @@ def sweep(project: Project, snap: Snapshot) -> None:
                 if record.get("state") != "reported":
                     continue
                 card = snap.cards.get(card_id)
-                if card is not None and card.list_id in _claimable(project) and not parse(card.desc, types).valid:
+                if card is not None and card.list_id in _claimable(project) and not _question(project, card) \
+                        and not _valid(project, card.desc):
                     continue
                 record["state"] = "clearing"
                 record["pending"].append({"id": f"sections-remove-{card_id}-{record['report']}", "kind": "remove_error", "text": ""})
@@ -259,7 +293,7 @@ def _perform(project: Project, card_id: str, action_id: str) -> None:
         me = notify.kankan_member_id(project)
         posted = any(c.member_id == me and c.text.rstrip().endswith(marker(action_id)) for c in project.board.thread(card_id, LIVE))
         if not posted:
-            notify.ensure_members(project, card_id)  # notifications T§3: before the Error comment
+            notify.ensure_members(project, card_id)  # workflow T§20.1: before the Error comment
         mention = "" if posted else notify.mention(project, card_id)
         with project_lock(project.paths):
             data, current, _ = _current(project, card_id, report, action_id)
@@ -274,7 +308,7 @@ def _perform(project: Project, card_id: str, action_id: str) -> None:
         data, current, _ = _current(project, card_id, report, action_id)
         if current is None:
             return
-        has_error = project.cfg.label_error in card.label_ids
+        has_error = project.cfg.labels["error"] in card.label_ids
         if has_error and not (current["error_write_started"] or current["error_confirmed"]):
             current["owned_error"] = False  # the label appeared before kankan's first write
         elif has_error:
@@ -284,7 +318,7 @@ def _perform(project: Project, card_id: str, action_id: str) -> None:
             current.update(owned_error=True, error_write_started=True)  # kankan performs the POST: the label is its own
             save(project.paths, data)
             try:
-                project.trello.add_label(card_id, project.cfg.label_error)
+                project.trello.add_label(card_id, project.cfg.labels["error"])
             except KankanError as err:
                 if err.status == Status.TRELLO_ERROR:  # Trello answered and refused: nothing was written
                     current.update(owned_error=owned_before, error_write_started=False)

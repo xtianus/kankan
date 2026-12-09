@@ -1,77 +1,66 @@
-"""Q&A posting (questions T§22.6): chunking, pending operations, `answer`, `handoff`, commit checks."""
-
+"""Answers and handoffs of question cards (workflow technical §11.4-§11.6), ported from ``tests/test_qa_answer.py``:
+the parts of a long text, the journal and its crash points, `answer`, `handoff`, the checkout checks and the commit
+check (workflow functional §15 test 20)."""
 import threading
+from types import SimpleNamespace
 
 import pytest
 
-from kankan import auditlog, cards, faults, messages, qa, qa_answer
-from kankan.adapters import ModelEffort
+from kankan import auditlog, faults, gitutil
+from kankan.boardreader import LIVE
 from kankan.errors import KankanError, Status
-from kankan.refstore import Update, Verify, card_ref
-from kankan.seatstate import load_state
 from kankan.trello import COMMENT_MAX, comment_text
-from tests.conftest import git
-from tests.flow import agent_ctx
-from tests.helpers import add_qa_list
+from kankan import activation, checklists, instancestate, messages, qa, qa_answer
+from tests.agent_helpers import Agents, configure, record_of
+from tests.helpers import bind_project
 
-PAIR = ModelEffort("sonnet", "high")
 OPS = [f"qa-0123456789abcdef-0123456789abcdef-{i}" for i in range(1, 40)]
 
 
-# ---------------------------------------------------------------------- chunking
+# ---------------------------------------------------------------------- parts
 
 def _fits(pieces, ops=OPS):
     return all(len(comment_text(piece, op)) <= COMMENT_MAX for piece, op in zip(pieces, ops))
 
 
+def _bodies(pieces):
+    count = len(pieces)
+    return [piece[len(f"{index}/{count}\n\n"):] for index, piece in enumerate(pieces, 1)]
+
+
 def test_short_text_is_one_comment_without_prefix():
     assert qa_answer.chunks("the answer", mention="@bob", op_ids=OPS) == ["the answer\n\n@bob"]
-    assert qa_answer.chunks("the answer", mention="", op_ids=OPS) == ["the answer"]
+    assert qa_answer.chunks("the answer", mention="", op_ids=OPS, note="Prompt cache") == ["the answer\n\nPrompt cache"]
 
 
-def test_long_text_gets_numbered_chunks_within_the_limit_and_one_mention():
+def test_long_text_gets_numbered_parts_within_the_limit_and_one_mention_and_note():
     paragraph = ("word " * 199 + "word") + "\n\n"
     text = (paragraph * 40).rstrip()
-    pieces = qa_answer.chunks(text, mention="@bob @alice", op_ids=OPS)
+    pieces = qa_answer.chunks(text, mention="@bob @alice", op_ids=OPS, note="Prompt cache may expire at 10:00 (UTC).")
     count = len(pieces)
     assert count >= 3 and _fits(pieces)
     for index, piece in enumerate(pieces, 1):
         assert piece.startswith(f"{index}/{count}\n\n")
-        assert ("@bob @alice" in piece) == (index == count)
-    assert pieces[-1].endswith("\n\n@bob @alice")
+        assert ("@bob @alice" in piece) == (index == count) == ("Prompt cache" in piece)
+    assert pieces[-1].endswith("\n\n@bob @alice\n\nPrompt cache may expire at 10:00 (UTC).")
 
 
-def _bodies(pieces):
-    count = len(pieces)
-    result = [piece[len(f"{index}/{count}\n\n"):] for index, piece in enumerate(pieces, 1)]
-    return result
-
-
-def test_split_prefers_a_blank_line():
+def test_split_prefers_a_blank_line_then_a_newline_then_a_hard_cut():
     text = "A" * 10000 + "\n\n" + "B" * 5000 + "\nC" + "C" * 5000
     pieces = qa_answer.chunks(text, mention="", op_ids=OPS)
     assert _fits(pieces) and _bodies(pieces) == ["A" * 10000, "B" * 5000 + "\nC" + "C" * 5000]
-
-
-def test_split_falls_back_to_a_newline():
     text = "A" * 10000 + "\n" + "B" * 10000
-    pieces = qa_answer.chunks(text, mention="", op_ids=OPS)
-    assert _fits(pieces) and _bodies(pieces) == ["A" * 10000, "B" * 10000]
-
-
-def test_split_falls_back_to_a_hard_cut():
+    assert _bodies(qa_answer.chunks(text, mention="", op_ids=OPS)) == ["A" * 10000, "B" * 10000]
     text = "A" * 40000
     pieces = qa_answer.chunks(text, mention="@bob", op_ids=OPS)
     assert len(pieces) == 3 and _fits(pieces)
     bodies = _bodies(pieces)
     bodies[-1] = bodies[-1][:-len("\n\n@bob")]
     assert "".join(bodies) == text
-    # the budget reserves room for the longest prefix the op-ids allow (``99/99``): within 4 characters
     assert COMMENT_MAX - 4 <= len(comment_text(pieces[0], OPS[0])) <= COMMENT_MAX
 
 
 def test_split_counts_utf16_units_as_trello_does():
-    # a character outside the BMP is two UTF-16 code units in Trello's length
     text = "\U0001F600" * 20000
     pieces = qa_answer.chunks(text, mention="", op_ids=OPS)
     assert len(pieces) == 3
@@ -89,153 +78,225 @@ def test_chunks_refuses_an_empty_text():
 # ---------------------------------------------------------------------- fixtures
 
 @pytest.fixture
-def conv(kproject, fake_trello, monkeypatch):
-    """A claimed Q&A card with one delivered question; returns a namespace."""
-    project, fake = kproject, fake_trello
-    qa_list = add_qa_list(project, fake)
-    lease = qa_answer_seat(project)
-    card = fake.add_card(qa_list, "question", desc="how does it work?")
-    question = fake.user_comment(card["id"], "and what about X?")["id"]
-    task = qa.claim(project, lease, project.trello.card(card["id"]), PAIR)
-    token = qa.start_turn(project, lease, task, qa.Inputs([question], []))
-    ctx = agent_ctx(project, lease, monkeypatch)
-
-    class Env:
-        pass
-    env = Env()
-    env.project, env.fake, env.lease, env.qa_list, env.card, env.task = project, fake, lease, qa_list, card, ctx.task
-    env.token, env.ctx, env.question, env.monkeypatch = token, ctx, question, monkeypatch
-    env.worktree = project.paths.seat_worktree(lease.seat)
-    return env
+def project(git_repo, fake_trello, monkeypatch):
+    project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False)
+    configure(project, monkeypatch)
+    return project
 
 
-def qa_answer_seat(project):
-    from kankan import seats
-    return seats.acquire_qa(project, "claude", None)
+@pytest.fixture
+def fake(fake_trello):
+    return fake_trello
 
 
-def fresh_ctx(env):
-    return agent_ctx(env.project, env.lease, env.monkeypatch)
+@pytest.fixture
+def agents(project, fake, monkeypatch):
+    found = Agents(project, fake, monkeypatch)
+    yield found
+    found.release_all()
 
 
-def meta(env):
-    value = env.project.refs.read(card_ref(env.card["id"]))
-    return value.meta if value else None
+def question(project, fake, name="Why?"):
+    card = fake.add_card(project.cfg.lists["impl"], name, desc="How does it work?")
+    fake.user_label(card["id"], project.cfg.labels["question"])
+    checklists.ensure_items(project.board, project.board.card(card["id"], LIVE), checklists.USER_COMMANDS,
+                            [(checklists.QUESTION_DONE, False)])
+    return card
+
+
+@pytest.fixture
+def conv(project, fake, agents, monkeypatch):
+    """A question card activated for impl-claude-1 with one question comment, its first turn started."""
+    card = question(project, fake)
+    asked = fake.user_comment(card["id"], "and what about X?")["id"]
+    agent = agents.activate(card, "impl", kind="question")
+    task = agent.state().task
+    token = qa.first(project, agent.lease, task)
+    return SimpleNamespace(project=project, fake=fake, agent=agent, card=card, question=asked, token=token,
+                           worktree=agent.worktree, integration=task["integration"], monkeypatch=monkeypatch,
+                           conversation=task["conversation"])
+
+
+def holding(env, lease=None):
+    return qa_answer.Holding(env.project, lease or env.agent.lease, env.agent.state().task)
+
+
+def answer(env, text, turn=None, kind="answer"):
+    return qa_answer.run(holding(env), turn or env.token, text, kind)
+
+
+def turn_file(env):
+    return qa.read_turn(env.project.paths, env.conversation)
 
 
 def marked(env, prefix="qa"):
     return [text for text in env.fake.card_comments(env.card["id"]) if f"`kankan:{prefix}-" in text]
 
 
-def signals(env):
-    return [e for e in auditlog.read(env.project.paths) if e["event"] == "signal" and e.get("seat") == env.lease.seat]
+def signal(env):
+    return env.agent.state().signal
+
+
+def posts(env):
+    return sum(1 for method, path in env.fake.requests if method == "POST" and path.endswith("/actions/comments"))
 
 
 def long_text(paragraphs=40):
     return (("word " * 199 + "word") + "\n\n") * paragraphs
 
 
+def git(worktree, *args):
+    return gitutil.out(worktree, list(args))
+
+
 # ---------------------------------------------------------------------- answer
 
-def test_answer_posts_updates_covered_and_signals(conv):
-    result = qa_answer.answer(conv.ctx, "It works like this.", conv.token)
+def test_answer_posts_records_coverage_and_signals_waiting(conv):
+    result = answer(conv, "It works like this.")
     comments = marked(conv)
-    assert len(comments) == 1 and comments[0].startswith("It works like this.\n\n") and "@" not in comments[0]
-    assert conv.fake.state["cards"][conv.card["id"]]["idMembers"] == [conv.fake.owner["id"]]  # F§3 2: added at the claim
-    assert comments[0].endswith(f"`kankan:qa-{conv.task['conversation']}-{conv.token}-1`")
+    assert len(comments) == 1 and comments[0].startswith("It works like this.\n\n")
+    assert "Prompt cache" in comments[0] and "\n\n@" not in comments[0]  # the card has members: no mention
+    assert comments[0].endswith(f"`kankan:qa-{conv.conversation}-{conv.token}-1`")
     assert result["comments"] and result["card"] == conv.card["id"]
-    assert meta(conv)["covered"] == {"comment": conv.question, "attachments": []}
-    assert meta(conv)["phase"] == "qa"
-    signal = load_state(conv.project.paths, conv.lease.seat).signal
-    assert signal["kind"] == "answer" and signal["task_id"] == conv.task["id"]
-    assert signal["payload"]["turn"] == conv.token
-    assert not (qa.conversation_dir(conv.project.paths, conv.task["conversation"]) / "pending.json").exists()
-    assert conv.fake.card_list(conv.card["id"]) == conv.qa_list
+    assert turn_file(conv)["covered"] == {"comment": conv.question, "attachments": []}
+    assert signal(conv)["kind"] == "waiting" and signal(conv)["payload"]["turn"] == conv.token
+    assert qa_answer.read_pending(conv.project.paths, conv.conversation) is None
+    assert conv.fake.card_list(conv.card["id"]) == conv.project.cfg.lists["impl"]
+    assert record_of(conv.project, conv.card["id"]).holder == conv.agent.instance
+
+
+def test_answer_through_the_command_line(conv, tmp_path):
+    summary = tmp_path / "answer.md"
+    summary.write_text("From a file.\n")
+    data = conv.agent.ok("answer", "--turn", conv.token, "--file", str(summary))
+    assert data["comments"] and marked(conv)[0].startswith("From a file.")
+    code, envelope = conv.agent.run("answer", "--turn", conv.token, "--file", str(summary), "and text")
+    assert code == Status.USAGE_ERROR.exit_code and envelope["status"] == "usage_error"
+    code, envelope = conv.agent.run("ask", "why?")
+    assert envelope["status"] == "usage_error"  # a question card answers, it never asks
 
 
 def test_a_comment_posted_during_the_answer_is_not_covered(conv, monkeypatch):
-    real = conv.ctx.project.trello.comment_once
+    real = conv.project.trello.comment_once
     late = {}
 
     def comment_once(card_id, text, op_id):
         late.setdefault("id", conv.fake.user_comment(conv.card["id"], "one more thing")["id"])
         return real(card_id, text, op_id)
-    monkeypatch.setattr(conv.ctx.project.trello, "comment_once", comment_once)
-    qa_answer.answer(conv.ctx, "answer", conv.token)
-    covered = meta(conv)["covered"]
-    assert covered["comment"] == conv.question
-    card = conv.project.trello.card(conv.card["id"])
-    cands = qa.candidates(conv.project, card, conv.project.trello.comments(conv.card["id"]))
-    assert qa.to_deliver(cands, covered, qa.Inputs()) == qa.Inputs([late["id"]], [])
+    monkeypatch.setattr(conv.project.trello, "comment_once", comment_once)
+    answer(conv, "answer")
+    assert turn_file(conv)["covered"]["comment"] == conv.question
+    assert qa.pending_inputs(conv.project, conv.card["id"], conv.conversation) == qa.Inputs([late["id"]], [])
 
 
 def test_covered_follows_turn_coverage_with_context_and_previous(conv):
-    # a first turn with context: the newest of inputs and context, and the union of the attachments
     att = conv.fake.add_attachment(conv.card["id"], "https://example.com/a")["id"]
     newer = conv.fake.user_comment(conv.card["id"], "context comment")["id"]
-    token = qa.start_turn(conv.project, conv.lease, conv.task, qa.Inputs([conv.question], [att]),
+    task = conv.agent.state().task
+    token = qa.start_turn(conv.project, conv.agent.lease, task, qa.Inputs([conv.question], [att]),
                           qa.Inputs([newer], []))
-    qa_answer.answer(fresh_ctx(conv), "answer", token)
-    assert meta(conv)["covered"] == {"comment": newer, "attachments": [att]}
-    # a later turn whose inputs are older than the previous covered comment keeps the newer one
-    token = qa.start_turn(conv.project, conv.lease, conv.task, qa.Inputs([conv.question], []))
-    qa_answer.answer(fresh_ctx(conv), "again", token)
-    assert meta(conv)["covered"] == {"comment": newer, "attachments": [att]}
+    answer(conv, "answer", token)
+    assert turn_file(conv)["covered"] == {"comment": newer, "attachments": [att]}
+    token = qa.start_turn(conv.project, conv.agent.lease, conv.agent.state().task, qa.Inputs([conv.question], []))
+    answer(conv, "again", token)
+    assert turn_file(conv)["covered"] == {"comment": newer, "attachments": [att]}
 
 
-# ---------------------------------------------------------------------- pending operations
+# ---------------------------------------------------------------------- the journal and its crash points
 
-def test_crash_after_chunk_one_resumes_with_the_remaining_chunks(conv, monkeypatch):
+@pytest.mark.parametrize("crashes", [1, 2])
+def test_long_answer_parts_complete_after_crash_at_each_part(conv, monkeypatch, crashes):
+    """Workflow F§15 test 20: a crash after any part completes the answer without duplicates, by the next `answer`
+    or by the launcher's ``complete_pending``."""
     text = long_text()
-    monkeypatch.setenv("KANKAN_FAULT", "qa_after_chunk")
-    with pytest.raises(faults.SimulatedCrash):
-        qa_answer.answer(conv.ctx, text, conv.token)
-    assert len(marked(conv)) == 1
-    pending = qa_answer.read_pending(conv.project.paths, conv.task["conversation"])
+    monkeypatch.setenv("KANKAN_FAULT", "v2_qa_after_part")
+    for done in range(1, crashes + 1):
+        with pytest.raises(faults.SimulatedCrash):
+            answer(conv, text)
+        assert len(marked(conv)) == done
+    pending = qa_answer.read_pending(conv.project.paths, conv.conversation)
     assert (pending["kind"], pending["turn"], pending["hash"]) == ("answer", conv.token, qa_answer.text_hash(text))
-    assert len(pending["chunks"]) == 3 and len(pending["posted"]) == 1
+    assert len(pending["chunks"]) == 3 and len(pending["posted"]) == crashes and pending["card"] == conv.card["id"]
     monkeypatch.delenv("KANKAN_FAULT")
-    posts_before = sum(1 for m, p in conv.fake.requests if m == "POST" and p.endswith("/actions/comments"))
-    qa_answer.answer(fresh_ctx(conv), text, conv.token)
-    posts = sum(1 for m, p in conv.fake.requests if m == "POST" and p.endswith("/actions/comments")) - posts_before
-    comments = marked(conv)
-    assert posts == 2 and len(comments) == 3
-    assert [c.split("\n", 1)[0] for c in comments] == ["1/3", "2/3", "3/3"]
-    assert not any("\n\n@" in c for c in comments)  # notifications F§4: the card has members, no mention
+    before = posts(conv)
+    if crashes == 1:
+        answer(conv, text)
+    else:
+        task = conv.agent.state().task
+        assert qa_answer.complete_pending(conv.project, conv.conversation, lease=conv.agent.lease, task=task,
+                                          signal=True) == "answer"
+    assert posts(conv) - before == 3 - crashes
+    assert [c.split("\n", 1)[0] for c in marked(conv)] == ["1/3", "2/3", "3/3"]
+    assert "Prompt cache" in marked(conv)[-1] and not any("Prompt cache" in c for c in marked(conv)[:-1])
+    assert turn_file(conv)["covered"]["comment"] == conv.question and signal(conv)["kind"] == "waiting"
+
+
+@pytest.mark.parametrize("change", ["moved", "hold"])
+def test_card_moved_or_on_hold_between_parts_gets_no_further_part(conv, monkeypatch, change):
+    """Workflow F§15 test 20: a card moved (or put on `HOLD`) between two parts receives no further part; a late
+    `answer` or `handoff` then answers ``not_owner`` without posting."""
+    real = conv.project.trello.comment_once
+    seen = []
+
+    def comment_once(card_id, text, op_id):
+        comment = real(card_id, text, op_id)
+        seen.append(op_id)
+        if change == "moved":
+            conv.fake.user_move(conv.card["id"], conv.project.cfg.lists["done"])
+        else:
+            conv.fake.user_label(conv.card["id"], conv.project.cfg.labels["hold"])
+        return comment
+    monkeypatch.setattr(conv.project.trello, "comment_once", comment_once)
+    with pytest.raises(KankanError) as err:
+        answer(conv, long_text())
+    assert err.value.status == Status.NOT_OWNER
+    assert len(seen) == 1 and len(marked(conv)) == 1 and signal(conv) is None
+    monkeypatch.setattr(conv.project.trello, "comment_once", real)
+    for kind in ("answer", "handoff"):
+        code, envelope = conv.agent.run(kind, "--turn", conv.token, "late text")
+        assert envelope["status"] == "not_owner", envelope
+    assert len(marked(conv)) == 1 and not marked(conv, "qh")
+
+
+def test_late_answer_after_a_release_is_not_owner_and_leaves_no_directory(conv):
+    assert activation.release_active(conv.project, conv.agent.lease, conv.card["id"], "hold")
+    code, envelope = conv.agent.run("answer", "--turn", conv.token, "late")
+    assert envelope["status"] == "not_owner" and marked(conv) == []
+    # the conversation stays in the record (released, not ended): its directory too, no orphan re-created
+    assert qa.conversations(conv.project.paths) == [conv.conversation]
 
 
 def test_another_text_for_the_same_turn_while_pending_gives_needs_action(conv, monkeypatch):
-    monkeypatch.setenv("KANKAN_FAULT", "qa_after_chunk")
+    monkeypatch.setenv("KANKAN_FAULT", "v2_qa_after_part")
     with pytest.raises(faults.SimulatedCrash):
-        qa_answer.answer(conv.ctx, long_text(), conv.token)
+        answer(conv, long_text())
     monkeypatch.delenv("KANKAN_FAULT")
     with pytest.raises(KankanError) as err:
-        qa_answer.answer(fresh_ctx(conv), "something else", conv.token)
+        answer(conv, "something else")
     assert err.value.status == Status.NEEDS_ACTION
-    # the identity includes the kind: a handoff with the same text is another operation
     with pytest.raises(KankanError) as err:
-        qa_answer.handoff(fresh_ctx(conv), long_text(), conv.token)
+        answer(conv, long_text(), kind="handoff")  # the identity includes the kind
     assert err.value.status == Status.NEEDS_ACTION
     assert len(marked(conv)) == 1 and not marked(conv, "qh")
 
 
 def test_another_text_after_the_turn_was_answered_gives_needs_action(conv):
-    qa_answer.answer(conv.ctx, "first", conv.token)
-    again = qa_answer.answer(fresh_ctx(conv), "first", conv.token)  # the same answer: nothing new
-    assert len(marked(conv)) == 1 and again["comments"]
+    answer(conv, "first")
+    instancestate.update_state(conv.project.paths, conv.agent.instance, lambda s: setattr(s, "signal", None))
+    again = answer(conv, "first")  # the same answer: nothing new
+    assert len(marked(conv)) == 1 and again["comments"] and signal(conv) is None
     with pytest.raises(KankanError) as err:
-        qa_answer.answer(fresh_ctx(conv), "second", conv.token)
-    assert err.value.status == Status.NEEDS_ACTION
-    assert len(marked(conv)) == 1 and len(signals(conv)) == 1
+        answer(conv, "second")
+    assert err.value.status == Status.NEEDS_ACTION and len(marked(conv)) == 1
 
 
-def test_two_concurrent_answers_post_each_chunk_once(conv):
+def test_two_concurrent_answers_post_each_part_once(conv):
     text = long_text()
     errors = []
 
     def run():
         try:
-            qa_answer.answer(fresh_ctx(conv), text, conv.token)
+            answer(conv, text)
         except Exception as err:  # pragma: no cover - reported below
             errors.append(err)
     threads = [threading.Thread(target=run) for _ in range(2)]
@@ -245,434 +306,277 @@ def test_two_concurrent_answers_post_each_chunk_once(conv):
         thread.join()
     assert errors == []
     assert [c.split("\n", 1)[0] for c in marked(conv)] == ["1/3", "2/3", "3/3"]
-    assert len(signals(conv)) == 1
 
 
-@pytest.mark.parametrize("fault", ["qa_before_covered", "qa_after_covered"])
-def test_crash_around_the_covered_transaction_is_completed_by_complete_pending(conv, monkeypatch, fault):
+@pytest.mark.parametrize("fault", ["v2_qa_before_covered", "v2_qa_after_covered", "v2_qa_after_signal"])
+def test_crash_around_the_coverage_is_completed_by_complete_pending(conv, monkeypatch, fault):
     monkeypatch.setenv("KANKAN_FAULT", fault)
     with pytest.raises(faults.SimulatedCrash):
-        qa_answer.answer(conv.ctx, "answer", conv.token)
+        answer(conv, "answer")
     monkeypatch.delenv("KANKAN_FAULT")
-    assert signals(conv) == []
-    posts_before = len(conv.fake.requests)
-    task = load_state(conv.project.paths, conv.lease.seat).task
-    assert qa_answer.complete_pending(conv.project, conv.lease, task) == "answer"
-    assert not any(m == "POST" for m, _ in conv.fake.requests[posts_before:])
-    assert len(marked(conv)) == 1 and len(signals(conv)) == 1
-    assert meta(conv)["covered"] == {"comment": conv.question, "attachments": []}
-    assert load_state(conv.project.paths, conv.lease.seat).signal["payload"]["turn"] == conv.token
-    assert qa_answer.complete_pending(conv.project, conv.lease, task) is None
-    assert len(signals(conv)) == 1
+    before = len(conv.fake.requests)
+    task = conv.agent.state().task
+    assert qa_answer.complete_pending(conv.project, conv.conversation, lease=conv.agent.lease, task=task,
+                                      signal=True) == "answer"
+    assert not any(method == "POST" for method, _ in conv.fake.requests[before:])
+    assert len(marked(conv)) == 1 and turn_file(conv)["covered"] == {"comment": conv.question, "attachments": []}
+    assert signal(conv)["payload"]["turn"] == conv.token
+    assert qa_answer.read_pending(conv.project.paths, conv.conversation) is None
+    assert qa_answer.complete_pending(conv.project, conv.conversation, lease=conv.agent.lease, task=task) is None
 
 
-def _stale(lease):
+def test_complete_pending_with_a_replaced_lease_is_not_owner(conv, monkeypatch):
     from dataclasses import replace
-    return replace(lease, seat_oid="0" * 39 + "1")
-
-
-def test_complete_pending_without_a_transaction_checks_the_seat_before_signalling(conv, monkeypatch):
-    monkeypatch.setenv("KANKAN_FAULT", "qa_after_covered")
+    monkeypatch.setenv("KANKAN_FAULT", "v2_qa_before_covered")
     with pytest.raises(faults.SimulatedCrash):
-        qa_answer.answer(conv.ctx, "answer", conv.token)
+        answer(conv, "answer")
     monkeypatch.delenv("KANKAN_FAULT")
-    task = load_state(conv.project.paths, conv.lease.seat).task
+    stale = replace(conv.agent.lease, ref_oid="0" * 39 + "1")
     with pytest.raises(KankanError) as err:
-        qa_answer.complete_pending(conv.project, _stale(conv.lease), task)
-    assert err.value.status == Status.NOT_OWNER
-    assert signals(conv) == [] and load_state(conv.project.paths, conv.lease.seat).signal is None
-
-
-def test_crash_after_the_signal_is_completed_without_a_second_answer(conv, monkeypatch):
-    monkeypatch.setenv("KANKAN_FAULT", "qa_after_signal")
-    with pytest.raises(faults.SimulatedCrash):
-        qa_answer.answer(conv.ctx, "answer", conv.token)
-    monkeypatch.delenv("KANKAN_FAULT")
-    assert load_state(conv.project.paths, conv.lease.seat).signal["payload"]["turn"] == conv.token
-    posts_before = len(conv.fake.requests)
-    task = load_state(conv.project.paths, conv.lease.seat).task
-    assert qa_answer.complete_pending(conv.project, conv.lease, task) == "answer"
-    assert not any(m == "POST" for m, _ in conv.fake.requests[posts_before:])
-    assert len(marked(conv)) == 1
-    assert meta(conv)["covered"] == {"comment": conv.question, "attachments": []}
-    assert not (qa.conversation_dir(conv.project.paths, task["conversation"]) / "pending.json").exists()
-    assert qa_answer.complete_pending(conv.project, conv.lease, task) is None
-
-
-def test_complete_pending_posts_the_remaining_chunks(conv, monkeypatch):
-    monkeypatch.setenv("KANKAN_FAULT", "qa_after_chunk")
-    with pytest.raises(faults.SimulatedCrash):
-        qa_answer.answer(conv.ctx, long_text(), conv.token)
-    monkeypatch.delenv("KANKAN_FAULT")
-    task = load_state(conv.project.paths, conv.lease.seat).task
-    assert qa_answer.complete_pending(conv.project, conv.lease, task) == "answer"
-    assert [c.split("\n", 1)[0] for c in marked(conv)] == ["1/3", "2/3", "3/3"]
-    assert meta(conv)["covered"]["comment"] == conv.question
-
-
-def test_complete_pending_without_pending_is_none(conv):
-    assert qa_answer.complete_pending(conv.project, conv.lease, conv.task) is None
-    assert qa.conversations(conv.project.paths) == [conv.task["conversation"]]
+        qa_answer.complete_pending(conv.project, conv.conversation, lease=stale, task=conv.agent.state().task,
+                                   signal=True)
+    assert err.value.status == Status.NOT_OWNER and signal(conv) is None
 
 
 def test_complete_pending_after_an_end_racing_the_lock_leaves_no_directory(conv, monkeypatch):
-    monkeypatch.setenv("KANKAN_FAULT", "qa_after_chunk")
+    monkeypatch.setenv("KANKAN_FAULT", "v2_qa_after_part")
     with pytest.raises(faults.SimulatedCrash):
-        qa_answer.answer(conv.ctx, long_text(), conv.token)
+        answer(conv, long_text())
     monkeypatch.delenv("KANKAN_FAULT")
-    task = load_state(conv.project.paths, conv.lease.seat).task
+    task = conv.agent.state().task
+    conv.fake.user_move(conv.card["id"], conv.project.cfg.lists["done"])
     real = qa.conversation_lock
 
     def ending_first(paths, conversation, timeout):
-        # the conversation ends between the pending.json check and the lock: the lock re-creates the directory
+        # the conversation ends (the record deleted) between the pending.json check and the lock
         monkeypatch.setattr(qa, "conversation_lock", real)
-        qa.end(conv.project, conv.lease, task)
+        from kankan.refstore import card_ref
+        value = conv.project.refs.read(card_ref(conv.card["id"]))
+        conv.project.refs.delete(card_ref(conv.card["id"]), value.oid)
         return real(paths, conversation, timeout)
     monkeypatch.setattr(qa, "conversation_lock", ending_first)
-    assert qa_answer.complete_pending(conv.project, conv.lease, task) is None
+    with pytest.raises(KankanError) as err:
+        qa_answer.complete_pending(conv.project, conv.conversation, lease=conv.agent.lease, task=task)
+    assert err.value.status == Status.NOT_OWNER
     assert qa.conversations(conv.project.paths) == []
 
 
-def test_card_moved_to_done_between_chunks_gives_not_owner(conv, monkeypatch):
-    real = conv.ctx.project.trello.comment_once
-    seen = []
-
-    def comment_once(card_id, text, op_id):
-        comment = real(card_id, text, op_id)
-        seen.append(op_id)
-        conv.fake.user_move(conv.card["id"], conv.project.cfg.done)
-        return comment
-    monkeypatch.setattr(conv.ctx.project.trello, "comment_once", comment_once)
-    with pytest.raises(KankanError) as err:
-        qa_answer.answer(conv.ctx, long_text(), conv.token)
-    assert err.value.status == Status.NOT_OWNER
-    assert len(seen) == 1 and len(marked(conv)) == 1
-    assert signals(conv) == []
-
-
 def test_an_end_while_answer_holds_the_lock_leaves_no_directory(conv, monkeypatch):
-    # the user moves the card as soon as the answer appears: the end cannot delete the directory while `answer`
-    # holds the conversation lock (it only tries it), so `answer` deletes it on releasing the lock
-    real = conv.ctx.project.trello.comment_once
+    real = conv.project.trello.comment_once
 
     def comment_once(card_id, text, op_id):
         comment = real(card_id, text, op_id)
-        ender = threading.Thread(target=qa.end, args=(conv.project, conv.lease, conv.task))
+        # the record is deleted while `answer` holds the conversation lock: the deletion only tries it
+        from kankan.refstore import card_ref
+        value = conv.project.refs.read(card_ref(conv.card["id"]))
+        conv.project.refs.delete(card_ref(conv.card["id"]), value.oid)
+        done = []
+        ender = threading.Thread(target=lambda: done.append(qa.discard_conversation(conv.project.paths,
+                                                                                     conv.conversation)))
         ender.start()
         ender.join()
+        assert done == [False]
         return comment
-    monkeypatch.setattr(conv.ctx.project.trello, "comment_once", comment_once)
+    monkeypatch.setattr(conv.project.trello, "comment_once", comment_once)
     with pytest.raises(KankanError) as err:
-        qa_answer.answer(conv.ctx, "answer", conv.token)
+        answer(conv, "answer")
     assert err.value.status == Status.NOT_OWNER
     assert any(e["event"] == "qa_discard_busy" for e in auditlog.read(conv.project.paths))
     assert qa.conversations(conv.project.paths) == []
 
 
-def test_answer_after_the_end_gives_not_owner_and_leaves_no_directory(conv):
-    qa.end(conv.project, conv.lease, conv.task)
-    with pytest.raises(KankanError) as err:
-        qa_answer.answer(fresh_ctx(conv), "late", conv.token)
-    assert err.value.status == Status.NOT_OWNER
-    assert qa.conversations(conv.project.paths) == [] and marked(conv) == []
+def test_a_pending_operation_of_an_older_turn_is_completed_first_without_its_signal(conv, monkeypatch):
+    monkeypatch.setenv("KANKAN_FAULT", "v2_qa_after_part")
+    with pytest.raises(faults.SimulatedCrash):
+        answer(conv, long_text())
+    monkeypatch.delenv("KANKAN_FAULT")
+    later = conv.fake.user_comment(conv.card["id"], "one more")["id"]
+    token = qa.start_turn(conv.project, conv.agent.lease, conv.agent.state().task, qa.Inputs([later], []))
+    task = conv.agent.state().task
+    assert qa_answer.complete_pending(conv.project, conv.conversation, lease=conv.agent.lease, task=task,
+                                      signal=True) is None  # nothing of the current turn
+    assert len(marked(conv)) == 3 and turn_file(conv)["covered"]["comment"] == conv.question
+    assert signal(conv) is None
+    answer(conv, "the new answer", token)
+    assert len(marked(conv)) == 4 and turn_file(conv)["covered"]["comment"] == later
+    assert signal(conv)["payload"]["turn"] == token
 
 
-def test_answer_refuses_a_non_qa_task(conv):
-    def make_impl(state):
-        state.task = dict(state.task, kind="impl")
-    from kankan.seatstate import update_state
-    update_state(conv.project.paths, conv.lease.seat, make_impl)
-    with pytest.raises(KankanError) as err:
-        qa_answer.answer(fresh_ctx(conv), "x", conv.token)
-    assert err.value.status == Status.USAGE_ERROR
-
-
-# ---------------------------------------------------------------------- checks
+# ---------------------------------------------------------------------- the checkout checks
 
 def test_stale_turn_gives_needs_action(conv):
-    qa.start_turn(conv.project, conv.lease, conv.task, qa.Inputs([conv.question], []))
+    qa.start_turn(conv.project, conv.agent.lease, conv.agent.state().task, qa.Inputs([conv.question], []))
     with pytest.raises(KankanError) as err:
-        qa_answer.answer(fresh_ctx(conv), "answer", conv.token)
+        answer(conv, "answer")
     assert err.value.status == Status.NEEDS_ACTION and "kankan task" in err.value.message
     assert marked(conv) == []
 
 
 def test_dirty_checkout_gives_needs_action_listing_the_files(conv):
     (conv.worktree / "scratch.txt").write_text("x")
-    with pytest.raises(KankanError) as err:
-        qa_answer.answer(conv.ctx, "answer", conv.token)
-    assert err.value.status == Status.NEEDS_ACTION
-    assert "scratch.txt" in err.value.message and err.value.data["files"] == ["scratch.txt"]
-    assert marked(conv) == []
+    code, envelope = conv.agent.run("answer", "--turn", conv.token, "answer")
+    assert envelope["status"] == "needs_action" and "scratch.txt" in envelope["message"]
+    assert "git stash -u" in envelope["message"] and marked(conv) == []
 
 
 def test_moved_head_gives_needs_action_with_the_restore_command(conv):
-    base = conv.task["base"]
-    (conv.worktree / "f.txt").write_text("x")
-    git(conv.worktree, "add", "f.txt")
-    git(conv.worktree, "commit", "-qm", "stray")
+    conv.agent.commit("f.txt", "x", "stray")
     with pytest.raises(KankanError) as err:
-        qa_answer.answer(conv.ctx, "answer", conv.token)
+        answer(conv, "answer")
     assert err.value.status == Status.NEEDS_ACTION
-    assert f"git checkout --detach {base}" in err.value.message
-    assert marked(conv) == []
+    assert f"git checkout --detach {conv.integration}" in err.value.message and marked(conv) == []
 
 
-def test_a_commit_with_head_restored_posts_the_answer_and_sets_error(conv):
-    base = conv.task["base"]
-    (conv.worktree / "f.txt").write_text("x")
-    git(conv.worktree, "add", "f.txt")
-    git(conv.worktree, "commit", "-qm", "stray")
-    git(conv.worktree, "checkout", "-q", "--detach", base)
-    qa_answer.answer(conv.ctx, "answer", conv.token)
+def test_a_commit_with_head_restored_posts_the_answer_and_sets_error_once(conv):
+    conv.agent.commit("f.txt", "x", "stray")
+    git(conv.worktree, "checkout", "-q", "--detach", conv.integration)
+    answer(conv, "answer")
     assert len(marked(conv)) == 1
-    assert conv.project.cfg.label_error in conv.fake.state["cards"][conv.card["id"]]["idLabels"]
-    state = load_state(conv.project.paths, conv.lease.seat)
-    assert state.label_causes[conv.card["id"]][conv.project.cfg.label_error]["cause"] == "qa_commit"
-    expected = messages.QA_COMMITTED.format(seat=conv.lease.seat)
-    assert any(text.startswith(expected) for text in conv.fake.card_comments(conv.card["id"]))
-    # reported once: the next answer does not repeat the warning
-    token = qa.start_turn(conv.project, conv.lease, conv.task, qa.Inputs([conv.question], []))
-    qa_answer.answer(fresh_ctx(conv), "next", token)
+    error = conv.project.cfg.labels["error"]
+    assert error in conv.fake.state["cards"][conv.card["id"]]["idLabels"]
+    assert conv.agent.state().label_causes[conv.card["id"]][error]["cause"] == "qa_commit"
+    expected = messages.QA_COMMITTED.format(instance=conv.agent.instance)
+    assert sum(text.startswith(expected) for text in conv.fake.card_comments(conv.card["id"])) == 1
+    token = qa.start_turn(conv.project, conv.agent.lease, conv.agent.state().task, qa.Inputs([conv.question], []))
+    answer(conv, "next", token)
     assert sum(text.startswith(expected) for text in conv.fake.card_comments(conv.card["id"])) == 1
 
 
-def test_a_commit_before_a_handoff_is_reported_with_handoff_wording(conv):
-    base = conv.task["base"]
-    (conv.worktree / "f.txt").write_text("x")
-    git(conv.worktree, "add", "f.txt")
-    git(conv.worktree, "commit", "-qm", "stray")
-    git(conv.worktree, "checkout", "-q", "--detach", base)
-    qa_answer.handoff(conv.ctx, "implement X", conv.token)
-    texts = conv.fake.card_comments(conv.card["id"])
-    assert any(text.startswith(messages.QA_COMMITTED_HANDOFF.format(seat=conv.lease.seat)) for text in texts)
-    assert not any(text.startswith(messages.QA_COMMITTED.format(seat=conv.lease.seat)) for text in texts)
-
-
 def test_a_plain_checkout_is_not_reported_as_a_commit(conv):
-    base = conv.task["base"]
     git(conv.worktree, "checkout", "-q", "--detach", "HEAD")
-    git(conv.worktree, "checkout", "-q", "--detach", base)
-    qa_answer.answer(conv.ctx, "answer", conv.token)
-    assert conv.project.cfg.label_error not in conv.fake.state["cards"][conv.card["id"]]["idLabels"]
+    git(conv.worktree, "checkout", "-q", "--detach", conv.integration)
+    answer(conv, "answer")
+    assert conv.project.cfg.labels["error"] not in conv.fake.state["cards"][conv.card["id"]]["idLabels"]
 
 
 # ---------------------------------------------------------------------- handoff
 
-def _handed_off_meta(env, ids):
-    current = meta(env)
-    assert current["phase"] == "parked" and current["cause"] == "handoff"
-    assert current["target_list"] == env.project.cfg.backlog and current["handoff"] == ids
-    assert current["conversation"] == env.task["conversation"]
-    assert "owner" not in current and "covered" not in current
-    return current
-
-
-def test_handoff_posts_the_summary_and_moves_the_card_to_the_bottom_of_backlog(conv):
-    other = conv.fake.add_card(conv.project.cfg.backlog, "already there")
-    result = qa_answer.handoff(conv.ctx, "Implement X as discussed.", conv.token)
+def test_handoff_posts_the_summary_and_moves_the_card_to_the_bottom_of_analysis(conv):
+    cfg = conv.project.cfg
+    other = conv.fake.add_card(cfg.lists["analysis"], "already there")
+    result = answer(conv, "Implement X as discussed.", kind="handoff")
     summary = marked(conv, "qh")
-    assert len(summary) == 1 and summary[0].startswith("Implement X as discussed.\n\n") and "@" not in summary[0]
-    assert summary[0].endswith(f"`kankan:qh-{conv.task['conversation']}-{conv.token}-1`")
-    backlog = sorted((c for c in conv.fake.state["cards"].values() if c["idList"] == conv.project.cfg.backlog),
-                     key=lambda c: c["pos"])
-    assert [c["id"] for c in backlog] == [other["id"], conv.card["id"]]
-    current = _handed_off_meta(conv, result["comments"])
-    assert "from_list" not in current and "pos" not in current
-    assert conv.card["id"] in qa.recorded(conv.project.paths)
-    assert qa.conversation_dir(conv.project.paths, conv.task["conversation"]).is_dir()
-    assert not (qa.conversation_dir(conv.project.paths, conv.task["conversation"]) / "pending.json").exists()
-    signal = load_state(conv.project.paths, conv.lease.seat).signal
-    assert signal["kind"] == "handoff" and signal["payload"]["turn"] == conv.token
+    assert len(summary) == 1 and summary[0].startswith("Implement X as discussed.")
+    assert "Prompt cache" not in summary[0]
+    assert summary[0].endswith(f"`kankan:qh-{conv.conversation}-{conv.token}-1`")
+    analysis = sorted((c for c in conv.fake.state["cards"].values() if c["idList"] == cfg.lists["analysis"]),
+                      key=lambda c: c["pos"])
+    assert [c["id"] for c in analysis] == [other["id"], conv.card["id"]] and result["stage"] == "analysis"
+    record = record_of(conv.project, conv.card["id"])
+    assert (record.kind, record.stage, record.conversation, record.holder) == ("task", "analysis", None, None)
+    assert record.handoff == {"comments": result["comments"]}
+    raw = conv.fake.state["cards"][conv.card["id"]]
+    assert cfg.labels["question"] not in raw["idLabels"]
+    card = conv.project.board.card(conv.card["id"], LIVE)
+    assert checklists.find(card, checklists.USER_COMMANDS, checklists.QUESTION_DONE) is None
+    assert qa.conversations(conv.project.paths) == []
+    assert signal(conv)["kind"] == "done" and signal(conv)["payload"]["turn"] == conv.token
 
 
-def test_handoff_transition_lock_hold_is_bounded(conv, monkeypatch):
-    real_lock = qa.project_lock
-    seen = {"requests": [], "tx": [], "inside": False}
-
-    class Counting:
-        def __init__(self, paths):
-            self.inner = real_lock(paths)
-
-        def __enter__(self):
-            self.inner.__enter__()
-            seen["inside"], seen["start"] = True, len(conv.fake.requests)
-
-        def __exit__(self, *exc):
-            seen["inside"] = False
-            seen["requests"] += conv.fake.requests[seen["start"]:]
-            return self.inner.__exit__(*exc)
-    real_tx = conv.project.refs.transaction
-
-    def tx(ops):
-        if seen["inside"]:
-            seen["tx"].append(ops)
-        return real_tx(ops)
-    monkeypatch.setattr(qa, "project_lock", Counting)
-    monkeypatch.setattr(conv.project.refs, "transaction", tx)
-    value = conv.project.refs.read(card_ref(conv.card["id"]))
-    qa.handoff_transition(conv.project, conv.lease, conv.task, ["c1"])
-    # one card read, one transaction (verifying the seat ref), one move with its verification read, and the
-    # confirmation (a conditional update of the card ref alone)
-    assert [m for m, _ in seen["requests"]] == ["GET", "PUT", "GET"]
-    assert len(seen["tx"]) == 2 and any(isinstance(op, Verify) for op in seen["tx"][0])
-    assert [type(op) for op in seen["tx"][1]] == [Update]
-    assert value.oid != conv.project.refs.read(card_ref(conv.card["id"])).oid
+def test_handoff_goes_to_the_top_of_normalization_when_used(git_repo, fake_trello, monkeypatch):
+    project = bind_project(git_repo, fake_trello, monkeypatch, normalization=True)
+    configure(project, monkeypatch)
+    agents = Agents(project, fake_trello, monkeypatch)
+    try:
+        card = question(project, fake_trello)
+        first = fake_trello.add_card(project.cfg.lists["normalization"], "first")
+        agent = agents.activate(card, "impl", kind="question")
+        token = qa.first(project, agent.lease, agent.state().task)
+        data = agent.ok("handoff", "--turn", token, "Implement X.")
+        assert data["stage"] == "normalization"
+        cards_there = sorted((c for c in fake_trello.state["cards"].values()
+                              if c["idList"] == project.cfg.lists["normalization"]), key=lambda c: c["pos"])
+        assert [c["id"] for c in cards_there] == [card["id"], first["id"]]
+    finally:
+        agents.release_all()
 
 
 @pytest.mark.parametrize("change", ["hold", "moved"])
-def test_handoff_transition_refuses_a_card_on_hold_or_moved(conv, change):
+def test_handoff_refuses_a_card_on_hold_or_moved(conv, change):
     if change == "hold":
-        conv.fake.user_label(conv.card["id"], conv.project.cfg.label_hold)
+        conv.fake.user_label(conv.card["id"], conv.project.cfg.labels["hold"])
     else:
-        conv.fake.user_move(conv.card["id"], conv.project.cfg.done)
+        conv.fake.user_move(conv.card["id"], conv.project.cfg.lists["done"])
     with pytest.raises(KankanError) as err:
-        qa_answer.handoff(conv.ctx, "summary", conv.token)
+        answer(conv, "summary", kind="handoff")
     assert err.value.status == Status.NOT_OWNER
-    assert meta(conv)["phase"] == "qa"
-    assert conv.fake.card_list(conv.card["id"]) != conv.project.cfg.backlog
+    assert record_of(conv.project, conv.card["id"]).kind == "question" and marked(conv, "qh") == []
 
 
-def test_crash_after_the_summary_is_completed_by_complete_pending(conv, monkeypatch):
-    monkeypatch.setenv("KANKAN_FAULT", "qa_after_handoff_summary")
+@pytest.mark.parametrize("fault", ["v2_qa_after_handoff_summary", "v2_qa_after_handoff_marks",
+                                   "v2_transition_after_tx", "v2_transition_after_move"])
+def test_crash_during_the_handoff_is_completed_by_complete_pending(conv, monkeypatch, fault):
+    monkeypatch.setenv("KANKAN_FAULT", fault)
     with pytest.raises(faults.SimulatedCrash):
-        qa_answer.handoff(conv.ctx, "summary", conv.token)
+        answer(conv, "summary", kind="handoff")
     monkeypatch.delenv("KANKAN_FAULT")
-    assert meta(conv)["phase"] == "qa" and len(marked(conv, "qh")) == 1
-    task = load_state(conv.project.paths, conv.lease.seat).task
-    assert qa_answer.complete_pending(conv.project, conv.lease, task) == "handoff"
-    assert len(marked(conv, "qh")) == 1 and len(signals(conv)) == 1
-    current = _handed_off_meta(conv, [qa_answer_comment_id(conv, "qh")])
-    assert "from_list" not in current
-    assert conv.fake.card_list(conv.card["id"]) == conv.project.cfg.backlog
-
-
-def qa_answer_comment_id(env, prefix):
-    for comment in env.project.trello.comments(env.card["id"]):
-        if f"`kankan:{prefix}-" in comment.text:
-            return comment.id
-    return None
-
-
-@pytest.mark.parametrize("phase", ["parked", "impl"])
-def test_complete_pending_after_the_transition_only_removes_pending_and_signals(conv, monkeypatch, phase):
-    monkeypatch.setenv("KANKAN_FAULT", "qa_after_handoff_tx")
-    with pytest.raises(faults.SimulatedCrash):
-        qa_answer.handoff(conv.ctx, "summary", conv.token)
-    monkeypatch.delenv("KANKAN_FAULT")
-    ids = [qa_answer_comment_id(conv, "qh")]
-    if phase == "impl":
+    assert len(marked(conv, "qh")) == 1
+    task = conv.agent.state().task
+    if fault.startswith("v2_transition"):
+        # the transition is written: convergence finishes the move, complete_pending only its own record
+        from kankan.refstore import card_ref
+        from kankan import cards, instances
+        from tests.helpers import MemoryState, dispatcher_actor
         value = conv.project.refs.read(card_ref(conv.card["id"]))
-        data = dict(value.meta, phase="impl", owner="claude-1")
-        data.pop("nonce", None)
-        assert conv.project.refs.update(card_ref(conv.card["id"]), conv.project.refs.write_blob(data), value.oid)
-    before = conv.project.refs.read(card_ref(conv.card["id"])).oid
-    requests = len(conv.fake.requests)
-    task = load_state(conv.project.paths, conv.lease.seat).task
-    assert qa_answer.complete_pending(conv.project, conv.lease, task) == "handoff"
-    assert conv.project.refs.read(card_ref(conv.card["id"])).oid == before
-    assert conv.fake.requests[requests:] == []
-    assert meta(conv)["handoff"] == ids and len(signals(conv)) == 1
-    assert qa_answer.read_pending(conv.project.paths, conv.task["conversation"]) is None
+        cards.converge(conv.project, dispatcher_actor(conv.project), {conv.card["id"]: value},
+                       conv.project.board.snapshot(LIVE), liveness=instances.liveness_of(conv.project),
+                       state=MemoryState())
+    assert qa_answer.complete_pending(conv.project, conv.conversation, lease=conv.agent.lease, task=task,
+                                      signal=True) == "handoff"
+    record = record_of(conv.project, conv.card["id"])
+    assert (record.kind, record.stage, record.holder, record.target_list) == ("task", "analysis", None, None)
+    assert len(marked(conv, "qh")) == 1 and signal(conv)["kind"] == "done"
+    assert conv.fake.card_list(conv.card["id"]) == conv.project.cfg.lists["analysis"]
+    assert conv.project.cfg.labels["question"] not in conv.fake.state["cards"][conv.card["id"]]["idLabels"]
+    assert qa.conversations(conv.project.paths) == []
 
 
-def _converge(env):
-    value = env.project.refs.read(card_ref(env.card["id"]))
-    with qa.project_lock(env.project.paths):
-        return cards.converge_ref(env.project, env.lease, card_ref(env.card["id"]), value,
-                                  env.project.trello.card(env.card["id"]))
+def test_a_commit_before_a_handoff_is_reported_with_handoff_wording(conv):
+    conv.agent.commit("f.txt", "x", "stray")
+    git(conv.worktree, "checkout", "-q", "--detach", conv.integration)
+    answer(conv, "implement X", kind="handoff")
+    texts = conv.fake.card_comments(conv.card["id"])
+    assert any(t.startswith(messages.QA_COMMITTED_HANDOFF.format(instance=conv.agent.instance)) for t in texts)
+    assert not any(t.startswith(messages.QA_COMMITTED.format(instance=conv.agent.instance)) for t in texts)
 
 
-def test_crash_after_the_transaction_is_completed_by_convergence(conv, monkeypatch):
-    other = conv.fake.add_card(conv.project.cfg.backlog, "already there")
-    monkeypatch.setenv("KANKAN_FAULT", "qa_after_handoff_tx")
-    with pytest.raises(faults.SimulatedCrash):
-        qa_answer.handoff(conv.ctx, "summary", conv.token)
-    monkeypatch.delenv("KANKAN_FAULT")
-    current = meta(conv)
-    assert current["from_list"] == conv.qa_list and current["pos"] == "bottom"
-    assert conv.fake.card_list(conv.card["id"]) == conv.qa_list
-    # an unfinished handoff is never re-claimed
-    snap = conv.project.trello.snapshot(conv.project.cfg.board_id)
-    from kankan.workflow import card_refs
-    assert qa.eligible(conv.project, snap, card_refs(conv.project)) is None
-    assert _converge(conv) == f"moved:{conv.card['id']}"
-    backlog = sorted((c for c in conv.fake.state["cards"].values() if c["idList"] == conv.project.cfg.backlog),
-                     key=lambda c: c["pos"])
-    assert [c["id"] for c in backlog] == [other["id"], conv.card["id"]]
-    assert "from_list" not in meta(conv) and "pos" not in meta(conv)
-    # the user drags the card back into Q&A: convergence does not move it again
-    conv.fake.user_move(conv.card["id"], conv.qa_list)
-    requests = len(conv.fake.requests)
-    assert _converge(conv) == f"human_moved:{conv.card['id']}"
-    assert not any(m == "PUT" for m, _ in conv.fake.requests[requests:])
-    assert conv.fake.card_list(conv.card["id"]) == conv.qa_list
+def test_a_reported_commit_is_not_reported_again_in_a_later_turn(conv):
+    """Review fix 2: the HEAD already reported is carried into the next turn: no second comment, and an `Error` the
+    user removed is not added again."""
+    error = conv.project.cfg.labels["error"]
+    conv.agent.commit("f.txt", "x", "stray")
+    qa_answer.turn_ended(conv.project, conv.agent.lease, conv.agent.state().task)
+    expected = messages.QA_COMMITTED.format(instance=conv.agent.instance)
+    assert sum(t.startswith(expected) for t in conv.fake.card_comments(conv.card["id"])) == 1
+    conv.fake.user_label(conv.card["id"], error, add=False)
+    qa.start_turn(conv.project, conv.agent.lease, conv.agent.state().task, qa.Inputs([conv.question], []))
+    assert turn_file(conv)["reported"]
+    qa_answer.turn_ended(conv.project, conv.agent.lease, conv.agent.state().task)
+    assert sum(t.startswith(expected) for t in conv.fake.card_comments(conv.card["id"])) == 1
+    assert error not in conv.fake.state["cards"][conv.card["id"]]["idLabels"]
 
 
-def test_hold_before_the_outstanding_handoff_move_cancels_it(conv, monkeypatch):
-    from kankan.workflow import card_refs
-    monkeypatch.setenv("KANKAN_FAULT", "qa_after_handoff_tx")
-    with pytest.raises(faults.SimulatedCrash):
-        qa_answer.handoff(conv.ctx, "summary", conv.token)
-    monkeypatch.delenv("KANKAN_FAULT")
-    conv.fake.user_label(conv.card["id"], conv.project.cfg.label_hold)
-    requests = len(conv.fake.requests)
-    assert _converge(conv) is None
-    assert not any(m == "PUT" for m, _ in conv.fake.requests[requests:])  # no move
-    assert conv.fake.card_list(conv.card["id"]) == conv.qa_list
-    current = meta(conv)
-    assert current["phase"] == "parked" and "from_list" not in current and "pos" not in current
-    assert current["target_list"] == conv.qa_list
-    assert any(e["event"] == "qa_handoff_cancelled" for e in auditlog.read(conv.project.paths))
-    assert _converge(conv) is None  # nothing left to do: no human_moved report
-    snap = conv.project.trello.snapshot(conv.project.cfg.board_id)
-    assert qa.eligible(conv.project, snap, card_refs(conv.project)) is None  # on HOLD
-    conv.fake.user_label(conv.card["id"], conv.project.cfg.label_hold, add=False)
-    snap = conv.project.trello.snapshot(conv.project.cfg.board_id)
-    card = qa.eligible(conv.project, snap, card_refs(conv.project))
-    assert card is not None and card.id == conv.card["id"]
-    task = qa.claim(conv.project, conv.lease, card, PAIR)
-    assert task is not None and task["conversation"] != conv.task["conversation"]
-    assert meta(conv)["phase"] == "qa" and conv.fake.card_list(conv.card["id"]) == conv.qa_list
+def test_make_task_reads_the_board_outside_the_project_lock(conv, monkeypatch):
+    """Review fix 4 (WT§3.4): under `project.lock` only the live card read, the transaction, the move and its
+    comment; the label names come from a board read taken before it."""
+    import contextlib
+    held = []
+    real_lock, real_snapshot = qa_answer.project_lock, conv.project.board.snapshot
 
+    @contextlib.contextmanager
+    def tracking(paths):
+        with real_lock(paths):
+            held.append(True)
+            try:
+                yield
+            finally:
+                held.pop()
+    reads = []
 
-def test_crash_after_the_move_is_converged_without_moving_again(conv, monkeypatch):
-    monkeypatch.setenv("KANKAN_FAULT", "qa_after_handoff_move")
-    with pytest.raises(faults.SimulatedCrash):
-        qa_answer.handoff(conv.ctx, "summary", conv.token)
-    monkeypatch.delenv("KANKAN_FAULT")
-    assert meta(conv)["from_list"] == conv.qa_list
-    assert conv.fake.card_list(conv.card["id"]) == conv.project.cfg.backlog
-    requests = len(conv.fake.requests)
-    assert _converge(conv) is None
-    assert not any(m == "PUT" for m, _ in conv.fake.requests[requests:])
-    assert "from_list" not in meta(conv)
-    conv.fake.user_move(conv.card["id"], conv.qa_list)
-    requests = len(conv.fake.requests)
-    assert _converge(conv) == f"human_moved:{conv.card['id']}"
-    assert not any(m == "PUT" for m, _ in conv.fake.requests[requests:])
-    assert conv.fake.card_list(conv.card["id"]) == conv.qa_list
-
-
-def test_a_pending_operation_of_an_older_turn_is_completed_first_without_its_signal(conv, monkeypatch):
-    monkeypatch.setenv("KANKAN_FAULT", "qa_after_chunk")
-    with pytest.raises(faults.SimulatedCrash):
-        qa_answer.answer(conv.ctx, long_text(), conv.token)
-    monkeypatch.delenv("KANKAN_FAULT")
-    token = qa.start_turn(conv.project, conv.lease, conv.task, qa.Inputs([], []))
-    task = load_state(conv.project.paths, conv.lease.seat).task
-    assert qa_answer.complete_pending(conv.project, conv.lease, task) is None  # nothing of the current turn
-    assert qa_answer.read_pending(conv.project.paths, conv.task["conversation"]) is None
-    assert len(marked(conv)) == 3 and meta(conv)["covered"]["comment"] == conv.question
-    assert signals(conv) == [] and load_state(conv.project.paths, conv.lease.seat).signal is None
-    later = conv.fake.user_comment(conv.card["id"], "one more")["id"]
-    monkeypatch.setenv("KANKAN_FAULT", "qa_after_chunk")
-    with pytest.raises(faults.SimulatedCrash):
-        qa_answer.answer(fresh_ctx(conv), long_text(), token)
-    monkeypatch.delenv("KANKAN_FAULT")
-    token3 = qa.start_turn(conv.project, conv.lease, conv.task, qa.Inputs([later], []))
-    qa_answer.answer(fresh_ctx(conv), "a different text", token3)  # the older turn's pending is completed first
-    assert len(marked(conv)) == 7
-    assert meta(conv)["covered"]["comment"] == later
-    assert [e["kind"] for e in signals(conv)] == ["answer"]
-    assert load_state(conv.project.paths, conv.lease.seat).signal["payload"]["turn"] == token3
+    def snapshot(*args, **kwargs):
+        reads.append(bool(held))
+        return real_snapshot(*args, **kwargs)
+    monkeypatch.setattr(qa_answer, "project_lock", tracking)
+    monkeypatch.setattr(conv.project.board, "snapshot", snapshot)
+    qa_answer.make_task(holding(conv), conv.token)
+    assert reads and not any(reads)

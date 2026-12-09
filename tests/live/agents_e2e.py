@@ -25,10 +25,8 @@ from tests.live import e2e_support as es
 POLL = 10
 SETTLE_SECONDS = 300
 HEARTBEAT_SECONDS = 120  # how often the watch says which cards are not in Done yet
-SHUTDOWN_SECONDS = 60
-SESSION_PREFIX = f"ai-{es.PROJECT_NAME}-"
+SESSION_PREFIX = f"kk-{es.PROJECT_NAME}-"
 SETTINGS_WAIT_SECONDS = 900
-QUIET_SECONDS = 15  # kankan judges a setting card only when its last activity is at least 10 s old
 
 
 def say(text: str = "") -> None:
@@ -48,7 +46,7 @@ def prerequisites() -> Optional[tuple]:
     if config is None or creds is None:
         say("no test board configured: create ~/.config/kankan/test.properties (developer manual §3.3)")
         return None
-    checks = doctor.run(None, fix=True, types=("claude", "codex"))
+    checks = doctor.run(None, fix=True)
     say(doctor.report_text(checks))
     if any(c.status == doctor.MANUAL for c in checks):
         say("fix the manual steps above, then run again")
@@ -62,7 +60,7 @@ def _tmux():
 
 
 def run_sessions(tmux) -> List[str]:
-    return [s for s in tmux.sessions() if s.startswith(SESSION_PREFIX)]
+    return [s for s in tmux.sessions() if s.startswith((SESSION_PREFIX, f"kkx-{es.PROJECT_NAME}-")) or s == f"kankan-{es.PROJECT_NAME}"]
 
 
 class Watch:
@@ -97,7 +95,6 @@ class Watch:
 
     def report_waiting(self, state, names) -> None:
         """Warn once per card that leaves the workflow, and say every HEARTBEAT_SECONDS what the run waits for."""
-        # the seats, and so their lists, are registered by `kankan up`, after self.cfg was loaded
         current = self.project.reload_config() if self.project is not None else self.cfg
         strays = es.stray_cards(current, self.cards, state, names)
         for key, where in strays.items():
@@ -114,90 +111,66 @@ class Watch:
     def guide(self, state, names) -> None:
         cfg = self.cfg
         ask = state.get("ask")
-        if ask is not None and cfg.label_question in ask.label_ids and not self.ask_prompted:
+        if ask is not None and cfg.labels["answer_needed"] in ask.label_ids and not self.ask_prompted:
             alert(f"The agent asks a question on {ask.url}\n    Reply with a card comment from your account (not "
-                  f"@{cfg.kankan_username}), "
+                  f"the kankan account), "
                   "for example: blue")
             self.ask_prompted = True
         attach = state.get("attach")
-        if attach is not None and cfg.label_hold in attach.label_ids and not self.attach_prompted:
-            alert(f"Attach any small file to {attach.url} from your own account (not @{cfg.kankan_username}): "
+        if attach is not None and cfg.labels["hold"] in attach.label_ids and not self.attach_prompted:
+            alert(f"Attach any small file to {attach.url} from your own account (outside the kankan account): "
                   "\"Add > Attachment > Computer\". Then remove HOLD from the card so an agent takes it")
             self.attach_prompted = True
         self.guide_qa(state.get("qa"))
         hold = state.get("hold")
         if hold is None:
             return
-        in_progress = names.get(hold.list_id, "").endswith("· In Progress")
+        from kankan.refstore import card_ref
+        claim = self.project.refs.read(card_ref(hold.id)) if self.project else None
+        in_progress = hold.list_id == cfg.lists["impl"] and claim is not None and claim.meta.get("held") == "active"
         if in_progress and not self.hold_prompted:
             alert(f"The slow card is in progress: add the HOLD label to {hold.url} now")
             self.hold_prompted = True
-        if self.hold_prompted and not self.hold_parked and hold.list_id == cfg.backlog and \
-                cfg.label_hold in hold.label_ids:
-            alert(f"Work suspended and the card is back in Backlog. Remove HOLD from {hold.url} to let it resume")
+        if self.hold_prompted and not self.hold_parked and hold.list_id == cfg.lists["impl"] and \
+                cfg.labels["hold"] in hold.label_ids and (claim is None or not claim.meta.get("held")):
+            alert(f"Work suspended. Remove HOLD from {hold.url} to let it resume")
             self.hold_parked = True
 
     def guide_qa(self, card) -> None:
         """The Q&A dialogue (questions F§22.8): a follow-up with an attachment after the first answer, then a request
-        to implement after the second; the agent hands the card over to the work seats."""
+        to implement after the second; the instance hands the card over for analysis."""
         cfg = self.cfg
-        if card is None or card.list_id != cfg.qa_list or self.qa_handoff_prompted:
+        if card is None or cfg.labels["question"] not in card.label_ids or self.qa_handoff_prompted:
             return
         answered = es.qa_turns(self.client, card.id, cfg.kankan_member_id)["qa"]
         if answered >= 1 and not self.qa_follow_prompted:
-            alert(f"The Q&A agent answered on {card.url}\n    From your own account (not @{cfg.kankan_username}) "
+            alert(f"The Q&A agent answered on {card.url}\n    From your own account (outside the kankan account) "
                   "attach a small text file whose first line is a short phrase (for example `blue sky`), then "
                   "comment: What is the first line of the attached file?")
             self.qa_follow_prompted = True
         elif answered >= 2 and self.qa_follow_prompted:
             alert(f"Comment on {card.url}: Now implement it: append that first line, alone, to qa.txt.\n    If the "
-                  "agent asks you to confirm, confirm with a comment. It hands the card over to Backlog, where a work "
-                  "seat implements it")
+                  "agent asks you to confirm, confirm with a comment. Remove the question label to hand the card to Analysis, where an "
+                  "instance takes it")
             self.qa_handoff_prompted = True
 
     def all_done(self, state) -> bool:
-        return len(state) == len(self.cards) and all(c.list_id == self.cfg.done for c in state.values())
+        return len(state) == len(self.cards) and all(c.list_id == self.cfg.lists["done"] for c in state.values())
 
 
-def choose_settings(client, project, clone) -> tuple:
-    """Have the user tick, in the Trello UI, a different model and effort for reviews; return (selection, problems).
-
-    The review values differ from the implementation ones for every agent type, so each seat restarts its agent
-    between roles. Done before the agents start, so every task runs with the new values."""
-    from kankan import boardconfig, boardsettings, doctor
-    cfg, paths = project.cfg, project.paths
-    adapters = {t: a for t, a in boardsettings.adapters_for(paths).items() if t in ("claude", "codex")}
-    read = client.settings_cards(cfg.settings_list)
-    targets = es.settings_targets(read, adapters, boardconfig.effective(paths, "implementation"))
-    review = next(c for c in read.cards if c.name == boardconfig.title("review") and not c.closed)
-    before = {c.id for c in client.comments(review.id)}
-    alert(f"On the `{review.name}` card of the `kankan` list ({review.url}), in each checklist untick the ticked item and "
-          "tick:\n" + "\n".join(f"      {t}: {pair.name}" for t, pair in targets.items()))
+def choose_settings(client, project) -> None:
+    """Ask the board member to switch the review type and wait for the dispatcher to apply the choice."""
+    from kankan import boardsettings
+    review = next(c for c in client.settings_cards(project.cfg.lists["kankan"]).cards if c.name == "Review Agents")
+    target = next(i.name for checklist in review.checklists for i in checklist.items if i.state != "complete")
+    harness = target.split("-")[0]
+    alert(f"On {review.url}, select only {target} in the {harness} checklist.")
     deadline = time.monotonic() + SETTINGS_WAIT_SECONDS
-    while not es.settings_ready(client.settings_cards(cfg.settings_list), targets):
-        if time.monotonic() > deadline:
-            say(f"timeout: the review card does not have the ticks above after {SETTINGS_WAIT_SECONDS // 60} min")
-            raise TimeoutError
+    while time.monotonic() < deadline:
+        if boardsettings.effective(project, "review", harness)[0].name == target:
+            return
         time.sleep(POLL)
-    say(f"ticks seen; waiting {QUIET_SECONDS} s for the card to settle, then `kankan doctor` applies them")
-    effective = {}
-    for _ in range(4):
-        time.sleep(QUIET_SECONDS)
-        if not es.settings_ready(client.settings_cards(cfg.settings_list), targets):
-            say("the review ticks changed again; waiting for them to match")
-            continue
-        doctor.run(clone, fix=True, online=True, types=tuple(adapters))
-        effective = boardconfig.effective(paths, "review")
-        if all(effective.get(t) == pair for t, pair in targets.items()):
-            break
-    else:
-        say(f"timeout: kankan did not apply the review ticks (effective: {boardconfig.display(effective)})")
-        raise TimeoutError
-    selection = {"implementation": dict(boardconfig.effective(paths, "implementation")), "review": dict(effective)}
-    for role, values in selection.items():
-        say(f"  {role}: {boardconfig.display(values)}")
-    new = [c.text for c in client.comments(review.id) if c.id not in before and c.member_id == cfg.kankan_member_id]
-    return selection, es.applied_problems(new, targets)
+    raise TimeoutError("the selected review type did not take effect")
 
 
 def save_diagnostics(project, tmux, run_dir: Path) -> Path:
@@ -222,17 +195,10 @@ def save_diagnostics(project, tmux, run_dir: Path) -> Path:
 
 
 def stop_agents(project, tmux) -> bool:
-    """Kill the run's sessions; True if every seat is dead within SHUTDOWN_SECONDS."""
-    from kankan import seats
-    for name in run_sessions(tmux):
-        tmux.kill_session(name)
-    deadline = time.monotonic() + SHUTDOWN_SECONDS
-    while time.monotonic() < deadline:
-        project.reload_config()
-        if all(seats.liveness(project, s) != "alive" for s in project.cfg.seats):
-            return True
-        time.sleep(1)
-    return False
+    """Immediately stop this project and check that all its sessions are gone."""
+    from kankan import stopall
+    stopall.stop_all(project, tmux=tmux, confirm=lambda question: True, say=say)
+    return not run_sessions(tmux)
 
 
 def teardown(args, client, board_id, tmux, project, cfg, card_ids, clone, run_dir, ok) -> None:
@@ -289,7 +255,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-ask", action="store_true", help="skip the card that asks you a question")
     parser.add_argument("--no-hold", action="store_true", help="skip the card you put on HOLD")
     parser.add_argument("--no-attach", action="store_true", help="skip the card you attach a file to")
-    parser.add_argument("--no-qa", action="store_true", help="skip the Q&A dialogue (no Q&A seat)")
+    parser.add_argument("--no-qa", action="store_true", help="skip the Q&A dialogue")
     parser.add_argument("--no-instructions", action="store_true", help="skip the card with agent review instructions")
     parser.add_argument("--no-settings", action="store_true", help="skip ticking other review models on the board "
                         "(the agents then use the model and effort already ticked)")
@@ -297,7 +263,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--keep", action="store_true", help="leave agents, cards, registry and run directory "
                         "(for debugging; clean up later with --clean)")
     parser.add_argument("--clean", action="store_true", help="first kill and remove what previous runs left: "
-                        "ai-kankan-e2e-* tmux sessions, ke-/kt- cards and the registry block on the test board, "
+                        "the run’s tmux sessions, ke-/kt- cards and the registry block on the test board, "
                         "kankan-e2e-ke-* run directories")
     parser.add_argument("--clean-only", action="store_true", help="like --clean, then exit without running")
     parser.add_argument("--base", help="directory for the run directory (default: the system temp dir)")
@@ -381,18 +347,15 @@ def _main(args, state) -> int:
             say(doctor.report_text(project_checks))
             return 2
         project = Project.open(clone)
-        qa_type = None if args.no_qa else es.QA_TYPE
-        if qa_type:
-            # Register the Q&A seat first: `doctor` then asks its `questions` seeds and creates its setting card.
-            from kankan import seats
-            seats.ensure_created(project, seats.qa_seat_name(qa_type), qa_type)
-            qa_checks = [c for c in doctor.run(clone, fix=True, online=True) if c.status == doctor.MANUAL]
-            if qa_checks:
-                say(doctor.report_text(qa_checks))
-                return 2
-        selection, pre_problems = (None, []) if args.no_settings else choose_settings(client, project, clone)
+        from kankan import agents_up
+        from kankan.cards import AdminActor
+        state["agents_started"] = True
+        agents_up.up(project, ["analysis=claude-opus55-medium", "impl=claude-opus55-medium",
+                               "review=codex-gpt61sol-high", "integration=claude-opus55-medium"], tmux=tmux)
+        if not args.no_settings:
+            choose_settings(client, project)
         cards = es.create_cards(client, cfg, run_id, es.scenario(ask=not args.no_ask, hold=not args.no_hold,
-                                                                 attach=not args.no_attach, qa=qa_type is not None,
+                                                                 attach=not args.no_attach, qa=not args.no_qa,
                                                                  instructions=not args.no_instructions))
         card_ids += [c.id for c in cards.values()]
         wt = run_dir / "user-work-wt"
@@ -403,18 +366,11 @@ def _main(args, state) -> int:
         subprocess.run(["git", "-C", str(clone), "worktree", "remove", str(wt)], check=True)
         user_refs = {name: subprocess.run(["git", "-C", str(clone), "rev-parse", name], check=True, capture_output=True,
                                           text=True).stdout.strip() for name in ("main", "user-work")}
-        cards["merge"] = merge_request(project, "user-work", top=False, title_prefix=f"{run_id} ")
+        cards["merge"] = merge_request(project, AdminActor(), "user-work")
         card_ids.append(cards["merge"].id)
 
-        from kankan import agents_cmd
-        state["agents_started"] = True
-        agents_cmd.up(project, {"claude": 1, "codex": 1}, tmux=tmux, qa=qa_type)
-        say(f"\nBoard: https://trello.com/b/{cfg.board_short}")
-        say(f"Watch: tmux attach -t {SESSION_PREFIX}claude-1    |    tmux attach -t {SESSION_PREFIX}codex-1"
-            + (f"    |    tmux attach -t {SESSION_PREFIX}{qa_type}-qa" if qa_type else "")
-            + "    (detach with Ctrl-b d)")
-        say(f"kankan acts as @{cfg.kankan_username}; answer from your own account. Run directory: {run_dir}\n")
-
+        say(f"Board: https://trello.com/b/{cfg.board_short}")
+        say(f"Dispatcher: tmux attach -t kankan-{es.PROJECT_NAME}. Run directory: {run_dir}")
         watch = Watch(client, cfg, cards, project)
         deadline = time.monotonic() + args.timeout * 60
         while time.monotonic() < deadline:
@@ -428,14 +384,14 @@ def _main(args, state) -> int:
         settle_deadline = time.monotonic() + SETTLE_SECONDS
         while time.monotonic() < settle_deadline and not es.settled(project, client, cards, origin):
             time.sleep(POLL)
-        sha256, problems = None, list(pre_problems)
+        sha256, problems = None, []
         if "attach" in cards:
             upload = es.user_upload(client, cards["attach"].id, cfg.kankan_member_id)
             if upload is None:
                 problems.append(f"{cards['attach'].name}: no file uploaded by a board member other than kankan")
                 sha256 = ""
             else:
-                sha256 = es.attachment_sha256(client, cards["attach"].id, upload, cfg.attachment_max_bytes)
+                sha256 = es.attachment_sha256(client, cards["attach"].id, upload, project.settings.get("attachment_max_bytes"))
         qa_line = None
         if "qa" in cards:
             upload = es.user_upload(client, cards["qa"].id, cfg.kankan_member_id)
@@ -443,25 +399,9 @@ def _main(args, state) -> int:
                 problems.append(f"{cards['qa'].name}: no file uploaded by a board member other than kankan")
                 qa_line = ""
             else:
-                qa_line = es.first_line(es.attachment_bytes(client, cards["qa"].id, upload, cfg.attachment_max_bytes))
+                qa_line = es.first_line(es.attachment_bytes(client, cards["qa"].id, upload, project.settings.get("attachment_max_bytes")))
         problems += es.verify_run(project, client, cards, origin, ask_ran=not args.no_ask, hold_ran=not args.no_hold,
-                                  user_refs=user_refs, attach_sha256=sha256, selection=selection, qa_line=qa_line)
-        from kankan import auditlog
-        events = auditlog.read(project.paths)
-        if selection is not None:
-            for line in es.restart_report(events)[1]:
-                say(f"observed: {line}")
-            status_problems = es.codex_review_status_problems(
-                events, {card.id for card in cards.values()}, selection["implementation"]["codex"].effort)
-            problems.extend(status_problems)
-            if not status_problems:
-                say("observed: Codex restarted for the review effort, reached ready and confirmed the review prompt")
-        covered = sorted({str(es.reviewer_seat(events, cards[key].id)).split("-")[0]
-                          for key in es.INSTRUCTION_CARDS if key in cards})
-        if covered:
-            say(f"observed: card-instructions reviews by {', '.join(covered)}")
-        if "hold" in cards and es.hold_path(events, cards["hold"].id):
-            say(f"observed: HOLD noticed first by {es.hold_path(events, cards['hold'].id)}")
+                                  user_refs=user_refs, attach_sha256=sha256, qa_line=qa_line)
         if problems:
             say("FAILED:")
             for p in problems:

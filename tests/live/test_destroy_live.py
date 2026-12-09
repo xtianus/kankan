@@ -12,20 +12,17 @@ from typing import Optional
 
 import pytest
 
-from kankan import clock, destroy, seats
+from kankan import destroy
 from kankan import init as init_mod
 from kankan import trello as trello_mod
-from kankan.config import REGISTRY_START, save_config
+from kankan.config import REGISTRY_START
 from kankan.errors import KankanError, Status
-from kankan.init import LABELS, init
+from kankan.init import init
 from kankan.labels import resume_label_name
-from kankan.project import Project
 from kankan.trello import TrelloClient
 from tests.helpers import NoTmux
 
-SEAT = "claude-1"
 DESC = "Disposable board of the kankan destroy live check."
-KEPT = ("backlog", "done", "blocked", "qa_list", "settings_list")
 
 
 def _answers(question: str) -> str:
@@ -81,10 +78,9 @@ def _archive(client: TrelloClient, card_id: str) -> None:
 def test_destroy_then_init_live(live_client, git_repo, tmp_path, monkeypatch, capsys):
     client = live_client
     # the autouse isolated_home fixture tunes these for the fake server; real Trello needs the real ones
-    monkeypatch.setattr(init_mod, "clock", clock)
+    monkeypatch.setattr(init_mod, "SETTLE_SECONDS", 3)
     monkeypatch.setattr(trello_mod._BUCKET, "limit", 90)
     monkeypatch.delenv("KANKAN_TRELLO_URL", raising=False)
-    monkeypatch.setattr(seats, "pane_sid", lambda: None)
     name = f"ke-destroy-{int(time.time())}-{secrets.token_hex(3)}"
     facts = {"date": datetime.now(timezone.utc).isoformat(timespec="seconds"), "board": name}
     created = None
@@ -93,19 +89,10 @@ def test_destroy_then_init_live(live_client, git_repo, tmp_path, monkeypatch, ca
         board_id = created["id"]
         assert created["name"] == name
         cfg, _ = init(git_repo, created["shortUrl"], prompt=_answers, say=lambda text: None)
-        project = Project.open(git_repo)
-        project.cfg.worktree_root = str(tmp_path / "worktrees")
-        save_config(project.paths, project.cfg)
-        seats.ensure_created(Project.open(git_repo), SEAT, "claude")
-        cfg = Project.open(git_repo).cfg
-        seat = cfg.seats[SEAT]
-        seat_lists = [seat.in_progress, seat.implemented, seat.review]
-        kept_lists = {attr: getattr(cfg, attr) for attr in KEPT}
-        label_ids = {attr: getattr(cfg, attr) for attr, _, _ in LABELS}
-        assert all(kept_lists.values()) and all(seat_lists) and all(label_ids.values())
-
-        # seed: a Backlog card with an upload, a link, a comment, a checklist and a Resume label
-        card = client.create_card(cfg.backlog, f"{name} backlog")
+        kept_lists = cfg.lists
+        label_ids = cfg.labels
+        # seed: an Analysis card with an upload, a link, a comment, a checklist and a Resume label
+        card = client.create_card(cfg.lists["analysis"], f"{name} analysis")
         client.upload_attachment(card.id, "destroy probe.txt", b"destroy probe\n", "text/plain")
         client.attach_link(card.id, "https://example.com/destroy", "destroy link")
         client.add_comment(card.id, "destroy live comment", f"{name}-c")
@@ -113,14 +100,14 @@ def test_destroy_then_init_live(live_client, git_repo, tmp_path, monkeypatch, ca
         client.create_check_item(checklist.id, "one", False, 1024)
         resume = client.create_label(board_id, resume_label_name(datetime.now(timezone.utc)), "sky")
         client.add_label(card.id, resume.id)
-        in_seat = client.create_card(seat.in_progress, f"{name} in progress")
+        in_implementation = client.create_card(cfg.lists["impl"], f"{name} in progress")
         # three archived cards in Done (the paging probe), one open card in Done
         archived = []
         for index in range(3):
-            done_card = client.create_card(cfg.done, f"{name} archived {index}")
+            done_card = client.create_card(cfg.lists["done"], f"{name} archived {index}")
             _archive(client, done_card.id)
             archived.append(done_card.id)
-        open_done = client.create_card(cfg.done, f"{name} done")
+        open_done = client.create_card(cfg.lists["done"], f"{name} done")
         # a list kankan does not know, with a card
         ideas = client.create_list(board_id, "Ideas")
         idea = client.create_card(ideas.id, f"{name} idea")
@@ -155,9 +142,9 @@ def test_destroy_then_init_live(live_client, git_repo, tmp_path, monkeypatch, ca
 
         # every card destroy should delete: the open cards of kankan's lists (seeded and settings cards)
         snap = client.snapshot(board_id)
-        targets = set(kept_lists.values()) | set(seat_lists)
+        targets = set(kept_lists.values())
         doomed = {c.id for c in snap.cards.values() if c.list_id in targets} | set(archived)
-        assert {card.id, in_seat.id, open_done.id} <= doomed and idea.id not in doomed
+        assert {card.id, in_implementation.id, open_done.id} <= doomed and idea.id not in doomed
 
         # destroy reads the archived cards in one request of 1000
         ctx = destroy.Ctx.open(git_repo)
@@ -173,7 +160,7 @@ def test_destroy_then_init_live(live_client, git_repo, tmp_path, monkeypatch, ca
         facts["resume_label_status"] = _status(client, f"/1/labels/{resume.id}")
         assert facts["checklist_status"] == 404
         assert facts["resume_label_status"] == 404
-        assert all(client.list_info(list_id).closed for list_id in seat_lists)
+        assert not report["board"]["lists_archived"]
         # the registry block is gone and the user's description is kept exactly
         assert client.board(board_id).get("desc") == DESC
         assert destroy.Ctx.open(git_repo).cfg is None
@@ -186,8 +173,8 @@ def test_destroy_then_init_live(live_client, git_repo, tmp_path, monkeypatch, ca
 
         # init again adopts the same lists and labels by name
         again, _ = init(git_repo, created["shortUrl"], prompt=_answers, say=lambda text: None)
-        assert {attr: getattr(again, attr) for attr in KEPT} == kept_lists
-        assert {attr: getattr(again, attr) for attr, _, _ in LABELS} == label_ids
+        assert again.lists == kept_lists
+        assert again.labels == label_ids
         assert REGISTRY_START in client.board(board_id)["desc"]
     finally:
         with capsys.disabled():

@@ -1,101 +1,140 @@
-"""Shared test helpers: a project bound to a FakeTrello board."""
+"""Shared helpers of the v0.2 tests: a schema-2 project bound to a FakeTrello board."""
 
 import secrets
 import socket
-import subprocess
-import sys
 
-from kankan import seats
-from kankan.config import Config, Paths, save_config, write_registry_block
+from kankan import gitutil
+from kankan.config import write_registry_block
+from kankan import tune
+from kankan.config import LABEL_KEYS, LABEL_NAMES, LIST_KEYS, LIST_NAMES, Config, discover, save_config
 from kankan.project import Project
-from tests.conftest import ROOT
 from tests.fakes.fake_trello import KEY, TOKEN
 
+# operations technical §2.1 step 4: `HOLD` black, `Error` red, `Answer needed` blue, `question` sky
+LABEL_COLORS = {"hold": "black", "question": "sky", "answer_needed": "blue", "error": "red"}
+# the fixture's defaults: a short Trello timeout, as version 1's ``bind_project`` set, so fault tests stay fast
+DEFAULT_SETTINGS = {"trello_timeout": "0.5"}
 
-def bind_project(repo, fake, monkeypatch=None, board=None, **cfg_overrides) -> Project:
-    """Create board lists/labels on ``fake`` (unless ``board`` given) and write config.json for ``repo``."""
+
+def setting_text(value) -> str:
+    """A value as the properties files spell it: ``yes``/``no`` for booleans, lists comma-separated."""
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, (list, tuple)):
+        return ", ".join(str(item) for item in value)
+    return "" if value is None else str(value)
+
+
+def write_settings(main_checkout, settings) -> None:
+    """Save ``settings`` (setting key -> value) with ``kankan.tune``'s writer, each key in the file its row of
+    operations technical §2.5 suggests: ``config.local.properties`` for the keys marked local."""
+    folder = main_checkout / tune.TUNE_DIR
+    for key, value in settings.items():
+        setting = tune.BY_KEY.get(key)
+        if setting is None:
+            raise ValueError(f"unknown setting {key}")
+        name = tune.LOCAL_FILE if setting.local else tune.COMMITTED_FILE
+        tune.write_value(folder / name, key, setting_text(value))
+
+
+def bind_project(repo, fake, monkeypatch=None, normalization=True, **settings) -> Project:
+    """Bind ``repo`` to a new schema-2 board on ``fake`` and open it with ``Project.open``.
+
+    The board has the lists of workflow technical §4.1 in their default order (``Normalization`` only with
+    ``normalization``), the four labels of §4.2 and the registry block of §4.5 with ``board-version: 2``. The
+    default integration branch ``kankan-agents`` is created from ``main`` (the user branch) and named in
+    ``git config kankan.integrationBranch``. ``kankan.tune`` is created as ``init`` does, with ``settings`` (setting
+    key -> value, ``workflow.<item>`` keys passed as ``**{...}``) saved into it, and committed on ``main``, as a user
+    does after ``init``; the clone's local file stays ignored. ``project.fake_board`` is the fake board dict."""
     if monkeypatch is not None:
-        monkeypatch.setattr(seats, "pane_sid", lambda: None)
         monkeypatch.setenv("KANKAN_TRELLO_KEY", KEY)
         monkeypatch.setenv("KANKAN_TRELLO_TOKEN", TOKEN)
-    registry = secrets.token_hex(8)
-    if board is None:
-        board = fake.add_board("test")
-        lists = {name: fake.add_list(board["id"], name)["id"] for name in ("Backlog", "Done", "Blocked")}
-        labels = {name: fake.add_label(board["id"], name)["id"] for name in ("HOLD", "Question", "Error")}
-        board["kankan"] = {"lists": lists, "labels": labels}
-    lists, labels = board["kankan"]["lists"], board["kankan"]["labels"]
-    fake.state["boards"][board["id"]]["desc"] = write_registry_block(
-        "test board", {"registry-id": registry, "host": socket.gethostname(), "path": str(repo)})
-    cfg = Config(board_id=board["id"], board_short=board["shortLink"], registry_id=registry,
-                 backlog=lists["Backlog"], done=lists["Done"], blocked=lists["Blocked"],
-                 label_hold=labels["HOLD"], label_question=labels["Question"], label_error=labels["Error"],
-                 kankan_member_id=fake.me["id"], kankan_username=fake.me["username"], test_command="",
-                 trello_base_url=fake.url, trello_timeout=0.5, settle_seconds=0,
-                 integration_branch="main")
-    for key, value in cfg_overrides.items():
-        setattr(cfg, key, value)
-    paths = Paths.discover(repo)
-    save_config(paths, cfg)
+    values = {**DEFAULT_SETTINGS, **settings}
+    unknown = sorted(key for key in values if key not in tune.BY_KEY)
+    if unknown:
+        raise ValueError(f"unknown settings {unknown}")
+    board = fake.add_board("test")
+    keys = [key for key in LIST_KEYS if normalization or key != "normalization"]
+    lists = {key: fake.add_list(board["id"], LIST_NAMES[key])["id"] for key in keys}
+    labels = {key: fake.add_label(board["id"], LABEL_NAMES[key], LABEL_COLORS[key])["id"] for key in LABEL_KEYS}
+    board["kankan"] = {"lists": lists, "labels": labels}
+    registry = secrets.token_hex(16)
+    fake.state["boards"][board["id"]]["desc"] = write_registry_block("test board", {
+        "registry-id": registry, "host": socket.gethostname(), "clone": str(repo), "board-version": "2"})
+
+    tune.ensure_structure(repo)
+    write_settings(repo, values)
+    gitutil.out(repo, ["add", tune.TUNE_DIR])
+    gitutil.out(repo, ["commit", "-q", "-m", "kankan.tune"])
+    gitutil.out(repo, ["branch", "kankan-agents", "main"])
+    gitutil.out(repo, ["config", "kankan.integrationBranch", "kankan-agents"])
+
+    cfg = Config(board_id=board["id"], board_short=board["shortLink"], registry_id=registry, lists=lists,
+                 labels=labels, kankan_member_id=fake.me["id"], integration_branch="kankan-agents",
+                 user_branch="main", normalization=normalization, trello_base_url=fake.url)
+    save_config(discover(repo), cfg)
     project = Project.open(repo)
     project.fake_board = board  # the fake board dict; ``project.board`` is the board reader
     return project
 
 
-def add_qa_list(project, fake, name="Q&A") -> str:
-    """Create the ``Q&A`` list on the fake board and register it as ``cfg.qa_list``."""
-    from kankan.config import load_config
-    ident = fake.add_list(project.cfg.board_id, name)["id"]
-    cfg = load_config(project.paths)
-    cfg.qa_list = ident
-    save_config(project.paths, cfg)
-    project.reload_config()
-    return ident
+def lease_ref(project, ref: str) -> str:
+    """Write a new lease blob for ``ref`` (an instance ref or the dispatcher's) and return its oid, as an occupation
+    does: the earlier holder of the ref is fenced out from then on."""
+    from kankan.refstore import Create, Update
+    oid = project.refs.write_blob({"schema": 2, "session": secrets.token_hex(16)})
+    current = project.refs.read(ref)
+    assert project.refs.transaction([Update(ref, oid, current.oid) if current else Create(ref, oid)])
+    return oid
 
 
-def add_questions_seed(remove=False) -> None:
-    """Give (or, with ``remove``, take away) the ``questions`` seed of both test adapters in the user's overrides."""
-    import json
-    from pathlib import Path
-    target = Path.home() / ".config/kankan/agents.json"
-    data = json.loads(target.read_text())
-    for agent_type, model in (("claude", "sonnet"), ("codex", "gpt-6.1-sol")):
-        seeds = data[agent_type]["seed"]
-        if remove:
-            seeds.pop("questions", None)
-        else:
-            seeds["questions"] = {"model": model, "effort": "high"}
-    target.write_text(json.dumps(data))
+def instance_actor(project, name="impl-claude-1"):
+    from kankan.refstore import instance_ref
+    from kankan.cards import InstanceActor
+    return InstanceActor(name, lease_ref(project, instance_ref(name)))
 
 
-def put_card_ref(project, card_id: str, short: str, **meta):
-    """Create a card ref with the given blob fields (``phase`` required) and return its ``RefValue``."""
-    from kankan.refstore import card_ref
-    oid = project.refs.write_blob({"schema": 1, "card": card_id, "short": short, "created": "2026-11-17T00:00:00Z",
-                                   **meta})
-    project.refs.create(card_ref(card_id), oid)
-    return project.refs.read(card_ref(card_id))
+def dispatcher_actor(project):
+    from kankan.refstore import dispatcher_ref
+    from kankan.cards import DispatcherActor
+    return DispatcherActor(lease_ref(project, dispatcher_ref()))
 
 
-# A seat holder that behaves like a launcher towards stop requests: it clears the request once at start (as
-# Launcher.start does), then exits when it sees one; with "ignore" it never exits by itself.
-HOLDER = """
-import os, sys, time
-sys.path.insert(0, {root!r})
-os.environ["KANKAN_SUPERVISOR_PID"] = str(os.getpid())
-from kankan import seats
-from kankan.project import Project
-from kankan.seatstate import load_state, update_state
-project = Project.open({repo!r})
-lease = seats.acquire(project, {type!r}, seat={seat!r})
-update_state(project.paths, {seat!r}, lambda s: setattr(s, "stop_requested", False))
-print("held", flush=True)
-while True:
-    time.sleep(0.05)
-    if {mode!r} == "obey" and load_state(project.paths, {seat!r}).stop_requested:
-        seats.release(project, lease)
-        sys.exit(0)
-"""
+class MemoryState:
+    """An actor's state in memory (label causes and convergence failure counts), as ``cards.ActorState`` asks."""
+
+    def __init__(self):
+        self.label_causes = {}
+        self.convergence_failures = {}
+
+    def record_cause(self, card_id, label_id, cause):
+        from kankan import labels
+        labels.note_cause(self.label_causes, card_id, label_id, cause)
+
+    def cause(self, card_id, label_id):
+        from kankan import labels
+        return labels.cause_in(self.label_causes, card_id, label_id)
+
+    def forget_cause(self, card_id, label_id):
+        from kankan import labels
+        labels.drop_cause(self.label_causes, card_id, label_id)
+
+    def count_failure(self, card_id):
+        self.convergence_failures[card_id] = self.convergence_failures.get(card_id, 0) + 1
+        return self.convergence_failures[card_id]
+
+    def reset_failures(self, card_id):
+        self.convergence_failures.pop(card_id, None)
+
+
+def kankan_moves(fake, card_id) -> list:
+    """The moves between lists that kankan's account made on the card."""
+    return [action for action in fake.state.get("card_actions", {}).get(card_id, [])
+            if action["type"] == "updateCard" and action["idMemberCreator"] == fake.me["id"]]
+
+
+def comments_with(fake, card_id, text) -> list:
+    return [comment for comment in fake.card_comments(card_id) if text in comment]
 
 
 class NoTmux:
@@ -104,17 +143,3 @@ class NoTmux:
 
     def kill_session(self, name):
         pass
-
-
-def hold(project, seat, mode="obey"):
-    proc = subprocess.Popen([sys.executable, "-c", HOLDER.format(root=str(ROOT), repo=str(project.paths.repo),
-                                                                type=seats.seat_type(seat), seat=seat, mode=mode)],
-                            start_new_session=True, stdout=subprocess.PIPE, text=True)
-    assert proc.stdout.readline().strip() == "held"
-    return proc
-
-
-def remove_seat(project, seat):
-    """`kankan seat remove <seat> --yes` (seat F§27.3.2): an immediate removal, confirmed."""
-    from kankan import seatremove
-    return seatremove.remove(project, seat, graceful=False, confirm=lambda text: True, say=lambda text: None)

@@ -1,286 +1,212 @@
+"""``kankan status`` and ``kankan adapter check`` of version 0.2 (operations technical §9.1, agents technical §2.4;
+operations functional §10 tests 3, 10 and 20)."""
 import json
-from datetime import datetime, timezone
 
 import pytest
 
-from kankan import cli, clock, diag, seats, workflow
+from kankan import gitutil
+from kankan.refstore import instance_ref
+from kankan import cli as v2_cli
+from kankan import diag, dispatcher, dispatcherstate, ibranches, instances, instancestate, messages, workflow
+from tests.fixtures.v1_board import build_v1_board
+from tests.helpers import bind_project
+
+OPUS = "claude-opus55-medium"
 
 
 @pytest.fixture
-def board(kproject, fake_trello, monkeypatch):
-    project, fake = kproject, fake_trello
-    monkeypatch.setattr(clock, "now", lambda: datetime(2026, 11, 8, 12, 0, 0, tzinfo=timezone.utc))
-    working = fake.add_card(project.cfg.backlog, "Working card", pos=1)
-    held = fake.add_card(project.cfg.backlog, "Held card", pos=2)
-    fake.user_label(held["id"], project.cfg.label_hold)
-    lease = seats.acquire(project, "claude")
-    workflow.tick(project, lease)
-    monkeypatch.chdir(project.paths.repo)
-    return project, fake, lease, working, held
+def project(git_repo, fake_trello, monkeypatch):
+    project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False)
+    monkeypatch.chdir(git_repo)
+    return project
 
 
-def run(capsys, *argv):
-    code = cli.main(list(argv))
-    return code, capsys.readouterr().out
+def label(fake, project, name):
+    return fake.add_label(project.cfg.board_id, name, "purple")["id"]
 
 
-def test_status_golden(board, capsys):
-    project, fake, lease, working, held = board
-    code, out = run(capsys, "status")
-    assert code == 0
-    assert out.startswith("Seats:\n"
-                   f"  claude-1   alive       stopped       impl {working['shortLink']}\n"
-                   "Waiting cards:\n"
-                   f"  {held['shortLink']}  hold             Held card\n")
-    assert "Settings:" in out and "sonnet/high" in out
-    code, out = run(capsys, "status", "--json")
+def add_label(fake, card, label_id):
+    with fake.lock:
+        fake.state["cards"][card["id"]].setdefault("idLabels", []).append(label_id)
+
+
+def set_reasons(project, reasons):
+    dispatcherstate.update(project.paths, lambda state: setattr(state, "reasons", reasons))
+
+
+def owned_branch(project, branch, *, ahead=0):
+    """An owned `integration:` branch created at the default integration branch's tip, with ``ahead`` commits."""
+    repo = project.paths.repo
+    tip = gitutil.rev(repo, "refs/heads/kankan-agents")
+    assert ibranches.create(project.refs, branch, tip, [])
+    for number in range(ahead):
+        parent = gitutil.rev(repo, f"refs/heads/{branch}")
+        tree = gitutil.out(repo, ["rev-parse", f"{parent}^{{tree}}"]).strip()
+        commit = gitutil.out(repo, ["commit-tree", tree, "-p", parent, "-m", f"work {number}"]).strip()
+        gitutil.out(repo, ["update-ref", f"refs/heads/{branch}", commit])
+
+
+def run(capsys, argv):
+    code = v2_cli.main(argv)
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+def test_status_waiting_reasons_and_dependency_integrated_elsewhere(project, fake_trello, capsys, tmp_path):
+    """Operations T§9.1: per phase the waiting cards with the reasons of the dispatcher's last cycle (only cards still
+    in that phase's list), the branch reasons of workflow T§5.4 rule 8, the instance lines (`blocked: worktree dirty
+    since <time>`), and a dependent card whose dependency integrated into another branch says so; a dependency whose
+    merge is already in the dependent card's branch is not reported."""
+    lists = project.cfg.lists
+    other = fake_trello.add_card(lists["done"], "Other branch work")
+    add_label(fake_trello, other, label(fake_trello, project, "integration:26-cmsfix"))
+    merged = fake_trello.add_card(lists["done"], "Default branch work")
+    dependent = fake_trello.add_card(lists["analysis"], "Dependent")
+    fake_trello.add_attachment(dependent["id"], f"https://trello.com/c/{other['shortLink']}")
+    fake_trello.add_attachment(dependent["id"], f"https://trello.com/c/{merged['shortLink']}")
+    owned_branch(project, "26-cmsfix", ahead=1)
+    held = fake_trello.add_card(lists["impl"], "On hold")
+    branches = fake_trello.add_card(lists["impl"], "Two branches")
+    missing = fake_trello.add_card(lists["review"], "Branch gone")
+    elsewhere = fake_trello.add_card(lists["review"], "Branch elsewhere")
+    busy = fake_trello.add_card(lists["integration"], "Busy")
+    moved = fake_trello.add_card(lists["done"], "Moved since the cycle")
+    set_reasons(project, {
+        dependent["id"]: workflow.DEPENDENCY, held["id"]: workflow.HOLD, branches["id"]: workflow.BRANCHES,
+        missing["id"]: workflow.BRANCH_MISSING, elsewhere["id"]: workflow.BRANCH_ELSEWHERE,
+        busy["id"]: dispatcher.BUSY.format(type=OPUS), moved["id"]: workflow.HOLD})
+    instances.create(project, "impl-claude-1", OPUS)
+    instancestate.update_state(project.paths, "impl-claude-1", lambda state: setattr(
+        state, "worktree_blocked", {"since": "2026-12-01T10:00:00Z", "files": ["a.txt"]}))
+
+    data = diag.status(project)
+    by_phase = {phase["phase"]: phase for phase in data["phases"]}
+    reasons = {row["short"]: row["reason"] for phase in data["phases"] for row in phase["waiting"]}
+    assert reasons == {dependent["shortLink"]: "dependency", held["shortLink"]: "hold",
+                       branches["shortLink"]: "branches", missing["shortLink"]: "branch_missing",
+                       elsewhere["shortLink"]: "branch_elsewhere", busy["shortLink"]: f"type {OPUS} busy"}
+    assert [row["short"] for row in by_phase["review"]["waiting"]] == [missing["shortLink"], elsewhere["shortLink"]]
+    notes = by_phase["analysis"]["waiting"][0]["dependencies_elsewhere"]
+    assert notes == [{"dependency": other["shortLink"], "branch": "26-cmsfix", "target": "kankan-agents"}]
+    row = by_phase["impl"]["instances"][0]
+    assert row["instance"] == "impl-claude-1" and row["type"] == OPUS
+    assert row["blocked"] == [{"kind": "worktree dirty", "since": "2026-12-01T10:00:00Z", "files": ["a.txt"]}]
+    assert data["board"] == {"version": 2, "bound": True, "problem": None}
+
+    code, out, err = run(capsys, ["status"])
+    assert code == 0, err
+    assert "blocked: worktree dirty since 2026-12-01" in out
+    assert f"dependency {other['shortLink']} was integrated into 26-cmsfix, not yet into kankan-agents" in out
+    for reason in ("branches", "branch_missing", "branch_elsewhere", f"type {OPUS} busy"):
+        assert reason in out
+    assert moved["shortLink"] not in out
+
+    # the dependency's merge reaches the dependent card's branch: no longer reported
+    repo = project.paths.repo
+    tip = gitutil.rev(repo, "refs/heads/kankan-agents")
+    tree = gitutil.out(repo, ["rev-parse", f"{tip}^{{tree}}"]).strip()
+    side = gitutil.out(repo, ["commit-tree", tree, "-p", tip, "-m", "side"]).strip()
+    merge = gitutil.out(repo, ["commit-tree", tree, "-p", tip, "-p", side, "-m",
+                               f"Merge\n\nKankan-Card: {other['shortLink']}\n"]).strip()
+    gitutil.out(repo, ["update-ref", "refs/heads/kankan-agents", merge])
+    data = diag.status(project)
+    assert [row["dependencies_elsewhere"] for phase in data["phases"] for row in phase["waiting"]
+            if row["short"] == dependent["shortLink"]] == [[]]
+
+
+def test_status_and_doctor_show_integration_branches(project, fake_trello, capsys, tmp_path):
+    """Operations F§10 test 10 : each owned `integration:` branch with
+    its commits ahead of and behind the default integration branch, a warning when one is checked out, a deleted one
+    as information."""
+    owned_branch(project, "26-cmsfix", ahead=2)
+    owned_branch(project, "26-gone")
+    repo = project.paths.repo
+    gitutil.out(repo, ["branch", "-D", "26-gone"])
+    worktree = tmp_path / "user-wt"
+    gitutil.out(repo, ["worktree", "add", "-q", str(worktree), "26-cmsfix"])
+    data = diag.integration_branches(project)
+    rows = {row["branch"]: row for row in data["branches"]}
+    assert rows["26-cmsfix"]["ahead"] == 2 and rows["26-cmsfix"]["behind"] == 0
+    assert rows["26-cmsfix"]["checked_out"] == [str(worktree)]
+    assert rows["26-gone"]["exists"] is False
+    code, out, err = run(capsys, ["status"])
+    assert code == 0, err
+    assert "26-cmsfix: 2 ahead of, 0 behind kankan-agents" in out
+    assert f"warning: 26-cmsfix is checked out in {worktree}" in out
+    assert "26-gone: deleted" in out
+    from kankan import doctor
+    checks = doctor.check_branches(project, fix=False)
+    details = {check.detail: check for check in checks if check.name.startswith("integration:")}
+    assert "26-cmsfix: 2 ahead of, 0 behind kankan-agents" in details
+    [warning] = [check for text, check in details.items() if "checked out" in text]
+    assert warning.status == doctor.WARN and str(worktree) in warning.detail
+    assert any(text.startswith("26-gone: deleted") for text in details)
+
+
+def test_status_on_a_version_1_board_names_migrate(git_repo, fake_trello, monkeypatch, capsys):
+    """Operations F§10 test 3: `kankan status` in a clone of a version-1 board reports it with "run `kankan
+    migrate`"."""
+    build_v1_board(git_repo, fake_trello, monkeypatch)
+    monkeypatch.chdir(git_repo)
+    code, out, err = run(capsys, ["status"])
+    assert code == 0, err
+    assert "Board: version 1" in out and "run `kankan migrate`" in out
+
+
+def test_status_reports_a_board_of_another_version(project, fake_trello, capsys):
+    """A schema-2 clone whose board says another version: status still runs and states it."""
+    from kankan.config import registry_block, write_registry_block
+    board = fake_trello.state["boards"][project.cfg.board_id]
+    board["desc"] = write_registry_block(board["desc"], {**registry_block(board["desc"]), "board-version": "3"})
+    code, out, err = run(capsys, ["status", "--json"])
+    assert code == 0, err
     data = json.loads(out)["data"]
-    assert data["seats"][0]["seat"] == "claude-1" and data["seats"][0]["liveness"] == "alive"
-    assert data["waiting"] == [{"card": held["id"], "short": held["shortLink"], "title": "Held card", "reason": "hold"}]
+    assert data["board"]["version"] == 3 and "upgrade kankan" in data["board"]["problem"]
 
 
-def test_claims_golden(board, capsys):
-    project, fake, lease, working, held = board
-    code, out = run(capsys, "claims")
-    assert out == f"{working['shortLink']}  impl         claude-1         0s  26kankan-{working['shortLink']}\n"
-    code, out = run(capsys, "claims", "--json")
-    rows = json.loads(out)["data"]
-    assert rows == [{"card": working["id"], "short": working["shortLink"], "phase": "impl", "owner": "claude-1",
-                     "age_s": 0, "branch": f"26kankan-{working['shortLink']}"}]
+CLAUDE_READY = "╭────╮\n│ > │\n╰────╯\n  ? for shortcuts\n"
 
 
-def test_status_reports_settings_without_writes(kproject, fake_trello):
-    from kankan import boardconfig
-    from kankan.config import atomic_write_json
-    from kankan.seatstate import update_state
-    lease = seats.acquire(kproject, 'claude')
-    update_state(kproject.paths, lease.seat, lambda state: setattr(state, 'running_selection', {'model': 'sonnet', 'effort': 'high'}))
-    state = boardconfig.SettingsState(settings={'implementation': {'value': {'claude': {'model': 'opus', 'effort': 'max'}}, 'invalid': True, 'card_id': 'settings-card'}})
-    atomic_write_json(kproject.paths.kankan_dir / 'board-settings.json', state.to_dict())
-    before = {str(p): p.read_bytes() for p in kproject.paths.kankan_dir.rglob('*') if p.is_file() and 'board-cache' not in p.parts}
-    data = diag.status(kproject)
-    assert data['settings']['implementation']['value']['claude'] == {'model': 'opus', 'effort': 'max'}
-    assert data['settings']['implementation']['structural_error']
-    assert data['seats'][0]['running_selection'] == {'model': 'sonnet', 'effort': 'high'}
-    assert data['settings_warning']
-    after = {str(p): p.read_bytes() for p in kproject.paths.kankan_dir.rglob('*') if p.is_file() and 'board-cache' not in p.parts}
-    assert before == after
+def test_adapter_check_file_runs_offline_on_v1_board(git_repo, fake_trello, monkeypatch, capsys, tmp_path):
+    """Operations F§10 test 20, agents T§2.4: `adapter check` on a saved screen runs on a version-1 board and offline
+    (no Trello request), needs `--harness`, and an override in `kankan.tune/agents.json` changes the
+    classification."""
+    build_v1_board(git_repo, fake_trello, monkeypatch)
+    monkeypatch.chdir(git_repo)
+    screen = tmp_path / "screen.txt"
+    screen.write_text("Working on it... MAGIC-MARKER\n")
+    before = len(fake_trello.requests)
+    code, out, err = run(capsys, ["adapter", "check", str(screen)])
+    assert code != 0 and "--harness" in err
+    code, out, err = run(capsys, ["adapter", "check", str(screen), "--harness", "claude", "--json"])
+    assert code == 0, err
+    assert json.loads(out)["data"]["state"] == "unknown"
+    tune_dir = git_repo / "kankan.tune"
+    tune_dir.mkdir(exist_ok=True)
+    (tune_dir / "agents.json").write_text(json.dumps({"claude": {"ready": ["MAGIC-MARKER"]}}))
+    code, out, err = run(capsys, ["adapter", "check", str(screen), "--harness", "claude"])
+    assert code == 0, err
+    assert out.startswith("ready (pattern: MAGIC-MARKER)")
+    assert messages.ADAPTER_STATUS_SAVED_SCREEN in out
+    assert len(fake_trello.requests) == before
 
 
-def test_status_sorts_qa_seat_and_warns_only_when_relevant(kproject, fake_trello):
-    from kankan import messages
-    from tests.helpers import add_qa_list
-    held = [seats.acquire(kproject, "claude"), seats.acquire(kproject, "claude")]
-    assert diag.status(kproject)["qa"] is None  # no Q&A seat, no qa_list
-    seats.ensure_created(kproject, "claude-qa", "claude")
-    data = diag.status(kproject)
-    assert [row["seat"] for row in data["seats"]] == ["claude-1", "claude-2", "claude-qa"]
-    assert data["qa"]["warning"] == messages.QA_LIST_MISSING
-    assert messages.QA_LIST_MISSING in diag.status_text(data)
-    ident = add_qa_list(kproject, fake_trello)
-    assert diag.status(kproject)["qa"]["warning"] is None
-    fake_trello.state["lists"][ident]["closed"] = True
-    assert diag.status(kproject)["qa"]["warning"] == messages.QA_LIST_MISSING
+def test_adapter_check_of_an_instance_reads_its_pane(project, capsys):
+    """Agents T§2.4: an instance's pane, captured from its session, with its last status when the harness has a
+    status channel."""
+    instances.create(project, "impl-claude-1", OPUS)
 
+    class FakeTmux:
+        def pane_of_session(self, session):
+            assert session.endswith("-impl-claude-1")
+            return "%1"
 
-def test_status_warns_for_configured_missing_qa_list_without_seat(kproject, fake_trello):
-    from kankan import messages
-    from tests.helpers import add_qa_list
-    ident = add_qa_list(kproject, fake_trello)
-    assert diag.status(kproject)["qa"]["warning"] is None
-    fake_trello.state["lists"][ident]["closed"] = True
-    assert diag.status(kproject)["qa"]["warning"] == messages.QA_LIST_MISSING
+        def capture(self, pane):
+            return "Working on it... MAGIC-MARKER\n"
 
-
-def test_status_shows_the_qa_seat_its_active_card_and_the_queue(kproject, fake_trello, capsys, monkeypatch):
-    from kankan import messages, qa
-    from kankan.adapters import ModelEffort
-    from tests.helpers import add_qa_list
-    project, fake = kproject, fake_trello
-    qa_list = add_qa_list(project, fake)
-    lease = seats.acquire_qa(project, "claude", None)
-    active = fake.add_card(qa_list, "Active question")
-    task = qa.claim(project, lease, project.trello.card(active["id"]), ModelEffort("sonnet", "high"))
-    turn = qa.start_turn(project, lease, task, qa.Inputs([], []))
-    fake.add_card(qa_list, "Second question")
-    fake.add_card(qa_list, "Third question")
-    data = diag.status(project)
-    router_fields = {key: value for key, value in data["qa"].items() if key not in ("pool", "waiting_cards")}
-    assert router_fields == {"seat": "claude-qa", "liveness": "alive", "launcher_state": "stopped",
-                             "card": active["id"], "short": active["shortLink"], "turn": turn, "queue": 2,
-                             "warning": None}
-    assert [row["card"] for row in data["qa"]["pool"]] == [active["id"]]
-    assert len(data["qa"]["waiting_cards"]) == 2  # the two new cards
-    text = diag.status_text(data)
-    assert messages.STATUS_QA.format(seat="claude-qa", liveness="alive", state="stopped", card=active["shortLink"],
-                                     queue=2) in text
-    monkeypatch.chdir(project.paths.repo)
-    code, out = run(capsys, "status", "--json")
-    assert json.loads(out)["data"]["qa"]["card"] == active["id"]
-    # the seat stops: its conversation is kept, and the cards of Q&A wait
-    seats.release(project, lease)
-    data = diag.status(project)
-    assert data["qa"]["liveness"] == "free" and data["qa"]["card"] == active["id"]
-    assert data["qa"]["warning"] == messages.QA_CARDS_WAIT
-    assert messages.QA_CARDS_WAIT in diag.status_text(data)
-    # the Q&A list archived: the missing-list warning prevails
-    fake.state["lists"][qa_list]["closed"] = True
-    assert diag.status(project)["qa"]["warning"] == messages.QA_LIST_MISSING
-
-
-def test_status_without_a_qa_seat_warns_that_qa_cards_wait(kproject, fake_trello):
-    from kankan import messages
-    from tests.helpers import add_qa_list
-    project, fake = kproject, fake_trello
-    assert diag.status(project)["qa"] is None  # the feature is not configured
-    qa_list = add_qa_list(project, fake)
-    data = diag.status(project)
-    assert data["qa"]["seat"] is None and data["qa"]["queue"] == 0 and data["qa"]["warning"] is None
-    fake.add_card(qa_list, "question")
-    data = diag.status(project)
-    assert data["qa"]["queue"] == 1 and data["qa"]["warning"] == messages.QA_CARDS_WAIT
-    assert messages.STATUS_QA_NONE.format(queue=1) in diag.status_text(data)
-
-
-def test_status_with_only_a_qa_seat_alive_keeps_the_work_reasons(kproject, fake_trello):
-    from tests.flow import implement
-    from tests.helpers import add_qa_list
-    project, fake = kproject, fake_trello
-    add_qa_list(project, fake)
-    claude = seats.acquire(project, "claude")
-    card = implement(project, fake, claude)
-    assert {row["card"]: row["reason"] for row in diag.status(project)["waiting"]}[card["id"]] == "no_reviewer_type"
-    seats.release(project, claude)
-    qa_lease = seats.acquire_qa(project, "codex", None)  # a codex Q&A seat is no codex reviewer
-    try:
-        reasons = {row["card"]: row["reason"] for row in diag.status(project)["waiting"]}
-    finally:
-        seats.release(project, qa_lease)
-    assert reasons[card["id"]] == "no_reviewer_type"
-
-
-def test_status_shows_cards_without_description(board):
-    project, fake, lease, working, held = board
-    empty = fake.add_card(project.cfg.backlog, "Empty card", desc="", pos=3)
-    reasons = {row["card"]: row["reason"] for row in diag.status(project)["waiting"]}
-    assert reasons[empty["id"]] == "no_description" and reasons[held["id"]] == "hold"
-    fake.state["cards"][empty["id"]]["desc"] = "Now specified."
-    assert empty["id"] not in {row["card"] for row in diag.status(project)["waiting"]}
-
-
-def test_status_shows_invalid_headings(board, capsys):
-    project, fake, lease, working, held = board
-    bad = fake.add_card(project.cfg.backlog, "Bad headings", desc="spec\n## agent: cluade\nx\n", pos=3)
-    fake.state["cards"][held["id"]]["desc"] = "spec\n## agent: cluade\nx\n"
-    rows = {row["card"]: row for row in diag.status(project)["waiting"]}
-    assert rows[bad["id"]]["reason"] == "invalid_headings" and rows[bad["id"]]["problems"].startswith("line 2: ")
-    assert rows[held["id"]]["reason"] == "hold"
-    assert "line 2: `cluade` is not an agent type" in diag.status_text(diag.status(project))
-    fake.state["cards"][bad["id"]]["desc"] = "fixed\n"
-    assert bad["id"] not in {row["card"] for row in diag.status(project)["waiting"]}
-
-
-def _pool_board(kproject, fake_trello):
-    """A Q&A list, the router ``claude-qa`` (alive, holding ``active``, an exact warm cache) and the members
-    ``claude-qa2`` (an estimated warm cache) and ``claude-qa3`` (cold); in ``Q&A`` a new card, an answered one, one
-    with inputs and a held one."""
-    import os
-    import time
-    from kankan import procutil, qa, qapool
-    from kankan.adapters import ModelEffort
-    from kankan.config import SeatConfig, atomic_write_json, load_config, save_config
-    from kankan.seatstate import update_state
-    from tests.helpers import add_qa_list
-    project, fake = kproject, fake_trello
-    qa_list = add_qa_list(project, fake)
-    lease = seats.acquire_qa(project, "claude", None)
-    cfg = load_config(project.paths)
-    cfg.seats["claude-qa3"] = SeatConfig(type="claude", role="qa")
-    cfg.seats["claude-qa2"] = SeatConfig(type="claude", role="qa")
-    save_config(project.paths, cfg)
-    project.reload_config()
-    active = fake.add_card(qa_list, "Active question")
-    qa.claim(project, lease, project.trello.card(active["id"]), ModelEffort("sonnet", "high"))
-    qapool._record(project.paths, active["id"], "🟢")
-    fake.state["cards"][active["id"]]["name"] = "🟢 Active question"
-    seats.write_proc(project, "claude-qa", agent=os.getpid())
-    exact = time.time() + 600
-    atomic_write_json(project.paths.seats_dir / "claude-qa.cache.json",
-                      {"expires_at": exact, "ttl": "1h", "read_at": time.time(),
-                       "agent": {"pid": os.getpid(), "start": procutil.start_time(os.getpid())}})
-    ended = time.time() - 60
-    update_state(project.paths, "claude-qa2", lambda s: setattr(s, "turn_ended_at", ended))
-    new = fake.add_card(qa_list, "New question")
-    answered = fake.add_card(qa_list, "Answered question")
-    asking = fake.add_card(qa_list, "Follow-up question")
-    held = fake.add_card(qa_list, "Held question")
-    fake.user_label(held["id"], project.cfg.label_hold)
-    entry = qapool.blank_entry()
-    entry["delivered"]["description"] = True
-    inputs = [{"id": "c2", "kind": "comment", "date": "2026-11-20T10:05:00.000Z"},
-              {"id": "c1", "kind": "comment", "date": "2026-11-20T10:00:00.000Z"}]
-    atomic_write_json(project.paths.kankan_dir / "qa-answered.json",
-                      {"cards": {answered["id"]: entry, asking["id"]: dict(entry, inputs=inputs),
-                                 active["id"]: dict(entry, inputs=inputs)}})
-    expected = {"exact": exact, "estimated": ended + qapool.lifetime_seconds(project, "claude-qa2")}
-    return project, lease, {"active": active, "new": new, "asking": asking}, expected
-
-
-def test_status_lists_pool_and_waiting_cards(kproject, fake_trello):
-    import time
-    from kankan import qapool
-    project, lease, cards, expected = _pool_board(kproject, fake_trello)
-    data = diag.status(project)
-    assert [row["seat"] for row in data["seats"]] == ["claude-qa", "claude-qa2", "claude-qa3"]
-    qa_row = data["qa"]
-    assert qa_row["seat"] == "claude-qa" and qa_row["card"] == cards["active"]["id"]  # the router's fields stay
-    pool = qa_row["pool"]
-    assert [row["seat"] for row in pool] == ["claude-qa", "claude-qa2", "claude-qa3"]
-    router, second, third = pool
-    assert router["card"] == cards["active"]["id"] and router["short"] == cards["active"]["shortLink"]
-    assert router["title"] == "Active question"  # the recorded prefix left out
-    assert router["liveness"] == "alive" and router["launcher_state"] == "stopped"
-    assert router["cache"] == "warm" and router["exact"] is True
-    assert router["until"] == time.strftime("%H:%M", time.localtime(expected["exact"]))
-    assert second["card"] is None and second["liveness"] == "free"
-    assert second["cache"] == "warm" and second["exact"] is False
-    assert second["until"] == time.strftime("%H:%M", time.localtime(expected["estimated"]))
-    assert third["cache"] == "cold" and third["until"] is None and third["expires_at"] is None
-    # waiting: the new card (never delivered) and the card with inputs, in wait-key order; the held card, the
-    # answered one and the router's own card (its holder is alive) are not waiting
-    new, asking = cards["new"], cards["asking"]
-    assert qa_row["waiting_cards"] == [
-        {"card": new["id"], "short": new["shortLink"], "title": "New question",
-         "wait_key": qapool.created(new["id"])},
-        {"card": asking["id"], "short": asking["shortLink"], "title": "Follow-up question",
-         "wait_key": "2026-11-20T10:00:00.000Z"}]
-    lines = diag.status_text(data).splitlines()
-    assert any(line.split()[:4] == ["claude-qa", "alive", "stopped", cards["active"]["shortLink"]]
-               and line.endswith(f"Active question  warm until {router['until']} (exact)") for line in lines)
-    assert any(line.split()[:4] == ["claude-qa2", "free", "stopped", "-"]
-               and line.endswith(f"warm until {second['until']} (estimated)") for line in lines)
-    assert any(line.split()[:4] == ["claude-qa3", "free", "stopped", "-"] and line.endswith("cold") for line in lines)
-    assert "Q&A cards waiting for an agent:" in lines
-    assert f"  {new['shortLink']}  {qapool.created(new['id'])}  New question" in lines
-    assert f"  {asking['shortLink']}  2026-11-20T10:00:00.000Z  Follow-up question" in lines
-    # the router stops: its card, which has inputs, needs an agent again
-    seats.release(project, lease)
-    data = diag.status(project)
-    assert cards["active"]["id"] in [row["card"] for row in data["qa"]["waiting_cards"]]
-
-
-def test_status_json_pool(kproject, fake_trello, capsys, monkeypatch):
-    project, lease, cards, expected = _pool_board(kproject, fake_trello)
-    monkeypatch.chdir(project.paths.repo)
-    code, out = run(capsys, "status", "--json")
-    assert code == 0
-    qa_row = json.loads(out)["data"]["qa"]
-    assert [row["seat"] for row in qa_row["pool"]] == ["claude-qa", "claude-qa2", "claude-qa3"]
-    assert set(qa_row["pool"][0]) == {"seat", "liveness", "launcher_state", "card", "short", "title", "cache",
-                                      "expires_at", "until", "exact"}
-    assert qa_row["pool"][0]["cache"] == "warm" and abs(qa_row["pool"][0]["expires_at"] - expected["exact"]) < 1
-    assert qa_row["pool"][2] == {"seat": "claude-qa3", "liveness": "free", "launcher_state": "stopped", "card": None,
-                                 "short": None, "title": None, "cache": "cold", "expires_at": None, "until": None,
-                                 "exact": False}
-    assert [row["card"] for row in qa_row["waiting_cards"]] == [cards["new"]["id"], cards["asking"]["id"]]
-    assert qa_row["waiting_cards"][1]["wait_key"] == "2026-11-20T10:00:00.000Z"
+    (project.main_checkout / "kankan.tune" / "agents.json").write_text(
+        json.dumps({"claude": {"ready": ["MAGIC-MARKER"]}}))
+    data, text = diag.adapter_check("impl-claude-1", None, project.paths, saved=False, project=project,
+                                    tmux=FakeTmux())
+    assert data["instance"] == "impl-claude-1" and data["harness"] == "claude" and data["state"] == "ready"
+    assert project.refs.read(instance_ref("impl-claude-1")) is not None

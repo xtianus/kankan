@@ -1,48 +1,134 @@
-"""Durable evaluation, feedback journal and one fast settings poll per project."""
+"""Phase setting cards at run time (agents technical §3.2–§3.6), the version 0.2 copy of ``kankan.boardsettings``: the
+durable judgement of the ``kankan`` list, the feedback journal, the shared settings poll, the effective agent types of
+each phase and the model checks.
+
+Model checks reuse the probe runner of ``kankan.modelcheck`` (``PolledCommand``, the isolated directories and the
+output sanitization) and keep their results in the versioned cache ``~/.cache/kankan/v2/model-checks.json`` (locked by
+``model-checks.lock``), shared by the projects of the machine and separate from version 1's cache. A check never runs
+under a lock: ``run_needed_checks`` runs them in a background thread; their results reach the setting cards at the
+next ``poll`` or ``refresh`` (``record_checks``)."""
+
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import json
+import os
 import re
+import threading
 import time
-from typing import TYPE_CHECKING
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional
 
 from kankan.boardreader import LIVE, max_age
+from kankan.config import atomic_write_json, file_lock, project_lock, read_json
+from kankan.errors import KankanError, Status
+from kankan.modelcheck import PolledCommand, check_sandbox
+from kankan.refstore import INTEGRATION_PREFIX
+from kankan.trello import SettingsRead, marker
 from kankan import boardconfig, messages, notify
-from kankan.adapters import Adapter, ModelEffort, adapter_types, load_adapter
-from kankan.config import Paths, atomic_write_json, file_lock, project_lock
-from kankan.errors import KankanError
-from kankan.trello import SettingsRead, Snapshot, marker
+from kankan.adapters import Adapter, adapter_types, expand, load_adapter
+from kankan.boardconfig import KEYS, PHASES, TEAMREVIEW, CardSpec, SettingsState
+from kankan.model_catalog import AgentType, offered_types, parse_type
 
 if TYPE_CHECKING:
-    from kankan.modelcheck import CheckResult
     from kankan.project import Project
 
-
-def adapters_for(paths: Paths) -> dict[str, Adapter]:
-    return {name: load_adapter(paths, name, read_only=True) for name in adapter_types(paths)}
-
-
-def _save(project: Project, state: boardconfig.SettingsState) -> None:
-    atomic_write_json(project.paths.kankan_dir / 'board-settings.json', state.to_dict())
+Origin = Literal["card", "seed", "card invalid: seed"]
+CheckStatus = Literal["ok", "rejected", "timeout", "needed"]
+KEEP_COMMENTS = 10  # kankan's latest comments kept on a setting card (agents T§3.2)
+VERSION_TTL = 60.0  # seconds a harness version observed by the checks is trusted before it is observed again
 
 
-def from_snapshot(project: Project, snap: Snapshot) -> SettingsRead:
-    ident = project.cfg.settings_list
-    available = bool(ident and ident in snap.lists and not snap.lists[ident].closed)
-    return SettingsRead([c for c in snap.cards.values() if c.list_id == ident], snap.response_date, available)
+# ---------------------------------------------------------------------- configuration and state
+
+def configured(agents: Mapping[str, Any], phase: str) -> list[tuple[str, str]]:
+    """(harness, seed) of each type ``kankan up`` saved for ``phase`` (``config.json`` ``agents.phases``, agents
+    T§7.1), in the order of ``up``."""
+    phases = agents.get("phases") if isinstance(agents, Mapping) else None
+    entries = phases.get(phase) if isinstance(phases, Mapping) else None
+    result: list[tuple[str, str]] = []
+    for entry in entries if isinstance(entries, list) else []:
+        name = entry.get("type") if isinstance(entry, Mapping) else None
+        if isinstance(name, str) and "-" in name:
+            result.append((name.split("-", 1)[0], name))
+    return result
 
 
-def apply_read(project: Project, read: SettingsRead, adapters: dict[str, Adapter], *,
-               write: bool = True) -> boardconfig.Evaluation:
+def saved_teammates(agents: Mapping[str, Any]) -> list[str]:
+    """The teammates ``kankan up`` saved (``agents.teamreview``), the seeds of ``Team Review Agents``."""
+    names = agents.get("teamreview") if isinstance(agents, Mapping) else None
+    return [name for name in names if isinstance(name, str) and "-" in name] if isinstance(names, list) else []
+
+
+def adapters_for(project: Project) -> dict[str, Adapter]:
+    """Every harness with an adapter; ``config_error`` when one is invalid (agents T§2.1)."""
+    return {harness: load_adapter(project.main_checkout, harness) for harness in adapter_types(project.main_checkout)}
+
+
+def specs(project: Project, state: SettingsState, adapters: Mapping[str, Adapter]) -> dict[str, CardSpec]:
+    """The setting cards of agents T§3.1: a phase card has a checklist per harness configured for the phase, `Team
+    Review Agents` one per harness with an adapter."""
+    agents = project.cfg.agents
+
+    def offered(harness: str) -> tuple[str, ...]:
+        adapter = adapters.get(harness)
+        return tuple(t.name for t in offered_types(adapter)) if adapter else ()
+
+    result: dict[str, CardSpec] = {}
+    for phase in PHASES:
+        types = configured(agents, phase)
+        harnesses = {harness: offered(harness) for harness, _ in types}
+        retiring = tuple(h for h in state.retiring.get(phase, []) if h not in harnesses)
+        result[phase] = CardSpec(phase, harnesses, dict(types), retiring=retiring)
+    teammates = {name.split("-", 1)[0]: name for name in saved_teammates(agents)}
+    result[TEAMREVIEW] = CardSpec(TEAMREVIEW, {harness: offered(harness) for harness in adapters},
+                                  {harness: teammates.get(harness) for harness in adapters}, optional=True)
+    return result
+
+
+def _path(project: Project) -> Path:
+    return project.paths.kankan_dir / "board-settings.json"
+
+
+def load(project: Project) -> SettingsState:
+    try:
+        return SettingsState.from_dict(read_json(_path(project), {}))
+    except (OSError, ValueError, TypeError, KeyError):
+        return SettingsState()
+
+
+def _save(project: Project, state: SettingsState) -> None:
+    atomic_write_json(_path(project), state.to_dict())
+
+
+def kankan_list(project: Project) -> str:
+    return project.cfg.lists["kankan"]
+
+
+def owned_branches(project: Project) -> frozenset[str]:
+    """The integration branches with an ownership ref: their control cards are reserved (workflow T§4.4)."""
+    return frozenset(ref[len(INTEGRATION_PREFIX):] for ref in project.refs.list_raw(INTEGRATION_PREFIX))
+
+
+# ---------------------------------------------------------------------- judgement and feedback
+
+def apply_read(project: Project, read: SettingsRead, *, write: bool = True) -> boardconfig.Evaluation:
+    """Judge ``read`` and, with ``write``, save the result (under the project lock)."""
+    adapters = adapters_for(project)
+    branches = owned_branches(project)
+    error = project.cfg.labels["error"]
+
     def evaluate() -> boardconfig.Evaluation:
-        state = boardconfig.load(project.paths)
+        state = load(project)
         previous = boardconfig.activity(state.last_date) if state.last_date else None
-        trusted = read.list_available and read.response_date is not None and (previous is None or read.response_date >= previous)
+        trusted = read.list_available and read.response_date is not None and \
+            (previous is None or read.response_date >= previous)
         if trusted:
             for card in read.cards:
-                entry = state.cards.setdefault(card.id, {})
-                entry['observed_error'] = project.cfg.label_error in card.label_ids
-        result = boardconfig.evaluate(read, state, boardconfig.schema(adapters, boardconfig.ROLES))
+                state.cards.setdefault(card.id, {})["observed_error"] = error in card.label_ids
+        result = boardconfig.evaluate(read, state, specs(project, state, adapters), branches)
         if write:
             _save(project, result.state)
         return result
@@ -55,174 +141,539 @@ def apply_read(project: Project, read: SettingsRead, adapters: dict[str, Adapter
 def _prune(project: Project, card_id: str) -> None:
     comments = project.board.thread(card_id, LIVE)
     me = notify.kankan_member_id(project)
-    # Alerts own their pruning (alerts T§30.4). Keep repair notices (retick T§4).
-    eligible = [c for c in comments if c.member_id == me and re.search(r'`kankan:(?!help`|alert-|retick-)[^`]+`\s*$', c.text)]
-    for comment in eligible[:-10]:
+    # Alerts own their pruning (agents T§10); the repair notices of withdrawn ticks are kept.
+    eligible = [c for c in comments if c.member_id == me and re.search(r"`kankan:(?!help`|alert-|retick-)[^`]+`\s*$", c.text)]
+    for comment in eligible[:-KEEP_COMMENTS]:
         project.trello.delete_comment(card_id, comment.id)
 
 
+def _pending_action(project: Project, ident: str) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
+    """Under the project lock: the pending action ``ident`` (None when done meanwhile) and a copy of its card's
+    record."""
+    with project_lock(project.paths):
+        state = load(project)
+        action = next((a for a in state.pending if a["id"] == ident), None)
+        record = dict(state.cards.get(action["card_id"], {})) if action else {}
+        return (dict(action) if action else None), record
+
+
+def _finish_action(project: Project, action: Mapping[str, Any], changes: Mapping[str, Any], *,
+                   prune: bool = False) -> None:
+    """Under the project lock: apply ``changes`` to the card's current record and drop the action."""
+    with project_lock(project.paths):
+        state = load(project)
+        record = state.cards.get(action["card_id"])
+        if record is not None:
+            record.update(changes)
+        state.pending = [a for a in state.pending if a["id"] != action["id"]]
+        if prune:
+            state.pending.append(dataclasses.asdict(boardconfig.SettingsAction(
+                "prune-" + action["id"], "prune", action["card_id"], action["revision"])))
+        _save(project, state)
+
+
+def _drain_one(project: Project, ident: str) -> None:
+    error = project.cfg.labels["error"]
+    action, record = _pending_action(project, ident)
+    if action is None:
+        return
+    card_id, kind = action["card_id"], action["kind"]
+    card = project.board.card(card_id, LIVE)
+    if card is None:
+        _finish_action(project, action, {})
+        return
+    if kind == "add_error" and record.get("invalid"):
+        if error in card.label_ids and not (record.get("error_confirmed") or record.get("error_write_started")):
+            # The label appeared after the judgement, before our first write: it belongs to a person.
+            _finish_action(project, action, {"owned_error": False, "observed_error": True})
+            return
+        with project_lock(project.paths):  # recorded before the write: a crash after it still owns the label
+            state = load(project)
+            current = state.cards.get(card_id)
+            if current is not None:
+                current["error_write_started"] = True
+                _save(project, state)
+        project.trello.add_label(card_id, error)
+        _finish_action(project, action, {"error_confirmed": True, "observed_error": True})
+    elif kind == "remove_error" and not record.get("invalid") and record.get("owned_error"):
+        changes: dict[str, Any] = {"owned_error": False, "error_confirmed": False, "error_write_started": False}
+        if record.get("error_confirmed") or record.get("error_write_started"):
+            project.trello.remove_label(card_id, error)
+            changes["observed_error"] = False
+        _finish_action(project, action, changes)
+    elif kind == "comment":
+        me = notify.kankan_member_id(project)
+        existing = next((c for c in project.board.thread(card_id, LIVE)
+                         if c.member_id == me and c.text.rstrip().endswith(marker(ident))), None)
+        if not existing:
+            mention = notify.mention(project, card_id) if record.get("invalid") else ""
+            project.trello.add_comment(card_id, action["text"] + ("\n" + mention if mention else ""), ident,
+                                       member_id=me)
+        _finish_action(project, action, {}, prune=True)
+    else:
+        _finish_action(project, action, {})
+
+
 def drain_actions(project: Project) -> None:
-    """Serialize writers, ack each completed intent; one failed action never blocks the others."""
-    with file_lock(project.paths.kankan_dir / 'settings-feedback.lock', what='settings feedback lock'):
+    """Post the pending feedback (agents T§3.2): the project lock is taken only to read an action and to record what
+    was done, never across a Trello read or write; the comments are idempotent through their op-id marker. One failed
+    action never blocks the others. ``settings-feedback.lock`` keeps one drainer at a time."""
+    with file_lock(project.paths.kankan_dir / "settings-feedback.lock", what="settings feedback lock"):
         with project_lock(project.paths):
-            pending = boardconfig.load(project.paths).pending
-            ids = [a['id'] for a in pending]
-        # notifications T§3: a setting card gets members before kankan's comment on it, whichever caller drains
-        # first; outside the project lock (network writes)
-        for card_id in dict.fromkeys(a['card_id'] for a in pending if a['kind'] == 'comment'):
+            pending = load(project).pending
+            ids = [a["id"] for a in pending]
+        # notifications T§3: a setting card gets members before kankan's comment on it
+        for card_id in dict.fromkeys(a["card_id"] for a in pending if a["kind"] == "comment"):
             notify.ensure_members(project, card_id)
         for ident in ids:
             try:
-                with project_lock(project.paths):
-                    state = boardconfig.load(project.paths)
-                    action = next((a for a in state.pending if a['id'] == ident), None)
-                    if action is None:
-                        continue
-                    card_id, kind = action['card_id'], action['kind']
-                    record = state.cards.get(card_id, {})
-                    card = project.board.card(card_id, LIVE)
-                    if card:
-                        if kind == 'add_error' and record.get('invalid'):
-                            if project.cfg.label_error in card.label_ids and not (record.get('error_confirmed') or record.get('error_write_started')):
-                                # The label appeared after evaluation, before our first write: it belongs to a person.
-                                record['owned_error'] = False
-                            else:
-                                record['error_write_started'] = True
-                                _save(project, state)
-                                project.trello.add_label(card_id, project.cfg.label_error)
-                                record['error_confirmed'] = True
-                            record['observed_error'] = True
-                        elif kind == 'remove_error' and not record.get('invalid') and record.get('owned_error'):
-                            if record.get('error_confirmed') or record.get('error_write_started'):
-                                project.trello.remove_label(card_id, project.cfg.label_error)
-                                record['observed_error'] = False
-                            record['owned_error'] = False
-                            record['error_confirmed'] = False
-                            record['error_write_started'] = False
-                        elif kind == 'comment':
-                            me = notify.kankan_member_id(project)
-                            existing = next((c for c in project.board.thread(card_id, LIVE)
-                                             if c.member_id == me and c.text.rstrip().endswith(marker(ident))), None)
-                            if not existing:
-                                mention = notify.mention(project, card_id) if record.get('invalid') else ''
-                                project.trello.add_comment(card_id, action['text'] + ('\n' + mention if mention else ''), ident,
-                                                           member_id=me)
-                            prune_id = 'prune-' + ident
-                            state.pending.append(dataclasses.asdict(boardconfig.SettingsAction(prune_id, 'prune', card_id, action['revision'])))
-                        elif kind == 'prune':
-                            _prune(project, card_id)
-                    state.pending = [a for a in state.pending if a['id'] != ident]
-                    _save(project, state)
+                _drain_one(project, ident)
             except KankanError as err:
-                project.log('settings_feedback_failed', action=ident, error=err.message)
-        # Prune actions produced above are independent and retried on the next drain on failure.
+                project.log("settings_feedback_failed", action=ident, error=err.message)
         with project_lock(project.paths):
-            state = boardconfig.load(project.paths)
-            pruning = [a for a in state.pending if a['kind'] == 'prune']
+            pruning = [a for a in load(project).pending if a["kind"] == "prune"]
         for action in pruning:
             try:
-                _prune(project, action['card_id'])
+                _prune(project, action["card_id"])
                 with project_lock(project.paths):
-                    state = boardconfig.load(project.paths)
-                    state.pending = [a for a in state.pending if a['id'] != action['id']]
+                    state = load(project)
+                    state.pending = [a for a in state.pending if a["id"] != action["id"]]
                     _save(project, state)
             except KankanError as err:
-                project.log('settings_prune_failed', card=action['card_id'], error=err.message)
+                project.log("settings_prune_failed", card=action["card_id"], error=err.message)
 
 
 def ensure_list_members(project: Project, read: SettingsRead) -> None:
-    """Notifications T§3: each open card of the kankan list gets members once (``ensure_members``); a card is
-    recorded in ``members_done`` only when nothing more is due, so a Trello failure retries at the next read."""
+    """Notifications T§3: each open card of the ``kankan`` list gets members once; a card is recorded in
+    ``members_done`` only when nothing more is due, so a Trello failure retries at the next read."""
     if not read.list_available:
         return
     present = {card.id for card in read.cards if not card.closed}
-    done = set(boardconfig.load(project.paths).members_done)
+    done = set(load(project).members_done)
     handled = {card_id for card_id in sorted(present - done) if notify.ensure_members(project, card_id)}
     if handled or done - present:
         with project_lock(project.paths):
-            state = boardconfig.load(project.paths)
+            state = load(project)
             state.members_done = sorted((set(state.members_done) | handled) & present)
             _save(project, state)
 
 
-def poll(project: Project, adapters: dict[str, Adapter]) -> list[boardconfig.CheckRequest]:
-    if project.cfg.settings_list:
-        # Lock-free pre-check: launchers call this every second, the reservation below is rarely due.
-        last = boardconfig.load(project.paths).last_fast_read
-        if last is not None and time.time() - last < project.cfg.settings_poll_seconds:
-            return []
-    cfg = project.reload_config()
-    if not cfg.settings_list:
-        return []
+def _judge(project: Project, read: SettingsRead) -> None:
+    apply_read(project, read)
+    ensure_list_members(project, read)  # before drain_actions: its comments then need no mention
+    record_checks(project)
+    drain_actions(project)
+
+
+def poll(project: Project) -> None:
+    """The settings read of the dispatcher (and of a launcher while no dispatcher runs): at most one per
+    ``settings_poll_seconds`` for the project, reserved under the project lock (agents T§3.2). Never raises a Trello
+    or configuration error: it is logged."""
+    interval = project.settings.get("settings_poll_seconds")
+    last = load(project).last_fast_read  # lock-free pre-check: callers poll often, the reservation is rarely due
+    if last is not None and time.time() - last < interval:
+        return
     now = time.time()
     with project_lock(project.paths):
-        state = boardconfig.load(project.paths)
-        if state.last_fast_read is not None and now - state.last_fast_read < cfg.settings_poll_seconds:
-            return []
+        state = load(project)
+        if state.last_fast_read is not None and now - state.last_fast_read < interval:
+            return
         state.last_fast_read = now
         _save(project, state)
     try:
-        read = project.board.settings_cards(cfg.settings_list, max_age(cfg.settings_poll_seconds))
-        result = apply_read(project, read, adapters)
-        ensure_list_members(project, read)  # before drain_actions: its comments then need no mention
-        drain_actions(project)
-        return result.checks
+        _judge(project, project.board.settings_cards(kankan_list(project), max_age(interval)))
     except KankanError as err:
-        project.log('settings_read_failed', error=err.message)
-        return []
+        project.log("settings_read_failed", error=err.message)
 
 
-def record_check(project: Project, request: boardconfig.CheckRequest, result: CheckResult) -> None:
-    """A probe belongs to its original pair/revision; stale completions only populate the user cache."""
-    with project_lock(project.paths):
-        state = boardconfig.load(project.paths)
-        role = state.settings.get(request.role, {})
-        from kankan import modelcheck
-        adapters = adapters_for(project.paths)
-        if request.agent_type not in adapters:
-            return
-        effective = boardconfig._values(state, boardconfig.schema(adapters, boardconfig.ROLES)).get(request.role, {}).get(request.agent_type)
-        version = modelcheck._version(adapters[request.agent_type])
-        if role.get('revision', 0) != request.revision or effective != request.pair or (version and result.version != version):
-            return
-        card_id = role.get('card_id')
-        if not card_id:
-            return
-        record = state.cards.get(card_id, {})
-        probes = record.setdefault('probes', {})
-        before = probes.get(request.agent_type)
-        if result.status == 'passed':
-            probes.pop(request.agent_type, None)
-        elif result.status == 'failed':
-            probes[request.agent_type] = {'pair': request.pair.to_dict(), 'version': result.version, 'message': result.message}
-        elif before and (before.get('version') != result.version or before.get('pair') != request.pair.to_dict()):
-            probes.pop(request.agent_type, None)
-        else:
-            return  # An unchecked/timed-out pair blocks its role, but is not a rejected setting.
-        record['invalid'] = bool(record.get('structural') or probes)
-        revision = role.get('revision', 0)
-        if result.status == 'failed' and before != probes.get(request.agent_type):
-            text = messages.SETTINGS_PROBE_FAILED.format(type=request.agent_type, pair=request.pair.name, message=result.message)
-            ident = boardconfig.fingerprint([card_id, request.agent_type, request.pair.to_dict(), result.version, 'failed'])
-            state.pending.append(dataclasses.asdict(boardconfig.SettingsAction(ident, 'comment', card_id, revision, text)))
-        if record['invalid'] and not record.get('observed_error'):
-            record['owned_error'] = True
-            kind = 'add_error'
-        elif not record['invalid'] and record.get('owned_error'):
-            kind = 'remove_error'
-        else:
-            kind = None
-        if kind:
-            state.pending = [a for a in state.pending if a['card_id'] != card_id or a['kind'] not in ('add_error', 'remove_error')]
-            ident = boardconfig.fingerprint([card_id, revision, kind, probes])
-            state.pending.append(dataclasses.asdict(boardconfig.SettingsAction(ident, kind, card_id, revision)))
-        _save(project, state)
+def refresh(project: Project) -> SettingsRead:
+    """A live judgement (``doctor``, ``up``, ``status``); errors propagate."""
+    read = project.board.settings_cards(kankan_list(project), LIVE)
+    _judge(project, read)
+    return read
 
 
-def role_block(project: Project, agent_type: str, role: str, pair: ModelEffort) -> str | None:
-    from kankan import modelcheck
-    adapter = load_adapter(project.paths, agent_type, read_only=True)
-    result = modelcheck.cached(adapter, pair)
-    if result and result.status == 'passed':
+# ---------------------------------------------------------------------- effective values (agents T§3.5)
+
+def _effective(project: Project, state: SettingsState, adapters: Mapping[str, Adapter], phase: str,
+               harness: str) -> tuple[AgentType, Origin]:
+    seed = dict(configured(project.cfg.agents, phase)).get(harness)
+    record = state.settings.get(phase, {})
+    stored = record.get("value", {}).get(harness)
+    if stored:
+        try:
+            return parse_type(stored, adapters), "card"
+        except KankanError:
+            pass  # withdrawn by the catalog: the card is judged again and the seed stands in meanwhile
+    if seed is None:
+        raise KankanError(Status.CONFIG_ERROR, messages.SETTINGS_NO_SEED.format(phase=phase, harness=harness))
+    try:
+        agent_type = parse_type(seed, adapters)
+    except KankanError as err:
+        raise KankanError(Status.CONFIG_ERROR, messages.SETTINGS_SEED_INVALID.format(
+            phase=phase, harness=harness, type=seed, error=err.message))
+    invalid = bool(stored) or bool(record.get("invalid") and record.get("card_id"))
+    return agent_type, "card invalid: seed" if invalid else "seed"
+
+
+def effective(project: Project, phase: str, harness: str) -> tuple[AgentType, Origin]:
+    """The type ``harness`` runs in ``phase``: the value in force of the phase card, or the seed while the card was
+    never valid. ``config_error`` when the harness has neither (it is not configured for the phase)."""
+    return _effective(project, load(project), adapters_for(project), phase, harness)
+
+
+def phase_types(project: Project, phase: str) -> list[AgentType]:
+    """The types of ``phase`` (agents T§3.5): the effective type of each configured harness, in the order of ``up``.
+    A harness without a usable type is left out and logged."""
+    state, adapters = load(project), adapters_for(project)
+    result: list[AgentType] = []
+    for harness, _ in configured(project.cfg.agents, phase):
+        try:
+            result.append(_effective(project, state, adapters, phase, harness)[0])
+        except KankanError as err:
+            project.log("settings_type_unavailable", phase=phase, harness=harness, error=err.message)
+    return result
+
+
+def teammates(project: Project) -> list[AgentType]:
+    """The teammates of team review: per harness, the type ticked in force on `Team Review Agents`, or the saved
+    teammates while the card was never valid."""
+    state, adapters = load(project), adapters_for(project)
+    spec = specs(project, state, adapters)[TEAMREVIEW]
+    result: list[AgentType] = []
+    for harness, name in boardconfig.in_force(state, spec).items():
+        if name:
+            try:
+                result.append(parse_type(name, adapters))
+            except KankanError as err:
+                project.log("settings_type_unavailable", phase=TEAMREVIEW, harness=harness, error=err.message)
+    return result
+
+
+def effective_lines(project: Project) -> list[str]:
+    """What ``up`` and ``doctor`` print: each effective value with its origin (agents T§3.4)."""
+    state, adapters = load(project), adapters_for(project)
+    lines: list[str] = []
+    for phase in PHASES:
+        for harness, _ in configured(project.cfg.agents, phase):
+            try:
+                agent_type, origin = _effective(project, state, adapters, phase, harness)
+                lines.append(messages.SETTINGS_EFFECTIVE.format(phase=phase, harness=harness, type=agent_type.name,
+                                                                origin=origin))
+            except KankanError as err:
+                lines.append(err.message)
+    spec = specs(project, state, adapters)[TEAMREVIEW]
+    record = state.settings.get(TEAMREVIEW, {})
+    stored = record.get("value", {})
+    seed_origin: Origin = "card invalid: seed" if record.get("invalid") and record.get("card_id") else "seed"
+    for harness, name in boardconfig.in_force(state, spec).items():
+        origin = "card" if harness in stored else seed_origin
+        template = messages.SETTINGS_EFFECTIVE if name else messages.SETTINGS_EFFECTIVE_NONE
+        lines.append(template.format(phase=TEAMREVIEW, harness=harness, type=name, origin=origin))
+    return lines
+
+
+# ---------------------------------------------------------------------- model checks (agents T§3.6)
+
+def checks_dir() -> Path:
+    return Path.home() / ".cache" / "kankan" / "v2"
+
+
+def check_cache_path() -> Path:
+    return checks_dir() / "model-checks.json"
+
+
+def _read_checks() -> dict[str, Any]:
+    """The cache; anything unreadable is empty, unknown keys are kept and ignored."""
+    try:
+        data = json.loads(check_cache_path().read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    for name in ("versions", "results"):
+        if not isinstance(data.get(name, {}), dict):
+            data[name] = {}
+    return data
+
+
+def _change_checks(fn: Callable[[dict[str, Any]], None]) -> None:
+    with file_lock(checks_dir() / "model-checks.lock", what="model check cache lock"):
+        data = _read_checks()
+        data.setdefault("versions", {})
+        data.setdefault("results", {})
+        fn(data)
+        atomic_write_json(check_cache_path(), data)
+
+
+def _version_key(adapter: Adapter) -> str:
+    return json.dumps([adapter.type, adapter.version_command])
+
+
+def _template_hash(adapter: Adapter) -> str:
+    return hashlib.sha256(json.dumps(adapter.model_check).encode()).hexdigest()[:16]
+
+
+def _check_key(adapter: Adapter, version: str, agent_type: AgentType) -> str:
+    """Harness, harness version, ``model_check`` template, model and effort (agents T§3.6)."""
+    return hashlib.sha256(json.dumps([adapter.type, version, adapter.model_check, agent_type.model,
+                                      agent_type.effort]).encode()).hexdigest()
+
+
+def _observed(adapter: Adapter, data: Optional[Mapping[str, Any]] = None) -> Optional[dict[str, Any]]:
+    entry = (data if data is not None else _read_checks()).get("versions", {}).get(_version_key(adapter))
+    return entry if isinstance(entry, dict) and isinstance(entry.get("version"), str) else None
+
+
+def _result(adapter: Adapter, agent_type: AgentType, data: Optional[Mapping[str, Any]] = None) -> Optional[dict[str, Any]]:
+    data = data if data is not None else _read_checks()
+    observed = _observed(adapter, data)
+    if not observed or not observed["version"]:
         return None
-    return 'model_check_failed' if result and result.status == 'failed' else 'model_check_unverified'
+    entry = data.get("results", {}).get(_check_key(adapter, observed["version"], agent_type))
+    if not isinstance(entry, dict) or entry.get("status") not in ("ok", "rejected", "timeout"):
+        return None
+    return entry
+
+
+def check_status(project: Project, agent_type: AgentType) -> CheckStatus:
+    """The model check of ``agent_type`` for its harness's current version: a read of the cache, no process, no lock
+    of the project. ``needed`` when there is none (or the harness version is not known yet)."""
+    try:
+        adapter = load_adapter(project.main_checkout, agent_type.harness)
+    except KankanError:
+        return "needed"
+    entry = _result(adapter, agent_type)
+    status: CheckStatus = entry["status"] if entry else "needed"
+    return status
+
+
+def _observe_version(adapter: Adapter) -> str:
+    observed = _observed(adapter)
+    if observed and time.time() - float(observed.get("observed", 0)) < VERSION_TTL:
+        return str(observed["version"])
+    started = time.time()
+    command = PolledCommand(adapter.version_command, adapter.model_check_timeout_seconds)
+    while True:
+        finished, code = command.poll_exit()
+        if finished:
+            break
+        time.sleep(0.02)
+    command.output.seek(0)
+    version = command.output.read(4096).decode("utf-8", "replace").strip() if code == 0 and not command.timed_out else ""
+    command.output.close()
+
+    def put(data: dict[str, Any]) -> None:
+        old = data["versions"].get(_version_key(adapter))
+        if isinstance(old, dict) and float(old.get("observed", 0)) > started:
+            return  # a newer observation finished first
+        data["versions"][_version_key(adapter)] = {"version": version, "observed": started}
+    _change_checks(put)
+    return version
+
+
+def _due(entry: Optional[Mapping[str, Any]], force: bool) -> bool:
+    if entry is None or force:
+        return True
+    return entry.get("status") == "timeout" and float(entry.get("retry_at") or 0) <= time.time()
+
+
+def _run_check(adapter: Adapter, agent_type: AgentType, version: str) -> Optional[dict[str, Any]]:
+    """One check in an empty temporary directory with a private home (agents T§3.6); None when another process runs
+    the same check."""
+    import fcntl
+    key = _check_key(adapter, version, agent_type)
+    lock_path = checks_dir() / "model-check-locks" / f"{key}.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return None
+        sandbox = check_sandbox(adapter.model_check_home)
+        try:
+            work = sandbox.work.name
+            command = PolledCommand(expand(adapter.model_check, model=agent_type.model, effort=agent_type.effort),
+                                    adapter.model_check_timeout_seconds, cwd=work, env=sandbox.env, output_dir=work)
+            if command.process is None:
+                status, message = "timeout", "cannot run the model check"
+            else:
+                while True:
+                    finished, code = command.poll_exit()
+                    if finished:
+                        break
+                    time.sleep(0.05)
+                status = "timeout" if command.timed_out else "ok" if code == 0 else "rejected"
+                message = sandbox.message(command.output) if status == "rejected" else ""
+            command.output.close()
+        finally:
+            sandbox.cleanup()
+        now = time.time()
+        entry: dict[str, Any] = {
+            "harness": adapter.type, "version": version, "template": _template_hash(adapter),
+            "model": agent_type.model, "effort": agent_type.effort, "status": status, "message": message,
+            "at": datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        if status == "timeout":
+            entry["retry_at"] = now + adapter.model_check_retry_seconds
+
+        def put(data: dict[str, Any]) -> None:
+            data["results"][key] = entry
+        _change_checks(put)
+        return entry
+    finally:
+        os.close(fd)
+
+
+def effective_types(project: Project) -> list[AgentType]:
+    """Every type in force: the types of each phase and the teammates, each once."""
+    found: dict[str, AgentType] = {}
+    for phase in PHASES:
+        for agent_type in phase_types(project, phase):
+            found.setdefault(agent_type.name, agent_type)
+    for agent_type in teammates(project):
+        found.setdefault(agent_type.name, agent_type)
+    return list(found.values())
+
+
+def run_checks(project: Project, *, force: bool = False) -> dict[str, CheckStatus]:
+    """Run the checks the effective types need, in this thread (``doctor`` in the foreground, with ``force`` every
+    one); never under a lock. Returns the status of each type by name."""
+    adapters = adapters_for(project)
+    types = effective_types(project)
+    versions = {harness: _observe_version(adapters[harness]) for harness in {t.harness for t in types} if harness in adapters}
+    for agent_type in types:
+        adapter, version = adapters.get(agent_type.harness), versions.get(agent_type.harness)
+        if adapter is None or not version or not _due(_result(adapter, agent_type), force):
+            continue
+        entry = _run_check(adapter, agent_type, version)
+        project.log("model_check", type=agent_type.name, version=version,
+                    status=entry["status"] if entry else "busy")
+    return {agent_type.name: check_status(project, agent_type) for agent_type in types}
+
+
+_RUNNING: dict[str, threading.Thread] = {}
+_RUNNING_GUARD = threading.Lock()
+
+
+def run_needed_checks(project: Project) -> threading.Thread:
+    """Start the needed checks in a background thread (one per project and process; a call while it runs returns
+    it): checks never delay ``HOLD``, user moves or stop requests (agents F§4.5). The thread never raises; it logs."""
+    key = str(project.paths.kankan_dir)
+
+    def body() -> None:
+        try:
+            run_checks(project)
+        except Exception as err:  # noqa: BLE001 - a background check never ends its process
+            project.log("model_checks_failed", error=f"{type(err).__name__}: {err}")
+    with _RUNNING_GUARD:
+        running = _RUNNING.get(key)
+        if running is not None and running.is_alive():
+            return running
+        thread = threading.Thread(target=body, name="kankan-model-checks", daemon=True)
+        _RUNNING[key] = thread
+        thread.start()
+        return thread
+
+
+def record_checks(project: Project) -> None:
+    """Bring the rejected checks of the types in force onto their setting cards (agents T§3.6): a rejected type sets
+    `Error` with the harness's message, from whichever process ran its check; any other status clears it."""
+    adapters = adapters_for(project)
+    data = _read_checks()
+    with project_lock(project.paths):
+        state = load(project)
+        changed = False
+        for key, spec in specs(project, state, adapters).items():
+            card_id = state.settings.get(key, {}).get("card_id")
+            if not card_id:
+                continue
+            record = state.cards.setdefault(card_id, {})
+            probes = dict(record.get("probes", {}))
+            before = dict(probes)
+            for harness, name in boardconfig.in_force(state, spec).items():
+                adapter = adapters.get(harness)
+                agent_type = None
+                if adapter is not None and name:
+                    try:
+                        agent_type = parse_type(name, adapters)
+                    except KankanError:
+                        agent_type = None
+                entry = _result(adapter, agent_type, data) if adapter is not None and agent_type is not None else None
+                if entry is not None and entry["status"] == "rejected":
+                    probes[harness] = {"type": name, "version": entry.get("version", ""),
+                                       "message": str(entry.get("message", ""))}
+                else:
+                    probes.pop(harness, None)
+            if probes == before:
+                continue
+            changed = True
+            record["probes"] = probes
+            record["invalid"] = bool(record.get("structural") or probes)
+            revision = state.settings.get(key, {}).get("revision", 0)
+            for harness, probe in probes.items():
+                if before.get(harness) != probe:
+                    ident = boardconfig.fingerprint([card_id, harness, probe, "rejected"])
+                    text = messages.SETTINGS_REJECTED.format(harness=harness, type=probe["type"], message=probe["message"])
+                    state.pending.append(dataclasses.asdict(boardconfig.SettingsAction(ident, "comment", card_id, revision, text)))
+            kind = None
+            if record["invalid"] and not record.get("observed_error"):
+                record["owned_error"] = True
+                kind = "add_error"
+            elif not record["invalid"] and record.get("owned_error"):
+                kind = "remove_error"
+            if kind:
+                state.pending = [a for a in state.pending
+                                 if a["card_id"] != card_id or a["kind"] not in ("add_error", "remove_error")]
+                ident = boardconfig.fingerprint([card_id, revision, kind, probes])
+                state.pending.append(dataclasses.asdict(boardconfig.SettingsAction(ident, kind, card_id, revision)))
+        if changed:
+            _save(project, state)
+
+
+# ---------------------------------------------------------------------- removed harnesses (agents T§3.5)
+
+def _held_by(project: Project, phase: str, harness: str) -> bool:
+    from kankan.cards import parse_records
+    from kankan.instances import parse_name
+    for value in parse_records(project).values():
+        if isinstance(value, KankanError):
+            return True  # an unreadable record might be a holder of the harness: keep the checklist
+        holder = value.meta.get("holder")
+        if isinstance(holder, str):
+            try:
+                if parse_name(holder)[:2] == (phase, harness):
+                    return True
+            except KankanError:
+                continue
+    return False
+
+
+def remove_retired_checklists(project: Project) -> list[str]:
+    """Delete the checklist of a harness removed from a phase once no record holds a card in that phase with a holder
+    of that harness (the dispatcher, agents T§3.5). Returns ``<phase>:<harness>`` for each one removed."""
+    state = load(project)
+    removed: list[str] = []
+    for phase, harnesses in sorted(state.retiring.items()):
+        serving = {harness for harness, _ in configured(project.cfg.agents, phase)}
+        for harness in list(harnesses):
+            if harness not in serving and _held_by(project, phase, harness):
+                continue
+            card_id = state.settings.get(phase, {}).get("card_id")
+            card = project.board.card(card_id, LIVE) if card_id and harness not in serving else None
+            if card is not None:
+                for checklist in card.checklists:
+                    if checklist.name == harness:
+                        project.trello.delete_checklist(checklist.id, card_id=card.id)
+            with project_lock(project.paths):
+                fresh = load(project)
+                left = [h for h in fresh.retiring.get(phase, []) if h != harness]
+                if left:
+                    fresh.retiring[phase] = left
+                else:
+                    fresh.retiring.pop(phase, None)
+                _save(project, fresh)
+            if harness not in serving:
+                removed.append(f"{phase}:{harness}")
+                project.log("settings_checklist_removed", phase=phase, harness=harness)
+    return removed

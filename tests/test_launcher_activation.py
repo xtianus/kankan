@@ -1,0 +1,254 @@
+"""The activation of an assignment by its instance's launcher (agents technical §6.4): the recheck of eligibility
+rules 2 to 10 and of the type match against ``holder_type`` (else ``release_unsent``, which clears the ``claim_order``
+it gave), the record scan that finds an assignment without a hint (review focus 1), the card's preparation, the
+members, the implementer label and the claim comment."""
+import pytest
+
+from kankan import gitutil
+from kankan.refstore import card_ref
+from kankan import (activation, boardsettings, checklists, dispatcher, instances, instancestate, tune,
+                       worktrees)
+from kankan.cards import Record
+from kankan.config import save_config
+from kankan.model_catalog import parse_type
+from tests.helpers import bind_project
+
+CLAUDE = "claude-opus55-medium"
+OTHER = "claude-opus55-high"
+
+
+@pytest.fixture
+def project(git_repo, fake_trello, monkeypatch):
+    project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False)
+    project.cfg.agents = {"phases": {phase: [{"type": CLAUDE, "max": 2}]
+                                     for phase in ("analysis", "impl", "review", "integration")}}
+    save_config(project.paths, project.cfg)
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    return project
+
+
+@pytest.fixture
+def fake(fake_trello):
+    return fake_trello
+
+
+@pytest.fixture
+def leases(project):
+    held = []
+
+    def occupy(name, agent_type=CLAUDE):
+        if project.refs.read(f"refs/agent-instances/{name}") is None:
+            instances.create(project, name, agent_type)
+        lease = instances.occupy(project, name)
+        held.append(lease)
+        return lease
+    yield occupy
+    for lease in held:
+        instances.release(project, lease)
+
+
+def record_of(project, card_id):
+    value = project.refs.read(card_ref(card_id))
+    return None if value is None else Record.from_blob(value.meta)
+
+
+def reserve(project, card, stage, instance, assignment, **fields):
+    """A record as the dispatcher's assignment writes it (agents T§6.4 step 3)."""
+    record = Record(card=card["id"], short=card["shortLink"], stage=stage, holder=instance, holder_type=CLAUDE,
+                    assignment=assignment, held="assigned", **fields)
+    current = project.refs.read(card_ref(card["id"]))
+    oid = project.refs.write_blob(record.to_dict())
+    if current is None:
+        project.refs.create(card_ref(card["id"]), oid)
+    else:
+        assert project.refs.update(card_ref(card["id"]), oid, current.oid)
+    return record
+
+
+def tick_only_use(project, card_id, item):
+    checklists.ensure_items(project.board, project.trello.card(card_id), checklists.WORKFLOW, [(item, True)])
+
+
+def test_activation_rechecks_rules_2_to_9_and_releases_unsent(project, fake, leases):
+    """A card changed between the assignment and the activation is given back (``release_unsent``): `HOLD`
+    (rule 2), an emptied description (rule 3), a ticked `only use` naming another harness and an implementer label of
+    another type; the ``claim_order`` the assignment gave is cleared, an earlier one kept. An eligible card is
+    activated: ``held=active`` with the lease's session, its branch checked out, the instance state naming the task
+    before the record says so."""
+    cfg = project.cfg
+    lease = leases("impl-claude-1")
+    held = fake.add_card(cfg.lists["impl"], "On hold")
+    reserve(project, held, "impl", lease.instance, "a" * 16, claim_order=7, claim_assignment="a" * 16)
+    fake.user_label(held["id"], cfg.labels["hold"])
+    assert activation.activate(project, lease, held["id"], "a" * 16) is None
+    record = record_of(project, held["id"])
+    assert record.holder is None and record.held is None and record.claim_order is None
+
+    emptied = fake.add_card(cfg.lists["impl"], "Emptied", desc="   ")
+    reserve(project, emptied, "impl", lease.instance, "b" * 16, claim_order=3, claim_assignment="c" * 16)
+    assert activation.activate(project, lease, emptied["id"], "b" * 16) is None
+    record = record_of(project, emptied["id"])
+    assert record.holder is None and record.claim_order == 3  # another assignment gave it: kept
+
+    other_harness = fake.add_card(cfg.lists["impl"], "Only codex")
+    reserve(project, other_harness, "impl", lease.instance, "d" * 16)
+    tick_only_use(project, other_harness["id"], "only use codex for implementation")
+    assert activation.activate(project, lease, other_harness["id"], "d" * 16) is None
+    assert record_of(project, other_harness["id"]).holder is None
+
+    labelled = fake.add_card(cfg.lists["impl"], "Labelled for another type")
+    label = fake.add_label(cfg.board_id, OTHER, "blue")
+    fake.user_label(labelled["id"], label["id"])
+    reserve(project, labelled, "impl", lease.instance, "e" * 16)
+    assert activation.activate(project, lease, labelled["id"], "e" * 16) is None
+    assert record_of(project, labelled["id"]).holder is None
+
+    moved = fake.add_card(cfg.lists["impl"], "Moved")
+    reserve(project, moved, "impl", lease.instance, "f" * 16)
+    fake.state["cards"][moved["id"]]["idList"] = cfg.lists["review"]
+    assert activation.activate(project, lease, moved["id"], "f" * 16) is None
+    assert record_of(project, moved["id"]).holder is None
+
+    good = fake.add_card(cfg.lists["impl"], "Good")
+    reserve(project, good, "impl", lease.instance, "1" * 16, claim_order=9, claim_assignment="1" * 16)
+    done = activation.activate(project, lease, good["id"], "1" * 16)
+    assert done is not None
+    record = record_of(project, good["id"])
+    assert record.held == "active" and record.session == lease.session and record.claim_order == 9
+    assert record.branch == worktrees.branch_name(good["shortLink"]) and record.integration_branch == "kankan-agents"
+    worktree = project.paths.worktree_root / lease.instance
+    assert worktrees.current_branch(worktree) == record.branch
+    state = instancestate.load_state(project.paths, lease.instance)
+    assert state.task["id"] == done.task["id"] == activation.task_id("1" * 16)
+    assert state.task["card"] == good["id"] and state.state == "working"
+    # activated once: a second activation of the same assignment does nothing
+    assert activation.activate(project, lease, good["id"], "1" * 16) is None
+
+
+def test_record_scan_finds_an_assignment_without_a_hint(project, fake, leases):
+    """Review focus 1: the dispatcher's assignment writes the record (and capacity counts it) before any hint; the
+    launcher's scan of the records finds it, the activation keeps the ``claim_order``, and exactly one record holds
+    the card."""
+    card = fake.add_card(project.cfg.lists["impl"], "Scan me")
+    started = []
+    dispatcher.cycle(project, start=lambda project, name: started.append(name) or True)
+    record = record_of(project, card["id"])
+    assert record.held == "assigned" and started == [record.holder] and record.claim_order is not None
+    assert instancestate.load_state(project.paths, record.holder).assignment_hint is None  # a new instance: no hint
+    lease = leases(record.holder)
+    found = activation.assigned_to(project, lease.instance)
+    assert [r.card for r in found] == [card["id"]]
+    assert activation.activate(project, lease, card["id"], found[0].assignment) is not None
+    after = record_of(project, card["id"])
+    assert after.held == "active" and after.claim_order == record.claim_order
+    assert activation.assigned_to(project, lease.instance) == []
+    assert [r.card for r in activation.assigned_to(project, lease.instance, ("active",))] == [card["id"]]
+
+
+def test_members_added_at_first_analyst_activation(project, fake, leases):
+    """WF§15 test 23: a card without members gets the board's admins and normal members at its first analyst
+    activation, before the claim comment."""
+    colleague = {"id": "c" * 24, "username": "colleague", "fullName": "Colleague"}
+    fake.add_board_member(project.cfg.board_id, colleague, "normal")
+    card = fake.add_card(project.cfg.lists["analysis"], "Analyse me")
+    lease = leases("analysis-claude-1")
+    reserve(project, card, "analysis", lease.instance, "2" * 16)
+    assert activation.activate(project, lease, card["id"], "2" * 16) is not None
+    assert sorted(fake.state["cards"][card["id"]]["idMembers"]) == sorted([fake.owner["id"], colleague["id"]])
+    record = record_of(project, card["id"])
+    assert record.branch and record.label_snapshot == []
+
+
+def test_implementer_label_added_at_activation(project, fake, leases):
+    """WF§15 test 6 (ruling R4): the activation of an implementation task without ``implementer_type`` adds the
+    type's label (created on demand) and records ``implementer_type``; an analysis activation adds none."""
+    cfg = project.cfg
+    analysed = fake.add_card(cfg.lists["analysis"], "Analysis")
+    analyst = leases("analysis-claude-1")
+    reserve(project, analysed, "analysis", analyst.instance, "3" * 16)
+    assert activation.activate(project, analyst, analysed["id"], "3" * 16) is not None
+    assert not any(fake.state["labels"][l]["name"] == CLAUDE for l in fake.state["cards"][analysed["id"]]["idLabels"])
+
+    card = fake.add_card(cfg.lists["impl"], "Implement")
+    lease = leases("impl-claude-1")
+    reserve(project, card, "impl", lease.instance, "4" * 16)
+    assert activation.activate(project, lease, card["id"], "4" * 16) is not None
+    names = [fake.state["labels"][l]["name"] for l in fake.state["cards"][card["id"]]["idLabels"]]
+    assert names.count(CLAUDE) == 1
+    assert record_of(project, card["id"]).implementer_type == CLAUDE
+
+
+def test_claim_comment_names_type_display_and_skill_note(project, fake, leases):
+    """Workflow T§20.2: the claim comment names the instance, the phase's verb, the branch, the harness, the model's
+    display name and the effort, then the skills note when the phase's skills are overridden or extended."""
+    extension = project.main_checkout / tune.TUNE_DIR / "skills-extend" / "kankan-workflow" / "SKILL.md"
+    extension.parent.mkdir(parents=True, exist_ok=True)
+    extension.write_text("Also do this.\n")
+    card = fake.add_card(project.cfg.lists["impl"], "Claim")
+    lease = leases("impl-claude-1")
+    reserve(project, card, "impl", lease.instance, "5" * 16)
+    done = activation.activate(project, lease, card["id"], "5" * 16)
+    agent_type = parse_type(CLAUDE, boardsettings.adapters_for(project))
+    branch = record_of(project, card["id"]).branch
+    expected = (f"kankan: impl-claude-1 started implementing this card on branch `{branch}`, with claude "
+                f"`{agent_type.display}`/`medium` (skills: kankan-workflow extended)")
+    assert done.claim == expected
+    claims = [text for text in fake.card_comments(card["id"]) if "started implementing" in text]
+    assert len(claims) == 1 and claims[0].startswith(expected)
+
+
+def test_review_activation_records_review_head_and_frees_a_dead_holders_worktree(project, fake, leases):
+    """The review activation records ``review_head``; the card branch left checked out in another clean worktree
+    (a released dead holder's) is detached first (task 9 carry)."""
+    card = fake.add_card(project.cfg.lists["review"], "Review me")
+    branch = worktrees.branch_name(card["shortLink"])
+    gitutil.out(project.paths.repo, ["branch", branch, "kankan-agents"])
+    old = project.paths.worktree_root / "impl-claude-9"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    gitutil.out(project.paths.repo, ["worktree", "add", "-q", str(old), branch])
+    lease = leases("review-claude-1")
+    reserve(project, card, "review", lease.instance, "6" * 16, branch=branch, integration_branch="kankan-agents")
+    done = activation.activate(project, lease, card["id"], "6" * 16)
+    assert done is not None
+    assert worktrees.current_branch(old) is None
+    assert done.task["review_head"] == gitutil.rev(project.paths.repo, f"refs/heads/{branch}")
+    assert instancestate.load_state(project.paths, lease.instance).task["review_head"] == done.task["review_head"]
+    assert "started reviewing" in "".join(fake.card_comments(card["id"]))
+
+
+def test_release_active_detaches_a_clean_worktree_and_keeps_claim_order(project, fake, leases):
+    """The lease-verified release after activation: holder fields cleared, ``claim_order`` and the list kept, the
+    worktree detached; refused with uncommitted changes."""
+    card = fake.add_card(project.cfg.lists["impl"], "Release me")
+    lease = leases("impl-claude-1")
+    reserve(project, card, "impl", lease.instance, "7" * 16, claim_order=4, claim_assignment="7" * 16)
+    assert activation.activate(project, lease, card["id"], "7" * 16) is not None
+    worktree = project.paths.worktree_root / lease.instance
+    (worktree / "dirty.txt").write_text("x")
+    assert activation.release_active(project, lease, card["id"], "test") is False
+    (worktree / "dirty.txt").unlink()
+    assert activation.release_active(project, lease, card["id"], "test") is True
+    record = record_of(project, card["id"])
+    assert record.holder is None and record.claim_order == 4 and record.stage == "impl"
+    assert worktrees.current_branch(worktree) is None
+    assert fake.state["cards"][card["id"]]["idList"] == project.cfg.lists["impl"]
+
+
+def test_unexpected_preparation_error_releases_the_assignment(project, fake, monkeypatch):
+    """Task 13's ruling, carried to Task 16: a ``KankanError`` the preparation did not expect is logged and the
+    assignment is given back (``release_unsent``), so the card is not retried by the same launcher forever."""
+    from kankan.errors import KankanError, Status
+    from tests.launcher_fakes import make_launcher, release
+    launcher = make_launcher(project, "impl-claude-1")
+    try:
+        card = fake.add_card(project.cfg.lists["impl"], "Card")
+        reserve(project, card, "impl", "impl-claude-1", "a" * 16)
+
+        def broken(*args, **kwargs):
+            raise KankanError(Status.INTERNAL_ERROR, "unexpected")
+        monkeypatch.setattr(activation, "prepare", broken)
+        assert launcher.try_activate(card["id"], "a" * 16) is False
+        record = record_of(project, card["id"])
+        assert record.holder is None and record.held is None and record.assignment is None
+    finally:
+        release(project, launcher)

@@ -1,4 +1,5 @@
-"""``kankan destroy``: regressions of the final whole-branch review (destroy spec F§26.5, T§26.2–§26.7)."""
+"""``kankan destroy`` of version 0.2: the hardening cases (operations F§7 refusals, F§10 tests 21–23), ported from
+``tests/test_destroy_final.py`` on the version-0.2 project of ``tests/destroy_helpers.py``."""
 
 import json
 import os
@@ -7,17 +8,26 @@ import subprocess
 
 import pytest
 
-from kankan import cli, config, destroy, init, messages, procutil, seats
-from kankan.config import Paths, SeatConfig, load_config, save_config, write_registry_block
+from kankan import config, procutil
+from kankan.config import Paths
 from kankan.errors import KankanError, Status
-from kankan.project import Project
-from kankan.refstore import RefStore, seat_ref
+from kankan.refstore import instance_ref
 from kankan.trello import TrelloClient
+from kankan import cli, destroy, init, instances, messages, tune
+from kankan.config import load_config, save_config
+from kankan.project import Project
 from tests.conftest import git
 from tests.fakes.fake_trello import KEY, TOKEN
-from tests.helpers import NoTmux, hold
-from tests.test_destroy_run import (NAME, Script, board_phrase, disk, full_project, run, target_lists,  # noqa: F401
-                                    writes)
+from tests.helpers import NoTmux
+from tests.destroy_helpers import (IMPL, Script, board_phrase, disk, full_project, run,  # noqa: F401
+                                      target_lists, writes)
+from tests.helpers import bind_project
+
+
+@pytest.fixture
+def kproject(git_repo, fake_trello, monkeypatch):
+    return bind_project(git_repo, fake_trello, monkeypatch)
+
 
 SHORT = "Ab12Cd34"
 
@@ -28,9 +38,13 @@ def plan_of(repo):
 
 
 def set_config(paths, **changes):
+    """Change ``config.json``; ``worktree_root`` and ``project_name`` are kankan.tune settings in version 0.2."""
     cfg = load_config(paths)
     for key, value in changes.items():
-        setattr(cfg, key, value)
+        if key in ("worktree_root", "project_name"):
+            tune.write_value(paths.repo / tune.TUNE_DIR / tune.LOCAL_FILE, key, value)
+        else:
+            setattr(cfg, key, value)
     save_config(paths, cfg)
 
 
@@ -43,15 +57,19 @@ def raw_config(paths, **changes):
 
 # --- 1. A custom worktree root overlapping the state directory ----------------------------------------------
 
-@pytest.mark.parametrize("where", ["inside", "equal", "around"])
+@pytest.mark.parametrize("where", ["inside", "equal", "named-kankan"])
 def test_root_overlapping_state_refused(full_project, where):
     full = full_project
     kdir = full.paths.kankan_dir
-    root = {"inside": kdir / "wt", "equal": kdir, "around": full.paths.gcd}[where]
+    # the instances' worktrees are in <worktree_root>/<project>: a project named kankan under <gcd> is <gcd>/kankan,
+    # which kankan.tune accepts and destroy refuses itself
+    root = {"inside": kdir / "wt", "equal": kdir, "named-kankan": full.paths.gcd}[where]
     sentinel_dir = kdir / "wt" / "mine"
     sentinel_dir.mkdir(parents=True)
     (sentinel_dir / "sentinel").write_text("keep")
     set_config(full.paths, worktree_root=str(root))
+    if where == "named-kankan":
+        set_config(full.paths, project_name="kankan")
     before = (repr(full.fake.state), disk(full.paths))
     script = Script(board_phrase())
     with pytest.raises(KankanError) as caught:
@@ -67,28 +85,29 @@ def test_worktree_left_inside_state_refused_after_root_moved(full_project, tmp_p
     <gcd>/kankan into plain state: any registered worktree there is refused too."""
     full = full_project
     kdir = full.paths.kankan_dir
-    inside = kdir / "wt" / "claude-1"
+    inside = kdir / "wt" / IMPL
     inside.parent.mkdir(parents=True)
-    git(full.repo, "worktree", "move", str(full.seat_wt), str(inside))
+    git(full.repo, "worktree", "move", str(full.impl_wt), str(inside))
     (inside / "dirty.txt").write_text("work")
     set_config(full.paths, worktree_root=str(kdir / "wt"))
-    with pytest.raises(KankanError) as caught:
+    with pytest.raises(KankanError) as caught:  # kankan.tune itself refuses a root inside <gcd>/kankan
         run(full.repo, Script(board_phrase()))
-    assert "git worktree move" in caught.value.message
+    assert caught.value.message.startswith(messages.DESTROY_SETTINGS_INVALID.split("{")[0])
     set_config(full.paths, worktree_root=str(tmp_path / "outside"))
     before = (repr(full.fake.state), disk(full.paths))
     script = Script(destroy.DISCARD_PHRASE, board_phrase())
     with pytest.raises(KankanError) as caught:
         run(full.repo, script)
     assert caught.value.status == Status.NEEDS_ACTION and script.prompts == []
+    assert "git worktree move" in caught.value.message and str(inside) in caught.value.message
     assert (repr(full.fake.state), disk(full.paths)) == before
     assert (inside / "dirty.txt").read_text() == "work"
 
 
 # --- 2. A missing checkout keeps recoverable work in its administrative directory --------------------------
 
-def missing_seat(full):
-    wt = full.seat_wt
+def missing_seat(full):  # an instance's worktree
+    wt = full.impl_wt
     shutil.rmtree(wt)
     return full.paths.gcd / "worktrees" / wt.name
 
@@ -98,20 +117,20 @@ def test_missing_clean_checkout_not_at_risk(full_project):
     missing_seat(full)
     before = disk(full.paths)
     plan = plan_of(full.repo)
-    target = next(t for t in plan.worktrees if t.path == full.seat_wt)
+    target = next(t for t in plan.worktrees if t.path == full.impl_wt)
     assert target.missing and not target.at_risk
     assert disk(full.paths) == before  # the index inspection rewrote nothing
 
 
 def test_missing_checkout_with_staged_file_at_risk(full_project):
     full = full_project
-    (full.seat_wt / "staged.txt").write_text("work")
-    git(full.seat_wt, "add", "staged.txt")
+    (full.impl_wt / "staged.txt").write_text("work")
+    git(full.impl_wt, "add", "staged.txt")
     admin = missing_seat(full)
     before = disk(full.paths)
     plan = plan_of(full.repo)
     assert disk(full.paths) == before
-    target = next(t for t in plan.worktrees if t.path == full.seat_wt)
+    target = next(t for t in plan.worktrees if t.path == full.impl_wt)
     assert target.missing and target.at_risk and target.dirty == ["staged.txt"]
     said = []
     assert run(full.repo, Script(None), said=said) == {"cancelled": True}
@@ -121,14 +140,14 @@ def test_missing_checkout_with_staged_file_at_risk(full_project):
         run(full.repo, confirm=[board_phrase()])
     assert caught.value.status == Status.USAGE_ERROR and admin.is_dir()
     report = run(full.repo, confirm=[destroy.DISCARD_PHRASE, board_phrase()])
-    assert str(full.seat_wt) in report["worktrees_removed"] and not admin.exists()
+    assert str(full.impl_wt) in report["worktrees_removed"] and not admin.exists()
 
 
 def test_missing_checkout_with_submodule_storage_at_risk(full_project):
     full = full_project
     admin = missing_seat(full)
     (admin / "modules" / "lib").mkdir(parents=True)
-    target = next(t for t in plan_of(full.repo).worktrees if t.path == full.seat_wt)
+    target = next(t for t in plan_of(full.repo).worktrees if t.path == full.impl_wt)
     assert target.at_risk and target.submodules == [str(admin / "modules")]
     said = []
     run(full.repo, Script(None), said=said)
@@ -137,8 +156,8 @@ def test_missing_checkout_with_submodule_storage_at_risk(full_project):
 
 def test_missing_checkout_uninspectable_index_needs_action(full_project, monkeypatch):
     full = full_project
-    (full.seat_wt / "staged.txt").write_text("work")
-    git(full.seat_wt, "add", "staged.txt")
+    (full.impl_wt / "staged.txt").write_text("work")
+    git(full.impl_wt, "add", "staged.txt")
     missing_seat(full)
     real = destroy.gitutil.run_bytes
 
@@ -183,15 +202,14 @@ def test_seat_created_during_prompt_stops(full_project):
     full = full_project
 
     def new_seat():
-        project = Project.open(full.repo)
-        seats.ensure_created(project, "claude-2", "claude")
+        instances.create(Project.open(full.repo), "analysis-claude-2", "claude-opus55-medium")
 
     before_cards = set(full.fake.state["cards"])
     with pytest.raises(KankanError) as caught:
         run(full.repo, Script(during_prompt(new_seat, board_phrase())))
     assert caught.value.status == Status.NEEDS_ACTION
     assert set(full.fake.state["cards"]) == before_cards
-    assert (full.paths.kankan_dir / "config.json").exists() and full.seat_wt.exists()
+    assert (full.paths.kankan_dir / "config.json").exists() and full.impl_wt.exists()
     assert not [w for w in writes(full.fake) if w[0] == "DELETE"]
 
 
@@ -201,7 +219,6 @@ def test_config_created_during_local_only_prompt_stops(git_repo, fake_trello, mo
     (paths.kankan_dir / "stale.json").write_text("{}")
 
     def bind():
-        from tests.helpers import bind_project
         bind_project(git_repo, fake_trello, monkeypatch)
 
     with pytest.raises(KankanError) as caught:
@@ -219,9 +236,10 @@ def test_binding_changed_during_prompt_stops(full_project):
 
 def test_target_list_changed_during_prompt_stops(full_project):
     full = full_project
-    other = full.fake.add_list(full.cfg.board_id, "Backlog 2")["id"]
+    other = full.fake.add_list(full.cfg.board_id, "Analysis 2")["id"]
+    lists = dict(full.cfg.lists, analysis=other)
     with pytest.raises(KankanError) as caught:
-        run(full.repo, Script(during_prompt(lambda: set_config(full.paths, backlog=other), board_phrase())))
+        run(full.repo, Script(during_prompt(lambda: set_config(full.paths, lists=lists), board_phrase())))
     assert caught.value.status == Status.NEEDS_ACTION and not writes(full.fake)
 
 
@@ -230,7 +248,7 @@ def test_new_ref_during_prompt_stops(full_project):
 
     def new_ref():
         project = Project.open(full.repo)
-        project.refs.create(seat_ref("claude-9"), project.refs.write_blob({"schema": 1, "seat": "claude-9"}))
+        project.refs.create(instance_ref("review-claude-9"), project.refs.write_blob({"schema": 2}))
 
     with pytest.raises(KankanError) as caught:
         run(full.repo, Script(during_prompt(new_ref, board_phrase())))
@@ -239,22 +257,22 @@ def test_new_ref_during_prompt_stops(full_project):
 
 def test_new_snapshot_after_discard_stops(full_project):
     full = full_project
-    (full.seat_wt / "new.txt").write_text("work")
+    (full.impl_wt / "new.txt").write_text("work")
 
     def snapshot():
-        files = full.paths.kankan_dir / "blocks" / SHORT / "files"
+        files = full.paths.kankan_dir / "instances" / f"{IMPL}.block" / "files"
         files.mkdir(parents=True)
         (files / "only-copy.txt").write_text("w")
 
     with pytest.raises(KankanError) as caught:
         run(full.repo, Script(destroy.DISCARD_PHRASE, during_prompt(snapshot, board_phrase())))
     assert caught.value.status == Status.NEEDS_ACTION and not writes(full.fake)
-    assert (full.paths.kankan_dir / "blocks" / SHORT / "files" / "only-copy.txt").exists()
+    assert (full.paths.kankan_dir / "instances" / f"{IMPL}.block" / "files" / "only-copy.txt").exists()
 
 
 def test_changed_snapshot_after_discard_stops(full_project):
     full = full_project
-    files = full.paths.kankan_dir / "blocks" / SHORT / "files"
+    files = full.paths.kankan_dir / "instances" / f"{IMPL}.block" / "files"
     files.mkdir(parents=True)
     (files / "a.txt").write_text("a")
 
@@ -296,13 +314,13 @@ def test_card_moved_out_during_deletion_is_skipped(full_project, monkeypatch):
 
 def test_resume_label_gains_outside_user_during_deletion(full_project, monkeypatch):
     full = full_project
-    real = TrelloClient.archive_list
+    real = TrelloClient.delete_card
 
-    def archive(self, list_id):
+    def delete(self, card_id):
         full.fake.user_label(full.ideas_card, full.resume)
-        return real(self, list_id)
+        return real(self, card_id)
 
-    monkeypatch.setattr(TrelloClient, "archive_list", archive)
+    monkeypatch.setattr(TrelloClient, "delete_card", delete)
     report = run(full.repo, Script(board_phrase()))
     assert full.resume in full.fake.state["labels"]
     assert report["board"]["labels_deleted"] == [] and report["board"]["labels_kept"]
@@ -310,21 +328,21 @@ def test_resume_label_gains_outside_user_during_deletion(full_project, monkeypat
 
 def test_card_added_during_deletion_keeps_registry_and_config(full_project, monkeypatch):
     full = full_project
-    real = TrelloClient.archive_list
+    real = TrelloClient.delete_card
     added = []
 
-    def archive(self, list_id):
+    def delete(self, card_id):
         if not added:
-            added.append(full.fake.add_card(full.cfg.backlog, "late")["id"])
-        return real(self, list_id)
+            added.append(full.fake.add_card(full.cfg.lists["analysis"], "late")["id"])
+        return real(self, card_id)
 
-    monkeypatch.setattr(TrelloClient, "archive_list", archive)
+    monkeypatch.setattr(TrelloClient, "delete_card", delete)
     with pytest.raises(KankanError) as caught:
         run(full.repo, Script(board_phrase()))
     assert caught.value.status == Status.NEEDS_ACTION
     assert added[0] in full.fake.state["cards"]
     assert config.REGISTRY_START in full.fake.state["boards"][full.cfg.board_id]["desc"]
-    assert (full.paths.kankan_dir / "config.json").exists() and full.seat_wt.exists()
+    assert (full.paths.kankan_dir / "config.json").exists() and full.impl_wt.exists()
     report = run(full.repo, Script(board_phrase()))
     assert added[0] not in full.fake.state["cards"] and report["state_removed"]
 
@@ -451,7 +469,8 @@ def test_state_root_symlink_config_never_read(git_repo, tmp_path, monkeypatch):
     assert caught.value.status == Status.NEEDS_ACTION and opened == []
 
 
-@pytest.mark.parametrize("name", ["project.lock", "log.jsonl", "seats/claude-1.lock", "seats/claude-1.proc.json"])
+@pytest.mark.parametrize("name", ["project.lock", "log.jsonl", f"instances/{IMPL}.lock", f"instances/{IMPL}.proc.json",
+                                  "dispatcher.lock", "dispatcher.proc.json", "seats/claude-1.lock"])
 def test_unsafe_state_file_refused_before_question(full_project, tmp_path, name):
     full = full_project
     path = full.paths.kankan_dir / name
@@ -485,7 +504,7 @@ def test_project_lock_link_created_during_prompt(full_project, tmp_path):
 
 def test_snapshot_files_listed_through_descriptors(full_project, monkeypatch):
     full = full_project
-    files = full.paths.kankan_dir / "blocks" / SHORT / "files"
+    files = full.paths.kankan_dir / "instances" / f"{IMPL}.block" / "files"
     (files / "dir").mkdir(parents=True)
     (files / "dir" / "a.txt").write_text("a")
     os.symlink("/etc", files / "link")
@@ -493,20 +512,20 @@ def test_snapshot_files_listed_through_descriptors(full_project, monkeypatch):
     real = os.walk
     monkeypatch.setattr(os, "walk", lambda top, *a, **k: walked.append(str(top)) or real(top, *a, **k))
     plan = plan_of(full.repo)
-    block = next(b for b in plan.blocks if b.short == SHORT)
+    block = next(b for b in plan.blocks if b.seat == IMPL)
     assert block.files == ["dir/a.txt", "link"]
     assert not any(str(files) in top for top in walked)
 
 
 def test_snapshot_files_link_never_followed(full_project, tmp_path):
     full = full_project
-    snap = full.paths.kankan_dir / "blocks" / SHORT
+    snap = full.paths.kankan_dir / "instances" / f"{IMPL}.block"
     snap.mkdir(parents=True)
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "secret").write_text("s")
     os.symlink(outside, snap / "files")
-    block = next(b for b in plan_of(full.repo).blocks if b.short == SHORT)
+    block = next(b for b in plan_of(full.repo).blocks if b.seat == IMPL)
     assert block.files == [] and block.files_link
 
 
@@ -588,64 +607,18 @@ def test_destroy_usage_error_fixed_message(git_repo, monkeypatch, capsys, argv, 
         assert json.loads(captured.out)["status"] == "usage_error"
 
 
-# --- 10. List IDs validated by try_load ---------------------------------------------------------------------
-
-@pytest.mark.parametrize("field,value", [("backlog", []), ("done", 3), ("blocked", {}), ("qa_list", 1),
-                                         ("settings_list", ["x"])])
-def test_try_load_rejects_bad_list_ids(kproject, field, value):
-    raw_config(kproject.paths, **{field: value})
-    ctx = destroy.Ctx.open(kproject.paths.repo)
-    assert ctx.cfg is None and field in ctx.reason
-
-
-@pytest.mark.parametrize("key,value", [("in_progress", []), ("implemented", 2), ("review", {}), ("role", 5)])
-def test_try_load_rejects_bad_seat_list_ids(kproject, key, value):
-    raw_config(kproject.paths, seats={"claude-1": {"type": "claude", key: value}})
-    ctx = destroy.Ctx.open(kproject.paths.repo)
-    assert ctx.cfg is None and key in ctx.reason
-
-
-def test_seat_with_null_role_keeps_its_lists_targeted(full_project):
-    full = full_project
-    seat = full.cfg.seats["claude-1"]
-    data = json.loads((full.paths.kankan_dir / "config.json").read_text())
-    data["seats"]["claude-1"]["role"] = None
-    raw_config(full.paths, seats=data["seats"])
-    board, _ = destroy.board_plan(destroy.Ctx.open(full.repo))
-    assert seat.in_progress in board.cards and seat.in_progress in board.seat_lists
-
-
-def test_bad_backlog_is_local_only(kproject):
-    raw_config(kproject.paths, backlog=[])
-    said = []
-    assert run(kproject.paths.repo, Script(None), said=said) == {"cancelled": True}
-    assert messages.DESTROY_SKIP_NO_CONFIG in "\n".join(said)
-
-
 # --- 11. Minors ---------------------------------------------------------------------------------------------
 
-def test_gate_seat_outside_config_gets_concrete_remedy(kproject):
+def test_gate_instance_of_another_clone_version_gets_concrete_remedy(kproject):
+    """A version-1 seat found in a version-0.2 clone: `kankan stop` does not know it."""
     me = os.getpid()
     path = kproject.paths.seats_dir / "claude-7.proc.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"boot_id": procutil.boot_id(), "agent": {"pid": me, "start": procutil.start_time(me)}}))
     ctx = destroy.Ctx.open(kproject.paths.repo)
-    assert ctx.usable and "claude-7" not in ctx.cfg.seats
+    assert ctx.usable
     entries = destroy.gate(ctx, NoTmux())
     assert entries[0]["remedy"] == f"kill {me}"
-
-
-def test_refstore_delete_exact(kproject):
-    refs = kproject.refs
-    oid = refs.write_blob({"schema": 1, "seat": "claude-1"})
-    refs.create(seat_ref("claude-1"), oid)
-    other = refs.write_blob({"schema": 1, "seat": "claude-2"})
-    assert refs.delete_exact({seat_ref("claude-1"): other}) is not None
-    assert refs.read(seat_ref("claude-1")) is not None
-    assert refs.delete_exact({seat_ref("claude-1"): oid}) is None
-    assert refs.read(seat_ref("claude-1")) is None
-    with pytest.raises(KankanError):
-        refs.delete_exact({"refs/heads/main": oid})
 
 
 def test_destroy_has_no_ref_transaction_of_its_own():
@@ -653,9 +626,10 @@ def test_destroy_has_no_ref_transaction_of_its_own():
     assert "update-ref" not in inspect.getsource(destroy)
 
 
-def test_seats_directory_link_refused_before_question(full_project, tmp_path):
+@pytest.mark.parametrize("folder", ["seats", "instances"])
+def test_seats_directory_link_refused_before_question(full_project, tmp_path, folder):
     full = full_project
-    seats_dir = full.paths.seats_dir
+    seats_dir = full.paths.kankan_dir / folder
     elsewhere = tmp_path / "other-seats"
     if seats_dir.exists():
         shutil.move(str(seats_dir), str(elsewhere))

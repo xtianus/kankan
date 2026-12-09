@@ -1,568 +1,1255 @@
-"""Agent commands (spec §13, §16.2): they act only on the seat's current task."""
+"""The agent commands of version 0.2 (skills technical §5-§8; workflow technical §7-§9, §13.1), the version 0.2 copy
+of ``kankan.agentcmds``.
+
+Every command identifies its instance and session (``KANKAN_INSTANCE``/``KANKAN_SESSION`` or ``kankan-agent.json``),
+checks its code identity against the launcher's first (``config_error`` and alert A5, agents T§11), then the instance
+ref's session, then the task: the instance state's task and the card record's ``holder``, ``assignment`` and
+``session`` must agree. The command binds to that task (``AgentContext``): every later check, under the project lock,
+requires the same assignment, so a command of an earlier task finishing after the next one began changes nothing
+(``not_owner``). A command outside its phases or kinds (``COMMANDS``) is a ``usage_error`` that changes nothing.
+
+Every command that changes Trello or a record does so under the project lock from a live read of the card, which must
+still be in its list (``ineligible``) and without `HOLD` (``on_hold``); ``yield`` is exempt. A user's action during a
+step wins: nothing is moved back or commented twice.
+
+A releasing command (``done``, ``changes``, ``block``, ``question``, ``yield``) records its intent in the task before
+its record transaction (``command``: the command's key and the record it started from). Repeated after an ambiguous
+failure, when the record no longer names the instance, it starts again from that record, so ``cards.transition``
+recognizes its own change (workflow T§3.3) and completes it with the op-id stored there: no second comment, move or
+upload."""
 
 from __future__ import annotations
 
 import hashlib
 import os
 import re
+import subprocess
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, List, Optional, Tuple, Union
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
-from kankan.boardreader import LIVE
-from kankan import attachments, cards, cardsections, messages, notify, qa, qapool, worktrees
-from kankan.adapters import adapter_types
-from kankan.cards import CardMeta, Phase, implemented_destination, target_list_for, transition
-from kankan.config import project_lock
+from kankan import build, gitutil
+from kankan.boardreader import LIVE, max_age
+from kankan.config import project_lock, read_json
 from kankan.errors import KankanError, Status
+from kankan.refstore import RefValue, Update, card_ref
+from kankan.trello import COMMENT_MAX, MARKER_PREFIX, Attachment, Card, Comment
+from kankan import (activation, analysis, attachments, boardsettings, cards, cardsections, cardsections_feedback,
+                       checklists, deps, instances, instancestate, labels, messages, notify, overlap, prefix,
+                       promptcache, unheld, worktrees)
+from kankan.cards import Record
+from kankan.config import LIST_NAMES
+from kankan.instances import Lease
+from kankan.instancestate import InstanceState
+from kankan.model_catalog import parse_type
 from kankan.project import Project
-from kankan.refstore import RefValue, card_ref
-from kankan.seats import AgentEnv, Lease, seat_type, verify_owner
-from kankan.seatstate import SeatState, load_state, update_state
-from kankan.trello import Card, Comment
 
-QA_PHASES = (Phase.QA.value,)
-_MENTIONS = re.compile(r"\n\n@\S+(?: @\S+)*$")
-_CHUNK_PREFIX = qa.CHUNK_PREFIX
+# ---------------------------------------------------------------------- the table of skills technical §5.2
+
+PHASES = ("analysis", "impl", "review", "integration")
+KINDS = ("task", "question", "merge_request")
+TASK_KINDS = ("task", "merge_request")
 
 
-@dataclass
-class AgentContext:
-    project: Project
-    seat: str
-    session: str
-    state: SeatState
-    lease: Lease
+@dataclass(frozen=True)
+class Command:
+    """An agent command (or one form of ``done``) and the phases and card kinds it is for."""
+    name: str
+    phases: tuple[str, ...]
+    kinds: tuple[str, ...]
+    also: tuple[tuple[str, str], ...] = ()  # (phase, kind) pairs allowed beyond phases x kinds
 
-    @property
-    def worktree(self) -> Path:
-        return self.project.paths.seat_worktree(self.seat)
-
-    @property
-    def task(self) -> dict[str, Any]:
-        if not self.state.task:
-            raise KankanError(Status.NO_WORK, "no task is assigned to this seat")
-        return self.state.task
+    def allows(self, phase: str, kind: str) -> bool:
+        return (phase in self.phases and kind in self.kinds) or (phase, kind) in self.also
 
 
-def context(cwd: Optional[Union[str, Path]] = None, *, hold: bool = True) -> AgentContext:
-    """The agent command's context; with ``hold``, the command waits while the project is in the login pause
-    (agentlogin T§13), so its signal and card updates come after the pause (``task`` does not wait)."""
-    seat, session, _ = AgentEnv.from_environ(cwd)
+# The agent commands (the question cards' ``answer``, ``handoff`` and ``make-task`` through ``qa_answer``, workflow
+# T§11; ``block`` in ``blocks``; the integration commands and ``done`` in integration in ``integrate``, T§10).
+COMMANDS: tuple[Command, ...] = (
+    Command("task", PHASES, KINDS),
+    Command("note", PHASES, KINDS),
+    Command("ask", ("analysis", "impl", "review"), TASK_KINDS),
+    Command("fail", PHASES, KINDS),
+    Command("block", ("impl", "review", "integration"), TASK_KINDS),
+    Command("yield", PHASES, KINDS),
+    Command("question", ("analysis",), ("task",)),
+    Command("done --spec", ("analysis",), ("task",)),
+    Command("done --technical", ("analysis",), ("task",)),
+    Command("done --plan", ("analysis", "impl"), ("task",)),
+    Command("done --technical --plan", ("analysis",), ("task",)),
+    Command("done", ("analysis", "impl", "review", "integration"), TASK_KINDS),
+    Command("done --skip-review", ("impl",), ("merge_request",)),
+    Command("changes", ("review",), TASK_KINDS),
+    Command("answer", ("impl",), ("question",)),
+    Command("handoff", ("impl",), ("question",)),
+    Command("make-task", ("impl",), ("question",)),
+    Command("teamreview", ("analysis", "impl"), TASK_KINDS),
+    Command("sync", ("integration",), TASK_KINDS, also=(("impl", "merge_request"),)),
+    Command("verify", ("integration",), TASK_KINDS),
+    Command("integrate", ("integration",), TASK_KINDS),
+    Command("tests-failed", ("integration",), TASK_KINDS),
+)
+BY_NAME: dict[str, Command] = {command.name: command for command in COMMANDS}
+NAMES = frozenset(command.name.split()[0] for command in COMMANDS)  # the words the command line registers
+
+NOTE_LIMIT = 16000
+REPORT_LIMIT = 1024 * 1024
+TRUNCATED = "… (truncated)"
+HOLDER_FIELDS: dict[str, Any] = dict(activation.HOLDER_FIELDS)
+_REVIEW_NAME = re.compile(r"^review_(\d+)\.md$")
+_REVIEW_HEADER = re.compile(r"^# Review (\d+) by (\S+) \(")
+
+
+def require(name: str, phase: str, kind: str) -> Command:
+    """The command ``name`` when it is for ``phase`` and ``kind``; ``usage_error`` otherwise (skills T§5.1)."""
+    command = BY_NAME.get(name)
+    if command is None:
+        raise KankanError(Status.USAGE_ERROR, messages.AGENT_DONE_FORMS)
+    if not command.allows(phase, kind):
+        pairs = [*((p, k) for p in command.phases for k in command.kinds), *command.also]
+        allowed = ", ".join(messages.AGENT_USAGE_WHAT.format(kind=k.replace("_", "-"), phase=messages.PHASE_NAMES[p])
+                            for p, k in pairs)
+        what = messages.AGENT_USAGE_WHAT.format(kind=kind.replace("_", "-"), phase=messages.PHASE_NAMES.get(phase, phase))
+        raise KankanError(Status.USAGE_ERROR, messages.AGENT_USAGE.format(command=name, what=what, allowed=allowed))
+    return command
+
+
+# ---------------------------------------------------------------------- the code identity (agents technical §11)
+
+def _launcher_identity(instance: str, project_dir: str, cwd: str) -> Optional[dict[str, Any]]:
+    """The code identity the instance's launcher recorded in its process record, or in the worktree's
+    ``kankan-agent.json``; None when neither can be read."""
+    from kankan.config import Paths
     try:
-        _check_code(cwd, seat, session)
-    except KankanError as err:
-        _report_code(cwd, seat, err)
-        raise
-    project = Project.open(cwd or os.getcwd())
-    if hold:
-        from kankan import login
-        login.wait_while_paused(project.paths)
-    seat_value = verify_owner(project, seat, session)
-    lease = Lease(seat=seat, type=seat_type(seat), session=session, seat_oid=seat_value.oid, fd=-1)
-    return AgentContext(project, seat, session, load_state(project.paths, seat), lease)
+        paths = Paths.discover(project_dir or cwd, raw={})
+    except KankanError:
+        paths = None
+    if paths is not None:
+        proc = read_json(instances.proc_path(paths, instance), None)
+        if isinstance(proc, dict) and isinstance(proc.get("identity"), dict) and proc["identity"].get("code"):
+            return dict(proc["identity"])
+    data = instances.read_agent_file(cwd)
+    if isinstance(data, dict) and data.get("code") and data.get("instance") == instance:
+        return {key: data.get(key) for key in ("code", "version", "package")}
+    return None
 
 
-def _check_code(cwd: Optional[Union[str, Path]], seat: str, session: str) -> None:
-    """Refuse when this command runs different kankan code than the seat's launcher (an upgrade or an edit since,
-    or another copy of kankan): the hash compares, the versions and package directories explain."""
-    from kankan.build import identity
-    from kankan.seats import read_agent_file
-    data = read_agent_file(cwd or os.getcwd()) or {}
-    recorded, mine = data.get("code"), identity()
-    if not recorded or data.get("session") != session or recorded == mine["code"]:
+def _side(info: Mapping[str, Any], other: Mapping[str, Any]) -> str:
+    text = messages.AGENT_CODE_SIDE.format(version=info.get("version") or "?", package=info.get("package") or "?")
+    return f"{text} (code {info.get('code')})" if info.get("version") == other.get("version") else text
+
+
+def check_code(instance: str, project_dir: str = "", cwd: Optional[str] = None) -> None:
+    """Refuse (``config_error``) when this command runs other kankan code than the instance's launcher; the refusal
+    posts alert A5 and reports the mismatch on the held card (``codecheck.report``), both best effort."""
+    cwd = cwd or os.getcwd()
+    theirs = _launcher_identity(instance, project_dir, cwd)
+    mine = build.identity()
+    if theirs is None or theirs.get("code") == mine["code"]:
         return
-    theirs = {"code": recorded, "version": data.get("version") or "?", "package": data.get("package") or "?"}
-
-    def side(info: dict[str, Any]) -> str:
-        text = messages.CODE_SIDE.format(**info)
-        return text + f" (code {info['code']})" if theirs["version"] == mine["version"] else text
-    problem = messages.CODE_MISMATCH.format(seat=seat, launcher=side(theirs), command=side(mine))
-    try:  # alerts T§30.3, A5: the refusal is also posted, so the user learns about it whatever the agent does
-        from kankan import alerts
-        alerts.post(Project.open(cwd or os.getcwd()), "code_mismatch", problem, seat=seat)
-    except Exception:  # noqa: BLE001 - a project that cannot be opened skips the alert; the refusal stays the same
-        pass
+    problem = messages.AGENT_CODE_MISMATCH.format(instance=instance, launcher=_side(theirs, mine),
+                                                  command=_side(mine, theirs))
+    try:
+        project = Project.open(project_dir or cwd)
+    except Exception:  # noqa: BLE001 - a project that cannot be opened skips the reports; the refusal stays the same
+        project = None
+    if project is not None:
+        from kankan import alerts, codecheck
+        alerts.post(project, "code_mismatch", problem, instance=instance)
+        try:
+            codecheck.report(project, instance, theirs, mine)
+        except Exception as err:  # noqa: BLE001 - a failed report must never hide the refusal
+            project.log("code_mismatch_report_failed", instance=instance, error=repr(err)[:300])
     raise KankanError(Status.CONFIG_ERROR, problem, {"launcher": theirs, "command": mine})
 
 
-def _report_code(cwd: Optional[Union[str, Path]], seat: str, err: KankanError) -> None:
-    """Report the refused command's code mismatch on the seat's card (stuckseat T§1.2), best effort: the command
-    still fails with ``err``; no lock, no login wait, no change to refs, task or worktree."""
-    data = err.data or {}
-    if not isinstance(data.get("launcher"), dict) or not isinstance(data.get("command"), dict):
-        return
+def check_code_first() -> None:
+    """The code check of an agent command, run by the command line before anything else (skills T§5.1). A command
+    run outside any agent (no instance) is left to the command itself, which answers ``usage_error``."""
     try:
-        project = Project.open(cwd or os.getcwd())
+        instance, _, project_dir = instances.AgentEnv.from_environ()
     except KankanError:
-        return  # no project to report in: the refusal alone tells the agent
+        return
+    check_code(instance, project_dir)
+
+
+# ---------------------------------------------------------------------- the context and the binding
+
+@dataclass
+class AgentContext:
+    """The command's binding: its instance and session, the task current when it started and the card record that
+    names it (or, for a command repeated after an ambiguous failure, the record its first run started from)."""
+    project: Project
+    instance: str
+    session: str
+    lease: Lease
+    task: dict[str, Any]
+    value: RefValue
+    record: Record
+    rerun: bool = False  # the record is the one the command's first run started from (``task["command"]``)
+
+    @property
+    def worktree(self) -> Path:
+        return self.project.paths.worktree_root / self.instance
+
+    @property
+    def phase(self) -> str:
+        return str(self.task["phase"])
+
+    @property
+    def kind(self) -> str:
+        return self.record.kind
+
+    @property
+    def card_id(self) -> str:
+        return str(self.task["card"])
+
+    @property
+    def short(self) -> str:
+        return self.record.short or str(self.task.get("short") or self.card_id)
+
+    def state(self) -> InstanceState:
+        return instancestate.load_state(self.project.paths, self.instance)
+
+    def log(self, event: str, **fields: Any) -> None:
+        self.project.log(event, instance=self.instance, card=self.card_id, task=self.task["id"], **fields)
+
+
+def _not_owner(task: Mapping[str, Any]) -> KankanError:
+    return KankanError(Status.NOT_OWNER, messages.AGENT_NOT_OWNER.format(task=task.get("id")))
+
+
+def _bound(record: Optional[Record], instance: str, session: str, task: Mapping[str, Any]) -> bool:
+    return record is not None and record.holder == instance and record.session == session \
+        and record.assignment == task.get("assignment") and record.held == "active"
+
+
+def _read_record(project: Project, card_id: str) -> tuple[Optional[RefValue], Optional[Record]]:
+    value = project.refs.read(card_ref(card_id))
+    if value is None:
+        return None, None
+    return value, Record.from_blob(value.meta)
+
+
+def command_key(name: str, *args: Any) -> str:
+    """What makes a command run the same command: its name and arguments (a repeat after an ambiguous failure)."""
+    return name + ":" + hashlib.sha1(repr(args).encode()).hexdigest()[:16]
+
+
+def context(name: str, *, project: Optional[Project] = None, key: Optional[str] = None) -> AgentContext:
+    """The context of agent command ``name`` (skills T§5.1): identification (``usage_error``), code identity
+    (``config_error``), the instance ref's session (``not_owner``), the task (``no_work``), the command's phase and kind
+    (``usage_error``), then the binding (``not_owner``). ``key`` is the command's ``command_key`` for a releasing
+    command: when the record no longer names the instance but the task recorded that this command started from a
+    record, the context carries that record (``rerun``)."""
+    instance, session, project_dir = instances.AgentEnv.from_environ()
+    check_code(instance, project_dir)
+    if project is None:
+        project = Project.open(project_dir or os.getcwd())
+    ref = instances.verify_owner(project, instance, session)
+    state = instancestate.load_state(project.paths, instance)
+    task = state.task
+    if not task:
+        raise KankanError(Status.NO_WORK, messages.AGENT_NO_TASK)
+    require(name, str(task.get("phase")), str(task.get("kind") or "task"))
+    phase, harness, _ = instances.parse_name(instance)
+    lease = Lease(instance=instance, phase=phase, harness=harness, type=str(ref.meta.get("type") or task.get("type")),
+                  session=session, ref_oid=ref.oid, fd=-1)
+    value, record = _read_record(project, str(task["card"]))
+    if value is not None and record is not None and _bound(record, instance, session, task):
+        return AgentContext(project, instance, session, lease, task, value, record)
+    started = task.get("command") or {}
+    if key is not None and started.get("key") == key and started.get("expect"):
+        first = project.refs.read_blob(str(started["expect"]))
+        first_record = Record.from_blob(first.meta)
+        if _bound(first_record, instance, session, task):
+            return AgentContext(project, instance, session, lease, task, first, first_record, rerun=True)
+    raise _not_owner(task)
+
+
+def _remember(ctx: AgentContext, key: str, value: RefValue) -> None:
+    """Record in the task that the command ``key`` starts its record change from ``value``, the record read under the
+    project lock (see the module)."""
+    task_id, expect = ctx.task["id"], value.oid
+
+    def put(state: InstanceState) -> None:
+        if state.task and state.task.get("id") == task_id:
+            state.task["command"] = {"key": key, "expect": expect}
+    instancestate.update_state(ctx.project.paths, ctx.instance, put)
+
+
+def _still_bound(ctx: AgentContext) -> tuple[RefValue, Record]:
+    """Under the project lock: the card's record as it is now, still the binding's (``not_owner`` otherwise). A rerun
+    gets the record its first run started from."""
+    if ctx.rerun:
+        return ctx.value, ctx.record
+    value, record = _read_record(ctx.project, ctx.card_id)
+    if value is None or record is None or not _bound(record, ctx.instance, ctx.session, ctx.task):
+        raise _not_owner(ctx.task)
+    current = instancestate.load_state(ctx.project.paths, ctx.instance).task or {}
+    if current.get("id") != ctx.task["id"]:
+        raise _not_owner(ctx.task)
+    return value, record
+
+
+def locked_card(ctx: AgentContext, *, check: bool = True) -> tuple[Card, RefValue, Record]:
+    """The caller holds the project lock: a live read of the card and the bound record (``not_owner``); with ``check``
+    the card still in its list (``ineligible``) and without `HOLD` (``on_hold``). A rerun skips the list check: its
+    transition recognizes where its first run left the card."""
+    value, record = _still_bound(ctx)
+    fresh = ctx.project.board.card(ctx.card_id, LIVE)
+    cfg = ctx.project.cfg
+    if fresh is None or fresh.closed or fresh.board_id != cfg.board_id:
+        raise KankanError(Status.INELIGIBLE, messages.AGENT_CARD_LEFT.format(short=ctx.short,
+                                                                            list=LIST_NAMES.get(ctx.phase, ctx.phase)))
+    if check and not ctx.rerun:
+        if fresh.list_id != cfg.lists.get(record.stage):
+            raise KankanError(Status.INELIGIBLE, messages.AGENT_CARD_LEFT.format(
+                short=ctx.short, list=LIST_NAMES.get(record.stage, record.stage)))
+        if cfg.labels["hold"] in fresh.label_ids:
+            raise KankanError(Status.ON_HOLD, messages.AGENT_ON_HOLD.format(short=ctx.short))
+    return fresh, value, record
+
+
+def write_record(ctx: AgentContext, value: RefValue, new: Record) -> RefValue:
+    """A record change that moves nothing (the caller holds the project lock): one transaction verifying the instance
+    ref. A rerun whose first run already wrote the same change (``cards.same_effect``) succeeds without writing."""
+    project = ctx.project
+    current = project.refs.read(card_ref(ctx.card_id))
+    if ctx.rerun and current is not None and current.oid != value.oid:
+        try:
+            if cards.same_effect(Record.from_blob(current.meta), new):
+                return current
+        except KankanError:
+            pass
+    oid = project.refs.write_blob(new.to_dict())
+    if not project.refs.transaction([*cards._verify(ctx.lease.actor()), Update(card_ref(ctx.card_id), oid, value.oid)]):
+        cards._check_lease(project, ctx.lease.actor())
+        raise _not_owner(ctx.task)
+    return project.refs.read_blob(oid)
+
+
+# ---------------------------------------------------------------------- activity and signals (agents technical §5.3)
+
+def record_activity(ctx: AgentContext, turn: Optional[str] = None) -> None:
+    """The agent ran a command for its task: delivery confirmation counts it (agents T§5.5)."""
+    task_id, at = ctx.task["id"], time.time()
+
+    def write(state: InstanceState) -> None:
+        if state.task and state.task.get("id") == task_id:
+            prior = state.task_activity
+            if prior is None or prior["task_id"] != task_id or prior["at"] <= at:
+                state.task_activity = {"task_id": task_id, "turn": turn, "at": at}
+    instancestate.update_state(ctx.project.paths, ctx.instance, write)
+
+
+def signal(ctx: AgentContext, kind: str, payload: Optional[dict[str, Any]] = None) -> None:
+    """The command's outcome for the launcher (``done``, ``released``, ``waiting``, ``continue``)."""
+    instancestate.write_signal(ctx.project.paths, ctx.instance, ctx.task["id"], kind, payload)
+    record_activity(ctx)
+    ctx.log("signal", kind=kind)
+
+
+def _cursor(ctx: AgentContext, comment: Comment) -> None:
+    """A command that makes the instance wait moves the comment cursor to its own comment: only later comments are
+    forwarded (workflow T§20.3)."""
+    card_id = ctx.card_id
+
+    def put(state: InstanceState) -> None:
+        state.comment_cursor[card_id] = comment.date or comment.id
+    instancestate.update_state(ctx.project.paths, ctx.instance, put)
+
+
+def fit(text: str) -> str:
+    """A comment text cut to what fits in one Trello comment with its marker (workflow T§20.2)."""
+    room = COMMENT_MAX - 80
+    return text if len(text) <= room else text[:room - len(TRUNCATED) - 1] + "\n" + TRUNCATED
+
+
+def _with_mention(project: Project, card_id: str, text: str) -> str:
+    mention = notify.mention(project, card_id)
+    return f"{text}\n\n{mention}" if mention else text
+
+
+def cache_note(ctx: AgentContext) -> str:
+    """The cache note of a comment that makes the instance wait, posted mid-turn (workflow T§20.4)."""
     try:
-        from kankan import codecheck
-        codecheck.report(project, seat, data["launcher"], data["command"])
-    except Exception as exc:  # noqa: BLE001 - a failed report must never hide the refusal
-        project.log("code_mismatch_report_failed", seat=seat, error=repr(exc)[:300])
+        adapter = boardsettings.adapters_for(ctx.project)[ctx.lease.harness]
+        return promptcache.note_text(ctx.project, ctx.instance, adapter, mid_turn=True)
+    except (KankanError, KeyError) as err:
+        ctx.log("cache_note_failed", error=str(err))
+        return ""
 
 
-def _card_ref(ctx: AgentContext) -> Optional[RefValue]:
-    return ctx.project.refs.read(card_ref(ctx.task["card"]))
+def _note_line(text: str, note: str) -> str:
+    return f"{text}\n{note}" if note else text
 
 
-def _owns(ctx: AgentContext, value: Optional[RefValue], phases: Tuple[str, ...]) -> bool:
-    """The ownership rule of the agent commands: the card ref exists, names this seat and is in ``phases``."""
-    return value is not None and value.meta.get("owner") == ctx.seat and value.meta.get("phase") in phases
+def require_clean(worktree: Path) -> None:
+    dirty = worktrees.dirty_files(worktree)
+    if dirty:
+        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_NOT_CLEAN.format(files=", ".join(dirty)),
+                          {"files": dirty})
 
 
-def _phases(ctx: AgentContext) -> Tuple[str, ...]:
-    """The phases a command of the current task may hold: ``qa`` for a Q&A task, else impl/review."""
-    return QA_PHASES if ctx.task.get("kind") == "qa" else cards.OWNED_PHASES
+def _detach(ctx: AgentContext) -> None:
+    """Free the card branch before a release (workflow T§5.1 step 2), after checking the lease."""
+    cards._check_lease(ctx.project, ctx.lease.actor())
+    if (ctx.worktree / ".git").exists() and worktrees.current_branch(ctx.worktree) is not None:
+        worktrees.detach(ctx.worktree)
 
 
-def refuse_qa(ctx: AgentContext, command: str) -> None:
-    """``usage_error`` for a work command in a Q&A task (questions F§22.4.2); ``no_work`` without a task."""
-    if ctx.task.get("kind") == "qa":
-        raise KankanError(Status.USAGE_ERROR, messages.QA_REFUSED.format(command=command))
+# ---------------------------------------------------------------------- note, ask, fail
+
+def note(ctx: AgentContext, text: str) -> dict[str, Any]:
+    """``kankan note "<text>"``: the comment ``<instance>: <text>``, once per task and text."""
+    if not text.strip():
+        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_NOTE_EMPTY)
+    if len(text) > NOTE_LIMIT:
+        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_NOTE_TOO_LONG.format(length=len(text), limit=NOTE_LIMIT))
+    record_activity(ctx)
+    op_id = "note-" + hashlib.sha1(f"{ctx.task['id']}\0{text}".encode()).hexdigest()[:16]
+    with project_lock(ctx.project.paths):
+        locked_card(ctx)
+        comment = ctx.project.trello.comment_once(ctx.card_id, f"{ctx.instance}: {text}", op_id)
+    return {"card": ctx.card_id, "comment": comment.id}
 
 
-def _qa_ended(ctx: AgentContext) -> KankanError:
-    current = ctx.task
-    return KankanError(Status.NOT_OWNER, messages.QA_ENDED.format(short=current.get("short") or current["card"]))
+def _label_and_wait(ctx: AgentContext, text: str, label_key: str, cause: str, template: str) -> dict[str, Any]:
+    """``ask`` or ``fail``: the label (its cause recorded for the launcher, which clears it when the answer is
+    forwarded), the notifying comment ending with the cache note, the cursor at that comment, signal ``waiting``."""
+    project = ctx.project
+    record_activity(ctx)
+    op_id = f"{cause}-" + hashlib.sha1(f"{ctx.task['id']}\0{text}".encode()).hexdigest()[:16]
+    body = _note_line(template.format(instance=ctx.instance, text=text), cache_note(ctx))
+    with project_lock(project.paths):
+        fresh, _, _ = locked_card(ctx)
+        label = project.cfg.labels[label_key]
+        if label not in fresh.label_ids:  # a label already there (the user's, or another cause's) keeps its cause
+            labels.set_label(project, ctx.card_id, label, cause, instancestate.Store(project.paths, ctx.instance))
+        comment = project.trello.comment_once(ctx.card_id, fit(_with_mention(project, ctx.card_id, body)), op_id)
+    _cursor(ctx, comment)
+    ctx.log(cause)
+    signal(ctx, "waiting")
+    return {"card": ctx.card_id, "comment": comment.id}
 
 
-def _qa_owns(ctx: AgentContext, value: Optional[RefValue]) -> bool:
-    """The Q&A ownership rule: the task is not ``ended`` and the ref is this seat's ``qa`` ref of the task's
-    conversation."""
-    return not ctx.task.get("ended") and qa.ours(value, ctx.seat, ctx.task.get("conversation"))
+def ask(ctx: AgentContext, question: str) -> dict[str, Any]:
+    return _label_and_wait(ctx, question, "answer_needed", "ask", messages.ASK)
 
 
-def _own_ref(ctx: AgentContext, phases: Tuple[str, ...]) -> RefValue:
-    """The task's card ref when this seat holds it in ``phases``. With ``QA_PHASES`` (a Q&A task) every failure,
-    an ended task included, is ``not_owner`` (questions F§22.4.2); otherwise ``ineligible``."""
-    value = _card_ref(ctx)
-    if phases == QA_PHASES:
-        if value is None or not _qa_owns(ctx, value):
-            raise _qa_ended(ctx)
-        return value
-    if value is None or not _owns(ctx, value, phases):
-        raise KankanError(Status.INELIGIBLE, messages.NOT_HELD, {"phase": value.meta.get("phase") if value else None})
-    return value
+def fail(ctx: AgentContext, reason: str) -> dict[str, Any]:
+    return _label_and_wait(ctx, reason, "error", "fail", messages.FAIL)
 
 
-def _hold(ctx: AgentContext, phases: Tuple[str, ...]) -> attachments.Hold:
-    """``_owns`` for ``attachments.for_task``, without raising: ``OTHER`` also when the ref cannot be read."""
+# ---------------------------------------------------------------------- yield
+
+YIELD_CAUSES = {"hold": "hold", "moved": "user_move", "gone": "user_move", "question": "question"}
+
+
+def yield_(ctx: AgentContext, key: str) -> dict[str, Any]:
+    """``kankan yield``: the card released where it is (no move, no list or `HOLD` check: this is how the holder
+    honours them), the worktree detached (clean on a task card), ``cause`` the suspension's reason or ``yield``."""
+    project = ctx.project
+    if ctx.kind != "question":
+        require_clean(ctx.worktree)
+    reason = (ctx.state().suspend_requested or {}).get("reason")
+    cause = YIELD_CAUSES.get(str(reason), "yield")
+    with project_lock(project.paths):
+        value, record = _still_bound(ctx)
+        _remember(ctx, key, value)
+        if ctx.kind != "question":
+            _detach(ctx)
+        write_record(ctx, value, record.evolve(cause=cause, **HOLDER_FIELDS))
+    ctx.log("yielded", cause=cause)
+    signal(ctx, "released")
+    return {"card": ctx.card_id, "cause": cause}
+
+
+# ---------------------------------------------------------------------- question (workflow technical §7.1)
+
+def question(ctx: AgentContext, key: str) -> dict[str, Any]:
+    """``kankan question``: the analyst classifies the card as a question: the `question` label, `Question done`
+    unticked, ``kind=question``, the card branch deleted when it has no commit beyond its integration branch, and the
+    card moved to the bottom of `Implementation`, releasing the analyst."""
+    project = ctx.project
+    with project_lock(project.paths):
+        fresh, value, record = locked_card(ctx)
+        if project.cfg.labels["question"] not in fresh.label_ids:
+            project.trello.add_label(ctx.card_id, project.cfg.labels["question"])
+        checklists.ensure_items(project.board, fresh, checklists.USER_COMMANDS, [(checklists.QUESTION_DONE, False)])
+        empty = None
+        if record.branch and unheld.CARD_BRANCH.match(record.branch):
+            base = record.integration_branch or project.cfg.integration_branch
+            tip = gitutil.rev(project.paths.repo, f"refs/heads/{record.branch}")
+            if tip and worktrees.commits_ahead(project.paths.repo, tip, base) == 0:
+                empty = tip
+        new = record.evolve(kind="question", stage="impl", analysis=None,
+                            branch=None if empty else record.branch, **HOLDER_FIELDS)
+        _remember(ctx, key, value)
+        _detach(ctx)
+        cards.transition(project, ctx.lease.actor(), fresh, value, new, None, "question")
+        if empty and record.branch:
+            gitutil.run(project.paths.repo, ["update-ref", "-d", f"refs/heads/{record.branch}", empty], check=False)
+    ctx.log("classified_question", branch_deleted=bool(empty))
+    signal(ctx, "done")
+    return {"card": ctx.card_id, "branch_deleted": bool(empty)}
+
+
+# ---------------------------------------------------------------------- committed files (workflow technical §7.3)
+
+@dataclass(frozen=True)
+class Committed:
+    """A file committed on the card branch: its path, the branch commit and the file's blob in it."""
+    path: str
+    commit: str
+    blob: str
+
+    @property
+    def name(self) -> str:
+        return Path(self.path).name
+
+
+def committed(ctx: AgentContext, record: Record, path: str) -> Committed:
+    """``path`` (relative to the worktree) tracked and committed on the card branch checked out in the worktree
+    (``needs_action`` otherwise, workflow T§7.3 step 2)."""
+    worktree = ctx.worktree
+    branch = record.branch or ""
+    rel = os.path.normpath(path)
+    if os.path.isabs(rel):
+        rel = os.path.relpath(rel, worktree)
+    if ctx.rerun and branch:  # its first run detached the worktree: the file as committed on the branch
+        tip = gitutil.rev(ctx.project.paths.repo, f"refs/heads/{branch}") or ""
+        blob = gitutil.run(ctx.project.paths.repo, ["rev-parse", f"{tip}:{rel}"], check=False).stdout.strip()
+        if not tip or not blob:
+            raise KankanError(Status.NEEDS_ACTION, messages.AGENT_FILE_NOT_COMMITTED.format(path=path, branch=branch))
+        return Committed(rel.replace(os.sep, "/"), tip, blob)
+    current = worktrees.current_branch(worktree)
+    if not branch or current != branch:
+        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_NOT_ON_BRANCH.format(
+            current=f"`{current}`" if current else "a detached HEAD", branch=branch))
+    tracked = gitutil.run(worktree, ["ls-files", "--error-unmatch", "--", rel], check=False)
+    status = gitutil.run(worktree, ["status", "--porcelain", "--", rel], check=False)
+    if tracked.returncode != 0 or status.returncode != 0 or status.stdout.strip():
+        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_FILE_NOT_COMMITTED.format(path=path, branch=branch))
+    commit = gitutil.out(worktree, ["rev-parse", "HEAD"]).strip()
+    blob = gitutil.out(worktree, ["rev-parse", f"HEAD:{rel}"]).strip()
+    return Committed(rel.replace(os.sep, "/"), commit, blob)
+
+
+def check_name(ctx: AgentContext, artifact: str, path: str) -> None:
+    settings = ctx.project.settings
+    spec_dir, plan_dir = str(settings.get("spec_dir")), str(settings.get("plan_dir"))
+    if not analysis.file_name_ok(artifact, os.path.normpath(path).replace(os.sep, "/"), spec_dir, plan_dir):
+        suffix = {"functional": "_spec_functional.md", "technical": "_spec_technical.md", "plan": "_plan.md"}[artifact]
+        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_FILE_NAME.format(
+            path=path, artifact=messages.ANALYSIS_FILE_NAMES[artifact], suffix=suffix,
+            folder=plan_dir if artifact == analysis.PLAN else spec_dir))
+
+
+def _own_uploads(project: Project, card: Card, name: str) -> list[Attachment]:
+    me = notify.kankan_member_id(project)
+    return [att for att in card.attachment_items
+            if att.is_upload and att.member_id == me and name in (att.file_name, att.name)]
+
+
+def upload(ctx: AgentContext, card: Card, name: str, content: bytes) -> Attachment:
+    """Attach ``content`` as ``name``, replacing kankan's own attachments of that name (a person's are kept,
+    workflow T§7.4): a repeat after a crash converges to one attachment. An ambiguous failure inside the upload is
+    resolved by ``upload_attachment`` from the time this call started."""
+    project = ctx.project
+    started = datetime.now(timezone.utc)
+    for old in _own_uploads(project, card, name):
+        project.trello.delete_attachment(card.id, old.id)
+    found = project.trello.upload_attachment(card.id, name, content, op_started=started,
+                                             member_id=notify.kankan_member_id(project))
+    ctx.log("attachment_uploaded", name=name, attachment=found.id)
+    return found
+
+
+def _file_content(ctx: AgentContext, file: Committed) -> bytes:
+    """The committed file (``git show <commit>:<path>``), not the working file (workflow T§7.4)."""
+    proc = subprocess.run(["git", "cat-file", "blob", file.blob], cwd=ctx.project.paths.repo, capture_output=True,
+                          check=False)
+    if proc.returncode != 0:
+        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_FILE_NOT_COMMITTED.format(path=file.path,
+                                                                                       branch=ctx.record.branch))
+    return proc.stdout
+
+
+def _file_entry(file: Committed, attachment: Attachment) -> dict[str, Any]:
+    return {"path": file.path, "commit": file.commit, "blob": file.blob, "attachment": attachment.id,
+            "name": attachment.file_name or file.name}
+
+
+# ---------------------------------------------------------------------- done in analysis (workflow technical §7.3, §7.5)
+
+def _dependencies(ctx: AgentContext) -> unheld.Dependencies:
+    """The card's dependencies, outside the project lock (workflow T§3.4)."""
+    project = ctx.project
+    snap = project.board.snapshot(max_age(project.settings.get("poll_seconds")))
+    found = unheld.dependencies(project, snap, ctx.card_id)
+    return found if found is not None else unheld.Dependencies((), deps.DepStatus(False))
+
+
+def _complete(ctx: AgentContext, fresh: Card, value: RefValue, record: Record, progress: analysis.Progress,
+              found: unheld.Dependencies) -> bool:
+    """Analysis complete: the analyst's worktree detached first (the waiting branch of ``complete_analysis`` does not
+    move the card), then the summary and the move or the release (workflow T§7.5)."""
+    _detach(ctx)
+    if ctx.rerun:
+        current = ctx.project.refs.read(card_ref(ctx.card_id))
+        if current is not None and current.oid != value.oid:
+            try:
+                settled = Record.from_blob(current.meta)
+            except KankanError:
+                settled = None
+            expected = record.evolve(analysis=analysis.Progress.from_dict(
+                {**progress.to_dict(), "step": analysis.COMPLETE}).to_dict(), **HOLDER_FIELDS)
+            if settled is not None and settled.target_list is None and cards.same_effect(settled, expected):
+                return False  # the first run released the analyst and left the card waiting for its dependencies
+    return unheld.complete_analysis(ctx.project, ctx.lease.actor(), fresh, value, record, progress, found)
+
+
+def analysis_done(ctx: AgentContext, artifacts: Sequence[tuple[str, str]], key: str) -> dict[str, Any]:
+    """``kankan done`` in analysis: hand over the files (``artifacts``: (artifact, path), in the order of the
+    analysis), or complete the analysis (none)."""
+    project = ctx.project
+    files = {}
+    for artifact, path in artifacts:
+        check_name(ctx, artifact, path)
+        files[artifact] = committed(ctx, ctx.record, path)
+    found: Optional[unheld.Dependencies] = None
+    preview = _analysis_outcome(ctx, ctx.record, project.board.card(ctx.card_id, LIVE), [a for a, _ in artifacts])
+    if isinstance(preview, analysis.Refuse):
+        raise KankanError(Status.NEEDS_ACTION, preview.message)
+    if _completes(preview):
+        require_clean(ctx.worktree)
+        found = _dependencies(ctx)
+    outcome = "continue"
+    note = cache_note(ctx)
+    with project_lock(project.paths):
+        fresh, value, record = locked_card(ctx)
+        result = _analysis_outcome(ctx, record, fresh, [a for a, _ in artifacts])
+        if isinstance(result, analysis.Refuse):
+            raise KankanError(Status.NEEDS_ACTION, result.message)
+        effects = result.effects if isinstance(result, analysis.HandOver) else (result,)
+        progress = result.progress.copy()
+        progress.files.update({a: f for a, f in analysis.Progress.from_dict(record.analysis).files.items()
+                               if a not in progress.files})
+        if _completes(result):
+            require_clean(ctx.worktree)
+            _remember(ctx, key, value)
+        request: Optional[str] = None
+        for effect in effects:
+            if isinstance(effect, analysis.Upload):
+                file = files[effect.artifact]
+                done_before = _uploaded_by_first_run(ctx, fresh, effect.artifact, file)
+                if done_before is not None:  # a rerun: the first run's attachment, not a second upload
+                    progress.files[effect.artifact] = done_before
+                    continue
+                attachment = upload(ctx, fresh, file.name, _file_content(ctx, file))
+                progress.files[effect.artifact] = _file_entry(file, attachment)
+                if effect.artifact == analysis.PLAN:
+                    overlap.affected_files(project.paths.repo, file.commit, file.path,
+                                           project.paths.kankan_dir / "affected-files.json")
+            elif isinstance(effect, analysis.RequestApproval):
+                request = effect.artifact
+        if isinstance(effects[-1], analysis.Complete):
+            moved = _complete(ctx, fresh, value, record, progress, found or unheld.Dependencies(
+                (), deps.DepStatus(False)))
+            outcome = "done"
+            ctx.log("analysis_done", moved=moved)
+        elif request is not None:
+            item = analysis.APPROVAL_ITEMS[request]
+            checklists.ensure_items(project.board, fresh, checklists.USER_COMMANDS, [(item, False)])
+            file = files[request]
+            text = messages.APPROVAL_REQUEST.format(instance=ctx.instance, name=file.name, path=file.path, item=item,
+                                                    artifact=messages.ANALYSIS_FILE_NAMES[request])
+            op_id = f"approval-{ctx.card_id}-{request}-" + hashlib.sha1(
+                f"{file.commit}:{file.blob}".encode()).hexdigest()[:12]
+            comment = project.trello.comment_once(ctx.card_id, _with_mention(project, ctx.card_id,
+                                                                             _note_line(text, note)), op_id)
+            progress.approval_requested_at = comment.date
+            write_record(ctx, value, record.evolve(analysis=progress.to_dict()))
+            _cursor(ctx, comment)
+            outcome = "waiting"
+        else:
+            write_record(ctx, value, record.evolve(analysis=progress.to_dict()))
+    signal(ctx, outcome)
+    return {"card": ctx.card_id, "step": progress.step if outcome != "done" else analysis.COMPLETE,
+            "signal": outcome}
+
+
+def _uploaded_by_first_run(ctx: AgentContext, card: Card, artifact: str, file: Committed) -> Optional[dict[str, Any]]:
+    """On a rerun, the entry the first run recorded for ``file`` when its attachment is still on the card: the rerun
+    reuses it, so its record change is the first run's (``cards.same_effect``) and nothing is uploaded twice."""
+    if not ctx.rerun:
+        return None
+    current = ctx.project.refs.read(card_ref(ctx.card_id))
+    if current is None:
+        return None
     try:
-        value = _card_ref(ctx)
+        entry = (Record.from_blob(current.meta).analysis or {}).get("files", {}).get(artifact)
+    except KankanError:
+        return None
+    if not entry or entry.get("commit") != file.commit or entry.get("blob") != file.blob:
+        return None
+    return dict(entry) if any(att.id == entry.get("attachment") for att in card.attachment_items) else None
+
+
+def _analysis_outcome(ctx: AgentContext, record: Record, card: Optional[Card], artifacts: Sequence[str]
+                      ) -> analysis.HandOver | analysis.Complete | analysis.Refuse:
+    if card is None:
+        raise KankanError(Status.INELIGIBLE, messages.AGENT_CARD_LEFT.format(short=ctx.short, list="Analysis"))
+    progress = analysis.Progress.from_dict(record.analysis)
+    options = unheld.options(ctx.project, card)
+    if not artifacts:
+        return analysis.bare_done(progress, options)
+    return analysis.hand_over(progress, artifacts, options)
+
+
+def _completes(result: analysis.HandOver | analysis.Complete | analysis.Refuse) -> bool:
+    if isinstance(result, analysis.Complete):
+        return True
+    return isinstance(result, analysis.HandOver) and isinstance(result.effects[-1], analysis.Complete)
+
+
+# ---------------------------------------------------------------------- done in implementation (workflow technical §8)
+
+AUTO_REVISED_PLAN = "automatically approve implementation plan in implementation"
+
+
+def plan_step(record: Record) -> Optional[str]:
+    """The implementation step of a task card with a plan (workflow T§8.2): ``check_plan`` until the checked plan is
+    handed over, ``approve_revised_plan`` while it waits for `Revised plan accepted`, then ``implement``; None for a
+    card without a plan, a question card and a merge request."""
+    if record.kind != "task" or not (record.analysis or {}).get("files", {}).get(analysis.PLAN):
+        return None
+    plan = record.plan or {}
+    if not plan.get("revised"):
+        return "check_plan"
+    if plan.get("revised_approved"):
+        return "implement"
+    return "approve_revised_plan"
+
+
+def _require_plan_step(step: Optional[str]) -> None:
+    """``done --plan`` in implementation is for the steps ``check_plan`` and ``approve_revised_plan`` only (skills
+    T§5.2): ``needs_action`` without a plan, and once the revised plan is approved (``implement``)."""
+    if step is None:
+        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_NO_PLAN)
+    if step not in ("check_plan", "approve_revised_plan"):
+        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_PLAN_APPROVED)
+
+
+def revised_plan(ctx: AgentContext, path: str) -> dict[str, Any]:
+    """``kankan done --plan <path>`` in implementation (workflow T§8.2): the checked plan replaces the plan's
+    attachment and its affected files are parsed again; then approved at once (automatic approval, or `Revised plan
+    accepted` already ticked: signal ``continue``) or requested (signal ``waiting``)."""
+    project = ctx.project
+    _require_plan_step(plan_step(ctx.record))
+    check_name(ctx, analysis.PLAN, path)
+    file = committed(ctx, ctx.record, path)
+    note = cache_note(ctx)
+    with project_lock(project.paths):
+        fresh, value, record = locked_card(ctx)
+        _require_plan_step(plan_step(record))
+        attachment = upload(ctx, fresh, file.name, _file_content(ctx, file))
+        overlap.affected_files(project.paths.repo, file.commit, file.path,
+                               project.paths.kankan_dir / "affected-files.json")
+        original = ((record.analysis or {}).get("files") or {}).get(analysis.PLAN) or {}
+        plan: dict[str, Any] = {**(record.plan or {}), "path": file.path, "revised": True,
+                                "file": _file_entry(file, attachment)}
+        item = checklists.find(fresh, checklists.USER_COMMANDS, analysis.REVISED_PLAN_ITEM)
+        if checklists.option(fresh, AUTO_REVISED_PLAN, project.settings) \
+                or (item is not None and item.state == "complete"):
+            plan.update(revised_approved=True, approval_requested_at=None)
+            write_record(ctx, value, record.evolve(plan=plan))
+            outcome = "continue"
+        else:
+            checklists.ensure_items(project.board, fresh, checklists.USER_COMMANDS,
+                                    [(analysis.REVISED_PLAN_ITEM, False)])
+            changed = messages.REVISED_PLAN_UNCHANGED if original.get("blob") == file.blob \
+                else messages.REVISED_PLAN_CHANGED
+            text = messages.REVISED_PLAN_REQUEST.format(instance=ctx.instance, path=file.path, changed=changed)
+            op_id = f"revisedplan-{ctx.card_id}-" + hashlib.sha1(f"{file.commit}:{file.blob}".encode()).hexdigest()[:12]
+            comment = project.trello.comment_once(ctx.card_id, _with_mention(project, ctx.card_id,
+                                                                             _note_line(text, note)), op_id)
+            plan.update(revised_approved=False, approval_requested_at=comment.date)
+            write_record(ctx, value, record.evolve(plan=plan))
+            _cursor(ctx, comment)
+            outcome = "waiting"
+    signal(ctx, outcome)
+    return {"card": ctx.card_id, "step": "implement" if outcome == "continue" else "approve_revised_plan",
+            "signal": outcome}
+
+
+def impl_done(ctx: AgentContext, skip_review: bool, key: str) -> dict[str, Any]:
+    """``kankan done`` (``--skip-review`` on a merge request) in implementation (workflow T§8.3)."""
+    project = ctx.project
+    record = ctx.record
+    if skip_review and record.kind != "merge_request":
+        raise KankanError(Status.USAGE_ERROR, messages.AGENT_USAGE.format(
+            command="done --skip-review", what=messages.AGENT_USAGE_WHAT.format(kind=record.kind, phase="implementation"),
+            allowed=messages.AGENT_USAGE_WHAT.format(kind="merge-request", phase="implementation")))
+    require_clean(ctx.worktree)
+    branch = record.branch or ""
+    base = record.integration_branch or project.cfg.integration_branch
+    if not branch or worktrees.commits_ahead(project.paths.repo, branch, base) < 1:
+        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_NO_COMMITS.format(branch=branch, base=base))
+    step = plan_step(record)
+    if step in ("check_plan", "approve_revised_plan"):
+        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_PLAN_STEP.format(step=step))
+    with project_lock(project.paths):
+        fresh, value, record = locked_card(ctx)
+        step = plan_step(record)
+        if step in ("check_plan", "approve_revised_plan"):
+            raise KankanError(Status.NEEDS_ACTION, messages.AGENT_PLAN_STEP.format(step=step))
+        skip_item = checklists.find(fresh, checklists.WORKFLOW, "skip review phase")
+        if skip_review and skip_item is not None and skip_item.state != "complete":
+            project.trello.set_check_item(fresh.id, skip_item.id, True)
+        stage = "integration" if skip_review or checklists.option(fresh, "skip review phase", project.settings) \
+            else "review"
+        new = record.evolve(stage=stage, **HOLDER_FIELDS)
+        text = messages.IMPLEMENTED.format(instance=ctx.instance, branch=branch, list=LIST_NAMES[stage])
+        _remember(ctx, key, value)
+        cards.transition(project, ctx.lease.actor(), fresh, value, new, text, "implemented")
+    signal(ctx, "done")
+    return {"card": ctx.card_id, "stage": stage, "branch": branch}
+
+
+# ---------------------------------------------------------------------- review (workflow technical §9)
+
+def _check_review_head(ctx: AgentContext) -> None:
+    require_clean(ctx.worktree)
+    head = gitutil.out(ctx.worktree, ["rev-parse", "HEAD"]).strip()
+    review_head = str(ctx.task.get("review_head") or "")
+    if head != review_head:
+        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_HEAD_MOVED.format(head=head[:12],
+                                                                               review_head=review_head[:12]))
+
+
+def review_done(ctx: AgentContext, key: str) -> dict[str, Any]:
+    """``kankan done`` in review: no problem found; the card goes to the bottom of `Integration`."""
+    _check_review_head(ctx)
+    project = ctx.project
+    with project_lock(project.paths):
+        fresh, value, record = locked_card(ctx)
+        new = record.evolve(stage="integration", **HOLDER_FIELDS)
+        _remember(ctx, key, value)
+        cards.transition(project, ctx.lease.actor(), fresh, value, new,
+                         messages.REVIEW_PASSED.format(instance=ctx.instance), "reviewed")
+    signal(ctx, "done")
+    return {"card": ctx.card_id, "stage": "integration"}
+
+
+def read_report(ctx: AgentContext, path: str) -> str:
+    """The review report (skills T§4.4): outside the worktree, readable UTF-8, not empty, at most 1 MiB."""
+    where = Path(path).expanduser()
+    if not where.is_absolute():
+        where = Path(os.getcwd()) / where
+    where = where.resolve()
+    try:
+        where.relative_to(ctx.worktree.resolve())
+        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_REPORT_INSIDE.format(path=path))
+    except ValueError:
+        pass
+    try:
+        size = where.stat().st_size
+        if size > REPORT_LIMIT:
+            raise KankanError(Status.NEEDS_ACTION, messages.AGENT_REPORT_TOO_LARGE.format(path=path, size=size,
+                                                                                         limit=REPORT_LIMIT))
+        data = where.read_bytes()
+    except OSError as err:
+        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_REPORT_UNREADABLE.format(
+            path=path, reason=err.strerror or type(err).__name__)) from err
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as err:
+        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_REPORT_NOT_UTF8.format(path=path)) from err
+    if not text.strip():
+        raise KankanError(Status.NEEDS_ACTION, messages.AGENT_REPORT_EMPTY.format(path=path))
+    return text
+
+
+def report_header(project: Project, n: int, agent_type: str) -> str:
+    try:
+        display = parse_type(agent_type, boardsettings.adapters_for(project)).display or agent_type
+    except KankanError:
+        display = agent_type
+    return messages.REVIEW_HEADER.format(n=n, type=agent_type, display=display)
+
+
+def changes(ctx: AgentContext, path: str, key: str) -> dict[str, Any]:
+    """``kankan changes --file <report>`` (workflow T§9): the report attached as ``review_<n>.md`` behind its header,
+    then the card to the top of `Implementation`, or, at the third report of the cycle, the end-of-cycle comment and
+    the bottom of `Integration`. A repeat finds the attachment by name and uploads nothing twice."""
+    text = read_report(ctx, path)
+    _check_review_head(ctx)
+    project = ctx.project
+    with project_lock(project.paths):
+        fresh, value, record = locked_card(ctx)
+        n = record.review_seq + 1
+        name = f"review_{n}.md"
+        agent_type = record.holder_type or ctx.lease.type
+        content = f"{report_header(project, n, agent_type)}\n\n{text}".encode()
+        if not _own_uploads(project, fresh, name):
+            project.trello.upload_attachment(fresh.id, name, content, op_started=datetime.now(timezone.utc),
+                                             member_id=notify.kankan_member_id(project))
+        cycle = record.review_cycle + 1
+        stage = "integration" if cycle >= 3 else "impl"
+        new = record.evolve(stage=stage, review_seq=n, review_cycle=cycle, **HOLDER_FIELDS)
+        _remember(ctx, key, value)
+        cards.transition(project, ctx.lease.actor(), fresh, value, new,
+                         messages.REVIEW_CYCLE_MAX if stage == "integration" else None, "changes")
+    ctx.log("review_reported", n=n, stage=stage)
+    signal(ctx, "done")
+    return {"card": ctx.card_id, "report": name, "stage": stage}
+
+
+# ---------------------------------------------------------------------- done: the forms
+
+def done(ctx: AgentContext, *, spec: Optional[str] = None, technical: Optional[str] = None,
+         plan: Optional[str] = None, skip_review: bool = False, key: str = "") -> dict[str, Any]:
+    """``kankan done`` in every form (skills T§5.2); the context already checked the form against the phase and the
+    kind."""
+    if ctx.phase == "analysis":
+        artifacts = [(artifact, path) for artifact, path in
+                     ((analysis.FUNCTIONAL, spec), (analysis.TECHNICAL, technical), (analysis.PLAN, plan)) if path]
+        return analysis_done(ctx, artifacts, key)
+    if ctx.phase == "impl":
+        if plan:
+            return revised_plan(ctx, plan)
+        return impl_done(ctx, skip_review, key)
+    if ctx.phase == "integration":
+        from kankan import integrate  # integrate imports this module
+        return integrate.done(ctx)
+    return review_done(ctx, key)
+
+
+def done_form(spec: Optional[str], technical: Optional[str], plan: Optional[str], skip_review: bool) -> str:
+    """The name of the ``done`` form in ``COMMANDS``: ``usage_error`` for a combination that is none."""
+    parts = [flag for flag, given in (("--spec", spec), ("--technical", technical), ("--plan", plan),
+                                      ("--skip-review", skip_review)) if given]
+    name = " ".join(["done", *parts])
+    if name not in BY_NAME:
+        raise KankanError(Status.USAGE_ERROR, messages.AGENT_DONE_FORMS)
+    return name
+
+
+# ---------------------------------------------------------------------- question cards (workflow technical §11)
+
+def _holding(ctx: AgentContext) -> Any:
+    from kankan import qa_answer
+    return qa_answer.Holding(ctx.project, ctx.lease, dict(ctx.task))
+
+
+def answer(ctx: AgentContext, turn: str, text: str) -> dict[str, Any]:
+    """``kankan answer --turn <t>``: the answer posted (split into parts when long, each part once across crashes,
+    the last ending with the cache note); the instance waits for the user (signal ``waiting``)."""
+    from kankan import qa_answer
+    record_activity(ctx, turn)
+    return qa_answer.run(_holding(ctx), turn, text, "answer")
+
+
+def handoff(ctx: AgentContext, turn: str, text: str) -> dict[str, Any]:
+    """``kankan handoff --turn <t>``: the summary posted like an answer, then the card handed over as a task to the
+    top of `Normalization` or the bottom of `Analysis`, the instance released (signal ``done``)."""
+    from kankan import qa_answer
+    record_activity(ctx, turn)
+    return qa_answer.run(_holding(ctx), turn, text, "handoff")
+
+
+def make_task(ctx: AgentContext, turn: str) -> dict[str, Any]:
+    """``kankan make-task --turn <t>``: the question becomes a task of this instance on its card branch, in the same
+    agent conversation (signal ``continue``)."""
+    from kankan import qa_answer
+    record_activity(ctx, turn)
+    data = qa_answer.make_task(_holding(ctx), turn)
+    signal(ctx, "continue")
+    return data
+
+
+# ---------------------------------------------------------------------- the task (skills technical §6)
+
+def task(ctx: AgentContext) -> dict[str, Any]:
+    """``kankan task``: the task's fields; records the verification policy returned (``policy_seen``)."""
+    record_activity(ctx)
+    state = ctx.state()
+    data = task_data(ctx.project, state, ctx.record, instance=ctx.instance,
+                     still_held=lambda: _hold(ctx))
+    policy_value = data.pop("_policy")
+    task_id = ctx.task["id"]
+
+    def put(st: InstanceState) -> None:
+        if st.task and st.task.get("id") == task_id:
+            st.policy_seen = policy_value
+    instancestate.update_state(ctx.project.paths, ctx.instance, put)
+    return data
+
+
+def _hold(ctx: AgentContext) -> attachments.Hold:
+    """Whether the instance still holds the task's card, for ``attachments.for_task``."""
+    try:
+        value, record = _read_record(ctx.project, ctx.card_id)
     except KankanError:
         return attachments.Hold.OTHER
     if value is None:
         return attachments.Hold.GONE
-    held = _qa_owns(ctx, value) if phases == QA_PHASES else _owns(ctx, value, phases)
-    return attachments.Hold.HELD if held else attachments.Hold.OTHER
+    return attachments.Hold.HELD if _bound(record, ctx.instance, ctx.session, ctx.task) else attachments.Hold.OTHER
 
 
-def _thread(project: Project, comments: List[Comment], new: Optional[set[Any]] = None) -> List[dict[str, Any]]:
-    """The ``comments`` field of ``task``, oldest first: ``role`` is ``agent`` for kankan's Q&A answers and
-    handoff summaries, ``kankan`` for its other comments, ``user`` for board members; comments by people outside
-    the board are omitted. With ``new`` (a Q&A task) each entry gets ``new``."""
+def _git_lines(repo: Path, args: list[str]) -> list[str]:
+    proc = gitutil.run(repo, args, check=False)
+    return [line for line in proc.stdout.splitlines() if line.strip()] if proc.returncode == 0 else []
+
+
+def integration_context(repo: Path, branch: str, default: str, spec_dir: str, plan_dir: str) -> Optional[dict[str, Any]]:
+    """The context of an integration branch (workflow T§15.5), from Git only: ``base`` (its merge-base with the
+    default integration branch), the ``cards`` integrated since (first-parent merges with a ``Kankan-Card`` trailer,
+    oldest first, without the merge requests that brought the default branch in) and the ``files`` changed since the
+    base, specification files marked. Never a diff. None when the branch does not exist."""
+    if gitutil.rev(repo, f"refs/heads/{branch}") is None:
+        return None
+    base = gitutil.run(repo, ["merge-base", f"refs/heads/{branch}", f"refs/heads/{default}"], check=False).stdout.strip()
+    if not base:
+        return {"branch": branch, "base": None, "cards": [], "files": []}
+    log = gitutil.run(repo, ["log", "--first-parent", "--reverse", "--format=%H%x1f%s%x1f%(trailers:key=Kankan-Card,"
+                             "valueonly,separator=%x2c)%x1f%(trailers:key=Kankan-Merge-Request,valueonly,"
+                             "separator=%x2c)%x1e", f"{base}..refs/heads/{branch}"], check=False).stdout
+    found = []
+    for entry in log.split("\x1e"):
+        parts = entry.strip("\n").split("\x1f")
+        if len(parts) < 4:
+            continue
+        commit, subject, card, source = (part.strip() for part in parts[:4])
+        if not card or source == default:
+            continue
+        found.append({"short": card, "title": subject, "merge": commit})
+    folders = [folder.rstrip("/") + "/" for folder in (spec_dir, plan_dir) if folder]
+    files = [{"path": path, "spec": any(path.startswith(folder) for folder in folders)}
+             for path in _git_lines(repo, ["diff", "--name-only", base, f"refs/heads/{branch}"])]
+    return {"branch": branch, "base": base, "cards": found, "files": files}
+
+
+def _block_comment(text: str) -> bool:
+    return text.startswith("kankan: ") and " blocked this card" in text.split("\n", 1)[0] \
+        and f"`{MARKER_PREFIX}block-" in text
+
+
+def thread(project: Project, comments: Iterable[Comment]) -> list[dict[str, Any]]:
+    """The ``comments`` of the task, oldest first: ``role`` ``user`` for board members, ``kankan`` for kankan's
+    comments (``agent`` for its answers and handoff summaries), people outside the board left out; ``block`` marks a
+    block announcement, ``answers_block`` a later board member's comment, naming the newest block before it."""
     me = notify.kankan_member_id(project)
     members = notify.input_members(project)
     result = []
+    last_block: Optional[str] = None
     for comment in comments:
         if comment.member_id == me:
-            role = "agent" if qa.QA_MARKER.search(comment.text) else "kankan"
+            role = "agent" if re.search(r"`kankan:(qa|qh)-", comment.text) else "kankan"
         elif comment.member_id in members:
             role = "user"
         else:
             continue
-        entry: dict[str, Any] = {"id": comment.id, "author": comment.username, "date": comment.date, "text": comment.text,
-                 "role": role}
-        if new is not None:
-            entry["new"] = comment.id in new
+        entry: dict[str, Any] = {"id": comment.id, "author": comment.username, "date": comment.date,
+                                 "text": comment.text, "role": role, "block": False, "answers_block": None}
+        if role == "kankan" and _block_comment(comment.text):
+            entry["block"] = True
+            last_block = comment.id
+        elif role == "user":
+            entry["answers_block"] = last_block
         result.append(entry)
     return result
 
 
-def _summary(chunks: List[Comment]) -> str:
-    """The text of a handoff summary from its chunk comments: without the markers, the ``i/m`` prefixes and the
-    mention of the last chunk."""
-    bodies = []
-    for comment in chunks:
-        body = qa.QA_MARKER.sub("", comment.text).rstrip()
-        if len(chunks) > 1:
-            body = _CHUNK_PREFIX.sub("", body, count=1)
-        bodies.append(body)
-    bodies[-1] = _MENTIONS.sub("", bodies[-1])
-    return "\n\n".join(bodies)
-
-
-def _handoff(project: Project, meta: dict[str, Any], comments: List[Comment]) -> Optional[str]:
-    """The handoff summary of an implementation task (questions T§22.5, T§22.7): the comments listed in the ref's
-    ``handoff`` field; otherwise the latest summary kankan posted (every chunk of it); otherwise None."""
-    by_id = {comment.id: comment for comment in comments}
-    listed = [by_id[ident] for ident in meta.get("handoff") or [] if ident in by_id]
-    if listed:
-        return _summary(listed)
+def _reviews(project: Project, card: Card, inputs: list[dict[str, Any]], comments: list[dict[str, Any]]
+             ) -> list[dict[str, Any]]:
+    """The review reports kankan attached (``review_<n>.md``), oldest first, with the type of their header line."""
     me = notify.kankan_member_id(project)
-    marked = []
-    for comment in comments:
-        found = qa.QA_MARKER.search(comment.text) if comment.member_id == me else None
-        if found and found.group(1) == "qh":
-            marked.append((comment, found))
-    if not marked:
-        return None
-    latest = max(marked, key=lambda item: (len(item[0].id), item[0].id))[1]
-    group = sorted(((int(found.group(4)), comment) for comment, found in marked
-                    if found.group(2, 3) == latest.group(2, 3)), key=lambda item: item[0])
-    return _summary([comment for _, comment in group])
-
-
-def _qa_card(ctx: AgentContext) -> Card:
-    """One card read (C1) for a Q&A command: ``not_owner`` when the conversation is over (the card left ``Q&A``,
-    was archived or deleted, or got ``HOLD``), even before the launcher's poll has deleted the ref."""
-    card = ctx.project.board.card(ctx.task["card"], LIVE)
-    if card is None or qa.active_ended(ctx.project.cfg, card):
-        raise _qa_ended(ctx)
-    return card
-
-
-def _qa_still_ours(ctx: AgentContext) -> bool:
-    """The ref is still this seat's conversation and the seat task (read again) is the same, not ``ended``."""
-    current = load_state(ctx.project.paths, ctx.seat).task or {}
-    return current.get("id") == ctx.task["id"] and not current.get("ended") \
-        and qa.ours(_card_ref(ctx), ctx.seat, ctx.task.get("conversation"))
-
-
-def _discard_ended_files(ctx: AgentContext, short: str) -> None:
-    """The attachment directory of a ``task`` whose conversation ended meanwhile, only while no newer task can use
-    it: under the project lock (tried without waiting, since claims hold it), the card's ref is gone, or is still
-    this task's conversation and the seat task is still this one. A newer conversation or task, also of this seat,
-    keeps its files; anything left over is removed by the next end or ``reconcile --fix``."""
-    from kankan.config import project_lock
-    project = ctx.project
-    try:
-        with project_lock(project.paths, timeout=0):
-            value = _card_ref(ctx)
-            current = load_state(project.paths, ctx.seat).task or {}
-            if value is None or (qa.ours(value, ctx.seat, ctx.task.get("conversation"))
-                                 and current.get("id") == ctx.task["id"]):
-                attachments.discard(project.paths, short)
-    except KankanError as err:  # the project lock is busy, or the ref unreadable: the files stay
-        project.log("qa_task_files_kept", card=ctx.task["card"], error=err.message)
-
-
-def _qa_task_data(ctx: AgentContext) -> dict[str, Any]:
-    """``task`` of a Q&A task (questions F§22.4.1, T§22.5): ``new`` comes from ``turn.json``, so repeated calls in a turn
-    agree. A conversation that ended, before, during or after the attachment download and the thread read, gives
-    ``not_owner``; the card read last then also deletes the downloaded files (as ``Hold.GONE`` does) unless a newer
-    task or conversation may use them (``_discard_ended_files``)."""
-    current = ctx.task
-    project = ctx.project
-    _own_ref(ctx, QA_PHASES)
-    card = _qa_card(ctx)
-    turn = qa.read_turn(project.paths, current["conversation"]) or {}
-    record_activity(ctx, turn.get("token") or current.get("turn"))
-    delivered = qa.Inputs.from_dict(turn.get("inputs"))
-    try:
-        inputs = attachments.for_task(project, card, still_held=lambda: _hold(ctx, QA_PHASES))
-    except KankanError as err:
-        if err.status is Status.INELIGIBLE:
-            raise _qa_ended(ctx) from err
-        raise
+    mine = {att.id for att in card.attachment_items if att.is_upload and att.member_id == me}
+    found = []
     for entry in inputs:
-        entry["new"] = entry["id"] in delivered.attachments
-    comments = _thread(project, project.board.thread(card.id, LIVE), set(delivered.comments))
-    latest = project.board.card(current["card"], LIVE)
-    if qa.active_ended(project.cfg, latest) or not _qa_still_ours(ctx):
-        _discard_ended_files(ctx, card.short)
-        raise _qa_ended(ctx)
-    return {
-        "task_id": current["id"], "kind": "qa",
-        "card": {"title": qapool.plain_title(project.paths, card), "desc": card.desc, "url": card.url,
-                 "shortLink": card.short},
-        "turn": turn.get("token") or current.get("turn"), "attachments": inputs, "comments": comments,
-        "worktree": str(ctx.worktree), "integration": current.get("base"), "instructions": messages.INSTRUCTIONS["qa"],
-    }
+        matched = _REVIEW_NAME.match(str(entry.get("name") or ""))
+        if not matched or entry["id"] not in mine:
+            continue
+        n = int(matched.group(1))
+        agent_type = "unknown"
+        if entry.get("path"):
+            try:
+                with open(entry["path"], encoding="utf-8", errors="replace") as handle:
+                    header = _REVIEW_HEADER.match(handle.readline())
+                if header and int(header.group(1)) == n:
+                    agent_type = header.group(2)
+            except OSError:
+                pass
+        prefix_text = f"Review outcome: review_{n}.md"
+        posted = any(c["text"].lstrip().startswith(prefix_text) or
+                     c["text"].split(": ", 1)[-1].lstrip().startswith(prefix_text) for c in comments)
+        found.append({"n": n, "path": entry.get("path"), "type": agent_type, "outcome_posted": posted})
+    return sorted(found, key=lambda item: item["n"])
 
 
-def task(ctx: AgentContext) -> dict[str, Any]:
-    current = ctx.task
-    if current.get("kind") == "qa":
-        return _qa_task_data(ctx)
-    phases = {"impl": (Phase.IMPL.value,), "review": (Phase.REVIEW.value,)}.get(current["kind"], cards.OWNED_PHASES)
-    value = _own_ref(ctx, phases)
-    record_activity(ctx, None)
-    card = ctx.project.board.card(current["card"], LIVE)
-    if card is None or card.closed:
-        raise KankanError(Status.INELIGIBLE, "the card was deleted or archived")
-    inputs = attachments.for_task(ctx.project, card, still_held=lambda: _hold(ctx, phases))
-    extra: dict[str, Any] = {}
-    if current["kind"] in ("impl", "review"):
-        # comments for reviewers T§1: review tasks get the thread too; handoff stays an implementation field
-        thread = ctx.project.board.thread(card.id, LIVE)
-        extra["comments"] = _thread(ctx.project, thread)
-        if current["kind"] == "impl":
-            extra["handoff"] = _handoff(ctx.project, value.meta, thread)
-    parsed = cardsections.parse(card.desc, adapter_types(ctx.project.paths))
-    if current["kind"] in ("impl", "review"):
-        # card instructions T§23.4: the seat's sections, or the problems of a description broken during the task
-        phase = "implementation" if current["kind"] == "impl" else "review"
-        extra["card_instructions"] = cardsections.for_seat(parsed, ctx.lease.type, phase) if parsed.valid else None
-        extra["card_instructions_error"] = None if parsed.valid else cardsections.problems_text(parsed.problems)
-    return {
-        "task_id": current["id"], "kind": current["kind"], "card_id": card.id, "short": card.short,
-        "title": qapool.plain_title(ctx.project.paths, card), "url": card.url, "desc": parsed.spec,
-        "phase": value.meta.get("phase"),
-        "branch": value.meta.get("branch"), "worktree": str(ctx.worktree), "main": ctx.project.cfg.integration_branch,
-        "integration_branch": ctx.project.cfg.integration_branch,
-        "dirty_files": worktrees.dirty_files(ctx.worktree), "resumed": bool(current.get("resumed")),
-        "hold": ctx.project.cfg.label_hold in card.label_ids,
-        "instructions": messages.INSTRUCTIONS.get(current["kind"], ""), "attachments": inputs, **extra,
-    }
+def _handoff(comments: Sequence[Comment], record: Record) -> Optional[str]:
+    ids = list((record.handoff or {}).get("comments") or [])
+    by_id = {comment.id: comment for comment in comments}
+    texts = [re.sub(r"\n*`kankan:[^`]*`\s*$", "", by_id[ident].text) for ident in ids if ident in by_id]
+    return "\n\n".join(texts) if texts else None
 
 
-def note(ctx: AgentContext, text: str) -> dict[str, Any]:
-    current = ctx.task
-    _own_ref(ctx, _phases(ctx))
-    if current.get("kind") == "qa":
-        _qa_card(ctx)
-    record_activity(ctx, current.get("turn"))
-    op_id = "note-" + hashlib.sha1(f"{current['id']}\0{text}".encode()).hexdigest()[:16]
-    ctx.project.trello.add_comment(current["card"], f"{ctx.seat}: {text}", op_id)
-    return {"card": current["card"]}
-
-
-def signal(ctx: AgentContext, kind: str, payload: Optional[dict[str, Any]] = None) -> None:
-    write_signal(ctx.project, ctx.seat, ctx.task["id"], kind, payload)
-
-
-def record_activity(ctx: AgentContext, turn: str | None) -> None:
-    task_id = ctx.task["id"]
-    at = time.time()
-
-    def write(state: SeatState) -> None:
-        _set_activity(state, task_id, turn, at)
-    update_state(ctx.project.paths, ctx.seat, write)
-
-
-def _set_activity(state: SeatState, task_id: str, turn: str | None, at: float) -> None:
-    if state.task and state.task.get("id") == task_id and state.task.get("turn") == turn:
-        prior = state.task_activity
-        if prior is None or prior["task_id"] != task_id or prior["turn"] != turn or prior["at"] <= at:
-            state.task_activity = {"task_id": task_id, "turn": turn, "at": at}
-
-
-def write_signal(project: Project, seat: str, task_id: str, kind: str, payload: Optional[dict[str, Any]] = None) -> None:
-    """Record the agent's signal for the launcher in the seat state. Q&A signals carry ``turn`` in ``payload``
-    (questions T§22.5), so the launcher drops a signal of an older turn."""
-    def write(state: SeatState) -> None:
-        state.signal = {"task_id": task_id, "kind": kind, "payload": payload or {}}
-        _set_activity(state, task_id, (payload or {}).get("turn"), time.time())
-    update_state(project.paths, seat, write)
-    turn = {"turn": payload["turn"]} if payload and payload.get("turn") else {}
-    project.log("signal", seat=seat, task=task_id, kind=kind, **turn)
-
-
-def require_clean(worktree: Union[str, Path]) -> None:
-    dirty = worktrees.dirty_files(worktree)
-    if dirty:
-        raise KankanError(Status.NEEDS_ACTION, "the worktree is not clean: commit or remove these files: "
-                          + ", ".join(dirty), {"files": dirty})
-
-
-def _converge_quietly(ctx: AgentContext) -> None:
+def _implementer_type(project: Project, card: Card, record: Record) -> Optional[str]:
+    """The implementer label's type (workflow T§8.1): the card's label naming an agent type, else the record's."""
     try:
-        cards.converge(ctx.project, ctx.lease)
-    except KankanError as err:
-        ctx.project.log("converge_failed", error=err.message)
+        adapters = boardsettings.adapters_for(project)
+        names = {label.id: label.name for label in project.board.snapshot(max_age(60)).labels.values()}
+    except KankanError:
+        return record.implementer_type
+    found = []
+    for label_id in card.label_ids:
+        name = names.get(label_id, "")
+        try:
+            parse_type(name, adapters)
+            found.append(name)
+        except KankanError:
+            continue
+    return found[0] if len(found) == 1 else record.implementer_type
 
 
-def done(ctx: AgentContext) -> dict[str, Any]:
-    refuse_qa(ctx, "done")
-    current = ctx.task
-    if current["kind"] == "review":
-        from kankan import integrate
-        return integrate.done_review(ctx)
-    if current["kind"] != "impl":
-        raise KankanError(Status.NEEDS_ACTION, "this task is not closed with `done`; follow the task instructions")
-    value = _card_ref(ctx)
-    meta = value.meta if value else {}
-    parked_by_removal = meta.get("phase") == Phase.PARKED.value and meta.get("cause") == "seat_removed"
-    if (meta.get("phase") == Phase.IMPLEMENTED.value or parked_by_removal) and meta.get("implementer") == ctx.seat:
-        if worktrees.current_branch(ctx.worktree) == meta.get("branch"):
-            worktrees.detach(ctx.worktree)
-        _converge_quietly(ctx)
-        signal(ctx, "done")
-        return {"card": current["card"], "phase": meta["phase"], "branch": meta.get("branch")}
-    value = _own_ref(ctx, (Phase.IMPL.value,))
-    branch = value.meta["branch"]
-    require_clean(ctx.worktree)
-    main = ctx.project.cfg.integration_branch
-    if worktrees.commits_ahead(ctx.project.paths.repo, branch, main) < 1:
-        raise KankanError(Status.NEEDS_ACTION, f"branch {branch} has no commit beyond {main}: commit your work first")
-    if worktrees.current_branch(ctx.worktree) == branch:
-        worktrees.detach(ctx.worktree)
-    card = _trello_card(ctx)
-    with project_lock(ctx.project.paths):  # seat T§27.3: the destination from the configuration of this moment
-        phase, target, cause = implemented_destination(ctx.project.reload_config(), ctx.seat)
-        new = CardMeta.from_dict(value.meta).evolve(phase=phase, owner=None, session=None, cause=cause,
-                                                    target_list=target)
-        text = messages.IMPLEMENTED if phase == Phase.IMPLEMENTED.value else messages.IMPLEMENTED_NO_REVIEWER
-        transition(ctx.project, ctx.lease, card, value, new, text.format(seat=ctx.seat, branch=branch))
-    signal(ctx, "done")
-    return {"card": current["card"], "phase": phase, "branch": branch}
+def _instructions(phase: str, kind: str, branch: Optional[str], base: str, repo: Path) -> str:
+    key = "question" if kind == "question" else ("hold_wip" if kind == "hold_wip" else phase)
+    text = messages.TASK_INSTRUCTIONS[key]
+    if phase == "integration" and kind != "hold_wip" and (not branch or worktrees.commits_ahead(repo, branch, base) < 1):
+        text = messages.INSTRUCTIONS_NO_COMMIT.format(base=base)
+    return text
 
 
-def _trello_card(ctx: AgentContext) -> Card:
-    card = ctx.project.board.card(ctx.task["card"], LIVE)
-    if card is None:
-        from kankan.trello import Card
-        card = Card(id=ctx.task["card"], short=ctx.task.get("short", ""), board_id="", name="", desc="", url="",
-                    list_id="", pos=0, label_ids=[], attachments=[], closed=True, last_activity="")
-    return card
-
-
-def block(ctx: AgentContext, reason: str) -> dict[str, Any]:
-    from kankan import integrate
-    return integrate.block(ctx, reason)
-
-
-def _yield_meta(project: Project, value: RefValue, cause: str = "yield", current_list: Optional[str] = None) -> CardMeta:
-    meta = CardMeta.from_dict(value.meta)
-    if cause != "yield":
-        return meta.evolve(phase=Phase.PARKED.value, owner=None, session=None, cause=cause, target_list=current_list)
-    if value.meta.get("phase") == Phase.REVIEW.value:
-        phase, target, implemented_cause = implemented_destination(project.reload_config(), meta.implementer)
-        return meta.evolve(phase=phase, owner=None, session=None, cause=implemented_cause, target_list=target)
-    return meta.evolve(phase=Phase.PARKED.value, owner=None, session=None, cause="yield",
-                       target_list=project.cfg.backlog)
-
-
-def kankan_yield(project: Project, lease: Lease, card: Optional[Card], value: RefValue, cause: str = "yield") -> str:
-    """Give the card back (§10.3): impl → Backlog top, review → implementer's Implemented.
-
-    With a user-move cause (§14.6) the ref is parked where the user put the card, without a move.
-    """
-    worktree = project.paths.seat_worktree(lease.seat)
-    require_clean(worktree)
-    if worktrees.current_branch(worktree) is not None:
-        worktrees.detach(worktree)
-    current = card.list_id if (card is not None and not card.closed) else None
-    if card is None:
-        from kankan.trello import Card
-        card = Card(id=value.meta["card"], short=value.meta.get("short", ""), board_id="", name="", desc="", url="",
-                    list_id="", pos=0, label_ids=[], attachments=[], closed=True, last_activity="")
-    with project_lock(project.paths):  # seat T§27.3: a review goes back to the destination of this moment
-        new = _yield_meta(project, value, cause, current)
-        if value.meta.get("phase") != Phase.REVIEW.value:
-            text = messages.YIELDED
+def task_data(project: Project, state: InstanceState, record: Record, *, instance: Optional[str] = None,
+              still_held: Optional[Callable[[], attachments.Hold]] = None) -> dict[str, Any]:
+    """The fields of ``kankan task`` (skills technical §6) for the task of ``state`` on the card of ``record``; the
+    attachments are downloaded (outside the project lock) while ``still_held`` says the card is the instance's. The
+    key ``_policy`` is the verification policy, for ``policy_seen``."""
+    current = state.task or {}
+    cfg = project.cfg
+    card = project.board.card(record.card, LIVE)
+    if card is None or card.closed:
+        raise KankanError(Status.INELIGIBLE, messages.AGENT_CARD_LEFT.format(
+            short=record.short, list=LIST_NAMES.get(record.stage, record.stage)))
+    settings = project.settings
+    phase = str(current.get("phase") or record.stage)
+    worktree = Path(str(current.get("worktree") or (project.paths.worktree_root / (instance or ""))))
+    is_question = record.kind == "question"
+    kind = "hold_wip" if state.suspend_requested and not is_question else record.kind
+    integration_branch = record.integration_branch or current.get("integration_branch") or cfg.integration_branch
+    branch = None if is_question else record.branch
+    from kankan import integrate  # integrate imports this module
+    options = {item: checklists.option(card, item, settings) for item in checklists.WORKFLOW_ITEMS}
+    doc_globs = list(settings.get("doc_globs"))
+    found_policy = integrate.card_policy(project, card, branch, integration_branch)
+    workflow: dict[str, Any] = {
+        "tests": "none" if found_policy == "docs_only" else found_policy,
+        "verify": found_policy == "full" and bool(str(settings.get("test_command") or "").strip()),
+        "teamreview": phase in ("analysis", "impl") and not is_question and not options.get(
+            messages.TEAMREVIEW_SKIP_OPTION.format(phase=messages.PHASE_NAMES[phase]), False),
+    }
+    step: Optional[str] = None
+    progress = analysis.Progress.from_dict(record.analysis)
+    if phase == "analysis":
+        step = progress.step
+        analysis_options = unheld.options(project, card)
+        selected = analysis.selection(progress, analysis_options)
+        workflow["analysis"] = {
+            "selected": selected,
+            "approval_needed": [a for a in selected
+                                if not progress.auto.get(a, analysis_options.get(analysis.AUTO_ITEMS[a], False))]}
+    elif phase == "impl":
+        step = plan_step(record)
+        workflow["revised_plan_approval"] = step is not None and not (record.plan or {}).get("revised_approved") \
+            and not options.get(AUTO_REVISED_PLAN, False)
+    if is_question:
+        desc, instructions, problems = card.desc, None, None
+    else:
+        harnesses, types = cardsections_feedback.targets(project)
+        parsed = cardsections.parse(card.desc, harnesses, types)
+        desc = parsed.spec
+        if parsed.valid:
+            instructions = cardsections.for_instance(parsed, phase, str(current.get("type") or ""))
+            problems = None
         else:
-            text = messages.REVIEW_YIELDED if new.phase == Phase.IMPLEMENTED.value else messages.REVIEW_YIELDED_BACKLOG
-        text = text.format(seat=lease.seat, branch=value.meta.get("branch"))
-        transition(project, lease, card, value, new, text if cause == "yield" else messages.USER_MOVED_YIELD.format(
-            seat=lease.seat, branch=value.meta.get("branch")))
-    return new.phase
+            instructions, problems = None, cardsections.problems_text(parsed.problems)
+    comments_raw = project.board.thread(card.id, LIVE)
+    comments = thread(project, comments_raw)
+    inputs = attachments.for_task(project, card, still_held or (lambda: attachments.Hold.HELD))
+    ilabel = record.integration_branch if record.integration_branch and record.integration_branch != \
+        cfg.integration_branch else None
+    data: dict[str, Any] = {
+        "task_id": current.get("id"), "phase": phase, "kind": kind,
+        **({"step": step} if step is not None else {}),
+        "workflow": workflow,
+        "card_id": card.id, "short": card.short, "title": prefix.plain_title(card.name), "url": card.url,
+        "desc": desc, "card_instructions": instructions, "card_instructions_error": problems,
+        "checklist": [{"checklist": name, "name": item.name.strip(), "ticked": item.state == "complete"}
+                      for name in (checklists.WORKFLOW, checklists.USER_COMMANDS)
+                      for item in checklists.items(card, name)],
+        "files": [{"artifact": artifact, "path": file.get("path"), "commit": file.get("commit"),
+                   "approved": bool(progress.approved.get(artifact))}
+                  for artifact, file in progress.files.items()],
+        "reviews": _reviews(project, card, inputs, comments),
+        "review_cycle": record.review_cycle, "test_failures": record.test_failures,
+        "implementer_type": _implementer_type(project, card, record),
+        "handoff": _handoff(comments_raw, record),
+        "merge_request": ({"source": record.merge_request.get("source"), "commit": record.merge_request.get("commit")}
+                          if record.kind == "merge_request" and record.merge_request else None),
+        "branch": branch, "worktree": str(worktree), "integration_branch": integration_branch,
+        "integration_context": integration_context(project.paths.repo, ilabel, cfg.integration_branch,
+                                                   str(settings.get("spec_dir")), str(settings.get("plan_dir")))
+        if ilabel else None,
+        "dirty_files": worktrees.dirty_files(worktree) if (worktree / ".git").exists() else [],
+        "resumed": bool(current.get("resumed")),
+        "hold": cfg.labels["hold"] in card.label_ids,
+        "doc_globs": doc_globs, "docs_only": found_policy == "docs_only",
+        "attachments": inputs,
+        "comments": comments,
+        "instructions": _instructions(phase, kind, branch, integration_branch, project.paths.repo),
+        "_policy": found_policy,
+    }
+    if is_question:
+        from kankan import qa
+        fresh_inputs = qa.new_flags(project, record.conversation)
+        for entry in comments:
+            entry["new"] = entry["id"] in fresh_inputs.comments
+        for entry in inputs:
+            entry["new"] = entry.get("id") in fresh_inputs.attachments
+        data.update(turn=current.get("turn"), integration=current.get("integration"),
+                    question_label_removed=bool(current.get("question_label_removed")))
+    return data
 
 
-def _qa_yield(ctx: AgentContext) -> dict[str, Any]:
-    """``yield`` in a Q&A task: end the conversation, the card stays in ``Q&A`` (questions F§22.4.2). On a task
-    already marked ``ended`` it only signals; a ref gone or another conversation's otherwise is ``not_owner``."""
-    current = ctx.task
-    payload = {"turn": current["turn"]} if current.get("turn") else None
-    if not current.get("ended"):
-        _own_ref(ctx, QA_PHASES)
-        qa.end(ctx.project, ctx.lease, current)
-    signal(ctx, "yield", payload)
-    return {"card": current["card"], "phase": None}
+def task_text(data: Mapping[str, Any]) -> str:
+    """``kankan task`` without ``--json``: the task as readable text."""
+    lines = [f"Task {data.get('task_id')}: {data.get('phase')} of a {data.get('kind')} card"
+             + (f", step {data['step']}" if data.get("step") else ""),
+             f"Card {data.get('short')}: {data.get('title')} ({data.get('url')})",
+             f"Branch: {data.get('branch') or '-'} (integration branch {data.get('integration_branch')})",
+             f"Worktree: {data.get('worktree')}",
+             f"Workflow: {data.get('workflow')}",
+             f"Next: {data.get('instructions')}", "", "Specification:", str(data.get("desc") or "").rstrip()]
+    if data.get("card_instructions"):
+        lines += ["", "Card instructions:", str(data["card_instructions"])]
+    if data.get("card_instructions_error"):
+        lines += ["", f"Card instructions invalid: {data['card_instructions_error']}"]
+    for entry in data.get("files") or []:
+        lines.append(f"File {entry['artifact']}: {entry['path']} ({'approved' if entry['approved'] else 'pending'})")
+    for entry in data.get("attachments") or []:
+        lines.append(f"Attachment {entry['name']}: {entry.get('path') or entry.get('url') or entry.get('message')} "
+                     f"[{entry['status']}]")
+    for comment in data.get("comments") or []:
+        lines += ["", f"{comment['author']} ({comment['date']}, {comment['role']}):", comment["text"]]
+    return "\n".join(lines)
 
 
-def yield_(ctx: AgentContext) -> dict[str, Any]:
-    """Agent ``yield``: commit WIP first; idempotent after the transition happened."""
-    current = ctx.task
-    if current.get("kind") == "qa":
-        return _qa_yield(ctx)
-    value = _card_ref(ctx)
-    meta = value.meta if value else {}
-    if value is None or not _owns(ctx, value, cards.OWNED_PHASES):
-        if value is not None and meta.get("owner") is None and meta.get("phase") in (Phase.PARKED.value,
-                                                                                     Phase.IMPLEMENTED.value):
-            if worktrees.current_branch(ctx.worktree) is not None and not worktrees.dirty_files(ctx.worktree):
-                worktrees.detach(ctx.worktree)
-            signal(ctx, "yield")
-            return {"card": current["card"], "phase": meta.get("phase")}
-        raise KankanError(Status.INELIGIBLE, messages.NOT_HELD)
-    require_clean(ctx.worktree)
-    state = load_state(ctx.project.paths, ctx.seat)
-    reason = (state.suspend_requested or {}).get("reason") or (state.task or {}).get("suspend_cause")
-    cause = "yield"
-    card = ctx.project.board.card(current["card"], LIVE)
-    if reason == "user_moved" or reason in ("user_deleted", "user_archived"):
-        cause = "user_deleted" if card is None else ("user_archived" if card.closed else "user_moved")
-    phase = kankan_yield(ctx.project, ctx.lease, card, value, cause)
-    signal(ctx, "yield")
-    return {"card": current["card"], "phase": phase}
-
-
-def _qa_turn(ctx: AgentContext, turn: Optional[str]) -> str:
-    """The current turn token of a Q&A task (``turn.json``, else the seat task's); ``needs_action`` when
-    ``turn`` is given and is not it."""
-    current = ctx.task
-    token = (qa.read_turn(ctx.project.paths, current["conversation"]) or {}).get("token") or current.get("turn") or ""
-    if turn is not None and turn != token:
-        raise KankanError(Status.NEEDS_ACTION, messages.QA_STALE_TURN.format(turn=turn),
-                          {"turn": turn, "current": token})
-    return token
-
-
-def _ask_or_fail(ctx: AgentContext, text: str, label_id: str, cause: str, template: str,
-                 turn: Optional[str] = None) -> dict[str, Any]:
-    """``ask`` or ``fail``. In a Q&A task (``fail`` only) the op-id and the signal carry the turn token and the
-    comment cursor stays: the failed turn's inputs are delivered again with the follow-up (questions T§22.5)."""
-    project = ctx.project
-    current = ctx.task
-    if current.get("kind") == "qa":
-        _own_ref(ctx, QA_PHASES)  # before the conversation lock, so an ended conversation's directory stays gone
-        with qa.card_conversation_lock(project, current["card"], current["conversation"], qa.CONVERSATION_LOCK_TIMEOUT):
-            # under the lock no turn starts: the token checked here stays current until the signal is written
-            if not _qa_still_ours(ctx):
-                qa.drop_orphan(project, current["card"], current["conversation"])
-                raise _qa_ended(ctx)
-            qa.check_seat(project, ctx.lease)
-            _qa_card(ctx)  # not_owner comes before needs_action (a stale turn)
-            token = _qa_turn(ctx, turn)
-            return _label_and_comment(ctx, text, label_id, cause, template, token)
-    _own_ref(ctx, _phases(ctx))
-    return _label_and_comment(ctx, text, label_id, cause, template, None)
-
-
-def _label_and_comment(ctx: AgentContext, text: str, label_id: str, cause: str, template: str,
-                       token: Optional[str]) -> dict[str, Any]:
-    from kankan import clock
-    project = ctx.project
-    current = ctx.task
-    in_qa = current.get("kind") == "qa"
-    card_id = current["card"]
-    project.trello.add_label(card_id, label_id)
-    mention = notify.mention(project, card_id)
-    mention = f" {mention}" if mention else ""
-    key = f"{current['id']}\0{token}\0{text}" if in_qa else f"{current['id']}\0{text}"
-    op_id = f"{cause}-" + hashlib.sha1(key.encode()).hexdigest()[:16]
-    comment = project.trello.comment_once(card_id, template.format(seat=ctx.seat, text=text) + mention, op_id)
-
-    def record(state: SeatState) -> None:
-        state.label_causes.setdefault(card_id, {})[label_id] = {"cause": cause, "at": clock.iso(clock.now())}
-        if not in_qa:
-            state.comment_cursor[card_id] = comment.date or comment.id  # a comment point: its date (board reader T§28.3)
-    update_state(project.paths, ctx.seat, record)
-    project.log(cause, seat=ctx.seat, card=card_id)
-    signal(ctx, cause, {"turn": token} if in_qa else None)
-    return {"card": card_id, "comment": comment.id}
-
-
-def ask(ctx: AgentContext, question: str) -> dict[str, Any]:
-    refuse_qa(ctx, "ask")
-    return _ask_or_fail(ctx, question, ctx.project.cfg.label_question, "ask", messages.ASK)
-
-
-def fail(ctx: AgentContext, reason: str, turn: Optional[str] = None) -> dict[str, Any]:
-    """``fail``; in a Q&A task an optional ``turn`` refuses a delayed call of an older turn (``needs_action``)."""
-    return _ask_or_fail(ctx, reason, ctx.project.cfg.label_error, "fail", messages.FAIL, turn)
+__all__ = ["COMMANDS", "AgentContext", "Command", "answer", "changes", "check_code", "check_code_first", "context", "done",
+           "done_form", "fail", "handoff", "integration_context", "make_task", "note", "question", "require", "task", "task_data",
+           "task_text", "thread", "yield_"]

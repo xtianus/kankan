@@ -8,7 +8,7 @@ After=network-online.target
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=%h/coding/%i
-ExecStart=/usr/bin/env kankan up claude=1 codex=1
+ExecStart=/usr/bin/env kankan up
 
 [Install]
 WantedBy=default.target

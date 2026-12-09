@@ -1,32 +1,29 @@
-"""``kankan destroy``: board inventory (destroy spec T§26.3, Board bullet, and T§26.6)."""
+"""``kankan destroy`` of version 0.2: the board inventory (operations F§7 "What is removed and kept", T§7 "On the
+board"), ported from ``tests/test_destroy_board.py``: kankan's eight lists are emptied and kept, none archived."""
 
 import pytest
 
-from kankan import destroy, labels, messages
-from kankan.config import REGISTRY_START, SeatConfig, load_config, save_config, write_registry_block
-from kankan.trello import TrelloClient
+from kankan import messages as trello_messages
+from kankan.config import REGISTRY_START, write_registry_block
 from kankan.errors import KankanError, Status
-from tests.helpers import add_qa_list
+from kankan.trello import TrelloClient
+from kankan import destroy, labels, messages
+from tests.helpers import bind_project
 
-SEAT_STEPS = ("In Progress", "Implemented", "Review")
+LISTS = ("Normalization", "Analysis", "Blocked", "kankan", "Implementation", "Review", "Integration", "Done")
+
+
+@pytest.fixture
+def kproject(git_repo, fake_trello, monkeypatch):
+    return bind_project(git_repo, fake_trello, monkeypatch)
 
 
 def setup_board(project, fake):
-    """A work seat ``claude-1`` with its lists, a Q&A seat (no lists), a ``Q&A`` list, a ``kankan`` settings list
-    and a foreign ``Ideas`` list; returns the list IDs by name."""
-    board_id = project.cfg.board_id
-    ids = {"Q&A": add_qa_list(project, fake)}
-    ids["kankan"] = fake.add_list(board_id, "kankan")["id"]
-    for step in SEAT_STEPS:
-        ids[f"claude-1 · {step}"] = fake.add_list(board_id, f"claude-1 · {step}")["id"]
-    ids["Ideas"] = fake.add_list(board_id, "Ideas")["id"]
-    cfg = load_config(project.paths)
-    ids.update(Backlog=cfg.backlog, Done=cfg.done, Blocked=cfg.blocked)
-    cfg.settings_list = ids["kankan"]
-    cfg.seats["claude-1"] = SeatConfig(type="claude", in_progress=ids["claude-1 · In Progress"],
-                                       implemented=ids["claude-1 · Implemented"], review=ids["claude-1 · Review"])
-    cfg.seats["codex-9"] = SeatConfig(type="codex", role="qa")
-    save_config(project.paths, cfg)
+    """kankan's lists by name, and a foreign ``Ideas`` list."""
+    names = dict(zip(("normalization", "analysis", "blocked", "kankan", "impl", "review", "integration", "done"),
+                     LISTS))
+    ids = {names[key]: list_id for key, list_id in project.cfg.lists.items()}
+    ids["Ideas"] = fake.add_list(project.cfg.board_id, "Ideas")["id"]
     return ids
 
 
@@ -92,33 +89,35 @@ def test_resume_time_strict():
 def test_board_plan_cards_open_and_archived(kproject, fake_trello):
     ids = setup_board(kproject, fake_trello)
     secret_name(kproject, fake_trello)
-    backlog = [fake_trello.add_card(ids["Backlog"], f"b{i}")["id"] for i in range(3)]
+    backlog = [fake_trello.add_card(ids["Analysis"], f"b{i}")["id"] for i in range(3)]
     archived = fake_trello.add_card(ids["Done"], "old")["id"]
     fake_trello.user_archive(archived)
-    review = [fake_trello.add_card(ids["claude-1 · Review"], f"r{i}")["id"] for i in range(2)]
+    review = [fake_trello.add_card(ids["Review"], f"r{i}")["id"] for i in range(2)]
     settings = fake_trello.add_card(ids["kankan"], "Settings")["id"]
     idea = fake_trello.add_card(ids["Ideas"], "idea")["id"]
     plan, reason = plan_of(kproject)
     assert reason is None
     assert {key: sorted(value) for key, value in plan.cards.items() if value} == {
-        ids["Backlog"]: sorted(backlog), ids["Done"]: [archived], ids["claude-1 · Review"]: sorted(review),
+        ids["Analysis"]: sorted(backlog), ids["Done"]: [archived], ids["Review"]: sorted(review),
         ids["kankan"]: [settings]}
     assert all(idea not in value for value in plan.cards.values())
-    assert sorted(plan.seat_lists) == sorted(ids[f"claude-1 · {step}"] for step in SEAT_STEPS)
+    assert plan.seat_lists == []
     assert plan.board_id == kproject.cfg.board_id and plan.short == kproject.cfg.board_short
     assert plan.name == SECRET_NAME and plan.has_block is True
-    assert plan.list_names[ids["Backlog"]] == "Backlog" and plan.list_names[ids["claude-1 · Review"]] == "claude-1 · Review"
-    assert sorted(plan.kept_lists) == sorted((ids[name], name) for name in ("Backlog", "Done", "Blocked", "Q&A", "kankan"))
+    assert plan.list_names[ids["Analysis"]] == "Analysis" and plan.list_names[ids["Review"]] == "Review"
+    assert plan.kept_lists == [(ids[name], name) for name in LISTS]
     assert SECRET_NAME not in repr(plan)  # the board name is never shown
     assert any(path.endswith("/cards/closed") for _, path in fake_trello.requests)
     only_gets(fake_trello)
 
 
-def test_board_plan_closed_seat_list_not_archived_again(kproject, fake_trello):
-    ids = setup_board(kproject, fake_trello)
-    fake_trello.state["lists"][ids["claude-1 · Implemented"]]["closed"] = True
-    plan, _ = plan_of(kproject)
-    assert sorted(plan.seat_lists) == sorted(ids[f"claude-1 · {step}"] for step in ("In Progress", "Review"))
+def test_board_plan_without_normalization(git_repo, fake_trello, monkeypatch):
+    project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False)
+    stray = fake_trello.add_list(project.cfg.board_id, "Normalization")["id"]
+    card = fake_trello.add_card(stray, "the user's")["id"]
+    plan, _ = plan_of(project)
+    assert stray not in plan.cards and all(card not in cards for cards in plan.cards.values())
+    assert [name for _, name in plan.kept_lists] == [name for name in LISTS if name != "Normalization"]
 
 
 def test_board_plan_resume_labels(kproject, fake_trello):
@@ -129,7 +128,7 @@ def test_board_plan_resume_labels(kproject, fake_trello):
     others = [fake_trello.add_label(board_id, name)["id"]
               for name in ("Resume hiring", "Resume 2026-1-2 3:04", "XResume 2026-11-20 10:00")]
     kept = fake_trello.add_label(board_id, "Resume 2026-11-21 09:00")["id"]
-    card = fake_trello.add_card(ids["Backlog"], "waiting")["id"]
+    card = fake_trello.add_card(ids["Analysis"], "waiting")["id"]
     fake_trello.user_label(card, on_target)
     outside = fake_trello.add_card(ids["Ideas"], "idea")["id"]
     fake_trello.user_label(outside, kept)
@@ -143,20 +142,20 @@ def test_board_plan_resume_labels(kproject, fake_trello):
 
 def test_board_plan_duplicate_names(kproject, fake_trello):
     ids = setup_board(kproject, fake_trello)
-    twin = fake_trello.add_list(kproject.cfg.board_id, "Backlog")["id"]
-    ours = fake_trello.add_card(ids["Backlog"], "ours")["id"]
+    twin = fake_trello.add_list(kproject.cfg.board_id, "Analysis")["id"]
+    ours = fake_trello.add_card(ids["Analysis"], "ours")["id"]
     fake_trello.add_card(twin, "theirs")
     plan, _ = plan_of(kproject)
-    assert plan.cards[ids["Backlog"]] == [ours]
+    assert plan.cards[ids["Analysis"]] == [ours]
     assert twin not in plan.cards and twin not in [ident for ident, _ in plan.kept_lists]
 
 
 def test_board_plan_renamed_list(kproject, fake_trello):
     ids = setup_board(kproject, fake_trello)
-    fake_trello.state["lists"][ids["Backlog"]]["name"] = "Todo"
+    fake_trello.state["lists"][ids["Analysis"]]["name"] = "Todo"
     plan, _ = plan_of(kproject)
-    assert (ids["Backlog"], "Todo") in plan.kept_lists
-    assert plan.list_names[ids["Backlog"]] == "Todo"
+    assert (ids["Analysis"], "Todo") in plan.kept_lists
+    assert plan.list_names[ids["Analysis"]] == "Todo"
 
 
 # --- Ownership ----------------------------------------------------------------------------------------------
@@ -170,9 +169,9 @@ def test_board_plan_other_clone(kproject, fake_trello):
 def test_board_plan_absent_block_ours(kproject, fake_trello):
     ids = setup_board(kproject, fake_trello)
     set_desc(kproject, fake_trello, "test board")
-    card = fake_trello.add_card(ids["Backlog"], "left")["id"]
+    card = fake_trello.add_card(ids["Analysis"], "left")["id"]
     plan, reason = plan_of(kproject)
-    assert reason is None and plan.has_block is False and plan.cards[ids["Backlog"]] == [card]
+    assert reason is None and plan.has_block is False and plan.cards[ids["Analysis"]] == [card]
 
 
 def test_board_plan_malformed_block(kproject, fake_trello):
@@ -241,7 +240,7 @@ def test_full_page_of_archived_cards_refuses(kproject, fake_trello, monkeypatch)
     with pytest.raises(KankanError) as err:
         plan_of(kproject)
     assert err.value.status == Status.NEEDS_ACTION
-    assert err.value.message == messages.TOO_MANY_ARCHIVED_CARDS.format(limit=3)
+    assert err.value.message == trello_messages.TOO_MANY_ARCHIVED_CARDS.format(limit=3)
     only_gets(fake_trello)
 
 
@@ -343,10 +342,10 @@ def test_nested_read_incomplete(kproject, fake_trello, monkeypatch, drop):
 
 
 def test_card_moved_and_archived_between_reads(kproject, fake_trello, monkeypatch):
-    """Open in ``Backlog`` for the nested read, archived in ``Ideas`` for the archived read: no side wins."""
+    """Open in ``Analysis`` for the nested read, archived in ``Ideas`` for the archived read: no side wins."""
     ids = setup_board(kproject, fake_trello)
     label = fake_trello.add_label(kproject.cfg.board_id, "Resume 2026-11-21 09:00")["id"]
-    card = fake_trello.add_card(ids["Backlog"], "moving")["id"]
+    card = fake_trello.add_card(ids["Analysis"], "moving")["id"]
     original = fake_trello.route
 
     def route(method, path, params):
@@ -414,10 +413,10 @@ def test_label_rows_identical_duplicates_collapse(kproject, fake_trello, monkeyp
 
 def test_list_rows_same_id_different_state(kproject, fake_trello, monkeypatch):
     ids = setup_board(kproject, fake_trello)
-    review = ids["claude-1 · Review"]
+    review = ids["Review"]
 
     def edit(method, path, params, payload):
         if is_nested_read(path, params):
-            payload["lists"].append({"id": review, "name": "claude-1 · Review", "closed": True, "pos": 1})
+            payload["lists"].append({"id": review, "name": "Review", "closed": True, "pos": 1})
     edit_route(fake_trello, monkeypatch, edit)
     assert_needs_action(kproject, messages.DESTROY_BOARD_INCOMPLETE)

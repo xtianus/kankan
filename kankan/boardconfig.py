@@ -1,4 +1,12 @@
-"""Pure board-settings evaluator and read-only effective-value lookup."""
+"""Pure judgement of the phase setting cards and the other cards of the ``kankan`` list (agents technical §3.1–§3.3,
+workflow technical §4.4), the version 0.2 copy of ``kankan.boardconfig``: it evaluates immutable Trello reads without
+I/O or local time and returns the new state with the feedback to post.
+
+A setting card has one checklist per harness: a phase card one per harness configured for the phase, ``Team Review
+Agents`` one per harness with an adapter. The items are agent type names. The **value in force** of a card is, per
+harness, the type of its last valid judgement (``None`` on ``Team Review Agents``: not a teammate); a harness without
+one uses its seed (agents T§3.5)."""
+
 from __future__ import annotations
 
 import copy
@@ -9,49 +17,63 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Optional, Union, cast
+from typing import Any, Mapping, Optional
 
-from kankan import messages
-from kankan.adapters import ROLES, WORK_ROLES, Adapter, ModelEffort, adapter_types, combinations, load_adapter
+from kankan import clock
 from kankan.trello import Card, SettingsRead
+from kankan import messages
 
-if TYPE_CHECKING:
-    from kankan.config import Paths
+PHASES: tuple[str, ...] = ("analysis", "impl", "review", "integration")
+TEAMREVIEW = "teamreview"
+KEYS: tuple[str, ...] = PHASES + (TEAMREVIEW,)
+TITLES = {"analysis": "Analysis Agents", "impl": "Implementation Agents", "review": "Review Agents",
+          "integration": "Integration Agents", TEAMREVIEW: "Team Review Agents"}
+BY_TITLE = {title: key for key, title in TITLES.items()}
+# workflow T§4.4: the cards kankan maintains at the top of the list, recognized by name, never settings
+INSTRUCTIONS_TITLE = "Instructions"
+ALERTS_TITLE = "Alerts"
+LOGIN_TITLE = "Login"
+RESERVED = {ALERTS_TITLE: "alerts", INSTRUCTIONS_TITLE: "instructions", LOGIN_TITLE: "login"}
+CONTROL_PREFIX = "Integration "  # control cards `Integration <branch>` of the branches kankan owns (workflow T§15.6)
+SETTLE_SECONDS = 10  # a card is judged only when its last activity is at least this old (agents F§4.3)
 
-SettingValue = Union[str, int, dict[str, ModelEffort]]
+Values = dict[str, Optional[str]]  # harness -> type name; None on `Team Review Agents`: not a teammate
 
 
-@dataclass
-class SettingSpec:
-    kind: str
-    help: str = ''
-    default: object = None
-    allowed: list[Any] = field(default_factory=list)
-    minimum: Optional[int] = None
-    maximum: Optional[int] = None
-    adapters: dict[str, Adapter] = field(default_factory=dict)
-    title: str = ''  # the setting card's name on the board; the key when empty
+@dataclass(frozen=True)
+class CardSpec:
+    """What a setting card must hold. ``harnesses`` maps each harness that needs a checklist to the type names its
+    adapter offers, in checklist order; ``optional`` (``Team Review Agents``) allows a checklist without a tick;
+    ``retiring`` are harnesses removed from the phase whose checklist stays until their holders finish (agents T§3.5):
+    it is neither required nor judged. ``seeds`` is what a harness uses before the card was ever valid."""
+    key: str
+    harnesses: Mapping[str, tuple[str, ...]]
+    seeds: Mapping[str, Optional[str]]
+    optional: bool = False
+    retiring: tuple[str, ...] = ()
+
+    @property
+    def title(self) -> str:
+        return TITLES[self.key]
 
 
 @dataclass
 class SettingsAction:
+    """Feedback to post on a card, by the feedback journal (``boardsettings.drain_actions``). ``id`` is the comment's
+    op-id for ``comment`` actions."""
     id: str
-    kind: str
+    kind: str  # comment, add_error, remove_error, prune
     card_id: str
     revision: int
-    text: str = ''
-
-
-@dataclass(frozen=True)
-class CheckRequest:
-    role: str
-    agent_type: str
-    pair: ModelEffort
-    revision: int
+    text: str = ""
 
 
 @dataclass
 class SettingsState:
+    """``board-settings.json``. ``settings``: per key, the judged card (``card_id``, ``fingerprint``, ``revision``,
+    ``invalid``) and the value in force (``value``). ``cards``: per card, its judgement (``key``, ``structural``
+    problems, ``probes``: rejected model checks per harness, ``invalid``) and who set its ``Error``. ``retiring``: per
+    phase, the harnesses whose checklist is deleted once no holder of theirs remains."""
     settings: dict[str, Any] = field(default_factory=dict)
     cards: dict[str, Any] = field(default_factory=dict)
     pending: list[dict[str, Any]] = field(default_factory=list)
@@ -60,6 +82,7 @@ class SettingsState:
     construction: dict[str, dict[str, Any]] = field(default_factory=dict)
     list_available: bool = True
     members_done: list[str] = field(default_factory=list)  # notifications T§3: kankan-list cards handled
+    retiring: dict[str, list[str]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -67,356 +90,282 @@ class SettingsState:
     @classmethod
     def from_dict(cls, value: Any) -> SettingsState:
         if not isinstance(value, dict):
-            raise ValueError('settings state must be an object')
+            raise ValueError("settings state must be an object")
         state = cls(**{k: v for k, v in value.items() if k in {f.name for f in dataclasses.fields(cls)}})
-        if not all(isinstance(getattr(state, key), dict) for key in ('settings', 'cards', 'construction')) or not isinstance(state.pending, list):
-            raise ValueError('invalid settings state')
-        if not all(isinstance(entry, dict) for entry in state.settings.values()) or not all(isinstance(entry, dict) for entry in state.cards.values()):
-            raise ValueError('invalid settings records')
+        for name in ("settings", "cards", "construction", "retiring"):
+            if not isinstance(getattr(state, name), dict):
+                raise ValueError(f"invalid {name}")
+        if not isinstance(state.pending, list) or not isinstance(state.members_done, list):
+            raise ValueError("invalid settings state")
         for key, record in state.settings.items():
-            value = record.get('value')
-            if key in ROLES and value is not None and not isinstance(value, dict):
-                raise ValueError('role values must be model/effort maps')
-            if isinstance(value, dict):
-                for name, pair in value.items():
-                    if not isinstance(name, str) or not isinstance(pair, dict) or set(pair) != {'model', 'effort'} or not all(isinstance(v, str) and v.strip() and not any(c in v for c in '\r\n\x00') for v in pair.values()):
-                        raise ValueError('invalid saved model/effort')
-            elif value is not None and (isinstance(value, bool) or not isinstance(value, (str, int))):
-                raise ValueError('invalid saved value')
-            if 'revision' in record and (type(record['revision']) is not int or record['revision'] < 0):
-                raise ValueError('invalid revision')
+            if not isinstance(record, dict):
+                raise ValueError("invalid settings record")
+            value = record.get("value", {})
+            if not isinstance(value, dict) or not all(
+                    isinstance(h, str) and (t is None or isinstance(t, str)) for h, t in value.items()):
+                raise ValueError("invalid value in force")
+            if "revision" in record and (type(record["revision"]) is not int or record["revision"] < 0):
+                raise ValueError("invalid revision")
         for record in state.cards.values():
-            if not isinstance(record.get('probes', {}), dict) or not isinstance(record.get('structural', []), list):
-                raise ValueError('invalid card error causes')
-            for probe in record.get('probes', {}).values():
-                if not isinstance(probe, dict) or not isinstance(probe.get('pair'), dict) or set(probe['pair']) != {'model', 'effort'} or not all(isinstance(v, str) for v in probe['pair'].values()) or not isinstance(probe.get('version'), str) or not isinstance(probe.get('message'), str):
-                    raise ValueError('invalid probe cause')
+            if not isinstance(record, dict) or not isinstance(record.get("probes", {}), dict) \
+                    or not isinstance(record.get("structural", []), list):
+                raise ValueError("invalid card record")
+        for harnesses in state.retiring.values():
+            if not isinstance(harnesses, list) or not all(isinstance(h, str) for h in harnesses):
+                raise ValueError("invalid retiring harnesses")
         for intent in state.construction.values():
-            if not isinstance(intent, dict) or (intent.get('card_id') is not None and not isinstance(intent['card_id'], str)) or type(intent.get('creating', False)) is not bool:
-                raise ValueError('invalid construction intent')
+            if not isinstance(intent, dict) or (intent.get("card_id") is not None and not isinstance(intent["card_id"], str)):
+                raise ValueError("invalid construction intent")
         for action in state.pending:
-            if not isinstance(action, dict) or not all(isinstance(action.get(k), str) for k in ('id', 'card_id', 'kind')) or type(action.get('revision')) is not int:
-                raise ValueError('invalid pending action')
-        if state.last_fast_read is not None and (type(state.last_fast_read) not in (int, float) or not math.isfinite(state.last_fast_read)):
-            raise ValueError('invalid poll reservation')
+            if not isinstance(action, dict) or not all(isinstance(action.get(k), str) for k in ("id", "card_id", "kind")) \
+                    or type(action.get("revision")) is not int:
+                raise ValueError("invalid pending action")
+        if state.last_fast_read is not None and (type(state.last_fast_read) not in (int, float)
+                                                 or not math.isfinite(state.last_fast_read)):
+            raise ValueError("invalid poll reservation")
         if state.last_date is not None and activity(state.last_date) is None:
-            raise ValueError('invalid response date')
+            raise ValueError("invalid response date")
         return state
 
 
 @dataclass
 class Evaluation:
-    values: dict[str, SettingValue]
+    values: dict[str, Values]
     state: SettingsState
     actions: list[SettingsAction]
-    checks: list[CheckRequest]
-
-
-# board settings T§21.2: the reserved help card of the ``kankan`` list and its pseudo-key
-from kankan.cardsections import INSTRUCTIONS_TITLE  # noqa: E402
-INSTRUCTIONS_KEY = "instructions"
-LOGIN_TITLE = "Login"  # agentlogin F§9: the `Login` card is reserved, never a setting
-LOGIN_KEY = "login"
-ALERTS_TITLE = "Alerts"  # alerts T§30.4: the `Alerts` card is reserved, never a setting
-ALERTS_KEY = "alerts"
-RESERVED = {INSTRUCTIONS_TITLE: INSTRUCTIONS_KEY, LOGIN_TITLE: LOGIN_KEY, ALERTS_TITLE: ALERTS_KEY}
-
-
-def roles(paths: Paths) -> tuple[str, ...]:
-    """The active roles (seeds, preflight, setting cards created, probes): ``questions`` only while a ``qa`` seat is
-    registered in the project configuration. The evaluation uses ``ROLES``, so removing the Q&A seat never turns
-    the ``questions`` card into an unknown setting. An unreadable configuration counts as no ``qa`` seat, and is
-    logged."""
-    from kankan.config import load_config
-    from kankan.errors import KankanError
-    try:
-        qa = load_config(paths).qa_seat() is not None
-    except (KankanError, OSError, ValueError, AttributeError) as err:
-        from kankan import auditlog
-        try:
-            auditlog.append(paths, 'roles_config_unreadable', error=str(getattr(err, 'message', err)))
-        except OSError:
-            pass
-        qa = False
-    return ROLES if qa else WORK_ROLES
-
-
-ROLE_TITLES = {'implementation': 'Implementation Agents', 'review': 'Review Agents', 'questions': 'Q&A Agents'}
-
-
-def schema(adapters: dict[str, Adapter], roles: tuple[str, ...]) -> dict[str, SettingSpec]:
-    return {role: SettingSpec('checklist', help=messages.SETTINGS_HELP, adapters=adapters, title=ROLE_TITLES[role])
-            for role in roles}
-
-
-def title(key: str, spec: Optional[SettingSpec] = None) -> str:
-    """The name of the setting card for ``key`` (boardsettings T§21.3)."""
-    return (spec.title if spec is not None else '') or ROLE_TITLES.get(key, key)
 
 
 def fingerprint(value: Any) -> str:
-    return hashlib.sha256(json.dumps(value, ensure_ascii=False, default=str, separators=(',', ':')).encode()).hexdigest()[:24]
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, default=str, separators=(",", ":")).encode()).hexdigest()[:24]
+
+
+def name_hash(name: str) -> str:
+    """The name hash of workflow T§4.4's op-ids."""
+    return hashlib.sha1(name.encode()).hexdigest()[:8]
 
 
 def activity(value: Any) -> Optional[datetime]:
     try:
-        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
         return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
     except (ValueError, TypeError, AttributeError, OverflowError):
         return None
 
 
-def encode(value: Any) -> Any:
-    if isinstance(value, ModelEffort):
-        return value.to_dict()
-    if isinstance(value, dict):
-        return {k: encode(v) for k, v in value.items()}
-    return value
-
-
-def display(value: Any) -> str:
-    if isinstance(value, dict):
-        return ', '.join(f'{agent_type} {pair.model}/{pair.effort}' for agent_type, pair in value.items())
-    return str(value)
-
-
-def _values(state: SettingsState, specs: dict[str, SettingSpec]) -> dict[str, Any]:
-    values: dict[str, Any] = {}
-    for key, spec in specs.items():
-        stored = state.settings.get(key, {}).get('value')
-        if spec.kind == 'description':
-            values[key] = spec.default if stored is None else stored
-        else:
-            # A newly added adapter uses its seed without rewriting already recorded values.
-            values[key] = {name: ModelEffort(**value) for name, value in (stored or {}).items()}
-            for name, adapter in spec.adapters.items():
-                if name not in values[key] and key in adapter.seed:
-                    values[key][name] = ModelEffort(**adapter.seed[key])
-    return values
-
-
-def _inputs(card: Card, kind: Optional[str] = None) -> list[Any]:
-    return [card.id, card.name, card.desc if kind != 'checklist' else '', [[c.name, c.pos, [[i.name, i.state, i.pos] for i in sorted(c.items, key=lambda i: i.pos)]]
-                                          for c in sorted(card.checklists, key=lambda c: c.pos)]]
-
-
-def _schema(spec: SettingSpec) -> list[Any]:
-    return [spec.kind, spec.default, spec.allowed, spec.minimum, spec.maximum,
-            [[name, [pair.name for pair in combinations(adapter)]] for name, adapter in spec.adapters.items()]]
-
-
 def item_name(value: str) -> str:
-    return re.sub(r'\s+', '', value)
+    return re.sub(r"\s+", "", value)
 
 
-def _validate(card: Card, spec: SettingSpec) -> tuple[Any, list[str], bool]:
-    if spec.kind == 'description':
-        text = card.desc.strip()
-        if not text:
-            return spec.default, [], True
-        if spec.allowed:
-            for allowed in spec.allowed:
-                if str(allowed).casefold() == text.casefold():
-                    return allowed, [], False
-            return None, [f'`{text}` is not valid (allowed: {", ".join(map(str, spec.allowed))})'], False
-        try:
-            value = int(text)
-            if spec.minimum is not None and value < spec.minimum or spec.maximum is not None and value > spec.maximum:
-                raise ValueError
-            return value, [], False
-        except ValueError:
-            return None, [f'`{text}` is not a valid bounded integer'], False
+def display(values: Mapping[str, Optional[str]]) -> str:
+    """The value of a card as comments quote it: ```claude-opus55-medium```, ```codex-gpt61sol-high```."""
+    shown = [f"`{name}`" for name in values.values() if name]
+    return ", ".join(shown) or messages.SETTINGS_NONE
+
+
+def in_force(state: SettingsState, spec: CardSpec) -> Values:
+    """The value in force of each harness of ``spec``: the card's last valid value, otherwise the seed."""
+    stored = state.settings.get(spec.key, {}).get("value", {})
+    return {harness: stored[harness] if harness in stored else spec.seeds.get(harness) for harness in spec.harnesses}
+
+
+def _inputs(card: Card) -> list[Any]:
+    return [card.id, card.name, [[c.name, c.pos, [[i.name, i.state, i.pos] for i in sorted(c.items, key=lambda i: i.pos)]]
+                                 for c in sorted(card.checklists, key=lambda c: c.pos)]]
+
+
+def _schema(spec: CardSpec) -> list[Any]:
+    return [spec.optional, sorted(spec.retiring), [[name, list(types)] for name, types in sorted(spec.harnesses.items())]]
+
+
+def _validate(card: Card, spec: CardSpec) -> tuple[Values, list[str]]:
+    """Agents F§4.2: the chosen type per harness, or the problems."""
     problems: list[str] = []
-    chosen: dict[str, ModelEffort] = {}
+    chosen: Values = {}
     groups: dict[str, list[Any]] = {}
     for checklist in card.checklists:
         groups.setdefault(checklist.name, []).append(checklist)
     for name in groups:
-        if name not in spec.adapters:
-            problems.append(f'unknown checklist `{name}`')
-    for name, adapter in spec.adapters.items():
-        matches = groups.get(name, [])
+        if name not in spec.harnesses and name not in spec.retiring:
+            problems.append(messages.SETTINGS_UNKNOWN_CHECKLIST.format(name=name))
+    for harness, offered in spec.harnesses.items():
+        matches = groups.get(harness, [])
         if len(matches) != 1:
-            problems.append(f'{name}: {"missing" if not matches else "duplicate"} checklist')
+            template = messages.SETTINGS_MISSING_CHECKLIST if not matches else messages.SETTINGS_DUPLICATE_CHECKLIST
+            problems.append(template.format(harness=harness))
             continue
-        selected = [item for item in matches[0].items if item.state == 'complete']
-        if len(selected) != 1:
-            problems.append(f'{name}: {"no models ticked" if not selected else "two or more models ticked"}')
-            continue
-        allowed = {item_name(pair.name): pair for pair in combinations(adapter)}
-        pair = allowed.get(item_name(selected[0].name))
-        if pair is None:
-            problems.append(f'{name}: unknown ticked combination `{selected[0].name}`')
+        ticked = [item for item in matches[0].items if item.state == "complete"]
+        if len(ticked) > 1:
+            problems.append(messages.SETTINGS_TWO_TICKS.format(harness=harness))
+        elif not ticked:
+            if spec.optional:
+                chosen[harness] = None
+            else:
+                problems.append(messages.SETTINGS_NO_TICK.format(harness=harness))
+        elif item_name(ticked[0].name) not in offered:
+            problems.append(messages.SETTINGS_NOT_OFFERED.format(harness=harness, item=ticked[0].name.strip()))
         else:
-            chosen[name] = pair
-    return chosen, problems, False
+            chosen[harness] = item_name(ticked[0].name)
+    return chosen, problems
 
 
-def evaluate(cards: SettingsRead, state: SettingsState, schema: dict[str, SettingSpec]) -> Evaluation:
-    """Evaluate only settled edits; no I/O or local clock is consulted."""
+def applied_text(old: Mapping[str, Optional[str]], new: Mapping[str, Optional[str]]) -> Optional[str]:
+    """``applied: `<old>` → `<new>`, from the next task`` for the harnesses whose value changed, or None."""
+    changes = [messages.SETTINGS_CHANGE.format(old=display({h: old.get(h)}), new=display({h: new[h]}))
+               for h in new if old.get(h) != new[h]]
+    return messages.SETTINGS_APPLIED.format(changes=", ".join(changes)) if changes else None
+
+
+def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardSpec],
+             owned_branches: frozenset[str] = frozenset()) -> Evaluation:
+    """Judge the settled cards of the ``kankan`` list (agents T§3.2, workflow T§4.4); no I/O or local clock.
+    ``owned_branches`` are the integration branches with an ownership ref: their `Integration <branch>` control cards
+    are reserved."""
     state = copy.deepcopy(state)
-    actions: list[Any]
-    values, actions = _values(state, schema), []
+    actions: list[SettingsAction] = []
 
     def result() -> Evaluation:
-        checks = [CheckRequest(key, name, pair, state.settings.get(key, {}).get('revision', 0))
-                  for key, value in values.items() if isinstance(value, dict) for name, pair in value.items() if name in schema[key].adapters]
-        return Evaluation(values, state, actions, checks)
+        return Evaluation({key: in_force(state, spec) for key, spec in specs.items()}, state, actions)
 
-    date = cards.response_date
-    state.list_available = cards.list_available
-    if not cards.list_available or date is None or date.tzinfo is None:
+    date = read.response_date
+    state.list_available = read.list_available
+    if not read.list_available or date is None or date.tzinfo is None:
         return result()
     previous = activity(state.last_date) if state.last_date else None
     if previous and date < previous:
         return result()
     state.last_date = date.isoformat()
-    # Setting cards are grouped by key (found through their title); any other card by its name, in ``unknown``.
-    keys = {title(key, spec): key for key, spec in schema.items()}
-    groups: dict[Any, Any]
-    unknown: dict[Any, Any]
-    groups, unknown, unsettled, unsettled_names = {}, {}, set(), set()
-    help_cards = []
-    reserved: dict[str, list[Any]] = {reserved_key: [] for reserved_key in RESERVED.values()}
-    for card in cards.cards:
-        if card.closed:
+    groups: dict[str, list[Card]] = {}
+    unknown: dict[str, list[Card]] = {}
+    reserved: dict[str, list[Card]] = {title: [] for title in RESERVED}
+    unsettled: set[str] = set()
+    unsettled_names: set[str] = set()
+    controls = {CONTROL_PREFIX + branch for branch in owned_branches}
+    for card in read.cards:
+        if card.closed or card.name in controls:
             continue
-        if card.name in RESERVED:  # board settings T§21.2, alerts T§30.4: reserved cards are never settings
-            reserved[RESERVED[card.name]].append(card)
-            timestamp = activity(card.last_activity)
-            if timestamp is None or (date-timestamp).total_seconds() < 10:
+        timestamp = activity(card.last_activity)
+        fresh = timestamp is None or (date - timestamp).total_seconds() < SETTLE_SECONDS
+        if card.name in RESERVED:
+            reserved[card.name].append(card)
+            if fresh:
                 unsettled_names.add(card.name)
             continue
-        key = keys.get(card.name)
+        key = BY_TITLE.get(card.name)
+        if key is not None and key not in specs:
+            key = None
         (groups if key else unknown).setdefault(key or card.name, []).append(card)
-        timestamp = activity(card.last_activity)
-        if timestamp is None or (date-timestamp).total_seconds() < 10 or card.id in state.construction or \
-                (key and key in state.construction):
+        building = any(intent.get("card_id") == card.id for intent in state.construction.values())
+        if fresh or building or (key and key in state.construction):
             if key:
                 unsettled.add(key)
             else:
                 unsettled_names.add(card.name)
-            old_key = state.cards.get(card.id, {}).get('key')
+            old_key = state.cards.get(card.id, {}).get("key")
             if old_key:
                 unsettled.add(old_key)
 
-    def action(kind: str, card_id: str, record: dict[str, Any], text: str = '') -> None:
-        revision = record.get('revision', 0)
-        ident = fingerprint([card_id, record.get('fingerprint'), revision, kind, text])
-        entry = SettingsAction(ident, kind, card_id, revision, text)
-        if not any(p.get('id') == ident for p in state.pending):
+    def action(kind: str, card_id: str, record: dict[str, Any], text: str = "", ident: Optional[str] = None) -> None:
+        revision = record.get("revision", 0)
+        ident = ident or fingerprint([card_id, record.get("fingerprint"), revision, kind, text])
+        if not any(p.get("id") == ident for p in state.pending):
+            entry = SettingsAction(ident, kind, card_id, revision, text)
             state.pending.append(dataclasses.asdict(entry))
             actions.append(entry)
 
     def card_error(card: Card, key: str, problems: list[str], fp: Optional[str], revision: int,
-                   feedback: Optional[str] = None) -> None:
+                   feedback: Optional[str] = None, ident: Optional[str] = None) -> None:
         record = state.cards.setdefault(card.id, {})
-        was_invalid = record.get('invalid', False)
-        old_fp = record.get('fingerprint')
+        was_invalid = record.get("invalid", False)
+        old_fp = record.get("fingerprint")
         record.update(key=key, structural=problems, fingerprint=fp, revision=revision)
-        invalid = bool(problems or record.get('probes'))
-        record['invalid'] = invalid
+        invalid = bool(problems or record.get("probes"))
+        record["invalid"] = invalid
         # Supersede label actions while preserving ordered, deduplicated feedback.
-        state.pending = [a for a in state.pending if a.get('card_id') != card.id or a.get('kind') not in ('add_error', 'remove_error')]
-        if invalid and not record.get('observed_error'):
-            record['owned_error'] = True
-            action('add_error', card.id, record)
-        elif not invalid and record.get('owned_error'):
-            action('remove_error', card.id, record)
+        state.pending = [a for a in state.pending
+                         if a.get("card_id") != card.id or a.get("kind") not in ("add_error", "remove_error")]
+        if invalid:
+            record.setdefault("error_at", clock.iso(clock.now()))  # `reconcile`: an `Error` older than 7 days
+        else:
+            record.pop("error_at", None)
+        if invalid and not record.get("observed_error"):
+            record["owned_error"] = True
+            action("add_error", card.id, record)
+        elif not invalid and record.get("owned_error"):
+            action("remove_error", card.id, record)
         if feedback and (old_fp != fp or was_invalid != invalid):
-            action('comment', card.id, record, feedback)
-        elif problems and old_fp != fp:
-            action('comment', card.id, record, '; '.join(problems))
+            action("comment", card.id, record, feedback, ident)
 
-    for key, spec in schema.items():
+    for key, spec in specs.items():
         if key in unsettled:
             continue
         matches = groups.get(key, [])
         record = state.settings.setdefault(key, {})
-        fp = fingerprint([[_inputs(card, spec.kind) for card in sorted(matches, key=lambda c: c.id)], _schema(spec)])
-        if record.get('fingerprint') == fp:
+        fp = fingerprint([[_inputs(card) for card in sorted(matches, key=lambda c: c.id)], _schema(spec)])
+        if record.get("fingerprint") == fp:
             continue
-        was_invalid = record.get('invalid', False)
-        revision = record.get('revision', 0) + 1
-        old = values[key]
+        was_invalid = record.get("invalid", False)
+        revision = record.get("revision", 0) + 1
+        old = in_force(state, spec)
         record.update(fingerprint=fp, revision=revision, card_id=matches[0].id if len(matches) == 1 else None)
         if not matches:
-            record['invalid'] = False
-            if spec.kind == 'description':
-                values[key] = spec.default
-                record['value'] = spec.default
-                old_id = next((ident for ident, c in state.cards.items() if c.get('key') == key), None)
-                if old != spec.default and old_id:
-                    action('comment', old_id, record, messages.SETTINGS_RESET.format(default=spec.default))
+            record["invalid"] = False  # a missing card keeps its value in force (agents T§3.3)
             continue
-        if len(matches) != 1:
-            record['invalid'] = True
+        if len(matches) > 1:
+            record["invalid"] = True
             for card in matches:
-                card_error(card, key, [messages.SETTINGS_DUPLICATE.format(name=title(key, spec))], fp, revision)
+                card_error(card, key, [spec.title], fp, revision, messages.SETTINGS_DUPLICATE.format(name=spec.title),
+                           f"duplicate-{card.id}-{name_hash(spec.title)}")
             continue
         card = matches[0]
-        new, problems, reset = _validate(card, spec)
-        record['invalid'] = bool(problems)
-        if not problems:
-            values[key] = new
-            record['value'] = encode(new)
-        feedback = None
+        new, problems = _validate(card, spec)
+        record["invalid"] = bool(problems)
         if problems:
-            feedback = messages.SETTINGS_INVALID.format(problem='; '.join(problems), current=display(old))
-        elif old != new:
-            feedback = messages.SETTINGS_RESET.format(default=new) if reset else messages.SETTINGS_APPLIED.format(old=display(old), new=display(new))
-        elif was_invalid:
-            feedback = messages.SETTINGS_FIXED.format(current=display(new))
-        previous_probes = state.cards.get(card.id, {}).get('probes', {})
-        if not problems and isinstance(new, dict):
-            state.cards.setdefault(card.id, {})['probes'] = {name: probe for name, probe in previous_probes.items() if name in new and probe.get('pair') == encode(new[name])}
+            feedback: Optional[str] = messages.SETTINGS_INVALID.format(problem="; ".join(problems), current=display(old))
+        else:
+            value = dict(record.get("value", {}))
+            value.update(new)
+            record["value"] = value
+            feedback = applied_text(old, new)
+            if feedback is None and was_invalid:
+                feedback = messages.SETTINGS_FIXED.format(current=display(new))
+            # A rejected model check belongs to the type it rejected: a new tick clears it.
+            entry = state.cards.setdefault(card.id, {})
+            entry["probes"] = {h: probe for h, probe in entry.get("probes", {}).items()
+                               if new.get(h) is not None and probe.get("type") == new.get(h)}
         card_error(card, key, problems, fp, revision, feedback)
-    for reserved_title, reserved_key in RESERVED.items():
-        help_cards = reserved[reserved_key]
-        if not (help_cards or reserved_key in state.settings) or reserved_title in unsettled_names:
+    for title, cards in reserved.items():
+        reserved_key = RESERVED[title]
+        if not (cards or reserved_key in state.settings) or title in unsettled_names:
             continue
         record = state.settings.setdefault(reserved_key, {})
-        # An empty group is recorded too, so a card renamed away and back is evaluated again.
-        help_fp = fingerprint(sorted(c.id for c in help_cards)) if help_cards else None
-        stale_role = any(state.cards.get(c.id, {}).get('key') != reserved_key for c in help_cards)
-        if not help_cards:
+        # An empty group is recorded too, so a card renamed away and back is judged again.
+        group_fp = fingerprint(sorted(c.id for c in cards)) if cards else None
+        stale = any(state.cards.get(c.id, {}).get("key") != reserved_key for c in cards)
+        if not cards:
             record.update(fingerprint=None, invalid=False)
-        elif record.get('fingerprint') != help_fp or stale_role:
-            revision = record.get('revision', 0) + 1
-            record.update(fingerprint=help_fp, revision=revision, invalid=len(help_cards) > 1)
-            for help_card in help_cards:
-                state.cards.setdefault(help_card.id, {})['probes'] = {}
-                problems = [messages.SETTINGS_DUPLICATE.format(name=reserved_title)] if len(help_cards) > 1 else []
-                card_error(help_card, reserved_key, problems, help_fp, revision)
-    for name, matches in unknown.items():
+        elif record.get("fingerprint") != group_fp or stale:
+            revision = record.get("revision", 0) + 1
+            record.update(fingerprint=group_fp, revision=revision, invalid=len(cards) > 1)
+            for card in cards:
+                state.cards.setdefault(card.id, {})["probes"] = {}
+                problems = [title] if len(cards) > 1 else []
+                card_error(card, reserved_key, problems, group_fp, revision,
+                           messages.SETTINGS_DUPLICATE.format(name=title) if problems else None,
+                           f"duplicate-{card.id}-{name_hash(title)}")
+    for name, cards in unknown.items():
         if name in unsettled_names:
             continue
-        for card in matches:
+        for card in cards:
             record = state.cards.get(card.id, {})
             fp = fingerprint(_inputs(card))
-            card_error(card, name, [messages.SETTINGS_UNKNOWN.format(name=name)], fp,
-                       record.get('revision', 0) + int(record.get('fingerprint') != fp))
-    present = {c.id for c in cards.cards if not c.closed}
+            card_error(card, name, [name], fp, record.get("revision", 0) + int(record.get("fingerprint") != fp),
+                       messages.SETTINGS_UNKNOWN.format(name=name), f"unknown-{card.id}-{name_hash(name)}")
+    present = {c.id for c in read.cards if not c.closed and c.name not in controls}
     for ident, record in state.cards.items():
-        if ident not in present and record.get('key') not in unsettled:
-            record['structural'] = []
-            record['probes'] = {}
-            record['invalid'] = False
-            if record.get('owned_error'):
-                action('remove_error', ident, record)
+        if ident not in present and record.get("key") not in unsettled:
+            record["structural"] = []
+            record["probes"] = {}
+            record["invalid"] = False
+            if record.get("owned_error"):
+                action("remove_error", ident, record)
     return result()
-
-
-def load(paths: Paths) -> SettingsState:
-    from kankan.config import read_json
-    try:
-        return SettingsState.from_dict(read_json(paths.kankan_dir / 'board-settings.json', {}))
-    except (OSError, ValueError, TypeError, KeyError):
-        return SettingsState()
-
-
-def effective(paths: Paths, key: str) -> dict[str, ModelEffort]:
-    """The effective value of the role key: agent type → model/effort."""
-    adapters = {name: load_adapter(paths, name, read_only=True) for name in adapter_types(paths)}
-    # This schema has only checklist roles, which _values decodes into model/effort maps.
-    return cast(dict[str, ModelEffort], _values(load(paths), schema(adapters, ROLES))[key])

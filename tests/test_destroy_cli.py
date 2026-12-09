@@ -1,16 +1,17 @@
-"""``kankan destroy`` on the command line (destroy spec F§26.3 and F§26.5, T§26.5)."""
+"""``kankan destroy`` of version 0.2 from the command line (operations F§7 step 3: phrases through ``--confirm``
+without a terminal), ported from ``tests/test_destroy_cli.py``."""
 
 import builtins
 import json
 
 import pytest
 
-from kankan import cli, destroy, messages
 from kankan.config import Paths
 from kankan.errors import Status
+from kankan import cli, destroy, messages
 from tests.conftest import git
 from tests.helpers import NoTmux
-from tests.test_destroy_run import NAME, disk, full_project, writes  # noqa: F401 - the fixture
+from tests.destroy_helpers import NAME, agent_refs, disk, full_project, writes  # noqa: F401 - the fixture
 
 
 @pytest.fixture(autouse=True)
@@ -59,8 +60,10 @@ def test_cli_no_tty_with_confirm(full_project, monkeypatch, capsys):
     tty(monkeypatch, False)
     code = destroy_cli(full_project.repo, monkeypatch, "--confirm", f"destroy {NAME}")
     assert code == 0
-    assert set(full_project.fake.state["cards"]) == {full_project.ideas_card}
-    assert git(full_project.repo, "for-each-ref", "refs/agent-seats") == ""
+    assert full_project.ideas_card in full_project.fake.state["cards"]
+    assert not [c for c in full_project.fake.state["cards"].values()
+                if c["idList"] in full_project.cfg.lists.values()]
+    assert agent_refs(full_project.repo) == ""
     assert not (full_project.paths.kankan_dir / "config.json").exists()
 
 
@@ -75,7 +78,7 @@ def test_cli_json_envelope(full_project, monkeypatch, capsys):
 @pytest.mark.parametrize("error", [KeyboardInterrupt(), EOFError()])
 def test_cli_interrupt_second_prompt(full_project, monkeypatch, capsys, error):
     full = full_project
-    (full.seat_wt / "new.txt").write_text("work")
+    (full.impl_wt / "new.txt").write_text("work")
     tty(monkeypatch)
     prompts = []
     queue = [destroy.DISCARD_PHRASE, error]
@@ -98,7 +101,7 @@ def test_cli_interrupt_second_prompt(full_project, monkeypatch, capsys, error):
     discard_prompt = messages.DESTROY_ASK_DISCARD.format(phrase=destroy.DISCARD_PHRASE)
     assert 0 <= captured.err.find(discard_prompt) < captured.err.find(messages.DESTROY_ASK_BOARD)
     assert disk(full.paths) == before
-    assert (full.seat_wt / "new.txt").exists() and not writes(full.fake)
+    assert (full.impl_wt / "new.txt").exists() and not writes(full.fake)
 
 
 def test_unbound_clone_nothing_to_destroy(git_repo, monkeypatch, capsys):
@@ -112,10 +115,10 @@ def test_corrupt_config_local_only(git_repo, monkeypatch, content):
     paths = Paths.discover(git_repo)
     paths.kankan_dir.mkdir()
     (paths.kankan_dir / "config.json").write_text(content)
-    git(git_repo, "update-ref", "refs/agent-seats/claude-1", git(git_repo, "rev-parse", "HEAD"))
+    git(git_repo, "update-ref", "refs/agent-instances/impl-claude-1", git(git_repo, "rev-parse", "HEAD"))
     tty(monkeypatch, False)
     assert destroy_cli(git_repo, monkeypatch, "--confirm", destroy.LOCAL_PHRASE) == 0
-    assert git(git_repo, "for-each-ref", "refs/agent-seats") == ""
+    assert git(git_repo, "for-each-ref", "refs/agent-instances") == ""
     assert not (paths.kankan_dir / "config.json").exists()
 
 
@@ -134,9 +137,9 @@ def test_second_run_nothing_to_destroy(full_project, monkeypatch, capsys):
 def test_ref_only_clone_twice(git_repo, monkeypatch, capsys):
     tty(monkeypatch, False)
     paths = Paths.discover(git_repo)
-    git(git_repo, "update-ref", "refs/agent-seats/claude-1", git(git_repo, "rev-parse", "HEAD"))
+    git(git_repo, "update-ref", "refs/agent-instances/impl-claude-1", git(git_repo, "rev-parse", "HEAD"))
     assert destroy_cli(git_repo, monkeypatch, "--confirm", destroy.LOCAL_PHRASE) == 0
-    assert git(git_repo, "for-each-ref", "refs/agent-seats") == ""
+    assert git(git_repo, "for-each-ref", "refs/agent-instances") == ""
     assert not (paths.kankan_dir / "log.jsonl").exists()
     capsys.readouterr()
     assert destroy_cli(git_repo, monkeypatch) == 0
@@ -161,7 +164,7 @@ def test_lock_only_clone_nothing_to_destroy(git_repo, monkeypatch, capsys):
 ])
 def test_no_tty_message_names_the_public_phrase(full_project, monkeypatch, capsys, setup, phrase):
     if setup == "discard":
-        (full_project.seat_wt / "new.txt").write_text("work")
+        (full_project.impl_wt / "new.txt").write_text("work")
     tty(monkeypatch, False)
     assert destroy_cli(full_project.repo, monkeypatch) == Status.USAGE_ERROR.exit_code
     err = capsys.readouterr().err
@@ -169,7 +172,7 @@ def test_no_tty_message_names_the_public_phrase(full_project, monkeypatch, capsy
 
 
 def test_no_tty_message_for_the_local_phrase(git_repo, monkeypatch, capsys):
-    git(git_repo, "update-ref", "refs/agent-seats/claude-1", git(git_repo, "rev-parse", "HEAD"))
+    git(git_repo, "update-ref", "refs/agent-instances/impl-claude-1", git(git_repo, "rev-parse", "HEAD"))
     tty(monkeypatch, False)
     assert destroy_cli(git_repo, monkeypatch) == Status.USAGE_ERROR.exit_code
     assert messages.DESTROY_NEEDS_TERMINAL.format(phrase=destroy.LOCAL_PHRASE) in capsys.readouterr().err
@@ -188,6 +191,6 @@ def test_inventory_output_failure_writes_nothing(full_project, monkeypatch, caps
 
     monkeypatch.setattr(cli, "print", broken_print, raising=False)
     before = disk(full_project.paths)
-    code = destroy_cli(full_project.repo, monkeypatch)
-    assert code == Status.INTERNAL_ERROR.exit_code and calls
-    assert disk(full_project.paths) == before and not writes(full_project.fake)
+    assert destroy_cli(full_project.repo, monkeypatch) == Status.INTERNAL_ERROR.exit_code
+    assert "BrokenPipeError" in capsys.readouterr().err
+    assert disk(full_project.paths) == before

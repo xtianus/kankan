@@ -1,0 +1,246 @@
+"""A launcher's start with a held card and the robustness of the activation (review fixes of task 13): the after-lock
+steps tolerate Trello failures and are retried live and after a restart (agents T§6.4); the implementer label is
+added only by the activation that set ``implementer_type`` (workflow T§8.1); a restarted launcher writes ``starting``
+with its task (derived ``working``, agents T§5.3); a resume finding a dirty worktree on another branch keeps the card
+with `Error` and checks again once the `Error` is removed (workflow T§19.3; the fresh path is the instance block of
+``test_dirty_worktree.py``). In-process with a fake tmux and virtual time."""
+from types import SimpleNamespace
+
+import pytest
+
+from kankan import gitutil
+from kankan.errors import KankanError, Status
+from kankan.refstore import card_ref
+from kankan import activation, boardsettings, instances, instancestate, notify, worktrees
+from kankan import launcher as launcher_mod
+from kankan.cards import Record
+from kankan.config import save_config
+from kankan.launcher import Launcher
+from tests.helpers import bind_project
+from tests.launcher_fakes import FakeTmux, make_launcher, release, run_steps
+
+CLAUDE = "claude-opus55-medium"
+PROMPT = "Run the current kankan task (kankan-implementation skill)."
+
+
+@pytest.fixture
+def project(git_repo, fake_trello, monkeypatch, virtual_time):
+    project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False, ready_settle_seconds=2,
+                              wait_poll_seconds=5, poll_seconds=5, idle_ready_minutes=5)
+    project.cfg.agents = {"phases": {phase: [{"type": CLAUDE, "max": 2}]
+                                     for phase in ("analysis", "impl", "review", "integration")}}
+    save_config(project.paths, project.cfg)
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    return project
+
+
+@pytest.fixture
+def fake(fake_trello):
+    return fake_trello
+
+
+@pytest.fixture
+def made(project):
+    launchers = []
+    yield launchers
+    for launcher in launchers:
+        release(project, launcher)
+
+
+def record_of(project, card_id):
+    value = project.refs.read(card_ref(card_id))
+    return None if value is None else Record.from_blob(value.meta)
+
+
+def reserve(project, card, instance, assignment, **fields):
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", holder=instance, holder_type=CLAUDE,
+                    assignment=assignment, held="assigned", **fields)
+    current = project.refs.read(card_ref(card["id"]))
+    oid = project.refs.write_blob(record.to_dict())
+    if current is None:
+        project.refs.create(card_ref(card["id"]), oid)
+    else:
+        assert project.refs.update(card_ref(card["id"]), oid, current.oid)
+
+
+def activated(project, card, name="impl-claude-1", assignment="a" * 16, **fields):
+    """``card`` activated by ``name``, whose launcher then disappears (its lease released)."""
+    if project.refs.read(f"refs/agent-instances/{name}") is None:
+        instances.create(project, name, CLAUDE)
+    lease = instances.occupy(project, name)
+    reserve(project, card, name, assignment, **fields)
+    done = activation.activate(project, lease, card["id"], assignment)
+    instances.release(project, lease)
+    return done
+
+
+def restarted(project, made, monkeypatch, name="impl-claude-1"):
+    """A launcher started through ``start()`` with a stand-in agent; ``seen["state"]`` is the instance state at the
+    moment the agent is started."""
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    monkeypatch.setattr(launcher_mod.procutil, "set_child_subreaper", lambda: None)
+    launcher = Launcher(project, FakeTmux(), name)
+    seen = {}
+
+    def spawn():
+        seen["state"] = instancestate.load_state(project.paths, name)
+        launcher.agent = SimpleNamespace(poll=lambda: None, pid=0)
+        launcher.fresh_agent = True
+        launcher.settled = True
+    launcher.spawn_agent = spawn
+    launcher.start()
+    made.append(launcher)
+    launcher.pane, launcher.session = "%1", f"kk-{name}"
+    return launcher, seen
+
+
+def label_names(fake, card_id):
+    return [fake.state["labels"][l]["name"] for l in fake.state["cards"][card_id]["idLabels"]
+            if l in fake.state["labels"]]
+
+
+def claims(fake, card_id):
+    return [text for text in fake.card_comments(card_id) if "started implementing" in text]
+
+
+def failing(*args, **kwargs):
+    raise KankanError(Status.NETWORK_ERROR, "Trello timed out")
+
+
+def test_trello_failure_after_activation_keeps_the_task_and_retries(project, fake, made, monkeypatch):
+    """Finding 1: the claim comment failing after the transaction does not strand the card: the launcher begins the
+    task and sends the prompt, the task's ``after_lock`` keeps ``claim``, and the next board check posts it once.
+    A members failure postpones the claim comment (members before the first comment)."""
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    launcher = make_launcher(project, "impl-claude-1")
+    made.append(launcher)
+    launcher.fresh_agent = True
+    reserve(project, card, launcher.instance, "b" * 16)
+    real = project.trello.comment_once
+    monkeypatch.setattr(project.trello, "comment_once", failing)
+    launcher.tmux.on_paste = lambda text: launcher.tmux.show("working") if text == PROMPT else None
+    run_steps(launcher, 4)
+    assert launcher.tmux.pastes == [PROMPT] and launcher.state == "working"
+    assert record_of(project, card["id"]).held == "active"
+    assert instancestate.load_state(project.paths, launcher.instance).task["after_lock"] == ["claim"]
+    assert claims(fake, card["id"]) == []
+    monkeypatch.setattr(project.trello, "comment_once", real)
+    launcher.board_check(force=True)
+    assert len(claims(fake, card["id"])) == 1
+    assert instancestate.load_state(project.paths, launcher.instance).task["after_lock"] == []
+    launcher.board_check(force=True)
+    assert len(claims(fake, card["id"])) == 1
+
+    other = fake.add_card(project.cfg.lists["impl"], "Members fail")
+    instances.create(project, "impl-claude-2", CLAUDE)
+    lease = instances.occupy(project, "impl-claude-2")
+    reserve(project, other, lease.instance, "c" * 16)
+    monkeypatch.setattr(notify, "ensure_members", failing)
+    done = activation.activate(project, lease, other["id"], "c" * 16)
+    instances.release(project, lease)
+    assert done is not None and done.pending == ["members", "claim"]
+    assert CLAUDE in label_names(fake, other["id"])  # the label step is independent
+    assert claims(fake, other["id"]) == []
+
+
+def test_restart_reruns_the_after_lock_steps_and_writes_starting_with_its_task(project, fake, made, monkeypatch):
+    """Findings 1 and 2: a launcher that crashed before the claim comment does it at its restart (``resume_held``),
+    once; ``start()`` writes ``starting`` with the task already named, so the state says ``working`` while the agent
+    starts (the dispatcher never sees the instance idle), and the prompt is sent alone once the agent is ready."""
+    card = fake.add_card(project.cfg.lists["impl"], "Crash before the claim")
+    real = project.trello.comment_once
+    monkeypatch.setattr(project.trello, "comment_once", failing)
+    done = activated(project, card)
+    assert done is not None and done.pending == ["claim"]
+    monkeypatch.setattr(project.trello, "comment_once", real)
+    launcher, seen = restarted(project, made, monkeypatch)
+    assert seen["state"].launcher_state == "starting" and seen["state"].state == "working"
+    assert seen["state"].task["card"] == card["id"]
+    assert len(claims(fake, card["id"])) == 1
+    assert instancestate.load_state(project.paths, launcher.instance).task["after_lock"] == []
+    launcher.tmux.on_paste = lambda text: launcher.tmux.show("working") if text == PROMPT else None
+    run_steps(launcher, 4)
+    assert launcher.tmux.pastes == [PROMPT] and launcher.state == "working"
+    assert len(claims(fake, card["id"])) == 1
+
+
+def test_implementer_label_removed_by_the_user_is_not_added_again(project, fake, made, monkeypatch):
+    """Finding 5 (workflow T§8.1): the label is added by the activation that sets ``implementer_type``; after the
+    user removed it, neither a restart of the holder nor a later activation of the card (back in Implementation with
+    ``implementer_type`` kept) adds it again."""
+    card = fake.add_card(project.cfg.lists["impl"], "Labelled once")
+    done = activated(project, card)
+    assert done.set_implementer and CLAUDE in label_names(fake, card["id"])
+    label_id = next(l for l in fake.state["cards"][card["id"]]["idLabels"] if fake.state["labels"][l]["name"] == CLAUDE)
+    fake.state["cards"][card["id"]]["idLabels"].remove(label_id)
+    # a restart without a trace of the after-lock steps (an older state)
+    instancestate.update_state(project.paths, "impl-claude-1", lambda state: state.task.pop("after_lock"))
+    launcher, _ = restarted(project, made, monkeypatch)
+    assert CLAUDE not in label_names(fake, card["id"])
+    assert len(claims(fake, card["id"])) == 1  # the claim comment is idempotent
+    assert activation.release_active(project, launcher.held_lease, card["id"], "test")
+    release(project, launcher)
+    made.remove(launcher)
+
+    again = activated(project, card, assignment="d" * 16, implementer_type=CLAUDE,
+                      branch=record_of(project, card["id"]).branch)
+    assert again is not None and not again.set_implementer
+    assert CLAUDE not in label_names(fake, card["id"])
+
+
+def test_dirty_worktree_on_another_branch_holds_the_resume_until_the_error_is_removed(project, fake, made,
+                                                                                       monkeypatch):
+    """Finding 4, resume path (workflow T§19.3): a restarted launcher whose worktree has uncommitted changes on
+    another branch than its card's sets `Error` with the comment, keeps the card and sends no prompt, checking again
+    only when a board member removed the `Error`; then the card branch is checked out and the prompt sent once."""
+    card = fake.add_card(project.cfg.lists["impl"], "Resume me")
+    activated(project, card)
+    worktree = project.paths.worktree_root / "impl-claude-1"
+    branch = record_of(project, card["id"]).branch
+    gitutil.out(worktree, ["checkout", "-q", "--detach"])
+    (worktree / "left.txt").write_text("x")
+    launcher, seen = restarted(project, made, monkeypatch)
+    assert launcher.reconcile is not None and launcher.writes == []
+    assert "Error" in label_names(fake, card["id"])
+    comments = [text for text in fake.card_comments(card["id"]) if "is not resumed" in text]
+    assert len(comments) == 1 and f"`{branch}`" in comments[0] and "`left.txt`" in comments[0]
+    launcher.tmux.on_paste = lambda text: launcher.tmux.show("working") if text == PROMPT else None
+    run_steps(launcher, 30)
+    assert launcher.tmux.pastes == [] and launcher.state == "waiting_human"
+    record = record_of(project, card["id"])
+    assert record.holder == launcher.instance and record.held == "active"
+    assert len([text for text in fake.card_comments(card["id"]) if "is not resumed" in text]) == 1
+    (worktree / "left.txt").unlink()
+    error = project.cfg.labels["error"]
+    fake.state["cards"][card["id"]]["idLabels"].remove(error)
+    run_steps(launcher, 10)
+    assert worktrees.current_branch(worktree) == branch
+    assert launcher.tmux.pastes == [PROMPT] and launcher.state == "working" and launcher.reconcile is None
+
+
+def test_resume_refused_twice_comments_once_and_a_waiting_task_waits_again(project, fake, made, monkeypatch):
+    """Round-2 minor fixes: the resume `Error`'s op-id names the holding, not the task ID, so a second restart before
+    the `Error` is removed posts no second comment; once the worktree passes, a task that was `waitinguser` without
+    new input re-enters ``waiting_human`` without a prompt (workflow T§19.3)."""
+    card = fake.add_card(project.cfg.lists["impl"], "Waiting")
+    activated(project, card)
+    instancestate.update_state(project.paths, "impl-claude-1", lambda state: (
+        setattr(state, "state", "waitinguser"), setattr(state, "launcher_state", "waiting_human")))
+    worktree = project.paths.worktree_root / "impl-claude-1"
+    gitutil.out(worktree, ["checkout", "-q", "--detach"])
+    (worktree / "left.txt").write_text("x")
+    first, _ = restarted(project, made, monkeypatch)
+    assert first.reconcile is not None
+    release(project, first)
+    made.remove(first)
+    instancestate.update_state(project.paths, "impl-claude-1", lambda state: (
+        setattr(state, "state", "waitinguser"), setattr(state, "launcher_state", "waiting_human")))
+    launcher, _ = restarted(project, made, monkeypatch)
+    assert launcher.reconcile is not None and launcher.reconcile_waiting
+    assert len([text for text in fake.card_comments(card["id"]) if "is not resumed" in text]) == 1
+    run_steps(launcher, 5)
+    (worktree / "left.txt").unlink()
+    fake.state["cards"][card["id"]]["idLabels"].remove(project.cfg.labels["error"])
+    run_steps(launcher, 10)
+    assert launcher.reconcile is None and launcher.state == "waiting_human"
+    assert launcher.tmux.pastes == [] and launcher.writes == []

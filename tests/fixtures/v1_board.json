@@ -1,0 +1,705 @@
+{
+  "files": {
+    "qa.json": {
+      "cards": [
+        "00000000000000005f0000ea"
+      ]
+    },
+    "config.json": {
+      "alert_min_interval_minutes": 5,
+      "applied_list_prefix": "",
+      "attachment_max_bytes": 26214400,
+      "backlog": "00000000000000005f000004",
+      "blocked": "00000000000000005f000006",
+      "board_id": "00000000000000005f000003",
+      "board_short": "ZfA1UA0c",
+      "credentials_keys": [
+        "kankan.trello.key",
+        "kankan.trello.token"
+      ],
+      "credentials_path": null,
+      "done": "00000000000000005f000005",
+      "harness_ready_seconds": 30,
+      "idle_exit_minutes": null,
+      "idle_ready_minutes": 10,
+      "integration_branch": "kankan-agents",
+      "kankan_member_id": "00000000000000005f000001",
+      "kankan_username": "kankanbot",
+      "label_error": "00000000000000005f000009",
+      "label_hold": "00000000000000005f000007",
+      "label_question": "00000000000000005f000008",
+      "list_prefix": "kk: ",
+      "list_prefix_update": null,
+      "login_attempt_minutes": 15,
+      "login_poll_minutes": 2,
+      "login_probe_seconds": 20,
+      "main_moved_retries": 5,
+      "new_conversation": {},
+      "poll_seconds": 60,
+      "project_name": null,
+      "push_main": false,
+      "qa_list": "00000000000000005f00000a",
+      "qa_poll_seconds": 20,
+      "qa_prefix_cold": "⚪",
+      "qa_prefix_warm": "🟢",
+      "ready_settle_seconds": 10,
+      "registry_id": "9c63a266b3c0aa15",
+      "seat_cap": 4,
+      "seats": {
+        "claude-1": {
+          "implemented": "00000000000000005f00000c",
+          "in_progress": "00000000000000005f00000b",
+          "review": "00000000000000005f00000d",
+          "role": "work",
+          "type": "claude"
+        },
+        "claude-qa": {
+          "implemented": "",
+          "in_progress": "",
+          "review": "",
+          "role": "qa",
+          "type": "claude"
+        },
+        "codex-1": {
+          "implemented": "00000000000000005f00000f",
+          "in_progress": "00000000000000005f00000e",
+          "review": "00000000000000005f000010",
+          "role": "work",
+          "type": "codex"
+        }
+      },
+      "settings_list": "00000000000000005f000011",
+      "settings_poll_seconds": 20,
+      "settle_seconds": 0,
+      "tail_lines": 30,
+      "test_command": "",
+      "test_timeout": 1800,
+      "trello_base_url": "@URL@",
+      "trello_timeout": 0.5,
+      "user_branch": "main",
+      "worktree_root": null,
+      "write_quiet_seconds": 20
+    },
+    "seats/claude-1.state.json": {
+      "block_journal": null,
+      "comment_cursor": {},
+      "convergence_failures": {},
+      "delivery": null,
+      "label_causes": {},
+      "launcher_state": "stopped",
+      "login_frozen": null,
+      "main_moved_count": 0,
+      "notes": {},
+      "pending_forward": null,
+      "planned_restart": null,
+      "qa_offer": null,
+      "running_selection": null,
+      "signal": null,
+      "status_last": null,
+      "status_period": null,
+      "status_silent": false,
+      "stop_requested": false,
+      "suspend_requested": null,
+      "task": null,
+      "task_activity": null,
+      "turn_ended_at": null,
+      "verifications": {}
+    },
+    "seats/claude-1.proc.json": {
+      "boot_id": "00000000-0000-0000-0000-000000000001"
+    },
+    "seats/codex-1.state.json": {
+      "block_journal": null,
+      "comment_cursor": {},
+      "convergence_failures": {},
+      "delivery": null,
+      "label_causes": {},
+      "launcher_state": "stopped",
+      "login_frozen": null,
+      "main_moved_count": 0,
+      "notes": {},
+      "pending_forward": null,
+      "planned_restart": null,
+      "qa_offer": null,
+      "running_selection": null,
+      "signal": null,
+      "status_last": null,
+      "status_period": null,
+      "status_silent": false,
+      "stop_requested": false,
+      "suspend_requested": null,
+      "task": null,
+      "task_activity": null,
+      "turn_ended_at": null,
+      "verifications": {}
+    },
+    "seats/codex-1.proc.json": {
+      "boot_id": "00000000-0000-0000-0000-000000000001"
+    }
+  },
+  "refs": {
+    "refs/agent-cards/00000000000000005f0000ec": {
+      "branch": "26kankan-pK3Kw59T",
+      "card": "00000000000000005f0000ec",
+      "created": "2026-12-09T01:33:39Z",
+      "implementer": "claude-1",
+      "implementer_type": "claude",
+      "nonce": "acdfedb1b9b8dea772723da11f160de7",
+      "phase": "implemented",
+      "schema": 1,
+      "short": "pK3Kw59T",
+      "target_list": "00000000000000005f00000c"
+    },
+    "refs/agent-cards/00000000000000005f0000ee": {
+      "branch": "26kankan-afUo4Lyo",
+      "card": "00000000000000005f0000ee",
+      "created": "2026-12-09T01:33:39Z",
+      "implementer": "codex-1",
+      "implementer_type": "codex",
+      "nonce": "0e3f1c27b5455e1c4097d00cdbb5af49",
+      "owner": "codex-1",
+      "phase": "impl",
+      "schema": 1,
+      "session": "1ab56011fb288dcd06d5439bb63efc08",
+      "short": "afUo4Lyo",
+      "target_list": "00000000000000005f00000e"
+    },
+    "refs/agent-cards/00000000000000005f0000f0": {
+      "branch": "26kankan-mkl1WO89",
+      "card": "00000000000000005f0000f0",
+      "created": "2026-12-09T01:33:39Z",
+      "implementer": "codex-1",
+      "implementer_type": "codex",
+      "nonce": "5933140f921ba06206801b7bfa09c107",
+      "owner": "claude-1",
+      "phase": "review",
+      "schema": 1,
+      "session": "dc7cb3f713baf6886a74bbabe293fbe0",
+      "short": "mkl1WO89",
+      "target_list": "00000000000000005f00000d"
+    },
+    "refs/agent-cards/00000000000000005f0000f2": {
+      "branch": "26kankan-lax0aJVD",
+      "card": "00000000000000005f0000f2",
+      "cause": "block",
+      "created": "2026-12-09T01:33:39Z",
+      "implementer": "claude-1",
+      "implementer_type": "claude",
+      "nonce": "620f9fea56bd306642653190004e399e",
+      "phase": "parked",
+      "schema": 1,
+      "short": "lax0aJVD",
+      "target_list": "00000000000000005f000006"
+    },
+    "refs/agent-seats/claude-1": {
+      "created": "2026-12-09T01:33:39Z",
+      "kind": "seat",
+      "nonce": "263615afef427f68f83ee96888f8869f",
+      "schema": 1,
+      "seat": "claude-1",
+      "session": "dc7cb3f713baf6886a74bbabe293fbe0",
+      "type": "claude"
+    },
+    "refs/agent-seats/codex-1": {
+      "created": "2026-12-09T01:33:39Z",
+      "kind": "seat",
+      "nonce": "f4efe86b4e38ffaa6d7c93f2e0f263b9",
+      "schema": 1,
+      "seat": "codex-1",
+      "session": "1ab56011fb288dcd06d5439bb63efc08",
+      "type": "codex"
+    }
+  },
+  "cards": {
+    "backlog_1": "00000000000000005f0000e8",
+    "backlog_2": "00000000000000005f0000e9",
+    "qa": "00000000000000005f0000ea",
+    "done": "00000000000000005f0000eb",
+    "implemented": "00000000000000005f0000ec",
+    "in_progress": "00000000000000005f0000ee",
+    "review": "00000000000000005f0000f0",
+    "blocked": "00000000000000005f0000f2"
+  },
+  "branches": {
+    "implemented": "26kankan-pK3Kw59T",
+    "in_progress": "26kankan-afUo4Lyo",
+    "review": "26kankan-mkl1WO89",
+    "blocked": "26kankan-lax0aJVD"
+  },
+  "state": {
+    "boards": {
+      "00000000000000005f000003": {
+        "id": "00000000000000005f000003",
+        "name": "test",
+        "desc": "test board\n\n--- kankan-registry ---\nregistry-id: 9c63a266b3c0aa15\nhost: fixture-host\npath: @REPO@\n--- end kankan-registry ---\n",
+        "shortLink": "ZfA1UA0c",
+        "closed": false,
+        "memberships": [
+          {
+            "idMember": "00000000000000005f000002",
+            "memberType": "admin"
+          },
+          {
+            "idMember": "00000000000000005f000001",
+            "memberType": "normal"
+          }
+        ],
+        "url": "https://trello.com/b/ZfA1UA0c/test",
+        "kankan": {
+          "lists": {
+            "Backlog": "00000000000000005f000004",
+            "Done": "00000000000000005f000005",
+            "Blocked": "00000000000000005f000006"
+          },
+          "labels": {
+            "HOLD": "00000000000000005f000007",
+            "Question": "00000000000000005f000008",
+            "Error": "00000000000000005f000009"
+          }
+        }
+      }
+    },
+    "lists": {
+      "00000000000000005f000004": {
+        "id": "00000000000000005f000004",
+        "name": "kk: Backlog",
+        "closed": false,
+        "pos": 1024,
+        "idBoard": "00000000000000005f000003"
+      },
+      "00000000000000005f000005": {
+        "id": "00000000000000005f000005",
+        "name": "kk: Done",
+        "closed": false,
+        "pos": 2048,
+        "idBoard": "00000000000000005f000003"
+      },
+      "00000000000000005f000006": {
+        "id": "00000000000000005f000006",
+        "name": "kk: Blocked",
+        "closed": false,
+        "pos": 3072,
+        "idBoard": "00000000000000005f000003"
+      },
+      "00000000000000005f00000a": {
+        "id": "00000000000000005f00000a",
+        "name": "kk: Q&A",
+        "closed": false,
+        "pos": 4096,
+        "idBoard": "00000000000000005f000003"
+      },
+      "00000000000000005f00000b": {
+        "id": "00000000000000005f00000b",
+        "name": "kk: claude-1 · In Progress",
+        "closed": false,
+        "pos": 5120,
+        "idBoard": "00000000000000005f000003"
+      },
+      "00000000000000005f00000c": {
+        "id": "00000000000000005f00000c",
+        "name": "kk: claude-1 · Implemented",
+        "closed": false,
+        "pos": 6144,
+        "idBoard": "00000000000000005f000003"
+      },
+      "00000000000000005f00000d": {
+        "id": "00000000000000005f00000d",
+        "name": "kk: claude-1 · Review",
+        "closed": false,
+        "pos": 7168,
+        "idBoard": "00000000000000005f000003"
+      },
+      "00000000000000005f00000e": {
+        "id": "00000000000000005f00000e",
+        "name": "kk: codex-1 · In Progress",
+        "closed": false,
+        "pos": 8192,
+        "idBoard": "00000000000000005f000003"
+      },
+      "00000000000000005f00000f": {
+        "id": "00000000000000005f00000f",
+        "name": "kk: codex-1 · Implemented",
+        "closed": false,
+        "pos": 9216,
+        "idBoard": "00000000000000005f000003"
+      },
+      "00000000000000005f000010": {
+        "id": "00000000000000005f000010",
+        "name": "kk: codex-1 · Review",
+        "closed": false,
+        "pos": 10240,
+        "idBoard": "00000000000000005f000003"
+      },
+      "00000000000000005f000011": {
+        "id": "00000000000000005f000011",
+        "name": "kk: kankan",
+        "closed": false,
+        "pos": 11264,
+        "idBoard": "00000000000000005f000003"
+      }
+    },
+    "cards": {
+      "00000000000000005f000012": {
+        "id": "00000000000000005f000012",
+        "name": "Implementation Agents",
+        "desc": "Tick exactly one model · effort per agent checklist. Changes apply from the next task; invalid edits keep the last valid selection.",
+        "idBoard": "00000000000000005f000003",
+        "idList": "00000000000000005f000011",
+        "pos": 1001,
+        "idLabels": [],
+        "shortLink": "XaLLro6K",
+        "url": "https://trello.com/c/XaLLro6K/1-implementation-agents",
+        "closed": false,
+        "dateLastActivity": "2026-12-09T01:33:39.186Z",
+        "attachments": [],
+        "idMemberCreator": "00000000000000005f000001",
+        "idMembers": [
+          "00000000000000005f000002"
+        ]
+      },
+      "00000000000000005f000057": {
+        "id": "00000000000000005f000057",
+        "name": "Review Agents",
+        "desc": "Tick exactly one model · effort per agent checklist. Changes apply from the next task; invalid edits keep the last valid selection.",
+        "idBoard": "00000000000000005f000003",
+        "idList": "00000000000000005f000011",
+        "pos": 2002,
+        "idLabels": [],
+        "shortLink": "BhdLTuQV",
+        "url": "https://trello.com/c/BhdLTuQV/1-review-agents",
+        "closed": false,
+        "dateLastActivity": "2026-12-09T01:33:39.285Z",
+        "attachments": [],
+        "idMemberCreator": "00000000000000005f000001",
+        "idMembers": [
+          "00000000000000005f000002"
+        ]
+      },
+      "00000000000000005f00009c": {
+        "id": "00000000000000005f00009c",
+        "name": "Q&A Agents",
+        "desc": "Tick exactly one model · effort per agent checklist. Changes apply from the next task; invalid edits keep the last valid selection.",
+        "idBoard": "00000000000000005f000003",
+        "idList": "00000000000000005f000011",
+        "pos": 3003,
+        "idLabels": [],
+        "shortLink": "mwogwP2q",
+        "url": "https://trello.com/c/mwogwP2q/1-q-a-agents",
+        "closed": false,
+        "dateLastActivity": "2026-12-09T01:33:39.397Z",
+        "attachments": [],
+        "idMemberCreator": "00000000000000005f000001",
+        "idMembers": [
+          "00000000000000005f000002"
+        ]
+      },
+      "00000000000000005f0000e1": {
+        "id": "00000000000000005f0000e1",
+        "name": "Instructions",
+        "desc": "",
+        "idBoard": "00000000000000005f000003",
+        "idList": "00000000000000005f000011",
+        "pos": 500.5,
+        "idLabels": [],
+        "shortLink": "DyicyAjY",
+        "url": "https://trello.com/c/DyicyAjY/1-instructions",
+        "closed": false,
+        "dateLastActivity": "2026-12-09T01:33:39.403Z",
+        "attachments": [],
+        "idMemberCreator": "00000000000000005f000001",
+        "idMembers": [
+          "00000000000000005f000002"
+        ]
+      },
+      "00000000000000005f0000e2": {
+        "id": "00000000000000005f0000e2",
+        "name": "Alerts",
+        "desc": "",
+        "idBoard": "00000000000000005f000003",
+        "idList": "00000000000000005f000011",
+        "pos": 250.25,
+        "idLabels": [],
+        "shortLink": "ZLOiJ0z5",
+        "url": "https://trello.com/c/ZLOiJ0z5/1-alerts",
+        "closed": false,
+        "dateLastActivity": "2026-12-09T01:33:39.408Z",
+        "attachments": [],
+        "idMemberCreator": "00000000000000005f000001",
+        "idMembers": [
+          "00000000000000005f000002"
+        ]
+      },
+      "00000000000000005f0000e8": {
+        "id": "00000000000000005f0000e8",
+        "name": "First backlog card",
+        "desc": "Card specification.",
+        "idBoard": "00000000000000005f000003",
+        "idList": "00000000000000005f000004",
+        "pos": 1001,
+        "idLabels": [],
+        "shortLink": "iW8dxoeC",
+        "url": "https://trello.com/c/iW8dxoeC/1-first-backlog-card",
+        "closed": false,
+        "dateLastActivity": "2026-12-09T01:33:39.441Z",
+        "attachments": [],
+        "idMemberCreator": "00000000000000005f000002",
+        "idMembers": []
+      },
+      "00000000000000005f0000e9": {
+        "id": "00000000000000005f0000e9",
+        "name": "Second backlog card",
+        "desc": "Card specification.",
+        "idBoard": "00000000000000005f000003",
+        "idList": "00000000000000005f000004",
+        "pos": 2002,
+        "idLabels": [],
+        "shortLink": "guRmnbQf",
+        "url": "https://trello.com/c/guRmnbQf/1-second-backlog-card",
+        "closed": false,
+        "dateLastActivity": "2026-12-09T01:33:39.442Z",
+        "attachments": [],
+        "idMemberCreator": "00000000000000005f000002",
+        "idMembers": []
+      },
+      "00000000000000005f0000ea": {
+        "id": "00000000000000005f0000ea",
+        "name": "A question",
+        "desc": "Card specification.",
+        "idBoard": "00000000000000005f000003",
+        "idList": "00000000000000005f00000a",
+        "pos": 1001,
+        "idLabels": [],
+        "shortLink": "GMDtDLhl",
+        "url": "https://trello.com/c/GMDtDLhl/1-a-question",
+        "closed": false,
+        "dateLastActivity": "2026-12-09T01:33:39.443Z",
+        "attachments": [],
+        "idMemberCreator": "00000000000000005f000002",
+        "idMembers": []
+      },
+      "00000000000000005f0000eb": {
+        "id": "00000000000000005f0000eb",
+        "name": "An integrated card",
+        "desc": "Card specification.",
+        "idBoard": "00000000000000005f000003",
+        "idList": "00000000000000005f000005",
+        "pos": 1001,
+        "idLabels": [],
+        "shortLink": "Cz3hUIOK",
+        "url": "https://trello.com/c/Cz3hUIOK/1-an-integrated-card",
+        "closed": false,
+        "dateLastActivity": "2026-12-09T01:33:39.444Z",
+        "attachments": [],
+        "idMemberCreator": "00000000000000005f000002",
+        "idMembers": []
+      },
+      "00000000000000005f0000ec": {
+        "id": "00000000000000005f0000ec",
+        "name": "The implemented card",
+        "desc": "Card specification.",
+        "idBoard": "00000000000000005f000003",
+        "idList": "00000000000000005f00000c",
+        "pos": 512.0,
+        "idLabels": [],
+        "shortLink": "pK3Kw59T",
+        "url": "https://trello.com/c/pK3Kw59T/1-the-implemented-card",
+        "closed": false,
+        "dateLastActivity": "2026-12-09T01:33:39.497Z",
+        "attachments": [],
+        "idMemberCreator": "00000000000000005f000002",
+        "idMembers": []
+      },
+      "00000000000000005f0000ee": {
+        "id": "00000000000000005f0000ee",
+        "name": "The in progress card",
+        "desc": "Card specification.",
+        "idBoard": "00000000000000005f000003",
+        "idList": "00000000000000005f00000e",
+        "pos": 512.0,
+        "idLabels": [],
+        "shortLink": "afUo4Lyo",
+        "url": "https://trello.com/c/afUo4Lyo/1-the-in-progress-card",
+        "closed": false,
+        "dateLastActivity": "2026-12-09T01:33:39.519Z",
+        "attachments": [],
+        "idMemberCreator": "00000000000000005f000002",
+        "idMembers": []
+      },
+      "00000000000000005f0000f0": {
+        "id": "00000000000000005f0000f0",
+        "name": "The review card",
+        "desc": "Card specification.",
+        "idBoard": "00000000000000005f000003",
+        "idList": "00000000000000005f00000d",
+        "pos": 512.0,
+        "idLabels": [],
+        "shortLink": "mkl1WO89",
+        "url": "https://trello.com/c/mkl1WO89/1-the-review-card",
+        "closed": false,
+        "dateLastActivity": "2026-12-09T01:33:39.542Z",
+        "attachments": [],
+        "idMemberCreator": "00000000000000005f000002",
+        "idMembers": []
+      },
+      "00000000000000005f0000f2": {
+        "id": "00000000000000005f0000f2",
+        "name": "The blocked card",
+        "desc": "Card specification.",
+        "idBoard": "00000000000000005f000003",
+        "idList": "00000000000000005f000006",
+        "pos": 512.0,
+        "idLabels": [],
+        "shortLink": "lax0aJVD",
+        "url": "https://trello.com/c/lax0aJVD/1-the-blocked-card",
+        "closed": false,
+        "dateLastActivity": "2026-12-09T01:33:39.564Z",
+        "attachments": [],
+        "idMemberCreator": "00000000000000005f000002",
+        "idMembers": []
+      }
+    },
+    "labels": {
+      "00000000000000005f000007": {
+        "id": "00000000000000005f000007",
+        "name": "HOLD",
+        "color": "black",
+        "idBoard": "00000000000000005f000003"
+      },
+      "00000000000000005f000008": {
+        "id": "00000000000000005f000008",
+        "name": "Question",
+        "color": "blue",
+        "idBoard": "00000000000000005f000003"
+      },
+      "00000000000000005f000009": {
+        "id": "00000000000000005f000009",
+        "name": "Error",
+        "color": "red",
+        "idBoard": "00000000000000005f000003"
+      }
+    },
+    "comments": {},
+    "checklists": {
+      "00000000000000005f000013": {
+        "id": "00000000000000005f000013",
+        "idCard": "00000000000000005f000012",
+        "name": "claude",
+        "pos": 1024,
+        "checkItems": [
+          {
+            "id": "00000000000000005f00001b",
+            "name": "opus · high",
+            "state": "incomplete",
+            "pos": 8192.0
+          },
+          {
+            "id": "00000000000000005f000020",
+            "name": "sonnet · high",
+            "state": "complete",
+            "pos": 13312.0
+          },
+          {
+            "id": "00000000000000005f000021",
+            "name": "sonnet · medium",
+            "state": "incomplete",
+            "pos": 14336.0
+          }
+        ]
+      },
+      "00000000000000005f000028": {
+        "id": "00000000000000005f000028",
+        "idCard": "00000000000000005f000012",
+        "name": "codex",
+        "pos": 2048,
+        "checkItems": [
+          {
+            "id": "00000000000000005f00002c",
+            "name": "gpt-6.1-sol · high",
+            "state": "complete",
+            "pos": 4096.0
+          }
+        ]
+      },
+      "00000000000000005f000058": {
+        "id": "00000000000000005f000058",
+        "idCard": "00000000000000005f000057",
+        "name": "claude",
+        "pos": 3072,
+        "checkItems": [
+          {
+            "id": "00000000000000005f000060",
+            "name": "opus · high",
+            "state": "incomplete",
+            "pos": 8192.0
+          },
+          {
+            "id": "00000000000000005f000065",
+            "name": "sonnet · high",
+            "state": "complete",
+            "pos": 13312.0
+          },
+          {
+            "id": "00000000000000005f000066",
+            "name": "sonnet · medium",
+            "state": "incomplete",
+            "pos": 14336.0
+          }
+        ]
+      },
+      "00000000000000005f00006d": {
+        "id": "00000000000000005f00006d",
+        "idCard": "00000000000000005f000057",
+        "name": "codex",
+        "pos": 4096,
+        "checkItems": [
+          {
+            "id": "00000000000000005f000071",
+            "name": "gpt-6.1-sol · high",
+            "state": "complete",
+            "pos": 4096.0
+          }
+        ]
+      },
+      "00000000000000005f00009d": {
+        "id": "00000000000000005f00009d",
+        "idCard": "00000000000000005f00009c",
+        "name": "claude",
+        "pos": 5120,
+        "checkItems": [
+          {
+            "id": "00000000000000005f0000a5",
+            "name": "opus · high",
+            "state": "incomplete",
+            "pos": 8192.0
+          },
+          {
+            "id": "00000000000000005f0000aa",
+            "name": "sonnet · high",
+            "state": "complete",
+            "pos": 13312.0
+          },
+          {
+            "id": "00000000000000005f0000ab",
+            "name": "sonnet · medium",
+            "state": "incomplete",
+            "pos": 14336.0
+          }
+        ]
+      },
+      "00000000000000005f0000b2": {
+        "id": "00000000000000005f0000b2",
+        "idCard": "00000000000000005f00009c",
+        "name": "codex",
+        "pos": 6144,
+        "checkItems": [
+          {
+            "id": "00000000000000005f0000b6",
+            "name": "gpt-6.1-sol · high",
+            "state": "complete",
+            "pos": 4096.0
+          }
+        ]
+      }
+    }
+  }
+}

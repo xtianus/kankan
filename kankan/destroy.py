@@ -1,9 +1,16 @@
-"""``kankan destroy``: remove everything kankan created for a project (destroy spec)."""
+"""``kankan destroy`` of version 0.2 (operations F§7, T§7), adapted from ``kankan/destroy.py``: remove everything
+kankan created for a project, on the board and in the clone.
+
+A clone still configured by version 1 (a ``config.json`` without ``schema``, read through ``config.read_v1``) is
+destroyed as version 1 did it: its seats, seat refs and seat worktrees are removed and its seat lists archived. The
+local inventory always covers both versions' files (``seats/`` and ``instances/``, every ``refs/agent-*`` ref), so a
+clone left half-way by either version is cleaned. No module that the version swap removes is imported."""
 
 from __future__ import annotations
 
 import contextlib
 import errno
+import hashlib
 import os
 import re
 import shlex
@@ -14,49 +21,203 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, TypeGuard, Union
 
+from kankan import auditlog, gitutil
 from kankan.boardreader import BoardReader
-from kankan import agents_cmd, auditlog, gitutil, init, messages, seats, stopall, worktrees
-from kankan.config import (Config, Paths, load_credentials, project_lock, read_json, registry_state,
-                           remove_registry_block, try_load)
+from kankan.config import Paths, project_lock, read_json, registry_state, remove_registry_block
 from kankan.errors import KankanError, Status
-from kankan.labels import resume_time
-from kankan.refstore import CARD_PREFIX, SEAT_PREFIX, RefStore, validate_seat
+from kankan.refstore import (CARD_PREFIX, DISPATCHER_REF, INSTANCE_PREFIX, INTEGRATION_PREFIX, SEAT_PREFIX, RefStore,
+                             validate_seat)
 from kankan.tmux import Tmux
 from kankan.trello import TrelloClient
+from kankan import agents_up, config, init, instances, messages, teamreview, tmux_names, tune
+from kankan.instancestate import INSTANCES_DIR
+from kankan.labels import resume_time
+from kankan.worktrees import worktree_list
 
 DEFAULT_INTEGRATION_BRANCH = "kankan-agents"
 SEAT_FILE_SUFFIXES = tuple(sorted((".lock", ".state.json", ".proc.json", ".state.lock", ".block.lock"),
                                   key=len, reverse=True))
+INSTANCE_FILE_SUFFIXES = tuple(sorted((".lock", ".state.json", ".proc.json", ".state.lock", ".block.lock", ".block",
+                                       ".code-mismatch.lock"), key=len, reverse=True))
+# every ref kankan writes: version 1's card and seat refs, version 0.2's card records, instances, integration branch
+# ownership and the dispatcher's lease (workflow T§2)
+REF_PREFIXES = (CARD_PREFIX, SEAT_PREFIX, INSTANCE_PREFIX, INTEGRATION_PREFIX, DISPATCHER_REF)
+_SEAT_NAME = re.compile(r"[a-z]+-([0-9]+|qa([2-9]|[1-9][0-9]+)?)")
+
+
+def is_instance(name: str) -> bool:
+    """An instance name of version 0.2 (``<phase>-<harness>-<n>``); version 1's seat names never match."""
+    return bool(instances.NAME_RE.match(name))
+
+
+def _agent_dir(paths: Paths, name: str) -> Path:
+    """Where the files of the seat or instance ``name`` live: ``instances/`` or version 1's ``seats/``."""
+    return paths.kankan_dir / INSTANCES_DIR if is_instance(name) else paths.seats_dir
 
 
 # --- Context ------------------------------------------------------------------------------------------------
 
+@dataclass(frozen=True)
+class Binding:
+    """The board binding destroy acts on, from a schema-2 ``config.json`` or a version-1 one."""
+    version: int  # 1 or 2
+    board_id: str
+    board_short: str
+    registry_id: str
+    integration_branch: Optional[str]
+    user_branch: Optional[str]
+    kept_lists: Tuple[Tuple[str, str], ...]  # (list ID, default name): emptied and kept
+    seat_lists: Tuple[str, ...]  # version 1's seat lists: emptied and archived
+    seats: Tuple[str, ...]  # version 1's configured seats (the ones `kankan stop` stops there)
+    credentials_path: Optional[str]
+    credentials_keys: Optional[Tuple[str, str]]
+    trello_base_url: str
+    trello_timeout: float
+
+
+def _binding_v2(cfg: config.Config, timeout: float) -> Binding:
+    kept = tuple((cfg.lists[key], config.LIST_NAMES[key]) for key in config.LIST_KEYS if key in cfg.lists)
+    return Binding(version=2, board_id=cfg.board_id, board_short=cfg.board_short, registry_id=cfg.registry_id,
+                   integration_branch=cfg.integration_branch or None, user_branch=cfg.user_branch or None,
+                   kept_lists=kept, seat_lists=(), seats=(), credentials_path=cfg.credentials_path,
+                   credentials_keys=cfg.credentials_keys, trello_base_url=cfg.trello_base_url, trello_timeout=timeout)
+
+
+def _optional_str(raw: Dict[str, Any], key: str) -> Optional[str]:
+    value = raw.get(key)
+    if value is not None and not isinstance(value, str):
+        raise ValueError(messages.CONFIG_FIELD_INVALID.format(field=key))
+    return value or None
+
+
+def _binding_v1(raw: Dict[str, Any]) -> Optional[Binding]:
+    """The binding of a version-1 ``config.json``, every field destroy acts on checked (ValueError otherwise, as
+    version 1's ``try_load``); None without a board."""
+    board_id = raw.get("board_id")
+    if board_id is not None and not isinstance(board_id, str):
+        raise ValueError(messages.CONFIG_FIELD_INVALID.format(field="board_id"))
+    for key in ("project_name", "worktree_root"):
+        _optional_str(raw, key)
+    timeout = raw.get("trello_timeout", 5.0)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise ValueError(messages.CONFIG_FIELD_INVALID.format(field="trello_timeout"))
+    base_url = raw.get("trello_base_url", "https://api.trello.com")
+    if not isinstance(base_url, str):
+        raise ValueError(messages.CONFIG_FIELD_INVALID.format(field="trello_base_url"))
+    applied = raw.get("applied_list_prefix")
+    prefix = applied if isinstance(applied, str) else ""
+    kept: List[Tuple[str, str]] = []
+    for key, name in (("backlog", "Backlog"), ("done", "Done"), ("blocked", "Blocked"), ("qa_list", "Q&A"),
+                      ("settings_list", "kankan")):
+        list_id = _optional_str(raw, key)
+        if list_id and list_id not in [ident for ident, _ in kept]:
+            kept.append((list_id, prefix + name))
+    seats_raw = raw.get("seats") or {}
+    if not isinstance(seats_raw, dict):
+        raise ValueError(messages.CONFIG_FIELD_INVALID.format(field="seats"))
+    seat_lists: List[str] = []
+    for name, seat in seats_raw.items():
+        if not isinstance(seat, dict):
+            raise ValueError(messages.CONFIG_FIELD_INVALID.format(field=f"seats.{name}"))
+        for key in ("in_progress", "implemented", "review", "role"):
+            if seat.get(key) is not None and not isinstance(seat[key], str):
+                raise ValueError(messages.CONFIG_FIELD_INVALID.format(field=f"seats.{name}.{key}"))
+        if seat.get("role", "work") == "qa":
+            continue  # the Q&A seat has no lists
+        seat_lists += [seat[key] for key in ("in_progress", "implemented", "review") if seat.get(key)]
+    seat_lists = [ident for ident in dict.fromkeys(seat_lists) if ident not in [k for k, _ in kept]]
+    keys = raw.get("credentials_keys")
+    if keys is not None and not (isinstance(keys, (list, tuple)) and len(keys) == 2
+                                 and all(isinstance(key, str) for key in keys)):
+        raise ValueError(messages.CONFIG_FIELD_INVALID.format(field="credentials_keys"))
+    branch = _optional_str(raw, "integration_branch") or _optional_str(raw, "main_branch")
+    if not board_id:
+        return None
+    for key in ("board_short", "registry_id"):
+        if not isinstance(raw.get(key), str):
+            raise ValueError(messages.CONFIG_FIELD_INVALID.format(field=key))
+    return Binding(version=1, board_id=board_id, board_short=raw["board_short"], registry_id=raw["registry_id"],
+                   integration_branch=branch, user_branch=_optional_str(raw, "user_branch"), kept_lists=tuple(kept),
+                   seat_lists=tuple(seat_lists), seats=tuple(sorted(seats_raw)),
+                   credentials_path=_optional_str(raw, "credentials_path"),
+                   credentials_keys=(keys[0], keys[1]) if keys is not None else None, trello_base_url=base_url,
+                   trello_timeout=float(timeout))
+
+
+def _read_config(paths: Paths) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """The parsed ``config.json`` or None with the reason (missing, unreadable, not an object)."""
+    path = config.config_path(paths)
+    try:
+        raw = read_json(path, None)
+    except (ValueError, OSError) as err:
+        return None, messages.CONFIG_INVALID.format(path=path, error=err)
+    if raw is None:
+        return None, messages.CONFIG_NOT_INITIALIZED
+    if not isinstance(raw, dict):
+        return None, messages.CONFIG_INVALID.format(path=path, error=messages.CONFIG_NOT_OBJECT)
+    return raw, None
+
+
 @dataclass
 class Ctx:
-    """What destroy knows about a project; duck-types ``Project`` (``paths``, ``refs``, ``cfg``) for helpers."""
+    """What destroy knows about a project; duck-types ``Project`` (``paths``, ``refs``) for helpers."""
     paths: Paths
-    cfg: Optional[Config]
+    cfg: Optional[Binding]  # None: no usable configuration naming a board (``reason`` says why)
     reason: Optional[str]
     refs: RefStore
     trello: Optional[TrelloClient]
     trello_reason: Optional[str]
+    version: int = 2  # 1 for a clone still configured by version 1
     # why the integration branch name is the fallback; local_plan raises it, so no command names the fallback
     integration_error: Optional[KankanError] = None
     # <gcd>/kankan is a symbolic link or not a directory: nothing was read through it; destroy raises it first
     state_error: Optional[KankanError] = None
+    # the configuration cannot be acted on at all (a newer kankan's, settings that hide the worktree root)
+    open_error: Optional[KankanError] = None
 
     @classmethod
     def open(cls, cwd: Union[str, Path]) -> "Ctx":
         """Never raises for configuration or credential problems (only outside a Git repository)."""
         paths = Paths.discover(Path(cwd), raw={})
         state_error = state_root_error(paths)
-        cfg: Optional[Config]
-        reason: Optional[str]
+        binding: Optional[Binding] = None
+        reason: Optional[str] = None
+        open_error: Optional[KankanError] = None
+        version = 2
+        raw: Optional[Dict[str, Any]] = None
         if state_error is not None:
-            cfg, reason = None, state_error.message  # config.json is never read through a link
+            reason = state_error.message  # config.json is never read through a link
         else:
-            paths, cfg, reason = try_load(Path(cwd))
-        branch = _configured_branch(cfg)
+            raw, reason = _read_config(paths)
+        schema = raw.get("schema", 1) if raw is not None else None
+        if raw is not None and schema == 1:
+            version = 1
+            try:
+                binding = _binding_v1(config.read_v1(paths))
+                paths = Paths.discover(Path(cwd), raw=raw)  # version 1's project name and worktree root
+                reason = None if binding is not None else messages.CONFIG_NO_BOARD
+            except (ValueError, TypeError, KankanError) as err:
+                reason = messages.CONFIG_INVALID.format(path=config.config_path(paths),
+                                                        error=getattr(err, "message", err))
+        if version == 2:
+            try:
+                paths = config.discover(Path(cwd))  # the project name and worktree root of kankan.tune
+                timeout = float(tune.Settings.load(paths.repo).get("trello_timeout"))
+            except KankanError as err:
+                open_error = KankanError(Status.NEEDS_ACTION, messages.DESTROY_SETTINGS_INVALID.format(
+                    error=err.message))
+                timeout = 5.0
+            if raw is not None and schema == config.SCHEMA:
+                try:
+                    binding = _binding_v2(config.load_config(paths), timeout)
+                except KankanError as err:
+                    reason = err.message
+            elif raw is not None:
+                if isinstance(schema, int) and not isinstance(schema, bool) and schema > config.SCHEMA:
+                    open_error = config.BoardVersionError(schema)
+                reason = messages.CONFIG_INVALID.format(path=config.config_path(paths),
+                                                        error=messages.CONFIG_SCHEMA.format(schema=schema))
+        branch = binding.integration_branch if binding is not None else None
         integration_error = None
         if branch is None:
             proc = _read_git_config(paths)
@@ -67,22 +228,21 @@ class Ctx:
                 configured, integration_error = None, err
             branch = configured or DEFAULT_INTEGRATION_BRANCH
         trello, trello_reason = None, None
-        if cfg is None or not cfg.board_id:
+        if binding is None:
             trello_reason = reason
         else:
             try:
-                key, token = load_credentials(paths, cfg)
-                trello = TrelloClient(key, token, base_url=cfg.trello_base_url, timeout=cfg.trello_timeout)
+                key, token = config.credentials_from(binding.credentials_path, binding.credentials_keys)
+                trello = TrelloClient(key, token, base_url=binding.trello_base_url, timeout=binding.trello_timeout)
             except (KankanError, OSError, ValueError, TypeError, AttributeError) as err:
                 trello_reason = str(getattr(err, "message", err))
-        return cls(paths=paths, cfg=cfg, reason=reason, refs=RefStore(paths.repo, branch),
-                   trello=trello, trello_reason=trello_reason, integration_error=integration_error,
-                   state_error=state_error)
+        return cls(paths=paths, cfg=binding, reason=reason, refs=RefStore(paths.repo, branch, schema=2),
+                   trello=trello, trello_reason=trello_reason, version=version, integration_error=integration_error,
+                   state_error=state_error, open_error=open_error)
 
     @property
     def usable(self) -> bool:
-        """True when ``Project.open`` would succeed (a configuration naming a board and loadable credentials),
-        so `kankan stop` and its siblings can run."""
+        """True when the configuration names a board and the credentials load, so `kankan stop` can run."""
         return self.trello is not None
 
 
@@ -110,24 +270,26 @@ def state_root_error(paths: Paths) -> Optional[KankanError]:
 
 def _check_state_paths(paths: Paths, seat_names: Callable[[], List[str]]) -> None:
     """Every file destroy opens in ``<gcd>/kankan`` must be absent or a regular file reached without a link: the
-    state root, ``seats/``, ``project.lock``, each seat's liveness lock and process record (the gate opens them)
-    and ``log.jsonl`` (also a single link). NEEDS_ACTION otherwise, before any question and again under the lock.
-    ``seat_names`` is called once ``seats/`` is known not to be a link, since listing the seats reads it."""
+    state root, ``seats/`` and ``instances/``, ``project.lock``, each seat's and instance's liveness lock and process
+    record and the dispatcher's (the gate opens them) and ``log.jsonl`` (also a single link). NEEDS_ACTION otherwise,
+    before any question and again under the lock. ``seat_names`` (seats and instances) is called once those
+    directories are known not to be links, since listing them reads them."""
     error = state_root_error(paths)
     if error is not None:
         raise error
-    seats_dir = paths.seats_dir
-    try:
-        mode = os.lstat(seats_dir).st_mode
-    except FileNotFoundError:
-        mode = None
-    except OSError as err:
-        raise _unreadable(seats_dir, err)
-    if mode is not None and not stat.S_ISDIR(mode):
-        raise _unsafe(seats_dir)
-    files = [paths.kankan_dir / "project.lock"]
-    for seat in seat_names():
-        files += [seats_dir / f"{seat}.lock", seats_dir / f"{seat}.proc.json"]
+    for folder in (paths.seats_dir, paths.kankan_dir / INSTANCES_DIR):
+        try:
+            mode = os.lstat(folder).st_mode
+        except FileNotFoundError:
+            mode = None
+        except OSError as err:
+            raise _unreadable(folder, err)
+        if mode is not None and not stat.S_ISDIR(mode):
+            raise _unsafe(folder)
+    files = [paths.kankan_dir / name for name in ("project.lock", "dispatcher.lock", "dispatcher.proc.json")]
+    for name in seat_names():
+        folder = _agent_dir(paths, name)
+        files += [folder / f"{name}.lock", folder / f"{name}.proc.json"]
     for path in files:
         try:
             mode = os.lstat(path).st_mode
@@ -147,18 +309,33 @@ def _unsafe(path: Union[str, Path]) -> KankanError:
 
 # --- Gate ---------------------------------------------------------------------------------------------------
 
-def known_seats(ctx: Ctx) -> List[str]:
-    """Seats of the configuration, of the seat refs and of the files in ``seats/``."""
-    names = set(ctx.cfg.seats) if ctx.cfg is not None and ctx.cfg.board_id else set()
-    names.update(ref[len(SEAT_PREFIX):] for ref in ctx.refs.list_raw(SEAT_PREFIX))  # a git failure propagates
-    seats_dir = ctx.paths.seats_dir
-    for path in seats_dir.iterdir() if seats_dir.is_dir() else []:
-        for suffix in SEAT_FILE_SUFFIXES:
+def _names_in(folder: Path, suffixes: Tuple[str, ...], valid: Callable[[str], bool]) -> Set[str]:
+    found: Set[str] = set()
+    for path in folder.iterdir() if folder.is_dir() and not folder.is_symlink() else []:
+        for suffix in suffixes:
             if path.name.endswith(suffix):
-                names.add(path.name[:-len(suffix)])
+                name = path.name[:-len(suffix)]
+                if valid(name):
+                    found.add(name)
                 break
+    return found
+
+
+def known_seats(ctx: Ctx) -> List[str]:
+    """The seats and instances kankan knows: version 1's configured seats, the seat and instance refs, and the
+    files in ``seats/`` and ``instances/``. Seat names and instance names never overlap."""
+    names = set(ctx.cfg.seats) if ctx.cfg is not None else set()
+    names.update(ref[len(SEAT_PREFIX):] for ref in ctx.refs.list_raw(SEAT_PREFIX))  # a git failure propagates
+    names = {name for name in names if _SEAT_NAME.fullmatch(name)}
+    names.update(ref[len(INSTANCE_PREFIX):] for ref in ctx.refs.list_raw(INSTANCE_PREFIX)
+                 if is_instance(ref[len(INSTANCE_PREFIX):]))
+    names.update(_names_in(ctx.paths.seats_dir, SEAT_FILE_SUFFIXES, lambda name: bool(_SEAT_NAME.fullmatch(name))))
+    names.update(_names_in(ctx.paths.kankan_dir / INSTANCES_DIR, INSTANCE_FILE_SUFFIXES, is_instance))
     valid = []
     for name in sorted(names):
+        if is_instance(name):
+            valid.append(name)
+            continue
         try:
             valid.append(validate_seat(name))
         except KankanError:
@@ -168,51 +345,83 @@ def known_seats(ctx: Ctx) -> List[str]:
 
 def _project_sessions(ctx: Ctx, tmux: Tmux) -> List[str]:
     try:
-        return stopall.sessions(ctx, tmux)
+        return tmux_names.project_sessions(tmux, ctx.paths.repo)
     except (KankanError, OSError):
         return []  # an unreachable tmux server has no session
 
 
-def gate(ctx: Ctx, tmux: Tmux) -> List[dict[str, Any]]:
-    """Running seats, project sessions and the installed unit, each as ``{"what", "remedy"}``; empty when clear.
+def _running(paths: Paths, name: str) -> List[str]:
+    folder = _agent_dir(paths, name)
+    return instances.running_files(folder / f"{name}.lock", folder / f"{name}.proc.json")
 
-    Creates no file and takes no project lock. The remedies are `kankan stop` when the project can be opened and the
-    seat is one of its configuration (the only seats `kankan stop` knows), otherwise the underlying commands.
-    """
+
+def _dispatcher_running(paths: Paths) -> List[str]:
+    """Why the dispatcher counts as running: its flock ``dispatcher.lock`` is held, or a process of
+    ``dispatcher.proc.json`` lives (agents T§6.1). Creates no file and takes no lock but a probe of the flock."""
+    return instances.running_files(paths.kankan_dir / "dispatcher.lock", paths.kankan_dir / "dispatcher.proc.json",
+                                   ("supervisor", "dispatcher"))
+
+
+def _remedy(ctx: Ctx, reason: str, lock: Path, record: Path, stoppable: bool) -> str:
+    if reason == instances.RUNNING_LOCK_UNREADABLE:
+        return messages.DESTROY_REMEDY_LOCK_UNREADABLE.format(path=shlex.quote(str(lock)))
+    if reason == instances.RUNNING_RECORD_UNREADABLE:
+        return messages.DESTROY_REMEDY_UNREADABLE.format(path=shlex.quote(str(record)))
+    if ctx.usable and stoppable:
+        return messages.DESTROY_REMEDY_STOP  # `kankan stop` stops what this configuration knows
+    if reason.startswith(instances.RUNNING_PID_PREFIX):
+        return messages.DESTROY_REMEDY_KILL.format(pid=int(reason[len(instances.RUNNING_PID_PREFIX):]))
+    return messages.DESTROY_REMEDY_LOCK.format(path=shlex.quote(str(lock)))
+
+
+def _unknown(reasons: List[str]) -> bool:
+    return all(r in (instances.RUNNING_LOCK_UNREADABLE, instances.RUNNING_RECORD_UNREADABLE) for r in reasons)
+
+
+def gate(ctx: Ctx, tmux: Tmux) -> List[dict[str, Any]]:
+    """Running seats and instances, the dispatcher, project sessions and the installed unit, each as
+    ``{"what", "remedy"}``; empty when clear (operations T§7 step 1).
+
+    Creates no file and takes no project lock. The remedy is `kankan stop` when the project can be opened and stop
+    knows the agent (an instance of a version-0.2 clone, a configured seat of a version-1 one), otherwise the
+    underlying commands. `kankan stop` never closes a `kankan resolve` session: its remedy is the direct one."""
     entries = []
     configured = set(ctx.cfg.seats) if ctx.cfg is not None else set()
     for seat in known_seats(ctx):
-        reasons = seats.running(ctx.paths, seat)
+        reasons = _running(ctx.paths, seat)
         if not reasons:
             continue
-        remedies = []
-        lock = shlex.quote(str(ctx.paths.seats_dir / f"{seat}.lock"))
+        folder = _agent_dir(ctx.paths, seat)
+        stoppable = ctx.version == 2 if is_instance(seat) else ctx.version == 1 and seat in configured
+        remedies: List[str] = []
         for reason in reasons:
-            if reason == seats.RUNNING_LOCK_UNREADABLE:
-                remedy = messages.DESTROY_REMEDY_LOCK_UNREADABLE.format(path=lock)
-            elif reason == seats.RUNNING_RECORD_UNREADABLE:
-                remedy = messages.DESTROY_REMEDY_UNREADABLE.format(
-                    path=shlex.quote(str(ctx.paths.seats_dir / f"{seat}.proc.json")))
-            elif ctx.usable and seat in configured:
-                remedy = messages.DESTROY_REMEDY_STOP  # `kankan stop` only knows the configuration's seats
-            elif reason.startswith(seats.RUNNING_PID_PREFIX):
-                remedy = messages.DESTROY_REMEDY_KILL.format(pid=int(reason[len(seats.RUNNING_PID_PREFIX):]))
-            else:
-                remedy = messages.DESTROY_REMEDY_LOCK.format(path=lock)
+            remedy = _remedy(ctx, reason, folder / f"{seat}.lock", folder / f"{seat}.proc.json", stoppable)
             if remedy not in remedies:
                 remedies.append(remedy)
-        unknown = all(r in (seats.RUNNING_LOCK_UNREADABLE, seats.RUNNING_RECORD_UNREADABLE) for r in reasons)
-        template = messages.DESTROY_GATE_SEAT_UNKNOWN if unknown else messages.DESTROY_GATE_SEAT
-        entries.append({"what": template.format(seat=seat, reasons=", ".join(reasons)),
+        template = messages.DESTROY_GATE_SEAT_UNKNOWN if _unknown(reasons) else messages.DESTROY_GATE_SEAT
+        kind = messages.DESTROY_KIND_INSTANCE if is_instance(seat) else messages.DESTROY_KIND_SEAT
+        entries.append({"what": template.format(kind=kind, seat=seat, reasons=", ".join(reasons)),
                         "remedy": "; ".join(remedies)})
+    reasons = _dispatcher_running(ctx.paths)
+    if reasons:
+        lock, record = ctx.paths.kankan_dir / "dispatcher.lock", ctx.paths.kankan_dir / "dispatcher.proc.json"
+        remedies = []
+        for reason in reasons:
+            remedy = _remedy(ctx, reason, lock, record, ctx.version == 2)
+            if remedy not in remedies:
+                remedies.append(remedy)
+        template = messages.DESTROY_GATE_DISPATCHER_UNKNOWN if _unknown(reasons) else messages.DESTROY_GATE_DISPATCHER
+        entries.append({"what": template.format(reasons=", ".join(reasons)), "remedy": "; ".join(remedies)})
+    resolve = f"{tmux_names.sanitize_project(ctx.paths.project)}-resolve-"
     for name in _project_sessions(ctx, tmux):
-        remedy = messages.DESTROY_REMEDY_STOP if ctx.usable else \
+        remedy = messages.DESTROY_REMEDY_STOP if ctx.usable and resolve not in name else \
             messages.DESTROY_REMEDY_SESSION.format(name=shlex.quote(name))
         entries.append({"what": messages.DESTROY_GATE_SESSION.format(name=name), "remedy": remedy})
-    unit = agents_cmd.unit_path(ctx)
+    unit = agents_up.unit_path(ctx.paths)
     if unit.exists():
         remedy = messages.DESTROY_REMEDY_STOP if ctx.usable else \
-            messages.DESTROY_REMEDY_UNIT.format(unit=shlex.quote(agents_cmd.unit_name(ctx)), path=shlex.quote(str(unit)))
+            messages.DESTROY_REMEDY_UNIT.format(unit=shlex.quote(agents_up.unit_name(ctx.paths)),
+                                                path=shlex.quote(str(unit)))
         entries.append({"what": messages.DESTROY_GATE_UNIT.format(unit=unit), "remedy": remedy})
     return entries
 
@@ -225,7 +434,7 @@ LS_REMOTE_TIMEOUT = 10
 # a conflicted rebase step can leave other markers too: the rebase is checked first
 _OPERATIONS = (("rebase-merge", "rebase"), ("rebase-apply", "rebase"), ("MERGE_HEAD", "merge"),
                ("CHERRY_PICK_HEAD", "cherry-pick"))
-_LOCK_DIRS = ("seats", "attachment-locks")
+_LOCK_DIRS = ("seats", INSTANCES_DIR, "attachment-locks")
 _OID = re.compile(r"^([0-9a-f]{40}|[0-9a-f]{64})$")
 
 
@@ -285,6 +494,7 @@ class LocalPlan:
     integration: Optional[Integration]
     repo: Optional[Path] = None  # display only
     state_dir: Optional[Path] = None  # <gcd>/kankan, display only
+    owned_branches: List[Dict[str, Any]] = field(default_factory=list)  # the kept `integration:` branches, display only
 
     @property
     def empty(self) -> bool:
@@ -328,7 +538,11 @@ def _valid_short(value: Any) -> TypeGuard[str]:
 
 
 def _target_name(name: str, seat_names: List[str]) -> bool:
-    return name in seat_names or (name.startswith("blocked-") and _valid_short(name[len("blocked-"):]))
+    """A worktree destroy removes (workflow T§3.1): a known seat's, an instance's, a team review's
+    (``teamreview-<instance>``) or a blocked merge's (``blocked-<shortLink>``)."""
+    return name in seat_names or is_instance(name) \
+        or (name.startswith(teamreview.PREFIX) and is_instance(name.removeprefix(teamreview.PREFIX))) \
+        or (name.startswith("blocked-") and _valid_short(name[len("blocked-"):]))
 
 
 def _git(cwd: Union[str, Path], args: List[str], where: Union[str, Path]) -> bytes:
@@ -491,17 +705,19 @@ def _same_git_dir(repo: Path, path: str, admin_dir: Path) -> bool:
 
 
 def _worktrees(ctx: Ctx, seat_names: List[str]) -> Tuple[List[Worktree], List[Path]]:
-    root = os.path.abspath(str(ctx.paths.worktree_root))
+    root = os.path.realpath(ctx.paths.worktree_root)
     admin = _admin_dirs(ctx.paths.gcd)
     repo = ctx.paths.repo
     targets: List[Worktree] = []
     kept: Set[str] = set()
-    for index, entry in enumerate(worktrees.worktree_list(repo)):
+    for index, entry in enumerate(worktree_list(repo)):
         path = entry.get("worktree")
         if index == 0 or not isinstance(path, str) or not path.startswith(root + os.sep):
             continue  # the main worktree, and worktrees outside the root, are never reported
         parent, name = os.path.split(path)
-        if parent != root or not _target_name(name, seat_names) or os.path.islink(path) or path not in admin:
+        if parent != root or not _target_name(name, seat_names) or os.path.islink(path) or path not in admin \
+                or (name.startswith(teamreview.PREFIX) and (not entry.get("detached")
+                    or not teamreview.is_managed(admin[path], name))):
             kept.add(path)
         elif not os.path.lexists(path):
             targets.append(_inspect_missing(path, admin[path], repo))
@@ -590,56 +806,68 @@ def _raise(err: OSError) -> None:
     raise _unreadable(err.filename, err)
 
 
+def _journal(state_file: Path) -> Optional[Dict[str, Any]]:
+    """The ``block_journal`` of a seat's or instance's state file (None when absent); NEEDS_ACTION when the file
+    cannot be read as state or the journal is damaged, since an interrupted block cannot then be ruled out."""
+    try:
+        mode = os.lstat(state_file).st_mode
+    except FileNotFoundError:
+        return None
+    except OSError as err:
+        raise _unreadable(state_file, err)
+    try:
+        data = read_json(state_file, None) if stat.S_ISREG(mode) else None  # never open a FIFO or a link
+    except ValueError:
+        data = None
+    except OSError as err:
+        raise _unreadable(state_file, err)
+    if not isinstance(data, dict):
+        # whether a block was interrupted cannot be told: never "nothing at risk"
+        raise KankanError(Status.NEEDS_ACTION, messages.DESTROY_SEAT_STATE_INVALID.format(path=state_file),
+                          {"path": str(state_file)})
+    journal = data.get("block_journal")
+    if journal is None:
+        return None
+    short = journal.get("short") if isinstance(journal, dict) else None
+    files = journal.get("files", []) if isinstance(journal, dict) else None
+    if not _valid_short(short) or not isinstance(files, list) or not all(isinstance(f, str) for f in files):
+        raise KankanError(Status.NEEDS_ACTION, messages.DESTROY_JOURNAL_INVALID.format(path=state_file),
+                          {"path": str(state_file)})
+    return {"short": short, "files": list(files)}
+
+
 def _blocks(ctx: Ctx, seat_names: List[str]) -> List[Block]:
+    """Interrupted blocks: version 1's journals (``seats/<seat>.state.json``) and snapshots (``blocks/<short>``),
+    version 0.2's journals (``instances/<instance>.state.json``) and snapshots (``instances/<instance>.block``)."""
     blocks_dir = ctx.paths.kankan_dir / "blocks"
     found = []
     for seat in seat_names:
-        state_file = ctx.paths.seats_dir / f"{seat}.state.json"
-        try:
-            mode = os.lstat(state_file).st_mode
-        except FileNotFoundError:
-            continue
-        except OSError as err:
-            raise _unreadable(state_file, err)
-        try:
-            data = read_json(state_file, None) if stat.S_ISREG(mode) else None  # never open a FIFO or a link
-        except ValueError:
-            data = None
-        except OSError as err:
-            raise _unreadable(state_file, err)
-        if not isinstance(data, dict):
-            # whether a block was interrupted cannot be told: never "nothing at risk"
-            raise KankanError(Status.NEEDS_ACTION, messages.DESTROY_SEAT_STATE_INVALID.format(path=state_file),
-                              {"path": str(state_file)})
-        journal = data.get("block_journal")
-        if journal is None:
-            continue
-        short = journal.get("short") if isinstance(journal, dict) else None
-        files = journal.get("files", []) if isinstance(journal, dict) else None
-        if not _valid_short(short) or not isinstance(files, list) or not all(isinstance(f, str) for f in files):
-            raise KankanError(Status.NEEDS_ACTION, messages.DESTROY_JOURNAL_INVALID.format(path=state_file),
-                              {"path": str(state_file)})
-        found.append(Block(seat=seat, short=short, snapshot=None, files=list(files)))
+        journal = _journal(_agent_dir(ctx.paths, seat) / f"{seat}.state.json")
+        if journal is not None:
+            found.append(Block(seat=seat, short=journal["short"], snapshot=None, files=journal["files"]))
     try:
         # a symbolic link there is reported by _state; what it points to is not kankan's snapshot
         names = sorted(os.listdir(blocks_dir)) if blocks_dir.is_dir() and not blocks_dir.is_symlink() else []
     except OSError as err:
         raise _unreadable(blocks_dir, err)
-    for short in names:
-        snap = blocks_dir / short
+    snapshots: List[Tuple[Path, Optional[str], Optional[str]]] = [(blocks_dir / short, short, None) for short in names]
+    for seat in seat_names:
+        if is_instance(seat):
+            snapshots.append((_agent_dir(ctx.paths, seat) / f"{seat}.block", None, seat))
+    for snap, short, instance in snapshots:
         # every directory here may hold the only copy of interrupted work, whatever its name: one whose name is
         # not a valid short link has no journal (journals hold valid ones) and is shown by its raw name
         listed = _snapshot_files(snap)
         if listed is None:
             continue  # not a snapshot kankan wrote (a link is removed, never followed); it is still listed as state
         files, link = listed
-        owners = [block for block in found if block.short == short]
+        owners = [block for block in found if (block.seat == instance if instance else block.short == short)]
         for block in owners:
             block.snapshot = snap
             block.files = block.files or files
             block.files_link = link
         if not owners:
-            found.append(Block(seat=None, short=short, snapshot=snap, files=files, files_link=link))
+            found.append(Block(seat=instance, short=short or "", snapshot=snap, files=files, files_link=link))
     return found
 
 
@@ -685,7 +913,7 @@ def _check_root_overlap(paths: Paths) -> None:
             config=_show(paths.kankan_dir / "config.json")), {"path": str(paths.worktree_root)})
     # whatever the root: a registered worktree left inside the state directory would be swept as plain state,
     # without the discard question
-    for index, entry in enumerate(worktrees.worktree_list(paths.repo)):
+    for index, entry in enumerate(worktree_list(paths.repo)):
         path = entry.get("worktree")
         if index == 0 or not isinstance(path, str):
             continue
@@ -695,8 +923,17 @@ def _check_root_overlap(paths: Paths) -> None:
                 path=_show(path), state=_show(paths.kankan_dir), quoted=_q(path)), {"path": path})
 
 
+def hook_path(paths: Paths) -> Path:
+    """The ``pre-push`` hook git runs for this repository: in ``core.hooksPath`` when set, else ``<gcd>/hooks``."""
+    hooks_path = gitutil.run(paths.repo, ["config", "--get", "core.hooksPath"], check=False).stdout.strip()
+    hooks_dir = Path(hooks_path) if hooks_path else paths.gcd / "hooks"
+    if not hooks_dir.is_absolute():
+        hooks_dir = paths.repo / hooks_dir
+    return hooks_dir / "pre-push"
+
+
 def _hook_owned(paths: Paths, hook: Path) -> bool:
-    """Whether the hook ``init.hook_path`` found belongs to this repository alone: its directory, links resolved, is
+    """Whether the hook ``hook_path`` found belongs to this repository alone: its directory, links resolved, is
     inside the repository (``<gcd>`` or the main checkout) and is either the default ``<gcd>/hooks`` (no
     ``core.hooksPath`` anywhere) or named by a ``core.hooksPath`` of the repository's own configuration file that is
     also the value git uses. A hook reached through a global or system ``core.hooksPath`` (or an include, or
@@ -714,12 +951,19 @@ def _hook_owned(paths: Paths, hook: Path) -> bool:
                for inside in (os.path.realpath(str(paths.gcd)), os.path.realpath(str(paths.repo))))
 
 
+# The SHA-256 of the pre-push hook that version 1's ``kankan init`` installed (``kankan/hooks/pre-push`` before the
+# version-0.2 swap): a version-1 clone's hook is kankan's, not the user's.
+V1_HOOK_SHA256 = "f42811676895c021b86551c0465c0d824c954710ce95e4448bb5cd55e7f270c3"
+
+
 def _hook_kind(hook: Path) -> str:
     if not os.path.lexists(hook):
         return "absent"
     try:
-        if not hook.is_symlink() and hook.is_file() and hook.read_bytes() == init.hook_content().encode():
-            return "kankan"
+        if not hook.is_symlink() and hook.is_file():
+            content = hook.read_bytes()
+            if content == init.hook_content().encode() or hashlib.sha256(content).hexdigest() == V1_HOOK_SHA256:
+                return "kankan"
     except OSError:
         pass  # a hook this user cannot read is not provably kankan's: it is kept
     return "foreign"
@@ -744,21 +988,27 @@ def _exclude(gcd: Path) -> bool:
 
 def _origin_has(repo: Path, ref: str) -> Union[bool, str]:
     """Whether ``origin`` has ``ref`` (asked to ``origin`` itself); ``"unknown"`` when it cannot be asked."""
+    return _origin_has_many(repo, [ref])[ref]
+
+
+def _origin_has_many(repo: Path, refs: List[str]) -> Dict[str, Union[bool, str]]:
+    """``_origin_has`` for each of ``refs``, in one ``ls-remote``."""
     proc = gitutil.run(repo, ["remote"], check=False)
     if proc.returncode != 0:
-        return "unknown"
+        return {ref: "unknown" for ref in refs}
     if "origin" not in proc.stdout.split():
-        return False
+        return {ref: False for ref in refs}
     try:
         # no credential helper runs (it could store or erase credentials) and nothing prompts: a remote that needs
         # credentials answers "unknown"
-        proc = gitutil.run(repo, ["-c", "credential.helper=", "ls-remote", "origin", ref], check=False,
+        proc = gitutil.run(repo, ["-c", "credential.helper=", "ls-remote", "origin", *refs], check=False,
                            timeout=LS_REMOTE_TIMEOUT, env=_probe_env(repo))
     except (subprocess.TimeoutExpired, OSError):
-        return "unknown"
+        return {ref: "unknown" for ref in refs}
     if proc.returncode != 0:
-        return "unknown"
-    return any(line.split("\t")[1:2] == [ref] for line in proc.stdout.splitlines())
+        return {ref: "unknown" for ref in refs}
+    listed = {line.split("\t")[1] for line in proc.stdout.splitlines() if "\t" in line}
+    return {ref: ref in listed for ref in refs}
 
 
 def _probe_env(repo: Path) -> dict[str, Any]:
@@ -779,7 +1029,7 @@ def _integration(ctx: Ctx, name: str, hook: str, hook_path: Path) -> Optional[In
     origin = _origin_has(repo, f"refs/heads/{name}")
     if not local and origin is False:
         return None
-    is_user = ctx.cfg is not None and getattr(ctx.cfg, "user_branch", None) == name
+    is_user = ctx.cfg is not None and ctx.cfg.user_branch == name
     commands = []
     if not is_user:
         quoted, old = shlex.quote(name), shlex.quote(f"{name}-old")
@@ -803,39 +1053,45 @@ def _integration(ctx: Ctx, name: str, hook: str, hook_path: Path) -> Optional[In
 def _symbolic_refs(paths: Paths) -> List[str]:
     """Symbolic agent refs, dangling ones included: ``for-each-ref`` skips a symbolic ref whose target is gone,
     so the loose ref files are read too (packed refs cannot be symbolic)."""
-    lines = gitutil.out(paths.repo, ["for-each-ref", "--format=%(refname) %(symref)", "refs/agent-cards",
-                                     "refs/agent-seats"])
+    lines = gitutil.out(paths.repo, ["for-each-ref", "--format=%(refname) %(symref)",
+                                     *[prefix.rstrip("/") for prefix in REF_PREFIXES]])
     found = {line.split(" ")[0] for line in lines.splitlines() if line.split(" ")[1:2] not in ([], [""])}
-    for prefix in ("agent-cards", "agent-seats"):
-        base = paths.gcd / "refs" / prefix
+    loose: List[Tuple[str, Path]] = []
+    for prefix in REF_PREFIXES:
+        base = paths.gcd / prefix.rstrip("/")
+        if not prefix.endswith("/"):
+            if os.path.lexists(base):
+                loose.append((prefix, base))  # refs/agent-dispatcher is a single ref
+            continue
         if not base.is_dir():
             continue
-        for name in _relative_files(base):
-            ref = f"refs/{prefix}/{Path(name).as_posix()}"
-            path = base / name
-            try:
-                mode = os.lstat(path).st_mode
-            except OSError as err:
-                raise _unreadable(path, err)
-            if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
-                continue  # a FIFO would block open(), and git ignores it
-            if not _valid_ref_name(paths.repo, ref):
-                continue  # git ignores it (e.g. a leftover "*.lock"), so it is neither read nor reported
-            try:
-                if stat.S_ISLNK(mode):
-                    # git's old symlink form of a symbolic ref, possibly dangling: its text names the target
-                    symbolic = os.readlink(path).startswith("refs/")
-                else:
-                    with open(path, "rb") as handle:
-                        symbolic = handle.read(4) == b"ref:"
-            except OSError as err:
-                raise _unreadable(path, err)
-            if symbolic:
-                found.add(ref)
+        loose += [(f"{prefix}{Path(name).as_posix()}", base / name) for name in _relative_files(base)]
+    for ref, path in loose:
+        try:
+            mode = os.lstat(path).st_mode
+        except OSError as err:
+            raise _unreadable(path, err)
+        if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
+            continue  # a FIFO would block open(), and git ignores it
+        if not _valid_ref_name(paths.repo, ref):
+            continue  # git ignores it (e.g. a leftover "*.lock"), so it is neither read nor reported
+        try:
+            if stat.S_ISLNK(mode):
+                # git's old symlink form of a symbolic ref, possibly dangling: its text names the target
+                symbolic = os.readlink(path).startswith("refs/")
+            else:
+                with open(path, "rb") as handle:
+                    symbolic = handle.read(4) == b"ref:"
+        except OSError as err:
+            raise _unreadable(path, err)
+        if symbolic:
+            found.add(ref)
     return sorted(found)
 
 
-_KANKAN_REF = re.compile(r"refs/(agent-cards/[0-9a-f]{24}|agent-seats/[a-z]+-([0-9]+|qa([2-9]|[1-9][0-9]+)?))")
+_KANKAN_REF = re.compile(r"refs/(agent-cards/[0-9a-f]{24}|agent-seats/[a-z]+-([0-9]+|qa([2-9]|[1-9][0-9]+)?)|"
+                         r"agent-instances/(analysis|impl|review|integration)-[a-z][a-z0-9]*-[1-9][0-9]*|"
+                         r"agent-dispatcher)")
 
 
 def _valid_ref_name(repo: Path, ref: str) -> bool:
@@ -889,7 +1145,7 @@ def _config_value(paths: Paths, proc: subprocess.CompletedProcess[bytes]) -> str
                           {"path": str(config)}) from None
 
 
-def _configured_branch(cfg: Optional[Config]) -> Optional[str]:
+def _configured_branch(cfg: Optional[Binding]) -> Optional[str]:
     """The integration branch named by ``config.json``, if it names one."""
     branch = cfg.integration_branch if cfg is not None else None
     return branch if isinstance(branch, str) and branch else None
@@ -929,19 +1185,36 @@ def local_plan(ctx: Ctx, seats: List[str]) -> LocalPlan:
         # the configuration changed since Ctx.open: one run must not mix two names
         raise KankanError(Status.NEEDS_ACTION, messages.DESTROY_INTEGRATION_BRANCH_CHANGED)
     targets, kept = _worktrees(ctx, seats)
-    refs = {}
-    for prefix in (CARD_PREFIX, SEAT_PREFIX):
-        refs.update({ref: value[0] for ref, value in ctx.refs.list_raw(prefix).items()})  # a git failure propagates
+    refs = _agent_refs(ctx)
     symbolic = _symbolic_refs(ctx.paths)
-    hook_path = init.hook_path(ctx.paths)
-    hook = _hook_kind(hook_path)
-    if hook == "kankan" and not _hook_owned(ctx.paths, hook_path):
-        hook = "shared"  # kankan's exact hook, but in a hooks directory other repositories may use
+    hook = hook_path(ctx.paths)
+    kind = _hook_kind(hook)
+    if kind == "kankan" and not _hook_owned(ctx.paths, hook):
+        kind = "shared"  # kankan's exact hook, but in a hooks directory other repositories may use
+    owned = sorted(ref[len(INTEGRATION_PREFIX):] for ref in refs if ref.startswith(INTEGRATION_PREFIX))
     return LocalPlan(worktrees=targets, kept_worktrees=kept, blocks=_blocks(ctx, seats), refs=refs,
-                     symbolic_refs=symbolic, hook=hook, hook_path=hook_path, git_config=git_config,
+                     symbolic_refs=symbolic, hook=kind, hook_path=hook, git_config=git_config,
                      exclude=_exclude(ctx.paths.gcd), state=_state(ctx.paths.kankan_dir),
-                     integration=_integration(ctx, branch, hook, hook_path), repo=ctx.paths.repo,
-                     state_dir=ctx.paths.kankan_dir)
+                     integration=_integration(ctx, branch, kind, hook), repo=ctx.paths.repo,
+                     state_dir=ctx.paths.kankan_dir, owned_branches=_owned_branches(ctx.paths.repo, owned))
+
+
+def _agent_refs(ctx: Ctx) -> Dict[str, str]:
+    """Every ref kankan writes (``REF_PREFIXES``), name -> OID; a git failure propagates."""
+    refs: Dict[str, str] = {}
+    for prefix in REF_PREFIXES:
+        refs.update({ref: value[0] for ref, value in ctx.refs.list_raw(prefix).items()})
+    return refs
+
+
+def _owned_branches(repo: Path, names: List[str]) -> List[Dict[str, Any]]:
+    """The ``integration:`` branches kankan created (their ownership refs, workflow T§15.2), which destroy keeps as
+    the user's branches (workflow F§9.8.7): where each is, ``origin`` asked once for all."""
+    if not names:
+        return []
+    origin = _origin_has_many(repo, [f"refs/heads/{name}" for name in names])
+    return [{"name": name, "local": gitutil.rev(repo, f"refs/heads/{name}") is not None,
+             "origin": origin[f"refs/heads/{name}"]} for name in names]
 
 
 # --- Board inventory ----------------------------------------------------------------------------------------
@@ -1037,15 +1310,10 @@ def _by_id(pairs: Iterable[Tuple[str, Any]]) -> Dict[str, Any]:
     return indexed
 
 
-def _target_lists(cfg: Config) -> Tuple[List[str], List[str]]:
-    """(kept list IDs, seat list IDs) of the configuration, each only if set, without duplicates."""
-    configured = [cfg.backlog, cfg.done, cfg.blocked, cfg.qa_list, cfg.settings_list]
-    seat_ids = [list_id for seat in cfg.work_seats().values()  # every seat but the Q&A one, as kankan counts them
-                for list_id in (seat.in_progress, seat.implemented, seat.review)]
-    kept = [list_id for list_id in dict.fromkeys(configured) if isinstance(list_id, str) and list_id]
-    seat_ids = [list_id for list_id in dict.fromkeys(seat_ids)
-                if isinstance(list_id, str) and list_id and list_id not in kept]
-    return kept, seat_ids
+def _target_lists(cfg: Binding) -> Tuple[List[str], List[str]]:
+    """(kept list IDs, seat list IDs) of the configuration: version 0.2's lists (``Normalization`` only when it is
+    used) are all kept; version 1's seat lists are archived."""
+    return [list_id for list_id, _ in cfg.kept_lists], list(cfg.seat_lists)
 
 
 def board_plan(ctx: Ctx) -> Tuple[Optional[BoardPlan], Optional[str]]:
@@ -1210,8 +1478,11 @@ def _local_lines(local: LocalPlan) -> List[str]:
         lines.append(messages.DESTROY_WORKTREE.format(path=_show(target.path), head=_head(target), ignored=ignored))
     lines += [messages.DESTROY_WORKTREE_KEPT.format(path=_show(path)) for path in local.kept_worktrees]
     if local.refs:
-        cards = sum(1 for ref in local.refs if ref.startswith(CARD_PREFIX))
-        lines.append(messages.DESTROY_REFS.format(count=len(local.refs), cards=cards, seats=len(local.refs) - cards))
+        def count(prefix: str) -> int:
+            return sum(1 for ref in local.refs if ref.startswith(prefix))
+        lines.append(messages.DESTROY_REFS.format(
+            count=len(local.refs), cards=count(CARD_PREFIX), instances=count(INSTANCE_PREFIX),
+            integration=count(INTEGRATION_PREFIX), dispatcher=count(DISPATCHER_REF), seats=count(SEAT_PREFIX)))
     if local.hook == "kankan":
         lines.append(messages.DESTROY_HOOK_REMOVE.format(path=_show(local.hook_path)))
     elif local.hook == "foreign":
@@ -1303,15 +1574,18 @@ def _block_files(block: Block) -> str:
 
 
 def _block_risk(block: Block) -> List[str]:
-    seat = messages.DESTROY_RISK_BLOCK_SEAT.format(seat=block.seat) if block.seat is not None else ""
+    kind = messages.DESTROY_KIND_INSTANCE if block.seat is not None and is_instance(block.seat) \
+        else messages.DESTROY_KIND_SEAT
+    seat = messages.DESTROY_RISK_BLOCK_SEAT.format(kind=kind, seat=block.seat) if block.seat is not None else ""
     snapshot = messages.DESTROY_RISK_BLOCK_SNAPSHOT.format(path=_show(block.snapshot)) \
         if block.snapshot is not None else messages.DESTROY_RISK_BLOCK_NO_SNAPSHOT
     short = block.short if _valid_short(block.short) else _show(repr(block.short))
     lines = [messages.DESTROY_RISK_BLOCK.format(short=short, seat=seat, snapshot=snapshot,
                                                 files=_block_files(block))]
-    if block.seat is not None:
-        command = f"kankan agent {seats.seat_type(block.seat)} --seat {block.seat}"
-        lines.append(messages.DESTROY_RISK_BLOCK_LAUNCH.format(command=command, short=block.short))
+    if block.seat is not None and is_instance(block.seat) and _valid_short(block.short):
+        lines.append(messages.DESTROY_RISK_BLOCK_LAUNCH.format(seat=block.seat, short=block.short))
+    elif block.seat is not None and not is_instance(block.seat):
+        lines.append(messages.DESTROY_RISK_BLOCK_V1.format(seat=block.seat))
     return lines
 
 
@@ -1352,10 +1626,19 @@ def _integration_info(integration: Optional[Integration]) -> Optional[dict[str, 
             "is_user_branch": integration.is_user_branch, "commands": list(integration.commands)}
 
 
+def _owned_lines(owned: List[Dict[str, Any]]) -> List[str]:
+    """Operations F§7 step 7: each `integration:` branch kankan created is kept as the user's branch."""
+    return [messages.DESTROY_INTEGRATION_OWNED_KEPT.format(name=_show(item["name"]),
+                                                           where=_where(item["local"], item["origin"]))
+            for item in owned if item["local"] or item["origin"] is not False]
+
+
 def describe(board: Optional[BoardPlan], reason: Optional[str], local: LocalPlan) -> str:
-    """The inventory (F§26.3.2) and the work at risk with its commands (F§26.3.3); never the board name."""
+    """The inventory (operations F§7 step 2) and the work at risk with its commands (step 3); never the board
+    name."""
     lines = [messages.DESTROY_TITLE] + _board_lines(board, reason) + _local_lines(local)
     lines += _integration_lines(_integration_info(local.integration), False)  # the hook is not removed yet
+    lines += _owned_lines(local.owned_branches)
     risk = [line for target in local.worktrees for line in _worktree_risk(target, local.repo)]
     risk += [line for block in local.blocks for line in _block_risk(block)]
     if risk:
@@ -1397,6 +1680,8 @@ def destroy(ctx: Ctx, *, tmux: Tmux, ask: Callable[[str], Optional[str]], say: C
     """
     if ctx.state_error is not None:
         raise ctx.state_error  # nothing is read through <gcd>/kankan, the gate's files included
+    if ctx.open_error is not None:
+        raise ctx.open_error
     _check_state_paths(ctx.paths, lambda: known_seats(ctx))
     entries = gate(ctx, tmux)
     if entries:
@@ -1433,14 +1718,27 @@ def destroy(ctx: Ctx, *, tmux: Tmux, ask: Callable[[str], Optional[str]], say: C
             return {"cancelled": True}
     with contextlib.ExitStack() as stack:
         lock = ctx.paths.kankan_dir / "project.lock"
+        absent_locks: list[Path] = []
         try:
             # neither <gcd>/kankan nor project.lock is followed: a link swapped in during the questions creates
             # nothing anywhere
+            snapshots = {target.path.name.removeprefix(teamreview.PREFIX) for target in local.worktrees
+                         if target.path.name.startswith(teamreview.PREFIX)}
+            for instance in sorted(snapshots | {name for name in seat_names if is_instance(name)}):
+                lock = teamreview.snapshot_lock_path(ctx.paths, instance)
+                if instance not in snapshots and not os.path.lexists(lock):
+                    absent_locks.append(lock)
+                    continue
+                stack.enter_context(teamreview.snapshot_lock(ctx.paths, instance))
+            lock = ctx.paths.kankan_dir / "project.lock"
             stack.enter_context(project_lock(ctx.paths, nofollow=True))
         except OSError as err:
             raise KankanError(Status.NEEDS_ACTION, messages.DESTROY_LOCK_UNSAFE.format(
                 path=_show(lock), error=_show(err.strerror or err), quoted=_q(lock)),
                 {"path": str(lock)}) from None
+        for absent in absent_locks:
+            if os.path.lexists(absent):  # a snapshot command may have passed its initial lease check already
+                raise _local_changed(absent)
         return _execute(ctx, tmux, say, local, board, reason, seat_names, discard)
 
 
@@ -1453,8 +1751,7 @@ def _new_report(ctx: Ctx, board: Optional[BoardPlan], reason: Optional[str], loc
     if board is not None:
         if cfg is None:  # a board plan is made from the configuration
             raise KankanError(Status.INTERNAL_ERROR, messages.INTERNAL_STATE.format(what="a board plan without a configuration"))
-        defaults = {cfg.backlog: "Backlog", cfg.done: "Done", cfg.blocked: "Blocked", cfg.qa_list: "Q&A",
-                    cfg.settings_list: "kankan"}
+        defaults = dict(cfg.kept_lists)
         for list_id, name in board.kept_lists:
             kept_lists.append({"id": list_id, "name": name})
             default = defaults.get(list_id)
@@ -1486,7 +1783,8 @@ def _new_report(ctx: Ctx, board: Optional[BoardPlan], reason: Optional[str], loc
         "state_removed": False, "kept": kept, "kept_lists": kept_lists,
         "manual_board_cleanup": reason if board is None and reason is not None and reason.startswith("unreadable")
         else None,
-        "integration_branch": _integration_info(local.integration), "next": f"kankan init {url}",
+        "integration_branch": _integration_info(local.integration), "owned_branches": list(local.owned_branches),
+        "next": f"kankan init {url}",
     }
 
 
@@ -1554,6 +1852,8 @@ def _check_log(paths: Paths) -> None:
 def _reinspect(ctx: Ctx, target: Worktree) -> Worktree:
     """A target inspected again right before its removal; NEEDS_ACTION when something else stands there now."""
     path = str(target.path)
+    if target.path.name.startswith(teamreview.PREFIX) and not teamreview.is_managed(target.admin_dir, target.path.name):
+        raise _local_changed(path)
     if target.missing:
         if os.path.lexists(path):
             raise _local_changed(path)
@@ -1588,16 +1888,13 @@ def _recheck_local(ctx: Ctx, local: LocalPlan, seat_names: List[str], authorised
     shown = {_block_identity(block) for block in local.blocks}
     for block in blocks:
         if _block_identity(block) not in shown:
-            where = block.snapshot or ctx.paths.seats_dir / f"{block.seat}.state.json"
+            where = block.snapshot or _agent_dir(ctx.paths, block.seat or "") / f"{block.seat}.state.json"
             raise KankanError(Status.NEEDS_ACTION, messages.DESTROY_BLOCKS_CHANGED.format(path=_show(where)),
                               {"path": str(where)})
     if len(blocks) != len(local.blocks):
         raise KankanError(Status.NEEDS_ACTION, messages.DESTROY_BLOCKS_CHANGED.format(path=_show(
             ctx.paths.kankan_dir / "blocks")))
-    refs = {}
-    for prefix in (CARD_PREFIX, SEAT_PREFIX):
-        refs.update({ref: value[0] for ref, value in ctx.refs.list_raw(prefix).items()})
-    if refs != local.refs or _symbolic_refs(ctx.paths):
+    if _agent_refs(ctx) != local.refs or _symbolic_refs(ctx.paths):
         raise KankanError(Status.NEEDS_ACTION, messages.DESTROY_REFS_CHANGED_BEFORE)
     return fresh
 
@@ -1610,19 +1907,18 @@ def _block_identity(block: Block) -> tuple[Any, ...]:
 
 
 def _recheck_config(ctx: Ctx, seat_names: List[str]) -> Ctx:
-    """Under the lock: the configuration is loaded again and must match the one the inventory used — the binding
-    (board and registry IDs, or no configuration with the same reason), the paths, the integration branch, the
-    target lists and the seats kankan knows. A seat created, a configuration written by ``init`` or a list
-    changed while the questions were open stops the run before any write. Returns the fresh context."""
+    """Under the lock: the configuration is loaded again and must match the one the inventory used — the whole
+    binding (or no configuration with the same reason), the paths, the integration branch, the version and the
+    seats and instances kankan knows. A seat or instance created, a configuration written by ``init`` or changed
+    while the questions were open stops the run before any write. Returns the fresh context."""
     fresh = Ctx.open(ctx.paths.repo)
 
     def facts(item: Ctx) -> tuple[Any, ...]:
-        cfg = item.cfg
-        binding = None if cfg is None else (cfg.board_id, cfg.registry_id, _target_lists(cfg))
         paths = item.paths
-        return (binding, item.reason, None if item.state_error is None else item.state_error.message,
+        return (item.cfg, item.reason, None if item.state_error is None else item.state_error.message,
                 (str(paths.repo), str(paths.gcd), str(paths.kankan_dir), paths.project, str(paths.worktree_root)),
-                item.refs.integration_branch)
+                item.refs.integration_branch, item.version,
+                None if item.open_error is None else item.open_error.message)
 
     if facts(fresh) != facts(ctx) or known_seats(fresh) != list(seat_names):
         raise KankanError(Status.NEEDS_ACTION, messages.DESTROY_CONFIG_CHANGED)
@@ -1905,7 +2201,8 @@ def _execute(ctx: Ctx, tmux: Tmux, say: Callable[[str], None], local: LocalPlan,
             raise _Stop(messages.DESTROY_WORKTREE_FAILED.format(path=_show(target.path), error=error),
                         _rest_left(targets[index:], local.refs))
         try:
-            _rmdir_if_empty(ctx.paths.worktree_root)
+            if not ctx.paths.worktree_root.is_symlink():
+                _rmdir_if_empty(ctx.paths.worktree_root)
         except OSError as err:
             raise _Stop(_os_error(ctx.paths.worktree_root, err),
                         [messages.DESTROY_LEFT_ROOT.format(path=_show(ctx.paths.worktree_root))]
@@ -2011,5 +2308,6 @@ def report_text(report: dict[str, Any], partial: bool = False) -> str:
         lines.append(messages.DESTROY_REPORT_KEPT)
         lines += [f"  {item}" for item in report["kept"]]
     lines += _integration_lines(report.get("integration_branch"), report.get("hook") == "removed")
+    lines += _owned_lines(report.get("owned_branches") or [])
     lines.append(messages.DESTROY_REPORT_NEXT.format(command=report["next"]))
     return "\n".join(lines)

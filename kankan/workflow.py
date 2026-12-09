@@ -1,599 +1,408 @@
-"""Task choice, eligibility and preparation before involving the agent (spec §9, §11)."""
+"""Eligibility of the cards of the phase lists (workflow technical §5.4), and the facts the dispatcher gathers once per
+cycle to decide it: the ``Context``. Changed from ``workflow.choose``: the dispatcher alone chooses (agents T§6).
+
+``eligibility`` is a pure decision over the ``Context``: the rules in the order of §5.4, each with the reason name of
+``kankan status``. The type rules (§5.4 rule 11) are the dispatcher's (``dispatcher.choose_type``), which evaluates
+them with capacity."""
 
 from __future__ import annotations
 
-import uuid
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional, Sequence, Union
 
-from kankan.boardreader import LIVE, max_age
-from kankan import (boardconfig, boardsettings, cardsections, cardsections_feedback, gitutil, labels, messages, modelcheck,
-                    notify, qa, worktrees)
-from kankan.adapters import ModelEffort, adapter_types
-from kankan.cards import (CardMeta, Phase, converge, implemented_destination, no_description, parse_refs,
-                          target_list_for, transition)
-from kankan.config import check_lists, check_registry, project_lock
-from kankan.errors import KankanError, Status
-from kankan.refstore import CARD_PREFIX, RefValue
-from kankan.seats import Lease
-from kankan.seatstate import load_state, update_state
-from kankan.trello import Card, Snapshot
+from kankan import gitutil
+from kankan.errors import KankanError
+from kankan.refstore import RefValue
+from kankan.trello import Card, Comment, Label, Snapshot
+from kankan import analysis, cardsections, checklists, deps, ibranches, overlap, worktrees
+from kankan.cards import PHASE_STAGES, Record, list_stage
+from kankan.model_catalog import AgentType
 
 if TYPE_CHECKING:
-    from kankan.seatstate import SeatState
-    from kankan.config import Config
     from kankan.project import Project
 
+ELIGIBLE: Literal["eligible"] = "eligible"
+# Rule 1 is no waiting reason of `kankan status`: a held card is not queued, a card outside the phase lists is not
+# considered, and a control card is never dispatched (workflow T§15.6).
+NOT_QUEUED = "not_queued"
+HELD = "held"
+CONTROL_CARD = "control_card"
+HOLD = "hold"
+NO_DESCRIPTION = "no_description"
+INVALID_HEADINGS = "invalid_headings"
+INTEGRATION_LABEL = "integration_label"
+DEPENDENCY = "dependency"
+MERGE_NOT_COMPLETED = "merge not completed"
+# Rule 8, the card branch (workflow T§5.4): its activation could not check it out
+BRANCHES = "branches"  # more than one `??kankan-<short>` branch
+BRANCH_MISSING = "branch_missing"  # the record's branch no longer exists
+BRANCH_ELSEWHERE = "branch_elsewhere"  # checked out in another worktree with uncommitted changes or a merge
+_KANKAN_BRANCH = re.compile(r"^..kankan-(.+)$")
+
+
+class BranchView:
+    """The local branches and worktrees as one cycle (or one activation recheck) sees them, read lazily once: rule 8
+    of workflow T§5.4 costs at most two Git commands per cycle plus a status of each worktree holding a card branch."""
+
+    def __init__(self, repo: Path, worktree_root: Path) -> None:
+        self.repo = repo
+        self.worktree_root = worktree_root  # where the `blocked-<short>` worktrees of blocked merges live (§3.1)
+        self._heads: Optional[set[str]] = None
+        self._kankan: dict[str, list[str]] = {}
+        self._checkouts: Optional[dict[str, list[Path]]] = None
+        self._unclean: dict[Path, bool] = {}
+
+    def heads(self) -> set[str]:
+        if self._heads is None:
+            out = gitutil.out(self.repo, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+            self._heads = {line for line in out.splitlines() if line}
+            for name in sorted(self._heads):
+                found = _KANKAN_BRANCH.match(name)
+                if found:
+                    self._kankan.setdefault(found.group(1), []).append(name)
+        return self._heads
+
+    def kankan_branches(self, short: str) -> list[str]:
+        """The `??kankan-<short>` branches (``worktrees.find_branches``)."""
+        self.heads()
+        return self._kankan.get(short, [])
+
+    def checked_out(self, branch: str) -> list[Path]:
+        if self._checkouts is None:
+            self._checkouts = {}
+            for entry in worktrees.worktree_list(self.repo):
+                head = entry.get("branch")
+                if isinstance(head, str) and head.startswith("refs/heads/"):
+                    self._checkouts.setdefault(head[len("refs/heads/"):], []).append(Path(str(entry["worktree"])))
+        return self._checkouts.get(branch, [])
+
+    def unclean(self, path: Path) -> bool:
+        """A merge in progress or uncommitted files (an unreadable worktree counts as unclean)."""
+        if path not in self._unclean:
+            try:
+                self._unclean[path] = worktrees.merge_in_progress(path) or bool(worktrees.dirty_files(path))
+            except KankanError:
+                self._unclean[path] = True
+        return self._unclean[path]
+
+    def condition(self, short: str, record: Optional[Record], kind: str,
+                  mine: Optional[Path] = None) -> Optional[tuple[str, str]]:
+        """Rule 8: the reason (``branches``, ``branch_missing``, ``branch_elsewhere``) and its detail (the branches,
+        the branch, or the branch and the worktree) when the card branch cannot be checked out by an activation, else
+        None. Question cards (their own checkout) and merge requests without a branch have none. ``mine``, the
+        activating instance's worktree, is not "elsewhere"; a clean worktree holding the branch is freed by the
+        activation, and the card's own blocked-merge worktree (``<worktree_root>/blocked-<short>``, its ``.git`` present)
+        with changes is rule 7's; a `blocked-<short>` directory elsewhere, or one deleted by hand without
+        ``git worktree prune``, is not."""
+        if kind == "question":
+            return None
+        branch = record.branch if record is not None else None
+        try:
+            if branch is None:
+                if kind == "merge_request":
+                    return None
+                found = self.kankan_branches(short)
+                if len(found) > 1:
+                    return BRANCHES, ", ".join(found)
+                if not found:
+                    return None
+                branch = found[0]
+            elif branch not in self.heads():
+                return BRANCH_MISSING, branch
+            for path in self.checked_out(branch):
+                if mine is not None and path.resolve() == mine.resolve():
+                    continue
+                own = self.worktree_root / f"blocked-{short}"
+                if path.resolve() == own.resolve() and (own / ".git").exists():
+                    continue  # rule 7's (`merge not completed`), reported by WT§13.3, never twice
+                if self.unclean(path):
+                    return BRANCH_ELSEWHERE, f"{branch} {path}"
+        except KankanError:
+            return None  # Git unreadable: the activation's own checks decide
+        return None
+OVERLAPS = "overlaps {short}"
+AWAITING_APPROVAL = "awaiting approval"
+MERGE_REQUEST_MARKER = re.compile(r"^kankan-merge-request: ", re.MULTILINE)  # workflow T§14 step 4
+_REQUEST_LINE = re.compile(r"^kankan-merge-request: (\S+) ([0-9a-f]{40}) (\S+) (top|bottom)[ \t]*$", re.MULTILINE)
+
+
+def request_line(source: str, commit: str, target: str, bottom: bool) -> str:
+    """The machine line of a merge-request card's description (workflow T§14 step 4)."""
+    return f"kankan-merge-request: {source} {commit} {target} {'bottom' if bottom else 'top'}"
+
+
+def request_op_line(op_id: str) -> str:
+    """The line naming the operation that created a merge-request card, by which its retry finds it (T§15.6)."""
+    return f"kankan-merge-request-op: {op_id}"
+
+
+def parse_request(desc: str) -> Optional[dict[str, Any]]:
+    """The request a merge-request card's machine line names (source, commit, target, bottom), or None."""
+    found = _REQUEST_LINE.search(desc)
+    if found is None:
+        return None
+    return {"source": found.group(1), "commit": found.group(2), "target": found.group(3),
+            "bottom": found.group(4) == "bottom"}
+
 
 @dataclass
-class Claimed:
-    meta: CardMeta
-    moved: bool
+class InstanceView:
+    """What the dispatcher knows of one instance in a cycle (agents T§4, §6.3): its ref, liveness, state and process
+    record, and the records naming it."""
+    name: str
+    phase: str
+    harness: str
+    type: str  # the type of its ref
+    liveness: str
+    state: Optional[str] = None  # working, waitinguser, idle, stalled (its state file)
+    launcher_state: Optional[str] = None
+    gave_up: bool = False
+    # an unrecognized screen held for `screen_blocked_minutes`, or a dirty worktree without a card (agents T§5.9)
+    blocked: bool = False
+    stop_requested: bool = False
+    hint: bool = False  # an `assignment_hint` waits in its state
+    holds: list[str] = field(default_factory=list)  # card IDs of the records naming it as holder
+    assigned: bool = False  # one of them is `held=assigned`
+    restarted: bool = False  # restarted by this cycle's recovery (agents T§6.2 step 2)
+    ref_oid: str = ""
+    idle_since: Optional[float] = None
+
+    def working(self) -> bool:
+        """Counts as `working` for `one-working` (agents T§6.3 rule 2): its state says so, or it holds an `assigned`
+        record or was just restarted, unless its saved state was `waitinguser` or `stalled`. A `gave_up` dead instance
+        never does."""
+        if self.gave_up and self.liveness != "alive":
+            return False
+        if self.state == "working":
+            return True
+        return (self.assigned or self.restarted) and self.state not in ("waitinguser", "stalled")
+
+    def idle(self) -> bool:
+        """Idle and assignable: alive, holding no record, without a pending hint, a stop request or a blocked
+        screen (whatever its state file says, a record naming it makes it busy)."""
+        return self.liveness == "alive" and not self.holds and not self.hint and not self.stop_requested \
+            and not self.blocked and self.state in ("idle", None) and self.launcher_state in ("idle", None)
 
 
 @dataclass
-class Choice:
-    kind: str  # impl, review, resume_impl, resume_review, hold_yield, hold_wip, moved_yield, moved_wip
-    card: Card
-    ref: Optional[RefValue]
+class Context:
+    """The facts of one dispatcher cycle (or of one assignment's live recheck)."""
+    project: Project
+    snapshot: Snapshot
+    records: dict[str, Record]  # card ID -> record (unreadable records left out)
+    oids: dict[str, str] = field(default_factory=dict)  # card ID -> record oid
+    members: Optional[set[str]] = None  # input members (`notify.input_members`), None: every link counts
+    harnesses: list[str] = field(default_factory=list)  # configured harnesses (heading targets)
+    offered: list[str] = field(default_factory=list)  # type names their adapters offer (heading targets)
+    control_cards: frozenset[str] = frozenset()
+    overlaps: dict[str, str] = field(default_factory=dict)  # card ID -> short link of the card it waits for
+    comments: Optional[Callable[[str], Sequence[Comment]]] = None  # card ID -> board members' comments
+    # the dispatcher's part (agents T§6.3)
+    phase_types: dict[str, list[AgentType]] = field(default_factory=dict)
+    maxima: dict[tuple[str, str], int] = field(default_factory=dict)  # (phase, harness) -> maximum
+    instances: list[InstanceView] = field(default_factory=list)
+    logged_out: set[str] = field(default_factory=set)
+    check: Callable[[AgentType], str] = lambda agent_type: "ok"
+    label_type: Callable[[str], Optional[AgentType]] = lambda name: None  # an agent type label's type
+    own_worktree: Optional[Path] = None  # an activation recheck: the activating instance's worktree (rule 8)
+    _deps: dict[str, deps.DepStatus] = field(default_factory=dict)
+    _branches: Optional[BranchView] = None
 
     @property
-    def held_ref(self) -> RefValue:
-        """ref of a choice of any kind but impl, which always has one."""
-        if self.ref is None:
-            raise KankanError(Status.INTERNAL_ERROR, f"choice {self.kind} of card {self.card.id} without a ref")
-        return self.ref
+    def labels(self) -> Mapping[str, Label]:
+        return self.snapshot.labels
+
+    def label_names(self, card: Card) -> list[str]:
+        return [self.labels[label].name for label in card.label_ids if label in self.labels]
+
+    def kind(self, card: Card, record: Optional[Record]) -> str:
+        """The card's kind: its record's, else `question` for a `question`-labelled card, `merge_request` for a card
+        with the merge-request marker, `task` otherwise."""
+        if record is not None:
+            return record.kind
+        if self.project.cfg.labels["question"] in card.label_ids:
+            return "question"
+        return "merge_request" if MERGE_REQUEST_MARKER.search(card.desc) else "task"
+
+    def dependency(self, card: Card) -> deps.DepStatus:
+        if card.id not in self._deps:
+            self._deps[card.id] = deps.dep_status(self.project, self.snapshot, card, self.members)
+        return self._deps[card.id]
+
+    def newer_comment(self, card: Card, since: Optional[str]) -> bool:
+        """A board member's comment newer than ``since`` (an ISO date) on the card."""
+        if self.comments is None:
+            return False
+        after = _date(since)
+        return any(after is None or (_date(c.date) or after) > after for c in self.comments(card.id))
+
+    def branch_condition(self, card: Card, record: Optional[Record]) -> Optional[tuple[str, str]]:
+        """Rule 8 (``BranchView.condition``), the view read once per context."""
+        if self._branches is None:
+            self._branches = BranchView(self.project.paths.repo, self.project.paths.worktree_root)
+        return self._branches.condition(card.short, record, self.kind(card, record), self.own_worktree)
+
+    def label_problems(self, card: Card, record: Optional[Record]) -> list[str]:
+        cfg = self.project.cfg
+        return ibranches.label_branch(self.label_names(card), record, default=cfg.integration_branch,
+                                      user=cfg.user_branch, store=self.project.refs)[1]
 
 
-def card_refs(project: Project) -> Dict[str, RefValue]:
-    """Valid card refs by card id (malformed ones are left to reconcile)."""
-    return {ref[len(CARD_PREFIX):]: value for ref, value in parse_refs(project).items()
-            if isinstance(value, RefValue)}
-
-
-def has_hold(project: Project, card: Card) -> bool:
-    return project.cfg.label_hold in card.label_ids
-
-
-def deps_satisfied(project: Project, snap: Snapshot, card: Card) -> bool:
-    from kankan import deps
+def _date(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
     try:
-        return deps.dep_status(project, snap, card).ok
-    except KankanError as err:
-        project.log("deps_unreadable", card=card.id, error=err.message)
-        return False
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def _own_choices(project: Project, lease: Lease, snap: Snapshot, refs: Dict[str, RefValue]) -> List[Choice]:
-    result = []
-    for phase in (Phase.REVIEW.value, Phase.IMPL.value):
-        for card_id, value in sorted(refs.items()):
-            meta = value.meta
-            if meta.get("owner") != lease.seat or meta.get("phase") != phase:
-                continue
-            card = snap.cards.get(card_id)
-            if card is None or card.list_id not in (meta.get("target_list"), meta.get("from_list")):
-                # §14.6: moved out of the seat's lists, archived or deleted by the user
-                fetched = card or project.board.card(card_id, LIVE) or _gone_card(card_id, meta)
-                dirty = worktrees.dirty_files(project.paths.seat_worktree(lease.seat))
-                result.append(Choice("moved_wip" if dirty else "moved_yield", fetched, value))
-                continue
-            if card.list_id != meta.get("target_list"):
-                continue  # lagging move: convergence completes it
-            if has_hold(project, card):
-                dirty = worktrees.dirty_files(project.paths.seat_worktree(lease.seat))
-                result.append(Choice("hold_wip" if dirty else "hold_yield", card, value))
-            else:
-                result.append(Choice(f"resume_{phase}", card, value))
-    return result
+def phase_of(project: Project, card: Card) -> Optional[str]:
+    """The phase of the list holding ``card``, None outside the phase lists."""
+    stage = list_stage(project.cfg, card.list_id)
+    return stage if stage in PHASE_STAGES else None
 
 
-def _gone_card(card_id: str, meta: dict[str, Any]) -> Card:
-    """Placeholder for a card deleted on Trello (``closed`` and no list)."""
-    return Card(id=card_id, short=meta.get("short", ""), board_id="", name="", desc="", url="", list_id="",
-                pos=0, label_ids=[], attachments=[], closed=True, last_activity="", )
-
-
-def review_candidates(project: Project, lease: Lease, snap: Snapshot, refs: Dict[str, RefValue]) -> List[Choice]:
-    implemented_lists = {sc.implemented for sc in project.cfg.work_seats().values()}
-    result = []
-    for card in sorted(snap.cards.values(), key=lambda c: c.pos):
-        if card.list_id not in implemented_lists or has_hold(project, card):
-            continue
-        value = refs.get(card.id)
-        if value is None:
-            continue
-        meta = value.meta
-        if meta.get("phase") not in (Phase.IMPLEMENTED.value, Phase.PARKED.value) or not meta.get("implementer"):
-            continue
-        if meta.get("implementer_type") == lease.type:
-            continue
-        result.append(Choice("review", card, value))
-    return result
-
-
-def backlog_candidates(project: Project, snap: Snapshot, refs: Dict[str, RefValue]) -> List[Choice]:
-    result = []
-    for card in sorted(snap.cards.values(), key=lambda c: c.pos):
-        if card.list_id != project.cfg.backlog or has_hold(project, card):
-            continue
-        value = refs.get(card.id)
-        if value is not None and value.meta.get("phase") != Phase.PARKED.value:
-            continue
-        if no_description(card) and not _handoff_fields(value):
-            continue
-        if not deps_satisfied(project, snap, card):
-            continue
-        result.append(Choice("impl", card, value))
-    return result
-
-
-def choose(project: Project, lease: Lease, snap: Snapshot, refs: Dict[str, RefValue], skip: Optional[Set[str]] = None
-           ) -> Optional[Choice]:
-    """Priority (§9.1): own work, then review, then Backlog from the top; a seat being removed takes only its own
-    work (seat T§27.5)."""
-    skip = skip or set()
-    groups = [lambda: _own_choices(project, lease, snap, refs)]
-    if not _removing(project.cfg, lease.seat):
-        groups += [lambda: review_candidates(project, lease, snap, refs), lambda: backlog_candidates(project, snap, refs)]
-    for group in groups:
-        for choice in group():
-            if choice.card.id not in skip:
-                return choice
+def approval_waiting(record: Record, phase: str) -> Optional[tuple[str, Optional[str]]]:
+    """The approval item an unheld card waits for and the date of its request (workflow T§7.3, §8.2): `approve_A` in
+    `Analysis`, `approve_revised_plan` in `Implementation`; None when it waits for none."""
+    if phase == "analysis" and record.analysis:
+        step = str(record.analysis.get("step", ""))
+        artifact = step[len("approve_"):] if step.startswith("approve_") else None
+        if artifact in analysis.APPROVAL_ITEMS:
+            return analysis.APPROVAL_ITEMS[artifact], record.analysis.get("approval_requested_at")
+    if phase == "impl" and record.plan and record.plan.get("revised") and not record.plan.get("revised_approved"):
+        return analysis.REVISED_PLAN_ITEM, record.plan.get("approval_requested_at")
     return None
 
 
-def _removing(cfg: Config, seat: str) -> bool:
-    seat_cfg = cfg.seats.get(seat)
-    return seat_cfg is not None and bool(seat_cfg.removing)
+def eligibility(card: Card, record: Optional[Record], phase: str, snapshot: Snapshot,
+                ctx: Context) -> Union[Literal["eligible"], str]:
+    """``eligible`` or the first waiting reason of workflow T§5.4 (rules 1–10, in that order) for ``card`` in the phase
+    list of ``phase``; ``record`` is its record (None without one). Rule 11, the type rules, is
+    ``dispatcher.choose_type``'s."""
+    cfg = ctx.project.cfg
+    if card.id in ctx.control_cards:
+        return CONTROL_CARD
+    if card.closed or card.list_id != cfg.lists.get(phase) or phase not in PHASE_STAGES:
+        return NOT_QUEUED
+    if record is not None and record.held:
+        return HELD
+    if cfg.labels["hold"] in card.label_ids:
+        return HOLD
+    kind = ctx.kind(card, record)
+    if not card.desc.strip() and not (record is not None and (record.handoff or
+                                                              (kind == "question" and record.conversation))):
+        return NO_DESCRIPTION
+    if kind == "task" and not cardsections.parse(card.desc, ctx.harnesses, ctx.offered).valid:
+        return INVALID_HEADINGS
+    if ctx.label_problems(card, record):
+        return INTEGRATION_LABEL
+    if phase == "analysis" and record is not None and (record.analysis or {}).get("step") == analysis.COMPLETE:
+        return DEPENDENCY  # complete, waiting for its dependencies (workflow T§7.5): never given to an analyst again
+    if phase == "impl" and kind == "task" and not ctx.dependency(card).ok:
+        return DEPENDENCY
+    if _merge_open(ctx.project, card):
+        return MERGE_NOT_COMPLETED
+    branch = ctx.branch_condition(card, record)
+    if branch is not None:
+        return branch[0]
+    if phase == "impl" and card.id in ctx.overlaps:
+        return OVERLAPS.format(short=ctx.overlaps[card.id])
+    if record is not None:
+        waiting = approval_waiting(record, phase)
+        if waiting is not None:
+            item, since = waiting
+            found = checklists.find(card, checklists.USER_COMMANDS, item)
+            if (found is None or found.state != "complete") and not ctx.newer_comment(card, since):
+                return AWAITING_APPROVAL
+    return ELIGIBLE
 
 
-def _check_sections(project: Project, card: Card) -> None:
-    """card instructions T§23.3: refuse a card whose agent headings are invalid; clear a fixed card's report.
-
-    Runs inside the project lock of the claim, on the card of the claim's fresh board read."""
-    types = adapter_types(project.paths)
-    parsed = cardsections.parse(card.desc, types)
-    if not parsed.valid:
-        cardsections_feedback.record_invalid_locked(project, card, cardsections.fingerprint(card.desc, types), parsed.problems)
-        raise KankanError(Status.INELIGIBLE, f"card {card.short} has invalid agent headings")
-    if card.id in cardsections_feedback.load(project.paths)["cards"]:
-        cardsections_feedback.clear_at_claim_locked(project, card)
-
-
-def claim_impl(project: Project, lease: Lease, choice: Choice, pair: Optional[ModelEffort] = None) -> Optional[Claimed]:
-    """Claim a Backlog card: branch check, ref transition, HOLD recheck, branch checkout."""
-    card = choice.card
-    _check_sections(project, card)
-    repo = project.paths.repo
-    worktree = project.paths.seat_worktree(lease.seat)
-    try:
-        existing = worktrees.find_branches(repo, card.short)
-        if len(existing) > 1:
-            raise KankanError(Status.NEEDS_RECONCILIATION, "branches", {"branches": existing})
-    except KankanError as err:
-        if err.status == Status.NEEDS_RECONCILIATION:
-            data = err.data or {}
-            labels.set_label(project, card.id, project.cfg.label_error, "branches", lease.seat,
-                             comment=messages.BRANCH_CONFLICT.format(branches=", ".join(data["branches"])),
-                             op_id=f"branches-{card.id}-{'-'.join(data['branches'])}")
-            raise KankanError(Status.INELIGIBLE, f"card {card.short} has more than one branch")
-        raise
-    if worktrees.dirty_files(worktree):
-        raise KankanError(Status.NEEDS_RECONCILIATION, f"worktree {worktree} is not clean; cannot start a new card")
-    branch = existing[0] if existing else worktrees.branch_name(card.short)
-    meta = CardMeta(phase=Phase.IMPL.value, card=card.id, short=card.short, owner=lease.seat, session=lease.session,
-                    implementer=lease.seat, implementer_type=lease.type, branch=branch,
-                    target_list=target_list_for(project.cfg, Phase.IMPL.value, lease.seat, None),
-                    **_handoff_fields(choice.ref))
-    with project_lock(project.paths):
-        result = transition(project, lease, card, choice.ref, meta,
-                            messages.CLAIMED.format(seat=lease.seat, branch=branch) + _claim_selection(lease, pair, "implementation"))
-        try:
-            qa.record_remove(project.paths, card.id)  # questions T§22.2: right after the claim's transaction
-        except OSError as err:  # the claim stands: a stale entry only makes reconcile report the card
-            project.log("qa_record_remove_failed", card=card.id, error=str(err))
-    fresh = project.board.card(card.id, LIVE)
-    if fresh is not None and has_hold(project, fresh):
-        park = CardMeta.from_dict(result.written.meta).evolve(phase=Phase.PARKED.value, owner=None, cause="yield",
-                                                           target_list=project.cfg.backlog)
-        transition(project, lease, card, result.ref, park, messages.HOLD_AFTER_CLAIM)
-        return None
-    branch = worktrees.prepare_branch(repo, card.short, project.cfg.integration_branch)
-    worktrees.checkout(worktree, branch)
-    return Claimed(CardMeta.from_dict(result.written.meta), result.moved)
-
-
-def _handoff_fields(value: Optional[RefValue]) -> dict[str, Any]:
-    """questions T§22.7: a claim from a parked ref carrying a handoff keeps its summary's comment IDs and its
-    conversation, so ``task`` gives the same handoff after a restart."""
-    meta = value.meta if value is not None else {}
-    if meta.get("phase") != Phase.PARKED.value or not meta.get("handoff"):
-        return {}
-    return {"handoff": meta["handoff"], "conversation": meta.get("conversation")}
-
-
-def _free_branch_for_review(project: Project, lease: Lease, card: Card, value: RefValue) -> None:
-    """§11 start of review: a clean blocked-* worktree is removed; an unfinished merge waits; elsewhere is an error."""
-    repo = project.paths.repo
-    branch = value.meta.get("branch")
-    where = worktrees.where_checked_out(repo, branch) if branch is not None else None
-    if where is None or where.resolve() == project.paths.seat_worktree(lease.seat).resolve():
-        return
-    if where.name == f"blocked-{card.short}":
-        if worktrees.merge_in_progress(where) or worktrees.dirty_files(where):
-            project.trello.comment_once(card.id, messages.MERGE_NOT_COMPLETED.format(path=where),
-                                       f"mergeopen-{value.oid}")
-            raise KankanError(Status.INELIGIBLE, f"merge not completed in {where}")
-        gitutil.run(repo, ["worktree", "remove", str(where)])
-        project.log("blocked_worktree_removed", card=card.id, path=str(where))
-        return
-    labels.set_label(project, card.id, project.cfg.label_error, "branch_elsewhere", lease.seat,
-                     comment=messages.BRANCH_ELSEWHERE.format(branch=branch, path=where),
-                     op_id=f"elsewhere-{value.oid}")
-    raise KankanError(Status.INELIGIBLE, f"branch {branch} is checked out in {where}")
-
-
-def claim_review(project: Project, lease: Lease, choice: Choice, pair: Optional[ModelEffort] = None) -> Optional[Claimed]:
-    """Claim a card in an Implemented list for review (§9.2, §11)."""
-    card, value = choice.card, choice.held_ref
-    _check_sections(project, card)
-    worktree = project.paths.seat_worktree(lease.seat)
-    if worktrees.dirty_files(worktree):
-        raise KankanError(Status.NEEDS_RECONCILIATION, f"worktree {worktree} is not clean; cannot start a review")
-    _free_branch_for_review(project, lease, card, value)
-    meta = CardMeta.from_dict(value.meta).evolve(
-        phase=Phase.REVIEW.value, owner=lease.seat, session=lease.session, cause=None,
-        target_list=target_list_for(project.cfg, Phase.REVIEW.value, lease.seat, None))
-    result = transition(project, lease, card, value, meta, messages.REVIEW_CLAIMED.format(
-        seat=lease.seat, branch=meta.branch, implementer=meta.implementer) + _claim_selection(lease, pair, "review"))
-    fresh = project.board.card(card.id, LIVE)
-    if fresh is not None and has_hold(project, fresh):
-        with project_lock(project.paths):  # seat T§27.3: the destination of this moment
-            phase, target, cause = implemented_destination(project.reload_config(), meta.implementer)
-            back = CardMeta.from_dict(result.written.meta).evolve(phase=phase, owner=None, session=None, cause=cause,
-                                                               target_list=target)
-            transition(project, lease, card, result.ref, back, messages.HOLD_AFTER_CLAIM_REVIEW
-                       if phase == Phase.IMPLEMENTED.value else messages.HOLD_AFTER_CLAIM_REVIEW_BACKLOG)
-        return None
-    if meta.branch is None:  # a card under review always has its branch
-        raise KankanError(Status.INTERNAL_ERROR, f"card {card.short} has no branch")
-    worktrees.checkout(worktree, meta.branch)
-    return Claimed(CardMeta.from_dict(result.written.meta), result.moved)
-
-
-def _prepare_resume(project: Project, lease: Lease, choice: Choice) -> None:
-    worktree = project.paths.seat_worktree(lease.seat)
-    branch = choice.held_ref.meta.get("branch")
-    if worktrees.current_branch(worktree) != branch:
-        if worktrees.dirty_files(worktree):
-            raise KankanError(Status.NEEDS_RECONCILIATION, f"worktree {worktree} is dirty and not on {branch}")
-        if branch is None:  # held work always has its branch
-            raise KankanError(Status.INTERNAL_ERROR, f"card {choice.card.short} has no branch")
-        worktrees.checkout(worktree, branch)
-
-
-def task_role(choice: Choice) -> str:
-    phase = choice.ref.meta.get("phase") if choice.ref else None
-    return 'review' if choice.kind in ('review', 'resume_review') or phase == 'review' else 'implementation'
-
-
-def _claim_selection(lease: Lease, pair: Optional[ModelEffort], role: str) -> str:
-    return messages.CLAIM_SELECTION.format(role='reviewing' if role == 'review' else 'implementing',
-                                         type=lease.type, model=pair.model, effort=pair.effort) if pair else ''
-
-
-def tick(project: Project, lease: Lease, *, defer_assignment: bool = False) -> Optional[dict[str, Any]]:
-    """One launcher iteration without the agent: checks, convergence, choice and preparation.
-
-    Returns the task dict stored in seat state, or None when nothing was assigned.
-    """
-    cfg = project.reload_config()
-    snap = project.board.snapshot(max_age(cfg.poll_seconds))  # before the lock (board reader T§28.8)
-    check_registry(cfg, snap.desc)
-    check_lists(cfg, snap.lists)
-    if converge(project, lease, snap):
-        snap = project.board.snapshot(max_age(cfg.poll_seconds))  # the steps marked their cards
-    adapters = boardsettings.adapters_for(project.paths)
-    boardsettings.apply_read(project, boardsettings.from_snapshot(project, snap), adapters)
-    boardsettings.drain_actions(project)
-    cardsections_feedback.sweep(project, snap)
-    cardsections_feedback.drain(project)
-    refs = card_refs(project)
-    skip: Set[str] = set()
-    while True:
-        choice = choose(project, lease, snap, refs, skip)
-        if choice is None:
-            return None
-        skip.add(choice.card.id)
-        try:
-            role = task_role(choice)
-            pair = boardconfig.effective(project.paths, role).get(lease.type)
-            cleanup = choice.kind in ('hold_yield', 'moved_yield')
-            if not cleanup:
-                if pair is None:
-                    continue
-                if not defer_assignment:
-                    modelcheck.check(adapters[lease.type], pair)
-                if boardsettings.role_block(project, lease.type, role, pair):
-                    continue
-            if choice.kind == "impl":
-                # notifications T§3: before the claim and its comment, outside the project lock (network writes)
-                notify.ensure_members(project, choice.card.id)
-            with project_lock(project.paths):
-                from kankan import seats
-                seats.verify_owner(project, lease.seat, lease.session)
-                if load_state(project.paths, lease.seat).stop_requested:
-                    return None
-                fresh = project.board.snapshot(LIVE)
-                check_registry(cfg, fresh.desc)
-                current_refs = card_refs(project)
-                # Recheck eligibility after any outside-lock model check; the flag of a removal is written by
-                # another process, so the configuration is read again here (seat T§27.5).
-                candidates = _own_choices(project, lease, fresh, current_refs)
-                if not _removing(project.reload_config(), lease.seat):
-                    candidates += review_candidates(project, lease, fresh, current_refs) + backlog_candidates(project, fresh, current_refs)
-                updated = next((candidate for candidate in candidates if candidate.card.id == choice.card.id and candidate.kind == choice.kind), None)
-                if updated is None:
-                    continue
-                if not cleanup:
-                    current_pair = boardconfig.effective(project.paths, role).get(lease.type)
-                    if pair is None or current_pair != pair or boardsettings.role_block(project, lease.type, role, pair):
-                        continue
-                task = _prepare(project, lease, updated, pair=pair)
-        except KankanError as err:
-            if err.status in (Status.ALREADY_CLAIMED, Status.INELIGIBLE):
-                project.log("claim_skipped", card=choice.card.id, reason=err.message)
-                cardsections_feedback.drain(project)  # the report of invalid headings, in the same cycle
-                refs = card_refs(project)
-                continue
-            raise
-        if task is not None:
-            return task if defer_assignment else activate_task(project, lease, task)
-        if choice.kind in ("impl", "review"):
-            return None
-        refs = card_refs(project)
-
-
-def _prepare(project: Project, lease: Lease, choice: Choice, pair: Optional[ModelEffort] = None) -> Optional[Dict[str, Any]]:
-    def store(project: Project, lease: Lease, kind: str, card: Card, branch: Optional[str], resumed: bool
-              ) -> Dict[str, Any]:
-        from kankan.refstore import card_ref
-        value = project.refs.read(card_ref(card.id))
-        return {"kind": kind, "card": card.id, "short": card.short, "branch": branch, "resumed": resumed,
-                "role": task_role(choice), "model": pair.model if pair else None, "effort": pair.effort if pair else None,
-                "ref_oid": value.oid if value else None, "session": lease.session}
-    kind = choice.kind
-    if kind == "hold_yield":
-        from kankan import agentcmds
-        agentcmds.kankan_yield(project, lease, choice.card, choice.held_ref)
-        _forget_task(project, lease, choice.card.id)
-        project.log("hold_yield", card=choice.card.id)
-        return None
-    if kind == "impl":
-        claimed = claim_impl(project, lease, choice, pair)
-        if claimed is None or not claimed.moved:
-            return None
-        return store(project, lease, "impl", choice.card, claimed.meta.branch, resumed=False)
-    if kind == "review":
-        claimed = claim_review(project, lease, choice, pair)
-        if claimed is None or not claimed.moved:
-            return None
-        return store(project, lease, "review", choice.card, claimed.meta.branch, resumed=False)
-    if kind == "hold_wip":
-        return store(project, lease, "hold_wip", choice.card, choice.held_ref.meta.get("branch"), resumed=True)
-    if kind in ("moved_yield", "moved_wip"):
-        cause = _user_cause(project, choice.card)
-        if kind == "moved_yield":
-            from kankan import agentcmds
-            agentcmds.kankan_yield(project, lease, None if cause == "user_deleted" else choice.card, choice.held_ref, cause)
-            _forget_task(project, lease, choice.card.id)
-            project.log("user_move_yield", card=choice.card.id, cause=cause)
-            return None
-        task = store(project, lease, "hold_wip", choice.card, choice.held_ref.meta.get("branch"), resumed=True)
-        task["suspend_cause"] = "user_moved"
-        return task
-    _prepare_resume(project, lease, choice)
-    return store(project, lease, kind.replace("resume_", ""), choice.card, choice.held_ref.meta.get("branch"),
-                       resumed=True)
-
-
-def _validate_prepared(project: Project, lease: Lease, prepared: Dict[str, Any]
-                       ) -> Optional[Tuple[Dict[str, Any], Card]]:
-    """Called under the project lock, both at activation and immediately before pane writes."""
-    from kankan import agentcmds, seats
-    from kankan.refstore import card_ref
-    cfg = project.reload_config()
-    seats.verify_owner(project, lease.seat, lease.session)
-    if prepared.get('session') != lease.session or load_state(project.paths, lease.seat).stop_requested:
-        return None
-    snap = project.board.snapshot(LIVE)
-    check_registry(cfg, snap.desc)
-    check_lists(cfg, snap.lists)
-    value = project.refs.read(card_ref(prepared['card']))
-    if value is None or ('ref_oid' in prepared and value.oid != prepared['ref_oid']) or value.meta.get('owner') != lease.seat:
-        return None
-    role = 'review' if value.meta.get('phase') == 'review' else 'implementation'
-    if value.meta.get('phase') not in ('impl', 'review') or prepared.get('role', role) != role:
-        return None
-    card = snap.cards.get(prepared['card']) or project.board.card(prepared['card'], LIVE)
-    gone = card is None or card.closed or card.list_id != value.meta.get('target_list')
-    held = card is not None and has_hold(project, card)
-    task = dict(prepared)
-    if gone or held:
-        dirty = worktrees.dirty_files(project.paths.seat_worktree(lease.seat))
-        if not dirty:
-            cause = _user_cause(project, card or _gone_card(prepared['card'], value.meta)) if gone else 'yield'
-            agentcmds.kankan_yield(project, lease, card, value, cause)
-            return None
-        task['kind'] = 'hold_wip'
-        task['suspend_cause'] = 'user_moved' if gone else 'hold'
-    card = card or _gone_card(prepared['card'], value.meta)
-    return task, card
-
-
-def activate_task(project: Project, lease: Lease, prepared: dict[str, Any]) -> Optional[dict[str, Any]]:
-    with project_lock(project.paths):
-        validated = _validate_prepared(project, lease, prepared)
-        if validated is None:
-            return None
-        task, card = validated
-        return _store_task(project, lease, task['kind'], card, task['branch'], task['resumed'], prepared=task)
-
-
-def refresh_task(project: Project, lease: Lease, task: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """Revalidate an activated but unsent assignment, retaining its task ID and pinned pair."""
-    with project_lock(project.paths):
-        validated = _validate_prepared(project, lease, dict(task, session=lease.session))
-        if validated is None:
-            return None
-        updated = {key: value for key, value in validated[0].items() if key != 'session'}
-        def replace(state: SeatState) -> Optional[Dict[str, Any]]:
-            if state.task and state.task.get('id') == task['id']:
-                state.task = updated
-                return updated
-            return None
-        return update_state(project.paths, lease.seat, replace)
-
-
-def release_unsent(project: Project, lease: Lease, prepared: dict[str, Any]) -> bool:
-    """A stop arrived between a fresh claim and its prompt: give the untouched card back (board settings T§21.3 Restart step 6).
-
-    Resumed work, a WIP-only task, a dirty worktree, a changed ref or a card no longer where the claim put it
-    stay as they are: the seat keeps them for its next start (or the user-move path handles them).
-    """
-    from kankan import agentcmds, seats
-    from kankan.refstore import card_ref
-    if prepared.get('resumed') or prepared.get('kind') not in ('impl', 'review') or not prepared.get('ref_oid'):
+def _merge_open(project: Project, card: Card) -> bool:
+    """Rule 7: the card's branch is checked out in its `blocked-<shortLink>` worktree with a merge in progress or
+    uncommitted files (workflow T§13.3)."""
+    worktree = project.paths.worktree_root / f"blocked-{card.short}"
+    if not (worktree / ".git").exists():
         return False
-    with project_lock(project.paths):
-        seats.verify_owner(project, lease.seat, lease.session)
-        value = project.refs.read(card_ref(prepared['card']))
-        if value is None or value.oid != prepared['ref_oid'] or value.meta.get('owner') != lease.seat:
-            return False
-        if worktrees.dirty_files(project.paths.seat_worktree(lease.seat)):
-            return False
-        card = project.board.card(prepared['card'], LIVE)
-        if card is None or card.closed or card.list_id != value.meta.get('target_list'):
-            return False
-        agentcmds.kankan_yield(project, lease, card, value)
-        def clear(state: SeatState) -> None:
-            if state.task and state.task.get('card') == prepared['card']:
-                state.task = None
-                state.signal = None
-        update_state(project.paths, lease.seat, clear)
-    project.log("stop_yield", seat=lease.seat, card=prepared['card'])
-    return True
+    try:
+        return worktrees.merge_in_progress(worktree) or bool(worktrees.dirty_files(worktree))
+    except KankanError:
+        return True
 
 
-def _forget_task(project: Project, lease: Lease, card_id: str) -> None:
-    """The seat yielded the card without its agent: drop the task a previous launcher run left in the seat state,
-    so `status` and the agent commands no longer see it (the cleanup runs only while the launcher has no task)."""
-    def clear(state: SeatState) -> None:
-        if state.task and state.task.get('card') == card_id:
-            state.task = None
-            state.signal = None
-    update_state(project.paths, lease.seat, clear)
+def overlaps(project: Project, snapshot: Snapshot, records: Mapping[str, Record],
+             label_branch: Callable[[Card, Optional[Record]], Optional[str]]) -> dict[str, str]:
+    """The dispatch rule of workflow T§12.3 over the records and the cards of `Implementation`: card ID -> the short
+    link of the earlier started card it waits for. A card whose plan cannot be read has no files (logged)."""
+    cfg = project.cfg
+    cache = project.paths.kankan_dir / "affected-files.json"
+    inputs: list[overlap.OverlapInput] = []
+    impl = cfg.lists["impl"]
+    seen: set[str] = set()
 
+    def files(record: Optional[Record]) -> list[str]:
+        if record is None or not record.branch:
+            return []
+        path = (record.plan or {}).get("path") or ((record.analysis or {}).get("files", {}).get("plan") or {}).get("path")
+        if not path:
+            return []
+        from kankan import gitutil
+        tip = gitutil.rev(project.paths.repo, f"refs/heads/{record.branch}")
+        if tip is None:
+            project.log("overlap_files_unreadable", card=record.card, reason="missing branch")
+            return []
+        return overlap.affected_files(project.paths.repo, tip, path, cache,
+                                      on_unreadable=lambda why: project.log("overlap_files_unreadable",
+                                                                            card=record.card, reason=why))
 
-def _user_cause(project: Project, card: Card) -> str:
-    if card.closed and not card.list_id:
-        return "user_deleted"
-    return "user_archived" if card.closed else "user_moved"
-
-
-def _store_task(project: Project, lease: Lease, kind: str, card: Card, branch: Optional[str], resumed: bool, *,
-                prepared: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    task = {"id": uuid.uuid4().hex[:12], "kind": kind, "card": card.id, "short": card.short, "branch": branch,
-            "resumed": resumed}
-    if prepared:
-        task.update({key: prepared[key] for key in ("role", "model", "effort", "suspend_cause", "ref_oid") if key in prepared})
-
-    def store(state: SeatState) -> None:
-        state.task = task
-        state.signal = None
-    update_state(project.paths, lease.seat, store)
-    project.log("task_assigned", seat=lease.seat, **task)
-    return task
-
-
-def active_types(project: Project) -> Set[str]:
-    from kankan import seats
-    return {sc.type for name, sc in project.cfg.work_seats().items() if seats.liveness(project, name) == "alive"}
-
-
-def waiting_reasons(project: Project, snap: Snapshot, refs: Dict[str, RefValue], types: Optional[Set[str]] = None
-                    ) -> Dict[str, str]:
-    """Why cards in Backlog, Implemented or ``Q&A`` lists are not being picked up."""
-    reasons = {}
-    implemented_lists = {sc.implemented for sc in project.cfg.work_seats().values()}
-    types = active_types(project) if types is None else types
-    qa_alive = None
-    known: list[list[str]] = []
-    qa_record: list[dict[str, dict[str, Any]]] = []
-    def qa_waits_for_description(card: Card, value: Optional[RefValue]) -> bool:
-        from kankan import qapool
-        if not no_description(card) or (value is not None and value.meta.get("phase") == Phase.QA.value):
-            return False
-        if not qa_record:
-            qa_record.append(qapool.load_record(project.paths))
-        return qapool.waits_for_description(qa_record[0].get(card.id), value, True)
-    def heading_types() -> List[str]:
-        if not known:
-            known.append(adapter_types(project.paths))
-        return known[0]
-    for card in snap.cards.values():
-        value = refs.get(card.id)
-        phase = value.meta.get("phase") if value else None
-        if project.cfg.qa_list and card.list_id == project.cfg.qa_list:
-            # questions F§22.2–22.3: an unfinished handoff (parked, move pending) is not taken either
-            if has_hold(project, card):
-                reasons[card.id] = "hold"
-            elif phase not in (None, Phase.PARKED.value, Phase.QA.value) or \
-                    (phase == Phase.PARKED.value and value is not None and value.meta.get("from_list")):
-                reasons[card.id] = "ineligible_phase"
-            elif qa_waits_for_description(card, value):
-                reasons[card.id] = "no_description"
-            else:
-                if qa_alive is None:
-                    from kankan import seats
-                    qa_seat = project.cfg.qa_seat()
-                    qa_alive = qa_seat is not None and seats.liveness(project, qa_seat) == "alive"
-                if not qa_alive:
-                    reasons[card.id] = "no_qa_seat"
-        elif card.list_id == project.cfg.backlog:
-            if has_hold(project, card):
-                reasons[card.id] = "hold"
-            elif phase not in (None, Phase.PARKED.value):
-                reasons[card.id] = "ineligible_phase"
-            elif no_description(card) and not _handoff_fields(value):
-                reasons[card.id] = "no_description"
-            elif not cardsections.parse(card.desc, heading_types()).valid:
-                reasons[card.id] = "invalid_headings"
-            elif not deps_satisfied(project, snap, card):
-                reasons[card.id] = "deps"
-        elif card.list_id in implemented_lists:
-            if has_hold(project, card):
-                reasons[card.id] = "hold"
-            elif phase not in (Phase.IMPLEMENTED.value, Phase.PARKED.value) or not (value and value.meta.get("implementer")):
-                reasons[card.id] = "ineligible_phase"
-            elif not cardsections.parse(card.desc, heading_types()).valid:
-                reasons[card.id] = "invalid_headings"
-            elif not (types - {value.meta.get("implementer_type")}):
-                reasons[card.id] = "no_reviewer_type"
-    for card in snap.cards.values():
-        if card.id in reasons:
+    for card in snapshot.cards.values():
+        if card.list_id != impl or card.closed:
             continue
-        if card.list_id == project.cfg.backlog:
-            eligible, role = types, 'implementation'
-        elif card.list_id in implemented_lists:
-            value = refs.get(card.id)
-            eligible, role = types - {value.meta.get('implementer_type')} if value else set(), 'review'
-        else:
+        record = records.get(card.id)
+        kind = record.kind if record else ("question" if cfg.labels["question"] in card.label_ids else "task")
+        seen.add(card.id)
+        inputs.append(overlap.OverlapInput(card.id, card.short, files(record), label_branch(card, record) or
+                                           cfg.integration_branch, record.claim_order if record else None,
+                                           record.integration_branch if record else None, True, kind == "task"))
+    for card_id, record in records.items():
+        if card_id in seen or record.claim_order is None:
             continue
-        if eligible:
-            role_pairs = boardconfig.effective(project.paths, role)
-            blocks = [boardsettings.role_block(project, name, role, role_pairs[name]) if name in role_pairs else 'model_check_unverified' for name in eligible]
-            if all(blocks):
-                reasons[card.id] = 'model_check_failed' if 'model_check_failed' in blocks else 'model_check_unverified'
-    return reasons
+        inputs.append(overlap.OverlapInput(card_id, record.short, files(record), cfg.integration_branch,
+                                           record.claim_order, record.integration_branch, False,
+                                           record.kind == "task"))
+    return overlap.waits_for(inputs)
+
+
+def parse_records(raw: Mapping[str, Union[RefValue, KankanError]]) -> tuple[dict[str, Record], dict[str, str]]:
+    """The readable records (card ID -> record) and their oids, from ``cards.parse_records``."""
+    records: dict[str, Record] = {}
+    oids: dict[str, str] = {}
+    for card_id, value in raw.items():
+        if isinstance(value, KankanError):
+            continue
+        try:
+            records[card_id] = Record.from_blob(value.meta)
+        except KankanError:
+            continue
+        oids[card_id] = value.oid
+    return records, oids
+
+
+def only_use(card: Card, phase: str) -> list[str]:
+    """The ticked `only use <who> for <phase>` items of the card's `Workflow` checklist (workflow T§4.3): ``who`` of
+    each, a type name or a harness. Integration has no items."""
+    name = {"analysis": "analysis", "impl": "implementation", "review": "review"}.get(phase)
+    if name is None:
+        return []
+    pattern = re.compile(rf"^only use (\S+) for {name}$")
+    result = []
+    for item in checklists.items(card, checklists.WORKFLOW):
+        match = pattern.match(item.name.strip())
+        if match and item.state == "complete":
+            result.append(match.group(1))
+    return result

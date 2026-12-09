@@ -1,82 +1,167 @@
+"""The schema-2 project configuration, the registry block's board version and ``read_v1`` (operations technical §2.4,
+§3; workflow technical §4.5; agents technical §7.3)."""
+import json
 import multiprocessing
-import os
 import time
 
 import pytest
 
-from kankan import auditlog, faults
-from kankan.config import (Config, Paths, SeatConfig, atomic_write_json, check_lists, check_registry,
-                           load_config, load_credentials, project_lock, read_json, registry_block, save_config,
-                           write_registry_block)
+from kankan.config import Paths, atomic_write_json, project_lock, read_json, registry_block, write_registry_block
 from kankan.errors import KankanError, Status
-from kankan.properties import PropertiesFile
-from kankan.trello import TList
+from kankan import auditlog, config, faults, messages
+from kankan.config import BOARD_VERSION, BoardVersionError, Config, check_registry, load_config, read_v1
+from tests.fixtures.v1_board import build_v1_board
+from tests.helpers import bind_project
 
 
-def make_cfg(**kw):
-    base = dict(board_id="b" * 24, board_short="Ab12Cd34", registry_id="reg1", backlog="1" * 24, done="2" * 24,
-                blocked="3" * 24, label_hold="4" * 24, label_question="5" * 24, label_error="6" * 24,
-                test_command="")
-    base.update(kw)
-    return Config(**base)
+@pytest.fixture
+def project(git_repo, fake_trello, monkeypatch):
+    return bind_project(git_repo, fake_trello, monkeypatch)
 
 
-def test_paths_discover_from_worktree(git_repo, tmp_path):
-    paths = Paths.discover(git_repo)
-    assert paths.project == "proj"
-    assert paths.repo == git_repo
-    assert paths.gcd == git_repo / ".git"
-    assert paths.kankan_dir == git_repo / ".git" / "kankan"
-    assert paths.worktree_root == tmp_path / "home" / "coding" / ".kankan" / "proj"
-    wt = tmp_path / "wt"
-    os.system(f"git -C {git_repo} worktree add -q --detach {wt}")
-    assert Paths.discover(wt).repo == git_repo
+def rewrite(project, **changes):
+    """Rewrite ``config.json`` with ``changes`` (a value of None removes the key)."""
+    path = project.paths.kankan_dir / "config.json"
+    raw = {**json.loads(path.read_text()), **changes}
+    path.write_text(json.dumps({key: value for key, value in raw.items() if value is not None}))
 
 
-def test_config_roundtrip(git_repo):
-    paths = Paths.discover(git_repo)
-    with pytest.raises(KankanError) as exc:
-        load_config(paths)
-    assert exc.value.status == Status.CONFIG_ERROR
-    cfg = make_cfg(seats={"claude-1": SeatConfig("claude", "a" * 24, "b" * 24, "c" * 24)})
-    save_config(paths, cfg)
-    assert load_config(paths) == cfg
+def refusal(project):
+    with pytest.raises(KankanError) as err:
+        load_config(project.paths)
+    return err.value
 
 
-@pytest.mark.parametrize("value", [0, -1, "1000", 1.5, True, None])
-def test_invalid_attachment_max_bytes_config_error(git_repo, value):
-    paths = Paths.discover(git_repo)
-    data = make_cfg().to_dict()
-    data["attachment_max_bytes"] = value
-    atomic_write_json(paths.kankan_dir / "config.json", data)
-    with pytest.raises(KankanError) as exc:
-        load_config(paths)
-    assert exc.value.status == Status.CONFIG_ERROR
-    assert "attachment_max_bytes must be a positive integer" in exc.value.message
-    data["attachment_max_bytes"] = 1000
-    atomic_write_json(paths.kankan_dir / "config.json", data)
-    assert load_config(paths).attachment_max_bytes == 1000
+def block(**fields):
+    return write_registry_block("a board", {"registry-id": "reg", "host": "h", "clone": "/p", **fields})
 
 
-def test_credentials_lookup_order(git_repo, tmp_path, monkeypatch, isolated_home):
-    paths = Paths.discover(git_repo)
-    user = isolated_home / ".config" / "kankan" / "credentials"
-    user.parent.mkdir(parents=True, exist_ok=True)
-    user.write_text("kankan.trello.key=ukey\nkankan.trello.token=utok\n")
-    os.chmod(user, 0o600)
-    assert load_credentials(paths, make_cfg()) == ("ukey", "utok")
-    props = tmp_path / "proj.properties"
-    props.write_text("kankan.trello.key=pkey\nkankan.trello.token=ptok\n")
-    assert load_credentials(paths, make_cfg(credentials_path=str(props))) == ("pkey", "ptok")
-    monkeypatch.setenv("KANKAN_TRELLO_KEY", "ekey")
-    monkeypatch.setenv("KANKAN_TRELLO_TOKEN", "etok")
-    assert load_credentials(paths, make_cfg(credentials_path=str(props))) == ("ekey", "etok")
-    monkeypatch.delenv("KANKAN_TRELLO_KEY")
-    user.unlink()
-    with pytest.raises(KankanError) as exc:
-        load_credentials(paths, make_cfg())
-    assert exc.value.status == Status.CONFIG_ERROR
+def test_board_version_is_2():
+    assert BOARD_VERSION == 2
 
+
+@pytest.mark.parametrize("key", ["board_id", "board_short", "registry_id", "lists", "labels"])
+def test_a_missing_required_key_is_named(project, key):
+    rewrite(project, **{key: None})
+    err = refusal(project)
+    assert err.status == Status.CONFIG_ERROR
+    assert err.message.endswith(messages.CONFIG_FIELD_MISSING.format(field=key))
+    assert "__init__" not in err.message and "positional" not in err.message
+
+
+def test_a_missing_optional_key_takes_its_default(project):
+    rewrite(project, agents=None, user_branch=None, normalization=None)
+    cfg = load_config(project.paths)
+    assert (cfg.agents, cfg.user_branch, cfg.normalization) == ({}, "main", True)
+
+
+def test_a_missing_list_or_label_is_named(project):
+    rewrite(project, lists={key: value for key, value in project.cfg.lists.items() if key != "review"})
+    assert "lists.review is missing" in refusal(project).message
+
+
+def test_a_configuration_that_is_not_an_object_is_refused(project):
+    (project.paths.kankan_dir / "config.json").write_text("[1]")
+    err = refusal(project)
+    assert err.status == Status.CONFIG_ERROR and not isinstance(err, BoardVersionError)
+
+
+@pytest.mark.parametrize("schema, message", [(None, "board version 1, this kankan needs 2: run `kankan migrate`"),
+                                             (1, "board version 1, this kankan needs 2: run `kankan migrate`"),
+                                             (3, "the board was set up by a newer kankan (board version 3): upgrade kankan")])
+def test_a_configuration_of_another_version_names_the_board_version(project, schema, message):
+    rewrite(project, schema=schema)
+    err = refusal(project)
+    assert isinstance(err, BoardVersionError) and err.status == Status.CONFIG_ERROR
+    assert err.message == message and err.board_version == (schema or 1)
+    assert err.data == {"board_version": err.board_version}
+
+
+@pytest.mark.parametrize("schema", [0, -1, "2", True, 2.5])
+def test_an_invalid_schema_is_not_a_board_version(project, schema):
+    rewrite(project, schema=schema)
+    err = refusal(project)
+    assert err.status == Status.CONFIG_ERROR and not isinstance(err, BoardVersionError)
+
+
+def test_list_names_is_gone():
+    assert not hasattr(Config, "list_names")
+
+
+# ---------------------------------------------------------------------- the registry block (workflow technical §4.5)
+
+def test_check_registry_accepts_the_current_board_version(project):
+    check_registry(project.cfg, block(**{"registry-id": project.cfg.registry_id, "board-version": "2"}))
+
+
+@pytest.mark.parametrize("version, expected", [(None, 1), ("1", 1), ("0", 0), ("3", 3), (" 3 ", 3), ("12", 12)])
+def test_check_registry_reads_the_board_version(project, version, expected):
+    fields = {"registry-id": project.cfg.registry_id}
+    if version is not None:
+        fields["board-version"] = version
+    with pytest.raises(BoardVersionError) as err:
+        check_registry(project.cfg, block(**fields))
+    assert err.value.board_version == expected and err.value.status == Status.CONFIG_ERROR
+    needle = "run `kankan migrate`" if expected < BOARD_VERSION else "upgrade kankan"
+    assert needle in err.value.message
+
+
+@pytest.mark.parametrize("version", ["two", "", "2.0", "-1", "v2"])
+def test_check_registry_refuses_an_invalid_board_version(project, version):
+    with pytest.raises(KankanError) as err:
+        check_registry(project.cfg, block(**{"registry-id": project.cfg.registry_id, "board-version": version}))
+    assert err.value.status == Status.CONFIG_ERROR and not isinstance(err.value, BoardVersionError)
+    assert repr(version) in err.value.message
+
+
+def test_check_registry_checks_the_binding_before_the_version(project):
+    with pytest.raises(KankanError) as err:
+        check_registry(project.cfg, block(**{"registry-id": "another", "board-version": "3"}))
+    assert err.value.message == messages.REGISTRY_OTHER_CLONE and not isinstance(err.value, BoardVersionError)
+    assert err.value.data == {"board_registry": "another"}
+    for desc in ("", "no block here"):
+        with pytest.raises(KankanError) as err:
+            check_registry(project.cfg, desc)
+        assert err.value.message == messages.REGISTRY_MISSING
+
+
+# ---------------------------------------------------------------------- read_v1
+
+def test_read_v1_returns_the_raw_version_1_file(git_repo, fake_trello, monkeypatch):
+    board = build_v1_board(git_repo, fake_trello, monkeypatch)
+    paths = board.project.paths
+    raw = json.loads((paths.kankan_dir / "config.json").read_text())
+    assert "schema" not in raw
+    assert read_v1(paths) == raw
+    assert set(raw["seats"]) == {"claude-1", "codex-1", "claude-qa"} and raw["backlog"] and raw["qa_list"]
+    # the version 2 loader refuses the same file with the board version
+    with pytest.raises(BoardVersionError):
+        load_config(config.discover(git_repo))
+
+
+def test_read_v1_keeps_keys_version_2_does_not_know(project):
+    path = project.paths.kankan_dir / "config.json"
+    path.write_text(json.dumps({"board_id": "b", "schema": 1, "migration": {"from": 1, "done": ["lists"]}}))
+    assert read_v1(project.paths)["migration"] == {"from": 1, "done": ["lists"]}
+
+
+def test_read_v1_refuses_other_files(project):
+    with pytest.raises(KankanError) as err:
+        read_v1(project.paths)  # schema 2
+    assert err.value.status == Status.CONFIG_ERROR and "not a version-1 configuration" in err.value.message
+    path = project.paths.kankan_dir / "config.json"
+    path.write_text("{not json")
+    with pytest.raises(KankanError) as err:
+        read_v1(project.paths)
+    assert err.value.status == Status.CONFIG_ERROR and "invalid" in err.value.message
+    path.write_text("[]")
+    with pytest.raises(KankanError) as err:
+        read_v1(project.paths)
+    assert err.value.status == Status.CONFIG_ERROR and messages.CONFIG_NOT_OBJECT in err.value.message
+    path.unlink()
+    with pytest.raises(KankanError) as err:
+        read_v1(project.paths)
+    assert err.value.message == messages.CONFIG_NOT_INITIALIZED
 
 def test_registry_block_roundtrip():
     desc = write_registry_block("Free text\n", {"registry-id": "abc", "host": "h", "path": "/p"})
@@ -86,28 +171,6 @@ def test_registry_block_roundtrip():
     assert again.count("--- kankan-registry ---") == 1 and "more" in again and "Free text" in again
     assert registry_block(again)["registry-id"] == "def"
     assert registry_block("nothing") is None
-
-
-def test_check_registry_mismatch_config_error():
-    cfg = make_cfg()
-    check_registry(cfg, write_registry_block("", {"registry-id": "reg1", "host": "h", "path": "/p"}))
-    for desc in ("", write_registry_block("", {"registry-id": "other", "host": "h", "path": "/p"})):
-        with pytest.raises(KankanError) as exc:
-            check_registry(cfg, desc)
-        assert exc.value.status == Status.CONFIG_ERROR
-
-
-def test_check_lists_archived_config_error():
-    cfg = make_cfg()
-    lists = {i: TList(i, "x", False, 1) for i in (cfg.backlog, cfg.done, cfg.blocked)}
-    check_lists(cfg, lists)
-    lists[cfg.done] = TList(cfg.done, "Done", True, 1)
-    with pytest.raises(KankanError) as exc:
-        check_lists(cfg, lists)
-    assert exc.value.status == Status.CONFIG_ERROR
-    del lists[cfg.done]
-    with pytest.raises(KankanError):
-        check_lists(cfg, lists)
 
 
 def _hold_lock(repo, ready, release):
@@ -154,61 +217,3 @@ def test_auditlog_append(git_repo):
     auditlog.append(paths, "x")
     lines = (paths.kankan_dir / "log.jsonl").read_text().splitlines()
     assert len(lines) == 2 and '"seat_recovered"' in lines[0]
-
-
-def test_old_config_without_qa_fields_loads(git_repo):
-    paths = Paths.discover(git_repo)
-    data = make_cfg(seats={"claude-1": SeatConfig("claude", "a" * 24, "b" * 24, "c" * 24)}).to_dict()
-    del data["qa_list"], data["qa_poll_seconds"]
-    del data["seats"]["claude-1"]["role"]
-    atomic_write_json(paths.kankan_dir / "config.json", data)
-    cfg = load_config(paths)
-    assert cfg.qa_list is None and cfg.qa_poll_seconds == 20
-    assert cfg.seats["claude-1"].role == "work" and cfg.qa_seat() is None
-    assert list(cfg.work_seats()) == ["claude-1"]
-
-
-@pytest.mark.parametrize("value", [0, -1, True, "30", 1.5, None])
-def test_invalid_qa_poll_seconds_config_error(git_repo, value):
-    paths = Paths.discover(git_repo)
-    data = make_cfg().to_dict()
-    data["qa_poll_seconds"] = value
-    atomic_write_json(paths.kankan_dir / "config.json", data)
-    with pytest.raises(KankanError) as exc:
-        load_config(paths)
-    assert exc.value.status == Status.CONFIG_ERROR and "qa_poll_seconds" in exc.value.message
-
-
-def qa_cfg(**kw):
-    seats = {"claude-1": SeatConfig("claude", "a" * 24, "b" * 24, "c" * 24),
-             "codex-qa": SeatConfig("codex", role="qa")}
-    return make_cfg(seats=seats, **kw)
-
-
-def test_qa_seat_has_no_lists_and_is_skipped():
-    cfg = qa_cfg(qa_list="9" * 24)
-    assert cfg.qa_seat() == "codex-qa" and list(cfg.work_seats()) == ["claude-1"]
-    assert set(cfg.seat_lists()) == {"a" * 24, "b" * 24, "c" * 24}
-    assert "" not in cfg.workflow_lists() and cfg.workflow_lists()["9" * 24] == "Q&A"
-
-
-def test_check_lists_ignores_qa_seat_and_missing_qa_list():
-    cfg = qa_cfg(qa_list="9" * 24)
-    lists = {i: TList(i, "x", False, 1) for i in ("1" * 24, "2" * 24, "3" * 24, "a" * 24, "b" * 24, "c" * 24)}
-    check_lists(cfg, lists)  # qa_list absent from the board
-    lists["9" * 24] = TList("9" * 24, "Q&A", True, 1)
-    check_lists(cfg, lists)  # archived
-    lists["3" * 24] = TList("3" * 24, "Blocked", True, 1)
-    with pytest.raises(KankanError) as exc:
-        check_lists(cfg, lists)
-    assert exc.value.status == Status.CONFIG_ERROR
-
-
-def test_qa_list_open():
-    from kankan.config import qa_list_open
-    lists = {"9" * 24: TList("9" * 24, "Q&A", False, 1)}
-    assert qa_list_open(qa_cfg(qa_list="9" * 24), lists)
-    assert not qa_list_open(qa_cfg(), lists)
-    assert not qa_list_open(qa_cfg(qa_list="8" * 24), lists)
-    lists["9" * 24] = TList("9" * 24, "Q&A", True, 1)
-    assert not qa_list_open(qa_cfg(qa_list="9" * 24), lists)

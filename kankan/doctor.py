@@ -1,564 +1,743 @@
-"""``kankan doctor``: check the installation and the project, fix what is safe, list manual steps (spec §15.5)."""
+"""``kankan doctor`` of version 0.2 (operations technical §4), adapted from ``kankan/doctor.py``: checks the machine
+and, inside a clone, the project; fixes what is safe and lists the manual steps for the rest.
+
+With ``fix`` false (``--no-fix``) nothing is written and nothing is asked; ``online`` false (``--offline``) skips
+Trello. On a board of another version or bound to another clone, the board is never repaired: the mismatch is a
+manual step. The repairs follow the lock order of workflow T§3.4: the lists and labels are repaired under the
+project lock (and their new IDs saved in ``config.json``, read again under it), the setting cards under their own
+construction lock outside it, and the model checks outside every lock."""
 
 from __future__ import annotations
 
-import datetime
+import json
 import os
 import re
 import shutil
 import subprocess
-import sys
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
-from typing import TYPE_CHECKING, List, Optional, Sequence, cast
+from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, List, Mapping, Optional
 
+from kankan import gitutil
 from kankan.boardreader import LIVE
-from kankan import build, gitutil
-from kankan.adapters import WORK_ROLES, Adapter, ModelEffort, adapter_types
-from kankan.config import Paths
+from kankan.config import Paths, project_lock
 from kankan.errors import KankanError, Status
+from kankan import adapters, config, messages, tune
 
 if TYPE_CHECKING:
-    from kankan.config import Config
     from kankan.project import Project
-    from kankan.trello import Snapshot
 
 OK, FIXED, MANUAL, WARN, SKIPPED = "ok", "fixed", "manual", "warn", "skipped"
 MIN_GIT, MIN_TMUX = (2, 38), (3, 2)
 LOGIN_TIMEOUT = 15
-STALE_DAYS = 7
-AGENT_NAMES = {"claude": "Claude Code", "codex": "Codex CLI"}
+STALE_DAYS = 7  # workflow T§16: the oldest integration not yet in the user branch
+CACHE_VERSION = 2  # this kankan's folder of ``~/.cache/kankan`` (agents T§3.6: ``v2/``)
+Ask = Callable[[str], bool]
 
 
 @dataclass
 class Check:
     name: str
     status: str
-    detail: str | None
+    detail: Optional[str]
     action: Optional[str] = None
 
 
-def _version(text: str) -> tuple[int, int] | None:
+def _version(text: str) -> Optional[tuple[int, int]]:
     match = re.search(r"(\d+)\.(\d+)", text)
     return (int(match.group(1)), int(match.group(2))) if match else None
 
 
-def _run(argv: list[str], timeout: float = 10) -> subprocess.CompletedProcess[str] | None:
+def _run(argv: List[str], timeout: float = 10, cwd: Optional[Path] = None) -> Optional[subprocess.CompletedProcess[str]]:
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, cwd=cwd)
     except (OSError, subprocess.TimeoutExpired):
         return None
 
 
-# ------------------------------------------------------------------ machine checks
+def _never(_text: str) -> bool:
+    return False
+
+
+# ---------------------------------------------------------------------- machine (operations T§4)
+
 def check_git() -> Check:
     proc = _run(["git", "--version"])
     version = _version(proc.stdout) if proc and proc.returncode == 0 else None
     if version is None:
-        return Check("git", MANUAL, "git not found", "install Git ≥ 2.38")
+        return Check("git", MANUAL, messages.DOCTOR_NOT_FOUND.format(tool="git"), messages.DOCTOR_INSTALL_GIT)
     if version < MIN_GIT:
-        return Check("git", MANUAL, f"git {version[0]}.{version[1]} is too old", "upgrade Git to ≥ 2.38")
-    return Check("git", OK, f"git {version[0]}.{version[1]}")
+        return Check("git", MANUAL, messages.DOCTOR_TOO_OLD.format(tool="git", version="%d.%d" % version),
+                     messages.DOCTOR_INSTALL_GIT)
+    return Check("git", OK, "git %d.%d" % version)
 
 
 def check_tmux() -> Check:
     proc = _run(["tmux", "-V"]) if shutil.which("tmux") else None
     version = _version(proc.stdout) if proc and proc.returncode == 0 else None
     if version is None:
-        return Check("tmux", MANUAL, "tmux not found", "install tmux ≥ 3.2")
+        return Check("tmux", MANUAL, messages.DOCTOR_NOT_FOUND.format(tool="tmux"), messages.DOCTOR_INSTALL_TMUX)
     if version < MIN_TMUX:
-        return Check("tmux", MANUAL, f"tmux {version[0]}.{version[1]} is too old", "upgrade tmux to ≥ 3.2")
-    return Check("tmux", OK, f"tmux {version[0]}.{version[1]}")
-
-
-def _shebang(path: str) -> Optional[str]:
-    try:
-        with open(path, "rb") as handle:
-            first = handle.readline().decode(errors="replace").strip()
-    except OSError:
-        return None
-    return first[2:].split()[0] if first.startswith("#!") and first[2:].split() else None
+        return Check("tmux", MANUAL, messages.DOCTOR_TOO_OLD.format(tool="tmux", version="%d.%d" % version),
+                     messages.DOCTOR_INSTALL_TMUX)
+    return Check("tmux", OK, "tmux %d.%d" % version)
 
 
 def check_kankan_path() -> Check:
-    found = shutil.which("kankan")
-    here = Path(sys.executable).parent
-    if found is None:
-        return Check("kankan-path", MANUAL, "kankan is not on your login PATH (Codex runs commands with that PATH)",
-                     "install kankan so that it is on your login PATH: pipx install /path/to/kankan (then "
-                     "`pipx ensurepath`), or link an existing kankan command into ~/.local/bin")
-    interpreter = _shebang(found)
-    if interpreter and os.path.realpath(interpreter) != os.path.realpath(sys.executable):
-        return Check("kankan-path", WARN, f"{found} belongs to another installation ({interpreter})",
-                     f"remove the other installation or put {here} first on PATH")
+    """``kankan`` on the login ``PATH`` (``bash -lc 'command -v kankan'``): Codex runs commands with that ``PATH``."""
+    proc = _run(["bash", "-lc", "command -v kankan"])
+    found = proc.stdout.strip() if proc is not None and proc.returncode == 0 else ""
+    if not found:
+        return Check("kankan-path", MANUAL, messages.DOCTOR_KANKAN_NOT_ON_PATH, messages.DOCTOR_KANKAN_INSTALL)
     return Check("kankan-path", OK, found)
 
 
-def _adapter(paths: Paths | None, agent_type: str) -> Adapter:
-    from kankan.adapters import load_adapter
-    return load_adapter(paths, agent_type)
-
-
-def check_agents(paths: Paths | None, types: Sequence[str]) -> list[Check]:
-    checks: list[Check] = []
-    present: dict[str, Adapter | None] = {}
-    adapter: Adapter | None
-    for agent_type in types:
+def check_harnesses(main_checkout: Optional[Path], configured: Optional[Collection[str]] = None) -> List[Check]:
+    """Each configured harness (``configured``; every harness with an adapter outside a clone or before agents are
+    configured): the adapter valid (it refuses a command without its full-access arguments, agents T§2.1), its command
+    on the ``PATH`` and its login (a warning)."""
+    checks: List[Check] = []
+    for harness in adapters.adapter_types(main_checkout):
+        if configured and harness not in configured:
+            continue
         try:
-            adapter = _adapter(paths, agent_type)
+            adapter = adapters.load_adapter(main_checkout, harness)
         except KankanError as err:
-            checks.append(Check(f"agent:{agent_type}", MANUAL, err.message, "fix the JSON of the agents.json named"))
-            present[agent_type] = None
+            files = [str(path) for path in adapters.sources(main_checkout) if _overrides_harness(path, harness)]
+            checks.append(Check(f"adapter:{harness}", MANUAL, messages.DOCTOR_ADAPTER_INVALID.format(
+                error=err.message, files=", ".join(files) or messages.DOCTOR_ADAPTER_SHIPPED),
+                messages.DOCTOR_FIX_ADAPTER.format(files=", ".join(files) or messages.DOCTOR_ADAPTER_SHIPPED)))
             continue
-        present[agent_type] = adapter if shutil.which(adapter.command[0]) else None
-    any_present = any(present.values())
-    for agent_type in types:
-        if any(c.name == f"agent:{agent_type}" for c in checks):
+        where = shutil.which(adapter.command[0]) if adapter.command else None
+        if where is None:
+            checks.append(Check(f"harness:{harness}", WARN, messages.DOCTOR_HARNESS_MISSING.format(
+                harness=harness, command=adapter.command[0] if adapter.command else "?"),
+                messages.DOCTOR_HARNESS_INSTALL.format(harness=harness)))
             continue
-        adapter = present[agent_type]
-        if adapter is not None:
-            checks.append(Check(f"agent:{agent_type}", OK, shutil.which(adapter.command[0])))
-        else:
-            name = AGENT_NAMES.get(agent_type, agent_type)
-            checks.append(Check(f"agent:{agent_type}", WARN if any_present else MANUAL, f"{name} not found on PATH",
-                                f"install {name} (or ignore it if you use only the other agent type)"))
-    for agent_type in types:
-        adapter = present.get(agent_type)
-        if adapter is None:
+        checks.append(Check(f"harness:{harness}", OK, f"{where} ({' '.join(adapter.full_access) or 'full access'})"))
+        if not adapter.login_check:
+            checks.append(Check(f"login:{harness}", SKIPPED, messages.DOCTOR_LOGIN_UNCHECKED))
             continue
-        missing = [arg for arg in adapter.full_access if arg not in adapter.command]
-        if missing:
-            checks.append(Check(f"full-access:{agent_type}", MANUAL,
-                                f"{AGENT_NAMES.get(agent_type, agent_type)} would run with permission prompts or a "
-                                f"sandbox: its command `{' '.join(adapter.command)}` lacks {' '.join(missing)}",
-                                f"add {' '.join(missing)} to the {agent_type} command in agents.json (kankan's agents "
-                                "need full-access mode: git, Trello and the network, without prompts)"))
-        else:
-            checks.append(Check(f"full-access:{agent_type}", OK, " ".join(adapter.full_access) or "no flag needed"))
-    for agent_type in types:
-        adapter = present.get(agent_type)
-        if adapter is None or not adapter.login_check:
-            checks.append(Check(f"login:{agent_type}", SKIPPED, "cannot verify the login"))
-            continue
-        proc = _run(adapter.login_check, timeout=LOGIN_TIMEOUT)
+        proc = _run(list(adapter.login_check), timeout=LOGIN_TIMEOUT)
         if proc is None:
-            checks.append(Check(f"login:{agent_type}", SKIPPED, f"`{' '.join(adapter.login_check)}` did not answer"))
+            checks.append(Check(f"login:{harness}", SKIPPED, messages.DOCTOR_LOGIN_NO_ANSWER.format(
+                command=" ".join(adapter.login_check))))
         elif proc.returncode == 0:
-            checks.append(Check(f"login:{agent_type}", OK, "logged in"))
+            checks.append(Check(f"login:{harness}", OK, messages.DOCTOR_LOGGED_IN))
         else:
-            checks.append(Check(f"login:{agent_type}", WARN, f"`{' '.join(adapter.login_check)}` failed",
-                                f"start `{adapter.command[0]}` once and check that you are logged in"))
+            checks.append(Check(f"login:{harness}", WARN, messages.DOCTOR_LOGIN_FAILED.format(
+                command=" ".join(adapter.login_check)), messages.DOCTOR_LOGIN_STEP.format(command=adapter.command[0])))
     return checks
 
 
-def check_skill(fix: bool) -> Check:
-    from kankan.skill_install import legacy_links, link_points_to, skill_install, skill_links
-    links = skill_links()
-    for _, target in links:
-        if target.exists() and not target.is_symlink():
-            return Check("skill", MANUAL, f"{target} occupies a skill link's destination",
-                         f"move {target} away, then run `kankan doctor`")
-    stale = [target for source, target in links if not link_points_to(target, source)]
-    old = legacy_links(links)
-    detail = f"{len(links)} links to bundled skills"
-    if not stale and not old:
-        return Check("skill", OK, detail)
+def _overrides_harness(path: Path, harness: str) -> bool:
+    """Whether the ``agents.json`` at ``path`` changes ``harness`` (an unreadable file counts: it may)."""
+    if not path.exists():
+        return False
+    try:
+        raw = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return True
+    return not isinstance(raw, dict) or harness in raw
+
+
+def _skill_state(loaded: List[adapters.Adapter]) -> List[Path]:
+    """The skill folders whose ``SKILL.md`` is not a link to this installation's loader."""
+    package = tune.shipped_skills_dir()
+    wrong: List[Path] = []
+    seen: set[Path] = set()
+    for adapter in loaded:
+        if not adapter.skills_dir:
+            continue
+        folder = Path(os.path.expanduser(adapter.skills_dir))
+        if folder in seen:
+            continue
+        seen.add(folder)
+        for skill in tune.SKILLS:
+            link = folder / skill / tune.SKILL_FILE
+            loader = package / skill / tune.LOADER_FILE
+            if not (link.is_symlink() and link.exists() and link.resolve() == loader.resolve()):
+                wrong.append(folder / skill)
+    return wrong
+
+
+def check_skills(main_checkout: Optional[Path], fix: bool) -> Check:
+    """The skill links (skills technical §2): installed or refreshed as ``kankan skill install`` does, without
+    ``--force``; a real file or folder in the way is a manual step."""
+    from kankan import skill_install
+    try:
+        loaded = [adapters.load_adapter(main_checkout, harness) for harness in adapters.adapter_types(main_checkout)]
+    except KankanError as err:
+        return Check("skills", SKIPPED, err.message)
+    wrong = _skill_state(loaded)
+    if not wrong:
+        return Check("skills", OK, messages.DOCTOR_SKILLS_OK)
     if not fix:
-        paths = ", ".join(map(str, stale + old))
-        return Check("skill", MANUAL, f"skill links need updating: {paths}", "kankan skill install")
-    skill_install()
-    return Check("skill", FIXED, detail)
-
-
-def _ensure_skill_links(types: Sequence[str]) -> Check:
-    """Preflight: create missing skill links for the agent types being started."""
-    from kankan.skill_install import skill_links
-    created = []
-    for source, target in skill_links(types):
-        if not target.exists() and not target.is_symlink():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                target.symlink_to(source, target_is_directory=True)
-            except FileExistsError:
-                continue  # Another preflight already created the link.
-            created.append(str(target))
-    return Check("skill", FIXED if created else OK, f"linked {', '.join(created)}" if created else "present")
+        return Check("skills", MANUAL, messages.DOCTOR_SKILLS_STALE.format(paths=", ".join(map(str, wrong))),
+                     messages.DOCTOR_RUN_FIX)
+    skill_install.install(loaded, False)
+    left = _skill_state(loaded)
+    if left:
+        return Check("skills", MANUAL, messages.DOCTOR_SKILLS_IN_THE_WAY.format(paths=", ".join(map(str, left))),
+                     messages.DOCTOR_SKILLS_FORCE)
+    return Check("skills", FIXED, messages.DOCTOR_SKILLS_INSTALLED.format(count=len(wrong)))
 
 
 def check_logind() -> Check:
-    proc = _run(["busctl", "get-property", "org.freedesktop.login1", "/org/freedesktop/login1",
-                 "org.freedesktop.login1.Manager", "KillUserProcesses"]) if shutil.which("busctl") else None
-    if proc is None or proc.returncode != 0:
-        return Check("logind", SKIPPED, "cannot read KillUserProcesses")
-    if proc.stdout.strip() == "b false":
-        return Check("logind", OK, "KillUserProcesses=no")
-    return Check("logind", WARN, "KillUserProcesses=yes: agents die when you log out",
-                 "set KillUserProcesses=no in /etc/systemd/logind.conf")
+    proc = _run(["loginctl", "show-user", os.environ.get("USER", ""), "-p", "KillUserProcesses"]) \
+        if shutil.which("loginctl") else None
+    if proc is None or proc.returncode != 0 or "=" not in proc.stdout:
+        return Check("logind", SKIPPED, messages.DOCTOR_LOGIND_UNKNOWN)
+    if proc.stdout.strip().endswith("=yes"):
+        return Check("logind", WARN, messages.DOCTOR_KILL_USER_PROCESSES, messages.DOCTOR_KILL_USER_PROCESSES_STEP)
+    return Check("logind", OK, "KillUserProcesses=no")
 
 
 def _units() -> List[Path]:
-    unit_dir = Path(os.path.expanduser("~")) / ".config" / "systemd" / "user"
-    return sorted(unit_dir.glob("kankan-up@*.service")) if unit_dir.exists() else []
+    folder = Path(os.path.expanduser("~")) / ".config" / "systemd" / "user"
+    return sorted(folder.glob("kankan-up@*.service")) if folder.is_dir() else []
 
 
 def check_linger() -> Check:
     if not _units():
-        return Check("linger", SKIPPED, "no autostart unit")
-    proc = _run(["loginctl", "show-user", os.environ.get("USER", ""), "-p", "Linger"]) if shutil.which("loginctl") else None
+        return Check("linger", SKIPPED, messages.DOCTOR_NO_UNIT)
+    proc = _run(["loginctl", "show-user", os.environ.get("USER", ""), "-p", "Linger"]) \
+        if shutil.which("loginctl") else None
     if proc is None or proc.returncode != 0:
-        return Check("linger", SKIPPED, "cannot read Linger")
+        return Check("linger", SKIPPED, messages.DOCTOR_LINGER_UNKNOWN)
     if proc.stdout.strip() == "Linger=yes":
-        return Check("linger", OK, "enabled")
-    return Check("linger", MANUAL, "disabled: autostarted agents start only after you log in",
-                 "loginctl enable-linger (or sudo loginctl enable-linger $USER)")
+        return Check("linger", OK, "Linger=yes")
+    return Check("linger", MANUAL, messages.DOCTOR_LINGER_OFF, messages.DOCTOR_LINGER_STEP)
 
 
-def machine_checks(fix: bool, types: Sequence[str], paths: Paths | None = None) -> list[Check]:
-    return [check_git(), check_tmux(), check_kankan_path(), *check_agents(paths, types), check_skill(fix),
-            check_logind(), check_linger()]
+_VERSION_DIR = re.compile(r"^v(\d+)$")
 
 
-# ------------------------------------------------------------------ project checks
-def _project_checks(cwd: Path, fix: bool, online: bool, types: Sequence[str]) -> List[Check]:
-    from kankan.config import load_config
+def cache_root() -> Path:
+    return Path(os.path.expanduser("~")) / ".cache" / "kankan"
+
+
+def older_caches(root: Optional[Path] = None) -> List[Path]:
+    """The older cache versions and files under ``~/.cache/kankan`` (operations T§4): version 1's top-level
+    ``model-checks.json`` and ``*-models.json``, and ``v<n>/`` folders with ``n`` below this kankan's. Newer ``v<n>/``
+    folders are another kankan's and never listed."""
+    root = root or cache_root()
+    if not root.is_dir() or root.is_symlink():
+        return []
+    found: List[Path] = []
+    for entry in sorted(root.iterdir()):
+        match = _VERSION_DIR.match(entry.name)
+        if match and entry.is_dir() and not entry.is_symlink():
+            if int(match.group(1)) < CACHE_VERSION:
+                found.append(entry)
+        elif entry.is_file() and (entry.name == "model-checks.json" or entry.name.endswith("-models.json")):
+            found.append(entry)
+    return found
+
+
+def check_caches(fix: bool, ask: Ask, interactive: bool, root: Optional[Path] = None) -> Check:
+    """Older caches: offered for deletion on a terminal; under ``--no-fix`` or without a terminal only reported."""
+    found = older_caches(root)
+    if not found:
+        return Check("caches", OK, messages.DOCTOR_CACHES_OK)
+    names = ", ".join(str(path) for path in found)
+    if not fix or not interactive or not ask(messages.DOCTOR_CACHES_ASK.format(paths=names)):
+        return Check("caches", WARN, messages.DOCTOR_CACHES_OLD.format(paths=names), messages.DOCTOR_CACHES_STEP)
+    for path in found:
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+    return Check("caches", FIXED, messages.DOCTOR_CACHES_DELETED.format(paths=names))
+
+
+def configured_harnesses(main_checkout: Optional[Path]) -> List[str]:
+    """The harnesses the clone's ``config.json`` uses (operations T§4 "each configured harness"); empty outside a clone,
+    without a readable configuration or before agents are configured."""
+    from kankan import agents_up
+    if main_checkout is None:
+        return []
     try:
-        paths = Paths.discover(cwd)
+        return agents_up.harnesses_of(config.load_config(config.discover(main_checkout)).agents or {})
     except KankanError:
-        return [Check("project", SKIPPED, f"{cwd} is not inside a Git clone: machine checks only")]
-    if not (paths.kankan_dir / "config.json").exists():
-        return [Check("project", MANUAL, f"{paths.repo} is not bound to a board", "kankan init <board-url>")]
-    cfg = load_config(paths)
-    checks = [Check("project", OK, f"{paths.repo} (board {cfg.board_short})")]
-    checks.append(_check_adapters(paths, types))
-    checks.append(_check_hook(paths, fix))
-    checks.append(_check_exclude(paths, fix))
-    checks += _check_branches(paths, cfg, fix)
-    checks.append(_check_autostart(paths, fix, types))
-    if not online:
-        return checks + [Check(n, SKIPPED, "offline") for n in ("credentials", "registry", "lists", "labels", "reconcile")]
-    return checks + _online_checks(cwd, paths, cfg, fix)
+        return []
 
 
-def _check_adapters(paths: Paths, types: Sequence[str]) -> Check:
-    for agent_type in types:
-        try:
-            _adapter(paths, agent_type)
-        except KankanError as err:
-            return Check("adapters", MANUAL, err.message, "fix the JSON in the agents.json named")
-    return Check("adapters", OK, "valid")
+def machine_checks(main_checkout: Optional[Path], fix: bool, ask: Ask, interactive: bool) -> List[Check]:
+    return [check_git(), check_tmux(), check_kankan_path(),
+            *check_harnesses(main_checkout, configured_harnesses(main_checkout)),
+            check_skills(main_checkout, fix), check_logind(), check_linger(), check_caches(fix, ask, interactive)]
 
 
-def _check_hook(paths: Paths, fix: bool) -> Check:
-    from kankan.init import HOOK_MARKER, hook_content, hook_path, install_hook
-    hook = hook_path(paths)
+# ---------------------------------------------------------------------- project, offline (operations T§4)
+
+def check_properties(main_checkout: Path, fix: bool) -> List[Check]:
+    """Both properties files (operations T§2.5): documentation lines added and changed default lines rewritten
+    (never a value line or a user's line), invalid values and unknown keys, and the local file ignored by Git."""
+    folder = main_checkout / tune.TUNE_DIR
+    checks: List[Check] = []
+    for name, local in ((tune.COMMITTED_FILE, False), (tune.LOCAL_FILE, True)):
+        lines = tune.maintain_file(folder / name, local, write=fix)
+        if not lines:
+            checks.append(Check(f"properties:{name}", OK, messages.DOCTOR_PROPERTIES_OK))
+        elif fix:
+            checks.append(Check(f"properties:{name}", FIXED, messages.DOCTOR_PROPERTIES_WRITTEN.format(count=len(lines))))
+        else:
+            checks.append(Check(f"properties:{name}", WARN, messages.DOCTOR_PROPERTIES_MISSING.format(
+                count=len(lines)), messages.DOCTOR_RUN_FIX))
+    for problem in tune.Settings.load(main_checkout).problems():
+        checks.append(Check("settings", MANUAL, problem, messages.DOCTOR_SETTINGS_STEP))
+    relative = f"{tune.TUNE_DIR}/{tune.LOCAL_FILE}"
+    if not (folder / tune.LOCAL_FILE).exists():
+        return checks
+    ignored = _ignored(main_checkout, relative)
+    fixed = False
+    if not ignored and fix:
+        ignore = folder / ".gitignore"
+        text = ignore.read_text() if ignore.exists() else ""
+        if tune.LOCAL_FILE not in text.splitlines():
+            ignore.write_text(text + ("" if not text or text.endswith("\n") else "\n") + f"{tune.LOCAL_FILE}\n")
+        ignored = fixed = _ignored(main_checkout, relative)
+    if fixed:
+        checks.append(Check("local-ignored", FIXED, messages.DOCTOR_LOCAL_IGNORED_FIXED))
+    elif ignored:
+        checks.append(Check("local-ignored", OK, relative))
+    else:
+        checks.append(Check("local-ignored", MANUAL, messages.DOCTOR_LOCAL_NOT_IGNORED.format(path=relative),
+                            messages.DOCTOR_LOCAL_NOT_IGNORED_STEP.format(path=relative)))
+    return checks
+
+
+def _ignored(main_checkout: Path, relative: str) -> bool:
+    """Whether Git ignores the file (a committed file is not ignored, whatever ``.gitignore`` says)."""
+    return gitutil.run(main_checkout, ["check-ignore", "-q", relative], check=False).returncode == 0
+
+
+_TUNE_ENTRIES = {"readme.md", ".gitignore", tune.COMMITTED_FILE, tune.LOCAL_FILE, "agents.json", "skills-override",
+                 "skills-extend"}
+
+
+def check_tune(main_checkout: Path, fix: bool) -> List[Check]:
+    """The ``kankan.tune`` structure (skills technical §3.4): missing files created (never a user's file changed),
+    unknown folders reported, an unreadable or empty ``SKILL.md`` reported (it is ignored)."""
+    folder = main_checkout / tune.TUNE_DIR
+    created = tune.ensure_structure(main_checkout, write=fix)
+    checks: List[Check] = []
+    if created:
+        checks.append(Check("kankan.tune", FIXED if fix else WARN, messages.DOCTOR_TUNE_CREATED.format(
+            files=", ".join(created)) if fix else messages.DOCTOR_TUNE_MISSING.format(files=", ".join(created)),
+            None if fix else messages.DOCTOR_RUN_FIX))
+    unknown: List[str] = []
+    empty: List[str] = []
+    if folder.is_dir():
+        unknown += [f"{tune.TUNE_DIR}/{entry.name}" for entry in sorted(folder.iterdir())
+                    if entry.name not in _TUNE_ENTRIES and not entry.name.startswith(".")]
+        for kind in ("skills-override", "skills-extend"):
+            base = folder / kind
+            if not base.is_dir():
+                continue
+            for entry in sorted(base.iterdir()):
+                if entry.is_dir() and entry.name not in tune.SKILLS:
+                    unknown.append(f"{tune.TUNE_DIR}/{kind}/{entry.name}")
+                elif entry.is_dir():
+                    skill_file = entry / tune.SKILL_FILE
+                    if skill_file.exists() and not _skill_text(skill_file):
+                        empty.append(f"{tune.TUNE_DIR}/{kind}/{entry.name}/{tune.SKILL_FILE}")
+    if unknown:
+        checks.append(Check("kankan.tune-unknown", WARN, messages.DOCTOR_TUNE_UNKNOWN.format(paths=", ".join(unknown)),
+                            messages.DOCTOR_TUNE_UNKNOWN_STEP))
+    if empty:
+        checks.append(Check("kankan.tune-empty", WARN, messages.DOCTOR_TUNE_EMPTY.format(paths=", ".join(empty)),
+                            messages.DOCTOR_TUNE_EMPTY_STEP))
+    if not checks:
+        checks.append(Check("kankan.tune", OK, str(folder)))
+    return checks
+
+
+def _skill_text(path: Path) -> str:
+    """The body of a ``SKILL.md`` after its front matter, or empty when it is unreadable."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+    return tune.split_front_matter(text)[1].strip()
+
+
+def check_hook(paths: Paths, fix: bool) -> Check:
+    from kankan import init
+    hooks_path = gitutil.run(paths.repo, ["config", "--get", "core.hooksPath"], check=False).stdout.strip()
+    if hooks_path:
+        return Check("hook", MANUAL, messages.INIT_HOOK_HOOKS_PATH.format(path=hooks_path), messages.DOCTOR_HOOK_STEP)
+    hook = paths.gcd / "hooks" / "pre-push"
     current = hook.read_text(errors="replace") if hook.exists() else None
-    if current is not None and HOOK_MARKER not in current:
-        return Check("hook", MANUAL, f"a foreign pre-push hook exists at {hook}",
-                     "add a check that refuses refs/agent-* to it (see kankan/hooks/pre-push)")
-    if current == hook_content() and os.access(hook, os.X_OK):
+    if current is not None and init.HOOK_MARKER not in current:
+        return Check("hook", MANUAL, messages.INIT_HOOK_FOREIGN.format(path=hook), messages.DOCTOR_HOOK_STEP)
+    if current == init.hook_content() and os.access(hook, os.X_OK):
         return Check("hook", OK, str(hook))
     if not fix:
-        return Check("hook", MANUAL, f"{hook} missing, outdated or not executable", "kankan doctor (without --no-fix)")
-    install_hook(paths)
-    return Check("hook", FIXED, str(hook))
+        return Check("hook", MANUAL, messages.DOCTOR_HOOK_OUTDATED.format(path=hook), messages.DOCTOR_RUN_FIX)
+    warning = init.install_hook(paths)
+    return Check("hook", MANUAL, warning, messages.DOCTOR_HOOK_STEP) if warning else Check("hook", FIXED, str(hook))
 
 
-def _check_exclude(paths: Paths, fix: bool) -> Check:
-    from kankan.init import add_excludes
+def check_exclude(paths: Paths, fix: bool) -> Check:
+    from kankan import init
     exclude = paths.gcd / "info" / "exclude"
     if exclude.exists() and "/.kankan/" in exclude.read_text().splitlines():
         return Check("exclude", OK, str(exclude))
     if not fix:
-        return Check("exclude", MANUAL, f"/.kankan/ missing from {exclude}", "kankan doctor (without --no-fix)")
-    add_excludes(paths)
+        return Check("exclude", MANUAL, messages.DOCTOR_EXCLUDE_MISSING.format(path=exclude), messages.DOCTOR_RUN_FIX)
+    init.add_excludes(paths)
     return Check("exclude", FIXED, str(exclude))
 
 
-def _check_branches(paths: Paths, cfg: Config, fix: bool) -> list[Check]:
-    from kankan import diag, worktrees
-    repo, branch = paths.repo, cfg.integration_branch
-    if not gitutil.rev(repo, f"refs/heads/{branch}"):
-        return [Check("integration-branch", MANUAL, f"{branch} does not exist", "kankan init (creates or adopts it)"),
-                Check("branches", SKIPPED, f"{branch} does not exist")]
-    checks = []
-    from kankan.init import set_hook_branch
+def check_branches(project: Project, fix: bool) -> List[Check]:
+    """The default integration branch (exists, named in ``git config kankan.integrationBranch``, not checked out,
+    divergence from the user branch with the 7-day warning of workflow T§16) and each owned `integration:` branch
+    (not checked out, ahead and behind; deleted is information)."""
+    from kankan import diag
+    cfg, repo = project.cfg, project.paths.repo
+    default, user = cfg.integration_branch, cfg.user_branch
+    if gitutil.rev(repo, f"refs/heads/{default}") is None:
+        return [Check("integration-branch", MANUAL, messages.DOCTOR_BRANCH_MISSING.format(branch=default),
+                      messages.DOCTOR_BRANCH_MISSING_STEP)]
+    checks: List[Check] = []
     configured = gitutil.run(repo, ["config", "--get", "kankan.integrationBranch"], check=False).stdout.strip()
-    expected = branch if branch != cfg.user_branch else ""  # never block pushes of the user's own branch
-    checked_out = worktrees.main_checked_out(repo, branch)
-    if configured != expected and fix:
-        set_hook_branch(paths, cfg)
-        checks.append(Check("integration-branch", FIXED, f"{branch} (git config kankan.integrationBranch "
-                            f"{'set' if expected else 'removed: it is your branch too'})"))
-    elif configured != expected:
-        checks.append(Check("integration-branch", MANUAL, "git config kankan.integrationBranch does not match",
-                            f"git config kankan.integrationBranch {branch}" if expected else
-                            "git config --unset kankan.integrationBranch"))
-    if checked_out:
-        checks.append(Check("integration-branch", WARN, f"{branch} is checked out in {checked_out[0]}",
-                            f"switch {checked_out[0]} to one of your branches: only kankan may move {branch}"))
-    elif not checks:
-        checks.append(Check("integration-branch", OK, branch))
-    if branch == cfg.user_branch:
-        checks.append(Check("branches", SKIPPED, f"the agents integrate into your branch {branch}"))
-        return checks
-    data = diag.branch_divergence(SimpleNamespace(cfg=cfg, paths=paths))
-    if data["user"] is None:
-        checks.append(Check("branches", SKIPPED, f"your branch {cfg.user_branch} does not exist"))
-        return checks
-    detail = f"{branch} is {data['ahead']} commits ahead / {data['behind']} behind {data['user']}"
-    oldest = data["oldest_unmerged_integration"]
-    if oldest:
-        age = datetime.datetime.now(datetime.timezone.utc) - datetime.datetime.fromisoformat(oldest)
-        if age.days >= STALE_DAYS:
-            checks.append(Check("branches", WARN, f"{detail}; the oldest integration waiting is {age.days} days old",
-                                f"git merge {branch} on {data['user']}"))
-            return checks
-    checks.append(Check("branches", OK, detail))
+    if configured != default:
+        if fix:
+            gitutil.run(repo, ["config", "kankan.integrationBranch", default])
+            checks.append(Check("integration-branch", FIXED, messages.DOCTOR_BRANCH_CONFIG_SET.format(branch=default)))
+        else:
+            checks.append(Check("integration-branch", MANUAL, messages.DOCTOR_BRANCH_CONFIG.format(branch=default),
+                                f"git config kankan.integrationBranch {default}"))
+    data = diag.integration_branches(project)
+    for path in data["default_checked_out"]:
+        checks.append(Check("integration-branch", WARN, messages.STATUS_IBRANCH_CHECKED_OUT.format(
+            branch=default, path=path), messages.DOCTOR_CHECKED_OUT_STEP.format(path=path, branch=default)))
+    if not checks:
+        checks.append(Check("integration-branch", OK, default))
+    if user != default and gitutil.rev(repo, f"refs/heads/{user}") is not None:
+        behind, ahead = (int(n) for n in gitutil.out(repo, ["rev-list", "--left-right", "--count",
+                                                            f"refs/heads/{user}...refs/heads/{default}"]).split())
+        detail = messages.DOCTOR_DIVERGENCE.format(branch=default, ahead=ahead, behind=behind, user=user)
+        dates = gitutil.out(repo, ["log", "--first-parent", "--merges", "--format=%cI",
+                                   f"refs/heads/{user}..refs/heads/{default}"]).split()
+        # the oldest by date: a merge can carry an older date than its first parent's
+        age = (datetime.now(timezone.utc) - min(map(datetime.fromisoformat, dates))).days if dates else 0
+        if age >= STALE_DAYS:
+            checks.append(Check("divergence", WARN, messages.DOCTOR_STALE.format(detail=detail, days=age),
+                                f"git merge {default} on {user}"))
+        else:
+            checks.append(Check("divergence", OK, detail))
+    for row in data["branches"]:
+        name = f"integration:{row['branch']}"
+        if not row["exists"]:
+            checks.append(Check(name, OK, messages.STATUS_IBRANCH_DELETED.format(branch=row["branch"])))
+            continue
+        for path in row["checked_out"]:
+            checks.append(Check(name, WARN, messages.STATUS_IBRANCH_CHECKED_OUT.format(branch=row["branch"], path=path),
+                                messages.DOCTOR_CHECKED_OUT_STEP.format(path=path, branch=row["branch"])))
+        if row["ahead"] is not None:
+            checks.append(Check(name, OK, messages.STATUS_IBRANCH.format(branch=row["branch"], ahead=row["ahead"],
+                                                                        behind=row["behind"], default=default)))
     return checks
 
 
-def _check_autostart(paths: Paths, fix: bool, types: Sequence[str]) -> Check:
-    from kankan import agents_cmd
-    holder = SimpleNamespace(paths=paths)
-    unit = agents_cmd.unit_path(holder)
+_EXEC = re.compile(r'^ExecStart=(\S+) -c "(.*)"( v2)? up$', re.M)
+
+
+def _normalized_unit(text: str) -> str:
+    """A unit without the parts ``doctor`` may rewrite: its ``PATH`` line and a generated ``ExecStart`` (any
+    interpreter, ``up`` or the pre-swap ``v2 up``)."""
+    text = re.sub(r"^Environment=PATH=.*$", "Environment=PATH=", text, flags=re.M)
+    return _EXEC.sub("ExecStart=kankan up", text)
+
+
+def check_autostart(project: Project, fix: bool) -> Check:
+    """The autostart unit (agents T§7.2): a generated unit whose ``PATH`` lacks ``kankan`` or a configured harness, or
+    whose command is not this installation's (``kankan v2 up`` before the swap), is rewritten keeping its enabled
+    state; an edited unit is a manual step."""
+    from kankan import agents_up
+    unit = agents_up.unit_path(project.paths)
     if not unit.exists():
-        return Check("autostart", SKIPPED, "no autostart unit for this project")
+        return Check("autostart", SKIPPED, messages.DOCTOR_NO_UNIT)
     text = unit.read_text()
+    wanted = agents_up.unit_content(project)
     match = re.search(r"^Environment=PATH=(.*)$", text, re.M)
-    unit_path = match.group(1).split(os.pathsep) if match else []
-    needed = {str(Path(p).parent) for p in [shutil.which("kankan")] + [shutil.which(t) for t in types] if p}
-    missing = sorted(d for d in needed if d not in unit_path)
-    legacy = agents_cmd.unit_legacy(text)
-    if not missing and not legacy:
+    have = match.group(1).split(os.pathsep) if match else []
+    needed = [part for part in agents_up.unit_search_path(project).split(os.pathsep)
+              if part not in agents_up.SYSTEM_PATH]
+    missing = [part for part in needed if part not in have]
+    exec_line = re.search(r"^ExecStart=.*$", text, re.M)
+    stale_exec = exec_line is None or exec_line.group(0) != f"ExecStart={agents_up.unit_exec()}"
+    if not missing and not stale_exec:
         return Check("autostart", OK, str(unit))
-    problems = ([f"its PATH lacks {', '.join(missing)}"] if missing else []) + \
-        ([f"it runs `-m kankan`, which imports a kankan/ directory of {paths.repo} instead of the installed kankan"]
-         if legacy else [])
-    up = agents_cmd.UNIT_UP.search(text)
-    wanted, qa = agents_cmd.parse_wanted(up.group(1).split()) if up else ({}, None)
-    modern = text.replace(f"ExecStart={sys.executable} -m kankan up ", f"ExecStart={agents_cmd.unit_exec()} up ")
-    strip = lambda t: re.sub(r"^Environment=PATH=.*$", "", t, flags=re.M)  # noqa: E731
-    generated = up is not None and strip(modern) == strip(agents_cmd.unit_content(holder, wanted, qa))
-    if not generated:
-        steps = ([f"add {os.pathsep.join(missing)} to its Environment=PATH="] if missing else []) + \
-            ([f"replace `-m kankan` in its ExecStart= with `-c \"{build.BOOTSTRAP}\"`"] if legacy else [])
-        return Check("autostart", MANUAL, f"{unit} was edited and {' and '.join(problems)}", "; ".join(steps))
+    problems = ([messages.DOCTOR_UNIT_PATH.format(dirs=", ".join(missing))] if missing else []) + \
+        ([messages.DOCTOR_UNIT_EXEC] if stale_exec else [])
+    if _normalized_unit(text) != _normalized_unit(wanted):
+        return Check("autostart", MANUAL, messages.DOCTOR_UNIT_EDITED.format(unit=unit, problems="; ".join(problems)),
+                     messages.DOCTOR_UNIT_EDITED_STEP.format(unit=unit))
     if not fix:
-        return Check("autostart", MANUAL, f"the unit: {'; '.join(problems)}", "kankan doctor (without --no-fix)")
-    # Without a missing directory only the command changes: the unit keeps its PATH.
-    unit.write_text(agents_cmd.unit_content(holder, wanted, qa) if missing else modern)
-    _run(["systemctl", "--user", "daemon-reload"])
-    done = (["PATH updated"] if missing else []) + (["kankan started without -m kankan"] if legacy else [])
-    return Check("autostart", FIXED, f"{unit}: {', '.join(done)} (enabled state unchanged)")
+        return Check("autostart", MANUAL, messages.DOCTOR_UNIT_STALE.format(unit=unit, problems="; ".join(problems)),
+                     messages.DOCTOR_RUN_FIX)
+    unit.write_text(wanted)
+    try:
+        agents_up.systemctl("daemon-reload")
+    except KankanError as err:
+        return Check("autostart", WARN, messages.DOCTOR_UNIT_REWRITTEN.format(unit=unit), err.message)
+    project.log("autostart_rewritten", unit=str(unit), missing=missing, exec=stale_exec)
+    return Check("autostart", FIXED, messages.DOCTOR_UNIT_REWRITTEN.format(unit=unit))
 
 
-def _online_checks(cwd: Path, paths: Paths, cfg: Config, fix: bool) -> list[Check]:
-    from kankan import diag, listnames
-    from kankan.config import project_lock, registry_block, save_config
-    from kankan.init import ensure_labels
+def _state_files(paths: Paths) -> List[Path]:
+    root = paths.kankan_dir
+    found = [root / name for name in ("dispatcher.state.json", "dispatcher.proc.json", "board-settings.json",
+                                      "card-sections.json", "control-cards.json", "agent-login.json", "alerts.json")]
+    instances_dir = root / "instances"
+    if instances_dir.is_dir():
+        found += sorted(instances_dir.glob("*.json"))
+    return [path for path in found if path.exists()]
+
+
+def check_state(project: Project) -> List[Check]:
+    """Malformed state files (read raw: the loaders take a malformed file as empty, workflow T§3.1) and records."""
+    from kankan import cards
+    checks: List[Check] = []
+    for path in _state_files(project.paths):
+        try:
+            json.loads(path.read_text())
+        except (OSError, ValueError) as err:
+            checks.append(Check("state", MANUAL, messages.DOCTOR_STATE_MALFORMED.format(path=path, error=err),
+                                messages.DOCTOR_STATE_STEP.format(path=path)))
+    for card_id, value in sorted(cards.parse_records(project).items()):
+        if isinstance(value, KankanError):
+            checks.append(Check("records", MANUAL, messages.DOCTOR_RECORD_MALFORMED.format(card=card_id,
+                                                                                          error=value.message),
+                                messages.DOCTOR_RECORD_STEP))
+    return checks or [Check("state", OK, messages.DOCTOR_STATE_OK)]
+
+
+# ---------------------------------------------------------------------- project, online (operations T§4)
+
+def _repair_lists_and_labels(project: Project, fix: bool) -> List[Check]:
+    """The workflow lists (``Normalization`` only while used) and the `kankan` list, unarchived or recreated at their
+    place, and kankan's labels recreated; the new IDs saved in ``config.json`` (read again under the lock)."""
+    from kankan import init
+    snap = project.board.snapshot(LIVE)
+    cfg = project.cfg
+    keys = [key for key in config.LIST_KEYS if cfg.normalization or key != "normalization"]
+    archived = [key for key in keys if cfg.lists.get(key) in snap.lists and snap.lists[cfg.lists[key]].closed]
+    deleted = [key for key in keys if cfg.lists.get(key) not in snap.lists]
+    labels = [key for key in config.LABEL_KEYS if cfg.labels.get(key) not in snap.labels]
+    checks: List[Check] = []
+    if not archived and not deleted:
+        checks.append(Check("lists", OK, messages.DOCTOR_LISTS_OK))
+    names = ", ".join(config.LIST_NAMES[key] for key in archived + deleted)
+    if (archived or deleted) and not fix:
+        checks.append(Check("lists", MANUAL, messages.DOCTOR_LISTS_MISSING.format(names=names), messages.DOCTOR_RUN_FIX))
+    if labels and not fix:
+        checks.append(Check("labels", MANUAL, messages.DOCTOR_LABELS_MISSING.format(
+            names=", ".join(config.LABEL_NAMES[key] for key in labels)), messages.DOCTOR_RUN_FIX))
+    elif not labels:
+        checks.append(Check("labels", OK, messages.DOCTOR_LABELS_OK))
+    if not fix or not (archived or deleted or labels):
+        return checks
+    with project_lock(project.paths):
+        fresh = config.load_config(project.paths)
+        for key in archived:
+            project.trello.unarchive_list(fresh.lists[key])
+        snap = project.board.snapshot(LIVE)
+        # without a terminal, an open list of the exact name is adopted without a question
+        init.ensure_lists(fresh, project.trello, snap, init._Asker(lambda _question: "", interactive=False))
+        init.ensure_labels(fresh, project.trello, project.board.snapshot(LIVE))
+        config.save_config(project.paths, fresh)
+        project.cfg = fresh
+        project.log("doctor_repaired", lists=archived + deleted, labels=labels)
+    if archived or deleted:
+        checks.append(Check("lists", FIXED, messages.DOCTOR_LISTS_FIXED.format(names=names)))
+    if labels:
+        checks.append(Check("labels", FIXED, messages.DOCTOR_LABELS_FIXED.format(
+            names=", ".join(config.LABEL_NAMES[key] for key in labels))))
+        if "hold" in labels:
+            checks.append(Check("labels-hold", WARN, messages.DOCTOR_HOLD_RECREATED))
+    return checks
+
+
+def _setting_cards(project: Project, fix: bool) -> List[Check]:
+    """The setting cards (agents T§3): recreated and synchronized (under their construction lock, outside the project
+    lock), the model checks run (outside every lock; with ``--no-fix`` only the cached results), the effective types
+    printed; then the `Instructions` and `Alerts` cards and a `Login` card left without reason."""
+    from kankan import boardsettings, login, settings_setup
+    checks: List[Check] = []
+    if not boardsettings.configured(project.cfg.agents, "impl"):
+        checks.append(Check("setting-cards", SKIPPED, messages.DOCTOR_NO_AGENTS))
+    elif fix:
+        reports = settings_setup.ensure(project)
+        checks += [Check("setting-cards", FIXED, report) for report in reports] or \
+            [Check("setting-cards", OK, messages.DOCTOR_SETTING_CARDS_OK)]
+        statuses = boardsettings.run_checks(project)
+        checks += _check_lines(statuses)
+    else:
+        checks += [Check("setting-cards", MANUAL, messages.DOCTOR_SETTING_CARD_MISSING.format(title=title),
+                         messages.DOCTOR_RUN_FIX) for title in settings_setup.missing_titles(project)]
+        types = boardsettings.effective_types(project)
+        checks += _check_lines({agent_type.name: boardsettings.check_status(project, agent_type)
+                                for agent_type in types})
+    if boardsettings.configured(project.cfg.agents, "impl"):
+        checks += [Check("effective", OK, line) for line in boardsettings.effective_lines(project)]
+    for name, ensure in (("instructions-card", settings_setup.ensure_instructions_card),
+                         ("alerts-card", settings_setup.ensure_alerts_card)):
+        report = ensure(project, write=fix)
+        if report:
+            checks.append(Check(name, FIXED if fix else WARN, report, None if fix else messages.DOCTOR_RUN_FIX))
+        else:
+            checks.append(Check(name, OK, messages.DOCTOR_CARD_OK))
+    orphan = login.card_orphan(project)
+    if orphan and fix:
+        project.trello.archive_card(orphan)
+        login.change(project.paths, lambda record: record.update(login_card=None))
+        checks.append(Check("login-card", FIXED, messages.DOCTOR_LOGIN_CARD_ARCHIVED))
+    elif orphan:
+        checks.append(Check("login-card", WARN, messages.DOCTOR_LOGIN_CARD_ORPHAN, messages.DOCTOR_RUN_FIX))
+    return checks
+
+
+def _check_lines(statuses: Mapping[str, str]) -> List[Check]:
+    checks: List[Check] = []
+    for name, status in sorted(statuses.items()):
+        if status == "ok":
+            checks.append(Check(f"model:{name}", OK, messages.DOCTOR_MODEL_OK))
+        else:
+            checks.append(Check(f"model:{name}", WARN, messages.DOCTOR_MODEL_STATUS.format(status=status),
+                                messages.DOCTOR_RUN_FIX if status == "needed" else messages.DOCTOR_MODEL_STEP))
+    return checks
+
+
+def _control_cards_in_phases(project: Project, fix: bool) -> List[Check]:
+    """A control card found in a phase list (never dispatched there) is moved back to the bottom of `kankan`
+    (workflow T§15.6)."""
+    from kankan import controlcards
+    from kankan.boardconfig import PHASES
+    cfg = project.cfg
+    phase_lists = {cfg.lists[key] for key in ("normalization", *PHASES) if cfg.lists.get(key)}
+    snap = project.board.snapshot(LIVE)
+    checks: List[Check] = []
+    for branch, card_id in sorted(controlcards.load(project.paths)["cards"].items()):
+        card = snap.cards.get(card_id)
+        if card is None or card.closed or card.list_id not in phase_lists:
+            continue
+        if not fix:
+            checks.append(Check("control-card", WARN, messages.DOCTOR_CONTROL_CARD_IN_PHASE.format(branch=branch),
+                                messages.DOCTOR_RUN_FIX))
+            continue
+        with project_lock(project.paths):
+            project.trello.move_card(card_id, cfg.lists["kankan"], "bottom")
+        project.log("control_card", branch=branch, what="moved back")
+        checks.append(Check("control-card", FIXED, messages.DOCTOR_CONTROL_CARD.format(branch=branch,
+                                                                                      what="moved back to kankan")))
+    return checks
+
+
+def online_checks(project: Project, fix: bool) -> List[Check]:
+    from kankan import controlcards, diag, init
+    rest = messages.DOCTOR_SKIPPED_BOARD
+    try:
+        me = project.board.me(LIVE)
+    except KankanError as err:
+        return [Check("credentials", MANUAL, err.message, messages.DOCTOR_REAUTH)]
+    checks = [Check("credentials", OK, messages.DOCTOR_CREDENTIALS_OK.format(user=me.get("username", "?")))]
+    problems = init.account_warnings(project.trello, project.cfg)
+    checks.append(Check("account", MANUAL, problems[0], messages.DOCTOR_ACCOUNT_STEP) if problems
+                  else Check("account", OK, messages.DOCTOR_ACCOUNT_OK))
+    snap = project.board.snapshot(LIVE)
+    try:
+        config.check_registry(project.cfg, snap.desc)
+    except config.BoardVersionError as err:
+        return checks + [Check("board-version", MANUAL, err.message, messages.DOCTOR_VERSION_STEP.format(
+            step="kankan migrate" if err.board_version < config.BOARD_VERSION else messages.DOCTOR_UPGRADE)),
+            Check("board", SKIPPED, rest)]
+    except KankanError as err:
+        return checks + [Check("binding", MANUAL, err.message, messages.DOCTOR_TAKEOVER_STEP),
+                         Check("board", SKIPPED, rest)]
+    checks.append(Check("binding", OK, messages.DOCTOR_BINDING_OK.format(version=config.BOARD_VERSION)))
+    checks += _repair_lists_and_labels(project, fix)
+    checks += _setting_cards(project, fix)
+    if fix:
+        for branch, what in controlcards.run(project, project.board.snapshot(LIVE)):
+            checks.append(Check("control-card", FIXED, messages.DOCTOR_CONTROL_CARD.format(branch=branch, what=what)))
+    checks += _control_cards_in_phases(project, fix)
+    issues = diag.reconcile(project)
+    checks.append(Check("reconcile", WARN, messages.DOCTOR_RECONCILE.format(count=len(issues)),
+                        messages.DOCTOR_RECONCILE_STEP) if issues else Check("reconcile", OK, messages.DOCTOR_CONSISTENT))
+    return checks
+
+
+# ---------------------------------------------------------------------- entry point
+
+def project_checks(cwd: Path, fix: bool, online: bool) -> List[Check]:
     from kankan.project import Project
-    rest = ("registry", "lists", "qa-list", "labels", "reconcile")
+    try:
+        paths = config.discover(cwd)
+    except KankanError:
+        return [Check("project", SKIPPED, messages.DOCTOR_NOT_A_CLONE.format(cwd=cwd))]
+    if not config.config_path(paths).exists():
+        return [Check("project", MANUAL, messages.DOCTOR_NOT_BOUND.format(repo=paths.repo), "kankan init <board-url>")]
     try:
         project = Project.open(cwd)
-        project.board.me(LIVE)
+    except config.BoardVersionError as err:
+        # a clone configured by another version: reported, never repaired (operations F§3)
+        step = "kankan migrate" if err.board_version < config.BOARD_VERSION else messages.DOCTOR_UPGRADE
+        return [Check("board-version", MANUAL, err.message, messages.DOCTOR_VERSION_STEP.format(step=step))]
     except KankanError as err:
-        return [Check("credentials", MANUAL, err.message, "kankan init --reauth")] + \
-            [Check(n, SKIPPED, "needs credentials") for n in rest]
-    checks = [Check("credentials", OK, "valid")]
-    from kankan.init import account_warnings
-    cfg.kankan_member_id = cfg.kankan_member_id or project.board.me(LIVE)["id"]
-    cfg.kankan_username = cfg.kankan_username or project.board.me(LIVE)["username"]
-    problems = account_warnings(project.trello, cfg)
-    if problems:
-        checks.append(Check("notifications", MANUAL, problems[0],
-                            "give kankan its own Trello account (user manual §1.3), invite it to the board, then "
-                            "kankan init --reauth"))
-    else:
-        checks.append(Check("notifications", OK, f"kankan acts as @{cfg.kankan_username}; Trello notifies each card's "
-                            "members, and cards that never had members get a mention of their creator or the "
-                            "board's admins"))
-    snap = project.board.snapshot(LIVE)
-    block = registry_block(snap.desc) or {}
-    if block.get("registry-id") != cfg.registry_id:
-        checks.append(Check("registry", MANUAL, f"the board is bound to {block.get('host')}:{block.get('path')}",
-                            "stop the other clone's agents, then kankan init --takeover"))
-        return checks + [Check(n, SKIPPED, "board bound to another clone") for n in rest[1:]]
-    checks.append(Check("registry", OK, "this clone"))
-    closed = [name for list_id, name in cfg.required_lists().items()
-              if list_id not in snap.lists or snap.lists[list_id].closed]
-    checks.append(Check("lists", MANUAL, f"archived or deleted: {', '.join(closed)}",
-                        f"unarchive list {closed[0]} on Trello") if closed else Check("lists", OK, "open"))
-    checks.append(_check_qa_list(paths, project, cfg, snap, fix))
-    missing = [name for attr, name in (("label_hold", "HOLD"), ("label_question", "Question"), ("label_error", "Error"))
-               if getattr(cfg, attr) not in snap.labels]
-    if not missing:
-        checks.append(Check("labels", OK, "present"))
-    elif not fix:
-        checks.append(Check("labels", MANUAL, f"missing: {', '.join(missing)}", "kankan doctor (without --no-fix)"))
-    else:
-        from kankan.config import load_config
-        with project_lock(paths):
-            fresh = load_config(paths)  # a launcher may have registered a seat meanwhile
-            ensure_labels(fresh, project.trello, snap)
-            save_config(paths, fresh)
-        checks.append(Check("labels", FIXED, f"recreated {', '.join(missing)}"))
-        checks.append(Check("labels-restart", WARN, "running launchers read label IDs at startup; a recreated HOLD "
-                            "does not restore which cards were held",
-                            "restart the agents (kankan seat stop <seat>, then kankan seat start <seat>)"))
-    checks += settings_checks(project, fix=fix, online=True)
-    if fix:
-        if listnames.synchronize(project):
-            checks.append(Check("list-prefix", FIXED, "applied the configured list prefix"))
-    elif listnames.needs_update(cfg, snap.lists):
-        checks.append(Check("list-prefix", MANUAL, "list names need the configured prefix",
-                            "kankan doctor (without --no-fix)"))
-    issues = diag.reconcile(project, record=fix)
-    stranded = [i for i in issues if i.kind in ("card_without_ref", "blocked_without_ref")]
-    step = "kankan reconcile, then kankan reconcile --fix if appropriate"
-    if stranded:  # takeover F§25.3
-        step = (f"kankan reconcile --fix moves the {len(stranded)} card(s) left without a claim back to Backlog; "
-                "kankan reconcile shows the other issues")
-    checks.append(Check("reconcile", WARN, f"{len(issues)} issue(s)", step) if issues
-                  else Check("reconcile", OK, "consistent"))
-    return checks
-
-
-def _check_qa_list(paths: Paths, project: Project, cfg: Config, snap: Snapshot, fix: bool) -> Check:
-    """The ``Q&A`` list: added when missing from the configuration, unarchived or recreated when gone."""
-    from kankan.config import load_config, project_lock, qa_list_open, save_config
-    from kankan.init import ensure_qa_list
-    if qa_list_open(cfg, snap.lists):
-        return Check("qa-list", OK, "open")
-    problem = "not configured" if not cfg.qa_list else (
-        "archived" if cfg.qa_list in snap.lists else "deleted")
-    if not fix:
-        return Check("qa-list", MANUAL, f"the Q&A list is {problem}", "kankan doctor (without --no-fix)")
-    with project_lock(paths):
-        fresh = load_config(paths)  # a launcher may have registered a seat meanwhile
-        done = ensure_qa_list(fresh, project.trello, snap)
-        save_config(paths, fresh)
-    return Check("qa-list", FIXED, f"{done} the Q&A list" if done else "open")
-
-
-# ------------------------------------------------------------------ entry points
-def run(cwd: Optional[Path], fix: bool = True, online: bool = True,
-        types: Sequence[str] = ("claude", "codex")) -> List[Check]:
-    paths = None
-    if cwd is not None:
-        try:
-            paths = Paths.discover(cwd)
-        except KankanError:
-            paths = None
-    checks = machine_checks(fix, types, paths)
-    if cwd is not None:
-        checks += _project_checks(Path(cwd), fix, online, types)
-    if paths is not None and not online:
-        try:
-            from kankan.config import load_config
-            checks += settings_checks(SimpleNamespace(paths=paths, cfg=load_config(paths)), fix=False, online=False)
-        except KankanError as err:
-            checks.append(Check("settings", MANUAL, err.message, "kankan doctor"))
-    return checks
-
-
-def settings_checks(project: Project | SimpleNamespace, *, fix: bool, online: bool) -> list[Check]:
-    from kankan import boardconfig, boardsettings, model_catalog, seeds, settings_setup
-    from kankan.adapters import adapter_types
-    paths: Paths = project.paths
-    # The offline caller supplies only local configuration. Online checks have a bound project.
-    board_project = cast("Project", project) if online else None
-    types = adapter_types(paths)
-    roles = boardconfig.roles(paths)
-    checks = []
+        return [Check("project", MANUAL, err.message, messages.DOCTOR_CONFIG_STEP)]
+    checks = [Check("project", OK, messages.DOCTOR_PROJECT.format(repo=paths.repo, board=project.cfg.board_short))]
+    checks += check_tune(project.main_checkout, fix)
+    checks += check_properties(project.main_checkout, fix)
+    checks.append(check_hook(paths, fix))
+    checks.append(check_exclude(paths, fix))
+    checks += check_branches(project, fix)
+    checks.append(check_autostart(project, fix))
+    checks += check_state(project)
+    if not online:
+        return checks + [Check("board", SKIPPED, messages.DOCTOR_OFFLINE)]
     try:
-        if online and fix:
-            for agent_type in types:
-                catalog = model_catalog.refresh(paths, agent_type, force=True)
-                checks.append(Check(f"catalog:{agent_type}", OK if catalog['source'] in ('command', 'override') else WARN, catalog['source']))
-        adapters = seeds.ensure(paths, types, interactive=online and fix, say=lambda text: print(text, file=sys.stderr), roles=roles)
+        return checks + online_checks(project, fix)
     except KankanError as err:
-        checks.append(Check("settings", MANUAL, err.message, "kankan doctor in a terminal, or set seeds in agents.json"))
-        if err.status != Status.NEEDS_ACTION:
-            return checks
-        fix = False  # Missing seeds leave settings-card synchronization and feedback read-only.
-        adapters = boardsettings.adapters_for(paths)
-    if board_project is not None:
+        return checks + [Check("board", MANUAL, err.message, messages.DOCTOR_BOARD_STEP)]
+
+
+def run(cwd: Optional[Path], *, fix: bool = True, online: bool = True, ask: Ask = _never,
+        interactive: bool = False) -> List[Check]:
+    """Every check of operations T§4: the machine's, then, inside a clone, the project's."""
+    main_checkout: Optional[Path] = None
+    if cwd is not None:
         try:
-            if fix:
-                reports = settings_setup.ensure(board_project, adapters, say=lambda text: None)
-                checks.extend(Check("settings-created", FIXED, report) for report in reports)
-            else:
-                report = settings_setup.ensure_instructions_card(board_project, adapter_types(paths), write=False)
-                if report:  # card instructions T§23.6
-                    checks.append(Check("instructions-card", WARN, report, "kankan doctor (without --no-fix)"))
-                report = settings_setup.ensure_alerts_card(board_project, write=False)
-                if report:  # alerts T§30.4
-                    checks.append(Check("alerts-card", WARN, report, "kankan doctor (without --no-fix)"))
-            from kankan import login, messages
-            orphan = login.card_orphan(board_project)  # agentlogin F§8
-            if orphan and fix:
-                board_project.trello.archive_card(orphan)
-                login.change(paths, lambda record: record.update(login_card=None, commands_done=[]))
-                checks.append(Check("login-card", FIXED, messages.LOGIN_CARD_ARCHIVED))
-            elif orphan:
-                checks.append(Check("login-card", WARN, messages.LOGIN_CARD_ORPHAN, "kankan doctor (without --no-fix)"))
-            read = boardsettings.from_snapshot(board_project, board_project.board.snapshot(LIVE))
-            evaluation = boardsettings.apply_read(board_project, read, adapters, write=fix)
-            if fix:
-                boardsettings.drain_actions(board_project)
-            values = evaluation.values
-        except KankanError as err:
-            if err.status == Status.TRELLO_ERROR and (err.data or {}).get('status') in (400, 404):
-                checks.append(Check("settings-backend", WARN, "backend lacks settings checklists; using seeds"))
-                values = boardconfig._values(boardconfig.load(paths), boardconfig.schema(adapters, roles))
-            else:
-                raise
-    else:
-        values = boardconfig._values(boardconfig.load(paths), boardconfig.schema(adapters, roles))
-    from kankan import modelcheck
-    for role, value in values.items():
-        if role not in roles:
-            continue  # evaluated (never an unknown setting) but inactive: no check and no probe
-        checks.append(Check(f"settings:{role}", OK, boardconfig.display(value)))
-        pairs = cast(dict[str, ModelEffort], value)  # Only role settings hold model/effort pairs.
-        for agent_type, pair in pairs.items():
-            result = modelcheck.check(adapters[agent_type], pair, read_only=not (online and fix))
-            checks.append(Check(f"model:{role}:{agent_type}", OK if result.status == 'passed' else WARN,
-                                f"{pair.name}: {result.status}" + (f" ({result.message})" if result.message else '')))
-            if board_project is not None and fix:
-                state = boardconfig.load(paths)
-                request = boardconfig.CheckRequest(role, agent_type, pair, state.settings.get(role, {}).get('revision', 0))
-                boardsettings.record_check(board_project, request, result)
-    if board_project is not None and fix:
-        boardsettings.drain_actions(board_project)
+            main_checkout = Paths.discover(cwd, raw={}).repo
+        except KankanError:
+            main_checkout = None
+    checks = machine_checks(main_checkout, fix, ask, interactive)
+    if cwd is not None:
+        checks += project_checks(Path(cwd), fix, online)
     return checks
-
-
-def preflight(types: Sequence[str], paths: Paths | None = None, roles: Sequence[str] = WORK_ROLES) -> None:
-    """Offline checks before starting agents of ``types``: a missing CLI, kankan or skill stops the start."""
-    from kankan import seeds
-    seeds.preflight(paths, types, roles)
-    if os.environ.get("KANKAN_SKIP_PREFLIGHT") == "1":
-        return
-    checks = [check_kankan_path(),
-              *[c for c in check_agents(paths, types) if c.name.startswith(("agent:", "full-access:"))],
-              _ensure_skill_links(types)]
-    manual = [c for c in checks if c.status == MANUAL or (c.name.startswith("agent:") and c.status == WARN)]
-    if manual:
-        raise KankanError(Status.CONFIG_ERROR, "cannot start the agents:\n" + "\n".join(
-            f"- {c.detail}: {c.action}" for c in manual), {"checks": [asdict(c) for c in manual]})
 
 
 def report_text(checks: List[Check]) -> str:
     label = {OK: "ok", FIXED: "fixed", MANUAL: "MANUAL", WARN: "warn", SKIPPED: "skipped"}
-    lines = [f"  {label[c.status]:<8} {c.name:<20} {c.detail}" for c in checks]
+    lines = [f"  {label[c.status]:<8} {c.name:<22} {c.detail}" for c in checks]
     steps = [c for c in checks if c.status == MANUAL]
     if steps:
-        lines.append("Manual steps:")
+        lines.append(messages.DOCTOR_MANUAL_STEPS)
         lines += [f"  {i}. {c.action}" for i, c in enumerate(steps, 1)]
     warns = [c for c in checks if c.status == WARN and c.action]
     if warns:
-        lines.append("Suggestions:")
+        lines.append(messages.DOCTOR_SUGGESTIONS)
         lines += [f"  - {c.action}" for c in warns]
     return "\n".join(lines)
+
+
+def checks_data(checks: List[Check]) -> List[Dict[str, Any]]:
+    return [asdict(check) for check in checks]
+
+
+__all__ = ["Check", "checks_data", "older_caches", "report_text", "run"]

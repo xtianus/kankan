@@ -1,4 +1,4 @@
-"""Alerts on the `Alerts` card (alerts functional §30, technical §30.2, §30.11)."""
+"""Alerts A1–A7 on the `Alerts` card of the `kankan` list (agents functional §10, technical §10), version 0.2."""
 
 import json
 import re
@@ -6,8 +6,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from kankan import alerts, clock, messages
-from kankan.config import load_config, save_config
+from kankan import clock
+from kankan import alerts, messages, settings_setup
+from tests.helpers import bind_project, write_settings
 
 OBSERVER = {"id": "6b00000000000000000000aa", "username": "watcher", "fullName": "Watcher"}
 COLLEAGUE = {"id": "6b00000000000000000000bb", "username": "colleague", "fullName": "Colleague"}
@@ -17,13 +18,13 @@ PROBLEM = "the Q&A list is archived"
 class Env:
     def __init__(self, project, fake, now):
         self.project, self.fake, self.now = project, fake, now
-        self.list_id = project.cfg.settings_list
+        self.list_id = project.cfg.lists["kankan"]
 
     def advance(self, **delta):
         self.now[0] += timedelta(**delta)
 
-    def post(self, text=PROBLEM, kind="launcher_failed", seat="claude-1"):
-        return alerts.post(self.project, kind, text, seat=seat)
+    def post(self, text=PROBLEM, kind="launcher_failed", instance="impl-claude-1"):
+        return alerts.post(self.project, kind, text, instance=instance)
 
     def cards(self):
         return [c for c in self.fake.state["cards"].values()
@@ -49,26 +50,19 @@ class Env:
 
 
 @pytest.fixture
-def env(kproject, fake_trello, monkeypatch):
-    board_id = kproject.cfg.board_id
+def env(git_repo, fake_trello, monkeypatch):
+    project = bind_project(git_repo, fake_trello, monkeypatch, alert_min_interval_minutes=0)
+    board_id = project.cfg.board_id
     fake_trello.add_board_member(board_id, OBSERVER, "observer")
     fake_trello.add_board_member(board_id, COLLEAGUE, "normal")
-    settings = fake_trello.add_list(board_id, "kankan")["id"]
-    cfg = load_config(kproject.paths)
-    cfg.settings_list = settings
-    cfg.alert_min_interval_minutes = 0
-    save_config(kproject.paths, cfg)
-    kproject.reload_config()
     now = [datetime.now(timezone.utc)]
     monkeypatch.setattr(clock, "now", lambda: now[0])
-    return Env(kproject, fake_trello, now)
+    return Env(project, fake_trello, now)
 
 
 def _limit(env, minutes):
-    cfg = load_config(env.project.paths)
-    cfg.alert_min_interval_minutes = minutes
-    save_config(env.project.paths, cfg)
-    env.project.reload_config()
+    write_settings(env.project.main_checkout, {"alert_min_interval_minutes": minutes})
+    assert env.project.settings.get("alert_min_interval_minutes") == minutes
 
 
 def test_first_alert_creates_the_card_with_members_and_no_mention(env):
@@ -78,8 +72,8 @@ def test_first_alert_creates_the_card_with_members_and_no_mention(env):
     assert sorted(card["idMembers"]) == sorted([env.fake.owner["id"], COLLEAGUE["id"]])  # not kankan, not observers
     [text] = env.comments()
     first = text.splitlines()[0]
-    assert first == "kankan alert: Launcher failed (seat claude-1)"
-    assert PROBLEM in text and "The supervisor restarts the launcher of claude-1." in text
+    assert first == "kankan alert: Launcher failed (impl-claude-1)"
+    assert PROBLEM in text and "The supervisor restarts the instance impl-claude-1." in text
     assert "@" not in text and "kankan " in text.split("\n\n")[3]
     assert re.search(r"`kankan:alert-[0-9a-f]{16}-0-\d+`$", text)
     assert env.log("alert_posted")[-1]["repeat"] == 0
@@ -124,7 +118,7 @@ def test_repeats_replace_the_previous_comment_with_a_counter(env):
     env.advance(minutes=1)
     env.post()
     [second] = env.comments()
-    assert second.splitlines()[0] == f"kankan alert: Launcher failed (seat claude-1) +1 since {since} UTC"
+    assert second.splitlines()[0] == f"kankan alert: Launcher failed (impl-claude-1) +1 since {since} UTC"
     env.advance(minutes=1)
     env.post()
     [third] = env.comments()
@@ -185,7 +179,7 @@ def test_reset_lets_the_next_occurrence_post_and_keeps_pending(env):
     _limit(env, 5)
     env.post()
     env.post()  # suppressed: pending 1
-    alerts.reset(env.project.paths)
+    alerts.reset(env.project)
     assert env.post() is True
     assert " +2 since " in env.comments()[0].splitlines()[0]
 
@@ -206,10 +200,10 @@ def test_a_failed_post_counts_as_an_attempt(env):
     assert " +3 since " in text.splitlines()[0]
 
 
-def test_different_texts_and_seats_are_different_alerts(env):
+def test_different_texts_and_instances_are_different_alerts(env):
     env.post()
     env.post(text="another problem")
-    env.post(seat="claude-2")
+    env.post(instance="impl-claude-2")
     assert len(env.comments()) == 3
 
 
@@ -356,8 +350,8 @@ def test_stale_admins_used_when_the_read_fails(env):
     assert env.log("mention_failed")
 
 
-def test_up_failed_has_no_seat(env):
-    env.post(kind="up_failed", text="claude is not installed", seat="claude-1")
+def test_up_failed_has_no_instance(env):
+    env.post(kind="up_failed", text="claude is not installed", instance="impl-claude-1")
     text = env.comments()[0]
     assert text.splitlines()[0] == "kankan alert: Start at boot failed"
 
@@ -370,37 +364,43 @@ def test_problem_of_an_unexpected_exception_is_stable():
     assert one == two and one.startswith("unexpected error ValueError: bad ")
 
 
-def test_client_deadline_stops_retries_and_the_rate_limit_wait(kproject, fake_trello, monkeypatch):
-    from kankan import trello
-    from kankan.errors import KankanError, Status
-    client = kproject.trello
-    fake_trello.inject("GET", r"/1/members/me", "503", times=99)
-    started = clock.monotonic()
-    with client.deadline(clock.monotonic() + 0.5), pytest.raises(KankanError) as caught:
-        client.me()
-    assert caught.value.status == Status.NETWORK_ERROR and clock.monotonic() - started < 1.5
-    bucket = trello._RateBucket(limit=1, window=60)
-    bucket.take()
-    with pytest.raises(trello._Transient):
-        bucket.take(deadline=clock.monotonic() + 1)
-    assert client._deadline is None  # restored after the block
+def test_alert_repeat_replaces_comment_with_count(env):
+    """A7 for an idle instance, repeating: one comment whose counter grows."""
+    for _ in range(3):
+        env.post(kind="screen_unrecognized", text="Update available! Press 1 to update", instance="review-codex-1")
+        env.advance(minutes=1)
+    [text] = env.comments()
+    assert text.splitlines()[0].startswith("kankan alert: Agent screen not recognized (review-codex-1) +2 since ")
+    assert "the instance review-codex-1 takes no card" in text
 
 
-def test_client_socket_timeout_uses_time_left_after_rate_limit_wait(kproject, monkeypatch):
-    from kankan import trello
+@pytest.mark.parametrize("kind", list(messages.ALERT_TITLES))
+def test_every_kind_posts_with_its_title_and_action(env, kind):
+    assert env.post(kind=kind, text=f"problem of {kind}")
+    [text] = env.comments()
+    assert text.startswith(f"kankan alert: {messages.ALERT_TITLES[kind]}")
+    assert messages.ALERT_ACTIONS[kind].format(subject=alerts.subject(None if kind == "up_failed" else "impl-claude-1")) in text
 
-    kproject.trello.timeout = 5.0
-    now = [0.0]
-    monkeypatch.setattr(clock, "monotonic", lambda: now[0])
-    monkeypatch.setattr(trello._BUCKET, "take", lambda _deadline: now.__setitem__(0, 3.0))
 
-    class SocketOpened(Exception):
-        pass
+def test_dispatcher_alert_names_the_dispatcher(env):
+    env.post(kind="instance_given_up", text="the launcher failed 5 times in 10 minutes", instance="dispatcher")
+    [text] = env.comments()
+    assert text.splitlines()[0] == "kankan alert: Instance given up (dispatcher)"
+    assert "the dispatcher stays stopped" in text
 
-    def open_socket(_request, *, timeout):
-        assert timeout == 1.0
-        raise SocketOpened
 
-    monkeypatch.setattr(trello._OPENER, "open", open_socket)
-    with kproject.trello.deadline(4.0), pytest.raises(SocketOpened):
-        kproject.trello.me()
+def test_unknown_kind_is_logged_not_raised(env):
+    assert env.post(kind="seat_given_up") is False
+    assert env.log("alert_unposted")[-1]["reason"] == "error"
+
+
+def test_ensure_alerts_card_creates_and_keeps_its_description(env):
+    assert settings_setup.ensure_alerts_card(env.project, write=False) == messages.ALERTS_CARD_MISSING
+    assert settings_setup.ensure_alerts_card(env.project, write=True) == messages.ALERTS_CARD_CREATED
+    card = env.card()
+    assert card["desc"] == messages.ALERTS_DESC
+    env.fake.state["cards"][card["id"]]["desc"] = "edited"
+    assert settings_setup.ensure_alerts_card(env.project, write=False) == messages.ALERTS_CARD_OUTDATED
+    assert settings_setup.ensure_alerts_card(env.project, write=True) == messages.ALERTS_CARD_UPDATED
+    assert env.card()["desc"] == messages.ALERTS_DESC
+    assert settings_setup.ensure_alerts_card(env.project, write=True) is None

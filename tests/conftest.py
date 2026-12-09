@@ -65,11 +65,8 @@ def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setattr(trello._BUCKET, "limit", 10 ** 9)
     # `kankan init` waits settle_seconds (3 s) before reading the registry back from the real Trello; the fake
     # server is consistent at once, so tests skip that wait (it is the only clock call in kankan.init)
-    import types
-    from kankan import init as init_mod
-    monkeypatch.setattr(init_mod, "clock", types.SimpleNamespace(sleep=lambda seconds: None))
-    from kankan.v2 import init as init_v2
-    monkeypatch.setattr(init_v2, "SETTLE_SECONDS", 0.0)
+    from kankan import init
+    monkeypatch.setattr(init, "SETTLE_SECONDS", 0.0)
     # Explicit offline choices; runtime never supplies implicit seeds.
     import json
     import sys
@@ -116,9 +113,7 @@ def fake_trello():
 @pytest.fixture
 def kproject(git_repo, fake_trello, monkeypatch):
     """A project bound to a fake board, with fast process kills."""
-    from kankan import seats
     from tests.helpers import bind_project
-    monkeypatch.setattr(seats, "KILL_GRACE", 0.5)
     return bind_project(git_repo, fake_trello, monkeypatch)
 
 

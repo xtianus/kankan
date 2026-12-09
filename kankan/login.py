@@ -1,19 +1,22 @@
-"""Logged-out agents, the login pause and the `Login` card (technical §31.11, agentlogin technical §3–§6, §13).
+"""Logged-out harnesses and the `Login` card (agents functional §8, technical §8), the version 0.2 copy of
+``kankan.login``: a logged-out harness stops only its own agents; there is no project pause any more (version 1's
+``wait_while_paused`` is gone).
 
-``<gcd>/kankan/agent-login.json``, changed only under ``agent-login.lock`` through ``change``:
+``<gcd>/kankan/agent-login.json``, changed only under ``agent-login.lock`` (a leaf lock) through ``change``:
 
-- ``types``: per agent type ``since`` (the type is logged out while it is set), ``host``, ``seat``, ``card``,
-  ``episode`` (a counter), ``recovered_at``, ``resend_blocked``, ``stored_login_mtime``, ``announced`` (the episode
-  whose comment was posted),
-  ``last_check``/``last_check_result`` and ``expiring = {left, seen_at, host, notified_day}``;
-- ``pause_types``: the types logged out during the current pause; ``last_pause = {id, types, ended_at, announced}``
-  once it ended, so every launcher knows which seats restart;
-- ``coordinator = {pid, start}``: the launcher that runs the checks, the attempts and the card;
-- ``login_card = {id, created_at, cursor}``, ``attempts = {type: {...}}``, ``commands_done`` (action IDs).
-"""
+- ``harnesses.<harness>``: ``since`` (logged out while it is set), ``episode`` (a counter, for op-ids), ``host``,
+  ``instance``, ``recovered_at``, ``resend_blocked``, ``stored_login_mtime``, ``announced`` (the episode whose comment
+  was posted), ``resumed`` (the episode whose recovery was announced), ``last_check``/``last_check_result`` and
+  ``expiring = {left, seen_at, host, notified_day}``;
+- ``coordinator = {pid, start}``: the process that runs the checks, the probes, the attempts and the card;
+- ``login_card = {id, created_at, cursor}``, ``attempts.<harness>``, ``commands_done`` (comment IDs).
+
+The coordinator is the dispatcher while it is alive, otherwise one launcher elected by process identity
+(``coordinate``)."""
 
 from __future__ import annotations
 
+import fcntl
 import os
 import re
 import signal
@@ -24,26 +27,28 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, TypeVar
 
-from kankan import clock, messages, procutil
-from kankan.adapters import Adapter, classify, tail
+from kankan import clock, procutil
 from kankan.boardreader import LIVE, max_age
-from kankan.config import Paths, atomic_write_json, file_lock, project_lock, read_json
-from kankan.errors import KankanError, Status
-from kankan.tmux import Tmux, session_name
+from kankan.config import Paths, atomic_write_json, file_lock, read_json
+from kankan.errors import KankanError
+from kankan.refstore import INSTANCE_PREFIX
+from kankan.tmux import Tmux
+from kankan import messages, notify, tmux_names
+from kankan.adapters import Adapter, adapter_types, classify, load_adapter, tail
 
 if TYPE_CHECKING:
-    from kankan.project import Project
     from kankan.trello import Comment
+    from kankan.project import Project
 
 T = TypeVar("T")
 
-LOGIN_TIMEOUT = 15.0  # seconds for a login check, as ``doctor`` (T§31.11 "Confirmation")
-NO_LOOP_SECONDS = 300  # a new episode this soon after a recovery blocks the automatic restart (F§5 "No loop")
-WARNING_KEEP_SECONDS = 3600  # the card stays an hour after the advance warning was last seen (F§6)
-LINK_WAIT_SECONDS = 30  # an attempt that shows no link in this time failed (T§4 "Reading the link")
+LOGIN_TIMEOUT = 15.0  # seconds for a login check (agents T§8 "Detection")
+NO_LOOP_SECONDS = 300  # a new logout this soon after a recovery blocks the automatic restart (agents F§8 "Recovery")
+WARNING_KEEP_SECONDS = 3600  # the card stays an hour after the advance warning was last seen
+LINK_WAIT_SECONDS = 30  # an attempt that shows no link in this time failed
 STATUS_KEEP_SECONDS = 5  # the wrapper keeps the pane this long after the command exits
-DONE_KEEP = 200  # used command action IDs kept
-COMMAND = re.compile(r"^\s*(login(?:\s+(?P<type>\S+))?|code:\s*(?P<code>\S+)|resume)\s*$", re.I)
+DONE_KEEP = 200  # used command comment IDs kept
+COMMAND = re.compile(r"^\s*(login(?:\s+(?P<harness>\S+))?|code:\s*(?P<code>\S+)|resume)\s*$", re.I)
 
 
 # ---------------------------------------------------------------- the record
@@ -64,15 +69,21 @@ def change(paths: Paths, fn: Callable[[Dict[str, Any]], T]) -> T:
         return result
 
 
-def _types(data: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    types = data.setdefault("types", {})
-    return types if isinstance(types, dict) else {}
+def _harnesses(data: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    harnesses = data.setdefault("harnesses", {})
+    return harnesses if isinstance(harnesses, dict) else {}
 
 
-def paused(paths: Paths, data: Optional[Dict[str, Any]] = None) -> List[str]:
-    """The logged-out types (agentlogin T§3): the project is paused while this is not empty."""
+def out(paths: Paths, data: Optional[Dict[str, Any]] = None) -> List[str]:
+    """The logged-out harnesses, sorted."""
     data = load(paths) if data is None else data
-    return sorted(name for name, entry in (data.get("types") or {}).items() if isinstance(entry, dict) and entry.get("since"))
+    return sorted(name for name, entry in (data.get("harnesses") or {}).items()
+                  if isinstance(entry, dict) and entry.get("since"))
+
+
+def harness_out(project: Project, harness: str) -> bool:
+    """Whether ``harness`` is logged out: its agents wait, the dispatcher gives its types no card (agents T§8)."""
+    return harness in out(project.paths)
 
 
 def host() -> str:
@@ -104,64 +115,51 @@ def _hm(stamp: float) -> str:
     return datetime.fromtimestamp(stamp, timezone.utc).strftime("%H:%M UTC")
 
 
-def mark_out(project: Project, agent_type: str, seat: Optional[str], card: Optional[str], *, excerpt: str = "",
+def mark_out(project: Project, harness: str, instance: Optional[str], *, excerpt: str = "",
              pattern: Optional[str] = None, login_files: Optional[List[str]] = None) -> bool:
-    """The type is logged out (T§31.11 "Record"): True when this starts an episode. Written under the project lock,
-    so a transition an agent command is running completes before the pause is published (agentlogin T§3)."""
+    """``harness`` is logged out (found by ``instance``'s launcher): True when this starts an episode. A new episode
+    within ``NO_LOOP_SECONDS`` of a recovery sets ``resend_blocked``: no automatic restart."""
     stamp = now_iso()
 
     def mark(data: Dict[str, Any]) -> bool:
-        entry = _types(data).setdefault(agent_type, {})
+        entry = _harnesses(data).setdefault(harness, {})
         if entry.get("since"):
             return False
         recovered = _parse(entry.get("recovered_at"))
-        entry.update(since=stamp, host=host(), seat=seat, card=card, expiring=None, episode=int(entry.get("episode") or 0) + 1,
-                     stored_login_mtime=files_mtime(login_files or []))
-        if recovered is not None and time.time() - recovered < NO_LOOP_SECONDS:
-            entry["resend_blocked"] = True
-        pauses = data.setdefault("pause_types", [])
-        if agent_type not in pauses:
-            pauses.append(agent_type)
-        if not data.get("pause_id"):  # a counter: two pauses can start within one second
-            data["pause_count"] = int(data.get("pause_count") or 0) + 1
-            data["pause_id"] = f"{data['pause_count']}-{stamp}"
+        entry.update(since=stamp, host=host(), instance=instance, expiring=None,
+                     episode=int(entry.get("episode") or 0) + 1, stored_login_mtime=files_mtime(login_files or []))
+        entry["resend_blocked"] = recovered is not None and time.time() - recovered < NO_LOOP_SECONDS
         return True
-    with project_lock(project.paths):
-        started = change(project.paths, mark)
+    started = change(project.paths, mark)
     if started:
-        project.log("agent_logged_out", seat=seat, type=agent_type, card=card, pattern=pattern, excerpt=excerpt[-1500:])
+        project.log("agent_logged_out", instance=instance, harness=harness, pattern=pattern, excerpt=excerpt[-1500:])
     return started
 
 
-def recover(project: Project, agent_type: str, means: str, *, force: bool = False) -> bool:
-    """The type is logged in again (agentlogin T§5): True when its ``since`` was cleared. With ``resend_blocked`` only a
-    forced recovery (a successful attempt, ``resume``) clears it (T§13 "No loop"). When the last type recovers, the
-    pause becomes ``last_pause``."""
+def recover(project: Project, harness: str, means: str, *, force: bool = False) -> bool:
+    """``harness`` is logged in again: True when its ``since`` was cleared. With ``resend_blocked`` only a forced
+    recovery (a successful attempt, ``resume``) clears it."""
     stamp = now_iso()
 
     def clear(data: Dict[str, Any]) -> bool:
-        entry = _types(data).get(agent_type)
+        entry = _harnesses(data).get(harness)
         if not entry or not entry.get("since"):
             return False
         entry["last_check_result"] = "in"
         if entry.get("resend_blocked") and not force:
             return False
         entry.update(since=None, recovered_at=stamp, resend_blocked=False)
-        if not paused(project.paths, data):
-            data["last_pause"] = {"id": data.get("pause_id") or stamp, "types": list(data.get("pause_types") or []),
-                                  "ended_at": stamp, "announced": False}
-            data["pause_types"], data["pause_id"] = [], None
         return True
     done = change(project.paths, clear)
     if done:
-        project.log("agent_logged_in", type=agent_type, means=means)
+        project.log("agent_logged_in", harness=harness, means=means)
     return done
 
 
-def note_expiring(paths: Paths, agent_type: str, left: str) -> None:
-    """An advance login warning seen on a screen (T§31.11 "Advance warning")."""
+def note_expiring(paths: Paths, harness: str, left: str) -> None:
+    """An advance login warning seen on a screen (agents T§8 "Advance warning")."""
     def note(data: Dict[str, Any]) -> None:
-        entry = _types(data).setdefault(agent_type, {})
+        entry = _harnesses(data).setdefault(harness, {})
         if entry.get("since"):
             return
         old = entry.get("expiring") or {}
@@ -170,7 +168,7 @@ def note_expiring(paths: Paths, agent_type: str, left: str) -> None:
 
 
 def expiring_fresh(entry: Dict[str, Any], now: Optional[float] = None) -> Optional[Dict[str, Any]]:
-    """The type's advance warning while it was seen in the last hour."""
+    """The harness's advance warning while it was seen in the last hour."""
     warning = entry.get("expiring") or None
     seen = _parse((warning or {}).get("seen_at"))
     if warning is None or seen is None or (now or time.time()) - seen > WARNING_KEEP_SECONDS:
@@ -179,7 +177,7 @@ def expiring_fresh(entry: Dict[str, Any], now: Optional[float] = None) -> Option
 
 
 def files_mtime(files: List[str]) -> Optional[float]:
-    """The newest modification time of the stored login files (agentlogin T§5), None when none exists."""
+    """The newest modification time of the stored login files, None when none exists."""
     times = []
     for name in files:
         try:
@@ -206,13 +204,13 @@ def poll_seconds(project: Project) -> float:
             return value
     except ValueError:
         pass
-    return float(project.cfg.login_poll_minutes * 60)
+    return float(project.settings.get("login_poll_minutes") * 60)
 
 
-# ---------------------------------------------------------------- login checks without blocking the launcher
+# ---------------------------------------------------------------- login checks without blocking the caller
 class Check:
-    """A login check running in the background (T§31.11 "Confirmation"): ``poll`` gives ``in``, ``out`` or ``unknown``
-    (no answer within ``LOGIN_TIMEOUT``), None while it runs."""
+    """A login check running in the background: ``poll`` gives ``in``, ``out`` or ``unknown`` (no answer within
+    ``LOGIN_TIMEOUT``), None while it runs."""
 
     def __init__(self, argv: List[str]) -> None:
         self.started: float = clock.monotonic()
@@ -245,7 +243,7 @@ class Check:
 
 # ---------------------------------------------------------------- commands on the card and the login output
 def parse_command(text: str) -> Optional[Tuple[str, Optional[str]]]:
-    """``("login", type or None)``, ``("code", code)``, ``("resume", None)`` from a comment's first line."""
+    """``("login", harness or None)``, ``("code", code)``, ``("resume", None)`` from a comment's first line."""
     first = (text or "").strip().split("\n", 1)[0]
     match = COMMAND.match(first)
     if not match:
@@ -255,11 +253,11 @@ def parse_command(text: str) -> Optional[Tuple[str, Optional[str]]]:
         return "code", match.group("code")
     if word == "resume":
         return "resume", None
-    return "login", (match.group("type") or None)
+    return "login", (match.group("harness") or None)
 
 
 def extract_link(adapter: Adapter, text: str) -> Optional[Tuple[str, Optional[str]]]:
-    """The sign-in link and, for a device login, the code the user enters (agentlogin T§4), from a raw capture."""
+    """The sign-in link and, for a device login, the code the user enters, from a raw capture."""
     if not adapter.login_url:
         return None
     url = re.search(adapter.login_url, text, re.I | re.M)
@@ -274,98 +272,141 @@ def extract_link(adapter: Adapter, text: str) -> Optional[Tuple[str, Optional[st
     return url.group(0), code
 
 
-def attempt_session(paths: Paths, agent_type: str) -> str:
-    return session_name("kk-", paths.project, f"login-{agent_type}")
+def attempt_session(project: Project, harness: str) -> str:
+    return tmux_names.login_session(project.settings, project.paths.project, harness)
 
 
-def probe_session(paths: Paths, agent_type: str) -> str:
-    return session_name("kk-", paths.project, f"probe-{agent_type}")
+def probe_session(project: Project, harness: str) -> str:
+    return tmux_names.probe_session(project.settings, project.paths.project, harness)
 
 
-def kill_sessions(tmux: Tmux, paths: Paths) -> List[str]:
-    """``kankan stop`` and ``destroy``: end the login attempts and probes of the project (agentlogin T§4)."""
-    prefixes = (session_name("kk-", paths.project, "login-"), session_name("kk-", paths.project, "probe-"))
-    killed = []
+def kill_sessions(tmux: Tmux, project: Project) -> List[str]:
+    """``kankan stop`` and ``destroy``: end the login attempts and probes of the project, found by their
+    ``@kankan_repo`` (agents T§4.3) and their name."""
+    middle = f"{tmux_names.sanitize_project(project.paths.project)}-"
     try:
-        names = tmux.sessions()
+        names = tmux_names.project_sessions(tmux, project.paths.repo)
     except Exception:  # noqa: BLE001 - no tmux server: nothing to end
         return []
+    killed = []
     for name in names:
-        if name.startswith(prefixes):
+        rest = name.split(middle, 1)[1] if middle in name else ""
+        if rest.startswith(("login-", "probe-")):
             tmux.kill_session(name)
             killed.append(name)
     if killed:
         def forget(data: Dict[str, Any]) -> None:
             data["attempts"] = {}
-            data.pop("probes", None)
-        change(paths, forget)
+        change(project.paths, forget)
     return killed
 
 
-def waiting_tasks(project: Project) -> List[Dict[str, str]]:
-    """The tasks held by seats (agentlogin F§4.2): card id, title and url when known."""
-    from kankan.seatstate import load_state
+def _instances(project: Project, harness: str) -> List[str]:
+    from kankan.instances import parse_name
+    names = []
+    for ref in project.refs.list_raw(INSTANCE_PREFIX):
+        name = ref[len(INSTANCE_PREFIX):]
+        try:
+            if parse_name(name)[1] == harness:
+                names.append(name)
+        except KankanError:
+            continue
+    return sorted(names)
+
+
+def waiting_cards(project: Project, harness: str) -> List[str]:
+    """The cards that wait for ``harness`` (agents F§8): held by its instances, or unheld with its implementer label.
+    Their URLs."""
+    from kankan.cards import parse_records
+    from kankan.instances import parse_name
     found = []
-    for seat in sorted(project.cfg.seats):
-        task = load_state(project.paths, seat).task
-        if task and task.get("card"):
-            short = task.get("short")
-            found.append({"seat": seat, "card": task["card"], "title": str(task.get("title") or ""),
-                          "url": str(task.get("url") or (f"https://trello.com/c/{short}" if short else ""))})
-    return found
+    for value in parse_records(project).values():
+        if isinstance(value, KankanError):
+            continue
+        meta = value.meta
+        holder, implementer = meta.get("holder"), meta.get("implementer_type")
+        try:
+            held = isinstance(holder, str) and parse_name(holder)[1] == harness
+        except KankanError:
+            held = False
+        labelled = not holder and isinstance(implementer, str) and implementer.split("-", 1)[0] == harness \
+            and meta.get("stage") == "impl"
+        if held or labelled:
+            found.append(f"https://trello.com/c/{meta.get('short')}")
+    return sorted(found)
 
 
-def card_desc(project: Project, data: Dict[str, Any], tasks: List[Dict[str, str]], now: Optional[float] = None) -> str:
-    """The `Login` card's description (agentlogin F§4.2), deterministic for one state."""
-    types = data.get("types") or {}
-    out = paused(project.paths, data)
+def card_desc(project: Project, data: Dict[str, Any], now: Optional[float] = None) -> str:
+    """The `Login` card's description, deterministic for one state."""
+    harnesses = data.get("harnesses") or {}
+    logged_out = out(project.paths, data)
     lines = []
-    for name in out:
-        entry = types[name]
-        lines.append(messages.LOGIN_DESC_OUT.format(type=name, host=entry.get("host") or host(),
+    for name in logged_out:
+        entry = harnesses[name]
+        lines.append(messages.LOGIN_DESC_OUT.format(harness=name, host=entry.get("host") or host(),
                                                     since=human(entry.get("since"))))
-    warned = sorted(name for name, entry in types.items() if name not in out and expiring_fresh(entry, now))
+        if entry.get("resend_blocked"):
+            lines.append(messages.LOGIN_DESC_BLOCKED.format(harness=name))
+    warned = sorted(name for name, entry in harnesses.items() if name not in logged_out and expiring_fresh(entry, now))
     for name in warned:
-        warning = types[name]["expiring"]
-        lines.append(messages.LOGIN_DESC_EXPIRING.format(type=name, host=warning.get("host") or host(),
+        warning = harnesses[name]["expiring"]
+        lines.append(messages.LOGIN_DESC_EXPIRING.format(harness=name, host=warning.get("host") or host(),
                                                          left=warning.get("left"), seen=human(warning.get("seen_at"))))
+    waiting = sorted({url for name in logged_out for url in waiting_cards(project, name)})
     lines.append("")
-    if tasks:
+    if waiting:
         lines.append(messages.LOGIN_DESC_WAITING)
-        lines += [f"- {task['url'] or task['card']}" + (f" ({task['title']})" if task["title"] else "") for task in tasks]
+        lines += [f"- {url}" for url in waiting]
     else:
         lines.append(messages.LOGIN_DESC_NONE_WAITING)
-    concerned = out + warned
+    concerned = logged_out + warned
     for name in concerned:
         adapter = _adapter(project, name)
         command = "login" if len(concerned) == 1 else f"login {name}"
         login = " ".join(adapter.login_command) if adapter and adapter.login_command else f"{name} /login"
-        seat = next((s for s in sorted(project.cfg.seats) if s.startswith(f"{name}-")), f"{name}-1")
-        lines += ["", messages.LOGIN_DESC_HOW.format(type=name), messages.LOGIN_DESC_BOARD.format(command=command),
-                  messages.LOGIN_DESC_TERMINAL.format(host=host(), login=login,
-                                                      session=session_name("ai-", project.paths.project, seat))]
+        instances = _instances(project, name)
+        terminal = messages.LOGIN_DESC_TERMINAL.format(
+            host=host(), login=login, session=tmux_names.session_name(project.settings, project.paths.project,
+                                                                      instances[0])) \
+            if instances else messages.LOGIN_DESC_TERMINAL_ALONE.format(host=host(), login=login)
+        lines += ["", messages.LOGIN_DESC_HOW.format(harness=name), messages.LOGIN_DESC_BOARD.format(command=command),
+                  terminal]
     lines += ["", messages.LOGIN_DESC_END]
     return "\n".join(lines)
 
 
-def _adapter(project: Project, agent_type: str) -> Optional[Adapter]:
-    from kankan.adapters import load_adapter
+def _adapter(project: Project, harness: str) -> Optional[Adapter]:
     try:
-        return load_adapter(project.paths, agent_type, read_only=True)
+        return load_adapter(project.main_checkout, harness)
     except KankanError:
         return None
 
 
-def project_types(project: Project) -> List[str]:
-    """The agent types kankan knows for this project (its adapters)."""
-    from kankan.adapters import adapter_types
-    return sorted(adapter_types(project.paths))
+def project_harnesses(project: Project) -> List[str]:
+    """The harnesses kankan knows for this project (its adapters)."""
+    return sorted(adapter_types(project.main_checkout))
 
 
-# ---------------------------------------------------------------- the coordinator (agentlogin T§3–§6)
+def dispatcher_alive(paths: Paths) -> bool:
+    """Whether a dispatcher holds its flock ``dispatcher.lock`` (agents T§6.1). Never called by the dispatcher."""
+    lock = paths.kankan_dir / "dispatcher.lock"
+    try:
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+# ---------------------------------------------------------------- the coordinator (agents T§8)
 class Coordinator:
-    """The login duties of one launcher of the project: elected by PID, it runs the login checks and probes, the
-    attempts and the `Login` card. ``step`` is called on every pass of its launcher and never blocks for long."""
+    """The login duties of one process of the project: the login checks and probes, the attempts and the `Login`
+    card. ``step`` is called on every pass of the dispatcher or of a launcher and never blocks for long."""
 
     def __init__(self, project: Project, tmux: Tmux, log: Callable[..., None]) -> None:
         self.project: Project = project
@@ -383,24 +424,29 @@ class Coordinator:
     def paths(self) -> Paths:
         return self.project.paths
 
+    def interval(self) -> float:
+        return float(self.project.settings.get("wait_poll_seconds"))
+
     # ------------------------------------------------------------ election
     @staticmethod
     def needed(data: Dict[str, Any]) -> bool:
-        types = data.get("types") or {}
-        return any(isinstance(e, dict) and (e.get("since") or e.get("expiring")) for e in types.values()) \
-            or bool(data.get("login_card")) or bool(data.get("attempts")) \
-            or bool((data.get("last_pause") or {}) and not (data.get("last_pause") or {}).get("announced"))
+        harnesses = data.get("harnesses") or {}
+        return any(isinstance(e, dict) and (e.get("since") or e.get("expiring")
+                                            or (e.get("episode") and e.get("resumed") != e.get("episode")))
+                   for e in harnesses.values()) \
+            or bool(data.get("login_card")) or bool(data.get("attempts"))
 
-    def elected(self, data: Dict[str, Any]) -> bool:
+    def elected(self, data: Dict[str, Any], *, force: bool = False) -> bool:
+        """Whether this process coordinates; ``force`` (the dispatcher) takes over from a live launcher."""
         current = data.get("coordinator") or {}
         if current.get("pid") == self.pid and current.get("start") == self.start:
             return True
-        if current.get("pid") and procutil.alive(current.get("pid"), current.get("start")):
+        if not force and current.get("pid") and procutil.alive(current.get("pid"), current.get("start")):
             return False
 
         def take(record: Dict[str, Any]) -> bool:
             held = record.get("coordinator") or {}
-            if held.get("pid") and (held.get("pid"), held.get("start")) != (self.pid, self.start) \
+            if not force and held.get("pid") and (held.get("pid"), held.get("start")) != (self.pid, self.start) \
                     and procutil.alive(held.get("pid"), held.get("start")):
                 return False
             record["coordinator"] = {"pid": self.pid, "start": self.start}
@@ -414,145 +460,149 @@ class Coordinator:
         for check in self.checks.values():
             check.cancel()
         self.checks = {}
-        for agent_type in list(self.probes):
-            self.end_probe(agent_type)
+        for harness in list(self.probes):
+            self.end_probe(harness)
 
     def children(self) -> set[int]:
         return {check.process.pid for check in self.checks.values() if check.process is not None}
 
     # ------------------------------------------------------------ one pass
-    def step(self) -> None:
-        """One pass; a failure is logged and the duties wait ``qa_poll_seconds``: never the launcher's end."""
+    def step(self, is_dispatcher: bool = True) -> None:
+        """One pass; a failure is logged and the duties wait ``wait_poll_seconds``: never the caller's end."""
         if clock.monotonic() < self.retry_at:
             return
         try:
-            data = load(self.paths)
-            if not self.needed(data) or not self.elected(data):
+            if not is_dispatcher and dispatcher_alive(self.paths):
+                self.cancel()  # the dispatcher coordinates
                 return
-            self.check_types(data)
+            data = load(self.paths)
+            if not self.needed(data) or not self.elected(data, force=is_dispatcher):
+                return
+            self.check_harnesses(data)
             self.attempts_step()
             self.card_step()
         except KankanError as err:
             self.log("login_coordinator_failed", status=err.status.value, error=err.message)
-            self.retry_at = clock.monotonic() + self.project.cfg.qa_poll_seconds
-        except Exception as err:  # noqa: BLE001 - a launcher holding a task must survive its login duties
+            self.retry_at = clock.monotonic() + self.interval()
+        except Exception as err:  # noqa: BLE001 - a dispatcher or launcher must survive its login duties
             self.log("login_coordinator_failed", status="internal_error", error=repr(err))
-            self.retry_at = clock.monotonic() + self.project.cfg.qa_poll_seconds
+            self.retry_at = clock.monotonic() + self.interval()
 
-    # ------------------------------------------------------------ checks and probes (agentlogin T§5)
-    def check_types(self, data: Dict[str, Any]) -> None:
+    # ------------------------------------------------------------ checks and probes
+    def check_harnesses(self, data: Dict[str, Any]) -> None:
         now = clock.monotonic()
-        for agent_type in paused(self.paths, data):
-            adapter = _adapter(self.project, agent_type)
+        for harness in out(self.paths, data):
+            adapter = _adapter(self.project, harness)
             if adapter is None:
                 continue
-            check = self.checks.get(agent_type)
+            check = self.checks.get(harness)
             if check is not None:
                 result = check.poll()
                 if result is None:
                     continue
-                self.checks.pop(agent_type)
-                self.log("login_check", type=agent_type, result=result)
+                self.checks.pop(harness)
+                self.log("login_check", harness=harness, result=result)
 
-                def note(record: Dict[str, Any], result: str = result) -> None:
-                    entry = _types(record).get(agent_type) or {}
+                def note(record: Dict[str, Any], result: str = result, name: str = harness) -> None:
+                    entry = _harnesses(record).get(name) or {}
                     entry.update(last_check=now_iso(), last_check_result=result)
                 change(self.paths, note)
                 if result == "in":
-                    recover(self.project, agent_type, "check")
+                    recover(self.project, harness, "check")
                 continue
-            if now < self.next_check.get(agent_type, 0.0):
+            if now < self.next_check.get(harness, 0.0):
                 continue
-            self.next_check[agent_type] = now + poll_seconds(self.project)
+            self.next_check[harness] = now + poll_seconds(self.project)
             if adapter.login_check_confirms and adapter.login_check:
-                self.checks[agent_type] = Check(list(adapter.login_check))
-            elif not adapter.login_check_confirms and agent_type not in self.probes:
-                entry = (data.get("types") or {}).get(agent_type) or {}
+                self.checks[harness] = Check(list(adapter.login_check))
+            elif not adapter.login_check_confirms and harness not in self.probes:
+                entry = (data.get("harnesses") or {}).get(harness) or {}
                 mtime = files_mtime(adapter.login_files)
                 if mtime is not None and mtime != entry.get("stored_login_mtime"):
-                    self.start_probe(agent_type, adapter, mtime)
-        for agent_type in list(self.probes):
-            self.probe_step(agent_type)
+                    self.start_probe(harness, adapter, mtime)
+        for harness in list(self.probes):
+            self.probe_step(harness)
 
-    def start_probe(self, agent_type: str, adapter: Adapter, mtime: float) -> None:
-        name = probe_session(self.paths, agent_type)
+    def start_probe(self, harness: str, adapter: Adapter, mtime: float) -> None:
+        """For a harness whose login check cannot confirm (Codex): start an agent in a hidden session; it is logged
+        in when it shows no sign-in screen within ``login_probe_seconds``."""
+        name = probe_session(self.project, harness)
         self.tmux.kill_session(name)
-        seat = next((s for s in sorted(self.project.cfg.seats) if s.startswith(f"{agent_type}-")), None)
-        cwd = self.paths.seat_worktree(seat) if seat else self.paths.repo
-        if not Path(cwd).is_dir():
-            cwd = self.paths.repo
+        worktrees = [self.paths.worktree_root / instance for instance in _instances(self.project, harness)]
+        cwd = next((path for path in worktrees if path.is_dir()), self.paths.repo)
         self.tmux.new_session(name, str(cwd), list(adapter.command), width=120, height=40)
-        self.tmux.set_option(name, "@kankan_repo", str(self.paths.repo))
-        self.probes[agent_type] = {"session": name, "started": clock.monotonic(), "mtime": mtime, "ready": False}
-        self.log("login_probe_started", type=agent_type, session=name)
+        self.tmux.set_option(name, tmux_names.REPO_OPTION, str(self.paths.repo))
+        self.probes[harness] = {"session": name, "started": clock.monotonic(), "mtime": mtime, "ready": False}
+        self.log("login_probe_started", harness=harness, session=name)
 
-    def probe_step(self, agent_type: str) -> None:
-        probe = self.probes[agent_type]
-        adapter = _adapter(self.project, agent_type)
+    def probe_step(self, harness: str) -> None:
+        probe = self.probes[harness]
+        adapter = _adapter(self.project, harness)
         try:
-            screen = self.tmux.capture(self.tmux.pane_of_session(probe["session"]))
+            screen: Optional[str] = self.tmux.capture(self.tmux.pane_of_session(probe["session"]))
         except Exception:  # noqa: BLE001 - the probe's agent exited: no conclusion
             screen = None
         if adapter is None or screen is None:
-            self.end_probe(agent_type)
+            self.end_probe(harness)
             return
-        state = classify(adapter, screen, self.project.cfg.tail_lines).state
+        state = classify(adapter, screen, self.project.settings.get("tail_lines")).state
         if state == "logged_out":
-            self.end_probe(agent_type)
+            self.end_probe(harness)
             mtime = probe["mtime"]
 
             def keep(record: Dict[str, Any]) -> None:
-                entry = _types(record).get(agent_type) or {}
+                entry = _harnesses(record).get(harness) or {}
                 entry["stored_login_mtime"] = mtime
             change(self.paths, keep)
-            self.log("login_probe", type=agent_type, result="out")
+            self.log("login_probe", harness=harness, result="out")
             return
         probe["ready"] = probe["ready"] or state == "ready"
-        if clock.monotonic() - probe["started"] >= self.project.cfg.login_probe_seconds:
-            self.end_probe(agent_type)
-            self.log("login_probe", type=agent_type, result="in" if probe["ready"] else "unknown")
+        if clock.monotonic() - probe["started"] >= self.project.settings.get("login_probe_seconds"):
+            self.end_probe(harness)
+            self.log("login_probe", harness=harness, result="in" if probe["ready"] else "unknown")
             if probe["ready"]:
-                recover(self.project, agent_type, "probe")
+                recover(self.project, harness, "probe")
 
-    def end_probe(self, agent_type: str) -> None:
-        probe = self.probes.pop(agent_type, None)
+    def end_probe(self, harness: str) -> None:
+        probe = self.probes.pop(harness, None)
         if probe:
             self.tmux.kill_session(probe["session"])
 
-    # ------------------------------------------------------------ attempts (agentlogin T§4)
-    def status_path(self, agent_type: str) -> Path:
-        return self.paths.kankan_dir / f"login-{agent_type}.status"
+    # ------------------------------------------------------------ attempts
+    def status_path(self, harness: str) -> Path:
+        return self.paths.kankan_dir / f"login-{harness}.status"
 
-    def start_attempt(self, agent_type: str, adapter: Adapter) -> None:
-        name = attempt_session(self.paths, agent_type)
+    def start_attempt(self, harness: str, adapter: Adapter) -> None:
+        """Run the harness's login command in a session of its own, never in an agent's session."""
+        name = attempt_session(self.project, harness)
         self.tmux.kill_session(name)
-        status = self.status_path(agent_type)
+        status = self.status_path(harness)
         status.unlink(missing_ok=True)
-        wrapper = ['sh', '-c', f'"$@"; echo $? > {_quote(str(status))}.tmp && mv {_quote(str(status))}.tmp '
-                   f'{_quote(str(status))}; sleep {STATUS_KEEP_SECONDS}', 'kankan-login', *adapter.login_command]
+        wrapper = ["sh", "-c", f'"$@"; echo $? > {_quote(str(status))}.tmp && mv {_quote(str(status))}.tmp '
+                   f"{_quote(str(status))}; sleep {STATUS_KEEP_SECONDS}", "kankan-login", *adapter.login_command]
         self.tmux.new_session(name, str(self.paths.repo), wrapper, env={"BROWSER": "/bin/false"}, width=200, height=50)
-        self.tmux.set_option(name, "@kankan_repo", str(self.paths.repo))
+        self.tmux.set_option(name, tmux_names.REPO_OPTION, str(self.paths.repo))
         started = time.time()
         attempt = {"session": name, "started_at": started,
-                   "expires_at": started + self.project.cfg.login_attempt_minutes * 60,
+                   "expires_at": started + self.project.settings.get("login_attempt_minutes") * 60,
                    "link_posted": False, "code_sent": False}
 
         def put(record: Dict[str, Any]) -> None:
-            record.setdefault("attempts", {})[agent_type] = attempt
+            record.setdefault("attempts", {})[harness] = attempt
         change(self.paths, put)
-        self.log("login_attempt_started", type=agent_type, session=name)
+        self.log("login_attempt_started", harness=harness, session=name)
 
-    def end_attempt(self, agent_type: str, text: Optional[str], op: str) -> None:
-        attempt = (load(self.paths).get("attempts") or {}).get(agent_type) or {}
+    def end_attempt(self, harness: str, text: Optional[str], op: str) -> None:
+        attempt = (load(self.paths).get("attempts") or {}).get(harness) or {}
         if attempt.get("session"):
             self.tmux.kill_session(attempt["session"])
-        self.status_path(agent_type).unlink(missing_ok=True)
+        self.status_path(harness).unlink(missing_ok=True)
 
         def drop(record: Dict[str, Any]) -> None:
-            (record.get("attempts") or {}).pop(agent_type, None)
+            (record.get("attempts") or {}).pop(harness, None)
         change(self.paths, drop)
         if text:
-            self.post(text, f"login-{op}-{agent_type}-{int(attempt.get('started_at') or 0)}")
+            self.post(text, f"login-{op}-{harness}-{int(attempt.get('started_at') or 0)}")
 
     def capture(self, session: str) -> Optional[str]:
         if not self.tmux.has_session(session):
@@ -563,130 +613,128 @@ class Coordinator:
     def attempts_step(self) -> None:
         attempts = dict(load(self.paths).get("attempts") or {})
         now = time.time()
-        for agent_type, attempt in attempts.items():
-            adapter = _adapter(self.project, agent_type)
+        for harness, attempt in attempts.items():
+            adapter = _adapter(self.project, harness)
             screen = self.capture(attempt["session"])
             last = _last_line(screen or "")
-            status = self.status_path(agent_type)
+            status = self.status_path(harness)
             if status.exists():
                 try:
                     exit_code = int(status.read_text().strip() or "1")
                 except ValueError:
                     exit_code = 1
-                self.log("login_attempt_ended", type=agent_type, code=exit_code)
+                self.log("login_attempt_ended", harness=harness, code=exit_code)
                 if exit_code == 0:
-                    self.end_attempt(agent_type, messages.LOGIN_ATTEMPT_OK.format(type=agent_type), "ok")
-                    self.succeeded(agent_type)
+                    self.end_attempt(harness, messages.LOGIN_ATTEMPT_OK.format(harness=harness), "ok")
+                    self.succeeded(harness)
                 else:
-                    self.end_attempt(agent_type, messages.LOGIN_ATTEMPT_FAILED.format(type=agent_type, line=last), "failed")
+                    self.end_attempt(harness, messages.LOGIN_ATTEMPT_FAILED.format(harness=harness, line=last), "failed")
                 continue
             if screen is None:
-                self.log("login_attempt_ended", type=agent_type, code=None)
-                self.end_attempt(agent_type, messages.LOGIN_ATTEMPT_FAILED.format(type=agent_type, line=last or "-"),
+                self.log("login_attempt_ended", harness=harness, code=None)
+                self.end_attempt(harness, messages.LOGIN_ATTEMPT_FAILED.format(harness=harness, line=last or "-"),
                                  "failed")
                 continue
             if now >= attempt["expires_at"]:
-                self.log("login_attempt_expired", type=agent_type)
-                self.end_attempt(agent_type, messages.LOGIN_ATTEMPT_EXPIRED.format(type=agent_type), "expired")
+                self.log("login_attempt_expired", harness=harness)
+                self.end_attempt(harness, messages.LOGIN_ATTEMPT_EXPIRED.format(harness=harness), "expired")
                 continue
             if attempt.get("link_posted") or adapter is None:
                 continue
             found = extract_link(adapter, screen)
             if found is None:
                 if now - attempt["started_at"] >= LINK_WAIT_SECONDS:
-                    self.end_attempt(agent_type, messages.LOGIN_ATTEMPT_FAILED.format(type=agent_type, line=last or "-"),
+                    self.end_attempt(harness, messages.LOGIN_ATTEMPT_FAILED.format(harness=harness, line=last or "-"),
                                      "failed")
                 continue
             url, code = found
             ends = _hm(attempt["expires_at"])
-            text = (messages.LOGIN_LINK_DEVICE.format(url=url, type=agent_type, code=code, ends=ends) if code
-                    else messages.LOGIN_LINK_CLAUDE.format(url=url, type=agent_type, ends=ends))
-            self.post(text, f"login-link-{agent_type}-{int(attempt['started_at'])}")
+            text = (messages.LOGIN_LINK_DEVICE.format(url=url, harness=harness, code=code, ends=ends) if code
+                    else messages.LOGIN_LINK_CLAUDE.format(url=url, harness=harness, ends=ends))
+            self.post(text, f"login-link-{harness}-{int(attempt['started_at'])}")
 
-            def posted(record: Dict[str, Any]) -> None:
-                current = (record.get("attempts") or {}).get(agent_type)
+            def posted(record: Dict[str, Any], name: str = harness) -> None:
+                current = (record.get("attempts") or {}).get(name)
                 if current and current.get("started_at") == attempt["started_at"]:
                     current["link_posted"] = True
             change(self.paths, posted)
 
-    def succeeded(self, agent_type: str) -> None:
-        """A successful attempt recovers a logged-out type at once, also a blocked one (agentlogin T§5); after an advance
-        warning the warning is over."""
-        if not recover(self.project, agent_type, "attempt", force=True):
+    def succeeded(self, harness: str) -> None:
+        """A successful attempt recovers a logged-out harness at once, also a blocked one; after an advance warning
+        the warning is over."""
+        if not recover(self.project, harness, "attempt", force=True):
             def clear(record: Dict[str, Any]) -> None:
-                entry = _types(record).get(agent_type)
+                entry = _harnesses(record).get(harness)
                 if entry is not None:
                     entry["expiring"] = None
             change(self.paths, clear)
 
-    # ------------------------------------------------------------ the card (agentlogin T§6)
+    # ------------------------------------------------------------ the card
     def card_step(self) -> None:
         data = load(self.paths)
-        types = data.get("types") or {}
+        harnesses = data.get("harnesses") or {}
         now = time.time()
-        for agent_type in paused(self.paths, data):
-            entry = types[agent_type]
+        logged_out = out(self.paths, data)
+        for harness in logged_out:
+            entry = harnesses[harness]
             if entry.get("announced") == entry.get("episode"):
                 continue
-            concerned = paused(self.paths, data)
-            command = "login" if len(concerned) == 1 else f"login {agent_type}"
-            text = messages.LOGIN_REFUSED_AGAIN.format(type=agent_type) if entry.get("resend_blocked") \
-                else messages.LOGIN_PAUSED.format(type=agent_type, host=entry.get("host") or host(), command=command)
-            self.post(text, f"login-paused-{agent_type}-{entry.get('episode')}-{entry.get('since')}")
+            command = "login" if len(logged_out) == 1 else f"login {harness}"
+            text = messages.LOGIN_REFUSED_AGAIN.format(harness=harness) if entry.get("resend_blocked") \
+                else messages.LOGIN_OUT.format(harness=harness, host=entry.get("host") or host(), command=command)
+            self.post(text, f"login-out-{harness}-{entry.get('episode')}-{entry.get('since')}")
 
-            def announced(record: Dict[str, Any], name: str = agent_type, episode: Any = entry.get("episode")) -> None:
-                _types(record)[name]["announced"] = episode
-            self.mark(announced)
+            def announced(record: Dict[str, Any], name: str = harness, episode: Any = entry.get("episode")) -> None:
+                _harnesses(record)[name]["announced"] = episode
+            change(self.paths, announced)
+        for harness, entry in harnesses.items():
+            if not isinstance(entry, dict) or entry.get("since") or not entry.get("episode") \
+                    or entry.get("resumed") == entry.get("episode"):
+                continue
+            if data.get("login_card") and entry.get("announced") == entry.get("episode"):
+                self.post(messages.LOGIN_RESUMED.format(harness=harness),
+                          f"login-resumed-{harness}-{entry.get('episode')}")
+
+            def resumed(record: Dict[str, Any], name: str = harness, episode: Any = entry.get("episode")) -> None:
+                _harnesses(record)[name]["resumed"] = episode
+            change(self.paths, resumed)
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        for agent_type, entry in types.items():
-            warning = expiring_fresh(entry, now)
+        for harness, entry in harnesses.items():
+            warning = expiring_fresh(entry, now) if isinstance(entry, dict) else None
             if entry.get("since") or warning is None or warning.get("notified_day") == today:
                 continue
-            command = "login" if len([n for n, e in types.items() if expiring_fresh(e, now) or e.get("since")]) == 1 \
-                else f"login {agent_type}"
-            self.post(messages.LOGIN_EXPIRING.format(type=agent_type, host=warning.get("host") or host(),
+            concerned = [n for n, e in harnesses.items() if isinstance(e, dict) and (expiring_fresh(e, now) or e.get("since"))]
+            command = "login" if len(concerned) == 1 else f"login {harness}"
+            self.post(messages.LOGIN_EXPIRING.format(harness=harness, host=warning.get("host") or host(),
                                                      left=warning.get("left"), command=command),
-                      f"login-expiring-{agent_type}-{today}")
+                      f"login-expiring-{harness}-{today}")
 
-            def notified(record: Dict[str, Any], name: str = agent_type) -> None:
-                warned = _types(record)[name].get("expiring")
+            def notified(record: Dict[str, Any], name: str = harness) -> None:
+                warned = _harnesses(record)[name].get("expiring")
                 if warned:
                     warned["notified_day"] = today
-            self.mark(notified)
-            self.log("agent_login_expiring", type=agent_type, left=warning.get("left"))
-        last = data.get("last_pause") or {}
-        if last and not last.get("announced"):
-            if data.get("login_card"):
-                self.post(messages.LOGIN_RESUMED, f"login-resumed-{last.get('id')}")
-            self.mark(lambda r: (r.get("last_pause") or {}).update(announced=True))
+            change(self.paths, notified)
+            self.log("agent_login_expiring", harness=harness, left=warning.get("left"))
         data = load(self.paths)
-        if not data.get("login_card"):
-            return
         if not self.card_needed(data, now):
-            self.archive(data)
+            if data.get("login_card"):
+                self.archive(data)
             return
         if clock.monotonic() < self.next_card:
             return
-        self.next_card = clock.monotonic() + self.project.cfg.qa_poll_seconds
+        self.next_card = clock.monotonic() + self.interval()
         card = self.ensure_card()
-        if card is None:
-            return
-        self.commands(card)
+        if card is not None:
+            self.commands(card)
 
     def card_needed(self, data: Dict[str, Any], now: float) -> bool:
-        return bool(paused(self.paths, data)) or bool(data.get("attempts")) \
-            or any(expiring_fresh(entry, now) for entry in (data.get("types") or {}).values())
-
-    def mark(self, fn: Callable[[Dict[str, Any]], Any]) -> None:
-        change(self.paths, fn)
+        return bool(out(self.paths, data)) or bool(data.get("attempts")) \
+            or any(expiring_fresh(entry, now) for entry in (data.get("harnesses") or {}).values() if isinstance(entry, dict))
 
     def ensure_card(self) -> Optional[str]:
         """The open `Login` card of the `kankan` list (the upper one of two), created on top when missing, with its
         members and a current description; None when the `kankan` list is unavailable."""
-        from kankan import notify
-        list_id = self.project.cfg.settings_list
-        if not list_id:
-            return None
+        list_id = self.project.cfg.lists["kankan"]
         data = load(self.paths)
         known = (data.get("login_card") or {}).get("id")
         read = self.project.board.settings_cards(list_id, LIVE)
@@ -694,7 +742,7 @@ class Coordinator:
             return None
         found = sorted((c for c in read.cards if c.name == messages.LOGIN_TITLE and not c.closed), key=lambda c: c.pos)
         card = next((c for c in found if c.id == known), None) or (found[0] if found else None)
-        desc = card_desc(self.project, data, waiting_tasks(self.project))
+        desc = card_desc(self.project, data)
         if card is None:
             created = self.project.trello._write_once(
                 lambda: self.project.trello.create_card(list_id, messages.LOGIN_TITLE, desc, pos="top"),
@@ -735,12 +783,11 @@ class Coordinator:
             record["commands_done"] = []
         change(self.paths, clear)
 
-    # ------------------------------------------------------------ commands (agentlogin F§4.4, T§4 "Commands")
+    # ------------------------------------------------------------ commands
     def commands(self, card_id: str) -> None:
-        from kankan import notify
         data = load(self.paths)
         cursor = (data.get("login_card") or {}).get("cursor") or ""
-        comments, point = self.project.board.new_comments(card_id, cursor, max_age(self.project.cfg.qa_poll_seconds))
+        comments, point = self.project.board.new_comments(card_id, cursor, LIVE)  # read once per interval
         me = notify.kankan_member_id(self.project)
         done = set(data.get("commands_done") or [])
         for comment in comments:
@@ -762,7 +809,7 @@ class Coordinator:
         change(self.paths, advance)
 
     def is_admin(self, member_id: str) -> bool:
-        members = self.project.board.members(max_age(self.project.cfg.poll_seconds))
+        members = self.project.board.members(max_age(self.project.settings.get("poll_seconds")))
         return any(mid == member_id and kind == "admin" for mid, _, kind in members)
 
     def run_command(self, comment: Comment, command: Tuple[str, Optional[str]]) -> None:
@@ -774,37 +821,36 @@ class Coordinator:
             return
         self.log("login_command", member=comment.username, command=kind)
         data = load(self.paths)
-        types = data.get("types") or {}
+        harnesses = data.get("harnesses") or {}
         if kind == "resume":
-            for agent_type in paused(self.paths, data):
-                if types[agent_type].get("resend_blocked"):
-                    recover(self.project, agent_type, "resume", force=True)
+            for harness in out(self.paths, data):
+                if harnesses[harness].get("resend_blocked"):
+                    recover(self.project, harness, "resume", force=True)
             return
         if kind == "code":
             self.send_code(value or "", reply)
             return
-        concerned = [n for n, e in types.items() if e.get("since") or expiring_fresh(e)]
+        concerned = [n for n, e in harnesses.items() if isinstance(e, dict) and (e.get("since") or expiring_fresh(e))]
         chosen = value.lower() if value else (concerned[0] if len(concerned) == 1 else None)
         if chosen is None:
-            choices = ", ".join(f"`login {name}`" for name in (concerned or project_types(self.project)))
-            self.post(messages.LOGIN_WHICH_TYPE.format(choices=choices), reply)
+            choices = ", ".join(f"`login {name}`" for name in (concerned or project_harnesses(self.project)))
+            self.post(messages.LOGIN_WHICH_HARNESS.format(choices=choices), reply)
             return
-        agent_type = chosen
-        if agent_type not in project_types(self.project):
-            self.post(messages.LOGIN_NOT_NEEDED.format(type=agent_type, reason=messages.LOGIN_NOT_CONFIGURED), reply)
+        if chosen not in project_harnesses(self.project):
+            self.post(messages.LOGIN_NOT_NEEDED.format(harness=chosen, reason=messages.LOGIN_NOT_CONFIGURED), reply)
             return
-        if agent_type not in concerned:
-            self.post(messages.LOGIN_NOT_NEEDED.format(type=agent_type, reason=messages.LOGIN_NOT_OUT), reply)
+        if chosen not in concerned:
+            self.post(messages.LOGIN_NOT_NEEDED.format(harness=chosen, reason=messages.LOGIN_NOT_OUT), reply)
             return
-        adapter = _adapter(self.project, agent_type)
+        adapter = _adapter(self.project, chosen)
         if adapter is None or not adapter.login_command:
-            self.post(messages.LOGIN_NO_COMMAND.format(type=agent_type, host=host()), reply)
+            self.post(messages.LOGIN_NO_COMMAND.format(harness=chosen, host=host()), reply)
             return
-        self.start_attempt(agent_type, adapter)
+        self.start_attempt(chosen, adapter)
 
     def send_code(self, code: str, reply: str) -> None:
-        for agent_type, attempt in (load(self.paths).get("attempts") or {}).items():
-            adapter = _adapter(self.project, agent_type)
+        for harness, attempt in (load(self.paths).get("attempts") or {}).items():
+            adapter = _adapter(self.project, harness)
             if adapter is None or not adapter.login_code_prompt or attempt.get("code_sent"):
                 continue
             screen = self.capture(attempt["session"]) or ""
@@ -812,13 +858,13 @@ class Coordinator:
                 continue
             self.tmux.paste(self.tmux.pane_of_session(attempt["session"]), code, "Enter")
 
-            def sent(record: Dict[str, Any], name: str = agent_type) -> None:
+            def sent(record: Dict[str, Any], name: str = harness) -> None:
                 current = (record.get("attempts") or {}).get(name)
                 if current:
                     current["code_sent"] = True
             change(self.paths, sent)
-            self.log("login_code_sent", type=agent_type)  # never the code itself
-            self.post(messages.LOGIN_CODE_SENT.format(type=agent_type), reply)
+            self.log("login_code_sent", harness=harness)  # never the code itself
+            self.post(messages.LOGIN_CODE_SENT.format(harness=harness), reply)
             return
         self.post(messages.LOGIN_NO_ATTEMPT, reply)
 
@@ -832,37 +878,45 @@ def _last_line(screen: str) -> str:
     return (rows[-1] if rows else "")[:200].replace("`", "'")
 
 
-# ---------------------------------------------------------------- held agent commands (agentlogin T§13)
-def wait_while_paused(paths: Paths, poll: float = 1.0) -> None:
-    """Agent commands other than ``task`` wait while the project is paused, so their signals and card updates come
-    after the pause."""
-    while paused(paths):
-        time.sleep(poll)
+# ---------------------------------------------------------------- one coordinator per process and project
+_COORDINATORS: Dict[str, Coordinator] = {}
+
+
+def coordinate(project: Project, is_dispatcher: bool, tmux: Optional[Tmux] = None) -> Coordinator:
+    """One pass of the login duties (agents T§8 "Coordinator"), called on every pass of the dispatcher
+    (``is_dispatcher``) and of each launcher: a launcher acts only while no dispatcher is alive and when it wins the
+    election. The coordinator of this process (kept across calls, with its running checks and probes) is returned."""
+    key = str(project.paths.kankan_dir)
+    coordinator = _COORDINATORS.get(key)
+    if coordinator is None or coordinator.pid != os.getpid():
+        coordinator = Coordinator(project, tmux or Tmux(), project.log)
+        _COORDINATORS[key] = coordinator
+    coordinator.project = project
+    if tmux is not None:
+        coordinator.tmux = tmux
+    coordinator.step(is_dispatcher)
+    return coordinator
 
 
 def card_orphan(project: Project) -> Optional[str]:
-    """``doctor``: the open `Login` card when nothing keeps it (no pause, no warning, no attempt), else None."""
-    list_id = project.cfg.settings_list
-    if not list_id:
-        return None
+    """``doctor``: the open `Login` card when nothing keeps it (no harness out, no warning, no attempt), else None."""
     data = load(project.paths)
-    if paused(project.paths, data) or data.get("attempts") \
-            or any(expiring_fresh(e) for e in (data.get("types") or {}).values() if isinstance(e, dict)):
+    if out(project.paths, data) or data.get("attempts") \
+            or any(expiring_fresh(e) for e in (data.get("harnesses") or {}).values() if isinstance(e, dict)):
         return None
-    read = project.board.settings_cards(list_id, LIVE)
+    read = project.board.settings_cards(project.cfg.lists["kankan"], LIVE)
     found = [c for c in read.cards if c.name == messages.LOGIN_TITLE and not c.closed] if read.list_available else []
     return found[0].id if found else None
 
 
 def status_lines(project: Project) -> Dict[str, Any]:
-    """``kankan status`` (agentlogin F§8): the pause, the attempts and the warnings."""
+    """``kankan status``: the logged-out harnesses, the attempts and the warnings."""
     data = load(project.paths)
-    out = paused(project.paths, data)
-    types = data.get("types") or {}
+    logged_out = out(project.paths, data)
+    harnesses = data.get("harnesses") or {}
     return {
-        "paused": out,
-        "logged_out": {name: types[name].get("since") for name in out},
+        "logged_out": {name: harnesses[name].get("since") for name in logged_out},
         "attempts": {name: _hm(float(a.get("expires_at") or 0)) for name, a in (data.get("attempts") or {}).items()},
         "expiring": {name: {"left": w["left"], "seen_at": w.get("seen_at")}
-                     for name, e in types.items() if isinstance(e, dict) and (w := expiring_fresh(e))},
+                     for name, e in harnesses.items() if isinstance(e, dict) and (w := expiring_fresh(e))},
     }

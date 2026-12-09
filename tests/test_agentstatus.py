@@ -75,9 +75,9 @@ def test_adapter_status_null_override(tmp_path):
 
     _override(STATUS_CONFIG)
     paths = Paths(tmp_path, tmp_path / ".git", tmp_path / "kankan", "test", tmp_path / "worktrees")
-    paths.kankan_dir.mkdir()
-    (paths.kankan_dir / "agents.json").write_text('{"codex": {"status": null}}')
-    assert adapters.load_adapter(paths, "codex").status is None
+    (paths.repo / "kankan.tune").mkdir()
+    (paths.repo / "kankan.tune" / "agents.json").write_text('{"codex": {"status": null}}')
+    assert adapters.load_adapter(paths.repo, "codex").status is None
 
 
 def _config():
@@ -241,48 +241,3 @@ def test_tmux_channel_hard_deadline_applies_to_a_stopped_reader(tmux_server, tmp
     with _channel_process(tmux_server, pane, tmp_path / "status.fifo", seconds=2) as (child, _, _):
         os.kill(child.pid, signal.SIGSTOP)
         assert _wait_for(lambda: not tmux_server.pane_pipe(pane))
-
-
-@pytest.mark.tmux
-@pytest.mark.parametrize("expired", [False, True])
-def test_restarting_launcher_handles_only_its_stale_pipe(git_repo, fake_trello, monkeypatch, tmux_server, tmp_path,
-                                                        expired):
-    from kankan import auditlog, gitutil, seats
-    from kankan.launcher import Launcher
-    from kankan.seatstate import load_state, update_state
-    from tests.helpers import bind_project
-
-    gitutil.run(git_repo, ["branch", "kankan-agents"])
-    project = bind_project(git_repo, fake_trello, monkeypatch, integration_branch="kankan-agents")
-    launcher = Launcher(project, adapters.load_adapter(project.paths, "codex"), tmux_server, "codex")
-    launcher.lease = seats.acquire(project, "codex")
-    seat = launcher.held_lease.seat
-    tmux_server.new_session("stale-status", str(tmp_path), ["cat"])
-    launcher.pane = pane = tmux_server.pane_of_session("stale-status")
-    path = project.paths.seats_dir / f"{seat}.status.fifo"
-
-    with _channel_process(tmux_server, pane, path, seconds=1.5 if expired else 10) as (child, started, deadline):
-        def leave_stale_period(state):
-            state.status_period = {"pid": child.pid, "started": started, "hard_deadline": deadline}
-            state.status_silent = True
-            state.delivery = {"kind": "prompt", "attempt": 2, "n": 1, "failed": True, "label_set": True}
-            state.task_activity = {"task_id": "old-task", "turn": None, "at": started}
-        update_state(project.paths, seat, leave_stale_period)
-        child.kill()
-        child.wait(timeout=5)
-        if expired:
-            assert _wait_for(lambda: time.time() >= deadline)
-            # tmux drops an expired output pipe once it writes again.
-            tmux_server.paste(pane, "wake the old pipe")
-            assert _wait_for(lambda: not tmux_server.pane_pipe(pane))
-            tmux_server.pipe_open(pane, "exec cat >/dev/null")
-        assert tmux_server.pane_pipe(pane)
-
-        launcher.reset_start_state()
-        assert tmux_server.pane_pipe(pane) == expired
-        state = load_state(project.paths, seat)
-        assert state.status_period is None and not state.status_silent
-        assert state.delivery is None and state.task_activity is None
-        assert any(event["event"] == "status_period_closed" and event["reason"] == "replaced"
-                   for event in auditlog.read(project.paths))
-    seats.release(project, launcher.held_lease)

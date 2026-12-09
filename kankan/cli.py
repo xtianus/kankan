@@ -1,4 +1,4 @@
-"""Command line interface: commands, text and JSON output, exit codes (spec §16)."""
+"""The kankan command line (operations technical §1, §3 and §9)."""
 
 from __future__ import annotations
 
@@ -7,16 +7,17 @@ import json
 import os
 import sys
 import traceback
+from dataclasses import asdict
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, NoReturn, TypeAlias
+from typing import Any, Callable, NoReturn, TypeAlias
 
-from kankan import __version__, auditlog, messages
+from kankan import __version__, auditlog
+from kankan.boardreader import LIVE
+from kankan.config import Paths
 from kankan.errors import KankanError, Status, envelope
-
-if TYPE_CHECKING:
-    from kankan.project import Project
-
-HIDDEN = argparse.SUPPRESS
+from kankan import adapters, messages, skill_install, tune
+from kankan.config import check_registry
+from kankan.project import Project
 
 
 class _Parser(argparse.ArgumentParser):
@@ -24,413 +25,277 @@ class _Parser(argparse.ArgumentParser):
         raise KankanError(Status.USAGE_ERROR, message)
 
 
-def _common() -> argparse.ArgumentParser:
-    parent = argparse.ArgumentParser(add_help=False)
-    parent.add_argument("--json", action="store_true", help="print the JSON envelope")
-    return parent
-
-
 CommandData: TypeAlias = dict[str, Any] | list[dict[str, Any]]
 CommandResult: TypeAlias = CommandData | tuple[CommandData, str]
 CommandHandler: TypeAlias = Callable[[argparse.Namespace], CommandResult]
 COMMANDS: dict[str, CommandHandler] = {}
 
+# Operations technical §1 and §3: the commands that run whatever the board's version. ``migrate`` converts the board,
+# ``doctor``, ``destroy``, ``status`` and ``stop`` handle a board that has not been migrated, ``skill`` and
+# ``statusline`` are offline machine commands (``--version`` is answered by the parser, and `adapter check` on a saved
+# screen by ``is_exempt``). Every other command is checked first: a command added later is refused on a board of
+# another version unless it is listed here.
+EXEMPT_COMMANDS = frozenset({"migrate", "doctor", "destroy", "status", "stop", "skill", "statusline"})
+# ``init`` binds the clone and reads the registry block of the board it is given itself (operations technical §2.3):
+# there is no binding to check before it runs, and a clone whose board another clone took over must still reach it.
+# The hidden ``dispatcher`` and ``supervisor`` check the board themselves at every cycle and stop with ``FATAL_EXIT``
+# and alert A1 on a board of another version (operations technical §3, agents technical §6.1): a refusal by the
+# frame would only make the supervisor restart them.
+SELF_CHECKING_COMMANDS = frozenset({"init", "dispatcher", "supervisor", "launcher"})
 
-def command(name: str) -> Callable[[CommandHandler], CommandHandler]:
-    def register(func: CommandHandler) -> CommandHandler:
-        COMMANDS[name] = func
-        return func
-    return register
+
+def _common() -> argparse.ArgumentParser:
+    """The options a command accepts after its name, as version 1's commands do."""
+    parent = argparse.ArgumentParser(add_help=False)
+    parent.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print the JSON envelope")
+    return parent
 
 
 def build_parser() -> argparse.ArgumentParser:
-    common = _common()
-    parser = _Parser(prog="kankan", description="Coordinate AI coding agents through a Trello board.")
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser = _Parser(prog="kankan", description=messages.V2_DESCRIPTION)
+    parser.add_argument("--version", action="version", version=f"kankan {__version__}")
+    parser.add_argument("--json", action="store_true", help="print the JSON envelope")
     # Subcommands use _Parser, but their shared parent can be any ArgumentParser.
     parser_class: type[argparse.ArgumentParser] = _Parser
     sub = parser.add_subparsers(dest="command", parser_class=parser_class, metavar="<command>")
-
-    def add(name: str, help_text: str, hidden: bool = False) -> argparse.ArgumentParser:
-        if hidden:
-            return sub.add_parser(name, parents=[common])
-        return sub.add_parser(name, parents=[common], help=help_text)
-
-    # user commands
-    p = add("init", "bind this clone to a Trello board")
-    p.add_argument("url", nargs="?")
-    p.add_argument("--credentials", help=".properties file holding the Trello key and token")
-    p.add_argument("--takeover", action="store_true", help="take over a board bound to another clone")
-    p.add_argument("--reauth", action="store_true", help="only acquire new credentials")
-    p = add("agent", "start an agent in tmux")
-    p.add_argument("type", choices=["claude", "codex"])
-    p.add_argument("--seat")
-    p.add_argument("--qa", action="store_true", help="start the Q&A agent (seat <type>-qa)")
-    p.add_argument("--attach", action="store_true")
-    p = add("up", "ensure the given number of agents (and the Q&A agent with qa=<type>) run, starting the missing "
-                  "ones; without arguments, every seat registered in the project")
-    p.add_argument("wanted", nargs="*", metavar="<type>=<n>|qa=<type>")
-    p = add("autostart", "start agents at boot (systemd user service)")
-    p.add_argument("action", choices=["enable", "disable"])
-    p.add_argument("wanted", nargs="*", metavar="<type>=<n>|qa=<type>")
-    add("status", "seats, launcher states, tasks and waiting cards")
-    p = add("doctor", "check the installation and this project, fix what is safe, list manual steps")
-    p.add_argument("--no-fix", action="store_true", help="only report, change nothing")
-    p.add_argument("--offline", action="store_true", help="skip the checks that need Trello")
-    p = add("merge-request", "ask the agents to merge one of your branches into their integration branch")
-    p.add_argument("branch", nargs="?", help="your branch (default: user_branch from the configuration)")
-    p.add_argument("--remote", action="store_true", help="take the branch from origin (fetched now)")
-    p.add_argument("--bottom", action="store_true", help="put the card at the bottom of the Backlog")
-    add("claims", "card refs with phase, holder, age and branch")
-    p = add("release", "administration: park a card's ref (needs --force)")
-    p.add_argument("card")
-    p.add_argument("--force", action="store_true")
-    p = add("seat", "commands acting on one seat: start, stop, recover, remove")
-    p.add_argument("action", choices=["start", "stop", "recover", "remove"])
-    p.add_argument("seat")
-    p.add_argument("--attach", action="store_true", help="start: attach to the agent's tmux session")
-    p.add_argument("--kill", action="store_true", help="recover: terminate the seat's processes first")
-    p.add_argument("--graceful", action="store_true", help="remove: let the agent finish its cards first")
-    p.add_argument("--yes", action="store_true", help="remove: do not ask for confirmation")
-    p = add("purge-remote", "delete refs/agent-* published on a remote by mistake")
-    p.add_argument("--remote", default="origin")
-    p = add("reconcile", "report inconsistencies (and repair the certain ones with --fix)")
-    p.add_argument("--fix", action="store_true")
-    p = add("skill", "install the bundled kankan skills for Claude Code and Codex")
-    p.add_argument("action", choices=["install"])
-    p.add_argument("--force", action="store_true")
-    p = add("stop", "stop every agent now and disable autostart (one seat: `kankan seat stop <seat>`)")
-    p.add_argument("--graceful", action="store_true", help="wait for each agent to finish its current task")
-    p.add_argument("--yes", action="store_true", help="do not ask for confirmation")
-    add("start", "start again what the last `kankan stop` stopped (agents and autostart)")
-    p = add("destroy", messages.DESTROY_COMMAND_HELP)
-    p.add_argument("--confirm", action="append", default=[], metavar="PHRASE",
-                   help=messages.DESTROY_CONFIRM_HELP)
-    p = add("adapter", "adapter tools")
-    p.add_argument("action", choices=["check"])
-    p.add_argument("target", help="a seat (e.g. claude-1) or a file with a saved screen")
-    p.add_argument("--type", choices=["claude", "codex"], help="agent type for a screen file")
-    # agent commands
-    add("task", "show the current task (agent command)")
-    p = add("note", "comment progress on the card (agent command)")
-    p.add_argument("text")
-    add("done", "close the current task (agent command)")
-    add("sync", "merge main into the review branch (agent command)")
-    p = add("verify", "run the test command on a commit (agent command)")
-    p.add_argument("--tested", required=True)
-    add("yield", "give the card back (agent command)")
-    p = add("ask", "ask the user a question (agent command)")
-    p.add_argument("question")
-    p = add("fail", "report an error that needs the user (agent command)")
-    p.add_argument("reason")
-    p.add_argument("--turn", help="Q&A task: the turn token from `kankan task --json`")
-    for name, help_text in (("answer", "post the answer to the Q&A card (agent command)"),
-                            ("handoff", "hand the Q&A card over for implementation (agent command)")):
-        p = add(name, help_text)
-        p.add_argument("text", nargs="?")
-        p.add_argument("--turn", required=True, help="the turn token from `kankan task --json`")
-        p.add_argument("--file", help="read the text from this UTF-8 file")
-    p = add("block", "park the card in Blocked (agent command)")
-    p.add_argument("reason")
-    p = add("resolve", "resolve a blocked card by hand")
-    p.add_argument("short")
-    p.add_argument("--done", action="store_true")
-    p = add("integrate", "merge the tested branch into main (agent command)")
-    p.add_argument("--tested", required=True)
-    p = add("tick", "", hidden=True)
-    p.add_argument("--seat", required=True)
-    for extra in EXTRA_PARSERS:
-        extra(add)
+    init = sub.add_parser("init", parents=[_common()], help=messages.INIT_HELP)
+    init.add_argument("url", nargs="?")
+    init.add_argument("--credentials", help=messages.INIT_CREDENTIALS_HELP)
+    init.add_argument("--takeover", action="store_true", help=messages.INIT_TAKEOVER_HELP)
+    init.add_argument("--reauth", action="store_true", help=messages.INIT_REAUTH_HELP)
+    sub.add_parser("migrate", parents=[_common()], help=messages.MIGRATE_HELP)
+    up = sub.add_parser("up", parents=[_common()], help=messages.UP_HELP)
+    up.add_argument("wanted", nargs="*", metavar="<phase>=<type>[:<max>][,...]")
+    autostart = sub.add_parser("autostart", parents=[_common()], help=messages.AUTOSTART_HELP)
+    autostart.add_argument("action", choices=["enable", "disable"])
+    stop = sub.add_parser("stop", parents=[_common()], help=messages.STOP_HELP)
+    stop.add_argument("--graceful", action="store_true", help=messages.STOP_GRACEFUL_HELP)
+    stop.add_argument("--yes", action="store_true", help=messages.STOP_YES_HELP)
+    sub.add_parser("start", parents=[_common()], help=messages.START_HELP)
+    instance = sub.add_parser("instance", parents=[_common()], help=messages.INSTANCE_HELP)
+    instance_sub = instance.add_subparsers(dest="action", parser_class=parser_class, metavar="<action>",
+                                           required=True)
+    recover = instance_sub.add_parser("recover", parents=[_common()], help=messages.INSTANCE_RECOVER_HELP)
+    recover.add_argument("instance")
+    recover.add_argument("--kill", action="store_true", help=messages.INSTANCE_KILL_HELP)
+    release = sub.add_parser("release", parents=[_common()], help=messages.RELEASE_HELP)
+    release.add_argument("card", metavar="<card>")
+    release.add_argument("--force", action="store_true", help=messages.RELEASE_FORCE_HELP)
+    sub.add_parser("claims", parents=[_common()], help=messages.CLAIMS_HELP)
+    purge = sub.add_parser("purge-remote", parents=[_common()], help=messages.PURGE_REMOTE_HELP)
+    purge.add_argument("--remote", default="origin", help=messages.PURGE_REMOTE_REMOTE_HELP)
+    status = sub.add_parser("status", parents=[_common()], help=messages.STATUS_HELP)
+    status.add_argument("--verbose", action="store_true", help=messages.STATUS_VERBOSE_HELP)
+    reconcile = sub.add_parser("reconcile", parents=[_common()], help=messages.RECONCILE_HELP)
+    reconcile.add_argument("--fix", action="store_true", help=messages.RECONCILE_FIX_HELP)
+    doctor = sub.add_parser("doctor", parents=[_common()], help=messages.DOCTOR_HELP)
+    doctor.add_argument("--no-fix", action="store_true", help=messages.DOCTOR_NO_FIX_HELP)
+    doctor.add_argument("--offline", action="store_true", help=messages.DOCTOR_OFFLINE_HELP)
+    destroy = sub.add_parser("destroy", parents=[_common()], help=messages.DESTROY_HELP)
+    destroy.add_argument("--confirm", action="append", default=[], metavar="PHRASE", help=messages.DESTROY_CONFIRM_HELP)
+    adapter = sub.add_parser("adapter", parents=[_common()], help=messages.ADAPTER_HELP)
+    adapter.add_argument("action", choices=["check"])
+    adapter.add_argument("target", metavar="<instance>|<file>")
+    adapter.add_argument("--harness", help=messages.ADAPTER_HARNESS_HELP)
+    sub.add_parser("statusline", parents=[_common()])  # hidden: Claude Code's status line (agents technical §5.7)
+    sub.add_parser("dispatcher", parents=[_common()])  # hidden: the dispatcher (agents technical §6.1)
+    launcher = sub.add_parser("launcher", parents=[_common()])  # hidden: an instance's launcher (agents technical §5)
+    launcher.add_argument("--instance", required=True)
+    supervisor = sub.add_parser("supervisor", parents=[_common()])  # hidden: agents technical §5.1, §6.1
+    supervisor.add_argument("--instance")
+    supervisor.add_argument("--dispatcher", action="store_true")
+    skill = sub.add_parser("skill", help=messages.SKILL_COMMAND_HELP)
+    actions = skill.add_subparsers(dest="action", parser_class=parser_class, metavar="<action>", required=True)
+    show = actions.add_parser("show", parents=[_common()], help=messages.SKILL_SHOW_HELP)
+    show.add_argument("skill", metavar="<skill>")
+    install = actions.add_parser("install", parents=[_common()], help=messages.SKILL_INSTALL_HELP)
+    install.add_argument("--force", action="store_true", help=messages.SKILL_FORCE_HELP)
+    request = sub.add_parser("merge-request", parents=[_common()], help=messages.MERGE_REQUEST_HELP)
+    request.add_argument("source", nargs="?", metavar="<source>")
+    request.add_argument("--into", metavar="<branch>")
+    request.add_argument("--remote", action="store_true")
+    request.add_argument("--bottom", action="store_true")
+    resolve = sub.add_parser("resolve", parents=[_common()], help=messages.RESOLVE_COMMAND_HELP)
+    resolve.add_argument("short", metavar="<shortLink>")
+    resolve.add_argument("--done", action="store_true", help=messages.RESOLVE_DONE_HELP)
+    _agent_parsers(sub)
     return parser
 
 
-EXTRA_PARSERS: list[Callable[[Callable[..., argparse.ArgumentParser]], None]] = []
+def _agent_parsers(sub: Any) -> None:
+    """The agent commands (skills technical §5.2)."""
+    sub.add_parser("task", parents=[_common()], help=messages.TASK_HELP)
+    for name, argument, help_text in (("note", "text", messages.NOTE_HELP), ("ask", "question", messages.ASK_HELP),
+                                      ("fail", "reason", messages.FAIL_HELP), ("block", "reason", messages.BLOCK_HELP)):
+        sub.add_parser(name, parents=[_common()], help=help_text).add_argument(argument)
+    sub.add_parser("yield", parents=[_common()], help=messages.YIELD_HELP)
+    sub.add_parser("question", parents=[_common()], help=messages.QUESTION_HELP)
+    done = sub.add_parser("done", parents=[_common()], help=messages.DONE_HELP)
+    done.add_argument("--spec", metavar="<path>")
+    done.add_argument("--technical", metavar="<path>")
+    done.add_argument("--plan", metavar="<path>")
+    done.add_argument("--skip-review", action="store_true")
+    changes = sub.add_parser("changes", parents=[_common()], help=messages.CHANGES_HELP)
+    changes.add_argument("--file", required=True, metavar="<path>")
+    sub.add_parser("teamreview", parents=[_common()], help=messages.TEAMREVIEW_HELP).add_argument(
+        "--file", metavar="<prompt>", type=Path)
+    for name, help_text in (("answer", messages.ANSWER_HELP), ("handoff", messages.HANDOFF_HELP)):
+        posting = sub.add_parser(name, parents=[_common()], help=help_text)
+        posting.add_argument("--turn", required=True, metavar="<turn>")
+        posting.add_argument("--file", metavar="<path>")
+        posting.add_argument("text", nargs="?")
+    sub.add_parser("make-task", parents=[_common()], help=messages.MAKE_TASK_HELP).add_argument(
+        "--turn", required=True, metavar="<turn>")
+    sub.add_parser("sync", parents=[_common()], help=messages.SYNC_HELP)
+    for name, help_text in (("verify", messages.VERIFY_HELP), ("integrate", messages.INTEGRATE_HELP)):
+        sub.add_parser(name, parents=[_common()], help=help_text).add_argument("--tested", required=True,
+                                                                              metavar="<hash>")
+    sub.add_parser("tests-failed", parents=[_common()], help=messages.TESTS_FAILED_HELP).add_argument(
+        "--file", required=True, metavar="<path>")
 
 
-def _print_text(result: dict[str, Any]) -> None:
-    message = result.get("message")
-    data = result.get("data")
-    if message:
-        print(message)
-    elif isinstance(data, dict):
-        for key, value in data.items():
-            if isinstance(value, (dict, list)):
-                value = json.dumps(value)
-            print(f"{key}: {value}")
-    elif isinstance(data, list):
-        for item in data:
-            print(item if not isinstance(item, (dict, list)) else json.dumps(item))
+# The keys of the arguments of ``kankan up`` that name a phase or the teammates (agents technical §7.1)
+PHASE_KEYS = frozenset({"analysis", "impl", "implementation", "review", "integration", "teamreview"})
 
 
-def _log_internal(err: BaseException) -> None:
+def removed_form(argv: list[str]) -> str | None:
+    """The answer to a removed command or argument (operations technical §9), naming its replacement; None when
+    ``argv`` uses none. It reads the words as typed, before parsing, because the old forms have options of their own
+    (``agent claude --qa``, ``seat remove claude-1 --graceful``) that the parser no longer knows."""
+    words = [word for word in argv if word != "--json"]
+    if not words:
+        return None
+    command, rest = words[0], [word for word in words[1:] if not word.startswith("-")]
+    if command == "agent":
+        return messages.REMOVED_AGENT
+    if command == "seat":
+        return {"start": messages.REMOVED_SEAT_START, "stop": messages.REMOVED_SEAT_STOP,
+                "remove": messages.REMOVED_SEAT_REMOVE, "recover": messages.REMOVED_SEAT_RECOVER
+                }.get(rest[0] if rest else "", messages.REMOVED_SEAT)
+    if command == "up":
+        for word in rest:
+            key, equals, value = word.partition("=")
+            if not equals:
+                continue
+            if key == "qa":
+                return messages.REMOVED_QA.format(word=word)
+            if key not in PHASE_KEYS and value.isascii() and value.isdigit():  # <type>=<n>
+                return messages.REMOVED_TYPE_COUNT.format(word=word)
+    if command == "autostart" and len(rest) > 1:
+        return messages.REMOVED_AUTOSTART_ARGS.format(action=rest[0], words=" ".join(rest[1:]))
+    return None
+
+
+def is_saved_screen(target: str) -> bool:
+    """Whether the target of ``kankan adapter check`` is a saved screen (a file) rather than an instance's name."""
+    return Path(target).is_file()
+
+
+def is_exempt(args: argparse.Namespace) -> bool:
+    """Whether the parsed command runs without the board version check (operations technical §1)."""
+    if args.command in EXEMPT_COMMANDS or args.command in SELF_CHECKING_COMMANDS:
+        return True
+    return args.command == "adapter" and args.action == "check" and is_saved_screen(args.target)
+
+
+def check_board_version() -> Project:
+    """The binding and the board version, from a live read of the board description (operations technical §1, §3, §6):
+    ``config_error`` naming ``kankan migrate`` or an upgrade when the board is of another version, or when the clone
+    is not initialized or its board is bound to another registry. Returns the project it opened, which the command
+    reuses."""
+    project = Project.open(os.getcwd())  # a version-1 configuration (no schema) is a version-1 board
+    check_registry(project.cfg, project.board.snapshot(LIVE).desc)
+    return project
+
+
+def _project_paths() -> Paths | None:
+    """The paths of the project whose Git repository holds the current directory (found through the Git common
+    directory, so an instance's worktree leads to its project), or ``None`` outside any repository."""
     try:
-        from kankan.config import Paths
-        auditlog.append(Paths.discover(os.getcwd()), "internal_error", error=repr(err),
-                        traceback=traceback.format_exc())
-    except Exception:
-        pass
+        return Paths.discover(os.getcwd(), raw={})
+    except KankanError:
+        return None
 
 
-def main(argv: list[str] | None = None) -> int:
-    argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] in ("supervisor", "launcher"):
-        return _internal(argv)
-    if argv and argv[0] == "v2":  # hidden until the swap: the v0.2 workflow; before the parser, so v1 flags never shadow v2's
-        from kankan.v2 import cli as v2_cli
-        return v2_cli.main(argv[1:])
-    if argv and argv[0] == "pool-remove" and len(argv) == 2:  # hidden: the router's removal of a gone member
-        from kankan import qapool
-        return qapool.remove_member_main(os.getcwd(), argv[1])
-    if argv and argv[0] == "statusline":  # hidden: Claude Code's status line of Q&A agents (qapool T§29.3)
-        from kankan import statusline
+def _skill_show(args: argparse.Namespace) -> CommandResult:
+    """``kankan skill show <skill>`` (skills technical §2): offline, outside any binding check."""
+    paths = _project_paths()
+    result = tune.effective(paths.repo if paths else None, args.skill, paths.gcd if paths else None)
+    where = ""
+    if paths is not None:
         try:
-            text = sys.stdin.read()
-        except Exception:  # noqa: BLE001 - the status line always exits 0
-            text = ""
-        return statusline.main(text, os.getcwd())
-    as_json = "--json" in argv
-    command = None
-    try:
-        parser = build_parser()
-        try:
-            args = parser.parse_args(argv)
-        except KankanError as err:
-            if "destroy" in argv and err.status == Status.USAGE_ERROR:
-                # argparse would echo the arguments, and an unquoted --confirm phrase holds the board name
-                raise KankanError(Status.USAGE_ERROR, messages.DESTROY_USAGE) from None
-            raise
-        command = args.command
-        if not args.command:
-            parser.print_help()
-            return Status.USAGE_ERROR.exit_code
-        result = COMMANDS[args.command](args)
-        if isinstance(result, tuple):
-            data, message = result
-        else:
-            data, message = result, ""
-        out = envelope(data, message)
-        code = 0
-    except KankanError as err:
-        out = envelope(err)
-        code = err.status.exit_code
-    except KeyboardInterrupt:
-        raise
-    except Exception as err:  # noqa: BLE001 - every unexpected error becomes internal_error
-        if command != "destroy":  # destroy must leave the project untouched until it is confirmed
-            _log_internal(err)
-        out = envelope(KankanError(Status.INTERNAL_ERROR, f"internal error: {type(err).__name__}: {err}"))
-        code = Status.INTERNAL_ERROR.exit_code
-    if as_json:
-        print(json.dumps(out, indent=None, default=str))
-    elif out["ok"]:
-        _print_text(out)
-    else:
-        print(f"{out['status']}: {out['message']}", file=sys.stderr)
-    return code
+            result.folder = tune.materialize(paths.gcd, args.skill, paths.repo)
+            where = messages.SKILL_HEADER_MATERIALIZED.format(folder=result.folder)
+        except OSError as err:  # the text can still be printed; the files next to it are missing
+            result.folder = None
+            where = messages.SKILL_HEADER_NOT_MATERIALIZED.format(reason=err.strerror or err)
+    sources = messages.SKILL_HEADER_SOURCES.format(sources=", ".join(result.sources)) if result.sources else ""
+    header = messages.SKILL_HEADER.format(skill=args.skill, origin=result.origin, sources=sources, where=where)
+    for warning in result.warnings:
+        print(messages.SKILL_WARNING_LINE.format(text=warning), file=sys.stderr)
+    data = {"skill": args.skill, "origin": result.origin, "sources": result.sources, "warnings": result.warnings,
+            "folder": str(result.folder) if result.folder else None, "text": result.text}
+    text = result.text.rstrip("\n")
+    return data, f"{header}\n{text}"
 
 
-def _internal(argv: list[str]) -> int:
-    """Hidden process-chain commands: they own the pane, so no envelope is printed."""
-    parser = argparse.ArgumentParser(prog=f"kankan {argv[0]}")
-    parser.add_argument("--type", required=True, choices=["claude", "codex"])
-    parser.add_argument("--seat")
-    args = parser.parse_args(argv[1:])
-    if argv[0] == "supervisor":
-        from kankan import supervisor
-        return supervisor.run(os.getcwd(), args.type, args.seat)
-    from kankan import launcher
-    return launcher.main(args.type, args.seat)
+def _skill_install(args: argparse.Namespace) -> CommandResult:
+    """``kankan skill install [--force]`` (skills technical §2): offline; the harnesses are those of the adapters."""
+    paths = _project_paths()
+    main_checkout = paths.repo if paths else None
+    loaded = [adapters.load_adapter(main_checkout, harness) for harness in adapters.adapter_types(main_checkout)]
+    lines = skill_install.install(loaded, args.force)
+    return {"installed": lines}, "\n".join(lines)
 
 
-# --------------------------------------------------------------------- agent commands
-@command("task")
-def _cmd_task(args: argparse.Namespace) -> dict[str, Any]:
-    from kankan import agentcmds
-    return agentcmds.task(agentcmds.context(hold=False))
+def _cmd_skill(args: argparse.Namespace) -> CommandResult:
+    return _skill_show(args) if args.action == "show" else _skill_install(args)
 
 
-@command("note")
-def _cmd_note(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import agentcmds
-    return agentcmds.note(agentcmds.context(), args.text), "note added"
+COMMANDS["skill"] = _cmd_skill
 
 
-@command("done")
-def _cmd_done(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import agentcmds
-    data = agentcmds.done(agentcmds.context())
-    return data, f"done: card is now {data.get('phase')}"
-
-
-@command("sync")
-def _cmd_sync(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import agentcmds, integrate
-    return integrate.sync(agentcmds.context()), "main merged into the branch"
-
-
-@command("verify")
-def _cmd_verify(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import agentcmds, integrate
-    return integrate.verify(agentcmds.context(), args.tested), "tests passed"
-
-
-@command("integrate")
-def _cmd_integrate(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import agentcmds, integrate
-    data = integrate.integrate(agentcmds.context(), args.tested)
-    return data, f"integrated: {data['merge']}"
-
-
-@command("ask")
-def _cmd_ask(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import agentcmds
-    return agentcmds.ask(agentcmds.context(), args.question), "question posted; wait for the answer in this terminal"
-
-
-@command("fail")
-def _cmd_fail(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import agentcmds
-    return agentcmds.fail(agentcmds.context(), args.reason, args.turn), "error reported; wait for the user"
-
-
-def _qa_text(args: argparse.Namespace) -> str:
-    """The text of ``answer``/``handoff``: the argument or the ``--file`` content (UTF-8), exactly one of them."""
-    from kankan import messages
-    text: str | None = args.text
-    if (text is None) == (args.file is None):
-        raise KankanError(Status.USAGE_ERROR, messages.QA_TEXT_ARGS)
-    if text is not None:
-        return text
-    try:
-        return Path(args.file).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as err:
-        raise KankanError(Status.USAGE_ERROR, messages.QA_TEXT_FILE.format(path=args.file, error=err))
-
-
-@command("answer")
-def _cmd_answer(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import agentcmds, messages, qa_answer
-    ctx = agentcmds.context()
-    qa_answer.qa_task(ctx, "answer")  # no_work, usage_error, not_owner come before the text arguments
-    return qa_answer.answer(ctx, _qa_text(args), args.turn), messages.QA_ANSWER_DONE
-
-
-@command("handoff")
-def _cmd_handoff(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import agentcmds, messages, qa_answer
-    ctx = agentcmds.context()
-    qa_answer.qa_task(ctx, "handoff")  # no_work, usage_error, not_owner come before the text arguments
-    return qa_answer.handoff(ctx, _qa_text(args), args.turn), messages.QA_HANDOFF_DONE
-
-
-@command("yield")
-def _cmd_yield(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import agentcmds
-    data = agentcmds.yield_(agentcmds.context())
-    return data, "card given back"
-
-
-@command("block")
-def _cmd_block(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import agentcmds
-    data = agentcmds.block(agentcmds.context(), args.reason)
-    return data, "card blocked"
-
-
-@command("resolve")
-def _cmd_resolve(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import integrate
-    from kankan.config import project_lock
-    project = _project()
-    with project_lock(project.paths):
-        return integrate.resolve(project, args.short, args.done)
-
-
-@command("tick")
-def _cmd_tick(args: argparse.Namespace) -> dict[str, Any]:
-    """Hidden: one launcher iteration on ``--seat`` without an agent (tests and debugging).
-
-    The seat stays occupied by the printed session after the command exits, so
-    agent commands can be run with KANKAN_SEAT/KANKAN_SESSION; the next
-    occupation recovers it.
-    """
-    import os as _os
-    from kankan import seats, workflow
-    from kankan.project import Project
-    project = Project.open(_os.getcwd())
-    seat = seats.validate_seat(args.seat)
-    lease = seats.acquire(project, seats.seat_type(seat), seat=seat)
-    task = workflow.tick(project, lease)
-    _os.close(lease.fd)
-    return {"seat": lease.seat, "session": lease.session, "task": task}
-
-
-# --------------------------------------------------------------------- user commands
-@command("init")
-def _cmd_init(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from pathlib import Path
-    from kankan.init import init
-    cfg, warnings = init(os.getcwd(), args.url, Path(args.credentials) if args.credentials else None,
-                         args.takeover, args.reauth)
+def _cmd_init(args: argparse.Namespace) -> CommandResult:
+    """``kankan init <board-url> [--credentials <file>] [--takeover] [--reauth]`` (operations technical §2.1)."""
+    from kankan import init
+    interactive = sys.stdin.isatty()  # without a URL, the saved board (init.init refuses when there is none)
+    cfg, warnings = init.init(os.getcwd(), args.url, Path(args.credentials) if args.credentials else None,
+                              args.takeover, args.reauth, prompt=input, interactive=interactive)
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
-    return {"board": cfg.board_id, "registry": cfg.registry_id, "warnings": warnings}, \
-        f"kankan initialized for board {cfg.board_short}"
+    text = messages.INIT_DONE.format(short=cfg.board_short) if not args.reauth else messages.INIT_CREDENTIALS_DONE
+    return {"board_id": cfg.board_id, "registry_id": cfg.registry_id, "lists": cfg.lists, "warnings": warnings}, text
 
 
-@command("adapter")
-def _cmd_adapter(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from dataclasses import asdict
-    from kankan.adapters import classify, load_adapter
-    from kankan.config import Paths, load_config
-    from kankan.seatstate import load_state
-    try:
-        paths = Paths.discover(os.getcwd())
-    except KankanError:
-        paths = None
-    target = Path(args.target)
-    seat = None
-    if target.exists():
-        agent_type = args.type or ("codex" if "codex" in target.name else "claude")
-        screen = target.read_text(errors="replace")
-        tail_lines = 30
-    else:
-        from kankan import seats, tmux
-        seat = seats.validate_seat(args.target)
-        agent_type = seats.seat_type(seat)
-        if paths is None:
-            raise KankanError(Status.CONFIG_ERROR, "not inside a kankan project")
-        cfg = load_config(paths)
-        session = tmux.session_name("ai-", paths.project, seat)
-        server = tmux.Tmux()
-        screen = server.capture(server.pane_of_session(session))
-        tail_lines = cfg.tail_lines
-    adapter = load_adapter(paths, agent_type)
-    result = classify(adapter, screen, tail_lines)
-    status = asdict(adapter.status) if adapter.status is not None else None
-    last = load_state(paths, seat).status_last if status is not None and paths is not None and seat is not None else None
-    data = {"type": agent_type, "state": result.state, "pattern": result.pattern, "answer": result.answer,
-            "resume_at": result.resume_at.isoformat() if result.resume_at else None,
-            "status": status, "status_last": last}
-    lines = [f"{result.state} (pattern: {result.pattern})" if result.pattern else result.state]
-    lines.append(messages.ADAPTER_STATUS_CHANNEL.format(config=json.dumps(status) if status is not None
-                                                        else messages.ADAPTER_STATUS_DISABLED))
-    if seat is None:
-        lines.append(messages.ADAPTER_STATUS_SAVED_SCREEN)
-    elif status is not None:
-        lines.append(messages.ADAPTER_STATUS_LAST.format(event=json.dumps(last) if last is not None
-                                                        else messages.ADAPTER_STATUS_NO_EVENT))
-    return data, "\n".join(lines)
+COMMANDS["init"] = _cmd_init
+
+
+def _cmd_migrate(_args: argparse.Namespace) -> CommandResult:
+    from kankan import migrate
+
+    def prompt(question: str) -> str:
+        print(question, end="", file=sys.stderr, flush=True)
+        return input()
+
+    changed = migrate.migrate(os.getcwd(), prompt=prompt, say=_say, interactive=sys.stdin.isatty())
+    return {"migrated": changed}, messages.MIGRATE_DONE if changed else messages.MIGRATE_NOTHING
+
+
+COMMANDS["migrate"] = _cmd_migrate
+
+
+def _say(text: str) -> None:
+    print(text, file=sys.stderr, flush=True)
 
 
 def _confirm(args: argparse.Namespace, command: str) -> Callable[[str], bool]:
-    """The ``[y/N]`` question of a command (prompt on stderr); ``--yes`` answers it, and is required without a
-    terminal (``usage_error``)."""
+    """The ``[y/N]`` question of a command (on stderr); ``--yes`` answers it, and is required without a terminal
+    (``usage_error``)."""
     def confirm(text: str) -> bool:
         if args.yes:
             return True
         if not sys.stdin.isatty():
-            raise KankanError(Status.USAGE_ERROR, f"{command} asks for confirmation: run it in a terminal or pass --yes")
+            raise KankanError(Status.USAGE_ERROR, messages.STOP_CONFIRM_NEEDS_TERMINAL.format(command=command))
         print(text, end="", file=sys.stderr, flush=True)
         try:
             return input().strip().lower() in ("y", "yes")
@@ -439,87 +304,142 @@ def _confirm(args: argparse.Namespace, command: str) -> Callable[[str], bool]:
     return confirm
 
 
-def _say(text: str) -> None:
-    print(text, file=sys.stderr, flush=True)
+def _cmd_up(args: argparse.Namespace) -> CommandResult:
+    """``kankan up [<phase>=<type>[:<max>][,...] ...] [teamreview=<type>,...]`` (agents technical §7.1); without a
+    terminal (in practice at boot, by autostart) a failure posts alert A6."""
+    from kankan import agents_up
+    project = _user_project(args)
+    try:
+        report = agents_up.up(project, list(args.wanted), say=_say)
+    except KankanError as err:
+        if not sys.stdin.isatty():
+            from kankan import alerts
+            alerts.post(project, "up_failed", err.message)
+        raise
+    return report, agents_up.up_text(report)
 
 
-@command("stop")
-def _cmd_stop(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
+COMMANDS["up"] = _cmd_up
+
+
+def _cmd_autostart(args: argparse.Namespace) -> CommandResult:
+    """``kankan autostart enable|disable`` (agents technical §7.2)."""
+    from kankan import agents_up
+    project = _user_project(args)
+    if args.action == "enable":
+        warnings = agents_up.autostart_enable(project)
+        for warning in warnings:
+            print(f"warning: {warning}", file=sys.stderr)
+        unit = agents_up.unit_name(project.paths)
+        return {"unit": unit, "enabled": True, "warnings": warnings}, messages.AUTOSTART_ENABLED.format(unit=unit)
+    removed = agents_up.autostart_disable(project.paths)
+    project.log("autostart_disabled", unit=agents_up.unit_name(project.paths), removed=removed)
+    return {"enabled": False, "removed": removed}, \
+        messages.AUTOSTART_DISABLED if removed else messages.AUTOSTART_NOT_ENABLED
+
+
+COMMANDS["autostart"] = _cmd_autostart
+
+
+def _cmd_stop(args: argparse.Namespace) -> CommandResult:
+    """``kankan stop [--graceful] [--yes]`` (agents technical §7.3): exempt from the board-version refusal, so a clone
+    still configured by version 1 stops its seats."""
     from kankan import stopall
-    project = _project()
-    report = stopall.stop_all(project, graceful=args.graceful, confirm=_confirm(args, "kankan stop"), say=_say)
+    from kankan.config import BoardVersionError, discover, read_v1
+    confirm = _confirm(args, "kankan stop")
+    try:
+        project = Project.open(os.getcwd())
+    except BoardVersionError as err:
+        if (err.data or {}).get("board_version") != 1:
+            raise
+        raw = read_v1(discover(os.getcwd()))
+        report = stopall.stop_v1(Paths.discover(os.getcwd(), raw=raw), raw, graceful=args.graceful, confirm=confirm,
+                                 say=_say)
+        return report, stopall.report_text(report)
+    report = stopall.stop_all(project, graceful=args.graceful, confirm=confirm, say=_say)
     return report, stopall.report_text(report)
 
 
-def _seat_stop(project: Project, seat: str) -> tuple[dict[str, Any], str]:
-    from kankan import qapool, seats, stopall
-    from kankan.seatstate import update_state
-    pool = qapool.pool_seats(project.reload_config()) if seats.is_qa(seat) else [seat]
-    alive = [name for name in pool if seats.liveness(project, name) == "alive"]
-    if alive:
-        stopall.refuse_other_code(project, alive, messages.STOP_SEAT_OTHER_CODE.replace("<seat>", seat))
-    if seats.is_qa(seat):  # qapool T§29.9: the whole pool stops; the members are removed as they stop
-        qapool.set_stopping(project, True)
-        pool = qapool.pool_seats(project.reload_config())
-        for name in qapool.members(project.reload_config()):
-            qapool.mark_closing(project, name)
-    for name in pool:
-        update_state(project.paths, name, lambda s: setattr(s, "stop_requested", True))
-        auditlog.append(project.paths, "stop_requested", seat=name)
-    if not seats.is_qa(seat):
-        return {"seat": seat}, f"{seat} stops after its current task"
-    qapool.remove_members(project)  # those already stopped; the others complete their removal as they exit
-    return {"seat": seat, "seats": pool}, f"{', '.join(pool)} stop after their current answer"
+COMMANDS["stop"] = _cmd_stop
 
 
-def _seat_start(project: Project, seat: str, attach: bool) -> tuple[dict[str, Any], str]:
-    """seat F§27.2.1: start the agent of an existing seat; the type comes from its name."""
-    from kankan import agents_cmd, seats
-    from kankan.tmux import Tmux, session_name
-    seat_cfg = project.cfg.seats[seat]
-    if seat_cfg.removing == "immediate":
-        raise KankanError(Status.USAGE_ERROR, messages.SEAT_START_REMOVING.format(seat=seat))
-    state = seats.liveness(project, seat)
-    if state == "alive":
-        return {"seat": seat, "started": False}, messages.SEAT_START_RUNNING.format(seat=seat)
-    tmux = Tmux()
-    if state == "unavailable" or tmux.has_session(session_name("ai-", project.paths.project, seat)):
-        raise KankanError(Status.NEEDS_ACTION, messages.SEAT_START_SESSION_OPEN.format(seat=seat))
-    for warning in agents_cmd.warnings_for(project):
-        print(f"warning: {warning}", file=sys.stderr)
-    from kankan import qapool
-    if seats.is_qa(seat) and not qapool.is_member(seat):
-        qapool.clear_for_start(project)  # qapool T§29.9: `seat start <type>-qa` starts the pool again
-    session = agents_cmd.agent(project, seats.seat_type(seat), seat=seat, attach=attach, tmux=tmux,
-                               qa=seats.is_qa(seat), create=False)
-    from kankan import seatremove
-    seatremove.await_start(project, seat, session)  # a seat being removed may also finish before it is seen running
-    return {"seat": seat, "started": True, "session": session}, f"started {seat}"
-
-
-@command("start")
-def _cmd_start(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import agents_cmd, stopall
-    from kankan.config import Paths
-    paths = Paths.discover(os.getcwd())
-    if stopall.load_record(paths) is None:
-        _resume_removals_if_bound()  # seat T§27.5: seats being removed are restarted or completed in any case
-        raise KankanError(Status.NEEDS_ACTION, stopall.no_record_help(paths.repo))
-    project = _project()
-    for warning in agents_cmd.warnings_for(project):
-        print(f"warning: {warning}", file=sys.stderr)
-    from kankan import alerts
-    alerts.reset(project.paths)  # alerts T§30.2: an alert still due after a repair attempt posts at once
-    report = stopall.start_all(project)
+def _cmd_start(args: argparse.Namespace) -> CommandResult:
+    """``kankan start`` (agents technical §7.4)."""
+    from kankan import stopall
+    report = stopall.start_all(_user_project(args), say=_say)
     for warning in report["warnings"]:
         print(f"warning: {warning}", file=sys.stderr)
     return report, stopall.start_text(report)
 
 
-@command("destroy")
-def _cmd_destroy(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import destroy
+COMMANDS["start"] = _cmd_start
+
+
+def _cmd_instance(args: argparse.Namespace) -> CommandResult:
+    """``kankan instance recover <instance> [--kill]`` (agents technical §7.5)."""
+    from kankan import admin
+    data = admin.instance_recover(_user_project(args), args.instance, args.kill)
+    return data, messages.ADMIN_RECOVER_DONE.format(instance=args.instance,
+                                                    killed=" (killed)" if args.kill else "")
+
+
+COMMANDS["instance"] = _cmd_instance
+
+
+def _cmd_release(args: argparse.Namespace) -> CommandResult:
+    """``kankan release <card> --force`` (operations technical §5.2)."""
+    from kankan import admin
+    data = admin.release_force(_user_project(args), args.card, args.force)
+    return data, messages.ADMIN_RELEASE_DONE.format(
+        short=data["short"], holder=data["old_holder"] or "no instance",
+        detached=messages.ADMIN_RELEASE_DETACHED if data["detached"] else "")
+
+
+COMMANDS["release"] = _cmd_release
+
+
+def _cmd_claims(args: argparse.Namespace) -> CommandResult:
+    from kankan import admin
+    rows = admin.claims(_user_project(args))
+    return {"claims": rows}, admin.claims_text(rows)
+
+
+COMMANDS["claims"] = _cmd_claims
+
+
+def _cmd_purge_remote(args: argparse.Namespace) -> CommandResult:
+    from kankan import admin
+    data = admin.purge_remote(_user_project(args), args.remote)
+    text = messages.ADMIN_PURGED.format(remote=data["remote"], refs=", ".join(data["deleted"])) if data["deleted"] \
+        else messages.ADMIN_NOTHING_PURGED.format(remote=data["remote"])
+    return data, text
+
+
+COMMANDS["purge-remote"] = _cmd_purge_remote
+
+
+def _cmd_status(args: argparse.Namespace) -> CommandResult:
+    """``kankan status [--verbose]`` (operations technical §9.1): exempt from the board-version refusal, so a clone
+    still configured by version 1 is told to run ``kankan migrate``."""
+    from kankan import diag
+    from kankan.config import BoardVersionError, discover
+    try:
+        project = Project.open(os.getcwd())
+    except BoardVersionError as err:
+        return diag.status_v1(discover(os.getcwd()), err)
+    data = diag.status(project, verbose=args.verbose)
+    return data, diag.status_text(data)
+
+
+COMMANDS["status"] = _cmd_status
+
+
+def _cmd_destroy(args: argparse.Namespace) -> CommandResult:
+    """``kankan destroy [--confirm <phrase>]...`` (operations F§7, T§7): exempt from the board version check, it
+    never opens the project (a version-1 clone, an unbound one or a broken configuration is destroyed too). Without a
+    terminal every phrase must be given with ``--confirm``; the phrase asked for is never the board name."""
     from kankan.tmux import Tmux
+    from kankan import destroy
     ctx = destroy.Ctx.open(os.getcwd())
 
     def ask(prompt: str) -> str | None:
@@ -544,208 +464,348 @@ def _cmd_destroy(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
     return report, destroy.report_text(report)
 
 
-def _project() -> Project:
-    from kankan.project import Project
-    return Project.open(os.getcwd())
+COMMANDS["destroy"] = _cmd_destroy
 
 
-@command("agent")
-def _cmd_agent(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import agents_cmd
-    project = _project()
-    for warning in agents_cmd.warnings_for(project):
-        print(f"warning: {warning}", file=sys.stderr)
-    from kankan import alerts
-    alerts.reset(project.paths)  # alerts T§30.2
-    name = agents_cmd.agent(project, args.type, args.seat, args.attach, qa=args.qa)
-    return {"session": name}, f"started tmux session {name}"
-
-
-def _resume_removals_if_bound() -> list[str]:
-    """Restart or complete the seats being removed of a bound clone (nothing in an unbound one); a failure is
-    ``needs_action`` naming the seats."""
-    from kankan import agents_cmd
-    from kankan.config import Paths, load_config
-    try:
-        cfg = load_config(Paths.discover(os.getcwd()))
-    except KankanError:
-        return []
-    if not cfg.board_id or not any(seat.removing for seat in cfg.seats.values()):
-        return []
-    result = agents_cmd.resume_removals(_project())
-    if result["failed"]:
-        raise KankanError(Status.NEEDS_ACTION, messages.UP_RESUME_FAILED.format(
-            failures="; ".join(f"{seat}: {error}" for seat, error in result["failed"].items())), result)
-    acted: list[str] = result["acted"]
-    return acted
-
-
-@command("up")
-def _cmd_up(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    try:
-        return _up(args)
-    except KankanError as err:
-        if not sys.stdin.isatty():  # in practice started by `kankan autostart` at boot (alerts T§30.3, A6)
-            try:
-                from kankan import alerts
-                alerts.post(_project(), "up_failed", err.message)
-            except Exception:  # noqa: BLE001 - a project that cannot be opened skips the alert
-                pass
-        raise
-
-
-def _up(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import agents_cmd
-    items = args.wanted
-    if not items:  # every seat registered in the project; before opening it, which an unbound clone refuses
-        items = agents_cmd.registered_up_args(os.getcwd()).split()
-        if not items:
-            resumed = _resume_removals_if_bound()
-            if resumed:
-                return {"started": [], "resumed": resumed}, messages.UP_RESUMED.format(seats=", ".join(resumed))
-            raise KankanError(Status.NEEDS_ACTION, agents_cmd.start_help(os.getcwd(), messages.UP_NO_SEATS))
-    project = _project()
-    wanted, qa = agents_cmd.parse_wanted(items)
-    for warning in agents_cmd.warnings_for(project):
-        print(f"warning: {warning}", file=sys.stderr)
-    from kankan import alerts
-    alerts.reset(project.paths)  # alerts T§30.2
-    started = agents_cmd.up(project, wanted, qa=qa)
-    up_args = " ".join(items)
-    return ({"started": started, "up": up_args},
-            f"started {len(started)} agent(s) for `kankan up {up_args}`" if started
-            else f"all agents of `kankan up {up_args}` are running")
-
-
-@command("autostart")
-def _cmd_autostart(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import agents_cmd
-    project = _project()
-    if args.action == "disable":
-        agents_cmd.autostart_disable(project)
-        return {"unit": agents_cmd.unit_name(project)}, "autostart disabled"
-    wanted, qa = agents_cmd.parse_wanted(args.wanted)
-    warnings = agents_cmd.autostart_enable(project, wanted, qa=qa)
-    for warning in warnings:
-        print(f"warning: {warning}", file=sys.stderr)
-    return {"unit": agents_cmd.unit_name(project), "warnings": warnings}, f"autostart enabled ({agents_cmd.unit_name(project)})"
-
-
-@command("skill")
-def _cmd_skill(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan.skill_install import skill_install
-    lines = skill_install(args.force)
-    return {"installed": lines}, "\n".join(lines)
-
-
-@command("status")
-def _cmd_status(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import diag
-    data = diag.status(_project())
-    return data, diag.status_text(data)
-
-
-@command("doctor")
-def _cmd_doctor(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from dataclasses import asdict
+def _cmd_doctor(args: argparse.Namespace) -> CommandResult:
+    """``kankan doctor [--no-fix] [--offline]`` (operations technical §4): exempt from the board-version refusal (a
+    clone of another version is told what to run); ``needs_action`` when a manual step remains."""
     from kankan import doctor
-    checks = doctor.run(Path(os.getcwd()), fix=not args.no_fix, online=not args.offline)
-    data = {"checks": [asdict(c) for c in checks]}
+    interactive = not args.no_fix and sys.stdin.isatty() and not args.json
+
+    def ask(question: str) -> bool:
+        print(question, end="", file=sys.stderr, flush=True)
+        try:
+            return input().strip().lower() in ("y", "yes")
+        except EOFError:
+            return False
+
+    checks = doctor.run(Path(os.getcwd()), fix=not args.no_fix, online=not args.offline, ask=ask,
+                        interactive=interactive)
+    data = {"checks": doctor.checks_data(checks)}
     text = doctor.report_text(checks)
-    if any(c.status == doctor.MANUAL for c in checks):
-        raise KankanError(Status.NEEDS_ACTION, "manual steps needed\n" + text, data)
+    if any(check.status == doctor.MANUAL for check in checks):
+        raise KankanError(Status.NEEDS_ACTION, messages.DOCTOR_MANUAL_NEEDED + "\n" + text, data)
     return data, text
 
 
-@command("merge-request")
-def _cmd_merge_request(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan.integrate import merge_request
-    card = merge_request(_project(), args.branch, remote=args.remote, top=not args.bottom)
-    return {"card": card.id, "short": card.short, "url": card.url, "title": card.name}, f"created {card.url}: {card.name}"
+COMMANDS["doctor"] = _cmd_doctor
 
 
-@command("claims")
-def _cmd_claims(args: argparse.Namespace) -> tuple[list[dict[str, Any]], str]:
+def _cmd_reconcile(args: argparse.Namespace) -> CommandResult:
+    """``kankan reconcile [--fix]`` (operations technical §5.1)."""
     from kankan import diag
-    rows = diag.claims(_project())
-    return rows, diag.claims_text(rows)
-
-
-@command("reconcile")
-def _cmd_reconcile(args: argparse.Namespace) -> tuple[list[dict[str, Any]], str]:
-    from kankan import diag
-    issues = diag.reconcile(_project(), args.fix)
+    issues = diag.reconcile(_user_project(args), fix=args.fix)
     return diag.issues_data(issues), diag.issues_text(issues)
 
 
-@command("release")
-def _cmd_release(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
+COMMANDS["reconcile"] = _cmd_reconcile
+
+
+def _cmd_adapter(args: argparse.Namespace) -> CommandResult:
+    """``kankan adapter check <instance>|<file> [--harness <harness>]`` (agents technical §2.4): a saved screen is
+    classified offline, without any binding (operations technical §1)."""
     from kankan import diag
-    if not args.force:
-        raise KankanError(Status.USAGE_ERROR, "release needs --force (it overrides the card's holder)")
-    return diag.release_force(_project(), args.card), "card released"
+    if is_saved_screen(args.target):
+        return diag.adapter_check(args.target, args.harness, _project_paths(), saved=True)
+    project = _user_project(args)
+    return diag.adapter_check(args.target, args.harness, project.paths, saved=False, project=project)
 
 
-_SEAT_FLAGS = {"attach": "start", "kill": "recover", "graceful": "remove", "yes": "remove"}
+COMMANDS["adapter"] = _cmd_adapter
 
 
-@command("seat")
-def _cmd_seat(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import diag, seats
-    for flag, action in _SEAT_FLAGS.items():
-        if getattr(args, flag) and args.action != action:
-            raise KankanError(Status.USAGE_ERROR, f"--{flag} applies only to `kankan seat {action}`")
-    seat = seats.validate_seat(args.seat)
-    project = _project()
-    if seat not in project.cfg.seats:
-        if args.action == "start":
-            raise KankanError(Status.USAGE_ERROR, messages.SEAT_START_UNKNOWN.format(seat=seat))
-        raise KankanError(Status.USAGE_ERROR, f"unknown seat {seat}")
-    from kankan import qapool
-    if qapool.is_member(seat) and args.action in ("start", "stop", "remove"):  # qapool T§29.9: kankan's own seats
-        raise KankanError(Status.USAGE_ERROR, messages.QA_MEMBER_SEAT.format(
-            seat=seat, action=args.action, router=seats.qa_seat_name(seats.seat_type(seat))))
-    if args.action == "start":
-        return _seat_start(project, seat, args.attach)
-    if args.action == "stop":
-        return _seat_stop(project, seat)
-    if args.action == "recover":
-        return diag.seat_recover(project, seat, args.kill), f"seat {seat} recovered"
-    from kankan import seatremove
-    pool_marked = False
-    if seats.is_qa(seat) and qapool.members(project.reload_config()):
-        _remove_pool_members(project, seat, args)
-        pool_marked = qapool.stopping(project.paths)
-    report = seatremove.remove(project, seat, graceful=args.graceful, confirm=_confirm(args, "kankan seat remove"),
-                               say=_say)
-    if pool_marked and (report.get("cancelled") or seat in project.reload_config().seats):
-        qapool.clear_for_start(project)  # the router stays: its pool is not left stopped
-    return report, seatremove.report_text(report, project.cfg)
+def _user_project(args: argparse.Namespace) -> Project:
+    found = getattr(args, "project", None)
+    return found if isinstance(found, Project) else Project.open(os.getcwd())
 
 
-def _remove_pool_members(project: Project, router: str, args: argparse.Namespace) -> None:
-    """``seat remove <type>-qa`` removes the pool's members first (qapool T§29.9): gracefully, each is marked and
-    finishes its answer; otherwise each is stopped at once and removed, completing the answer it was posting."""
-    from kankan import qapool, seatremove
-    members = qapool.members(project.reload_config())
-    if not members:
-        return
-    if args.graceful:
-        for name in members:
-            qapool.mark_closing(project, name)
-        return
-    if not _confirm(args, "kankan seat remove")(messages.QA_POOL_REMOVE_CONFIRM.format(router=router,
-                                                                                     members=", ".join(members))):
-        raise KankanError(Status.NEEDS_ACTION, messages.SEAT_REMOVE_CANCELLED.format(seat=router))
-    qapool.set_stopping(project, True)  # the router opens no member while they are removed
-    members = qapool.members(project.reload_config())  # listed again once marked
-    for name in members:
-        seatremove.stop_seat(project, name, kill_alive=True)
-        seatremove.complete(project, name)
+def _cmd_resolve(args: argparse.Namespace) -> CommandResult:
+    """``kankan resolve <shortLink> [--done]`` (workflow technical §13.2)."""
+    from kankan import integrate
+    data, text = integrate.resolve(_user_project(args), args.short, args.done)
+    if not args.done and not args.json and sys.stdout.isatty():
+        # workflow T§13.2: on a terminal, kankan attaches to the resolve session after the help
+        from kankan.tmux import Tmux
+        print(text, flush=True)
+        # the server the session was created on (``KANKAN_TMUX_SOCKET``); inside tmux the client switches to it
+        action = "switch-client" if os.environ.get("TMUX") else "attach-session"
+        os.execvp("tmux", Tmux()._base() + [action, "-t", str(data["tmux_session"])])
+    return data, text
 
 
-@command("purge-remote")
-def _cmd_purge_remote(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
-    from kankan import diag
-    data = diag.purge_remote(_project(), args.remote)
-    return data, f"deleted {len(data['deleted'])} ref(s) from {args.remote}"
+COMMANDS["resolve"] = _cmd_resolve
+
+
+def _cmd_merge_request(args: argparse.Namespace) -> CommandResult:
+    """``kankan merge-request`` (workflow technical §14)."""
+    from kankan import integrate
+    from kankan.cards import AdminActor
+    card = integrate.merge_request(_user_project(args), AdminActor(), args.source, args.into, args.remote, args.bottom)
+    return {"card": card.id, "short": card.short, "url": card.url, "list": card.list_id}, \
+        messages.MR_CREATED.format(short=card.short, url=card.url)
+
+
+COMMANDS["merge-request"] = _cmd_merge_request
+
+
+def _cmd_dispatcher(args: argparse.Namespace) -> CommandResult:
+    """``kankan dispatcher``: runs until stopped; its exit code is the process's (agents technical §6.1)."""
+    from kankan import dispatcher
+    raise SystemExit(dispatcher.main())
+
+
+def _cmd_supervisor(args: argparse.Namespace) -> CommandResult:
+    """``kankan supervisor --instance=<instance> | --dispatcher``: the first process of an instance's or the
+    dispatcher's tmux pane."""
+    from kankan import instances, supervisor
+    if bool(args.instance) == bool(args.dispatcher):
+        raise KankanError(Status.USAGE_ERROR, messages.SUPERVISOR_ONE_TARGET)
+    if args.instance:
+        instances.parse_name(args.instance)
+    raise SystemExit(supervisor.run(os.getcwd(), args.instance or None))
+
+
+def _cmd_launcher(args: argparse.Namespace) -> CommandResult:
+    """``kankan launcher --instance=<instance>``: runs until its instance stops; its exit code is the process's
+    (agents technical §5.1)."""
+    from kankan import launcher
+    raise SystemExit(launcher.main(args.instance))
+
+
+def _cmd_statusline(args: argparse.Namespace) -> CommandResult:
+    """``kankan statusline``: Claude Code's status line command (agents technical §5.7)."""
+    from kankan import statusline
+    try:
+        text = sys.stdin.read()
+    except Exception:  # noqa: BLE001 - the status line always exits 0
+        text = ""
+    raise SystemExit(statusline.main(text, os.getcwd()))
+
+
+# ---------------------------------------------------------------------- agent commands (skills technical §5)
+
+AGENT_COMMANDS = frozenset({"task", "note", "ask", "fail", "block", "yield", "question", "done", "changes", "answer",
+                            "handoff", "make-task", "teamreview", "sync", "verify", "integrate", "tests-failed"})
+
+
+def _project_of(args: argparse.Namespace) -> Project | None:
+    """The project the version check opened (operations technical §1), reused by the command."""
+    found = getattr(args, "project", None)
+    return found if isinstance(found, Project) else None
+
+
+def _agent(name: str, args: argparse.Namespace, *key_args: Any) -> Any:
+    from kankan import agentcmds
+    key = agentcmds.command_key(name, *key_args)
+    return agentcmds.context(name, project=_project_of(args), key=key), key
+
+
+def _cmd_task(args: argparse.Namespace) -> CommandResult:
+    from kankan import agentcmds
+    ctx, _ = _agent("task", args)
+    data = agentcmds.task(ctx)
+    return data, agentcmds.task_text(data)
+
+
+def _cmd_note(args: argparse.Namespace) -> CommandResult:
+    from kankan import agentcmds
+    ctx, _ = _agent("note", args)
+    return agentcmds.note(ctx, args.text), "note added"
+
+
+def _cmd_ask(args: argparse.Namespace) -> CommandResult:
+    from kankan import agentcmds
+    ctx, _ = _agent("ask", args)
+    return agentcmds.ask(ctx, args.question), "question posted; wait for the answer"
+
+
+def _cmd_fail(args: argparse.Namespace) -> CommandResult:
+    from kankan import agentcmds
+    ctx, _ = _agent("fail", args)
+    return agentcmds.fail(ctx, args.reason), "problem reported; wait for the user"
+
+
+def _cmd_block(args: argparse.Namespace) -> CommandResult:
+    from kankan import blocks
+    ctx, key = _agent("block", args, args.reason)
+    return blocks.block(ctx, args.reason, key), "card blocked"
+
+
+def _cmd_yield(args: argparse.Namespace) -> CommandResult:
+    from kankan import agentcmds
+    ctx, key = _agent("yield", args)
+    return agentcmds.yield_(ctx, key), "card given back"
+
+
+def _cmd_question(args: argparse.Namespace) -> CommandResult:
+    from kankan import agentcmds
+    ctx, key = _agent("question", args)
+    return agentcmds.question(ctx, key), "card classified as a question"
+
+
+def _cmd_done(args: argparse.Namespace) -> CommandResult:
+    from kankan import agentcmds
+    name = agentcmds.done_form(args.spec, args.technical, args.plan, args.skip_review)
+    try:
+        ctx, key = _agent(name, args, args.spec, args.technical, args.plan, args.skip_review)
+    except KankanError as err:
+        if err.status != Status.NOT_OWNER or name != "done":
+            raise
+        from kankan import integrate  # workflow T§10.4: a card convergence already closed
+        data = integrate.done_after_convergence(_project_of(args), err)
+        return data, "done (done)"
+    data = agentcmds.done(ctx, spec=args.spec, technical=args.technical, plan=args.plan,
+                          skip_review=args.skip_review, key=key)
+    return data, f"done ({data.get('signal') or data.get('stage') or data.get('step')})"
+
+
+def _cmd_changes(args: argparse.Namespace) -> CommandResult:
+    from kankan import agentcmds
+    ctx, key = _agent("changes", args, args.file)
+    data = agentcmds.changes(ctx, args.file, key)
+    return data, f"{data['report']} attached"
+
+
+def _cmd_teamreview(args: argparse.Namespace) -> CommandResult:
+    from kankan import teamreview
+    ctx, _ = _agent("teamreview", args)
+    review = teamreview.prepare(ctx, args.file)
+    return asdict(review), review.text()
+
+
+def _posted_text(args: argparse.Namespace) -> str:
+    """The text of ``answer`` or ``handoff``: the argument or the file (``--file``), not both."""
+    if (args.text is None) == (args.file is None):
+        raise KankanError(Status.USAGE_ERROR, messages.QA_TEXT_ARGS)
+    if args.file is None:
+        return str(args.text)
+    try:
+        return Path(args.file).expanduser().read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as err:
+        reason = err.strerror if isinstance(err, OSError) and err.strerror else type(err).__name__
+        raise KankanError(Status.USAGE_ERROR, messages.QA_TEXT_FILE.format(path=args.file, reason=reason)) from err
+
+
+def _cmd_answer(args: argparse.Namespace) -> CommandResult:
+    from kankan import agentcmds
+    text = _posted_text(args)
+    ctx, _ = _agent("answer", args)
+    return agentcmds.answer(ctx, args.turn, text), "answer posted; wait for the user"
+
+
+def _cmd_handoff(args: argparse.Namespace) -> CommandResult:
+    from kankan import agentcmds
+    text = _posted_text(args)
+    ctx, _ = _agent("handoff", args)
+    return agentcmds.handoff(ctx, args.turn, text), "card handed over as a task"
+
+
+def _cmd_make_task(args: argparse.Namespace) -> CommandResult:
+    from kankan import agentcmds
+    ctx, _ = _agent("make-task", args)
+    data = agentcmds.make_task(ctx, args.turn)
+    return data, f"the card is now a task on branch {data['branch']}: produce the file, commit it, then `kankan done`"
+
+
+def _cmd_sync(args: argparse.Namespace) -> CommandResult:
+    from kankan import integrate
+    ctx, _ = _agent("sync", args)
+    data = integrate.sync(ctx)
+    return data, f"merged `{data['integration_branch']}` into {data['branch']}"
+
+
+def _cmd_verify(args: argparse.Namespace) -> CommandResult:
+    from kankan import integrate
+    ctx, _ = _agent("verify", args)
+    data = integrate.verify(ctx, args.tested)
+    return data, "verification skipped" if data.get("skipped") else "tests passed"
+
+
+def _cmd_integrate(args: argparse.Namespace) -> CommandResult:
+    from kankan import integrate
+    ctx, _ = _agent("integrate", args)
+    data = integrate.integrate(ctx, args.tested)
+    return data, f"integrated as {data['merge']}: now run `kankan done`"
+
+
+def _cmd_tests_failed(args: argparse.Namespace) -> CommandResult:
+    from kankan import integrate
+    ctx, key = _agent("tests-failed", args, args.file)
+    data = integrate.tests_failed(ctx, args.file, key)
+    return data, f"card returned ({data['stage']}); stop here"
+
+
+for _name, _handler in (("task", _cmd_task), ("note", _cmd_note), ("ask", _cmd_ask), ("fail", _cmd_fail),
+                        ("block", _cmd_block), ("yield", _cmd_yield), ("question", _cmd_question),
+                        ("done", _cmd_done), ("changes", _cmd_changes), ("answer", _cmd_answer),
+                        ("handoff", _cmd_handoff), ("make-task", _cmd_make_task), ("teamreview", _cmd_teamreview),
+                        ("sync", _cmd_sync),
+                        ("verify", _cmd_verify), ("integrate", _cmd_integrate), ("tests-failed", _cmd_tests_failed)):
+    COMMANDS[_name] = _handler
+
+COMMANDS["dispatcher"] = _cmd_dispatcher
+COMMANDS["launcher"] = _cmd_launcher
+COMMANDS["statusline"] = _cmd_statusline
+COMMANDS["supervisor"] = _cmd_supervisor
+
+
+def _log_internal(err: BaseException) -> None:
+    try:
+        from kankan.config import Paths
+        auditlog.append(Paths.discover(os.getcwd()), "internal_error", error=repr(err),
+                        traceback=traceback.format_exc())
+    except Exception:
+        pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run ``kankan <argv>``: the exit code of the command, its text or JSON envelope printed."""
+    argv = sys.argv[1:] if argv is None else argv
+    command = None
+    as_json = "--json" in argv
+    try:
+        removed = removed_form(argv)
+        if removed is not None:
+            raise KankanError(Status.USAGE_ERROR, removed)
+        parser = build_parser()
+        try:
+            args = parser.parse_args(argv)
+        except KankanError as err:
+            if "destroy" in argv and err.status == Status.USAGE_ERROR:
+                # argparse would echo the arguments, and an unquoted --confirm phrase holds the board name
+                raise KankanError(Status.USAGE_ERROR, messages.DESTROY_USAGE) from None
+            raise
+        if args.command is None:
+            if not as_json:
+                parser.print_help()
+                return Status.USAGE_ERROR.exit_code
+            raise KankanError(Status.USAGE_ERROR, messages.V2_NO_COMMAND)
+        command = args.command
+        handler = COMMANDS.get(command)
+        if handler is None:
+            raise KankanError(Status.USAGE_ERROR, messages.V2_NOT_IMPLEMENTED.format(command=args.command))
+        if args.command in AGENT_COMMANDS:  # skills technical §5.1: the code identity is checked first
+            from kankan import agentcmds
+            agentcmds.check_code_first()
+        if not is_exempt(args):
+            args.project = check_board_version()
+        result = handler(args)
+        data, message = result if isinstance(result, tuple) else (result, "")
+        out = envelope(data, message)
+        code = 0
+    except KankanError as err:
+        out = envelope(err)
+        code = err.status.exit_code
+    except Exception as err:
+        if command != "destroy":
+            _log_internal(err)
+        out = envelope(KankanError(Status.INTERNAL_ERROR, f"internal error: {type(err).__name__}: {err}"))
+        code = Status.INTERNAL_ERROR.exit_code
+    if as_json:
+        print(json.dumps(out, indent=None, default=str))
+    elif out["ok"]:
+        print(out["message"] or json.dumps(out["data"], default=str))
+    else:
+        print(f"{out['status']}: {out['message']}", file=sys.stderr)
+    return code

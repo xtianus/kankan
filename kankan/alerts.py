@@ -1,7 +1,9 @@
-"""Alerts: problems of kankan's agents that belong to no card, posted on the `Alerts` card (alerts F§30, T§30).
+"""Alerts A1–A8: problems of kankan's agents that belong to no card, posted on the `Alerts` card of the `kankan` list
+(agents functional §10, technical §10), the version 0.2 copy of ``kankan.alerts``: an alert names an instance (or
+the dispatcher) instead of a seat, and the interval is the ``alert_min_interval_minutes`` setting.
 
-``post`` is called on failure paths (the launcher, the supervisor, the agent commands' code check, ``kankan up``
-without a terminal) and never raises: an alert never changes what kankan does. It takes the alerts lock, a leaf
+``post`` is called on failure paths (the launchers and the dispatcher, the supervisor, the agent commands' code
+check, ``kankan up`` without a terminal) and never raises: an alert never changes what kankan does. It takes the alerts lock, a leaf
 lock, and bounds its Trello requests with ``TrelloClient.deadline``, so a failure path is delayed by at most
 ``TIMEOUT`` seconds.
 """
@@ -17,11 +19,12 @@ import socket
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, TypeGuard
 
-from kankan import __version__, clock, messages
+from kankan import __version__, clock
 from kankan.boardreader import LIVE
 from kankan.config import Paths, atomic_write_json, file_lock, open_nofollow
 from kankan.errors import KankanError
 from kankan.trello import Card, Comment, marker
+from kankan import messages
 
 if TYPE_CHECKING:
     from kankan.project import Project
@@ -49,7 +52,7 @@ def _lock(paths: Paths) -> Any:
 
 
 def _load(paths: Paths) -> Dict[str, Any]:
-    """The record (T§30.2 step 3), read without following a symbolic link; anything unreadable starts afresh."""
+    """The record (agents T§10), read without following a symbolic link; anything unreadable starts afresh."""
     try:
         fd = open_nofollow(_record_path(paths), os.O_RDONLY)
     except FileNotFoundError:
@@ -91,23 +94,25 @@ def _parse(value: Any) -> Optional[datetime]:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def key(kind: str, seat: Optional[str], text: str) -> str:
-    """The same alert: same kind, seat and problem text (never the counter, host, version or mention)."""
-    return hashlib.sha1(f"{kind}\0{seat or ''}\0{text}".encode()).hexdigest()[:16]
+def key(kind: str, instance: Optional[str], text: str) -> str:
+    """The same alert: same kind, instance and problem text (never the counter, host, version or mention)."""
+    return hashlib.sha1(f"{kind}\0{instance or ''}\0{text}".encode()).hexdigest()[:16]
 
 
-def post(project: Project, kind: str, text: str, *, seat: Optional[str] = None) -> bool:
-    """Post alert ``kind`` with the problem ``text`` (T§30.2); True when a comment was posted. Never raises."""
+def post(project: Project, kind: str, text: str, *, instance: Optional[str] = None) -> bool:
+    """Post alert ``kind`` with the problem ``text`` for ``instance`` (an instance name, ``dispatcher`` or None);
+    True when a comment was posted. Never raises."""
     try:
-        return _post(project, kind, text, seat)
+        return _post(project, kind, text, instance)
     except Exception as err:  # noqa: BLE001 - an alert never changes the caller's outcome
         with contextlib.suppress(Exception):
-            project.log("alert_unposted", kind=kind, seat=seat, reason="error", error=f"{type(err).__name__}: {err}")
+            project.log("alert_unposted", kind=kind, instance=instance, reason="error", error=f"{type(err).__name__}: {err}")
         return False
 
 
-def reset(paths: Paths) -> None:
-    """Let the next occurrence of every alert post at once (``up``, ``start``, ``agent``), keeping the counters."""
+def reset(project: Project) -> None:
+    """Let the next occurrence of every alert post at once (``up``, ``start``, ``stop``), keeping the counters."""
+    paths = project.paths
     try:
         with _lock(paths):
             data = _load(paths)
@@ -116,29 +121,28 @@ def reset(paths: Paths) -> None:
             data["people"] = None
             _save(paths, data)
     except Exception as err:  # noqa: BLE001 - a reset never stops a start
-        from kankan import auditlog
         with contextlib.suppress(Exception):
-            auditlog.append(paths, "alert_reset_failed", error=f"{type(err).__name__}: {err}")
+            project.log("alert_reset_failed", error=f"{type(err).__name__}: {err}")
 
 
-def _post(project: Project, kind: str, text: str, seat: Optional[str]) -> bool:
+def _post(project: Project, kind: str, text: str, instance: Optional[str]) -> bool:
     if kind not in KINDS:
         raise ValueError(f"unknown alert kind {kind!r}")
     end = clock.monotonic() + TIMEOUT
-    seat = None if kind == "up_failed" else seat
+    instance = None if kind == "up_failed" else instance
     text = project.trello.redact(text).strip()[:TEXT_LIMIT]
-    ident = key(kind, seat, text)
+    ident = key(kind, instance, text)
     stack = contextlib.ExitStack()
     try:
         stack.enter_context(_lock(project.paths))
     except KankanError as err:
-        project.log("alert_unposted", kind=kind, seat=seat, reason="busy", error=err.message)
+        project.log("alert_unposted", kind=kind, instance=instance, reason="busy", error=err.message)
         return False
     with stack:
-        return _locked(project, kind, text, seat, ident, end)
+        return _locked(project, kind, text, instance, ident, end)
 
 
-def _locked(project: Project, kind: str, text: str, seat: Optional[str], ident: str, end: float) -> bool:
+def _locked(project: Project, kind: str, text: str, instance: Optional[str], ident: str, end: float) -> bool:
     paths = project.paths
     data = _load(paths)
     now = clock.now()
@@ -151,26 +155,26 @@ def _locked(project: Project, kind: str, text: str, seat: Optional[str], ident: 
     pending = entry.get("pending")
     entry["pending"] = pending if isinstance(pending, int) and not isinstance(pending, bool) and pending >= 0 else 0
     at = _parse(entry.get("at"))
-    interval = project.cfg.alert_min_interval_minutes * 60
+    interval = project.settings.get("alert_min_interval_minutes") * 60
     if at is not None and interval and (now - at).total_seconds() < interval:
         entry["pending"] += 1
         _save(paths, data)
-        project.log("alert_suppressed", kind=kind, seat=seat, pending=entry["pending"])
+        project.log("alert_suppressed", kind=kind, instance=instance, pending=entry["pending"])
         return False
     entry["at"] = _iso(now)  # the limit applies to attempts: an unreachable Trello is not retried every few seconds
     _save(paths, data)
     try:
         with project.trello.deadline(end):
-            card_id, repeat = _publish(project, data, kind, text, seat, ident, entry, now)
+            card_id, repeat = _publish(project, data, kind, text, instance, ident, entry, now)
     except (KankanError, OSError, _Unposted) as err:
         entry["pending"] += 1  # not shown: the next posted comment counts it
         _save(paths, data)
         reason = "no_list" if isinstance(err, _Unposted) else (
             err.status.value if isinstance(err, KankanError) else "os_error")
         error = err.message if isinstance(err, KankanError) else str(err)
-        project.log("alert_unposted", kind=kind, seat=seat, reason=reason, error=error)
+        project.log("alert_unposted", kind=kind, instance=instance, reason=reason, error=error)
         return False
-    project.log("alert_posted", kind=kind, seat=seat, card=card_id, repeat=repeat)
+    project.log("alert_posted", kind=kind, instance=instance, card=card_id, repeat=repeat)
     return True
 
 
@@ -195,7 +199,7 @@ def _people(project: Project, data: Dict[str, Any], now: datetime, refresh: bool
 def _find_card(project: Project, data: Dict[str, Any], me: str, now: datetime
                ) -> Tuple[str, List[str], bool, List[Comment]]:
     """Step 4: (card ID, its members other than kankan, created now, its comments oldest first)."""
-    list_id = project.cfg.settings_list
+    list_id = project.cfg.lists.get("kankan")
     if not list_id:
         raise _Unposted("no kankan list configured")
 
@@ -269,7 +273,7 @@ def _mention(project: Project, data: Dict[str, Any], card_id: str, members: List
                     if kind == "admin" and member_id != me and username)
 
 
-def _publish(project: Project, data: Dict[str, Any], kind: str, text: str, seat: Optional[str], ident: str,
+def _publish(project: Project, data: Dict[str, Any], kind: str, text: str, instance: Optional[str], ident: str,
              entry: Dict[str, Any], now: datetime) -> Tuple[str, int]:
     from kankan import notify
     me = notify.kankan_member_id(project)
@@ -283,11 +287,11 @@ def _publish(project: Project, data: Dict[str, Any], kind: str, text: str, seat:
         count, since = _counter(previous)
         repeat = count + 1 + entry["pending"]
     mention = _mention(project, data, card_id, members, created, me, now, first=previous is None)
-    title = messages.ALERT_TITLES[kind] + (messages.ALERT_SEAT.format(seat=seat) if seat else "")
+    title = messages.ALERT_TITLES[kind] + (messages.ALERT_INSTANCE.format(instance=instance) if instance else "")
     first_line = messages.ALERT_FIRST_LINE.format(title=title)
     if repeat:
         first_line += messages.ALERT_REPEAT.format(count=repeat, since=since)
-    parts = [first_line, text, messages.ALERT_ACTIONS[kind].format(seat=seat or ""),
+    parts = [first_line, text, messages.ALERT_ACTIONS[kind].format(subject=subject(instance)),
              messages.ALERT_FOOTER.format(host=socket.gethostname(), version=__version__)]
     if mention:
         parts.append(mention)
@@ -310,6 +314,13 @@ def _publish(project: Project, data: Dict[str, Any], kind: str, text: str, seat:
         except KankanError as err:
             project.log("alert_prune_failed", card=card_id, comment=comment.id, error=err.message)
     return card_id, repeat
+
+
+def subject(instance: Optional[str]) -> str:
+    """What an alert's action text names: the instance, the dispatcher, or the project's agents."""
+    if instance == "dispatcher":
+        return messages.ALERT_SUBJECT_DISPATCHER
+    return messages.ALERT_SUBJECT_INSTANCE.format(instance=instance) if instance else messages.ALERT_SUBJECT_NONE
 
 
 def problem_of(err: BaseException) -> str:

@@ -1,5 +1,13 @@
-"""Q&A seat policy (questions spec T§22.2–T§22.6): the Q&A record, the conversation directories and their lock, the
-candidates and what is new, eligibility, claim, take-over, turns and the end of a conversation."""
+"""Question cards in implementation instances (workflow technical §11), the version 0.2 copy of ``kankan.qa``: the
+conversation of a question card (its directory ``<gcd>/kankan/conversations/<conversation>/`` with ``turn.json``,
+``pending.json`` and ``lock``), the checkout, the inputs and what is new, and the turns. Changed from ``kankan.qa``:
+conversations run in implementation instances on the card record's ``conversation``; the Q&A record, the claim and the
+Q&A pool are gone.
+
+Lock order (workflow T§3.4): the conversation lock (``lock``) before the project lock, before the instance-state
+lock. A deletion of a conversation directory only tries the conversation lock (``discard_conversation``), so it may
+run under the project lock; an operation holding the conversation lock deletes the directory on release when no
+record names the conversation any more (``card_conversation_lock``)."""
 
 from __future__ import annotations
 
@@ -7,78 +15,48 @@ import contextlib
 import fcntl
 import os
 import re
+import secrets
 import shutil
 import threading
 import time
-import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, Iterator, List, Optional, Set, Tuple, TypeGuard, cast
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple, TypeGuard, cast
 
-from kankan.boardreader import LIVE, Freshness
-from kankan import attachments, auditlog, clock, deps, faults, gitutil, messages, notify, worktrees
-from kankan.cards import CardMeta, Phase, no_description, parse_refs
-from kankan.config import Paths, atomic_write_json, project_lock, read_json
+from kankan import auditlog, clock, faults, gitutil
+from kankan.boardreader import LIVE, Freshness, max_age
+from kankan.config import Paths, atomic_write_json, read_json
 from kankan.errors import KankanError, Status
-from kankan.refstore import CARD_PREFIX, Create, Delete, Op, RefValue, Update, Verify, card_ref, seat_ref
-from kankan.seatstate import load_state, update_state
-from kankan.trello import MARKER_PREFIX, Card, Comment, Snapshot
+from kankan.refstore import card_ref
+from kankan.trello import MARKER_PREFIX, Card, Comment
+from kankan import deps, instancestate, messages, notify, worktrees
+from kankan.cards import Record
+from kankan.screenwatch import KEYS_LINE
 
 if TYPE_CHECKING:
-    from kankan.adapters import ModelEffort
-    from kankan.seats import Lease
-    from kankan.seatstate import SeatState
-    from kankan.config import Config
+    from kankan.instances import Lease
+    from kankan.launcher import Launcher
     from kankan.project import Project
 
-# A conversation ID is lowercase hex (e.g. ``uuid.uuid4().hex[:16]``): it names a directory and is part of
-# the comment markers ``kankan:qa-<conversation>-<turn>-<i>``, so it never contains a separator.
+# A conversation ID is lowercase hex (16 characters, ``new_conversation``): it names a directory and is part of the
+# comment markers ``kankan:qa-<conversation>-<turn>-<i>``, so it never contains a separator.
 _CONVERSATION = re.compile(r"^[0-9a-f]{8,64}$")
+CONVERSATIONS_DIR = "conversations"
 
 
-# ---------------------------------------------------------------------- Q&A record (T§22.2)
-
-def _record_path(paths: Paths) -> Path:
-    return paths.kankan_dir / "qa.json"
-
-
-def recorded(paths: Paths) -> Set[str]:
-    """IDs of the cards that have been Q&A cards and were not claimed for implementation since."""
-    data = read_json(_record_path(paths), None) or {}
-    return set(data.get("cards", []))
-
-
-def _write(paths: Paths, cards: Set[str]) -> None:
-    atomic_write_json(_record_path(paths), {"cards": sorted(cards)})
-
-
-def record_add(paths: Paths, card_id: str) -> None:
-    """Add ``card_id`` to ``qa.json``. The caller holds the project lock."""
-    cards = recorded(paths)
-    if card_id not in cards:
-        _write(paths, cards | {card_id})
-
-
-def record_remove(paths: Paths, card_id: str) -> None:
-    """Remove ``card_id`` from ``qa.json`` (nothing when absent). The caller holds the project lock."""
-    cards = recorded(paths)
-    if card_id in cards:
-        _write(paths, cards - {card_id})
-
-
-# ---------------------------------------------------------------------- conversation directories (T§22.5)
+# ---------------------------------------------------------------------- conversation directories (workflow T§11.3)
 
 def valid_conversation(conversation: Any) -> TypeGuard[str]:
     return isinstance(conversation, str) and _CONVERSATION.fullmatch(conversation) is not None
 
 
 def _root(paths: Paths) -> Path:
-    return paths.kankan_dir / "qa"
+    return paths.kankan_dir / CONVERSATIONS_DIR
 
 
 def conversation_dir(paths: Paths, conversation: str) -> Path:
-    """``<gcd>/kankan/qa/<conversation>``: ``op.lock``, ``turn.json`` and ``pending.json``."""
+    """``<gcd>/kankan/conversations/<conversation>``: ``lock``, ``turn.json`` and ``pending.json``."""
     if not valid_conversation(conversation):
         raise KankanError(Status.INTERNAL_ERROR, messages.QA_INVALID_CONVERSATION.format(conversation=conversation))
     return _root(paths) / conversation
@@ -91,21 +69,20 @@ class LockBusy(KankanError):
         super().__init__(Status.INTERNAL_ERROR, messages.QA_LOCK_TIMEOUT.format(path=path))
 
 
-CONVERSATION_LOCK_TIMEOUT = 60  # seconds a turn start or an end waits for a conversation operation
-_HELD: Dict[Tuple[str, int], int] = {}  # (op.lock path, thread ident) -> depth: reentrant within a thread
+CONVERSATION_LOCK_TIMEOUT = 60  # seconds a command, a turn start or an end waits for a conversation operation
+_HELD: Dict[Tuple[str, int], int] = {}  # (lock path, thread ident) -> depth: reentrant within a thread
 _HELD_GUARD = threading.Lock()
 
 
 @contextlib.contextmanager
 def conversation_lock(paths: Paths, conversation: str, timeout: float) -> Iterator[None]:
-    """The conversation lock (``op.lock``), taken before the project lock; raises ``KankanError`` when not
-    taken within ``timeout`` (``LockBusy``). Reentrant within a thread.
+    """The conversation lock (``lock``), taken before the project lock; raises ``LockBusy`` when not taken within
+    ``timeout``. Reentrant within a thread.
 
-    ``discard_conversation`` deletes ``op.lock`` with the directory, so a waiter may obtain the flock of a
-    deleted file while another process holds the flock of a re-created one: after every flock the open file
-    must still be the one at the path, else the waiter starts again on the current file (re-creating it).
-    """
-    path = conversation_dir(paths, conversation) / "op.lock"
+    ``discard_conversation`` deletes ``lock`` with the directory, so a waiter may obtain the flock of a deleted file
+    while another process holds the flock of a re-created one: after every flock the open file must still be the one
+    at the path, else the waiter starts again on the current file (re-creating it)."""
+    path = conversation_dir(paths, conversation) / "lock"
     key = (str(path), threading.get_ident())
     with _HELD_GUARD:
         reentered = key in _HELD
@@ -166,7 +143,7 @@ def _flock_current(path: Path, deadline: float) -> int:
 
 
 def conversations(paths: Paths) -> List[str]:
-    """The names of the directories under ``<gcd>/kankan/qa`` (none when it is missing)."""
+    """The names of the directories under ``<gcd>/kankan/conversations`` (none when it is missing)."""
     try:
         return sorted(name for name in os.listdir(_root(paths)) if (_root(paths) / name).is_dir())
     except FileNotFoundError:
@@ -174,13 +151,10 @@ def conversations(paths: Paths) -> List[str]:
 
 
 def discard_conversation(paths: Paths, conversation: str) -> bool:
-    """Delete a conversation directory without waiting: True when it is gone, False (and a log entry) when
-    the ID is invalid, the conversation lock is busy, or the deletion fails.
-
-    Callers may hold the project lock: the conversation lock is only tried (timeout 0), so the lock order
-    (conversation lock, then project lock) is never waited on in reverse. The lock file is deleted with the
-    directory: the conversation is over, and a later writer recreates what it needs.
-    """
+    """Delete a conversation directory without waiting: True when it is gone, False (and a log entry) when the ID is
+    invalid, the conversation lock is busy, or the deletion fails. Callers may hold the project lock: the conversation
+    lock is only tried (timeout 0), so the lock order is never waited on in reverse; a command holding it deletes the
+    directory itself on release (``card_conversation_lock``)."""
     if not valid_conversation(conversation):
         auditlog.append(paths, "qa_discard_invalid", conversation=str(conversation))
         return False
@@ -199,22 +173,45 @@ def discard_conversation(paths: Paths, conversation: str) -> bool:
 
 
 def read_turn(paths: Paths, conversation: str) -> Optional[dict[str, Any]]:
-    """The current turn of a conversation (``turn.json``), or None before the first turn."""
+    """The conversation's turn file (``turn.json``): ``token``, the turn's ``inputs`` (comment and attachment IDs with
+    their dates), the first turn's ``context``, ``covered`` once an answer completed, the checkout's ``integration``
+    commit and ``reflog`` length, the ``completed`` operations of the turn; None before the first turn."""
     return cast("dict[str, Any] | None", read_json(conversation_dir(paths, conversation) / "turn.json", None))
 
 
-def new_conversation() -> str:
-    return uuid.uuid4().hex[:16]
+def write_turn(paths: Paths, conversation: str, data: dict[str, Any]) -> None:
+    atomic_write_json(conversation_dir(paths, conversation) / "turn.json", data)
 
 
-# ---------------------------------------------------------------------- candidates and what is new (T§22.5)
+def new_conversation(project: Project, record: Record) -> str:
+    """A new conversation ID (16 hex characters) for the activation of a question card (workflow T§11.1); the directory
+    of the conversation an earlier holding left in the record is discarded (only tried: the caller may hold the
+    project lock)."""
+    if record.conversation:
+        discard_conversation(project.paths, record.conversation)
+    return secrets.token_hex(8)
+
+
+def checkout(project: Project, instance: str, record: Record, branch: Optional[str] = None) -> str:
+    """The question card's checkout (workflow T§11.2): the instance's worktree reset to a detached ``HEAD`` at the tip
+    of the card's integration branch (``branch``, created or reopened by the caller for a labelled card; else the
+    record's, else the default), its changes and untracked and ignored files discarded. Returns the commit."""
+    base = branch or record.integration_branch or project.cfg.integration_branch
+    tip = gitutil.rev(project.paths.repo, f"refs/heads/{base}")
+    if tip is None:
+        raise KankanError(Status.NEEDS_RECONCILIATION, messages.INTEGRATION_BRANCH_MISSING.format(branch=base))
+    commit, _ = worktrees.reset_detached(project.paths.worktree_root / instance, tip)
+    return commit
+
+
+# ---------------------------------------------------------------------- inputs and what is new (workflow T§11.3)
 
 @dataclass
 class Inputs:
     """IDs of comments and attachments: what a turn delivers, or the context of a first turn. ``dates`` gives the
     Trello date of comments by ID (those named here and the covered comment they are compared with), so comments are
-    ordered by date, never by ID (Trello IDs within one second are not in creation order); it is saved with the
-    turn, so ``coverage`` needs no Trello read. Files of earlier versions have no dates: the ID order is used then."""
+    ordered by date, never by ID (Trello IDs within one second are not in creation order); it is saved with the turn,
+    so ``coverage`` needs no Trello read."""
     comments: List[str] = field(default_factory=list)
     attachments: List[str] = field(default_factory=list)
     dates: Dict[str, str] = field(default_factory=dict, compare=False)
@@ -232,11 +229,24 @@ class Inputs:
         return cls(list(data.get("comments") or []), list(data.get("attachments") or []),
                    dict(dates) if isinstance(dates, dict) else {})
 
+    def __bool__(self) -> bool:
+        return bool(self.comments or self.attachments)
 
-# the marker of an answer or handoff chunk: ``kankan:qa-<conversation>-<turn>-<i>`` or ``kankan:qh-…``;
-# groups: kind (``qa``/``qh``), conversation, turn, chunk index
-CHUNK_PREFIX = re.compile(r"^([0-9]+)/([0-9]+)\n\n")  # "k/n" before each part of a split answer (T§22.6)
+
+CHUNK_PREFIX = re.compile(r"^([0-9]+)/([0-9]+)\n\n")  # "k/n" before each part of a split answer (workflow T§11.4)
+# the marker of an answer or handoff part: ``kankan:qa-<conversation>-<turn>-<i>`` or ``kankan:qh-…``; groups: kind
+# (``qa``/``qh``), conversation, turn, part index
 QA_MARKER = re.compile("`" + re.escape(MARKER_PREFIX) + r"(q[ah])-([0-9a-f]{8,64})-([0-9a-f]+)-([0-9]+)`")
+_FLOOR = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _when(value: str) -> Optional[datetime]:
+    """A Trello date (``2026-11-17T10:00:00.000Z``) as an aware datetime, None when unreadable."""
+    try:
+        result = datetime.fromisoformat((value or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return result if result.tzinfo is not None else result.replace(tzinfo=timezone.utc)
 
 
 def by_date(comment: Comment) -> Tuple[datetime, int, str]:
@@ -244,38 +254,27 @@ def by_date(comment: Comment) -> Tuple[datetime, int, str]:
     return (_when(comment.date) or _FLOOR, len(comment.id), comment.id)
 
 
-def input_comments(comments: List[Comment], members: Set[str]) -> List[Comment]:
-    """The comments that can reach the agent, by date: by ``members`` (``notify.input_members``), without any kankan
-    marker."""
-    marker = f"`{MARKER_PREFIX}"
-    return [c for c in sorted(comments, key=by_date) if c.member_id in members and marker not in c.text]
-
-
-def input_attachments(items: list[Any], members: Set[str]) -> list[Any]:
-    """The card attachments that can reach the agent: by ``members``, without dependency attachments."""
-    return [a for a in items if a.member_id in members and not deps.attachment_short(a.url)]
-
-
 def candidates(project: Project, card: Card, comments: List[Comment], fresh: Optional[Freshness] = None) -> Inputs:
-    """The items that can reach the agent: comments and attachments by board members other than kankan's
-    account (``notify.input_members``), without comments carrying any kankan marker and without dependency
-    attachments (``task`` does not list them). ``card`` comes from ``board.card`` (``attachment_items``). Comments
-    come by date, with the dates of every comment given (a covered comment may be no candidate any more)."""
+    """The items that can reach the agent: comments and attachments by board members other than kankan's account
+    (``notify.input_members``), without comments carrying any kankan marker and without dependency attachments.
+    Comments come by date, with the dates of every comment given (a covered comment may be no candidate any more)."""
     members = notify.input_members(project, fresh)
-    return Inputs([c.id for c in input_comments(comments, members)],
-                  [a.id for a in input_attachments(card.attachment_items, members)],
+    marker = f"`{MARKER_PREFIX}"
+    found = [c for c in sorted(comments, key=by_date) if c.member_id in members and marker not in c.text
+             and not KEYS_LINE.match(c.text.strip().split("\n", 1)[0])]  # agents T§5.9: a `keys:` comment is no turn
+    return Inputs([c.id for c in found],
+                  [a.id for a in card.attachment_items if a.member_id in members and not deps.attachment_short(a.url)],
                   {c.id: c.date for c in comments if c.date})
 
 
 def _dated(comment_ids: List[str], dates: Optional[Dict[str, str]]) -> bool:
-    """Every one of ``comment_ids`` has a readable date: they are compared by date, otherwise by ID."""
     return dates is not None and bool(dates) and all(_when(dates.get(c) or "") is not None for c in comment_ids)
 
 
 def _order(comment_id: str, dates: Optional[Dict[str, str]], dated: bool) -> Tuple[Any, ...]:
-    if dated and dates is not None:  # dated implies dates
+    if dated and dates is not None:
         return (_when(dates[comment_id]), len(comment_id), comment_id)
-    return (len(comment_id), comment_id)  # files of earlier versions: Trello action IDs grow with time
+    return (len(comment_id), comment_id)  # Trello action IDs grow with time
 
 
 def _comment_covered(comment_id: str, covered_comment: Optional[str], dates: Optional[Dict[str, str]] = None) -> bool:
@@ -296,19 +295,8 @@ def uncovered(cands: Inputs, covered: Optional[dict[str, Any]]) -> Inputs:
                   {c: cands.dates[c] for c in named if c in cands.dates})
 
 
-def to_deliver(cands: Inputs, covered: Optional[dict[str, Any]], delivered: Inputs) -> Optional[Inputs]:
-    """None when every candidate is covered by the ref's ``covered`` or was delivered in this launcher run;
-    otherwise every uncovered candidate, so the inputs of a failed turn come again with the follow-up."""
-    pending = uncovered(cands, covered)
-    if any(c not in delivered.comments for c in pending.comments) or \
-            any(a not in delivered.attachments for a in pending.attachments):
-        return pending
-    return None
-
-
 def newest(comment_ids: List[str], dates: Optional[Dict[str, str]] = None) -> Optional[str]:
-    """The newest of ``comment_ids`` by the Trello dates in ``dates`` (by ID when a date is missing), None when
-    empty."""
+    """The newest of ``comment_ids`` by the Trello dates in ``dates`` (by ID when a date is missing)."""
     if not comment_ids:
         return None
     dated = _dated(comment_ids, dates)
@@ -327,50 +315,29 @@ def coverage(previous: Optional[dict[str, Any]], inputs: Inputs, context: Option
     return {"comment": newest(comments, {**context.dates, **inputs.dates}), "attachments": sorted(seen)}
 
 
-def effective_covered(ref_covered: Optional[dict[str, Any]], turn: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    """What ``to_deliver`` treats as covered: the ref's ``covered`` once an answer completed; before that the
-    first turn's context saved in ``turn.json`` (the old thread of a re-taken card), else None."""
-    if ref_covered:
-        return ref_covered
-    if turn and turn.get("context") is not None:
+def effective_covered(turn: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """What is covered: the turn file's ``covered`` once an answer completed; before that the first turn's context
+    (the thread an earlier conversation answered), else None."""
+    turn = turn or {}
+    if turn.get("covered") is not None:
+        return cast("dict[str, Any]", turn["covered"])
+    if turn.get("context") is not None:
         return coverage(None, Inputs(), Inputs.from_dict(turn["context"]))
     return None
 
 
-_FLOOR = datetime.min.replace(tzinfo=timezone.utc)
-
-
-def _when(value: str) -> Optional[datetime]:
-    """A Trello date (``2026-11-17T10:00:00.000Z``) as an aware datetime, None when unreadable."""
-    try:
-        result = datetime.fromisoformat((value or "").replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return result if result.tzinfo is not None else result.replace(tzinfo=timezone.utc)
-
-
-def _complete(comment: Comment) -> bool:
-    """An answer or handoff comment that is not a part ``k/n`` with ``k < n`` of an answer cut short."""
-    match = CHUNK_PREFIX.match(comment.text)
-    return match is None or match.group(1) == match.group(2)
-
-
-def first_turn(project: Project, card: Card, comments: List[Comment]) -> Tuple[Inputs, Inputs, bool]:
-    """``(inputs, context, answered)`` of a new conversation's first turn. When an earlier conversation answered
-    the card (a comment by kankan's account carrying an answer or handoff marker), the inputs are the candidates
-    dated after the latest such comment by Trello's dates, never the local clock (an unreadable date counts as
-    after), and the others are context: the newest such comment (it covers the older ones) and every such
-    attachment; otherwise every candidate is an input. ``answered``: the latest such comment completes its
-    answer (questions F§22.3.1: with nothing new, the agent is not prompted)."""
+def first_turn(project: Project, card: Card, comments: List[Comment]) -> Tuple[Inputs, Inputs]:
+    """``(inputs, context)`` of a new conversation's first turn. When an earlier conversation answered the card (a
+    comment by kankan's account carrying an answer or handoff marker), the inputs are the candidates dated after the
+    latest such comment by Trello's dates (an unreadable date counts as after) and the others are context: the newest
+    such comment (it covers the older ones) and every such attachment; otherwise every candidate is an input."""
     cands = candidates(project, card, comments)
     me = notify.kankan_member_id(project)
     answers = [c for c in comments if c.member_id == me and QA_MARKER.search(c.text)]
-    if not answers:
-        return cands, Inputs(), False
-    latest = max(answers, key=lambda c: (_when(c.date) or _FLOOR, c.id))
-    latest_when = _when(latest.date)
-    if latest_when is None:
-        return cands, Inputs(), False
+    latest = max(answers, key=lambda c: (_when(c.date) or _FLOOR, c.id)) if answers else None
+    latest_when = _when(latest.date) if latest is not None else None
+    if latest is None or latest_when is None:
+        return cands, Inputs()
     by_id = {c.id: c for c in comments}
     attachments_by_id = {a.id: a for a in card.attachment_items}
 
@@ -388,372 +355,202 @@ def first_turn(project: Project, card: Card, comments: List[Comment]) -> Tuple[I
     newest_old = newest([c for c in cands.comments if c not in inputs.comments], cands.dates)
     context = Inputs([newest_old] if newest_old else [], [a for a in cands.attachments if a not in inputs.attachments],
                      {newest_old: cands.dates[newest_old]} if newest_old in cands.dates else {})
-    return inputs, context, _complete(latest)
+    return inputs, context
 
 
-def record_covered(project: Project, lease: Lease, task: dict[str, Any], context: Inputs) -> None:
-    """seat T§27.8: a conversation started without a prompt records its old thread as covered, as an answer would,
-    so later follow-ups are the only new inputs. ``NOT_OWNER`` when the conversation is no longer the seat's."""
-    conversation = task["conversation"]
-    ended = KankanError(Status.NOT_OWNER, messages.QA_ENDED.format(short=task.get("short") or task["card"]))
-    with card_conversation_lock(project, task["card"], conversation, CONVERSATION_LOCK_TIMEOUT):
-        with project_lock(project.paths):
-            ref = card_ref(task["card"])
-            value = project.refs.read(ref)
-            if not ours(value, lease.seat, conversation):
-                raise ended
-            covered = coverage(None, Inputs(), context)
-            oid = project.refs.write_blob(CardMeta.from_dict(value.meta).evolve(covered=covered).to_dict())
-            if not project.refs.transaction([Verify(seat_ref(lease.seat), lease.seat_oid), Update(ref, oid, value.oid)]):
-                check_seat(project, lease)
-                raise ended
-            project.log("qa_covered_without_answer", card=task["card"], conversation=conversation, covered=covered)
+def pending_inputs(project: Project, card_id: str, conversation: str, fresh: Optional[Freshness] = None) -> Inputs:
+    """The inputs no completed answer covers yet (workflow T§11.3, T§11.7): the candidates against the turn file's
+    coverage (before the first answer, every candidate the first turn's context does not cover)."""
+    card = project.board.card(card_id, fresh or LIVE)
+    if card is None:
+        return Inputs()
+    comments = project.board.thread(card_id, fresh or LIVE)
+    return uncovered(candidates(project, card, comments, fresh), effective_covered(read_turn(project.paths,
+                                                                                             conversation)))
 
 
-# ---------------------------------------------------------------------- eligibility, claim, take-over (T§22.2–T§22.3)
+# ---------------------------------------------------------------------- ownership and the conversation lock
 
-def claimable(value: Optional[RefValue]) -> bool:
-    """No ref, or a ``parked`` one whose move is done (an unfinished handoff still has ``from_list``)."""
-    if value is None:
-        return True
-    return value.meta.get("phase") == Phase.PARKED.value and not value.meta.get("from_list")
-
-
-def eligible(project: Project, snap: Snapshot, refs: Dict[str, RefValue]) -> Optional[Card]:
-    """The top open card of ``Q&A`` without ``HOLD`` whose ref is absent or a finished ``parked``; card links
-    (dependencies) are ignored (questions F§22.2). A card whose ref is malformed (left out of ``refs`` by
-    ``workflow.card_refs``, or given as a ``KankanError``) is skipped: ``reconcile`` reports it, and the cards
-    below it are not kept waiting."""
-    cfg = project.cfg
-    if not cfg.qa_list:
+def record_of(project: Project, card_id: str) -> Optional[Record]:
+    """The card's record, None when it has none or it is malformed (reconcile reports it)."""
+    try:
+        value = project.refs.read(card_ref(card_id))
+        return Record.from_blob(value.meta) if value is not None else None
+    except KankanError:
         return None
-    malformed = {ref[len(CARD_PREFIX):] for ref, value in parse_refs(project).items()
-                 if not isinstance(value, RefValue)}
-    for card in sorted(snap.cards.values(), key=lambda c: c.pos):
-        value = refs.get(card.id)
-        if card.list_id == cfg.qa_list and not card.closed and cfg.label_hold not in card.label_ids \
-                and card.id not in malformed and not isinstance(value, KankanError) and claimable(value):
-            return card
-    return None
 
 
-def card_state(project: Project, card_id: str, fresh: Optional[Freshness] = None) -> Optional[Card]:
-    """One card (C1, with the attachment fields), live unless ``fresh`` allows older data; None when deleted."""
-    return project.board.card(card_id, fresh or LIVE)
+def ours(record: Optional[Record], instance: str, session: str, conversation: Optional[str]) -> bool:
+    """The record names this instance's session as the holder of the question conversation ``conversation``."""
+    return record is not None and record.kind == "question" and record.holder == instance \
+        and record.session == session and record.held == "active" and conversation is not None \
+        and record.conversation == conversation
 
-
-def active_ended(cfg: Config, card: Optional[Card]) -> bool:
-    """The conversation of ``card`` is over: deleted, archived, out of ``Q&A`` or on ``HOLD`` (questions F§22.3.6)."""
-    return card is None or card.closed or not cfg.qa_list or card.list_id != cfg.qa_list \
-        or cfg.label_hold in card.label_ids
-
-
-def ours(value: Optional[RefValue], seat: str, conversation: Optional[str]) -> TypeGuard[RefValue]:
-    return value is not None and value.meta.get("phase") == Phase.QA.value and value.meta.get("owner") == seat \
-        and conversation is not None and value.meta.get("conversation") == conversation
-
-
-def handed_off(value: Optional[RefValue], conversation: Optional[str], posted: Optional[list[Any]] = None) -> bool:
-    """The handoff transition of ``conversation`` happened: the ref is ``parked`` by a handoff carrying its summary
-    comments, or since claimed for implementation (``impl``). With ``posted``, the summary must be those comments."""
-    return value is not None and value.meta.get("phase") in (Phase.PARKED.value, Phase.IMPL.value) \
-        and value.meta.get("cause", "handoff") == "handoff" \
-        and conversation is not None and value.meta.get("conversation") == conversation \
-        and bool(value.meta.get("handoff")) and (posted is None or value.meta.get("handoff") == posted)
-
-
-def check_seat(project: Project, lease: Lease) -> None:
-    current = project.refs.read(seat_ref(lease.seat))
-    if current is None or current.oid != lease.seat_oid:
-        raise KankanError(Status.NOT_OWNER, messages.SEAT_NOT_HELD.format(seat=lease.seat))
-
-
-def _integration_tip(project: Project) -> str:
-    tip = gitutil.rev(project.paths.repo, f"refs/heads/{project.cfg.integration_branch}")
-    if tip is None:
-        raise KankanError(Status.INTERNAL_ERROR,
-                          messages.INTEGRATION_BRANCH_MISSING.format(branch=project.cfg.integration_branch))
-    return tip
-
-
-def _store(project: Project, lease: Lease, card_id: str, short: str, conversation: Optional[str], pair: Optional[ModelEffort],
-           base: str, reflog: int, turn: Optional[str] = None) -> Dict[str, Any]:
-    task = {"id": uuid.uuid4().hex[:12], "kind": "qa", "card": card_id, "short": short,
-            "conversation": conversation, "turn": turn, "role": "questions",
-            "model": pair.model if pair else None, "effort": pair.effort if pair else None,
-            "base": base, "reflog": reflog, "ended": False}
-
-    def store(state: SeatState) -> None:
-        state.task = task
-        state.signal = None
-    update_state(project.paths, lease.seat, store)
-    project.log("task_assigned", seat=lease.seat, **task)
-    return task
-
-
-def claim(project: Project, lease: Lease, card: Card, pair: Optional[ModelEffort]) -> Optional[Dict[str, Any]]:
-    """Claim a ``Q&A`` card for the seat (none/finished ``parked`` → ``qa``) and store the seat task.
-
-    Under the project lock: one card read (still in ``Q&A``, open, no ``HOLD``), the ``qa.json`` entry, then
-    one transaction verifying the seat ref; a ``parked`` ref's older conversation directory is deleted, its
-    ``branch`` stays out of the new blob and the branch itself is untouched. After the lock: the conversation
-    directory and the worktree reset to the integration tip. Returns None when the card is no longer
-    claimable; raises ``NOT_OWNER`` when the seat is lost.
-    """
-    cfg = project.cfg
-    ref = card_ref(card.id)
-    conversation = new_conversation()
-    with project_lock(project.paths):
-        seat_cfg = project.reload_config().seats.get(lease.seat)
-        if seat_cfg is not None and seat_cfg.removing:  # seat T§27.5: a seat being removed takes no new card
-            project.log("qa_claim_skipped", card=card.id, reason="the seat is being removed")
-            return None
-        fresh = project.board.card(card.id, LIVE)
-        if fresh is None or active_ended(cfg, fresh):
-            project.log("qa_claim_skipped", card=card.id, reason="card left Q&A, closed or on HOLD")
-            return None
-        try:
-            current = project.refs.read(ref)
-        except KankanError as err:  # a malformed ref: reconcile reports it
-            project.log("qa_claim_skipped", card=card.id, reason=err.message)
-            return None
-        if current is not None and not claimable(current):
-            project.log("qa_claim_skipped", card=card.id, reason=f"ref in phase {current.meta.get('phase')}")
-            return None
-        from kankan import qapool  # qapool imports this module
-        if qapool.waits_for_description(qapool.load_record(project.paths).get(card.id), current,
-                                        no_description(fresh)):
-            project.log("qa_claim_skipped", card=card.id, reason="the card has no description")
-            return None
-        meta = CardMeta(phase=Phase.QA.value, card=card.id, short=fresh.short or card.short, owner=lease.seat,
-                        session=lease.session, target_list=cfg.qa_list, conversation=conversation)
-        oid = project.refs.write_blob(meta.to_dict())
-        record_add(project.paths, card.id)  # T§22.2: before the claim's transaction
-        ops: List[Op] = [Verify(seat_ref(lease.seat), lease.seat_oid),
-               Update(ref, oid, current.oid) if current is not None else Create(ref, oid)]
-        if not project.refs.transaction(ops):
-            check_seat(project, lease)
-            project.log("qa_claim_skipped", card=card.id, reason="ref changed")
-            return None
-        older = current.meta.get("conversation") if current is not None else None
-        if older:
-            discard_conversation(project.paths, older)
-        project.log("qa_claimed", seat=lease.seat, card=card.id, conversation=conversation,
-                    old=current.oid if current else None, new=oid)
-    with card_conversation_lock(project, card.id, conversation, CONVERSATION_LOCK_TIMEOUT):
-        pass  # creates the conversation directory, now that the ref names it
-    notify.ensure_members(project, card.id)  # notifications T§3: before the agent's first answer
-    base, reflog = worktrees.reset_detached(project.paths.seat_worktree(lease.seat), _integration_tip(project))
-    return _store(project, lease, card.id, meta.short, conversation, pair, base, reflog)
-
-
-def take_over(project: Project, lease: Lease, value: RefValue, pair: Optional[ModelEffort]) -> Dict[str, Any]:
-    """Take up the seat's active conversation (``value``, phase ``qa``) after a restart or a seat replacement,
-    with a new task ID and ``pair``. The base commit and reflog length of a task of the same conversation are
-    kept; without them the seat resets its own worktree first."""
-    meta = value.meta
-    conversation = meta.get("conversation")
-    current = project.refs.read(card_ref(meta["card"]))
-    if not ours(current, lease.seat, conversation):
-        raise KankanError(Status.NOT_OWNER, messages.QA_ENDED.format(short=meta.get("short", meta["card"])))
-    check_seat(project, lease)  # before the worktree reset and the seat task, as claim, start_turn and end do
-    old = load_state(project.paths, lease.seat).task or {}
-    same = old.get("kind") == "qa" and old.get("card") == meta["card"] and old.get("conversation") == conversation
-    if same and old.get("base"):
-        base, reflog = old["base"], old.get("reflog", 0)
-    else:
-        base, reflog = worktrees.reset_detached(project.paths.seat_worktree(lease.seat), _integration_tip(project))
-    return _store(project, lease, meta["card"], meta.get("short", ""), conversation, pair, base, reflog,
-                  turn=old.get("turn") if same else None)
-
-
-# ---------------------------------------------------------------------- turns (T§22.4–T§22.5)
 
 def drop_orphan(project: Project, card_id: str, conversation: str) -> None:
-    """Delete a conversation directory re-created by a lock taken after the end (no ref names it)."""
-    current = project.refs.read(card_ref(card_id))
-    if current is None or current.meta.get("conversation") != conversation:
+    """Delete a conversation directory that no record names any more (an end while the lock was held, or a lock taken
+    after the end, which re-created it)."""
+    record = record_of(project, card_id)
+    if record is None or record.conversation != conversation:
         discard_conversation(project.paths, conversation)
 
 
 @contextlib.contextmanager
 def card_conversation_lock(project: Project, card_id: str, conversation: str, timeout: float) -> Iterator[None]:
-    """``conversation_lock`` for an operation on the conversation of ``card_id``. On release it deletes the
-    directory when no ref names the conversation any more: an end while the lock was held could not delete it
-    (``discard_conversation`` only tries the lock), and the operation may have re-created files in it."""
+    """``conversation_lock`` for an operation on the conversation of ``card_id``. On release it deletes the directory
+    when no record names the conversation any more: an end while the lock was held could not delete it
+    (``discard_conversation`` only tries the lock), and the operation may have re-created files in it. A crash (an
+    exception that is not an ``Exception``, as a killed process) leaves the directory and its journal as they are."""
     with conversation_lock(project.paths, conversation, timeout):
         try:
             yield
-        finally:
-            try:
-                drop_orphan(project, card_id, conversation)
-            except KankanError as err:  # never hides the operation's own outcome; reconcile reports a leftover
-                project.log("qa_drop_orphan_failed", card=card_id, conversation=conversation, error=err.message)
+        except Exception:
+            _drop_logged(project, card_id, conversation)
+            raise
+        _drop_logged(project, card_id, conversation)
 
 
-def start_turn(project: Project, lease: Lease, task: dict[str, Any], inputs: Inputs, context: Optional[Inputs] = None) -> str:
-    """Start a turn: under the conversation lock, re-validate the ref and the seat, write ``turn.json`` (token,
-    inputs, the first turn's context, the launcher run), then the seat task's ``turn``. The caller writes the
-    prompt only afterwards. Raises ``NOT_OWNER`` when the conversation ended or the task was replaced."""
-    conversation = task["conversation"]
-    ended = KankanError(Status.NOT_OWNER, messages.QA_ENDED.format(short=task.get("short") or task["card"]))
-    if not ours(project.refs.read(card_ref(task["card"])), lease.seat, conversation):
-        raise ended  # checked before the lock too, so an ended conversation's directory is not re-created
-    token = uuid.uuid4().hex[:16]
+def _drop_logged(project: Project, card_id: str, conversation: str) -> None:
+    try:
+        drop_orphan(project, card_id, conversation)
+    except KankanError as err:  # never hides the operation's own outcome; reconcile reports a leftover
+        project.log("qa_drop_orphan_failed", card=card_id, conversation=conversation, error=err.message)
+
+
+def ended(task: dict[str, Any]) -> KankanError:
+    return KankanError(Status.NOT_OWNER, messages.QA_ENDED.format(short=task.get("short") or task["card"]))
+
+
+# ---------------------------------------------------------------------- turns (workflow T§11.3)
+
+def start_turn(project: Project, lease: Lease, task: dict[str, Any], inputs: Inputs,
+               context: Optional[Inputs] = None) -> str:
+    """Start a turn: under the conversation lock, check that the record still names this holding, write ``turn.json``
+    (token, inputs, the first turn's context, the coverage and checkout carried over), then the task's ``turn`` in the
+    instance state. The caller writes the prompt only afterwards. ``not_owner`` when the conversation ended or the task
+    was replaced."""
+    conversation = task.get("conversation")
+    if not valid_conversation(conversation) or not ours(record_of(project, task["card"]), lease.instance,
+                                                        lease.session, conversation):
+        raise ended(task)  # checked before the lock too, so an ended conversation's directory is not re-created
+    token = secrets.token_hex(8)
     with card_conversation_lock(project, task["card"], conversation, CONVERSATION_LOCK_TIMEOUT):
-        value = project.refs.read(card_ref(task["card"]))
-        if not ours(value, lease.seat, conversation):
-            drop_orphan(project, task["card"], conversation)
-            raise ended
-        check_seat(project, lease)
-        data = {"token": token, "inputs": inputs.to_dict(), "run": task["id"]}
-        if context is None and not value.meta.get("covered"):
-            # no answer yet: the first turn's context stays uncovered context until an answer covers it
-            previous = (read_turn(project.paths, conversation) or {}).get("context")
-            context = Inputs.from_dict(previous) if previous is not None else None
+        if not ours(record_of(project, task["card"]), lease.instance, lease.session, conversation):
+            raise ended(task)
+        previous = read_turn(project.paths, conversation) or {}
+        data: dict[str, Any] = {"token": token, "inputs": inputs.to_dict(), "run": task["id"],
+                                "integration": previous.get("integration") or task.get("integration"),
+                                "reflog": previous.get("reflog", task.get("reflog"))}
+        for key in ("covered", "reported"):  # the coverage, and the HEAD the commit check already reported
+            if previous.get(key) is not None:
+                data[key] = previous[key]
+        if context is None and previous.get("covered") is None and previous.get("context") is not None:
+            context = Inputs.from_dict(previous["context"])  # no answer yet: the first turn's context stays
         if context is not None:
             data["context"] = context.to_dict()
-        atomic_write_json(conversation_dir(project.paths, conversation) / "turn.json", data)
-        faults.point("qa_after_turn_saved")
+        write_turn(project.paths, conversation, data)
+        faults.point("v2_qa_after_turn_saved")
 
-        def set_turn(state: SeatState) -> bool:
-            if state.task and state.task.get("id") == task["id"] and not state.task.get("ended"):
+        def set_turn(state: instancestate.InstanceState) -> bool:
+            if state.task and state.task.get("id") == task["id"]:
                 state.task["turn"] = token
                 return True
             return False
-        if not update_state(project.paths, lease.seat, set_turn):
-            raise ended
-    project.log("qa_turn", seat=lease.seat, card=task["card"], conversation=conversation, turn=token,
+        if not instancestate.update_state(project.paths, lease.instance, set_turn):
+            raise ended(task)
+    task["turn"] = token
+    project.log("qa_turn", instance=lease.instance, card=task["card"], conversation=conversation, turn=token,
                 comments=len(inputs.comments), attachments=len(inputs.attachments))
     return token
 
 
-# ---------------------------------------------------------------------- handoff (T§22.3, T§22.6)
-
-def handoff_transition(project: Project, lease: Lease, task: dict[str, Any], comment_ids: List[str]) -> None:
-    """``qa`` → ``parked`` (``cause: handoff``) and the move to the bottom of ``Backlog``, in one project lock
-    hold: one card read (still in ``Q&A``, open, no ``HOLD``, else ``NOT_OWNER``), the blob with ``from_list``
-    and ``pos: bottom``, the transaction verifying the seat ref and the ``qa`` ref, the move with its
-    verification read, then ``cards.confirm_move``. A crash or a failed move after the transaction is completed
-    by convergence (``converge_ref``), which never replays a move once confirmed; ``eligible`` skips the ref
-    while ``from_list`` is set. The ``qa.json`` entry and the card's directories stay."""
-    from kankan.cards import confirm_move
-    cfg = project.cfg
-    ref = card_ref(task["card"])
-    conversation = task.get("conversation")
-    ended = KankanError(Status.NOT_OWNER, messages.QA_ENDED.format(short=task.get("short") or task["card"]))
-    with project_lock(project.paths):
-        card = project.board.card(task["card"], LIVE)
-        if active_ended(cfg, card):
-            raise ended
-        value = project.refs.read(ref)
-        if not ours(value, lease.seat, conversation):
-            raise ended
-        meta = CardMeta.from_dict(value.meta).evolve(
-            phase=Phase.PARKED.value, owner=None, session=None, cause="handoff", target_list=cfg.backlog,
-            pos="bottom", from_list=cfg.qa_list, handoff=list(comment_ids), covered=None)
-        oid = project.refs.write_blob(meta.to_dict())
-        if not project.refs.transaction([Verify(seat_ref(lease.seat), lease.seat_oid), Update(ref, oid, value.oid)]):
-            check_seat(project, lease)
-            raise ended
-        project.log("qa_handoff", seat=lease.seat, card=task["card"], conversation=conversation,
-                    old=value.oid, new=oid, comments=list(comment_ids))
-        faults.point("qa_after_handoff_tx")
-        try:
-            project.trello.move_card(task["card"], cfg.backlog, pos="bottom")
-        except KankanError as err:  # convergence completes the move
-            project.log("move_failed", card=task["card"], target=cfg.backlog, error=err.message)
-            return
-        faults.point("qa_after_handoff_move")
-        confirm_move(project, ref, project.refs.read_blob(oid))
+def first(project: Project, lease: Lease, task: dict[str, Any]) -> str:
+    """The first turn of a question card just activated (workflow T§11.3): its inputs and context from the thread
+    (``first_turn``)."""
+    card = project.board.card(task["card"], LIVE)
+    if card is None:
+        raise ended(task)
+    inputs, context = first_turn(project, card, project.board.thread(task["card"], LIVE))
+    return start_turn(project, lease, task, inputs, context)
 
 
-# ---------------------------------------------------------------------- end (T§22.3)
-
-def _discard_card_files(project: Project, short: str, conversation: Optional[str]) -> None:
-    """The attachment and conversation directories of an ended conversation (best effort, under the project
-    lock with the ref gone; the attachment and conversation locks are only tried)."""
-    if short:
-        attachments.discard(project.paths, short)
-    if conversation:
-        discard_conversation(project.paths, conversation)
+def answered(project: Project, conversation: str) -> bool:
+    """An answer of the conversation completed (its coverage is recorded)."""
+    return (read_turn(project.paths, conversation) or {}).get("covered") is not None
 
 
-def _mark_ended(project: Project, seat: str, match: Callable[..., bool]) -> None:
-    def mark(state: SeatState) -> None:
-        if state.task and match(state.task):
-            state.task["ended"] = True
-    update_state(project.paths, seat, mark)
+def new_flags(project: Project, conversation: Optional[str]) -> Inputs:
+    """The inputs of the current turn, which ``task`` marks ``new`` (the same in every call of the turn)."""
+    if not valid_conversation(conversation):
+        return Inputs()
+    return Inputs.from_dict((read_turn(project.paths, conversation) or {}).get("inputs"))
 
 
-def end(project: Project, lease: Lease, task: dict[str, Any], *, handed_off: bool = False) -> bool:
-    """End the seat's conversation: delete its ``qa`` ref in a transaction verifying the seat ref (so a command
-    of a turn still running gets ``not_owner``), delete the card's attachment directory and the conversation
-    directory, and mark the seat task ``ended``. After ``handoff`` (``handed_off``) the ref is already
-    ``parked`` and both directories stay. True when this call ended it; False when the ref was already gone
-    or belongs to another seat or conversation (nothing of theirs is touched)."""
-    conversation = task.get("conversation")
-    ref = card_ref(task["card"])
-    ended = handed_off
-    with project_lock(project.paths):
-        if not handed_off:
-            value = project.refs.read(ref)
-            if ours(value, lease.seat, conversation):
-                if project.refs.transaction([Verify(seat_ref(lease.seat), lease.seat_oid), Delete(ref, value.oid)]):
-                    ended, value = True, None
-                else:
-                    check_seat(project, lease)
-                    value = project.refs.read(ref)
-            if value is None:
-                _discard_card_files(project, task.get("short", ""), conversation)
-        _mark_ended(project, lease.seat, lambda current: current.get("id") == task["id"])
-    project.log("qa_ended", seat=lease.seat, card=task["card"], conversation=conversation, ended=ended,
-                handed_off=handed_off)
-    return ended
+# ---------------------------------------------------------------------- the launcher's part (workflow T§11.3, §11.7)
 
-
-def _owned(project: Project, seat: str) -> List[RefValue]:
-    """The well-formed ``qa`` refs owned by ``seat``."""
-    return [value for value in parse_refs(project).values() if isinstance(value, RefValue)
-            and value.meta.get("phase") == Phase.QA.value and value.meta.get("owner") == seat]
-
-
-def _read_owned(project: Project, card_id: str, seat: str) -> Optional[RefValue]:
+def waiting_poll(launcher: Launcher) -> Optional[str]:
+    """At each ``wait_poll_seconds`` poll of a ``waitinguser`` holder of a question card: the inputs that no answer
+    covers, when one of them was not delivered in the current turn, start the next turn (all of them, so the inputs of
+    a turn left unanswered come again). Returns the new turn's token, None when nothing is new."""
+    project, task = launcher.project, launcher.held_task
+    conversation = str(task.get("conversation") or "")
+    if not valid_conversation(conversation):
+        return None
     try:
-        value = project.refs.read(card_ref(card_id))
-    except KankanError:  # malformed meanwhile: reconcile reports it
+        inputs = pending_inputs(project, task["card"], conversation, max_age(launcher.setting("wait_poll_seconds")))
+        delivered = Inputs.from_dict((read_turn(project.paths, conversation) or {}).get("inputs"))
+        if not any(c not in delivered.comments for c in inputs.comments) \
+                and not any(a not in delivered.attachments for a in inputs.attachments):
+            return None
+        return start_turn(project, launcher.held_lease, task, inputs)
+    except KankanError as err:
+        launcher.log("qa_poll_failed", status=err.status.value, error=err.message)
         return None
-    if value is None or value.meta.get("phase") != Phase.QA.value or value.meta.get("owner") != seat:
-        return None
-    return value
 
 
-def end_admin(project: Project, seat: str) -> bool:
-    """End the conversations held by a free seat (``seat remove``): for each ``qa`` ref it owns, one project lock
-    hold deletes the ref in a transaction verifying that the seat has no seat ref, then the card's directories.
-    Nothing is ended while the seat ref exists (the seat runs or is dead: ``seat recover`` frees it)."""
-    ended = False
-    for listed in _owned(project, seat):
-        card_id = listed.meta["card"]
-        with project_lock(project.paths):
-            value = _read_owned(project, card_id, seat)
-            if value is None or not project.refs.transaction([Verify(seat_ref(seat), None),
-                                                              Delete(card_ref(card_id), value.oid)]):
-                continue
-            ended = True
-            _discard_card_files(project, value.meta.get("short", ""), value.meta.get("conversation"))
-            _mark_ended(project, seat, lambda current, card_id=card_id: current.get("card") == card_id)
-            project.log("qa_ended_admin", seat=seat, card=card_id, conversation=value.meta.get("conversation"))
-    return ended
+def resume(launcher: Launcher, task: dict[str, Any], record: Record) -> Optional[str]:
+    """Workflow T§11.7, a launcher restarting with an active question card: the journal completed first (no signal:
+    the launcher decides), then ``turn.json`` read. ``"handoff"`` when the completed journal handed the card over (the
+    task is over); ``"waiting"`` when the latest answer covers every input (no prompt); ``"prompt"`` when a new turn
+    started with the uncovered inputs (the first turn when none was saved)."""
+    from kankan import qa_answer  # qa_answer imports this module
+    project, lease = launcher.project, launcher.held_lease
+    conversation = str(record.conversation or "")
+    task["conversation"] = conversation
+    turn = read_turn(project.paths, conversation) if valid_conversation(conversation) else None
+    for key in ("integration", "reflog"):
+        if task.get(key) is None and turn is not None:
+            task[key] = turn.get(key)
+    try:
+        if qa_answer.complete_pending(project, conversation, lease=lease, task=task) == "handoff":
+            return "handoff"
+        if turn is None:
+            first(project, lease, task)
+            return "prompt"
+        if answered(project, conversation) and not pending_inputs(project, task["card"], conversation):
+            return "waiting"
+        start_turn(project, lease, task, pending_inputs(project, task["card"], conversation))
+    except KankanError as err:
+        launcher.log("qa_resume_failed", status=err.status.value, error=err.message)
+    return "prompt"
 
 
-# ---------------------------------------------------------------------- Q&A lifecycle lock
+def dropped(launcher: Launcher, previous: dict[str, Any]) -> None:
+    """A question task the restarted launcher no longer holds: a handoff journal it left is completed (the transition
+    happened), then the directory is deleted when no record names its conversation."""
+    from kankan import qa_answer
+    conversation = previous.get("conversation")
+    if previous.get("kind") != "question" or not valid_conversation(conversation):
+        return
+    try:
+        qa_answer.complete_pending(launcher.project, conversation, lease=launcher.held_lease, task=previous)
+    except KankanError as err:
+        launcher.log("qa_resume_failed", status=err.status.value, error=err.message)
+    _drop_logged(launcher.project, previous["card"], conversation)
 
-def lifecycle_lock(paths: Paths) -> ContextManager[None]:
-    """The Q&A lifecycle lock (``qa-lifecycle.lock``): the routing choice, the stopping mark, the router's start and
-    ``seat remove <type>-qa``. Lock order (qapool T§29.4): seat-removal lock → ``up.lock`` → lifecycle lock → pool lock
-    → conversation lock → project lock → seat-state lock → answer-record lock; nothing takes ``up.lock`` while
-    holding the lifecycle lock or a lock after it, and ``seatremove.complete`` is never called with it held."""
-    from kankan.config import file_lock
-    return file_lock(paths.kankan_dir / "qa-lifecycle.lock", timeout=CONVERSATION_LOCK_TIMEOUT,
-                     what="Q&A lifecycle lock")
+
+__all__ = ["CHUNK_PREFIX", "CONVERSATION_LOCK_TIMEOUT", "Inputs", "LockBusy", "QA_MARKER", "answered",
+           "candidates", "card_conversation_lock", "checkout", "conversation_dir", "conversation_lock",
+           "conversations", "coverage", "discard_conversation", "drop_orphan", "effective_covered", "ended", "first",
+           "first_turn", "new_conversation", "new_flags", "ours", "pending_inputs", "read_turn", "record_of",
+           "dropped", "resume", "start_turn", "uncovered", "waiting_poll", "write_turn"]

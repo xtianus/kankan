@@ -1,14 +1,20 @@
-"""kankan's labels on cards, added and removed one at a time with recorded causes (spec §14.1)."""
+"""kankan's labels on cards (workflow technical §4.2): added and removed one at a time, never by writing a card's label
+list, with the cause of each ``Answer needed`` or ``Error`` recorded in the setter's state; the labels removed when a
+card reaches ``Done``; ``Resume`` labels and their collection.
+
+The setter's state is an instance's state for an instance and ``dispatcher.state.json`` for the dispatcher (workflow
+T§4.2), which other modules own: they pass it as a ``CauseStore``, and may build one on the ``label_causes`` mapping of
+their state with ``note_cause``, ``cause_in`` and ``drop_cause``."""
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import TYPE_CHECKING, Iterable, Mapping
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, MutableMapping, Protocol
 
-from kankan.boardreader import LIVE
 from kankan import clock
+from kankan.boardreader import LIVE
+from kankan.config import project_lock
 from kankan.errors import KankanError
-from kankan.seatstate import SeatState, update_state
 from kankan.trello import Card, Label
 
 if TYPE_CHECKING:
@@ -16,79 +22,90 @@ if TYPE_CHECKING:
 
 RESUME_PREFIX = "Resume "
 
-
-def _mention(project: Project, card_id: str) -> str:
-    from kankan import notify
-    return notify.mention(project, card_id)
+# ``label_causes`` of a state: card ID -> label ID -> {"cause": ..., "at": ...}
+Causes = MutableMapping[str, Any]
 
 
-def set_label(project: Project, card_id: str, label_id: str, cause: str, seat: str | None,
-              comment: str | None = None, op_id: str | None = None, mention: bool = True) -> None:
-    """Add one label, record why, and optionally comment (with a mention of the configured user)."""
+class CauseStore(Protocol):
+    """Why the setter set a label on a card (workflow T§4.2 ``label_causes``), kept in the setter's state."""
+
+    def record_cause(self, card_id: str, label_id: str, cause: str) -> None: ...
+
+    def cause(self, card_id: str, label_id: str) -> str | None: ...
+
+    def forget_cause(self, card_id: str, label_id: str) -> None: ...
+
+
+def note_cause(causes: Causes, card_id: str, label_id: str, cause: str) -> None:
+    causes.setdefault(card_id, {})[label_id] = {"cause": cause, "at": clock.iso(clock.now())}
+
+
+def cause_in(causes: Mapping[str, Any], card_id: str, label_id: str) -> str | None:
+    entry = causes.get(card_id, {}).get(label_id)
+    return entry["cause"] if isinstance(entry, dict) else None
+
+
+def drop_cause(causes: Causes, card_id: str, label_id: str) -> None:
+    causes.get(card_id, {}).pop(label_id, None)
+    if not causes.get(card_id):
+        causes.pop(card_id, None)
+
+
+def set_label(project: Project, card_id: str, label_id: str, cause: str, store: CauseStore | None,
+              comment: str | None = None, op_id: str | None = None) -> None:
+    """Add one label, record why in ``store`` (the setter's state), and optionally comment, once per ``op_id``."""
     project.trello.add_label(card_id, label_id)
-    if seat:
-        def record(state: SeatState) -> None:
-            state.label_causes.setdefault(card_id, {})[label_id] = {"cause": cause, "at": clock.iso(clock.now())}
-        update_state(project.paths, seat, record)
+    if store is not None:
+        store.record_cause(card_id, label_id, cause)
     if comment:
-        text = f"{comment} {_mention(project, card_id)}".rstrip() if mention else comment
-        project.trello.add_comment(card_id, text, op_id or f"label-{label_id}-{cause}-{clock.iso(clock.now())}")
-    project.log("label_set", card=card_id, label=label_id, cause=cause, seat=seat)
+        project.trello.comment_once(card_id, comment, op_id or f"label-{label_id}-{cause}-{clock.iso(clock.now())}")
+    project.log("label_set", card=card_id, label=label_id, cause=cause)
 
 
-def label_cause(state: SeatState, card_id: str, label_id: str) -> str | None:
-    entry = state.label_causes.get(card_id, {}).get(label_id)
-    return entry["cause"] if entry else None
-
-
-def clear_label(project: Project, card_id: str, label_id: str, cause: str | None, seat: str | None) -> bool:
-    """Remove one label if kankan set it for ``cause`` (any cause when None); return True if removed."""
-    if seat and cause is not None:
-        from kankan.seatstate import load_state
-        if label_cause(load_state(project.paths, seat), card_id, label_id) != cause:
-            return False
+def clear_label(project: Project, card_id: str, label_id: str, cause: str | None, store: CauseStore | None) -> bool:
+    """Remove one label if ``store`` records that it was set for ``cause`` (any cause, or no store, when ``cause`` is
+    None); return True if removed. A label the user set has no recorded cause and stays (workflow T§4.2)."""
+    if store is not None and cause is not None and store.cause(card_id, label_id) != cause:
+        return False
     project.trello.remove_label(card_id, label_id)
-    if seat:
-        def forget(state: SeatState) -> None:
-            state.label_causes.get(card_id, {}).pop(label_id, None)
-            if not state.label_causes.get(card_id):
-                state.label_causes.pop(card_id, None)
-        update_state(project.paths, seat, forget)
-    project.log("label_cleared", card=card_id, label=label_id, cause=cause, seat=seat)
+    if store is not None:
+        store.forget_cause(card_id, label_id)
+    project.log("label_cleared", card=card_id, label=label_id, cause=cause)
     return True
 
 
-def clear_causes(project: Project, seat: str, card_id: str, label_ids: Iterable[str]) -> None:
-    """Remove the labels a seat set on a card (seat T§27.4.1: its state, which records why, is about to go); a
-    Trello failure is logged. HOLD is never among them: kankan never sets it."""
-    for label_id in label_ids:
-        try:
-            clear_label(project, card_id, label_id, None, seat)
-        except KankanError as err:
-            project.log("label_failed", card=card_id, error=err.message)
-
-
 def kankan_label_ids(project: Project, card: Card, board_labels: Mapping[str, Label] | None = None) -> list[str]:
-    """kankan's own labels on ``card``: Question, Error and Resume ones (never HOLD)."""
+    """The labels of ``card`` that kankan removes when it reaches ``Done`` (workflow T§4.2): ``Answer needed``,
+    ``Error`` and ``Resume`` labels; never ``HOLD``, ``question``, ``integration:`` or agent type labels."""
     if board_labels is None:
         board_labels = project.board.snapshot(LIVE).labels
-    own = {project.cfg.label_question, project.cfg.label_error}
+    own = {project.cfg.labels["answer_needed"], project.cfg.labels["error"]}
     result = []
     for label_id in card.label_ids:
         label = board_labels.get(label_id)
-        if label_id in own or (label is not None and label.name.startswith(RESUME_PREFIX)):
+        if label_id in own or (label is not None and resume_time(label.name) is not None):
             result.append(label_id)
     return result
 
 
 def clear_kankan_labels(project: Project, card: Card, board_labels: Mapping[str, Label] | None = None,
-                        seat: str | None = None) -> None:
-    """Remove kankan's labels from a card reaching Done; HOLD always stays."""
+                        store: CauseStore | None = None) -> None:
+    """Remove kankan's labels from a card reaching ``Done``, whatever their cause; a Trello failure is logged."""
     for label_id in kankan_label_ids(project, card, board_labels):
         try:
-            clear_label(project, card.id, label_id, None, seat)
+            clear_label(project, card.id, label_id, None, store)
         except KankanError as err:
             project.log("label_failed", card=card.id, error=err.message)
+
+
+def clear_causes(project: Project, store: CauseStore, card_id: str, label_ids: Iterable[str]) -> None:
+    """Remove the labels a setter set on a card when its state, which records why, is about to go; a Trello failure is
+    logged. ``HOLD`` is never among them: kankan sets it only when it normalizes a card."""
+    for label_id in label_ids:
+        try:
+            clear_label(project, card_id, label_id, None, store)
+        except KankanError as err:
+            project.log("label_failed", card=card_id, error=err.message)
 
 
 def resume_label_name(when: datetime) -> str:
@@ -96,7 +113,7 @@ def resume_label_name(when: datetime) -> str:
 
 
 def resume_label(project: Project, when: datetime) -> str:
-    """Create or reuse the board label ``Resume YYYY-MM-DD hh:mm`` (server time zone)."""
+    """Create or reuse the board label ``Resume YYYY-MM-DD hh:mm`` (local time), found by exact name."""
     name = resume_label_name(when)
     snap = project.board.snapshot(LIVE)
     for label in snap.labels.values():
@@ -122,22 +139,30 @@ def resume_time(name: str) -> datetime | None:
 
 
 def gc_resume_labels(project: Project) -> list[str]:
-    """Delete Resume labels no card uses or whose time passed more than an hour ago (§14.1)."""
-    from datetime import timedelta
-    from kankan.config import project_lock
+    """Delete the ``Resume`` labels carried by no card or whose time is more than an hour past, unless a card outside
+    kankan's lists carries it (workflow T§4.2): the user may use it there. Returns the deleted label IDs.
+
+    The board is read before the project lock, which is held only for the deletions (workflow T§3.4)."""
     deleted = []
+    snap = project.board.snapshot(LIVE)
+    workflow_lists = set(project.cfg.lists.values())
+    used: set[str] = set()
+    kept: set[str] = set()
+    for card in snap.cards.values():
+        used.update(card.label_ids)
+        if card.list_id not in workflow_lists:
+            kept.update(card.label_ids)
+    now = clock.now()
+    doomed = []
+    for label in snap.labels.values():
+        when = resume_time(label.name)
+        if when is None or label.id in kept:
+            continue
+        if label.id not in used or now - when > timedelta(hours=1):
+            doomed.append(label)
     with project_lock(project.paths):
-        snap = project.board.snapshot(LIVE)
-        used = {label_id for card in snap.cards.values() for label_id in card.label_ids}
-        now = clock.now()
-        for label in snap.labels.values():
-            if not label.name.startswith(RESUME_PREFIX):
-                continue
-            when = resume_time(label.name)
-            if when is None:
-                continue
-            if label.id not in used or now - when > timedelta(hours=1):
-                project.trello.delete_label(label.id)
-                deleted.append(label.id)
-                project.log("resume_label_deleted", label=label.name)
+        for label in doomed:
+            project.trello.delete_label(label.id)
+            deleted.append(label.id)
+            project.log("resume_label_deleted", label=label.name)
     return deleted

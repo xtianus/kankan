@@ -1,472 +1,634 @@
-"""Card refs: phases, transactional transitions and convergence (spec §10)."""
+"""Card records of the phase workflow (workflow technical §3.2, §3.3, §5.1, §19): the schema-2 ``Record`` that the ref
+``refs/agent-cards/<cardId>`` points to, the transition id and the comparison that recognizes one's own earlier change,
+the transitions that change a record and move its card, and convergence, which completes what a transition left
+pending and makes records follow the lists the user moves cards to.
 
+Who acts is an ``Actor``: its lease is verified by every record transaction it makes. What other modules own is
+passed in: the liveness of instances (``Liveness``) and the actor's state (``ActorState``: label causes and convergence
+failure counts). Convergence does not suspend a live holder: it returns a ``suspend`` event for the holder's launcher."""
 from __future__ import annotations
 
-import enum
-from dataclasses import asdict, dataclass, field, fields
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
+import re
+import secrets
+from copy import deepcopy
+from dataclasses import asdict, dataclass, field, fields, replace
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, NoReturn, Optional, Protocol, Sequence, Union
 
+from kankan import clock, faults, gitutil
 from kankan.boardreader import LIVE, max_age
-from kankan import attachments, clock, faults, labels
 from kankan.config import project_lock
 from kankan.errors import KankanError, Status
-from kankan.refstore import (CARD_PREFIX, Create, Delete, RefValue, Update, Verify, card_ref, seat_ref)
-from kankan.seats import Lease
-from kankan.seatstate import SeatState, update_state
-from kankan.trello import Card, Snapshot
+from kankan.refstore import (CARD_PREFIX, Create, Delete, Integration, Op, RefValue, Update, Verify, card_ref,
+                             dispatcher_ref, instance_ref)
+from kankan.trello import Card, Label, Snapshot
+from kankan import attachments, checklists, labels, messages, worktrees
+from kankan.analysis import reset_for_rework
 
 if TYPE_CHECKING:
+    from kankan.config import Paths
     from kankan.config import Config
     from kankan.project import Project
 
-CONVERGENCE_FAILURE_LIMIT = 3
+SCHEMA = 2
 
 
-class Phase(str, enum.Enum):
-    IMPL = "impl"
-    IMPLEMENTED = "implemented"
-    REVIEW = "review"
-    INTEGRATED = "integrated"
-    PARKED = "parked"
-    QA = "qa"
-
-
-OWNED_PHASES = (Phase.IMPL.value, Phase.REVIEW.value)
+def _now() -> str:
+    return clock.iso(clock.now())
 
 
 @dataclass
-class CardMeta:
-    phase: str
+class Record:
+    """The fields of workflow T§3.2, in its order. A field that is ``None`` is left out of the blob, so ``None`` and a
+    missing key mean the same, except where an empty value is itself a value: ``label_snapshot`` is ``None`` while the
+    card has no card branch and ``[]`` when the branch was created for a card without an ``integration:`` label."""
     card: str
     short: str
-    owner: Optional[str] = None
-    session: Optional[str] = None
-    implementer: Optional[str] = None
-    implementer_type: Optional[str] = None
-    branch: Optional[str] = None
-    target_list: Optional[str] = None
-    from_list: Optional[str] = None
-    created: str = field(default_factory=lambda: clock.iso(clock.now()))
-    schema: int = 1
-    merge: Optional[str] = None
-    tested: Optional[str] = None
-    cause: Optional[str] = None
-    nonce: Optional[str] = None
-    # Q&A (questions T§22.3): the conversation key, the inputs covered by the latest answer
-    # ({"comment": id | None, "attachments": [ids]}), the handoff summary's comment IDs, and ``"bottom"``
-    # for a parked ref whose pending move goes to the bottom of its target list.
-    conversation: Optional[str] = None
-    covered: Optional[dict[str, Any]] = None
-    handoff: Optional[List[str]] = None
-    pos: Optional[str] = None
+    stage: str  # analysis, impl, review, integration, normalization, blocked, done
+    kind: str = "task"  # task, question, merge_request
+    holder: str | None = None
+    assignment: str | None = None
+    held: str | None = None  # assigned, active
+    session: str | None = None
+    holder_type: str | None = None
+    branch: str | None = None
+    integration_branch: str | None = None
+    label_snapshot: list[str] | None = None
+    implementer_type: str | None = None
+    claim_order: int | None = None
+    # workflow T§12.1: the assignment that gave ``claim_order``; ``release_unsent`` clears the order only while this
+    # assignment is the record's own, unactivated (agents T§6.4)
+    claim_assignment: str | None = None
+    review_cycle: int = 0
+    review_seq: int = 0
+    test_failures: int = 0
+    analysis: dict[str, Any] | None = None
+    plan: dict[str, Any] | None = None
+    conversation: str | None = None
+    handoff: dict[str, Any] | None = None
+    merge_request: dict[str, Any] | None = None
+    target_list: str | None = None
+    from_list: str | None = None
+    pending_comment: dict[str, str] | None = None  # {"op_id": "<kind>-<transition id>", "text": ...}
+    merge: str | None = None
+    tested: str | None = None
+    cause: str | None = None
+    block: dict[str, Any] | None = None
+    pos: float | None = None
+    normalization_stay: int | None = None  # workflow T§6: the Normalization stay that normalized the card
+    created: str = field(default_factory=_now)
+    updated: str = field(default_factory=_now)
+    schema: int = SCHEMA
+    nonce: str | None = None  # set by ``RefStore.write_blob``
 
     def to_dict(self) -> dict[str, Any]:
-        return {k: v for k, v in asdict(self).items() if v is not None}
+        return {key: value for key, value in asdict(self).items() if value is not None}
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "CardMeta":
-        known = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in data.items() if k in known})
+    def from_blob(cls, data: dict[str, Any]) -> "Record":
+        """The record of a blob read from a card ref; a record of another schema, or one without its card, is
+        ``needs_reconciliation``. Keys this version does not know are ignored."""
+        if not isinstance(data, dict) or data.get("schema") != SCHEMA:
+            raise KankanError(Status.NEEDS_RECONCILIATION, "a card record of another schema",
+                              {"schema": data.get("schema") if isinstance(data, dict) else None})
+        known = {item.name for item in fields(cls)}
+        try:
+            return cls(**{key: value for key, value in data.items() if key in known})
+        except TypeError as err:
+            raise KankanError(Status.NEEDS_RECONCILIATION, f"a malformed card record: {err}") from err
 
-    def evolve(self, **changes: Any) -> "CardMeta":
-        data = self.to_dict()
-        data.pop("nonce", None)
-        data["created"] = clock.iso(clock.now())
-        data.update(changes)
-        return CardMeta.from_dict(data)
+    def evolve(self, **changes: Any) -> "Record":
+        """A copy with ``changes`` applied (a name that is not a field is a ``TypeError``), no ``nonce`` (the new blob
+        gets its own) and ``updated`` now."""
+        return replace(deepcopy(self), **{"nonce": None, "updated": _now(), **changes})
 
 
-@dataclass
-class AdminActor:
+def new_transition_id() -> str:
+    """16 random hex characters, generated before the record's blob is written: the transition's op-id is
+    ``"<kind>-<transition id>"`` (workflow T§5.1)."""
+    return secrets.token_hex(8)
+
+
+_TRANSITION_ID = re.compile(r"-[0-9a-f]{16}$")
+
+
+def _effect(record: Record) -> dict[str, Any]:
+    data = record.to_dict()
+    data.pop("nonce", None)
+    data.pop("updated", None)
+    pending = data.get("pending_comment")
+    if isinstance(pending, dict) and isinstance(pending.get("op_id"), str):
+        data["pending_comment"] = {**pending, "op_id": _TRANSITION_ID.sub("-", pending["op_id"])}
+    return data
+
+
+def same_effect(first: Record, second: Record) -> bool:
+    """Whether two records are the same change (workflow T§3.3): equal but for the ``nonce``, ``updated`` and the
+    16-hex transition id at the end of ``pending_comment["op_id"]``, which each run generates for itself. The
+    comment's text and the ``<kind>-`` before the id still have to match."""
+    return _effect(first) == _effect(second)
+
+
+# ---------------------------------------------------------------------- stages, lists and positions
+
+CONVERGENCE_FAILURE_LIMIT = 3  # workflow T§5.1: a move failing this many times in a row gets `Error`
+PHASE_STAGES = ("analysis", "impl", "review", "integration")
+# A stage is named like the key of its list in ``config.json`` ``lists`` (workflow T§3.2, §4.1).
+STAGES = ("normalization", *PHASE_STAGES, "blocked", "done")
+# The lists a card is moved back to ``Analysis`` from (workflow F§6.2: "from a later list").
+_AFTER_ANALYSIS = ("impl", "review", "integration", "blocked")
+_RELEASED = {"holder": None, "assignment": None, "held": None, "session": None, "holder_type": None}
+_SETTLED = {"target_list": None, "from_list": None, "pending_comment": None}
+
+Pos = Literal["top", "bottom"]
+
+
+def stage_list(cfg: Config, stage: str) -> str:
+    """The list of a stage; ``internal_error`` for a stage without a list on this board."""
+    list_id = cfg.lists.get(stage) if stage in STAGES else None
+    if list_id is None:
+        raise KankanError(Status.INTERNAL_ERROR, messages.TRANSITION_STAGE_LIST.format(stage=stage))
+    return list_id
+
+
+def list_stage(cfg: Config, list_id: str | None) -> str | None:
+    """The stage of a list, None for a list outside the workflow (the ``kankan`` list, a user's list)."""
+    return next((key for key, value in cfg.lists.items() if value == list_id and key in STAGES), None)
+
+
+def move_pos(record: Record, from_stage: str | None) -> Pos:
+    """Where a card entering ``record.stage`` from ``from_stage`` goes (workflow T§5.1 table, §5.3): ``Done`` and
+    ``Normalization`` (a handoff) at the top; ``Implementation`` at the top when returning from review or integration,
+    and a merge request from ``Normalization`` at the top unless it asked for the bottom; anything else at the bottom.
+    Convergence completes a pending move with the same rule, so the record needs no direction of its own."""
+    if record.stage in ("done", "normalization"):
+        return "top"
+    if record.stage == "impl":
+        if from_stage in ("review", "integration"):
+            return "top"
+        if record.kind == "merge_request" and from_stage == "normalization":
+            return "bottom" if (record.merge_request or {}).get("bottom") else "top"
+    return "bottom"
+
+
+# ---------------------------------------------------------------------- actors, state, results
+
+@dataclass(frozen=True)
+class InstanceActor:
+    """An instance (its launcher or its agent's commands): its transactions verify its lease ``ref_oid``."""
     name: str
+    ref_oid: str
 
 
-Actor = Union[Lease, AdminActor]
+@dataclass(frozen=True)
+class DispatcherActor:
+    """The dispatcher: its transactions verify the lease ``refs/agent-dispatcher`` at ``ref_oid``."""
+    ref_oid: str
+
+
+@dataclass(frozen=True)
+class AdminActor:
+    """A user command acting under the project lock (``release --force``, ``reconcile --fix``, ``resolve --done``,
+    ``merge-request``): it holds no lease."""
+
+
+Actor = Union[InstanceActor, DispatcherActor, AdminActor]
+Liveness = Callable[[str], str]  # instance name -> "alive", "free", "unavailable" or "dead" (agents T§4.2)
+
+
+class ActorState(labels.CauseStore, Protocol):
+    """The acting process's state (instance state or ``dispatcher.state.json``): the label causes it records and the
+    convergence failures it counts (workflow T§19.2)."""
+
+    def count_failure(self, card_id: str) -> int:
+        """Count one more failed move of the card; return the count."""
+        ...
+
+    def reset_failures(self, card_id: str) -> None: ...
+
+
+@dataclass(frozen=True)
+class Event:
+    """What convergence did or asks for. Kinds: ``moved`` (a pending move done), ``done`` (record deleted, the card
+    confirmed in ``Done``), ``move_failed``, ``error`` (``Error`` set at the failure limit), ``followed`` (the record
+    follows the user's move; ``detail`` is the new stage), ``closed`` (moved to ``Done`` by the user: labels removed,
+    record deleted), ``out`` (out of the workflow: record deleted), ``suspend`` (the holder's card was moved by the
+    user: its launcher suspends or releases it; ``detail`` is the holder), ``malformed``, ``read_failed`` (a Trello
+    error on this card: its record is left alone until a later pass)."""
+    kind: str
+    card: str
+    detail: str | None = None
 
 
 @dataclass
 class TransitionResult:
-    ref: Optional[RefValue]
+    ref: Optional[RefValue]  # the record after the transition; None once deleted (the card confirmed in `Done`)
     moved: bool
+    recognized: bool = False  # a rerun found its own earlier change (workflow T§3.3)
 
     @property
     def written(self) -> RefValue:
-        """ref after a transition to a new value, which always has one."""
+        """The record after a transition that keeps one."""
         if self.ref is None:
-            raise KankanError(Status.INTERNAL_ERROR, "the transition deleted the card ref")
+            raise KankanError(Status.INTERNAL_ERROR, messages.TRANSITION_RECORD_DELETED)
         return self.ref
 
 
-def _seat_number(name: str) -> int:
-    try:
-        return int(name.rsplit("-", 1)[1])
-    except (IndexError, ValueError):
-        return 0
-
-
-def implemented_list(cfg: Config, implementer: Optional[str]) -> Optional[str]:
-    """seat T§27.3: the ``Implemented`` list a card implemented by ``implementer`` goes to: its own while the seat is
-    registered and not being removed, otherwise another work seat's (same type first, by seat number), else None."""
-    own = cfg.seats.get(implementer) if implementer else None
-    if own is not None and own.role != "qa" and not own.removing:
-        return own.implemented
-    usable = [(name, sc) for name, sc in cfg.work_seats().items() if not sc.removing]
-    kind = implementer.rsplit("-", 1)[0] if implementer else None
-    same = sorted((n for n, sc in usable if sc.type == kind), key=_seat_number)
-    if same:
-        return cfg.seats[same[0]].implemented
-    others = sorted(usable, key=lambda item: (item[1].type, _seat_number(item[0])))
-    return others[0][1].implemented if others else None
-
-
-def implemented_destination(cfg: Config, implementer: Optional[str]) -> Tuple[str, str, Optional[str]]:
-    """``(phase, target list, cause)`` of a card going back to review: ``implemented`` in ``implemented_list``,
-    or ``parked`` to ``Backlog`` with cause ``seat_removed`` when no work seat is left (seat T§27.3)."""
-    target = implemented_list(cfg, implementer)
-    if target is None:
-        return Phase.PARKED.value, cfg.backlog, "seat_removed"
-    return Phase.IMPLEMENTED.value, target, None
-
-
-def target_list_for(cfg: Config, phase: str, seat: Optional[str], implementer: Optional[str], cause: Optional[str] = None
-                    ) -> Optional[str]:
-    """Destination list of each phase (§10.3)."""
-    if phase == Phase.IMPL.value:
-        if seat is None:  # a held phase always names its seat
-            raise KankanError(Status.INTERNAL_ERROR, "phase impl without a seat")
-        return cfg.seats[seat].in_progress
-    if phase == Phase.IMPLEMENTED.value:
-        return implemented_list(cfg, implementer)
-    if phase == Phase.REVIEW.value:
-        if seat is None:
-            raise KankanError(Status.INTERNAL_ERROR, "phase review without a seat")
-        return cfg.seats[seat].review
-    if phase == Phase.INTEGRATED.value:
-        return cfg.done
-    if phase == Phase.QA.value:
-        return cfg.qa_list
-    if phase == Phase.PARKED.value:
-        if cause in ("yield", "handoff", "seat_removed"):
-            return cfg.backlog
-        if cause == "block":
-            return cfg.blocked
-        return None
-    raise KankanError(Status.INTERNAL_ERROR, f"unknown phase {phase}")
-
-
-def transition(project: Project, actor: Actor, card: Card, expect: Optional[RefValue], new: Optional[CardMeta],
-               comment: Optional[str]) -> TransitionResult:
-    """Git first, then Trello: one ref transaction, then a verified move and a de-duplicated comment."""
-    with project_lock(project.paths):
-        fresh = project.board.card(card.id, LIVE)
-        user_park = new is not None and new.phase == Phase.PARKED.value and (new.cause or "").startswith("user_")
-        if isinstance(actor, Lease) and expect is not None and new is not None and not user_park \
-                and expect.meta.get("phase") in OWNED_PHASES and not _where_expected(fresh, expect.meta):
-            # §14.6: the user moved, archived or deleted a held card; only the suspension path may park it
-            raise KankanError(Status.INELIGIBLE, f"card {card.short or card.id} was moved, archived or deleted "
-                              "by the user: commit WIP and run `kankan yield`")
-        ops: List[Any] = []
-        if isinstance(actor, Lease):
-            ops.append(Verify(seat_ref(actor.seat), actor.seat_oid))
-        ref = card_ref(card.id)
-        new_value = None
-        if new is not None:
-            new.from_list = fresh.list_id if fresh is not None else None
-            oid = project.refs.write_blob(new.to_dict())
-            new_value = project.refs.read_blob(oid)
-            ops.append(Update(ref, oid, expect.oid) if expect else Create(ref, oid))
-            op_id = oid
-        elif expect is not None:
-            ops.append(Delete(ref, expect.oid))
-            op_id = "del-" + expect.oid
-        else:
-            raise KankanError(Status.INTERNAL_ERROR, "transition without old or new value")
-        if not project.refs.transaction(ops):
-            if isinstance(actor, Lease):
-                current = project.refs.read(seat_ref(actor.seat))
-                if current is None or current.oid != actor.seat_oid:
-                    raise KankanError(Status.NOT_OWNER, f"seat {actor.seat} is no longer held by this session")
-            if expect is None:
-                raise KankanError(Status.ALREADY_CLAIMED, f"card {card.short or card.id} was claimed by someone else")
-            raise KankanError(Status.INELIGIBLE, f"card {card.short or card.id} changed in the meantime")
-        faults.point("after_ref_tx")
-        actor_name = actor.seat if isinstance(actor, Lease) else actor.name
-        moved = True
-        if new is not None and new.target_list and fresh is not None and not fresh.closed \
-                and fresh.list_id != new.target_list:
-            try:
-                project.trello.move_card(card.id, new.target_list)
-            except KankanError as err:
-                moved = False
-                project.log("move_failed", card=card.id, target=new.target_list, error=err.message)
-        faults.point("after_move")
-        if moved and new is not None and new_value is not None and new_value.meta.get("from_list") and new.target_list:
-            new_value = confirm_move(project, ref, new_value)
-        if comment and fresh is not None and not fresh.closed:
-            try:
-                project.trello.add_comment(card.id, comment, op_id)
-            except KankanError as err:
-                project.log("comment_failed", card=card.id, error=err.message)
-        project.log("transition", card=card.id, actor=actor_name, old=expect.oid if expect else None,
-                    new=new_value.oid if new_value else None, phase=new.phase if new else "deleted", moved=moved)
-        return TransitionResult(new_value, moved)
-
-
-def _where_expected(card: Optional[Card], meta: dict[str, Any]) -> bool:
-    """The card is open and in its target list or, while a move is unconfirmed, in its source list."""
-    if card is None or card.closed:
-        return False
-    return card.list_id in {meta.get("target_list"), meta.get("from_list")} - {None}
-
-
-def confirm_move(project: Project, ref: str, value: RefValue) -> RefValue:
-    """Record that the move to ``target_list`` happened: drop ``from_list`` so a later human move back to
-    the source list is never replayed by convergence, and ``pos``, which only concerns that move.
-    Conditional; on a race the old value is kept."""
-    meta = dict(value.meta)
-    meta.pop("from_list", None)
-    meta.pop("pos", None)
-    meta.pop("nonce", None)
-    oid = project.refs.write_blob(meta)
-    if project.refs.update(ref, oid, value.oid):
-        return project.refs.read_blob(oid)
-    return value
-
-
-def settle_parked(project: Project, ref: str, value: RefValue, card: Optional[Card]) -> bool:
-    """Accept where the user put a ``parked`` card whose move is done (§10.4): remove ``target_list`` from the blob,
-    as ``release --force`` leaves it, without a move. Not for a card moved into a seat list, ``Blocked`` or ``Done``,
-    which stays reported by ``reconcile``. The caller holds the project lock; conditional on ``value.oid``."""
-    meta = value.meta
-    target = meta.get("target_list")
-    if meta.get("phase") != Phase.PARKED.value or meta.get("owner") or meta.get("from_list") or not target:
-        return False
-    cfg = project.cfg
-    if card is None or card.closed or card.list_id == target \
-            or card.list_id in set(cfg.seat_lists()) | {cfg.blocked, cfg.done}:
-        return False
-    new = dict(meta)
-    for key in ("target_list", "pos", "nonce"):
-        new.pop(key, None)
-    oid = project.refs.write_blob(new)
-    if not project.refs.update(ref, oid, value.oid):
-        return False
-    project.log("parked_settled", card=card.id, old_target=target, list=card.list_id, old=value.oid, new=oid)
-    return True
-
-
-def parse_refs(project: Project) -> Dict[str, Union[RefValue, KankanError]]:
-    result: Dict[str, Union[RefValue, KankanError]] = {}
-    for ref, (oid, kind, body) in project.refs.list_raw(CARD_PREFIX).items():
-        try:
-            result[ref] = project.refs._parse(ref, oid, kind, body)
-        except KankanError as err:
-            result[ref] = err
-    return result
-
-
-def delete_integrated_ref(project: Project, ref: str, value: RefValue) -> bool:
-    """Delete the ref of a card that is in Done, as ``delete_card_ref``."""
-    return delete_card_ref(project, ref, value)
-
-
-def delete_card_ref(project: Project, ref: str, value: RefValue) -> bool:
-    """Delete a card ref (conditional on ``value.oid``) and, when that succeeds, its attachment directory and its
-    Q&A conversation directory, if any (best effort: neither discard raises)."""
-    if not project.refs.delete(ref, value.oid):
-        return False
-    attachments.discard(project.paths, value.meta.get("short", ""))
-    if value.meta.get("conversation"):
-        from kankan import qa
-        qa.discard_conversation(project.paths, value.meta["conversation"])
-    return True
-
-
-def gone_card_reason(cfg: Config, card: Card | None) -> str | None:
-    """Why a live card read places the card outside this project's workflow."""
-    if card is None:
-        return "deleted"
-    if card.closed:
-        return "archived"
-    if card.board_id and card.board_id != cfg.board_id:
-        return "moved"
+def _lease(actor: Actor) -> tuple[str, str] | None:
+    if isinstance(actor, InstanceActor):
+        return instance_ref(actor.name), actor.ref_oid
+    if isinstance(actor, DispatcherActor):
+        return dispatcher_ref(), actor.ref_oid
     return None
 
 
-def parked_ref_can_be_pruned(value: RefValue) -> bool:
-    # Keep incomplete refs so reconcile does not mistake their attachment directories for orphans.
-    return value.meta.get("phase") == Phase.PARKED.value and not value.meta.get("owner") \
-        and attachments._valid_short(value.meta.get("short"))
+def _verify(actor: Actor) -> list[Op]:
+    lease = _lease(actor)
+    return [Verify(*lease)] if lease else []
 
 
-def _prune_parked_ref(project: Project, ref: str, value: RefValue, reason: str) -> str | None:
-    if not delete_card_ref(project, ref, value):
-        return None
-    card_id = ref[len(CARD_PREFIX):]
-    project.log("parked_ref_pruned", card=card_id, reason=reason)
-    return f"deleted:{card_id}"
+def _actor_name(actor: Actor) -> str:
+    if isinstance(actor, InstanceActor):
+        return actor.name
+    return "dispatcher" if isinstance(actor, DispatcherActor) else "admin"
 
 
-def converge(project: Project, lease: Lease, snap: Optional[Snapshot] = None) -> List[str]:
-    """Complete Trello moves lagging behind the refs (§10.4); never revert a human move.
-
-    Returns events ``"<kind>:<card id>"`` with kinds ``moved``, ``deleted``, ``human_moved``,
-    ``move_failed``, ``malformed``. Refs in phase ``qa`` are never moved nor reported (questions T§22.3).
-    """
-    events: List[str] = []
-    with project_lock(project.paths):
-        cfg = project.cfg
-        live_board: Snapshot | None = None
-        if snap is None:  # under the lock with no cycle snapshot: live, never waiting for a poll
-            snap = live_board = project.board.snapshot(LIVE)
-        for ref, value in parse_refs(project).items():
-            card_id = ref[len(CARD_PREFIX):]
-            if isinstance(value, KankanError):
-                events.append(f"malformed:{card_id}")
-                continue
-            if _skipped(lease, value.meta):
-                continue
-            card = snap.cards.get(card_id)
-            if not _settled(cfg, value.meta, card):
-                card = project.board.card(card_id, LIVE)  # before any step, under the lock (board reader T§28.8)
-                reason = gone_card_reason(cfg, card)
-                if reason and parked_ref_can_be_pruned(value):
-                    if live_board is None:  # the cycle snapshot may come from the cache
-                        live_board = project.board.snapshot(LIVE)
-                    if card_id not in live_board.cards:
-                        event = _prune_parked_ref(project, ref, value, reason)
-                        if event:
-                            events.append(event)
-                    continue
-            events += _converge_ref(project, lease, ref, value, card, snap.labels)
-    return events
+def _check_lease(project: Project, actor: Actor) -> None:
+    """``not_owner`` when the actor's lease was replaced: another session occupies the instance (or dispatcher)."""
+    lease = _lease(actor)
+    if lease is None:
+        return
+    current = project.refs.list_raw(lease[0]).get(lease[0])
+    if current is None or current[0] != lease[1]:
+        raise KankanError(Status.NOT_OWNER, messages.TRANSITION_NOT_OWNER.format(actor=_actor_name(actor)))
 
 
-def _settled(cfg: Config, meta: dict[str, Any], card: Optional[Card]) -> bool:
-    """The snapshot shows the card where its ref expects it, with no move to confirm: convergence has no step to take,
-    so the snapshot, which may be as old as ``poll_seconds``, is enough and no card is read (board reader T§28.8)."""
-    if card is None or card.closed or card.board_id != cfg.board_id or meta.get("phase") == Phase.INTEGRATED.value:
-        return False
-    target = meta.get("target_list")
-    return target is None or (card.list_id == target and not meta.get("from_list"))
-
-
-def converge_ref(project: Project, lease: Lease, ref: str, value: RefValue, card: Optional[Card],
-                 board_labels: Optional[dict[str, Any]] = None) -> Optional[str]:
-    """The convergence step of one ref (§10.4), ``card`` being its current card (None when deleted).
-
-    The caller holds the project lock. Returns the last event of the step, or None.
-    """
-    if _skipped(lease, value.meta):
-        return None
-    reason = gone_card_reason(project.cfg, card)
-    if reason and parked_ref_can_be_pruned(value):
-        if ref[len(CARD_PREFIX):] not in project.board.snapshot(LIVE).cards:
-            return _prune_parked_ref(project, ref, value, reason)
-        return None
-    events = _converge_ref(project, lease, ref, value, card, board_labels)
-    return events[-1] if events else None
-
-
-def _skipped(lease: Lease, meta: dict[str, Any]) -> bool:
-    """Refs another seat's convergence leaves alone: others' held cards, and Q&A conversations."""
-    phase = meta.get("phase")
-    return phase == Phase.QA.value or (phase in OWNED_PHASES and meta.get("owner") != lease.seat)
-
-
-def _converge_ref(project: Project, lease: Lease, ref: str, value: RefValue, card: Optional[Card],
-                  board_labels: Optional[dict[str, Any]]) -> List[str]:
-    cfg = project.cfg
-    card_id = ref[len(CARD_PREFIX):]
-    meta = value.meta
-    phase = meta.get("phase")
-    events: List[str] = []
-    if card is None or card.closed or card.board_id != cfg.board_id:
-        if phase in OWNED_PHASES:
-            events.append(f"human_moved:{card_id}")
-        return events
-    target = meta.get("target_list")
-    if phase == Phase.INTEGRATED.value and card.list_id == cfg.done:
-        _hold_after_integration(project, card, meta)
-        if delete_integrated_ref(project, ref, value):
-            labels.clear_kankan_labels(project, card, board_labels, lease.seat)
-            project.log("ref_closed", card=card_id)
-            events.append(f"deleted:{card_id}")
-        return events
-    if target is None or card.list_id == target:
-        _reset_failures(project, lease, card_id)
-        if target is not None and meta.get("from_list") and phase != Phase.INTEGRATED.value:
-            confirm_move(project, ref, value)
-        return events
-    if card.list_id != meta.get("from_list"):
-        settle_parked(project, ref, value, card)  # a given-back card the user moved: no longer lagging
-        events.append(f"human_moved:{card_id}")
-        return events
-    if phase == Phase.PARKED.value and meta.get("cause") == "handoff" and cfg.qa_list \
-            and card.list_id == cfg.qa_list and cfg.label_hold in card.label_ids:
-        _cancel_handoff_move(project, ref, value, card)
-        return events
-    try:
-        project.trello.move_card(card_id, target, pos="bottom" if meta.get("pos") == "bottom" else "top")
-        events.append(f"moved:{card_id}")
-        _reset_failures(project, lease, card_id)
-        if phase != Phase.INTEGRATED.value:
-            value = confirm_move(project, ref, value)
-        if phase == Phase.INTEGRATED.value:
-            _hold_after_integration(project, card, meta)
-        if phase == Phase.INTEGRATED.value and delete_integrated_ref(project, ref, value):
-            labels.clear_kankan_labels(project, card, board_labels, lease.seat)
-            events.append(f"deleted:{card_id}")
-    except KankanError as err:
-        events.append(f"move_failed:{card_id}")
-        project.log("converge_move_failed", card=card_id, error=err.message)
-        if _count_failure(project, lease, card_id) >= CONVERGENCE_FAILURE_LIMIT:
-            try:
-                labels.set_label(project, card_id, cfg.label_error, "convergence", lease.seat,
-                                 comment=f"kankan: cannot move this card to its expected list ({err.message}).",
-                                 op_id=f"convfail-{value.oid}")
-            except KankanError as label_err:
-                project.log("label_failed", card=card_id, error=label_err.message)
-    return events
-
-
-def _cancel_handoff_move(project: Project, ref: str, value: RefValue, card: Card) -> None:
-    """``HOLD`` on a handed-off card still in ``Q&A`` before its move (questions T§22.3): the handoff is cancelled.
-    ``from_list`` and ``pos`` go and ``target_list`` becomes ``Q&A``, without a move: the card stays in ``Q&A`` and is
-    taken again as a new conversation once ``HOLD`` is removed."""
-    meta = dict(value.meta, target_list=card.list_id)
-    for key in ("from_list", "pos", "nonce"):
-        meta.pop(key, None)
-    oid = project.refs.write_blob(meta)
-    if project.refs.update(ref, oid, value.oid):
-        project.log("qa_handoff_cancelled", card=card.id, reason="hold", old=value.oid, new=oid)
-
-
-def _count_failure(project: Project, lease: Lease, card_id: str) -> int:
-    def bump(state: SeatState) -> int:
-        state.convergence_failures[card_id] = state.convergence_failures.get(card_id, 0) + 1
-        return state.convergence_failures[card_id]
-    return update_state(project.paths, lease.seat, bump)
-
-
-def _reset_failures(project: Project, lease: Lease, card_id: str) -> None:
-    from kankan.seatstate import load_state
-    if card_id in load_state(project.paths, lease.seat).convergence_failures:
-        update_state(project.paths, lease.seat, lambda s: s.convergence_failures.pop(card_id, None))
-
-
-def _hold_after_integration(project: Project, card: Card, meta: Dict[str, Any]) -> None:
-    """§9.4: HOLD on a card whose merge is already on main is irreversible; say how to undo it."""
-    if project.cfg.label_hold in card.label_ids and meta.get("merge"):
-        from kankan import messages
+def parse_records(project: Project) -> dict[str, RefValue | KankanError]:
+    """Every card record by card ID; a record that cannot be read is its error (``needs_reconciliation``)."""
+    result: dict[str, RefValue | KankanError] = {}
+    for ref, (oid, kind, body) in project.refs.list_raw(CARD_PREFIX).items():
         try:
-            project.trello.comment_once(card.id, messages.HOLD_AFTER_INTEGRATION.format(merge=meta["merge"]),
-                                        f"holdlate-{meta['merge']}")
+            result[ref[len(CARD_PREFIX):]] = project.refs._parse(ref, oid, kind, body)
+        except KankanError as err:
+            result[ref[len(CARD_PREFIX):]] = err
+    return result
+
+
+# ---------------------------------------------------------------------- transitions (workflow T§5.1)
+
+def transition(project: Project, actor: Actor, card: Card, expect: Optional[RefValue], new: Record,
+               comment: Optional[str], kind: str, *, pos: Optional[Pos] = None, clear_kankan_labels: bool = False,
+               extra_ops: Sequence[Op] = (), state: Optional[labels.CauseStore] = None) -> TransitionResult:
+    """Change the card's record from ``expect`` (None: create it) to ``new`` and move the card to the list of
+    ``new.stage``, in the order of workflow T§5.1: (1) under the project lock, a live read checks the card is still
+    where the decision saw it (``ineligible`` otherwise: the user moved it); (2) a release detaches the releasing
+    instance's worktree; (3) one ref transaction writes the record with its pending move and comment
+    (``{op_id: "<kind>-<transition id>", text: comment}``), verifies the actor's lease and applies ``extra_ops``;
+    (4) the move, at the position of the table (``pos``, when given, must agree with it), then the label changes
+    (kankan's labels removed in ``Done`` or with ``clear_kankan_labels``; ``state`` forgets their causes); (5) the
+    comment, once per op-id; (6) the record confirmed (pending fields cleared, ``pos`` recorded), or deleted in
+    ``Done``. A crash after (3) leaves the rest to convergence. A rerun after an ambiguous failure recognizes its own
+    record (``same_effect``) and completes it with the op-id stored there (workflow T§3.3)."""
+    cfg = project.cfg
+    target = stage_list(cfg, new.stage)
+    ref = card_ref(card.id)
+    with project_lock(project.paths):
+        fresh = project.board.card(card.id, LIVE)
+        current = project.refs.read(ref)
+        if current is not None and (expect is None or current.oid != expect.oid):
+            again = _rerun(project, actor, ref, current, expect, new, comment, kind, target, fresh,
+                           clear_kankan_labels, state)
+            if again is not None:
+                return again
+            # not this transition's record: it fails, and must fail before step 2 touches the worktree
+            _diagnose(project, actor, card, expect, ())
+        if fresh is None or not _where_expected(cfg, fresh, card, expect):
+            raise KankanError(Status.INELIGIBLE, messages.TRANSITION_USER_MOVED.format(short=card.short or card.id))
+        table = move_pos(new, list_stage(cfg, fresh.list_id))
+        if pos is not None and pos != table and fresh.list_id != target:
+            raise KankanError(Status.INTERNAL_ERROR, messages.TRANSITION_POS.format(pos=pos, stage=new.stage,
+                                                                                    table=table))
+        if expect is not None and isinstance(actor, InstanceActor) and expect.meta.get("holder") == actor.name \
+                and new.holder != actor.name:
+            _check_lease(project, actor)  # a fenced session never touches the worktree its successor uses
+            _detach(project.paths, actor.name)
+        pending = {"op_id": f"{kind}-{new_transition_id()}", "text": comment} if comment else None
+        record = replace(new, target_list=target, from_list=fresh.list_id, pending_comment=pending, nonce=None)
+        oid = project.refs.write_blob(record.to_dict())
+        ops = [*_verify(actor), Update(ref, oid, expect.oid) if expect else Create(ref, oid), *extra_ops]
+        if not project.refs.transaction(ops):
+            _diagnose(project, actor, card, expect, extra_ops)
+        faults.point("v2_transition_after_tx")
+        value = project.refs.read_blob(oid)
+        project.log("transition", card=card.id, actor=_actor_name(actor), kind=kind,
+                    old=expect.oid if expect else None, new=oid, stage=new.stage)
+        result, moved, _ = _complete(project, actor, ref, value, fresh, clear_labels=clear_kankan_labels,
+                                     state=state, board_labels=None)
+        return TransitionResult(result, moved)
+
+
+def _where_expected(cfg: Config, fresh: Card, card: Card, expect: Optional[RefValue]) -> bool:
+    """The card is open, on this board, in the list the decision saw (``card``) and, when it has a record, in the list
+    of its stage or of its pending move (workflow T§5.1 step 1)."""
+    if fresh.closed or fresh.board_id != cfg.board_id or fresh.list_id != card.list_id:
+        return False
+    if expect is None:
+        return True
+    try:
+        record = Record.from_blob(expect.meta)
+    except KankanError:
+        return False
+    return fresh.list_id in {cfg.lists.get(record.stage), record.target_list, record.from_list} - {None}
+
+
+def _detach(paths: Paths, instance: str) -> None:
+    """Workflow T§5.1 step 2: a releasing instance detaches its worktree, so the card branch is free for the next
+    instance (its work is committed: the command checked it). A missing worktree has nothing checked out."""
+    worktree = paths.worktree_root / instance
+    if (worktree / ".git").exists():
+        worktrees.detach(worktree)
+
+
+def _diagnose(project: Project, actor: Actor, card: Card, expect: Optional[RefValue],
+              extra_ops: Sequence[Op]) -> NoReturn:
+    """Why the transaction failed (workflow T§3.3), re-reading the refs it named: a replaced lease is ``not_owner``, a
+    moved branch ``main_moved``, a changed record ``ineligible`` (``already_claimed`` when creating it)."""
+    _check_lease(project, actor)
+    for op in extra_ops:
+        if isinstance(op, Integration) and gitutil.rev(project.paths.repo, f"refs/heads/{op.branch}") != op.old:
+            raise KankanError(Status.MAIN_MOVED, messages.TRANSITION_BRANCH_MOVED.format(branch=op.branch))
+    short = card.short or card.id
+    if expect is None:
+        raise KankanError(Status.ALREADY_CLAIMED, messages.TRANSITION_ALREADY_CLAIMED.format(short=short))
+    raise KankanError(Status.INELIGIBLE, messages.TRANSITION_RECORD_CHANGED.format(short=short))
+
+
+def _settled_form(record: Record) -> Record:
+    return replace(record, pos=None, target_list=None, from_list=None, pending_comment=None)
+
+
+def _rerun(project: Project, actor: Actor, ref: str, current: RefValue, expect: Optional[RefValue], new: Record,
+           comment: Optional[str], kind: str, target: str, fresh: Optional[Card], clear_labels: bool,
+           state: Optional[labels.CauseStore]) -> Optional[TransitionResult]:
+    """A rerun after an ambiguous failure (workflow T§3.3): the record is already what this transition would write,
+    ignoring ``nonce``, ``updated`` and the transition id (and, for a record it creates, ``created``; ``from_list`` is
+    the first run's). Still pending: complete it with the op-id stored in the record. Already confirmed: nothing to
+    do. Anything else is not this transition's (None)."""
+    try:
+        found = Record.from_blob(current.meta)
+    except KankanError:
+        return None
+    pending = {"op_id": f"{kind}-{new_transition_id()}", "text": comment} if comment else None
+    probe = replace(new, target_list=target, from_list=found.from_list, pending_comment=pending,
+                    created=found.created if expect is None else new.created)
+    if same_effect(found, probe):
+        _check_lease(project, actor)
+        if fresh is None or fresh.closed or fresh.list_id not in {found.from_list, found.target_list}:
+            # the user moved the card since: convergence posts the comment and follows the move (workflow T§19.2)
+            raise KankanError(Status.INELIGIBLE, messages.TRANSITION_USER_MOVED.format(short=found.short))
+        project.log("transition_recognized", card=found.card, actor=_actor_name(actor), kind=kind, ref=current.oid)
+        result, moved, _ = _complete(project, actor, ref, current, fresh, clear_labels=clear_labels, state=state,
+                                     board_labels=None)
+        return TransitionResult(result, moved, recognized=True)
+    if found.target_list is None and same_effect(_settled_form(found), _settled_form(probe)):
+        return TransitionResult(current, False, recognized=True)
+    return None
+
+
+def _board_labels(project: Project) -> Mapping[str, Label]:
+    return project.board.snapshot(max_age(project.settings.get("poll_seconds"))).labels
+
+
+def _complete(project: Project, actor: Actor, ref: str, value: RefValue, card: Card, *, clear_labels: bool,
+              state: Optional[labels.CauseStore], board_labels: Optional[Mapping[str, Label]]
+              ) -> tuple[Optional[RefValue], bool, Optional[KankanError]]:
+    """Steps 4–6 of workflow T§5.1 for a record with a pending move whose card is in ``from_list`` or ``target_list``
+    (the caller holds the project lock): the move, the labels, the comment, the confirmation (deletion in ``Done``).
+    Shared by transitions, their reruns and convergence. Returns the record (None once deleted), whether the card was
+    moved, and the error of a failed move (the comment then waits: it follows the move)."""
+    cfg = project.cfg
+    record = Record.from_blob(value.meta)
+    moved = False
+    if record.target_list is not None and card.list_id != record.target_list:
+        try:
+            card = project.trello.move_card(card.id, record.target_list,
+                                            pos=move_pos(record, list_stage(cfg, card.list_id)))
+        except KankanError as err:
+            project.log("move_failed", card=card.id, target=record.target_list, error=err.message)
+            return value, False, err
+        moved = True
+    closing = record.stage == "done"
+    if closing or clear_labels:
+        labels.clear_kankan_labels(project, card, board_labels if board_labels is not None else _board_labels(project),
+                                   state)
+    faults.point("v2_transition_after_move")
+    posted = None
+    try:
+        if record.pending_comment:
+            posted = project.trello.comment_once(card.id, record.pending_comment["text"],
+                                                 record.pending_comment["op_id"])
+        if closing and record.merge and cfg.labels["hold"] in card.label_ids:
+            branch = record.integration_branch or cfg.integration_branch
+            project.trello.comment_once(card.id, messages.HOLD_AFTER_INTEGRATION.format(branch=branch,
+                                                                                        merge=record.merge),
+                                        f"holdlate-{record.merge}")
+    except KankanError as err:  # the comment stays pending: convergence posts it
+        project.log("comment_failed", card=card.id, error=err.message)
+        return value, moved, None
+    faults.point("v2_transition_after_comment")
+    if closing:
+        return (None if _delete(project, actor, ref, value) else value), moved, None
+    settled = record.evolve(pos=card.pos, **_SETTLED)
+    if posted is not None and isinstance(record.block, dict) and record.block.get("comment") is None \
+            and str((record.pending_comment or {}).get("op_id", "")).startswith("block-"):
+        settled = settled.evolve(block={**record.block, "comment": posted.id})  # workflow T§13.1: the block comment
+    oid = project.refs.write_blob(settled.to_dict())
+    if project.refs.transaction([*_verify(actor), Update(ref, oid, value.oid)]):
+        return project.refs.read_blob(oid), moved, None
+    return value, moved, None
+
+
+def _delete(project: Project, actor: Actor, ref: str, value: RefValue) -> bool:
+    """Delete a record (conditional on its oid, verifying the actor's lease) and, when that succeeds, the card's
+    attachment and conversation directories: its files are freed (workflow T§19.2). The card branch stays."""
+    if not project.refs.transaction([*_verify(actor), Delete(ref, value.oid)]):
+        return False
+    attachments.discard(project.paths, value.meta.get("short", ""))
+    if value.meta.get("conversation"):
+        from kankan import qa  # qa imports this module
+        qa.discard_conversation(project.paths, value.meta["conversation"])
+    project.log("record_deleted", card=value.meta.get("card"), actor=_actor_name(actor), ref=value.oid)
+    return True
+
+
+# ---------------------------------------------------------------------- convergence (workflow T§19.2)
+
+def converge(project: Project, actor: Actor, records: Mapping[str, RefValue | KankanError], snapshot: Snapshot, *,
+             liveness: Liveness, state: Optional[ActorState] = None) -> list[Event]:
+    """Converge the ``records`` (card ID -> record, as ``parse_records`` gives them) this actor converges: an
+    instance its own held records, the dispatcher (or an admin) unheld records and records whose holder is not
+    ``alive`` per ``liveness``, never a live holder's. A record the ``snapshot`` shows settled (its card open in the
+    list of its stage, no pending move) is skipped without a read; any other is read again with its card, live, under
+    the project lock, before any step. Pending moves are completed (failures counted in ``state``, ``Error`` at
+    ``CONVERGENCE_FAILURE_LIMIT``) unless the user moved the card elsewhere; records follow the user's moves, except
+    a held one, for which its holder gets a ``suspend`` event. Convergence never moves a card back."""
+    events: list[Event] = []
+    for card_id, value in records.items():
+        if isinstance(value, KankanError):
+            events.append(Event("malformed", card_id))
+            continue
+        try:
+            record = Record.from_blob(value.meta)
+        except KankanError:
+            events.append(Event("malformed", card_id))
+            continue
+        if not _converges(actor, record, liveness) or _settled(project.cfg, record, snapshot.cards.get(card_id)):
+            continue
+        try:
+            events += _converge_record(project, actor, card_id, liveness, state, snapshot.labels)
+        except KankanError as err:
+            if err.status == Status.NEEDS_RECONCILIATION:
+                events.append(Event("malformed", card_id))
+                continue
+            # a card kankan cannot read (another board, a Trello failure) is never taken as gone (C4): its record
+            # stays as it is, and the other records are still converged
+            project.log("converge_failed", card=card_id, status=err.status.value, error=err.message)
+            events.append(Event("read_failed", card_id))
+    return events
+
+
+def _converges(actor: Actor, record: Record, liveness: Liveness) -> bool:
+    """Who converges (workflow T§19.2): the holder's launcher its held record; the dispatcher the others, so it never
+    races an agent command finishing its own transition."""
+    if isinstance(actor, InstanceActor):
+        return record.holder == actor.name
+    return record.holder is None or liveness(record.holder) != "alive"
+
+
+def _settled(cfg: Config, record: Record, card: Optional[Card]) -> bool:
+    """The snapshot shows the card where its record expects it, with nothing pending: no step to take, so the snapshot,
+    which may be a poll old, is enough and no card is read."""
+    if card is None or card.closed or card.board_id != cfg.board_id or record.target_list is not None:
+        return False
+    return record.stage != "done" and card.list_id == cfg.lists.get(record.stage)
+
+
+def _converge_record(project: Project, actor: Actor, card_id: str, liveness: Liveness, state: Optional[ActorState],
+                     board_labels: Mapping[str, Label]) -> list[Event]:
+    cfg = project.cfg
+    ref = card_ref(card_id)
+    with project_lock(project.paths):
+        value = project.refs.read(ref)  # the listing may be a cycle old
+        if value is None:
+            return []
+        record = Record.from_blob(value.meta)
+        if not _converges(actor, record, liveness):
+            return []
+        card = project.board.card(card_id, LIVE)
+        gone = card is None or card.closed or card.board_id != cfg.board_id
+        if record.target_list is not None:
+            if card is not None and not gone and card.list_id in (record.from_list, record.target_list):
+                return _finish_pending(project, actor, ref, value, card, state, board_labels)
+            # elsewhere: the user's move prevails and the pending move is dropped; its comment is still posted
+            if card is not None and not card.closed and record.pending_comment:
+                try:
+                    project.trello.comment_once(card_id, record.pending_comment["text"],
+                                                record.pending_comment["op_id"])
+                except KankanError as err:
+                    project.log("comment_failed", card=card_id, error=err.message)
+                    return []
+            record = record.evolve(**_SETTLED)
+        elif card is not None and not gone and record.stage != "done" and card.list_id == cfg.lists.get(record.stage):
+            return []
+        if record.holder is not None and isinstance(actor, InstanceActor):
+            if record.to_dict() != Record.from_blob(value.meta).to_dict():
+                _write(project, actor, ref, value, record)
+            return [Event("suspend", card_id, record.holder)]
+        return _follow(project, actor, ref, value, record, card, state, board_labels)
+
+
+def _write(project: Project, actor: Actor, ref: str, value: RefValue, record: Record) -> bool:
+    oid = project.refs.write_blob(record.to_dict())
+    return project.refs.transaction([*_verify(actor), Update(ref, oid, value.oid)])
+
+
+def _finish_pending(project: Project, actor: Actor, ref: str, value: RefValue, card: Card, state: Optional[ActorState],
+                    board_labels: Mapping[str, Label]) -> list[Event]:
+    card_id = card.id
+    result, moved, failed = _complete(project, actor, ref, value, card, clear_labels=False, state=state,
+                                      board_labels=board_labels)
+    if failed is not None:
+        events = [Event("move_failed", card_id)]
+        if state is not None and state.count_failure(card_id) >= CONVERGENCE_FAILURE_LIMIT:
+            try:
+                labels.set_label(project, card_id, project.cfg.labels["error"], "convergence", state,
+                                 comment=messages.CONVERGENCE_FAILED.format(error=failed.message),
+                                 op_id=f"convfail-{value.oid}")
+            except KankanError as err:
+                project.log("label_failed", card=card_id, error=err.message)
+            events.append(Event("error", card_id))
+        return events
+    if state is not None:
+        state.reset_failures(card_id)
+    events = [Event("moved", card_id)] if moved else []
+    if result is None:
+        events.append(Event("done", card_id))
+    return events
+
+
+def _follow(project: Project, actor: Actor, ref: str, value: RefValue, record: Record, card: Optional[Card],
+            state: Optional[ActorState], board_labels: Mapping[str, Label]) -> list[Event]:
+    """The record follows the list the user moved its card to (workflow T§19.2), releasing any holder: a phase list
+    or ``Normalization`` -> ``stage`` updated (leaving ``Blocked`` resets the counters and the block, T§13.3; moving back
+    to ``Analysis`` from a later list resets ``analysis`` and ``plan`` and unticks their approvals, T§7.3); ``Blocked``
+    -> ``stage=blocked``; ``Done`` -> kankan's labels removed and the record deleted; any other list, archived,
+    deleted or on another board -> out of the workflow, the record deleted. No card is moved, no lease but the
+    actor's is verified."""
+    cfg = project.cfg
+    card_id = record.card
+    gone = card is None or card.closed or card.board_id != cfg.board_id
+    dest = None if card is None or gone else list_stage(cfg, card.list_id)
+    if card is None or dest is None:
+        if not _delete(project, actor, ref, value):
+            return []
+        return [Event("out", card_id)]
+    if dest == "done":
+        labels.clear_kankan_labels(project, card, board_labels, state)
+        return [Event("closed", card_id)] if _delete(project, actor, ref, value) else []
+    changes: dict[str, Any] = {**_RELEASED, **_SETTLED, "stage": dest, "cause": "user_move"}
+    if record.merge is not None or record.tested is not None:
+        changes.update(merge=None, tested=None)  # an integration the user moved back is over (workflow T§10.4)
+    if dest == "blocked":
+        changes.update(claim_order=None, claim_assignment=None)
+    elif record.stage == "blocked":
+        changes.update(review_cycle=0, test_failures=0, block=None)
+        _merge_not_completed(project, card, record, value.oid)
+    if dest == "analysis" and record.stage in _AFTER_ANALYSIS:
+        # ticks first: a crash before the record write repeats the unticking, never leaves stale approvals behind
+        _untick_rework_items(project, card)
+        changes.update(analysis=None, plan=None)
+    if not _write(project, actor, ref, value, record.evolve(**changes)):
+        return []
+    project.log("record_followed", card=card_id, actor=_actor_name(actor), old_stage=record.stage, stage=dest)
+    return [Event("followed", card_id, dest)]
+
+
+def _untick_rework_items(project: Project, card: Card) -> None:
+    """Untick the analysis approvals and ``Revised plan accepted`` in ``User Commands`` (workflow T§3.2, §7.3), so the
+    reworked files wait for fresh approval."""
+    wanted = set(reset_for_rework())
+    for item in checklists.items(card, checklists.USER_COMMANDS):
+        if item.name.strip() in wanted and item.state == "complete":
+            project.trello.set_check_item(card.id, item.id, False)
+
+
+def _merge_not_completed(project: Project, card: Card, record: Record, oid: str) -> None:
+    """Workflow T§13.3: a card leaving ``Blocked`` while its blocked merge worktree has a merge in progress or
+    uncommitted files gets one comment (it waits with ``merge not completed``, workflow T§5.4)."""
+    worktree = project.paths.worktree_root / f"blocked-{record.short}"
+    if not (worktree / ".git").exists():
+        return
+    if worktrees.merge_in_progress(worktree) or worktrees.dirty_files(worktree):
+        try:
+            project.trello.comment_once(card.id, messages.MERGE_NOT_COMPLETED.format(path=worktree), f"mergeopen-{oid}")
         except KankanError as err:
             project.log("comment_failed", card=card.id, error=err.message)
-
-
-def no_description(card: Card) -> bool:
-    """F§9.2: a card whose description is empty or only whitespace waits, like one on ``HOLD``, until the user
-    writes one (a card created in a kankan list and not yet filled in)."""
-    return not (card.desc or "").strip()

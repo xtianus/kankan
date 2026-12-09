@@ -1,4 +1,12 @@
-"""``kankan init``: bind a clone to a Trello board (spec §6)."""
+"""``kankan init`` of version 0.2 (operations technical §2.1–§2.3): bind a clone to a Trello board, copied from
+``kankan/init.py`` and changed for the phase workflow.
+
+Under the project lock, in the order of §2.1: the credentials, the binding (registry block with ``board-version: 2``,
+read back after a settle wait), the normalization question and the eight lists of the default order, the four labels,
+kankan's account, the test command and documentation globs, the default integration branch, ``config.json``, the
+``pre-push`` hook, ``info/exclude``, the ``kankan.tune`` structure, the workflow defaults and the `Instructions` and
+`Alerts` cards. Each step finds what exists before creating anything, so ``init`` is idempotent. Without a terminal
+(``interactive`` false) nothing is asked: the saved answers, or the defaults, are used."""
 
 from __future__ import annotations
 
@@ -10,115 +18,493 @@ import subprocess
 import sys
 from importlib import resources
 from pathlib import Path
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, Collection, List, Optional, Tuple, Union
 
+from kankan import auditlog, clock, gitutil
 from kankan.boardreader import LIVE, BoardReader
-from kankan import auditlog, clock, gitutil, listnames, messages, seats, worktrees
-from kankan.refstore import CARD_PREFIX, RefStore
-from kankan.config import (Config, CredentialsNotFound, Paths, load_config, load_credentials, project_lock, registry_block, save_config,
-                           user_credentials_path, write_registry_block)
+from kankan.config import CredentialsNotFound, Paths, atomic_write_json, project_lock, registry_block, user_credentials_path, \
+    write_registry_block
 from kankan.errors import KankanError, Status
 from kankan.properties import PropertiesFile
-from kankan.trello import Snapshot, TrelloClient, pos_after
+from kankan.refstore import CARD_PREFIX, INTEGRATION_PREFIX, RefStore
+from kankan.trello import Snapshot, TList, TrelloClient
+from kankan import checklists, ibranches, instances, messages, prefix, tune, worktrees
+from kankan.config import (BOARD_VERSION, DEFAULT_CREDENTIALS_KEYS, LABEL_KEYS, LABEL_NAMES, LIST_KEYS, LIST_NAMES,
+                              BoardVersionError, Config, config_path, discover, load_config, load_credentials,
+                              read_v1, save_config, v1_trello_timeout)
 
 DEFAULT_URL = "https://api.trello.com"
-LIST_NAMES = (("backlog", "Backlog"), ("done", "Done"), ("blocked", "Blocked"))
-LABELS = (("label_hold", "HOLD", "black"), ("label_question", "Question", "blue"), ("label_error", "Error", "red"))
-AUTH_URL = "https://trello.com/1/authorize?expiration=never&scope=read,write&response_type=token&name=kankan&key={key}"
-HOOK_MARKER = "kankan pre-push hook"
+AUTH_URL = "https://trello.com/1/authorize?expiration=never&scope=read,write&response_type=token&key={key}&name=kankan"
+LABEL_COLORS = {"hold": "black", "question": "sky", "answer_needed": "blue", "error": "red"}  # operations T§2.1 step 4
+HOOK_MARKER = "kankan pre-push hook"  # in this version's hook and in version 1's, which it replaces
+SETTLE_SECONDS = 3.0  # the wait before the registry block is read back (operations T§2.1 step 2)
+FETCH_SECONDS = 30.0  # git calls to origin under the project lock (the branch fetch, `ls-remote`)
+LIST_GAP = 65536  # the ``pos`` step after the last list (workflow T§4.1)
+KEY_NAME, TOKEN_NAME = "kankan.trello.key.name", "kankan.trello.token.name"  # operations T§2.2
 
-
-def parse_board_url(url: str) -> str:
-    match = re.match(r"^(?:https?://trello\.com/b/)?([A-Za-z0-9]{8})(?:[/?#].*)?$", url.strip())
-    if not match:
-        raise KankanError(Status.USAGE_ERROR, f"not a Trello board URL: {url!r}")
-    return match.group(1)
+Prompt = Callable[[str], str]
+Say = Callable[[str], None]
 
 
 def _say(text: str) -> None:
-    print(text, file=sys.stderr)
+    print(text, file=sys.stderr, flush=True)
 
 
-def _yes(answer: str, default: bool = True) -> bool:
-    answer = (answer or "").strip().lower()
-    return default if not answer else answer in ("y", "yes", "s", "si", "sì")
+def parse_board_url(url: str) -> str:
+    """The board's short link from ``https://trello.com/b/<shortLink>[/…]`` (or the short link alone)."""
+    match = re.match(r"^(?:https?://trello\.com/b/)?([A-Za-z0-9]{8})(?:[/?#].*)?$", url.strip())
+    if not match:
+        raise KankanError(Status.USAGE_ERROR, messages.INIT_BAD_URL.format(url=url))
+    return match.group(1)
 
 
-def _credentials_target(paths: Paths, cfg_path: Optional[str]) -> Tuple[Path, Tuple[str, str]]:
-    return (Path(cfg_path) if cfg_path else user_credentials_path()), ("kankan.trello.key", "kankan.trello.token")
+class _Asker:
+    """The questions of ``init``: asked through ``prompt`` on a terminal, answered with their default otherwise."""
+
+    def __init__(self, prompt: Prompt, interactive: bool) -> None:
+        self.prompt = prompt
+        self.interactive = interactive
+
+    def text(self, question: str, default: str) -> str:
+        if not self.interactive:
+            return default
+        try:
+            answer = self.prompt(question).strip()
+        except EOFError:
+            return default
+        return answer or default
+
+    def yes(self, question: str, default: bool) -> bool:
+        """A ``[Y/n]`` or ``[y/N]`` question (the default in capitals)."""
+        if not self.interactive:
+            return default
+        try:
+            answer = self.prompt(f"{question} {'[Y/n]' if default else '[y/N]'} ").strip().lower()
+        except EOFError:
+            return default
+        return default if not answer else answer in ("y", "yes", "s", "si", "sì")
 
 
-def acquire_credentials(paths: Paths, cfg: Config, base_url: str, prompt: Callable[[str], str],
-                        say: Callable[[str], None], force: bool) -> Tuple[TrelloClient, dict[str, Any], List[str]]:
-    """Check the credentials (§6.2); if missing or invalid, guide the user and save them."""
+def _blank() -> Config:
+    """A configuration with nothing bound yet: what a clone without ``config.json`` starts from."""
+    return Config(board_id="", board_short="", registry_id="", lists={}, labels={})
+
+
+def _old_config(paths: Paths) -> Optional[Config]:
+    """The saved configuration, or None when the clone has none. A configuration of another version (version 1's,
+    without ``schema``) is refused, naming ``kankan migrate`` (``BoardVersionError``), as is an invalid one."""
+    if not (paths.kankan_dir / "config.json").exists():
+        return None
+    return load_config(paths)
+
+
+# ---------------------------------------------------------------------- credentials (§2.2)
+
+def _credentials_file(cfg: Config, credentials: Optional[Path]) -> None:
+    """Record the credentials file given to ``init`` and the key names it declares (or the default names)."""
+    if credentials is None:
+        return
+    path = Path(credentials).expanduser().resolve()
+    props = PropertiesFile.load(path, missing_ok=True)
+    cfg.credentials_path = str(path)
+    cfg.credentials_keys = (props.get(KEY_NAME) or DEFAULT_CREDENTIALS_KEYS[0],
+                            props.get(TOKEN_NAME) or DEFAULT_CREDENTIALS_KEYS[1])
+
+
+def acquire_credentials(cfg: Config, timeout: float, ask: _Asker, say: Say, force: bool
+                        ) -> Tuple[TrelloClient, dict[str, Any], List[str]]:
+    """Step 1: the credentials of the lookup order of §2.2, checked with ``GET /1/members/me``; when they are missing
+    or invalid (or with ``force``, ``--reauth``), the key and the token are asked for on a terminal, checked and saved
+    in ``~/.config/kankan/credentials`` (mode 600). Without a terminal a missing pair is a ``config_error``."""
     warnings: List[str] = []
     if not force:
         try:
-            key, token = load_credentials(paths, cfg)
-            client = TrelloClient(key, token, base_url=base_url, timeout=cfg.trello_timeout)
+            key, token = load_credentials(cfg)
+            client = TrelloClient(key, token, base_url=cfg.trello_base_url, timeout=timeout)
             return client, BoardReader.unbound(client).me(LIVE), warnings
         except CredentialsNotFound:
-            pass
-        except KankanError as err:
-            if err.status != Status.CONFIG_ERROR:
+            if not ask.interactive:
                 raise
-            say(f"Invalid Trello credentials: {err.message}")
-    key = prompt("Trello API key (from https://trello.com/apps/admin, logged in as kankan's own Trello account): ").strip()
-    token = prompt(f"Trello Token (if needed, get it from {AUTH_URL.format(key=key)}): ").strip()
-    client = TrelloClient(key, token, base_url=base_url, timeout=cfg.trello_timeout)
+        except KankanError as err:
+            if err.status != Status.CONFIG_ERROR or not ask.interactive:
+                raise
+            say(messages.INIT_CREDENTIALS_INVALID.format(error=err.message))
+    if not ask.interactive:
+        raise KankanError(Status.CONFIG_ERROR, messages.INIT_CREDENTIALS_NEED_TERMINAL)
+    key = ask.text(messages.INIT_ASK_KEY, "")
+    token = ask.text(messages.INIT_ASK_TOKEN.format(url=AUTH_URL.format(key=key)), "")
+    client = TrelloClient(key, token, base_url=cfg.trello_base_url, timeout=timeout)
     me = BoardReader.unbound(client).me(LIVE)
-    target = Path(cfg.credentials_path) if cfg.credentials_path else user_credentials_path()
+    target = user_credentials_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     props = PropertiesFile.load(target, missing_ok=True)
-    key_name, token_name = cfg.credentials_keys
-    props.set(key_name, key)
-    props.set(token_name, token)
+    props.set(DEFAULT_CREDENTIALS_KEYS[0], key)
+    props.set(DEFAULT_CREDENTIALS_KEYS[1], token)
     warning = props.save()
     if warning:
         warnings.append(warning)
-    say(f"Credentials saved in {target}")
+    say(messages.INIT_CREDENTIALS_SAVED.format(path=target))
     return client, me, warnings
 
 
-def _blank_config(cfg_old: Optional[Config]) -> Config:
-    if cfg_old is not None:
-        return cfg_old
-    return Config(board_id="", board_short="", registry_id="", backlog="", done="", blocked="", label_hold="",
-                  label_question="", label_error="", test_command="")
+def _renew_for_migration(cfg: Config, timeout: float, credentials: Optional[Path], ask: _Asker, say: Say) -> List[str]:
+    """Renew and select the user credentials when a version-1 board is still being migrated (operations T§2.2)."""
+    if os.environ.get("KANKAN_TRELLO_KEY") and os.environ.get("KANKAN_TRELLO_TOKEN"):
+        raise KankanError(Status.CONFIG_ERROR, messages.INIT_REAUTH_ENV)
+    if credentials is not None:
+        raise KankanError(Status.USAGE_ERROR, messages.INIT_REAUTH_MIGRATION_FILE)
+    _, _, warnings = acquire_credentials(cfg, timeout, ask, say, force=True)
+    cfg.credentials_path = cfg.credentials_keys = None
+    return warnings
 
 
-def hook_path(paths: Paths) -> Path:
-    hooks_path = gitutil.run(paths.repo, ["config", "--get", "core.hooksPath"], check=False).stdout.strip()
-    hooks_dir = Path(hooks_path) if hooks_path else paths.gcd / "hooks"
-    if not hooks_dir.is_absolute():
-        hooks_dir = paths.repo / hooks_dir
-    return hooks_dir / "pre-push"
+def _reauth_v1(paths: Paths, credentials: Optional[Path], ask: _Asker, say: Say) -> Tuple[Config, List[str]]:
+    raw = read_v1(paths)
+    cfg = Config.v1_binding(raw)
+    warnings = _renew_for_migration(cfg, v1_trello_timeout(raw), credentials, ask, say)
+    raw.pop("credentials_path", None)
+    raw.pop("credentials_keys", None)  # v1's loader uses the default pair when the key is absent
+    atomic_write_json(config_path(paths), raw)
+    return cfg, warnings
 
+
+# ---------------------------------------------------------------------- binding (§2.3)
+
+def _check_version(block: dict[str, str]) -> None:
+    """A registry block of another board version is refused (``kankan migrate`` or an upgrade, operations T§3)."""
+    text = block.get("board-version")
+    if text is None:
+        raise BoardVersionError(1)
+    if not (text.isascii() and text.isdigit()):
+        raise KankanError(Status.CONFIG_ERROR, messages.BOARD_VERSION_INVALID.format(value=text))
+    if int(text) != BOARD_VERSION:
+        raise BoardVersionError(int(text))
+
+
+def _ls_remote(repo: Path, refs: List[str]) -> Optional[set[str]]:
+    """The branches of ``refs`` that exist on ``origin``; None when ``origin`` cannot be asked."""
+    if "origin" not in gitutil.out(repo, ["remote"], check=False).split():
+        return set()
+    try:
+        proc = gitutil.run(repo, ["ls-remote", "--heads", "origin", *refs], check=False,
+                           env=dict(os.environ, GIT_TERMINAL_PROMPT="0"), timeout=FETCH_SECONDS)
+    except subprocess.TimeoutExpired:
+        return None
+    if proc.returncode != 0:
+        return None
+    return {line.split("\t", 1)[1][len("refs/heads/"):] for line in proc.stdout.splitlines() if "\trefs/heads/" in line}
+
+
+def stranded(paths: Paths, cfg: Config, snap: Snapshot) -> List[str]:
+    """What a takeover would leave stranded (§2.3), as lines to print: the records are in the other clone, so the
+    cards of phase lists carrying an instance prefix, the cards in `Blocked` without a local ``blocked-<short>``
+    worktree, and the default and `integration:` branches named by cards of the workflow that `origin` lacks."""
+    lines: List[str] = []
+    # a clone that was never bound knows the lists only by their names
+    by_name = {lst.name: lst.id for lst in sorted(snap.lists.values(), key=lambda lst: -lst.pos) if not lst.closed}
+    lists = {key: cfg.lists.get(key) or by_name.get(LIST_NAMES[key], "") for key in LIST_KEYS}
+    phase_lists = {lists[key] for key in ("normalization", "analysis", "impl", "review", "integration")} - {""}
+    workflow_lists = phase_lists | ({lists["blocked"]} - {""})
+    cards = sorted((card for card in snap.cards.values() if not card.closed), key=lambda card: card.pos)
+    held = [card for card in cards if card.list_id in phase_lists and prefix.plain_title(card.name) != card.name
+            and not card.name.startswith(prefix.PREFIXES["normalized"].rstrip())]
+    if held:
+        lines.append(messages.TAKEOVER_HELD.format(cards=", ".join(f"{card.short} ({snap.lists[card.list_id].name})"
+                                                                   if card.list_id in snap.lists else card.short
+                                                                   for card in held)))
+    blocked = [card for card in cards if card.list_id and card.list_id == lists["blocked"]
+               and not (paths.worktree_root / f"blocked-{card.short}").exists()]
+    if blocked:
+        lines.append(messages.TAKEOVER_BLOCKED.format(cards=", ".join(card.short for card in blocked)))
+    branches = {cfg.integration_branch or "kankan-agents"} if any(card.list_id in workflow_lists for card in cards) \
+        else set()
+    for card in cards:
+        if card.list_id in workflow_lists:
+            names = [snap.labels[label].name for label in card.label_ids if label in snap.labels]
+            branches |= {ibranches.label_branch_name(name) for name in ibranches.integration_labels(names)}
+    if branches:
+        found = _ls_remote(paths.repo, sorted(branches))
+        if found is None:
+            lines.append(messages.TAKEOVER_ORIGIN_UNKNOWN.format(branches=", ".join(sorted(branches))))
+        else:
+            missing = sorted(branches - found)
+            if missing:
+                lines.append(messages.TAKEOVER_MISSING_BRANCHES.format(branches=", ".join(missing)))
+    if lines:
+        lines.insert(0, messages.TAKEOVER_INTRO)
+    return lines
+
+
+def bind(paths: Paths, cfg: Config, client: TrelloClient, board: dict[str, Any], takeover: bool, ask: _Asker,
+         say: Say) -> None:
+    """Step 2: write the registry block (a new ``registry-id``, or the clone's own when the block has it) with
+    ``board-version: 2``, wait, read it back live; refuse a board of another version and a board bound to another
+    clone (unless ``takeover``, after listing what would be stranded and asking)."""
+    desc = board.get("desc", "") or ""
+    block = registry_block(desc)
+    ours = block is not None and bool(cfg.registry_id) and block.get("registry-id") == cfg.registry_id
+    if block is not None and block.get("registry-id"):
+        _check_version(block)
+        if not ours:
+            if not takeover:
+                raise KankanError(Status.CONFIG_ERROR, messages.INIT_BOUND_ELSEWHERE.format(
+                    host=block.get("host", "?"), clone=block.get("clone") or block.get("path") or "?"),
+                    {"registry": block.get("registry-id")})
+            lines = stranded(paths, cfg, BoardReader.unbound(client, cfg.board_id).snapshot(LIVE))
+            if lines:
+                say("\n".join(lines))
+                if not ask.interactive or not ask.yes(messages.TAKEOVER_ASK, False):
+                    raise KankanError(Status.NEEDS_ACTION, messages.TAKEOVER_CANCELLED)
+    if not ours:
+        cfg.registry_id = secrets.token_hex(16)
+    fields = {"registry-id": cfg.registry_id, "host": socket.gethostname(), "clone": str(paths.repo),
+              "board-version": str(BOARD_VERSION)}
+    if ours and block is not None and all(block.get(key) == value for key, value in fields.items()):
+        return
+    client.set_board_desc(cfg.board_id, write_registry_block(desc, fields))
+    if SETTLE_SECONDS:
+        clock.sleep(SETTLE_SECONDS)
+    reread = registry_block(BoardReader.unbound(client).board_info(cfg.board_id).get("desc", "") or "")
+    if not reread or reread.get("registry-id") != cfg.registry_id:
+        raise KankanError(Status.NEEDS_RECONCILIATION, messages.INIT_REGISTRY_RACE)
+    say(messages.INIT_BOUND.format(registry=cfg.registry_id))
+
+
+# ---------------------------------------------------------------------- lists (§2.1 step 3, workflow T§4.1)
+
+def list_pos(order: List[str], key: str, present: dict[str, TList], board_lists: List[TList]) -> Union[float, str]:
+    """The ``pos`` of a list kankan creates (workflow T§4.1): right after the nearest preceding list of the default
+    ``order`` that exists and is open (halfway to the next open list of the board, or its ``pos`` + 65536 when it is
+    last); without one, right before the nearest following one (halfway to the previous open list, or half its
+    ``pos`` when it is first); ``bottom`` when no list of the order exists."""
+    ordered = sorted((lst for lst in board_lists if not lst.closed), key=lambda lst: lst.pos)
+    index = order.index(key)
+    for before in reversed(order[:index]):
+        anchor = present.get(before)
+        if anchor is not None:
+            later = [lst.pos for lst in ordered if lst.pos > anchor.pos]
+            return (anchor.pos + later[0]) / 2 if later else anchor.pos + LIST_GAP
+    for after in order[index + 1:]:
+        anchor = present.get(after)
+        if anchor is not None:
+            earlier = [lst.pos for lst in ordered if lst.pos < anchor.pos]
+            return (earlier[-1] + anchor.pos) / 2 if earlier else anchor.pos / 2
+    return "bottom"
+
+
+def ensure_lists(cfg: Config, client: TrelloClient, snap: Snapshot, ask: _Asker, *,
+                 exclude_adopt: Collection[str] = ()) -> None:
+    """Step 3: each list of the default order (``Normalization`` only when used): the saved one when open, else an
+    open list with that exact name (offered for adoption), else created at its place. Turning normalization off
+    archives the saved `Normalization` list when it is empty and refuses (``needs_action``, naming its cards)
+    otherwise."""
+    old = dict(cfg.lists)
+    if not cfg.normalization and old.get("normalization"):
+        current = snap.lists.get(old["normalization"])
+        if current is not None and not current.closed:
+            cards = [card for card in snap.cards.values() if card.list_id == current.id and not card.closed]
+            if cards:
+                raise KankanError(Status.NEEDS_ACTION, messages.INIT_NORMALIZATION_NOT_EMPTY.format(
+                    cards=", ".join(f"{card.short} ({prefix.plain_title(card.name)})" for card in cards)))
+            client.archive_list(current.id)
+    order = [key for key in LIST_KEYS if cfg.normalization or key != "normalization"]
+    board_lists = list(snap.lists.values())
+    taken = {list_id for key, list_id in old.items() if key in order} | set(exclude_adopt)
+    present: dict[str, TList] = {}
+    for key in order:
+        saved = snap.lists.get(old.get(key, ""))
+        if saved is not None and not saved.closed:
+            present[key] = saved
+    # first every list that exists (saved, or adopted by its exact name), then the missing ones at their place
+    for key in order:
+        if key in present:
+            continue
+        name = LIST_NAMES[key]
+        match = next((lst for lst in sorted(board_lists, key=lambda lst: lst.pos)
+                      if lst.name == name and not lst.closed and lst.id not in taken), None)
+        if match is not None and ask.yes(messages.INIT_ADOPT_LIST.format(name=name), True):
+            present[key] = match
+            taken.add(match.id)
+    for key in order:
+        if key in present:
+            continue
+        pos = list_pos(order, key, present, board_lists)
+        created = client.create_list(cfg.board_id, LIST_NAMES[key], pos=pos, exclude={lst.id for lst in board_lists})
+        board_lists.append(created)
+        present[key] = created
+    lists = {key: present[key].id for key in order}
+    cfg.lists = lists
+
+
+def ensure_labels(cfg: Config, client: TrelloClient, snap: Snapshot) -> None:
+    """Step 4: kankan's four labels, by saved ID, else by exact name, else created."""
+    labels: dict[str, str] = {}
+    for key in LABEL_KEYS:
+        current = cfg.labels.get(key)
+        if current and current in snap.labels:
+            labels[key] = current
+            continue
+        matches = [label for label in snap.labels.values() if label.name == LABEL_NAMES[key]]
+        labels[key] = matches[0].id if matches else client.create_label(cfg.board_id, LABEL_NAMES[key],
+                                                                        LABEL_COLORS[key]).id
+    cfg.labels = labels
+
+
+def account_warnings(client: TrelloClient, cfg: Config) -> List[str]:
+    """Step 5: kankan needs its own account, invited to the board: a token of a board admin is a person's."""
+    admins = BoardReader.unbound(client, cfg.board_id).admins(LIVE)
+    if any(member_id == cfg.kankan_member_id for member_id, _ in admins):
+        return [messages.INIT_TOKEN_IS_ADMIN]
+    return []
+
+
+# ---------------------------------------------------------------------- settings (§2.1 steps 6 and 12)
+
+def _committed(paths: Paths) -> Path:
+    return paths.repo / tune.TUNE_DIR / tune.COMMITTED_FILE
+
+
+def ask_settings(paths: Paths, ask: _Asker) -> None:
+    """Step 6: the test command and the documentation globs, offered with the values in force; an answer is written
+    to ``config.properties`` only when it differs from them, so accepting the defaults changes nothing."""
+    if not ask.interactive:
+        return
+    settings = tune.Settings.load(paths.repo)
+    current = settings.get("test_command")
+    answer = ask.text(messages.INIT_ASK_TEST_COMMAND.format(
+        current=f"[{current}]" if current else messages.INIT_EMPTY_FOR_NONE), current)
+    if answer != current:
+        tune.write_value(_committed(paths), "test_command", answer)
+    globs = settings.get("doc_globs")
+    answer = ask.text(messages.INIT_ASK_DOC_GLOBS.format(current=", ".join(globs)), ", ".join(globs))
+    wanted = [item.strip() for item in answer.split(",") if item.strip()]
+    if wanted and wanted != globs:
+        tune.write_value(_committed(paths), "doc_globs", ", ".join(wanted))
+
+
+def ask_workflow_defaults(paths: Paths, ask: _Asker, say: Say) -> None:
+    """Step 12: under the title `Workflow customization`, whether new cards get each fixed-name `Workflow` item
+    ticked, the file's value as the default; an answer is written only when it differs from that value. Without a
+    terminal nothing is asked."""
+    if not ask.interactive:
+        return
+    say(messages.INIT_WORKFLOW_TITLE)
+    path = _committed(paths)
+    for item in checklists.WORKFLOW_ITEMS:
+        key = "workflow." + item.replace(" ", "-")
+        saved = tune.file_value(path, key) == "yes"
+        answer = ask.yes(item, saved)
+        if answer != saved:
+            tune.write_value(path, key, "yes" if answer else "no")
+
+
+# ---------------------------------------------------------------------- the integration branch (§2.1 step 7)
+
+def _current_branch(repo: Path) -> Optional[str]:
+    return gitutil.run(repo, ["symbolic-ref", "-q", "--short", "HEAD"], check=False).stdout.strip() or None
+
+
+def _in_use(paths: Paths, cfg: Config) -> List[str]:
+    """What keeps the default integration branch from changing: running instances, records holding a card, ownership
+    refs of `integration:` branches."""
+    store = RefStore(paths.repo, cfg.integration_branch, schema=2)
+    reasons = [messages.INIT_BRANCH_RUNNING.format(instances=", ".join(held)) for held in [instances.any_held(paths)]
+               if held]
+    records = []
+    for ref in store.list_raw(CARD_PREFIX):
+        try:
+            value = store.read(ref)
+        except KankanError:
+            continue  # an unreadable record holds nothing that can be told
+        if value is not None and value.meta.get("holder"):
+            records.append(ref)
+    if records:
+        reasons.append(messages.INIT_BRANCH_HELD.format(count=len(records)))
+    owned = [ref[len(INTEGRATION_PREFIX):] for ref in store.list_raw(INTEGRATION_PREFIX)]
+    if owned:
+        reasons.append(messages.INIT_BRANCH_OWNED.format(branches=", ".join(sorted(owned))))
+    return reasons
+
+
+def ensure_integration_branch(paths: Paths, cfg: Config, old: Optional[Config], ask: _Asker, say: Say) -> List[str]:
+    """Step 7: the default integration branch (asked, default the saved one or ``kankan-agents``) and the user branch
+    (``main`` when it exists, else the checked-out branch). A missing branch is created from ``origin/<name>`` when
+    that exists, else from the user branch; never reset or force-pushed. A change is refused while an instance runs,
+    a record holds a card or kankan owns an `integration:` branch."""
+    repo = paths.repo
+    if gitutil.rev(repo, "refs/heads/main"):
+        cfg.user_branch = "main"
+    elif old is None or not gitutil.rev(repo, f"refs/heads/{cfg.user_branch}"):
+        cfg.user_branch = _current_branch(repo) or "main"
+    previous = old.integration_branch if old is not None else None
+    name = ask.text(messages.INIT_ASK_BRANCH.format(default=previous or "kankan-agents"), previous or "kankan-agents")
+    if gitutil.run(repo, ["check-ref-format", "--branch", name], check=False).stdout.strip() != name:
+        raise KankanError(Status.USAGE_ERROR, messages.INIT_BAD_BRANCH.format(name=name))
+    if previous is not None and name != previous:
+        reasons = _in_use(paths, old) if old is not None else []
+        if reasons:
+            raise KankanError(Status.NEEDS_ACTION, messages.INIT_BRANCH_CHANGE_REFUSED.format(
+                old=previous, reasons="; ".join(reasons)))
+    cfg.integration_branch = name
+    if not gitutil.rev(repo, f"refs/heads/{name}"):
+        if "origin" in gitutil.out(repo, ["remote"], check=False).split():
+            try:  # under the project lock: bounded; a timeout counts as an origin without the branch
+                gitutil.run(repo, ["fetch", "-q", "origin", f"+refs/heads/{name}:refs/remotes/origin/{name}"],
+                            check=False, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"), timeout=FETCH_SECONDS)
+            except subprocess.TimeoutExpired:
+                say(messages.INIT_FETCH_TIMEOUT.format(name=name, seconds=int(FETCH_SECONDS)))
+        if gitutil.rev(repo, f"refs/remotes/origin/{name}"):
+            gitutil.run(repo, ["branch", "--no-track", name, f"refs/remotes/origin/{name}"])
+            say(messages.INIT_BRANCH_FROM.format(name=name, start=f"origin/{name}"))
+        else:
+            start = cfg.user_branch if gitutil.rev(repo, f"refs/heads/{cfg.user_branch}") else "HEAD"
+            gitutil.run(repo, ["branch", "--no-track", name, f"refs/heads/{start}" if start != "HEAD" else "HEAD"])
+            say(messages.INIT_BRANCH_FROM.format(name=name, start=start))
+    warnings = [messages.INIT_BRANCH_IS_USER.format(name=name)] if name == cfg.user_branch else []
+    return warnings
+
+
+def checked_out_warnings(paths: Paths, cfg: Config) -> List[str]:
+    """Step 10: the default integration branch and the owned `integration:` branches checked out in a worktree."""
+    store = RefStore(paths.repo, cfg.integration_branch, schema=2)
+    warnings = []
+    for branch in [cfg.integration_branch, *ibranches.owned(store)]:
+        for path in worktrees.branch_checked_out(paths.repo, branch):
+            warnings.append(messages.INIT_BRANCH_CHECKED_OUT.format(branch=branch, path=path))
+    return warnings
+
+
+# ---------------------------------------------------------------------- the hook (§2.1 step 9)
 
 def hook_content() -> str:
     return resources.files("kankan").joinpath("hooks/pre-push").read_text()
 
 
 def install_hook(paths: Paths) -> Optional[str]:
-    hook = hook_path(paths)
-    hooks_dir = hook.parent
+    """The ``pre-push`` hook of workflow T§15.1 in ``<gcd>/hooks/pre-push``; a kankan hook (this version's or version
+    1's) is brought up to date; a foreign one is reported, never overwritten; with ``core.hooksPath`` set it is a
+    manual step. Returns the warning, if any."""
+    hooks_path = gitutil.run(paths.repo, ["config", "--get", "core.hooksPath"], check=False).stdout.strip()
+    if hooks_path:
+        return messages.INIT_HOOK_HOOKS_PATH.format(path=hooks_path)
+    hook = paths.gcd / "hooks" / "pre-push"
     content = hook_content()
     if hook.exists():
-        if HOOK_MARKER in hook.read_text(errors="replace"):
-            if hook.read_text() != content:
-                hook.write_text(content)
-            if not os.access(hook, os.X_OK):
-                os.chmod(hook, 0o755)
-            return None
-        return (f"a pre-push hook already exists at {hook}; it was not changed. Add a check that refuses "
-                f"refs/agent-* (see kankan/hooks/pre-push).")
-    hooks_dir.mkdir(parents=True, exist_ok=True)
-    hook.write_text(content)
-    os.chmod(hook, 0o755)
+        current = hook.read_text(errors="replace")
+        if HOOK_MARKER not in current:
+            return messages.INIT_HOOK_FOREIGN.format(path=hook)
+        if current != content:
+            hook.write_text(content)
+    else:
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook.write_text(content)
+    if not os.access(hook, os.X_OK):
+        os.chmod(hook, 0o755)
     return None
 
 
 def add_excludes(paths: Paths) -> None:
+    """Step 10: ``/.kankan/`` in ``info/exclude`` under a ``# kankan`` line (copied from version 1's ``init``)."""
     exclude = paths.gcd / "info" / "exclude"
     exclude.parent.mkdir(parents=True, exist_ok=True)
     text = exclude.read_text() if exclude.exists() else ""
@@ -128,275 +514,74 @@ def add_excludes(paths: Paths) -> None:
         exclude.write_text(text + "# kankan\n/.kankan/\n")
 
 
-def init(cwd: str | Path, url: Optional[str], credentials: Optional[Path] = None, takeover: bool = False,
-         reauth: bool = False, prompt: Callable[[str], str] = input, say: Callable[[str], None] = _say,
+# ---------------------------------------------------------------------- init
+
+def init(cwd: Union[str, Path], url: Optional[str], credentials: Optional[Path] = None, takeover: bool = False,
+         reauth: bool = False, *, prompt: Prompt = input, say: Say = _say, interactive: bool = True,
          base_url: Optional[str] = None) -> Tuple[Config, List[str]]:
-    """Run the §6.1 steps under the project lock; returns the configuration and warnings."""
-    paths = Paths.discover(Path(cwd))
+    """Run the steps of operations technical §2.1 under the project lock; returns the configuration and the
+    warnings. ``--reauth`` runs only the credentials step."""
+    paths = Paths.discover(Path(cwd), raw={}) if reauth else discover(Path(cwd))
+    ask = _Asker(prompt, interactive)
     warnings: List[str] = []
+    paths.kankan_dir.mkdir(parents=True, exist_ok=True)
     with project_lock(paths):
         try:
-            cfg_old: Optional[Config] = load_config(paths)
-        except KankanError:
-            cfg_old = None
-        url = url or (cfg_old.board_short if cfg_old is not None else "")
+            old = _old_config(paths)
+        except BoardVersionError as err:
+            if reauth and err.board_version == 1:
+                return _reauth_v1(paths, credentials, ask, say)
+            raise
+        timeout = tune.Settings.load(paths.repo).get("trello_timeout")
+        if (reauth and old is not None and old.migration.get("from") == 1
+                and old.migration.get("done") == list(range(1, 7))):
+            warnings = _renew_for_migration(old, timeout, credentials, ask, say)
+            save_config(paths, old)
+            return old, warnings
+        url = url or (old.board_short if old is not None else "")
         if not url and not reauth:
-            raise KankanError(Status.USAGE_ERROR, "the board URL is required\nusage: kankan init <board-url>")
-        cfg = _blank_config(cfg_old)
-        base_url = base_url or os.environ.get("KANKAN_TRELLO_URL") or (cfg_old.trello_base_url if cfg_old else DEFAULT_URL)
-        cfg.trello_base_url = base_url
-        if credentials is not None:
-            cfg.credentials_path = str(Path(credentials).expanduser().resolve())
-        client, me, cred_warnings = acquire_credentials(paths, cfg, base_url, prompt, say, force=reauth)
-        warnings += cred_warnings
+            raise KankanError(Status.USAGE_ERROR, messages.INIT_URL_REQUIRED)
+        cfg = Config.from_dict(old.to_dict()) if old is not None else _blank()
+        cfg.trello_base_url = base_url or os.environ.get("KANKAN_TRELLO_URL") or cfg.trello_base_url or DEFAULT_URL
+        _credentials_file(cfg, credentials)
+        client, me, found = acquire_credentials(cfg, timeout, ask, say, force=reauth)
+        warnings += found
         if reauth:
-            if cfg_old is not None:
+            if old is not None:
                 save_config(paths, cfg)
             return cfg, warnings
         short = parse_board_url(url)
         board = BoardReader.unbound(client).board_info(short)
-        if cfg_old is not None and cfg_old.board_id and cfg_old.board_id != board["id"]:
-            raise KankanError(Status.CONFIG_ERROR, "this clone is already bound to another board")
+        if old is not None and old.board_id and old.board_id != board["id"]:
+            raise KankanError(Status.CONFIG_ERROR, messages.INIT_OTHER_BOARD)
         cfg.board_id, cfg.board_short = board["id"], board.get("shortLink", short)
-        stranded = _bind_registry(paths, cfg, client, board, takeover, say, prompt, cfg_old)
-        if stranded:
-            warnings.append(f"{stranded} card(s) were left without a claim by the other clone: run "
-                            "`kankan reconcile --fix` to move them back to Backlog")
+        bind(paths, cfg, client, board, takeover, ask, say)
+        cfg.normalization = ask.yes(messages.INIT_ASK_NORMALIZATION, cfg.normalization)
         snap = BoardReader.unbound(client, cfg.board_id).snapshot(LIVE)
-        _ensure_lists(cfg, client, snap, prompt)
-        ensure_qa_list(cfg, client, snap, prompt)
+        ensure_lists(cfg, client, snap, ask)
         ensure_labels(cfg, client, snap)
-        cfg.kankan_member_id, cfg.kankan_username = me["id"], me["username"]
+        cfg.kankan_member_id = me["id"]
         warnings += account_warnings(client, cfg)
-        current = cfg.test_command
-        hint = f" [{current}]" if current else " (empty for none)"
-        answer = prompt(f"Test command run by `kankan verify`{hint}: ").strip()
-        if answer:
-            cfg.test_command = answer
-        warnings += _ensure_integration_branch(paths, cfg, cfg_old, prompt, say)
+        tune.ensure_structure(paths.repo)
+        ask_settings(paths, ask)
+        warnings += ensure_integration_branch(paths, cfg, old, ask, say)
         save_config(paths, cfg)
-        hook_warning = install_hook(paths)
-        if hook_warning:
-            warnings.append(hook_warning)
-        add_excludes(paths)
-        for path in worktrees.main_checked_out(paths.repo, cfg.integration_branch):
-            warnings.append(f"{cfg.integration_branch} is checked out in {path}: only kankan moves it, so switch that "
-                            f"worktree to one of your branches (its files fall behind when {cfg.integration_branch} "
-                            "advances)")
-        auditlog.append(paths, "init", board=cfg.board_id, registry=cfg.registry_id)
-    from kankan import boardconfig, boardsettings, model_catalog, seeds, settings_setup
-    from kankan.adapters import adapter_types
-    from kankan.project import Project
-    types = adapter_types(paths)
-    for agent_type in types:
-        model_catalog.refresh(paths, agent_type)
-    adapters = seeds.ensure(paths, types, interactive=True, say=say, roles=boardconfig.roles(paths))
-    say(messages.INIT_POPULATING_BOARD)
-    project = Project.open(paths.repo)
-    if not project.cfg.settings_list:
-        snapshot = BoardReader.unbound(client, cfg.board_id).snapshot(LIVE)
-        match = listnames.find_for_adoption(project.cfg, snapshot.lists.values(), "kankan")
-        if match:
-            adopt = _yes(prompt(f"A list named {match.name!r} exists on the board: adopt it? [Y/n] "))
-            with project_lock(paths):
-                fresh = load_config(paths)
-                if fresh.settings_list is None:
-                    if adopt:
-                        fresh.settings_list = match.id
-                    else:
-                        fresh.settings_list = client.create_list(cfg.board_id, fresh.list_prefix + "kankan",
-                                                                 exclude=snapshot.lists.keys()).id
-                    save_config(paths, fresh)
-            project.reload_config()
-    settings_setup.ensure(project, adapters, say=say)
-    listnames.synchronize(project)
-    return project.reload_config(), warnings
-
-
-def account_warnings(client: TrelloClient, cfg: Config) -> List[str]:
-    """kankan must act through its own Trello account, invited to boards that people administer (spec §14.2)."""
-    admins = BoardReader.unbound(client, cfg.board_id).admins(LIVE)
-    if any(member_id == cfg.kankan_member_id for member_id, _ in admins):
-        u = cfg.kankan_username
-        return [f"the Trello token belongs to @{u}, an admin of this board: kankan treats every comment of its token's "
-                f"owner as its own, so @{u}'s answers would never reach the agents and @{u} would get no notifications. "
-                "Give kankan its own Trello account (user manual §1.3), then `kankan init --reauth`"]
-    if not admins:
-        return ["the board has no admin other than kankan: nobody is notified about the cards kankan creates"]
-    return []
-
-
-def _current_branch(repo: Path) -> Optional[str]:
-    proc = gitutil.run(repo, ["symbolic-ref", "-q", "--short", "HEAD"], check=False)
-    return proc.stdout.strip() or None
-
-
-def _ensure_integration_branch(paths: Paths, cfg: Config, cfg_old: Optional[Config], prompt: Callable[[str], str],
-                               say: Callable[[str], None]) -> List[str]:
-    """§6.1: choose, create or adopt the branch the agents integrate into; returns warnings."""
-    warnings: List[str] = []
-    repo = paths.repo
-    if cfg_old is None or not gitutil.rev(repo, f"refs/heads/{cfg.user_branch}"):
-        if gitutil.rev(repo, "refs/heads/main"):
-            cfg.user_branch = "main"
-        else:
-            current = _current_branch(repo)
-            cfg.user_branch = current or prompt("Your main branch: ").strip() or "main"
-    old = cfg_old.integration_branch if cfg_old is not None else None
-    default = old or "kankan-agents"
-    name = prompt(f"Branch where the agents integrate [{default}]: ").strip() or default
-    if gitutil.run(repo, ["check-ref-format", "--branch", name], check=False).returncode != 0:
-        raise KankanError(Status.USAGE_ERROR, f"{name!r} is not a valid branch name")
-    if old is not None and name != old:
-        held = seats.any_held(paths)
-        refs = RefStore(repo, old).list_raw(CARD_PREFIX)
-        if held or refs:
-            raise KankanError(Status.NEEDS_ACTION,
-                              f"the agents integrate into {old}: stop the agents and finish or release their cards "
-                              f"before changing it (alive: {', '.join(held) or 'none'}; cards in progress: {len(refs)})")
-    cfg.integration_branch = name
-    if not gitutil.rev(repo, f"refs/heads/{name}"):
-        remotes = gitutil.out(repo, ["remote"], check=False).split()
-        if "origin" in remotes:
-            gitutil.run(repo, ["fetch", "-q", "origin", f"+refs/heads/{name}:refs/remotes/origin/{name}"], check=False)
-        if gitutil.rev(repo, f"refs/remotes/origin/{name}"):
-            gitutil.run(repo, ["branch", "--no-track", name, f"refs/remotes/origin/{name}"])
-            say(f"Branch {name} created from origin/{name}")
-        else:
-            start = f"refs/heads/{cfg.user_branch}" if gitutil.rev(repo, f"refs/heads/{cfg.user_branch}") else "HEAD"
-            gitutil.run(repo, ["branch", "--no-track", name, start])
-            say(f"Branch {name} created from {cfg.user_branch if start != 'HEAD' else 'HEAD'}")
-    if name == cfg.user_branch:
-        warnings.append(f"the agents integrate into your branch {name}: never keep it checked out while they work")
-    set_hook_branch(paths, cfg)
-    return warnings
-
-
-def set_hook_branch(paths: Paths, cfg: Config) -> None:
-    """The pre-push hook protects the integration branch, unless it is also the user's branch (pre-1.2 setup)."""
-    if cfg.integration_branch != cfg.user_branch:
         gitutil.run(paths.repo, ["config", "kankan.integrationBranch", cfg.integration_branch])
-    else:
-        gitutil.run(paths.repo, ["config", "--unset", "kankan.integrationBranch"], check=False)
-
-
-def takeover_problems(paths: Paths, cfg_old: Optional[Config], snap: Snapshot) -> Tuple[List[str], int]:
-    """What a takeover would strand (takeover F§25.2): text lines and the number of stranded cards."""
-    from kankan.diag import seat_list_match
-    lines: List[str] = []
-    count = 0
-    blocked_ids = {cfg_old.blocked} if cfg_old is not None and cfg_old.blocked else \
-        {lst.id for lst in snap.lists.values() if "Blocked" in listnames.base_names(None, lst.name)}
-    for lst in sorted(snap.lists.values(), key=lambda l: l.pos):
-        if lst.closed or not (seat_list_match(cfg_old, lst.name) or lst.id in blocked_ids):
-            continue
-        open_cards = [c for c in snap.cards.values() if c.list_id == lst.id and not c.closed]
-        if open_cards:
-            count += len(open_cards)
-            lines.append(f"  {len(open_cards)} card(s) in {lst.name}: " + ", ".join(c.short for c in open_cards))
-    if lines:
-        lines.insert(0, "Cards held by the other clone's agents: their work and claims stay in that clone "
-                        "(finish them first with `kankan stop --graceful` there):")
-    branch = cfg_old.integration_branch if cfg_old is not None and cfg_old.integration_branch else "kankan-agents"
-    remotes = gitutil.out(paths.repo, ["remote"], check=False).split()
-    code = 2  # git ls-remote --exit-code: 2 = no such branch
-    if "origin" in remotes:
-        try:
-            code = gitutil.run(paths.repo, ["ls-remote", "--exit-code", "--heads", "origin", branch], check=False,
-                               env=dict(os.environ, GIT_TERMINAL_PROMPT="0"), timeout=30).returncode
-        except subprocess.TimeoutExpired:
-            code = -1
-    if code == 2:
-        lines.append(f"origin has no branch {branch}: the cards the other clone integrated would be missing here "
-                     f"(push its {branch} to origin first)")
-    elif code != 0:
-        lines.append(f"could not check whether origin has the branch {branch}: if it does not, the cards the other "
-                     f"clone integrated would be missing here (push its {branch} to origin first)")
-    return lines, count
-
-
-def _bind_registry(paths: Paths, cfg: Config, client: TrelloClient, board: dict[str, Any], takeover: bool,
-                   say: Callable[[str], None], prompt: Callable[[str], str] = input,
-                   cfg_old: Optional[Config] = None) -> int:
-    """Bind the board to this clone; returns the number of stranded cards a takeover accepted."""
-    block = registry_block(board.get("desc", ""))
-    if block and block.get("registry-id") == cfg.registry_id and cfg.registry_id:
-        return 0
-    if block and block.get("registry-id") and not takeover:
-        raise KankanError(Status.CONFIG_ERROR,
-                          f"the board is already bound to another kankan registry (host {block.get('host')}, "
-                          f"path {block.get('path')}); stop that clone's agents, then use --takeover",
-                          {"registry": block.get("registry-id")})
-    stranded = 0
-    if block and block.get("registry-id"):
-        lines, stranded = takeover_problems(paths, cfg_old, BoardReader.unbound(client, cfg.board_id).snapshot(LIVE))
-        if lines:
-            say("\n".join(lines))
-            try:
-                answer = prompt("Take over anyway? [y/N] ")
-            except EOFError:
-                answer = ""
-            if answer.strip().lower() not in ("y", "yes"):
-                raise KankanError(Status.NEEDS_ACTION, "takeover cancelled: the board is unchanged")
-    cfg.registry_id = secrets.token_hex(8)
-    fields = {"registry-id": cfg.registry_id, "host": socket.gethostname(), "path": str(paths.repo)}
-    client.set_board_desc(cfg.board_id, write_registry_block(board.get("desc", ""), fields))
-    if cfg.settle_seconds:
-        clock.sleep(cfg.settle_seconds)
-    reread = registry_block(BoardReader.unbound(client).board_info(cfg.board_id).get("desc", ""))
-    if not reread or reread.get("registry-id") != cfg.registry_id:
-        raise KankanError(Status.CONFIG_ERROR, "another kankan init wrote the board registry at the same time; "
-                          "stop the other clone and retry")
-    say(f"Board bound to this clone (registry {cfg.registry_id})")
-    return stranded
-
-
-def _ensure_lists(cfg: Config, client: TrelloClient, snap: Snapshot,
-                  prompt: Callable[[str], str]) -> None:
-    for attr, name in LIST_NAMES:
-        current = getattr(cfg, attr)
-        if current:
-            lst = snap.lists.get(current)
-            if lst is None or lst.closed:
-                raise KankanError(Status.CONFIG_ERROR, f"the {name} list ({current}) is archived or deleted: "
-                                  "unarchive it on Trello", {"list": current})
-            continue
-        match = listnames.find_for_adoption(cfg, snap.lists.values(), name)
-        if match and _yes(prompt(f"A list named {match.name!r} exists on the board: adopt it? [Y/n] ")):
-            setattr(cfg, attr, match.id)
-        else:
-            setattr(cfg, attr, client.create_list(cfg.board_id, cfg.list_prefix + name, exclude=snap.lists.keys()).id)
-
-
-def ensure_qa_list(cfg: Config, client: TrelloClient, snap: Snapshot,
-                   prompt: Optional[Callable[[str], str]] = None) -> Optional[str]:
-    """Find, adopt, restore or create the ``Q&A`` list; returns what was done, or None when it was open.
-
-    Unlike the other workflow lists, an archived or deleted ``Q&A`` list is never a ``config_error``: an
-    archived one is unarchived, a deleted one is replaced. Without ``prompt`` (``doctor``) an open list
-    with a matching name is adopted without asking.
-    """
-    configured_id = cfg.qa_list
-    current = snap.lists.get(configured_id) if configured_id else None
-    if current is not None and not current.closed:
-        return None
-    if current is not None:
-        client.unarchive_list(current.id)
-        return "unarchived"
-    match = listnames.find_for_adoption(cfg, snap.lists.values(), "Q&A")
-    if match and (prompt is None or _yes(prompt(f"A list named {match.name!r} exists on the board: adopt it? [Y/n] "))):
-        cfg.qa_list = match.id
-        return "adopted"
-    cfg.qa_list = client.create_list(cfg.board_id, cfg.list_prefix + "Q&A", pos=pos_after(snap.lists, cfg.blocked),
-                                     exclude=snap.lists.keys()).id
-    return "recreated" if configured_id else "created"
-
-
-
-def ensure_labels(cfg: Config, client: TrelloClient, snap: Snapshot) -> None:
-    for attr, name, color in LABELS:
-        current = getattr(cfg, attr)
-        if current and current in snap.labels:
-            continue
-        matches = [l for l in snap.labels.values() if l.name == name]
-        setattr(cfg, attr, matches[0].id if matches else client.create_label(cfg.board_id, name, color).id)
+        hook = install_hook(paths)
+        if hook:
+            warnings.append(hook)
+        add_excludes(paths)
+        warnings += checked_out_warnings(paths, cfg)
+        ask_workflow_defaults(paths, ask, say)
+        auditlog.append(paths, "init", board=cfg.board_id, registry=cfg.registry_id)
+    # step 13 after the project lock: the cards' inputs (the settings state, the members) take their own locks, some
+    # of them outer to the project lock (workflow T§3.4); each helper finds before it creates, so a rerun is harmless
+    say(messages.INIT_POPULATING_BOARD)
+    from kankan import settings_setup
+    from kankan.project import Project
+    project = Project.open(paths.repo)
+    for done in (settings_setup.ensure_instructions_card(project, write=True),
+                 settings_setup.ensure_alerts_card(project, write=True)):
+        if done:
+            say(done)
+    return cfg, warnings

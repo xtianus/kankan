@@ -1,51 +1,110 @@
-"""``kankan skill install``: link bundled skills into Claude Code and Codex skill directories."""
+"""``kankan skill install`` of version 0.2 (skills technical §2): in the skill folder of each harness (adapter key
+``skills_dir``), a real directory ``<skill>/`` holds ``SKILL.md``, a symbolic link to the ``LOADER.md`` of the installed
+package. The loader tells the agent to run ``kankan skill show <skill>``, which prints the skill of the agent's
+project (skills technical §3.2); version 1 linked the skill directories themselves.
+
+A link that points into a kankan installation (this one, an older one, or a missing one) is kankan's own and is
+replaced; anything else in the way is the user's: reported and left unchanged, or with ``force`` renamed to
+``<skill>.kankan-backup-<timestamp>``. ``doctor`` performs the same repairs without ``force``."""
 
 from __future__ import annotations
 
 import os
-from importlib import resources
+import re
 from pathlib import Path
-from typing import Sequence
+from typing import Iterable
+
+from kankan import clock
+from kankan.errors import KankanError, Status
+from kankan import messages, tune
+from kankan.adapters import Adapter
+
+# A link text that points into a kankan installation: the package's skill directory of version 1
+# (``.../kankan/skills/<skill>``) or the loader or skill file of version 0.2 (``.../kankan/v2/skills/<skill>/LOADER.md``
+# before the swap, ``.../kankan/skills/<skill>/LOADER.md`` after it). The installation may be gone.
+_KANKAN_PATH = re.compile(r"(?:^|/)kankan/(?:v2/)?skills/(?P<skill>[^/]+)(?:/(?:LOADER|SKILL)\.md)?/?$")
+# The link version 1 once made to the package's ``skill`` directory, before the skill was named ``kankan-workflow``.
+_LEGACY_PATH = re.compile(r"(?:^|/)kankan/skill/?$")
+WORKFLOW = "kankan-workflow"
 
 
-def skill_links(types: Sequence[str] = ("claude", "codex")) -> list[tuple[Path, Path]]:
-    root = Path(str(resources.files("kankan").joinpath("skills")))
-    sources = [entry.parent for entry in sorted(root.glob("*/SKILL.md")) if entry.is_file()]
-    home = Path.home()
-    return [(source, home / f".{agent_type}" / "skills" / source.name)
-            for agent_type in types if agent_type in ("claude", "codex") for source in sources]
+def _kankan_owned(link_text: str, skill: str) -> bool:
+    match = _KANKAN_PATH.search(link_text)
+    return match is not None and match["skill"] == skill
 
 
-def link_points_to(target: Path, source: Path) -> bool:
-    return target.is_symlink() and Path(os.path.abspath(target.parent / target.readlink())) == source
+def _backup_name(path: Path) -> Path:
+    stamp = clock.now().strftime("%Y%m%d-%H%M%S")
+    backup = path.with_name(f"{path.name}.kankan-backup-{stamp}")
+    count = 1
+    while os.path.lexists(backup):
+        count += 1
+        backup = path.with_name(f"{path.name}.kankan-backup-{stamp}-{count}")
+    return backup
 
 
-def legacy_links(links: Sequence[tuple[Path, Path]]) -> list[Path]:
-    """Find the old links from this package whose replacement is available."""
-    return [target.with_name("kankan") for source, target in links
-            if source.name == "kankan-workflow"
-            and link_points_to(target.with_name("kankan"), source.parents[1] / "skill")]
+def _install_skill(folder: Path, skill: str, loader: Path, force: bool, lines: list[str]) -> bool:
+    """Install ``skill`` into ``folder``, appending what was done to ``lines``; whether it is installed afterwards."""
+    directory = folder / skill
+    link = directory / tune.SKILL_FILE
+    replaced = ""
+    conflict = False
+    # Never write through a link at ``directory``: version 1 linked it to the package's own skill directory.
+    if directory.is_symlink():
+        old = os.readlink(directory)
+        if _kankan_owned(old, skill) or not directory.exists():
+            directory.unlink()
+            replaced = messages.SKILL_OLD_LINK_REPLACED.format(target=directory, old=old)
+        else:
+            conflict = True
+    elif directory.is_dir():
+        if link.is_symlink():
+            old = os.readlink(link)
+            if link.exists() and link.resolve() == loader.resolve():
+                lines.append(messages.SKILL_ALREADY_INSTALLED.format(target=directory))
+                return True
+            if _kankan_owned(old, skill) or not link.exists():
+                link.unlink()
+                replaced = messages.SKILL_STALE_LINK_REPLACED.format(link=link, old=old)
+            else:
+                conflict = True
+        elif os.path.lexists(link) or any(directory.iterdir()):
+            conflict = True  # a skill of the user's, or a folder of something else
+    elif os.path.lexists(directory):
+        conflict = True
+    if conflict:
+        if not force:
+            lines.append(messages.SKILL_CONFLICT.format(path=directory, skill=skill))
+            return False
+        backup = _backup_name(directory)
+        os.rename(directory, backup)
+        lines.append(messages.SKILL_BACKED_UP.format(path=directory, backup=backup))
+    directory.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(loader)
+    lines.append(replaced or messages.SKILL_INSTALLED.format(link=link, loader=loader))
+    return True
 
 
-def skill_install(force: bool = False) -> list[str]:
-    """Symlink each bundled skill and warn about real files or directories in the way."""
-    links = skill_links()
-    messages = []
-    for source, target in links:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if target.is_symlink():
-            if link_points_to(target, source) and not force:
-                messages.append(f"{target}: already installed")
-                continue
-            target.unlink()
-        elif target.exists():
-            messages.append(f"warning: {target} exists and is not a symlink; left unchanged")
+def install(adapters: Iterable[Adapter], force: bool = False) -> list[str]:
+    """Install the six skills into the skill folder of each adapter that has one; a folder shared by two adapters is
+    done once. Returns the lines to show: what was linked, replaced, left alone or renamed."""
+    package = tune.shipped_skills_dir()
+    loaders = {skill: package / skill / tune.LOADER_FILE for skill in tune.SKILLS}
+    for loader in loaders.values():
+        if not loader.is_file():
+            raise KankanError(Status.INTERNAL_ERROR, messages.SKILL_LOADER_MISSING.format(loader=loader))
+    lines: list[str] = []
+    done: set[Path] = set()
+    for adapter in adapters:
+        if not adapter.skills_dir:
             continue
-        target.symlink_to(source, target_is_directory=True)
-        messages.append(f"{target} -> {source}")
-    for legacy in legacy_links(links):
-        replacement = legacy.with_name("kankan-workflow")
-        if any(target == replacement and link_points_to(target, source) for source, target in links):
-            legacy.unlink(missing_ok=True)
-            messages.append(f"{legacy}: removed old link")
-    return messages
+        folder = Path(os.path.expanduser(adapter.skills_dir))
+        if folder in done:
+            continue
+        done.add(folder)
+        installed = {skill: _install_skill(folder, skill, loaders[skill], force, lines) for skill in tune.SKILLS}
+        legacy = folder / "kankan"
+        if installed[WORKFLOW] and legacy.is_symlink() and _LEGACY_PATH.search(os.readlink(legacy)):
+            legacy.unlink()
+            lines.append(messages.SKILL_LEGACY_REMOVED.format(path=legacy))
+    return lines
