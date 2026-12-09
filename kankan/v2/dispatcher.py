@@ -883,11 +883,11 @@ def repair_teamreview_worktrees(project: Project) -> list[str]:
         owner = worktree.name.removeprefix(teamreview.PREFIX)
         if not instances.NAME_RE.fullmatch(owner):
             continue
-        if project.refs.read(instance_ref(owner)) is not None and instances.liveness(project, owner) not in (
-                "free", "dead"):
+        if instances.liveness(project, owner) not in ("free", "dead"):
             continue
-        if teamreview.remove_snapshot(project, owner):
-            removed.append(worktree.name)
+        with teamreview.snapshot_lock(project.paths, owner):
+            if instances.liveness(project, owner) in ("free", "dead") and teamreview.remove_snapshot(project, owner):
+                removed.append(worktree.name)
     return removed
 
 
@@ -990,29 +990,28 @@ def remove_instance(project: Project, actor: cards.DispatcherActor, name: str, t
                 project.paths, name) or (tmux is not None and session_running(project, name, tmux)):
             return None
         return value
-    with project_lock(project.paths):
-        if removable() is None:
+    with teamreview.snapshot_lock(project.paths, name):
+        with project_lock(project.paths):
+            if removable() is None:
+                return False
+        worktree = project.paths.worktree_root / name
+        if dirtyworktree.check(project, name, removing=True):  # agents T§4.5: keep uncommitted changes
+            project.log("instance_removal_refused", instance=name, reason="dirty_worktree")
             return False
-    worktree = project.paths.worktree_root / name
-    if dirtyworktree.check(project, name, removing=True):  # agents T§4.5: a worktree with uncommitted changes is never removed
-        project.log("instance_removal_refused", instance=name, reason="dirty_worktree")
-        return False
-    if worktree.exists():
-        gitutil.run(project.paths.repo, ["worktree", "remove", "--force", str(worktree)], check=False)
-        shutil.rmtree(worktree, ignore_errors=True)
-        gitutil.run(project.paths.repo, ["worktree", "prune"], check=False)
-    with project_lock(project.paths):
-        value = removable()
-        if value is None:
-            return False
-        snapshot = project.paths.worktree_root / (teamreview.PREFIX + name)
-        if snapshot.exists():
-            teamreview.remove_snapshot(project, name)
-        if not project.refs.transaction([Verify(dispatcher_ref(), actor.ref_oid), Delete(instance_ref(name), value.oid)]):
-            project.log("instance_removal_failed", instance=name, reason="lease_or_ref_changed")
-            return False
-        for path in (instancestate._path(project.paths, name), instances.proc_path(project.paths, name)):
-            path.unlink(missing_ok=True)
+        if worktree.exists():
+            gitutil.run(project.paths.repo, ["worktree", "remove", "--force", str(worktree)], check=False)
+            shutil.rmtree(worktree, ignore_errors=True)
+            gitutil.run(project.paths.repo, ["worktree", "prune"], check=False)
+        with project_lock(project.paths):
+            value = removable()
+            if value is None:
+                return False
+            if not project.refs.transaction([Verify(dispatcher_ref(), actor.ref_oid), Delete(instance_ref(name), value.oid)]):
+                project.log("instance_removal_failed", instance=name, reason="lease_or_ref_changed")
+                return False
+            for path in (instancestate._path(project.paths, name), instances.proc_path(project.paths, name)):
+                path.unlink(missing_ok=True)
+        teamreview.remove_snapshot(project, name)
     project.log("instance_removed", instance=name)
     return True
 

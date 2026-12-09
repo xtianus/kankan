@@ -12,7 +12,7 @@ import pytest
 from kankan import gitutil
 from kankan.config import registry_block
 from kankan.errors import KankanError, Status
-from kankan.v2 import cli, destroy, messages
+from kankan.v2 import cli, destroy, messages, teamreview, tune
 from tests.conftest import git
 from tests.fixtures.v1_board import build_v1_board
 from tests.v2.destroy_helpers import (DESC, IMPL, KANKAN_LISTS, NAME, OWNED, RESUME, RESUME_OUTSIDE, REVIEW, SHORT,
@@ -404,6 +404,35 @@ def test_destroy_removes_teamreview_and_blocked_worktrees(full_project, tmp_path
     assert str(full.teamreview_wt) in report["worktrees_removed"] and str(full.blocked_wt) in report["worktrees_removed"]
     assert mine.is_dir() and elsewhere.is_dir()
     assert str(elsewhere) in git(full.repo, "worktree", "list")
+
+
+def test_destroy_finds_managed_snapshot_through_symlinked_root_but_keeps_user_checkout(full_project, tmp_path):
+    full = full_project
+    alias = tmp_path / "worktree-root-alias"
+    alias.symlink_to(full.paths.worktree_root.parent, target_is_directory=True)
+    tune.write_value(full.repo / tune.TUNE_DIR / tune.LOCAL_FILE, "worktree_root", str(alias))
+    foreign = full.paths.worktree_root / "teamreview-analysis-claude-7"
+    git(full.repo, "worktree", "add", "-q", "--detach", str(foreign), "main")
+    report = run(full.repo, Script(board_phrase()))
+    assert str(full.teamreview_wt) in report["worktrees_removed"]
+    assert not full.teamreview_wt.exists() and foreign.is_dir() and alias.is_symlink()
+
+
+def test_destroy_stops_when_a_snapshot_lock_appears_before_final_validation(full_project, monkeypatch):
+    full = full_project
+    lock = teamreview.snapshot_lock_path(full.paths, IMPL)
+    take_project_lock = destroy.project_lock
+
+    def create_snapshot_lock(*args, **kwargs):
+        assert not lock.exists()
+        lock.touch()
+        return take_project_lock(*args, **kwargs)
+
+    monkeypatch.setattr(destroy, "project_lock", create_snapshot_lock)
+    with pytest.raises(KankanError) as caught:
+        run(full.repo, Script(board_phrase()))
+    assert caught.value.status is Status.NEEDS_ACTION and caught.value.data["path"] == str(lock)
+    assert full.teamreview_wt.is_dir()
 
 
 def test_destroy_on_a_version_1_board(git_repo, fake_trello, monkeypatch):

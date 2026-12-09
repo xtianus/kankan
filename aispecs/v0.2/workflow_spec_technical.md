@@ -145,12 +145,12 @@ A card kankan acts on has a **record**: the ref `refs/agent-cards/<cardId>` poin
 ### 3.4 Locks
 
 **Reused:** `config.file_lock` (an `flock` with a deadline, reentrant within one process, lock files never deleted), matching `settings_setup.py`, `boardsettings.py`, `qa.py` and `integrate.py`. Order, outer to inner; a process never takes an outer lock while holding an inner one:
-1. outer operation locks, not nested with each other except `settings-construction.lock` → `settings-feedback.lock`: `settings-construction.lock`, `settings-feedback.lock`, `conversations/<id>/lock`, `instances/<instance>.block.lock`;
+1. outer operation locks, not nested with each other except `settings-construction.lock` → `settings-feedback.lock` and `destroy` taking multiple team review locks in instance-name order: `settings-construction.lock`, `settings-feedback.lock`, `conversations/<id>/lock`, `instances/<instance>.block.lock`, `teamreview-<instance>.lock`. `destroy` locks its inventoried snapshots and existing team review locks of known instances, then checks for new locks under the project lock;
 2. the project lock `project.lock` (all record transactions, all transitions, assignments, `integrate`, `init`, `migrate`, `reconcile --fix`, `release --force`, `instance recover`, `destroy`);
 3. an instance's state lock `instances/<instance>.state.lock` (every read-modify-write of its state file);
 4. leaf locks: `board-store.lock`, `board-<kind>.fetch.lock`, `agent-login.lock`, `alerts.lock`, `attachment-locks/<shortLink>.lock`, `skills.lock`.
 
-`dispatcher-start.lock` and `instance-start-<instance>.lock` are taken outside `project.lock` and never nest with it. The project lock is held only for short critical sections: a live card read, the ref transaction, the Trello move and its comment. Anything long (model checks, test runs, downloads, waiting for an agent) happens outside it and is revalidated inside it afterwards.
+`dispatcher-start.lock` and `instance-start-<instance>.lock` are taken outside `project.lock` and never nest with it. The project lock is held only for short critical sections: a live card read, the ref transaction, the Trello move and its comment. Anything long (model checks, test runs, downloads, creating and copying a team review snapshot, waiting for an agent) happens outside it and is revalidated inside it afterwards.
 
 ## 4. The board
 

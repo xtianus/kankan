@@ -29,7 +29,7 @@ from kankan.refstore import (CARD_PREFIX, DISPATCHER_REF, INSTANCE_PREFIX, INTEG
                              validate_seat)
 from kankan.tmux import Tmux
 from kankan.trello import TrelloClient
-from kankan.v2 import agents_up, config, init, instances, messages, tmux_names, tune
+from kankan.v2 import agents_up, config, init, instances, messages, teamreview, tmux_names, tune
 from kankan.v2.instancestate import INSTANCES_DIR
 from kankan.v2.labels import resume_time
 from kankan.v2.worktrees import worktree_list
@@ -541,7 +541,7 @@ def _target_name(name: str, seat_names: List[str]) -> bool:
     """A worktree destroy removes (workflow T§3.1): a known seat's, an instance's, a team review's
     (``teamreview-<instance>``) or a blocked merge's (``blocked-<shortLink>``)."""
     return name in seat_names or is_instance(name) \
-        or (name.startswith("teamreview-") and is_instance(name[len("teamreview-"):])) \
+        or (name.startswith(teamreview.PREFIX) and is_instance(name.removeprefix(teamreview.PREFIX))) \
         or (name.startswith("blocked-") and _valid_short(name[len("blocked-"):]))
 
 
@@ -705,7 +705,7 @@ def _same_git_dir(repo: Path, path: str, admin_dir: Path) -> bool:
 
 
 def _worktrees(ctx: Ctx, seat_names: List[str]) -> Tuple[List[Worktree], List[Path]]:
-    root = os.path.abspath(str(ctx.paths.worktree_root))
+    root = os.path.realpath(ctx.paths.worktree_root)
     admin = _admin_dirs(ctx.paths.gcd)
     repo = ctx.paths.repo
     targets: List[Worktree] = []
@@ -716,7 +716,8 @@ def _worktrees(ctx: Ctx, seat_names: List[str]) -> Tuple[List[Worktree], List[Pa
             continue  # the main worktree, and worktrees outside the root, are never reported
         parent, name = os.path.split(path)
         if parent != root or not _target_name(name, seat_names) or os.path.islink(path) or path not in admin \
-                or (name.startswith("teamreview-") and not entry.get("detached")):
+                or (name.startswith(teamreview.PREFIX) and (not entry.get("detached")
+                    or not teamreview.is_managed(admin[path], name))):
             kept.add(path)
         elif not os.path.lexists(path):
             targets.append(_inspect_missing(path, admin[path], repo))
@@ -1717,14 +1718,27 @@ def destroy(ctx: Ctx, *, tmux: Tmux, ask: Callable[[str], Optional[str]], say: C
             return {"cancelled": True}
     with contextlib.ExitStack() as stack:
         lock = ctx.paths.kankan_dir / "project.lock"
+        absent_locks: list[Path] = []
         try:
             # neither <gcd>/kankan nor project.lock is followed: a link swapped in during the questions creates
             # nothing anywhere
+            snapshots = {target.path.name.removeprefix(teamreview.PREFIX) for target in local.worktrees
+                         if target.path.name.startswith(teamreview.PREFIX)}
+            for instance in sorted(snapshots | {name for name in seat_names if is_instance(name)}):
+                lock = teamreview.snapshot_lock_path(ctx.paths, instance)
+                if instance not in snapshots and not os.path.lexists(lock):
+                    absent_locks.append(lock)
+                    continue
+                stack.enter_context(teamreview.snapshot_lock(ctx.paths, instance))
+            lock = ctx.paths.kankan_dir / "project.lock"
             stack.enter_context(project_lock(ctx.paths, nofollow=True))
         except OSError as err:
             raise KankanError(Status.NEEDS_ACTION, messages.DESTROY_LOCK_UNSAFE.format(
                 path=_show(lock), error=_show(err.strerror or err), quoted=_q(lock)),
                 {"path": str(lock)}) from None
+        for absent in absent_locks:
+            if os.path.lexists(absent):  # a snapshot command may have passed its initial lease check already
+                raise _local_changed(absent)
         return _execute(ctx, tmux, say, local, board, reason, seat_names, discard)
 
 
@@ -1838,6 +1852,8 @@ def _check_log(paths: Paths) -> None:
 def _reinspect(ctx: Ctx, target: Worktree) -> Worktree:
     """A target inspected again right before its removal; NEEDS_ACTION when something else stands there now."""
     path = str(target.path)
+    if target.path.name.startswith(teamreview.PREFIX) and not teamreview.is_managed(target.admin_dir, target.path.name):
+        raise _local_changed(path)
     if target.missing:
         if os.path.lexists(path):
             raise _local_changed(path)
@@ -2185,7 +2201,8 @@ def _execute(ctx: Ctx, tmux: Tmux, say: Callable[[str], None], local: LocalPlan,
             raise _Stop(messages.DESTROY_WORKTREE_FAILED.format(path=_show(target.path), error=error),
                         _rest_left(targets[index:], local.refs))
         try:
-            _rmdir_if_empty(ctx.paths.worktree_root)
+            if not ctx.paths.worktree_root.is_symlink():
+                _rmdir_if_empty(ctx.paths.worktree_root)
         except OSError as err:
             raise _Stop(_os_error(ctx.paths.worktree_root, err),
                         [messages.DESTROY_LEFT_ROOT.format(path=_show(ctx.paths.worktree_root))]

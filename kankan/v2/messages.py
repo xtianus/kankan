@@ -750,6 +750,7 @@ TEAMREVIEW_NO_COMMAND = "{harness}: no team review command configured"
 TEAMREVIEW_NOT_INSTALLED = "{harness}: not installed"
 TEAMREVIEW_MODEL_REJECTED = "{harness}: model rejected"
 TEAMREVIEW_OCCUPIED = "cannot replace the worktree at {path}; move it out of the way or unlock it before retrying"
+TEAMREVIEW_REGISTRATION = "cannot verify the team review worktree registration at {path}"
 TEAMREVIEW_COPY_FAILED = "cannot copy the team review snapshot: {error}"
 
 # workflow F§11.5: the `Instructions` card of the `kankan` list (``cardsections.help_text``)

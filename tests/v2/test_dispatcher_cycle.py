@@ -6,7 +6,7 @@ import pytest
 from kankan import gitutil
 from kankan.boardreader import BoardReader
 from kankan.refstore import card_ref
-from kankan.v2 import analysis, boardsettings, checklists, dispatcher, dispatcherstate
+from kankan.v2 import analysis, boardsettings, checklists, dispatcher, dispatcherstate, instances, teamreview
 from kankan.v2.cards import Record
 from kankan.v2.config import save_config
 from tests.v2.helpers import bind_project_v2
@@ -308,8 +308,8 @@ def test_automatic_repairs(project, fake):
     fake.user_label(raw["id"], project.cfg.labels["error"])
     fake.user_label(raw["id"], project.cfg.labels["hold"])
     attachments.card_dir(project.paths, "Zz99Yy88").mkdir(parents=True)
-    leftover = project.paths.worktree_root / "teamreview-impl-claude-1"
-    gitutil.out(project.paths.repo, ["worktree", "add", "--detach", str(leftover), "kankan-agents"])
+    instances.ensure_worktree(project, "impl-claude-1")
+    leftover = teamreview.snapshot(project, "impl-claude-1")
     report = run(project)
     assert {(raw["id"], "done_labels"), ("Zz99Yy88", "orphan_attachments"),
             ("teamreview-impl-claude-1", "teamreview_worktree")} <= set(report.repairs)
@@ -322,10 +322,9 @@ def test_exited_instance_kept_while_its_supervisor_or_session_runs(project, fake
     """A free instance holding nothing is not removed while its supervisor runs (a crashed launcher being restarted)
     or a session of this clone runs it (one still starting)."""
     from kankan.refstore import instance_ref
-    from kankan.v2 import instances
     instances.create(project, "impl-claude-1", CLAUDE)
-    snapshot = project.paths.worktree_root / "teamreview-impl-claude-1"
-    gitutil.run(project.paths.repo, ["worktree", "add", "--detach", str(snapshot), "kankan-agents"])
+    instances.ensure_worktree(project, "impl-claude-1")
+    snapshot = teamreview.snapshot(project, "impl-claude-1")
     (snapshot / "review-output").touch()
     monkeypatch.setattr(instances, "supervisor_running", lambda project, name: True)
     actor = dispatcher.occupy_lease(project)

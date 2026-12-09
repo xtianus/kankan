@@ -13,7 +13,7 @@ from kankan import gitutil
 from kankan.config import user_credentials_path
 from kankan.errors import KankanError, Status
 from kankan.refstore import Create, card_ref, dispatcher_ref
-from kankan.v2 import destroy, ibranches, init, instances, tune
+from kankan.v2 import destroy, ibranches, init, instances, teamreview, tune
 from kankan.v2.project import Project
 from tests.conftest import git
 from tests.fakes.fake_trello import KEY, TOKEN
@@ -79,8 +79,7 @@ def make_full_project(repo, fake, monkeypatch, home):
         instances.create(project, name, agent_type)
     impl_wt = instances.ensure_worktree(project, IMPL)
     review_wt = instances.ensure_worktree(project, REVIEW)
-    teamreview_wt = project.paths.worktree_root / f"teamreview-{REVIEW}"
-    git(repo, "worktree", "add", "-q", "--detach", str(teamreview_wt), "kankan-agents")
+    teamreview_wt = teamreview.snapshot(project, REVIEW)
     blocked_wt = project.paths.worktree_root / f"blocked-{SHORT}"
     git(repo, "worktree", "add", "-q", "--detach", str(blocked_wt), "kankan-agents")
     git(repo, "branch", "26kankan-" + SHORT)

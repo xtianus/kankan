@@ -7,11 +7,12 @@ import shlex
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ContextManager
 
 from kankan import gitutil
-from kankan.config import project_lock
+from kankan.config import Paths, file_lock, project_lock
 from kankan.errors import KankanError, Status
+from kankan.trello import Card
 from kankan.v2 import boardsettings, checklists, instances, messages, worktrees
 from kankan.v2.adapters import expand, load_adapter
 
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
 
 PREFIX = "teamreview-"
 WRAPPER = Path(__file__).resolve().parent / "scripts" / "teamreview-run.sh"
+MARKER = "kankan-teamreview"
 
 
 @dataclass(frozen=True)
@@ -51,17 +53,16 @@ def _path(project: Project, instance: str) -> Path:
     return project.paths.worktree_root.resolve() / (PREFIX + instance)
 
 
-def _registered_here(project: Project, path: Path) -> bool:
-    """Verify the checkout still belongs to this repository's registration at this particular path."""
-    dotgit = path / ".git"
-    if not dotgit.is_file() or dotgit.is_symlink():
-        return False
-    result = gitutil.run_bytes(project.paths.repo, ["rev-parse", "--resolve-git-dir", str(dotgit)], check=False)
-    if result.returncode != 0:
-        return False
-    admin = Path(os.fsdecode(result.stdout.removesuffix(b"\n"))).resolve()
-    if admin.parent != (project.paths.gcd / "worktrees").resolve():
-        return False
+def snapshot_lock_path(paths: Paths, instance: str) -> Path:
+    instances.parse_name(instance)
+    return paths.kankan_dir / f"{PREFIX}{instance}.lock"
+
+
+def snapshot_lock(paths: Paths, instance: str) -> ContextManager[None]:
+    return file_lock(snapshot_lock_path(paths, instance), what="team review lock", nofollow=True)
+
+
+def _backlink(admin: Path, dotgit: Path) -> bool:
     try:
         registered = os.fsdecode((admin / "gitdir").read_bytes().removesuffix(b"\n"))
     except OSError:
@@ -69,11 +70,44 @@ def _registered_here(project: Project, path: Path) -> bool:
     return (admin / registered).resolve() == dotgit
 
 
-def remove_snapshot(project: Project, instance: str) -> bool:
-    """Remove only a registered detached worktree at the snapshot path. Leave any foreign occupant in place."""
-    path = _path(project, instance)
-    if path.is_symlink() or (path.exists() and not _registered_here(project, path)):
+def _registration(project: Project, path: Path) -> Path | None:
+    """The Git administrative directory of this checkout's own registration."""
+    dotgit = path / ".git"
+    if not dotgit.is_file() or dotgit.is_symlink():
+        return None
+    result = gitutil.run_bytes(project.paths.repo, ["rev-parse", "--resolve-git-dir", str(dotgit)], check=False)
+    if result.returncode != 0:
+        return None
+    admin = Path(os.fsdecode(result.stdout.removesuffix(b"\n"))).resolve()
+    if admin.parent == (project.paths.gcd / "worktrees").resolve() and _backlink(admin, dotgit):
+        return admin
+    return None
+
+
+def is_managed(admin: Path, worktree_name: str) -> bool:
+    marker = admin / MARKER
+    try:
+        return marker.is_file() and not marker.is_symlink() and marker.read_bytes() == os.fsencode(worktree_name + "\n")
+    except OSError:
         return False
+
+
+def remove_snapshot(project: Project, instance: str) -> bool:
+    """Remove only a kankan-managed detached worktree at the snapshot path."""
+    with snapshot_lock(project.paths, instance):
+        return _remove_snapshot(project, _path(project, instance))
+
+
+def _remove_snapshot(project: Project, path: Path) -> bool:
+    if path.is_symlink():
+        return False
+    if path.exists():
+        admin = _registration(project, path)
+        if admin is None or not is_managed(admin, path.name):
+            return False
+    elif not any(not admin.is_symlink() and is_managed(admin, path.name) and _backlink(admin, path / ".git")
+                 for admin in (project.paths.gcd / "worktrees").glob("*")):
+        return False  # a disappeared snapshot can still have a registration to remove
     if not any(entry.get("worktree") == str(path) and entry.get("detached")
                for entry in worktrees.worktree_list(project.paths.repo)):
         return False
@@ -82,18 +116,26 @@ def remove_snapshot(project: Project, instance: str) -> bool:
 
 def snapshot(project: Project, instance: str) -> Path:
     """Copy the working state at the author's HEAD without writing to that checkout or its index."""
-    path = _path(project, instance)
+    with snapshot_lock(project.paths, instance):
+        return _snapshot(project, instance, _path(project, instance))
+
+
+def _snapshot(project: Project, instance: str, path: Path) -> Path:
     author = path.parent / instance
     read_only = ["--no-optional-locks", "-c", "core.fsmonitor=false"]
     head = gitutil.out(author, ["rev-parse", "HEAD"])
     diff = gitutil.run_bytes(author, [*read_only, "diff", "--binary", "--no-ext-diff", "--no-textconv",
                                      "--src-prefix=a/", "--dst-prefix=b/", head, "--"]).stdout
     untracked = gitutil.run_bytes(author, [*read_only, "ls-files", "--others", "--exclude-standard", "-z"]).stdout
-    remove_snapshot(project, instance)
+    _remove_snapshot(project, path)
     if os.path.lexists(path):
         raise KankanError(Status.NEEDS_ACTION, messages.TEAMREVIEW_OCCUPIED.format(path=path))
     gitutil.run(project.paths.repo, ["-c", f"core.hooksPath={os.devnull}", "worktree", "add", "--detach", str(path), head])
     try:
+        admin = _registration(project, path)
+        if admin is None:
+            raise KankanError(Status.INTERNAL_ERROR, messages.TEAMREVIEW_REGISTRATION.format(path=path))
+        (admin / MARKER).write_text(path.name + "\n", encoding="utf-8")
         if diff:
             gitutil.run_bytes(path, ["apply", "--index", "--whitespace=nowarn"], input=diff)
         for name in untracked.split(b"\0"):
@@ -104,10 +146,10 @@ def snapshot(project: Project, instance: str) -> Path:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(author / relative, target, follow_symlinks=False)
     except OSError as err:
-        remove_snapshot(project, instance)
+        _remove_snapshot(project, path)
         raise KankanError(Status.INTERNAL_ERROR, messages.TEAMREVIEW_COPY_FAILED.format(error=err)) from err
     except KankanError:
-        remove_snapshot(project, instance)
+        _remove_snapshot(project, path)
         raise
     return path
 
@@ -145,13 +187,25 @@ def teammates(project: Project, caller_harness: str, prompt_file: Path | None = 
 
 
 def prepare(ctx: AgentContext, prompt_file: Path | None = None) -> TeamReview:
-    """Read the held card's current workflow option and prepare the isolated review round."""
+    """Prepare the round outside the project lock and recheck the card before publishing it."""
+    project = ctx.project
+    with snapshot_lock(project.paths, ctx.instance):
+        _bound_card(ctx)
+        path = _snapshot(project, ctx.instance, _path(project, ctx.instance))
+        try:
+            card = _bound_card(ctx)
+            item = messages.TEAMREVIEW_SKIP_OPTION.format(phase=messages.PHASE_NAMES[ctx.phase])
+            skip_reason = item if checklists.option(card, item, project.settings) else None
+            return teammates(project, ctx.lease.harness, prompt_file, cwd=path, skip_reason=skip_reason)
+        except KankanError:
+            _remove_snapshot(project, path)
+            raise
+
+
+def _bound_card(ctx: AgentContext) -> Card:
     from kankan.v2.agentcmds import locked_card
 
-    project = ctx.project
-    with project_lock(project.paths):
+    with project_lock(ctx.project.paths):
+        instances.verify_owner(ctx.project, ctx.instance, ctx.session)
         card, _, _ = locked_card(ctx)
-        item = messages.TEAMREVIEW_SKIP_OPTION.format(phase=messages.PHASE_NAMES[ctx.phase])
-        skip_reason = item if checklists.option(card, item, project.settings) else None
-        return teammates(project, ctx.lease.harness, prompt_file, cwd=snapshot(project, ctx.instance),
-                         skip_reason=skip_reason)
+        return card

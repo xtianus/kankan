@@ -4,12 +4,15 @@ import os
 import shlex
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from kankan import gitutil
-from kankan.v2 import boardconfig, boardsettings, checklists, dispatcher, tune, worktrees
+from kankan.config import project_lock
+from kankan.refstore import instance_ref
+from kankan.v2 import boardconfig, boardsettings, checklists, dispatcher, instances, launcher, teamreview, tune, worktrees
 from kankan.v2.config import save_config
 from tests.v2.agent_helpers import CLAUDE, CODEX, Agents, configure
 from tests.v2.helpers import bind_project_v2
@@ -94,8 +97,6 @@ def test_snapshot_has_uncommitted_work_and_author_untouched(agents, tmp_path):
 
 
 def test_teammates_exclude_own_harness_missing_and_rejected(agents, tmp_path, monkeypatch):
-    from kankan.v2 import teamreview
-
     fake_codex(tmp_path, monkeypatch)
     project = agents.project
     result = teamreview.teammates(project, "claude")
@@ -156,12 +157,14 @@ def test_teamreview_wrapper_redirects_prompt_to_stdin_and_preserves_exit_code(ag
     assert run.returncode == 23 and run.stdout == f"{result['cwd']}\n{prompt.read_text()}"
 
 
-@pytest.mark.parametrize("foreign", ["directory", "symlink", "branch", "registered_then_replaced"])
+@pytest.mark.parametrize("foreign", ["directory", "symlink", "branch", "detached", "registered_then_replaced"])
 def test_foreign_snapshot_path_is_neither_replaced_nor_reaped(agents, tmp_path, foreign):
     _, agent = activate(agents)
     target = agent.worktree.parent / f"teamreview-{agent.instance}"
     if foreign == "branch":
         gitutil.run(agent.worktree, ["worktree", "add", "-qb", "foreign-work", str(target)])
+    elif foreign == "detached":
+        gitutil.run(agent.worktree, ["worktree", "add", "-q", "--detach", str(target)])
     elif foreign == "symlink":
         outside = tmp_path / "outside"
         outside.mkdir()
@@ -185,3 +188,69 @@ def test_teamreview_rejects_review_phase_and_hold(agents):
     _, reviewer = activate(agents, "review")
     assert reviewer.run("teamreview")[1]["status"] == "usage_error"
     assert not list(agent.worktree.parent.glob("teamreview-*"))
+
+
+def rotate_session(agent):
+    ref = instance_ref(agent.instance)
+    value = agent.project.refs.read(ref)
+    updated = agent.project.refs.write_blob({**value.meta, "session": "replacement-session"})
+    assert agent.project.refs.update(ref, updated, value.oid)
+
+
+@pytest.mark.parametrize("change, status", [("lease", "not_owner"), ("hold", "on_hold")])
+def test_prepare_rechecks_after_copy_without_holding_project_lock(agents, monkeypatch, change, status):
+    card, agent = activate(agents)
+    (agent.worktree / "untracked").write_text("author's data")
+    copy = teamreview.shutil.copy2
+
+    def interrupt():
+        with project_lock(agent.project.paths, timeout=0):
+            if change == "lease":
+                # Only rotate the instance ref. The record and task can still describe the earlier session.
+                rotate_session(agent)
+            else:
+                agents.fake.user_label(card["id"], agent.project.cfg.labels["hold"])
+
+    def copy_and_interrupt(*args, **kwargs):
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            executor.submit(interrupt).result(timeout=5)
+        return copy(*args, **kwargs)
+
+    monkeypatch.setattr(teamreview.shutil, "copy2", copy_and_interrupt)
+    assert agent.run("teamreview")[1]["status"] == status
+    assert not list(agent.worktree.parent.glob("teamreview-*"))
+    assert (agent.worktree / "untracked").read_text() == "author's data"
+
+
+def test_stale_launcher_cannot_remove_replacement_sessions_snapshot(agents):
+    _, agent = activate(agents)
+    old_launcher = launcher.Launcher(agent.project, None, agent.instance)
+    old_launcher.lease = agent.lease
+    rotate_session(agent)
+    snapshot = teamreview.snapshot(agent.project, agent.instance)
+    (snapshot / "replacement").touch()
+    old_launcher.remove_teamreview()
+    assert (snapshot / "replacement").exists()
+
+
+def test_reconcile_rechecks_owner_after_entering_snapshot_lock(agents, monkeypatch):
+    _, agent = activate(agents)
+    original = teamreview.snapshot(agent.project, agent.instance)
+    instances.release(agent.project, agents.leases.pop())
+    liveness = instances.liveness
+    observed = []
+
+    def restart_after_first_read(project, name):
+        value = liveness(project, name)
+        observed.append(value)
+        if len(observed) == 1:
+            assert value == "free"
+            agents.occupy(name)
+            replacement = teamreview.snapshot(project, name)
+            (replacement / "replacement").touch()
+        return value
+
+    monkeypatch.setattr(instances, "liveness", restart_after_first_read)
+    assert dispatcher.repair_teamreview_worktrees(agent.project) == []
+    assert observed == ["free", "alive"]
+    assert (original / "replacement").exists()

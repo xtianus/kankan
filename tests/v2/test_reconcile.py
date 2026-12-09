@@ -9,7 +9,7 @@ from kankan.boardreader import LIVE, max_age
 from kankan.config import atomic_write_json
 from kankan.refstore import card_ref, instance_ref
 from kankan.v2 import (boardsettings, cardsections_feedback, controlcards, diag, dispatcherstate, ibranches, instances,
-                       instancestate)
+                       instancestate, teamreview)
 from kankan.v2 import cli as v2_cli
 from kankan.v2.cards import Record
 from tests.v2.helpers import bind_project_v2, lease_ref
@@ -175,10 +175,8 @@ def test_reconcile_fix_moves_stranded_to_analysis(project, fake_trello, capsys):
     project.trello.add_comment(blocked_elsewhere["id"], "kankan: impl-claude-3 blocked this card during "
                                "implementation: conflict", "block-x")
     by_hand = fake_trello.add_card(lists["blocked"], "Dragged by hand")
-    root = project.paths.worktree_root
-    root.mkdir(parents=True, exist_ok=True)
-    leftover = root / "teamreview-impl-claude-7"
-    gitutil.out(project.paths.repo, ["worktree", "add", "-q", "--detach", str(leftover), "main"])
+    instances.ensure_worktree(project, "impl-claude-7")
+    leftover = teamreview.snapshot(project, "impl-claude-7")
 
     issues = diag.reconcile(project)
     assert kinds(issues, "stranded_card") == {other_clone["id"], lost["id"], blocked_elsewhere["id"]}

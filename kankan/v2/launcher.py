@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, List, NoReturn, Optional, Set
 from kankan import build, clock, procutil
 from kankan.agentstatus import Event, OscChannel, match
 from kankan.boardreader import LIVE, max_age
-from kankan.config import atomic_write_json
+from kankan.config import atomic_write_json, project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
 from kankan.tmux import Tmux
@@ -1616,8 +1616,19 @@ class Launcher:
 
     def remove_teamreview(self) -> None:
         path = self.project.paths.worktree_root / (teamreview.PREFIX + self.instance)
-        if path.exists() and teamreview.remove_snapshot(self.project, self.instance):
-            self.log("teamreview_removed", path=str(path))
+        lease = self.lease
+        if lease is None or not path.exists():
+            return
+        with teamreview.snapshot_lock(self.project.paths, self.instance):
+            with project_lock(self.project.paths):
+                try:
+                    instances.verify_owner(self.project, self.instance, lease.session)
+                except KankanError as err:
+                    if err.status is Status.NOT_OWNER:
+                        return
+                    raise
+            if teamreview.remove_snapshot(self.project, self.instance):
+                self.log("teamreview_removed", path=str(path))
 
 
 def main(instance: str, cwd: Optional[str] = None) -> int:
