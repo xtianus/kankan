@@ -507,7 +507,8 @@ def waiting_poll(launcher: Launcher) -> Optional[str]:
         return None
     try:
         inputs = pending_inputs(project, task["card"], conversation, max_age(launcher.setting("wait_poll_seconds")))
-        delivered = Inputs.from_dict((read_turn(project.paths, conversation) or {}).get("inputs"))
+        turn = read_turn(project.paths, conversation) or {}
+        delivered = Inputs.from_dict(turn.get("inputs")) if turn.get("token") == task.get("turn") else Inputs()
         if not any(c not in delivered.comments for c in inputs.comments) \
                 and not any(a not in delivered.attachments for a in inputs.attachments):
             return None
@@ -521,7 +522,7 @@ def resume(launcher: Launcher, task: dict[str, Any], record: Record) -> Optional
     """Workflow T§11.7, a launcher restarting with an active question card: the journal completed first (no signal:
     the launcher decides), then ``turn.json`` read. ``"handoff"`` when the completed journal handed the card over (the
     task is over); ``"waiting"`` when the latest answer covers every input (no prompt); ``"prompt"`` when a new turn
-    started with the uncovered inputs (the first turn when none was saved)."""
+    started with the uncovered inputs (the first turn when none was saved); `"retry"` on a preparation failure."""
     from kankan import qa_answer  # qa_answer imports this module
     project, lease = launcher.project, launcher.held_lease
     conversation = str(record.conversation or "")
@@ -533,6 +534,10 @@ def resume(launcher: Launcher, task: dict[str, Any], record: Record) -> Optional
     try:
         if qa_answer.complete_pending(project, conversation, lease=lease, task=task) == "handoff":
             return "handoff"
+        if task.get("question_label_removed") and not task.get("label_prompted"):
+            card = project.board.card(task["card"], LIVE)
+            if card is not None and project.cfg.labels["question"] not in card.label_ids:
+                return "waiting"  # the board poll queues the handoff prompt once the new agent is ready
         if turn is None:
             first(project, lease, task)
             return "prompt"
@@ -541,6 +546,7 @@ def resume(launcher: Launcher, task: dict[str, Any], record: Record) -> Optional
         start_turn(project, lease, task, pending_inputs(project, task["card"], conversation))
     except KankanError as err:
         launcher.log("qa_resume_failed", status=err.status.value, error=err.message)
+        return "retry"
     return "prompt"
 
 

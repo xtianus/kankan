@@ -2,13 +2,14 @@
 are shared by every instance, bounded in size and time, never send credentials elsewhere, and are cleaned up; the
 attachments board members add while an instance waits are forwarded with its next prompt (workflow T§20.3)."""
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from kankan import attachments, forward
+from kankan.launcher import Launcher
 from tests.agent_helpers import CODEX, Agents, configure
 from tests.helpers import bind_project
+from tests.launcher_fakes import FakeTmux
 
 CONTENT = b"hello attachment\n"
 
@@ -164,20 +165,19 @@ def test_waiting_instance_gets_new_member_attachments(project, fake, agents):
     fake.upload(card["id"], "mine.md", CONTENT, member_id=fake.me["id"])
     log = fake.upload(card["id"], "app.log", b"error line\n")
     fake.user_comment(card["id"], "Here it is.")
-    launcher = SimpleNamespace(project=project, held_task=agent.state().task, instance=agent.instance,
-                               setting=lambda key: 0, log=lambda *a, **k: None, load=agent.state,
-                               update=lambda fn: __import__("kankan.instancestate", fromlist=["x"]).update_state(
-                                   project.paths, agent.instance, fn))
+    launcher = Launcher(project, FakeTmux(), agent.instance)
+    launcher.lease = agent.lease
+    launcher.task = agent.state().task
     forward.poll(launcher)
     pending = agent.state().pending_forward
     assert pending is not None and pending["status"] == "queued"
     text = pending["text"]
     assert "Here it is." in text and "app.log: " in text and str(att_dir(project, card, log)) in text
     assert "outsider.txt" not in text and "mine.md" not in text
+    assert agent.state().comment_cursor[card["id"]] == cursor
+    forward.confirm(launcher, forward.forward_op_id(pending))
     assert agent.state().comment_cursor[card["id"]] > cursor
-    # the next poll forwards nothing again
-    from kankan import instancestate
-    instancestate.update_state(project.paths, agent.instance, lambda state: setattr(state, "pending_forward", None))
+    # the next poll after confirmation forwards nothing again
     forward.poll(launcher)
     assert agent.state().pending_forward is None
     # an attachment alone, without a comment, is forwarded too

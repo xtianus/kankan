@@ -222,10 +222,15 @@ def clear_stale(project: Project, tmux: Optional[Tmux]) -> List[str]:
             instancestate.update_state(project.paths, name, lambda state: setattr(state, "stop_requested", False))
         proc = instances.read_proc(project, name)
         if proc and proc.get("gave_up"):
-            given_up.append(name)
-            session = proc.get("tmux_session") or tmux_names.session_name(project.settings, project.paths.project, name)
-            _kill(project, tmux, [str(session)])
-            instances.write_proc(project, name, gave_up=False)
+            with instances.recovery_lock(project, name):
+                proc = instances.read_proc(project, name)
+                if proc and proc.get("gave_up"):
+                    given_up.append(name)
+                    if tmux is not None:
+                        recorded = str(proc.get("tmux_session") or "")
+                        for target in tmux_names.instance_session_targets(project, tmux, name, recorded):
+                            tmux.kill_session_id(target)
+                    instances.write_proc(project, name, gave_up=False)
     path = project.paths.kankan_dir / "dispatcher.proc.json"
     try:
         proc = read_json(path, None)

@@ -299,3 +299,18 @@ def test_ten_parallel_up_one_dispatcher_no_duplicate_instance(git_repo, fake_tre
     assert any(report["started"] == ["impl-claude-1"] for report in results), [(r["started"], r["not_started"]) for r in results]
     from kankan import login
     assert login.dispatcher_alive(project.paths)
+
+
+def test_up_closes_owned_hidden_startup_before_clearing_gave_up(project, tmux_server):
+    name = "review-codex-1"
+    instances.create(project, name, CODEX)
+    instances.write_proc(project, name, gave_up=True)
+    owned = tmux_names.session_name(project.settings, project.paths.project, name, starting=True)
+    foreign = owned.rsplit("-", 1)[0] + ("-123abc" if not owned.endswith("-123abc") else "-456def")
+    for session, owner in [(owned, str(project.paths.repo)), (foreign, "/another/clone")]:
+        tmux_server.new_session(session, str(project.paths.repo), ["sleep", "600"])
+        tmux_server.set_option(session, tmux_names.REPO_OPTION, owner)
+
+    assert agents_up.clear_stale(project, tmux_server) == [name]
+    assert not tmux_server.has_session(owned) and tmux_server.has_session(foreign)
+    assert not instances.read_proc(project, name).get("gave_up")

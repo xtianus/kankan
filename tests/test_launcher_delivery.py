@@ -263,3 +263,38 @@ def test_give_back_cancelled_before_the_new_conversation_sends_it_too(project, f
     works_on_prompt(launcher)
     run_steps(launcher, 10)
     assert launcher.tmux.pastes == ["/clear", PROMPT]
+
+
+def test_hold_after_poll_stops_the_pending_task_prompt(project, fake, launchers):
+    from kankan import clock
+
+    card = fake.add_card(project.cfg.lists["impl"], "Held before the paste")
+    launcher = launchers()
+    reserve(project, card, launcher.instance, "7" * 16)
+    run_steps(launcher, 1)
+    assert launcher.tmux.pastes == ["/clear"]
+    launcher.next_board_check = clock.monotonic() + 120
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    run_steps(launcher, 3)
+    assert launcher.tmux.pastes == ["/clear"]
+    assert record_of(project, card["id"]).holder is None
+
+
+def test_idle_launcher_refuses_later_registry_takeover_before_activation(project, fake, launchers):
+    from kankan import clock
+    from kankan.config import registry_block, write_registry_block
+    from kankan.errors import KankanError, Status
+
+    launcher = launchers()
+    run_steps(launcher, 1)
+    board = fake.state["boards"][project.cfg.board_id]
+    block = registry_block(board["desc"])
+    board["desc"] = write_registry_block(board["desc"], {**block, "registry-id": "different-registry"})
+    card = fake.add_card(project.cfg.lists["impl"], "No new work")
+    reserve(project, card, launcher.instance, "8" * 16)
+    clock.sleep(6)
+    with pytest.raises(KankanError) as err:
+        launcher.step()
+    assert err.value.status == Status.CONFIG_ERROR and err.value.data["board_registry"] == "different-registry"
+    assert launcher.tmux.pastes == []
+    assert record_of(project, card["id"]).held == "assigned"

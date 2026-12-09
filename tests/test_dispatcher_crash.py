@@ -367,3 +367,19 @@ def test_dependency_reads_happen_outside_the_project_lock(project, fake, monkeyp
     report = dispatcher.cycle(project, dispatcher.occupy_lease(project), start=Starts())
     assert impl["id"] in {a.card for a in report.assignments}
     assert under_lock == []
+
+
+def test_later_cycle_refuses_a_live_registry_takeover_with_warm_cache(project, fake, monkeypatch):
+    from kankan.config import registry_block, write_registry_block
+    from kankan.errors import KankanError, Status
+
+    actor = dispatcher.occupy_lease(project)
+    dispatcher.cycle(project, actor, start=lambda *args: False)
+    project.board.snapshot(LIVE)
+    monkeypatch.delenv("KANKAN_TEST_NO_CACHE", raising=False)
+    board = fake.state["boards"][project.cfg.board_id]
+    block = registry_block(board["desc"])
+    board["desc"] = write_registry_block(board["desc"], {**block, "registry-id": "different-registry"})
+    with pytest.raises(KankanError) as err:
+        dispatcher.cycle(project, actor, start=lambda *args: False)
+    assert err.value.status == Status.CONFIG_ERROR and err.value.data["board_registry"] == "different-registry"

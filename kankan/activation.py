@@ -22,8 +22,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 from kankan import gitutil
-from kankan.boardreader import LIVE, max_age
-from kankan.config import project_lock
+from kankan.boardreader import LIVE
+from kankan.config import check_registry, project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import Update, card_ref, instance_ref
 from kankan.trello import Card, Snapshot
@@ -187,11 +187,13 @@ def prepare(project: Project, lease: Lease, card: Card, record: Record, worktree
     cfg = project.cfg
     if not worktrees.registered_linked(project.paths.repo, worktree):
         return Failure("worktree", messages.INSTANCE_WORKTREE_UNREGISTERED.format(path=worktree))
+    label, problems = ibranches.label_branch(label_names, record, default=cfg.integration_branch,
+                                             user=cfg.user_branch, store=project.refs)
+    if problems:
+        return Failure("integration_label", "; ".join(problems))
     if record.kind == "question":
         # workflow T§11.1-§11.2: a new conversation, and the checkout of the tip of the card's integration branch
         # (created or reopened first for a labelled card), reset for every question card
-        label, _ = ibranches.label_branch(label_names, record, default=cfg.integration_branch, user=cfg.user_branch,
-                                          store=project.refs)
         _integration_branch(project, lease, label)
         base = label or cfg.integration_branch
         commit = qa.checkout(project, lease.instance, record, base)
@@ -207,8 +209,6 @@ def prepare(project: Project, lease: Lease, card: Card, record: Record, worktree
         dirty = _dirty_elsewhere(worktree, found[0] if found else None, messages.ACTIVATION_WORKTREE_DIRTY)
         if dirty is not None:
             return dirty  # before the branch is created (workflow T§17, §19.3)
-        label, problems = ibranches.label_branch(label_names, record, default=cfg.integration_branch,
-                                                 user=cfg.user_branch, store=project.refs)
         base = label or cfg.integration_branch
         if record.kind == "merge_request":
             # workflow T§14 step 4: the target recorded at creation, or the one the card's machine line names when
@@ -216,8 +216,8 @@ def prepare(project: Project, lease: Lease, card: Card, record: Record, worktree
             # changed since is `Error` by the label rule (T§15.3), never a merge into another branch
             request = record.merge_request or workflow.parse_request(card.desc)
             expected = record.integration_branch or (request or {}).get("target")
-            if problems or (expected is not None and base != expected):
-                return Failure("integration_label", "; ".join(problems) or messages.ACTIVATION_MR_TARGET.format(
+            if expected is not None and base != expected:
+                return Failure("integration_label", messages.ACTIVATION_MR_TARGET.format(
                     target=expected, base=base))
             if record.merge_request is None and request is not None:
                 changes["merge_request"] = request
@@ -281,7 +281,9 @@ def resume_worktree(project: Project, record: Record, worktree: Path) -> Optiona
 # ---------------------------------------------------------------------- activation (agents T§6.4)
 
 def _context(project: Project) -> workflow.Context:
-    snapshot = project.board.snapshot(max_age(project.settings.get("poll_seconds")))
+    snapshot = project.board.snapshot(LIVE)
+    check_registry(project.cfg, snapshot.desc)
+    dispatcher.check_lists(project, snapshot)
     return dispatcher.context(project, snapshot)
 
 

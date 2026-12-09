@@ -196,3 +196,60 @@ def test_cli_release_without_force_is_a_usage_error(project, monkeypatch, capsys
     assert "--force" in capsys.readouterr().err
     assert cli.main(["claims"]) == 0
     assert "kankan records no card" in capsys.readouterr().out
+
+
+def test_recover_kill_rechecks_lease_after_resolving_tmux_target(project, tmux_server, monkeypatch):
+    from kankan import tmux_names
+
+    name = "impl-claude-1"
+    instances.create(project, name, OPUS)
+    lease_ref(project, instance_ref(name))
+    session = tmux_names.session_name(project.settings, project.paths.project, name)
+    tmux_server.new_session(session, str(project.paths.repo), ["sleep", "600"])
+    tmux_server.set_option(session, tmux_names.REPO_OPTION, str(project.paths.repo))
+    original_run = tmux_server.run
+    replacement = []
+
+    def run(args, *rest, **kwargs):
+        result = original_run(args, *rest, **kwargs)
+        if args[0] == "list-sessions" and not replacement:
+            replacement.append(lease_ref(project, instance_ref(name)))
+        return result
+
+    monkeypatch.setattr(tmux_server, "run", run)
+    with pytest.raises(KankanError) as err:
+        admin.instance_recover(project, name, kill=True, tmux=tmux_server)
+    assert err.value.status == Status.INELIGIBLE
+    assert tmux_server.has_session(session)
+    assert project.refs.read(instance_ref(name)).oid == replacement[0]
+
+
+def test_recover_pins_tmux_session_when_name_is_reused(project, tmux_server, monkeypatch):
+    from kankan import tmux_names
+
+    name = "impl-claude-1"
+    instances.create(project, name, OPUS)
+    lease_ref(project, instance_ref(name))
+    session = tmux_names.session_name(project.settings, project.paths.project, name)
+
+    def start():
+        tmux_server.new_session(session, str(project.paths.repo), ["sleep", "600"])
+        tmux_server.set_option(session, tmux_names.REPO_OPTION, str(project.paths.repo))
+
+    start()
+    other = "keeps-tmux-running"
+    tmux_server.new_session(other, str(project.paths.repo), ["sleep", "600"])
+    original_run = tmux_server.run
+    replaced = False
+
+    def run(args, *rest, **kwargs):
+        nonlocal replaced
+        if args[0] == "kill-session" and not replaced:
+            original_run(["kill-session", "-t", f"={session}"])
+            start()
+            replaced = True
+        return original_run(args, *rest, **kwargs)
+
+    monkeypatch.setattr(tmux_server, "run", run)
+    assert admin.instance_recover(project, name, kill=True, tmux=tmux_server)["killed"]
+    assert replaced and tmux_server.has_session(session)

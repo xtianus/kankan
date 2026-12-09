@@ -449,13 +449,18 @@ def fail(ctx: AgentContext, reason: str) -> dict[str, Any]:
 YIELD_CAUSES = {"hold": "hold", "moved": "user_move", "gone": "user_move", "question": "question"}
 
 
+def _suspend_cause(state: InstanceState) -> str | None:
+    cause = (state.task or {}).get("suspend_cause") or (state.suspend_requested or {}).get("reason")
+    return cause if isinstance(cause, str) else None
+
+
 def yield_(ctx: AgentContext, key: str) -> dict[str, Any]:
     """``kankan yield``: the card released where it is (no move, no list or `HOLD` check: this is how the holder
     honours them), the worktree detached (clean on a task card), ``cause`` the suspension's reason or ``yield``."""
     project = ctx.project
     if ctx.kind != "question":
         require_clean(ctx.worktree)
-    reason = (ctx.state().suspend_requested or {}).get("reason")
+    reason = _suspend_cause(ctx.state())
     cause = YIELD_CAUSES.get(str(reason), "yield")
     with project_lock(project.paths):
         value, record = _still_bound(ctx)
@@ -1141,7 +1146,7 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
     phase = str(current.get("phase") or record.stage)
     worktree = Path(str(current.get("worktree") or (project.paths.worktree_root / (instance or ""))))
     is_question = record.kind == "question"
-    kind = "hold_wip" if state.suspend_requested and not is_question else record.kind
+    kind = "hold_wip" if _suspend_cause(state) and not is_question else record.kind
     integration_branch = record.integration_branch or current.get("integration_branch") or cfg.integration_branch
     branch = None if is_question else record.branch
     from kankan import integrate  # integrate imports this module

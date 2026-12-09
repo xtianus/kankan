@@ -18,10 +18,10 @@ import socket
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Tuple, Union, cast
+from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, List, Literal, Optional, Tuple, Union, cast
 
 from kankan import clock, gitutil, procutil
-from kankan.config import Paths, atomic_write_json, project_lock, read_json
+from kankan.config import Paths, atomic_write_json, file_lock, project_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import INSTANCE_PREFIX, Op, RefStore, RefValue, Update, card_ref, instance_ref
 from kankan import messages, worktrees
@@ -171,7 +171,18 @@ def held_records(project: Project, instance: str) -> dict[str, RefValue]:
 
 # ---------------------------------------------------------------------- occupation (§4.2)
 
+def recovery_lock(project: Project, name: str) -> ContextManager[None]:
+    """Prevent replacement occupation while recovery targets the previous instance outside the project lock."""
+    parse_name(name)
+    return file_lock(project.paths.kankan_dir / f"instance-recovery-{name}.lock", what="instance recovery lock")
+
+
 def occupy(project: Project, name: str, pids: Optional[dict[str, Any]] = None) -> Lease:
+    with recovery_lock(project, name):
+        return _occupy(project, name, pids)
+
+
+def _occupy(project: Project, name: str, pids: Optional[dict[str, Any]]) -> Lease:
     """Occupy the instance ``name`` for the launcher of this process (agents technical §4.2, §6.5).
 
     Under the project lock: the flock (non-blocking; held until ``release``) and one ref transaction that replaces
@@ -333,13 +344,16 @@ def _recorded_alive(proc: dict[str, Any]) -> List[tuple[Any, ...]]:
 
 
 def recover_dead(project: Project, instance: str, kill_alive: bool = False) -> List[int]:
+    return recover_recorded(project, instance, read_proc(project, instance), kill_alive)
+
+
+def recover_recorded(project: Project, instance: str, proc: Optional[dict[str, Any]], kill_alive: bool) -> List[int]:
     """Terminate leftovers of a dead instance's pane session; return survivors (empty = recovered).
 
     Nothing is terminated when the record is of another boot (its PIDs mean nothing) or the recorded session leader
     has another start time (its PID was reused). With ``kill_alive`` the recorded processes themselves are terminated
     too, each only while it still has the recorded start time; without it they are reported as survivors. Survivors are
     recorded as ``unavailable`` in the process record."""
-    proc = read_proc(project, instance)
     own = os.getpid()
     exclude = {own} | procutil.ancestors(own)
     survivors: List[int] = []

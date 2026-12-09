@@ -562,3 +562,116 @@ def test_make_task_clears_disposable_checkout_before_publishing_conversion(proje
     assert record_of(project, card["id"]).kind == "task"
     assert worktrees.current_branch(agent.worktree) is not None
     assert agent.state().question_checkout is False
+
+
+@pytest.mark.parametrize("names", [("integration:bad name",), ("integration:release-a", "integration:release-b")])
+def test_make_task_rejects_problematic_integration_labels(project, fake, agents, names):
+    card = question_card(project, fake)
+    agent = agents.activate(card, "impl", kind="question")
+    token = qa.first(project, agent.lease, agent.state().task)
+    for name in names:
+        fake.user_label(card["id"], fake.add_label(project.cfg.board_id, name, "purple")["id"])
+    _, result = agent.run("make-task", "--turn", token)
+    assert result["status"] == "needs_reconciliation"
+    assert record_of(project, card["id"]).kind == "question"
+    assert worktrees.current_branch(agent.worktree) is None
+
+
+def test_question_first_turn_retries_before_pasting(lproject, fake, launcher, monkeypatch):
+    from kankan.errors import KankanError, Status
+    from tests.launcher_fakes import run_steps
+
+    original = qa.first
+
+    def unavailable(*args, **kwargs):
+        raise KankanError(Status.NETWORK_ERROR, "first turn unavailable")
+
+    monkeypatch.setattr(qa, "first", unavailable)
+    _, agent = held_question(lproject, fake, launcher, monkeypatch)
+    assert not launcher.tmux.pastes
+    assert agent.state().task.get("turn") is None
+    monkeypatch.setattr(qa, "first", original)
+    run_steps(launcher, 10)
+    assert launcher.tmux.pastes == [activation.task_prompt("impl")]
+    assert agent.ok("task")["turn"]
+
+
+def test_unconfirmed_question_label_prompt_is_retried_on_restart(lproject, fake, launcher, monkeypatch):
+    from kankan import messages
+    from tests.launcher_fakes import make_launcher, release, run_steps
+
+    card, agent = held_question(lproject, fake, launcher, monkeypatch)
+    answered_and_waiting(launcher, agent)
+    launcher.tmux.on_paste = lambda _: None
+    fake.user_label(card["id"], lproject.cfg.labels["question"], add=False)
+    for _ in range(10):
+        run_steps(launcher, 1)
+        if launcher.tmux.pastes[-1] == messages.QA_LABEL_REMOVED_PROMPT:
+            break
+    assert launcher.tmux.pastes[-1] == messages.QA_LABEL_REMOVED_PROMPT
+    previous = launcher.load()
+    release(lproject, launcher)
+    restarted = make_launcher(lproject, launcher.instance, state=None)
+    try:
+        restarted.resume_held(previous)
+        restarted.set_state(restarted.resume_state)
+        restarted.tmux.on_paste = lambda _: restarted.tmux.show("working")
+        run_steps(restarted, 10)
+        assert any(messages.QA_LABEL_REMOVED_PROMPT in text for text in restarted.tmux.pastes)
+        assert restarted.load().task["label_prompted"] is True
+    finally:
+        release(lproject, restarted)
+
+
+def test_failed_next_question_turn_on_resume_is_retried_before_prompt(lproject, fake, launcher, monkeypatch):
+    from kankan.errors import KankanError, Status
+    from tests.launcher_fakes import make_launcher, release, run_steps
+
+    card, agent = held_question(lproject, fake, launcher, monkeypatch)
+    answered_and_waiting(launcher, agent)
+    fake.user_comment(card["id"], "One more question.")
+    previous = launcher.load()
+    release(lproject, launcher)
+    restarted = make_launcher(lproject, launcher.instance, state=None)
+    original = qa.start_turn
+
+    def unavailable(*args, **kwargs):
+        raise KankanError(Status.NETWORK_ERROR, "next turn unavailable")
+
+    try:
+        monkeypatch.setattr(qa, "start_turn", unavailable)
+        restarted.resume_held(previous)
+        restarted.set_state(restarted.resume_state)
+        run_steps(restarted, 2)
+        assert restarted.tmux.pastes == []
+        monkeypatch.setattr(qa, "start_turn", original)
+        restarted.tmux.on_paste = lambda _: restarted.tmux.show("working")
+        run_steps(restarted, 12)
+        assert restarted.tmux.pastes == [activation.task_prompt("impl")]
+        assert restarted.load().task["turn"] != previous.task["turn"]
+    finally:
+        release(lproject, restarted)
+
+
+def test_hold_during_question_turn_preparation_stops_task_prompt(lproject, fake, launcher, monkeypatch):
+    from kankan.cards import Record
+    from kankan.refstore import card_ref
+    from tests.agent_helpers import CLAUDE, write_record
+    from tests.launcher_fakes import run_steps
+
+    card = question_card(lproject, fake)
+    write_record(lproject, card["id"], Record(card=card["id"], short=card["shortLink"], stage="impl", kind="question",
+                                           holder=launcher.instance, holder_type=CLAUDE, assignment="a" * 16,
+                                           held="assigned"))
+    first = qa.first
+
+    def prepare(*args, **kwargs):
+        token = first(*args, **kwargs)
+        fake.user_label(card["id"], lproject.cfg.labels["hold"])
+        return token
+
+    monkeypatch.setattr(qa, "first", prepare)
+    launcher.fresh_agent = True
+    run_steps(launcher, 3)
+    assert launcher.tmux.pastes == []
+    assert lproject.refs.read(card_ref(card["id"])).meta.get("holder") is None

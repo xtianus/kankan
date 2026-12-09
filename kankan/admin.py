@@ -41,36 +41,8 @@ def instance_recover(project: Project, instance: str, kill: bool = False, tmux: 
     the dispatcher restarts the instance and its launcher resumes the card. Each held card gets a comment (op-id
     ``admin-recover-<old ref oid>``)."""
     instances.parse_name(instance)
-    value = project.refs.read(instance_ref(instance))
-    if value is None:
-        raise KankanError(Status.USAGE_ERROR, messages.ADMIN_NO_INSTANCE.format(instance=instance))
-    if kill:
-        tmux = tmux or Tmux()
-        proc = instances.read_proc(project, instance) or {}
-        names = {str(proc.get("tmux_session") or ""),
-                 tmux_names.session_name(project.settings, project.paths.project, instance)} - {""}
-        try:
-            mine = tmux_names.project_sessions(tmux, project.paths.repo)
-        except KankanError:
-            mine = []
-        for name in mine:
-            if name in names or f"-{instance}-starting-" in name:
-                tmux.kill_session(name)
-        survivors = instances.recover_dead(project, instance, kill_alive=True)
-        if survivors:
-            raise KankanError(Status.NEEDS_ACTION, messages.ADMIN_SURVIVORS.format(instance=instance, pids=survivors),
-                              {"pids": survivors})
-    with project_lock(project.paths):
-        current = project.refs.read(instance_ref(instance))
-        if current is None or current.oid != value.oid:
-            raise KankanError(Status.INELIGIBLE, messages.ADMIN_REF_CHANGED.format(instance=instance))
-        fenced = current.meta.get("session") is not None
-        if fenced and not project.refs.update(instance_ref(instance), project.refs.write_blob(
-                _without_session(current)), current.oid):
-            raise KankanError(Status.INELIGIBLE, messages.ADMIN_REF_CHANGED.format(instance=instance))
-        held = instances.held_records(project, instance)
-        project.log("admin_instance_recover", instance=instance, kill=kill, old=value.oid, fenced=fenced,
-                    session=value.meta.get("session"))
+    with instances.recovery_lock(project, instance):
+        value, fenced, held = _recover_instance(project, instance, kill, tmux)
     for card_id in held if fenced else ():
         try:
             project.trello.comment_once(card_id, messages.ADMIN_INSTANCE_RECOVERED.format(instance=instance),
@@ -78,6 +50,43 @@ def instance_recover(project: Project, instance: str, kill: bool = False, tmux: 
         except KankanError as err:
             project.log("comment_failed", card=card_id, error=err.message)
     return {"instance": instance, "killed": kill, "fenced": fenced, "cards": sorted(held)}
+
+
+def _recover_instance(project: Project, instance: str, kill: bool, tmux: Optional[Tmux]
+                      ) -> tuple[RefValue, bool, dict[str, RefValue]]:
+    ref = instance_ref(instance)
+    value = project.refs.read(ref)
+    if value is None:
+        raise KankanError(Status.USAGE_ERROR, messages.ADMIN_NO_INSTANCE.format(instance=instance))
+    if kill:
+        tmux = tmux or Tmux()
+        proc = instances.read_proc(project, instance)
+        try:
+            targets = tmux_names.instance_session_targets(project, tmux, instance, str((proc or {}).get("tmux_session") or ""))
+        except KankanError:
+            targets = []
+        with project_lock(project.paths):
+            current = project.refs.read(ref)
+            if current is None or current.oid != value.oid:
+                raise KankanError(Status.INELIGIBLE, messages.ADMIN_REF_CHANGED.format(instance=instance))
+        for target in targets:
+            tmux.kill_session_id(target)
+        survivors = instances.recover_recorded(project, instance, proc, kill_alive=True)
+        if survivors:
+            raise KankanError(Status.NEEDS_ACTION, messages.ADMIN_SURVIVORS.format(instance=instance, pids=survivors),
+                              {"pids": survivors})
+    with project_lock(project.paths):
+        current = project.refs.read(ref)
+        if current is None or current.oid != value.oid:
+            raise KankanError(Status.INELIGIBLE, messages.ADMIN_REF_CHANGED.format(instance=instance))
+        fenced = current.meta.get("session") is not None
+        if fenced and not project.refs.update(ref, project.refs.write_blob(
+                _without_session(current)), current.oid):
+            raise KankanError(Status.INELIGIBLE, messages.ADMIN_REF_CHANGED.format(instance=instance))
+        held = instances.held_records(project, instance)
+        project.log("admin_instance_recover", instance=instance, kill=kill, old=value.oid, fenced=fenced,
+                    session=value.meta.get("session"))
+    return value, fenced, held
 
 
 # ---------------------------------------------------------------------- release --force (operations T§5.2)

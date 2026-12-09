@@ -250,3 +250,102 @@ def test_waitinguser_answer_resumes_beside_working_instance(project, fake, launc
     assert asking.state == "working" and busy.state == "working" and busy.tmux.pastes == busy_pastes
     assert [c for c in fake.card_comments(card["id"]) if c.startswith("kankan: forwarded to the agent.")]
     assert project.cfg.labels["answer_needed"] not in fake.state["cards"][card["id"]]["idLabels"]
+
+
+def test_approval_poll_does_not_consume_a_tick_under_hold(project, fake, launchers):
+    from kankan import forward
+
+    analyst = launchers("analysis-claude-1")
+    card = working(project, fake, analyst, list_key="analysis", stage="analysis", analysis={"step": "classify"})
+    handed_over(project, card, {"step": "approve_functional", "selected": {"functional": True},
+                                "files": {"functional": {"path": "aispecs/x_spec_functional.md"}}})
+    waiting(project, analyst)
+    tick(project, card["id"], analysis.APPROVAL_ITEMS["functional"])
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    assert not forward.approval(analyst)
+    assert record_of(project, card["id"]).analysis["step"] == "approve_functional"
+
+
+def test_delivered_suspension_visible_to_task_and_yield(project, fake, launchers, monkeypatch):
+    from tests.agent_helpers import Agent, Agents
+
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    launcher.tmux.show("ready")
+    for _ in range(10):
+        run_steps(launcher, 1)
+        if launcher.state == "suspending":
+            break
+    assert launcher.state == "suspending" and launcher.load().suspend_requested is None
+    agent = Agent(Agents(project, fake, monkeypatch), launcher.lease)
+    assert agent.ok("task")["kind"] == "hold_wip"
+    assert agent.ok("yield")["cause"] == "hold"
+    assert record_of(project, card["id"]).cause == "hold"
+
+
+def test_unconfirmed_forward_does_not_consume_or_acknowledge_input(project, fake, launchers):
+    from kankan import messages
+
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    waiting(project, launcher)
+    before = launcher.load().comment_cursor.get(card["id"])
+    launcher.tmux.on_paste = lambda _: None  # the pane does not accept the paste
+    fake.user_comment(card["id"], "Keep this answer until delivery is confirmed.")
+    for _ in range(10):
+        run_steps(launcher, 1)
+        if launcher.tmux.pastes[-1].startswith("New comments"):
+            break
+    assert launcher.tmux.pastes[-1].startswith("New comments")
+    assert launcher.load().comment_cursor.get(card["id"]) == before
+    assert not any(c.startswith(messages.FORWARDED) for c in fake.card_comments(card["id"]))
+    launcher.tmux.show("working")
+    run_steps(launcher, 2)
+    assert launcher.load().comment_cursor.get(card["id"]) != before
+    assert sum(c.startswith(messages.FORWARDED) for c in fake.card_comments(card["id"])) == 1
+
+
+def test_forward_survives_crash_before_paste_and_new_task_id(project, fake, launchers, monkeypatch):
+    from kankan import faults, messages
+
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    waiting(project, launcher)
+    fake.user_comment(card["id"], "An answer after the ask.")
+    monkeypatch.setenv("KANKAN_FAULT", "v2_before_forward_paste")
+    with pytest.raises(faults.SimulatedCrash):
+        run_steps(launcher, 12)
+    monkeypatch.delenv("KANKAN_FAULT")
+    previous = launcher.load()
+    release(project, launcher)
+    restarted = launchers(launcher.instance, state=None)
+    restarted.fresh_agent = True
+    restarted.resume_held(previous)
+    restarted.set_state(restarted.resume_state)
+    restarted.tmux.on_paste = lambda _: restarted.tmux.show("working")
+    run_steps(restarted, 10)
+    assert restarted.task["id"] != previous.task["id"]
+    assert sum("An answer after the ask." in text for text in restarted.tmux.pastes) == 1
+    assert sum(c.startswith(messages.FORWARDED) for c in fake.card_comments(card["id"])) == 1
+
+
+def test_resumed_holder_receives_a_suspension_for_persistent_hold(project, fake, launchers):
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    launcher.tmux.show("ready")
+    for _ in range(10):
+        run_steps(launcher, 1)
+        if launcher.state == "suspending":
+            break
+    previous = launcher.load()
+    assert previous.task["suspend_cause"] == "hold"
+    release(project, launcher)
+
+    restarted = launchers(launcher.instance, state=None)
+    restarted.resume_held(previous)
+    restarted.set_state(restarted.resume_state)
+    run_steps(restarted, 10)
+    assert restarted.state == "suspending"
+    assert len(restarted.tmux.pastes) == 1 and "kankan yield" in restarted.tmux.pastes[0]

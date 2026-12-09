@@ -599,6 +599,7 @@ class Cycle:
     def refresh(self, live: bool = False) -> None:
         """Read the board (``poll_seconds`` freshness, or live) and every record again."""
         self.snapshot = self.project.board.snapshot(LIVE if live else max_age(self.project.settings.get("poll_seconds")))
+        config.check_registry(self.project.cfg, self.snapshot.desc)
         self.raw = cards.parse_records(self.project)
         self.records = workflow.parse_records(self.raw)[0]
 
@@ -612,8 +613,7 @@ def _read(cycle: Cycle) -> None:
     """Step 1: the configuration, the settings, the board (binding, version, lists) and every record."""
     project = cycle.project
     project.reload_config()
-    cycle.refresh()
-    config.check_registry(project.cfg, cycle.snapshot.desc)
+    cycle.refresh(live=True)
     check_lists(project, cycle.snapshot)
 
 
@@ -1079,6 +1079,8 @@ def cycle(project: Project, actor: Optional[cards.DispatcherActor] = None, *, st
         try:
             step(run)
         except (KankanError, OSError) as err:
+            if isinstance(err, KankanError) and err.status == Status.CONFIG_ERROR:
+                raise
             message = err.message if isinstance(err, KankanError) else str(err)
             run.report.errors[name] = message
             project.log("dispatcher_step_failed", step=name, error=message)

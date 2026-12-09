@@ -79,12 +79,14 @@ def poll(launcher: Launcher) -> None:
     def save(st: InstanceState) -> None:
         if st.comment_cursor.get(card_id) != read_cursor:
             return  # a cursor saved meanwhile (a question's comment) wins
-        st.comment_cursor[card_id] = newest
-        st.attachment_cursor[card_id] = attachment_newest
         if wanted or added:
+            newest_input = wanted[-1].id if wanted else added[-1]["id"]
             st.pending_forward = {"card": card_id, "task_id": task["id"], "text": _prompt(wanted, added),
-                                  "status": "queued", "cursor": newest,
-                                  "newest": wanted[-1].id if wanted else added[-1]["id"]}
+                                  "status": "queued", "cursor": newest, "attachment_cursor": attachment_newest,
+                                  "newest": newest_input, "op_id": f"fwd-{task['id']}-{newest_input}"}
+        else:
+            st.comment_cursor[card_id] = newest
+            st.attachment_cursor[card_id] = attachment_newest
     launcher.update(save)
     faults.point("v2_after_cursor_save")
 
@@ -128,7 +130,7 @@ def approval(launcher: Launcher) -> bool:
     if waiting is None:
         return False
     card = project.board.card(task["card"], LIVE)
-    if card is None or not unheld._ticked(card, waiting[0]):
+    if card is None or launcher.input_block(card, record.stage) or not unheld._ticked(card, waiting[0]):
         return False
     found = unheld.dependencies(project, project.board.snapshot(max_age(launcher.setting("poll_seconds"))),
                                 card.id) if record.stage == "analysis" else None
@@ -137,7 +139,7 @@ def approval(launcher: Launcher) -> bool:
     with project_lock(project.paths):
         fresh, value, record = unheld._live(project, task["card"])
         if fresh is None or value is None or record is None or record.holder != launcher.instance \
-                or record.session != launcher.held_lease.session or fresh.list_id != card.list_id:
+                or record.session != launcher.held_lease.session or launcher.input_block(fresh, record.stage):
             return False
         now_waiting = workflow.approval_waiting(record, record.stage)
         if now_waiting is None or now_waiting[0] != item or not unheld._ticked(fresh, item):
@@ -170,6 +172,46 @@ def approval(launcher: Launcher) -> bool:
 def _write_of(text: str) -> Any:
     from kankan.launcher import Write
     return Write("forward", text)
+
+
+def forward_op_id(pending: dict[str, Any]) -> str:
+    return str(pending.get("op_id") or f"fwd-{pending['task_id']}-{pending.get('newest')}")
+
+
+def confirm(launcher: Launcher, op_id: str) -> None:
+    """Commit cursor advancement with the delivery status before acknowledging it on the board."""
+    task = launcher.held_task
+
+    def save(state: InstanceState) -> None:
+        pending = state.pending_forward
+        if pending and pending.get("task_id") == task["id"] and forward_op_id(pending) == op_id:
+            card = task["card"]
+            state.comment_cursor[card] = max(state.comment_cursor.get(card, ""), pending["cursor"])
+            if pending.get("attachment_cursor") is not None:
+                state.attachment_cursor[card] = max(state.attachment_cursor.get(card, ""), pending["attachment_cursor"])
+            pending["status"] = "confirmed"
+    launcher.update(save)
+    acknowledge(launcher)
+
+
+def acknowledge(launcher: Launcher) -> None:
+    task = launcher.held_task
+    pending = launcher.load().pending_forward
+    if not pending or pending.get("task_id") != task["id"] or pending.get("status") != "confirmed":
+        return
+    op_id = forward_op_id(pending)
+    _clear_waiting_labels(launcher)
+    try:
+        launcher.project.trello.comment_once(task["card"], messages.FORWARDED, op_id)
+    except KankanError as err:
+        launcher.log("comment_failed", error=err.message)
+        return
+
+    def clear(state: InstanceState) -> None:
+        if state.pending_forward == pending:
+            state.pending_forward = None
+    launcher.update(clear)
+    launcher.log("forwarded", card=task["card"])
 
 
 def step(launcher: Launcher, cls: Classification) -> None:
@@ -205,26 +247,13 @@ def step(launcher: Launcher, cls: Classification) -> None:
         launcher.log("forward_dropped_stale", card=pending.get("card"))
         launcher.update(lambda s: setattr(s, "pending_forward", None))
         pending = None
-    if pending and pending.get("status") == "queued":
-        if not launcher.can_write(cls, queue=True):
-            return
-
-        def mark_sending(state: InstanceState) -> None:
-            if state.pending_forward is not None:
-                state.pending_forward["status"] = "sending"
-        launcher.update(mark_sending)
-        faults.point("v2_before_forward_paste")
-        launcher.paste(str(pending["text"]))
-        launcher.update(lambda s: setattr(s, "pending_forward", None))
-        _clear_waiting_labels(launcher)
-        try:
-            launcher.project.trello.comment_once(task["card"], messages.FORWARDED,
-                                                 f"fwd-{task['id']}-{pending.get('newest')}")
-        except KankanError as err:
-            launcher.log("comment_failed", error=err.message)
-        launcher.log("forwarded", card=task["card"])
-        launcher.ready_since = None
-        launcher.set_state("working")
+    if pending and pending.get("status") in ("queued", "sending"):
+        from kankan.launcher import Write
+        text = str(pending["text"])
+        if task.get("resumed") and launcher.fresh_agent:
+            text = f"{launcher.task_prompt(task['phase'])}\n\n{text}"
+        launcher.writes.append(Write("prompt", text, forwarded=forward_op_id(pending), pending_forward=True))
+        launcher.flush(cls)
         return
     if cls.state == "ready":
         launcher.waiting_saw_ready = True

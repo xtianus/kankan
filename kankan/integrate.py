@@ -18,10 +18,10 @@ from typing import TYPE_CHECKING, Any, Literal, Mapping, NoReturn, Optional, Seq
 
 from kankan import clock, faults, gitutil
 from kankan.boardreader import LIVE, max_age
-from kankan.config import project_lock
+from kankan.config import check_registry, project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import Create, Integration, RefValue, Update, card_ref, validate_short_link
-from kankan.trello import Card
+from kankan.trello import Card, Label
 from kankan import (agentcmds, blocks, cards, checklists, ibranches, instances, instancestate, labels, messages,
                        overlap, prefix, tmux_names, workflow, worktrees)
 from kankan.agentcmds import AgentContext
@@ -411,11 +411,6 @@ def merge_message(card: Card, record: Record, tested: str) -> str:
     return f"{title}\n\n{card.url}\n\n{trailers}"
 
 
-def _label_names(project: Project, card: Card) -> list[str]:
-    board_labels = project.board.snapshot(max_age(project.settings.get("poll_seconds"))).labels
-    return [board_labels[label].name for label in card.label_ids if label in board_labels]
-
-
 def _integrated(project: Project, ctx: AgentContext, record: Record, card: Card, merge: str, tested: str) -> Record:
     """The record of an integrated card (workflow T§10.4 step 6): ``stage=done``, its move to the top of `Done` and
     the integration comment pending, the holder kept until ``done``."""
@@ -432,13 +427,18 @@ def integrate(ctx: AgentContext, tested: str) -> dict[str, Any]:
     branch moved; the checks; then the merge commit and one transaction moving the integration branch and recording
     the integration. Publishing (``push_main``) runs after the lock."""
     tested = _commit(ctx, tested)
+    board_labels: Mapping[str, Label] = {}
+    if ctx.record.stage != "done":
+        snapshot = ctx.project.board.snapshot(LIVE)
+        check_registry(ctx.project.cfg, snapshot.desc)
+        board_labels = snapshot.labels
     with project_lock(ctx.project.paths):
-        result = _integrate_locked(ctx, tested)
+        result = _integrate_locked(ctx, tested, board_labels)
     publish(ctx.project, ctx.card_id, result["integration_branch"], result["merge"])
     return result
 
 
-def _integrate_locked(ctx: AgentContext, tested: str) -> dict[str, Any]:
+def _integrate_locked(ctx: AgentContext, tested: str, board_labels: Mapping[str, Label]) -> dict[str, Any]:
     project = ctx.project
     repo = project.paths.repo
     value, record = agentcmds._still_bound(ctx)
@@ -448,7 +448,8 @@ def _integrate_locked(ctx: AgentContext, tested: str) -> dict[str, Any]:
     fresh, value, record = agentcmds.locked_card(ctx)
     base = integration_branch(ctx, record)
     if record.label_snapshot is not None:
-        now = ibranches.integration_labels(_label_names(project, fresh))
+        now = ibranches.integration_labels(board_labels[label].name for label in fresh.label_ids
+                                            if label in board_labels)
         if now != sorted(record.label_snapshot):
             raise KankanError(Status.NEEDS_ACTION, messages.INTEGRATE_LABELS_CHANGED.format(
                 before=", ".join(record.label_snapshot) or "none", after=", ".join(now) or "none"))

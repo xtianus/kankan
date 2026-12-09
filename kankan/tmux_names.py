@@ -17,6 +17,7 @@ from kankan import messages
 from kankan.instances import parse_name
 
 if TYPE_CHECKING:
+    from kankan.project import Project
     from kankan.tune import Settings
 
 REPO_OPTION = "@kankan_repo"  # set on every session kankan creates: the clone's path (agents T§4.3 "Finding sessions")
@@ -77,6 +78,16 @@ def project_sessions(tmux: Tmux, repo: Union[str, Path]) -> List[str]:
     """The sessions of the clone ``repo``: those whose ``@kankan_repo`` is its path, found by the option and never by
     name (a prefix change, or a project of the same name, loses or adds none)."""
     return sorted(name for name, owner in tmux.sessions_with_option(REPO_OPTION).items() if owner == str(repo))
+
+
+def instance_session_targets(project: Project, tmux: Tmux, instance: str, recorded: str) -> List[str]:
+    """The owned instance's visible and exact hidden startup sessions, pinned by tmux session ID."""
+    project_name = project.paths.project
+    names = {session_name(project.settings, project_name, instance), recorded}
+    suffix = f"{sanitize_project(project_name)}-{instance}-starting-"
+    startup = re.compile(r"[A-Za-z0-9_]+x-" + re.escape(suffix) + r"[0-9a-f]{6}\Z")
+    return [target for name, (target, owner) in tmux.session_targets_with_option(REPO_OPTION).items()
+            if owner == str(project.paths.repo) and (name in names or startup.fullmatch(name))]
 
 
 def check_name_free(tmux: Tmux, name: str, repo: Union[str, Path]) -> None:

@@ -373,3 +373,27 @@ def test_crashed_integration_publication_recovers_before_closeout(git_repo, fake
         assert not comments_with(fake_trello, card["id"], "git push origin kankan-agents")
     finally:
         agents.release_all()
+
+
+def test_integrate_rechecks_live_label_names_after_the_board_version_read(project, fake, agents, monkeypatch):
+    from kankan import agentcmds
+    from kankan.errors import KankanError, Status
+
+    card = fake.add_card(project.cfg.lists["integration"], "An integration label changed")
+    label = fake.add_label(project.cfg.board_id, "integration:release-candidate", "purple")
+    fake.user_label(card["id"], label["id"])
+    agent = agents.activate(card, "integration")
+    tested = agent.commit("src/a.py", "a\n")
+    agent.ok("task")
+    agent.ok("sync")
+    agent.ok("verify", "--tested", tested)
+    agent.env()
+    ctx = agentcmds.context("integrate", project=project)
+    project.board.snapshot(LIVE)
+    monkeypatch.delenv("KANKAN_TEST_NO_CACHE", raising=False)
+    fake.state["labels"][label["id"]]["name"] = "integration:production"
+    original = gitutil.rev(project.paths.repo, "refs/heads/release-candidate")
+    with pytest.raises(KankanError) as err:
+        integrate.integrate(ctx, tested)
+    assert err.value.status == Status.NEEDS_ACTION
+    assert gitutil.rev(project.paths.repo, "refs/heads/release-candidate") == original

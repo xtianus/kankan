@@ -24,13 +24,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NoReturn, Optional, Set
 
-from kankan import build, clock, procutil
+from kankan import build, clock, faults, procutil
 from kankan.agentstatus import Event, OscChannel, match
 from kankan.boardreader import LIVE, max_age
-from kankan.config import atomic_write_json, project_lock
+from kankan.config import atomic_write_json, check_registry, project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
 from kankan.tmux import Tmux
+from kankan.trello import Card
 from kankan import (activation, alerts, boardsettings, cards, dirtyworktree, dispatcher, instances, labels, login,
                        messages, prefix, promptcache, screenwatch, teamreview, tmux_names)
 from kankan.adapters import Adapter, Classification, classify, clean, expiring, harness_excerpt, \
@@ -81,6 +82,8 @@ class Write:
     kind: str  # new_conversation, prompt
     text: str
     forwarded: Optional[str] = None  # a question turn's op-id: "forwarded to the agent" once confirmed (workflow T§11.3)
+    pending_forward: bool = False
+    question_label_removed: bool = False
 
 
 class Launcher:
@@ -128,6 +131,9 @@ class Launcher:
         self.limit_stop_since: Optional[float] = None
         self.limit_stop_reported = False
         self.next_board_check = 0.0
+        self.next_registry_check = 0.0
+        self.registry_loss: Optional[KankanError] = None
+        self.board_unreachable = False
         self.next_scan = 0.0
         self.next_lease_check = 0.0
         self.next_comment_poll = 0.0
@@ -147,7 +153,6 @@ class Launcher:
         self.stop_deadline: Optional[float] = None
         self.exit_sent = False
         self.stop_shown = "idle"
-        self.stop_error: Optional[str] = None
         self.code_identity: Dict[str, Any] = build.identity()
         self.next_code_check = 0.0
         self.code_reported: Set[tuple[str, str]] = set()
@@ -160,6 +165,7 @@ class Launcher:
         self.unsent_writes: List[Write] = []  # the writes it held back, sent if the user undoes the change
         self.next_worktree_check = 0.0
         self.qa_prompted = False  # the agent process got the question task's prompt (workflow T§11.3)
+        self.qa_resume_record: Optional[cards.Record] = None
 
     # ------------------------------------------------------------------ helpers
     @staticmethod
@@ -274,8 +280,6 @@ class Launcher:
             state.delivery = None
             state.screen_blocked = None
             state.harness_prompt = None
-            if state.pending_forward and state.pending_forward.get("status") == "sending":
-                state.pending_forward = None  # it may have reached the agent: never sent twice
         self.update(reset)
         if previous.status_period and previous.status_period.get("pid") != os.getpid() and self.pane:
             if _wall() < previous.status_period["hard_deadline"] and self.tmux.pane_pipe(self.pane):
@@ -485,6 +489,7 @@ class Launcher:
         ``occupy``), with the task ID's restart counter increased; a ``waitinguser`` task without new input goes back
         to waiting without a prompt. A task in the state whose record no longer names this instance is dropped.
         ``before`` is the state as the previous launcher left it (read before this one wrote ``starting``)."""
+        from kankan import forward
         state = before or self.load()
         held = activation.assigned_to(self.project, self.instance, ("active",))
         previous = state.task or {}
@@ -516,6 +521,9 @@ class Launcher:
                 "integration_branch": record.integration_branch or self.project.cfg.integration_branch}
         if integrated:
             task.update(integration_closeout=True, after_lock=[])
+        task.pop("suspend_cause", None)  # a restarted agent needs its own request if the live condition persists
+        if task.get("label_prompted") and state.delivery and messages.QA_LABEL_REMOVED_PROMPT in state.delivery.get("text", ""):
+            task.pop("label_prompted")
         if record.kind != "question" and same and previous.get("kind") == "question":
             from kankan import qa
             for key in ("conversation", "turn", "integration", "reflog", "question_label_removed", "label_prompted"):
@@ -523,13 +531,23 @@ class Launcher:
             if qa.valid_conversation(previous.get("conversation")):
                 qa.drop_orphan(self.project, record.card, previous["conversation"])
         waiting = state.state == "waitinguser" or state.launcher_state == "waiting_human"
+        pending = state.pending_forward
+        replay_forward = bool(same and pending and pending.get("card") == record.card
+                              and pending.get("status") in ("queued", "sending"))
         self.task = task
 
         def put(s: InstanceState) -> None:
             s.task = task
             s.signal = None
+            s.suspend_requested = None
             if record.kind != "question":
                 s.question_checkout = False
+            pending = s.pending_forward
+            if same and pending and pending.get("card") == record.card and pending.get("task_id") == previous.get("id"):
+                pending["op_id"] = forward.forward_op_id(pending)
+                pending["task_id"] = task["id"]
+                if pending.get("status") == "sending":
+                    pending["status"] = "queued"
         self.update(put)
         self.log("task_resumed", card=record.card, task=task["id"], waiting=waiting)
         if integrated:
@@ -546,7 +564,7 @@ class Launcher:
         if record.kind == "question":
             self.resume_question(task, record)
             return
-        if waiting and not self.new_input(record):
+        if replay_forward or (waiting and not self.new_input(record)):
             self.resume_state = "waiting_human"
             self.waiting_saw_ready = True
             return
@@ -560,6 +578,12 @@ class Launcher:
         from kankan import qa
         outcome = qa.resume(self, task, record)
         self.update(lambda s: setattr(s, "task", task) if s.task and s.task.get("id") == task["id"] else None)
+        if outcome == "retry":
+            self.qa_resume_record = record
+            self.next_comment_poll = clock.monotonic() + self.setting("wait_poll_seconds")
+            self.resume_state = "working"
+            return
+        self.qa_resume_record = None
         if outcome == "handoff":
             self.task = None
             self.update(lambda s: setattr(s, "task", None))
@@ -688,8 +712,10 @@ class Launcher:
             return True
         if self.lease_revoked():
             return True
-        self.check_code()
         cls = self.screen() if self.agent is not None or self.state != "starting" else Classification("unknown")
+        if not self.board_ready(cls):
+            return False
+        self.check_code()
         self.fallback_duties()
         cls = self.login_step(cls)
         if self.state == "logged_out":
@@ -729,6 +755,14 @@ class Launcher:
             return True
         if self.reconcile is not None and self.task is not None:
             return self.reconcile_step(cls)
+        if self.qa_resume_record is not None and self.task is not None and self.state != "suspending" \
+                and not self.suspend_pending():
+            if clock.monotonic() >= self.next_comment_poll:
+                self.resume_question(self.task, self.qa_resume_record)
+                if self.resume_state is not None:
+                    self.set_state(self.resume_state)
+                    self.resume_state = None
+            return False
         if self.writes:
             return self.flush(cls)
         if self.state in ("working", "suspending"):
@@ -755,6 +789,30 @@ class Launcher:
             self.log("lease_revoked")
             return True
         return False
+
+    def board_ready(self, cls: Classification) -> bool:
+        """Check board binding, version and lists while idle as well as while holding a card."""
+        now = clock.monotonic()
+        if self.registry_loss is None and now >= self.next_registry_check:
+            self.next_registry_check = now + self.setting("wait_poll_seconds")
+            try:
+                snapshot = self.project.board.snapshot(LIVE)
+                check_registry(self.project.cfg, snapshot.desc)
+                dispatcher.check_lists(self.project, snapshot)
+            except KankanError as err:
+                if "board_registry" in (err.data or {}):
+                    self.registry_loss = err
+                elif err.status not in (Status.NETWORK_ERROR, Status.TRELLO_ERROR):
+                    raise
+                self.log("board_check_failed", error=err.message)
+                self.board_unreachable = True
+            else:
+                self.board_unreachable = False
+        if self.registry_loss is not None:
+            if self.task is not None and cls.state == "working":
+                return False  # let the current agent turn finish without writing to the board or the pane
+            raise self.registry_loss
+        return not self.board_unreachable
 
     def check_code(self) -> None:
         """Agents T§11: the version check (``codecheck``), at most every poll interval."""
@@ -936,6 +994,8 @@ class Launcher:
         try:
             done = activation.activate(self.project, self.held_lease, card_id, assignment, self.store)
         except KankanError as err:
+            if err.status == Status.CONFIG_ERROR:
+                raise
             # an error the activation did not expect gives the assignment back (agents T§6.4, nothing on the card):
             # kept, the card would be retried by this launcher forever; an activated record is left alone
             try:
@@ -944,9 +1004,6 @@ class Launcher:
                 released = False
                 self.log("release_unsent_failed", card=card_id, error=release_err.message)
             self.log("activation_failed", card=card_id, status=err.status.value, error=err.message, released=released)
-            if err.status == Status.CONFIG_ERROR:
-                self.stop_error = err.message
-                self.exit_now = True
             return False
         if done is None:
             return False
@@ -955,12 +1012,6 @@ class Launcher:
 
     def begin_task(self, task: Dict[str, Any]) -> None:
         self.task = task
-        if task.get("kind") == "question":  # workflow T§11.3: the first turn, before the prompt
-            from kankan import qa
-            try:
-                qa.first(self.project, self.held_lease, task)
-            except KankanError as err:
-                self.log("qa_turn_failed", status=err.status.value, error=err.message)
         self.ready_since = None
         self.inactivity_reported = False
         self.harness_episode = None
@@ -988,6 +1039,18 @@ class Launcher:
         if not self.can_write(cls) or clock.monotonic() < self.next_flush:
             return self.exit_now
         write = self.writes[0]
+        if not self.input_allowed():
+            return self.exit_now
+        if write.kind == "prompt" and self.held_task.get("kind") == "question" and not self.held_task.get("turn"):
+            from kankan import qa
+            try:
+                qa.first(self.project, self.held_lease, self.held_task)
+            except KankanError as err:
+                self.log("qa_turn_failed", status=err.status.value, error=err.message)
+                self.next_flush = clock.monotonic() + self.setting("wait_poll_seconds")
+                return self.exit_now
+            if not self.input_allowed():
+                return self.exit_now
         config = self.adapter.status
         channel_confirms = config is not None and bool(config.confirm.get(write.kind))
         if write.kind == "prompt" or channel_confirms:
@@ -1002,11 +1065,41 @@ class Launcher:
             self.awaiting = AwaitingWrite(write.kind, clock.monotonic(), wall_at)
         if write.kind == "prompt":
             self.prompt_sent = True
+        if write.pending_forward:
+            def mark_sending(state: InstanceState) -> None:
+                if state.pending_forward is not None:
+                    state.pending_forward["status"] = "sending"
+            self.update(mark_sending)
+            faults.point("v2_before_forward_paste")
         self.paste(write.text)
         if self.awaiting is None:
             self.writes.pop(0)
             self.next_flush = clock.monotonic() + 1.0
         return self.exit_now
+
+    def input_block(self, card: Optional[Card], phase: str) -> Optional[str]:
+        cfg = self.project.cfg
+        if card is None or card.closed or card.board_id != cfg.board_id:
+            return "gone"
+        if card.list_id != cfg.lists.get(phase):
+            return "moved"
+        if cfg.labels["hold"] in card.label_ids:
+            return "hold"
+        return None
+
+    def input_allowed(self) -> bool:
+        """Recheck the live card immediately before sending a task input."""
+        task = self.held_task
+        try:
+            card = self.project.board.card(task["card"], LIVE)
+        except KankanError as err:
+            self.log("input_check_failed", card=task["card"], error=err.message)
+            return False
+        reason = self.input_block(card, task["phase"])
+        if reason is not None:
+            self.user_action(reason)
+            return False
+        return True
 
     def unstarted(self) -> bool:
         """The task's prompt is still to be sent for the first time: the card can go back unstarted."""
@@ -1076,7 +1169,12 @@ class Launcher:
         if write is not None and write.kind == "prompt":
             self.log("prompt_delivered", card=(self.task or {}).get("card"))
             self.qa_prompted = True
-            if write.forwarded and self.task:
+            if write.question_label_removed and self.task:
+                self.mark_task(label_prompted=True)
+            if write.pending_forward and write.forwarded and self.task:
+                from kankan import forward
+                forward.confirm(self, write.forwarded)
+            elif write.forwarded and self.task:
                 from kankan import forward
                 forward._clear_waiting_labels(self)
                 try:
@@ -1112,6 +1210,11 @@ class Launcher:
     def recover_delivery(self) -> None:
         """The agent works after a failed delivery (the user typed the prompt): the task goes on."""
         task = self.held_task
+        if self.writes and self.writes[0].pending_forward:
+            self.writes.clear()
+            self.reset_delivery()
+            self.clear_card_label("error", "delivery")
+            return
         self.writes.clear()
         self.reset_delivery()
         self.clear_card_label("error", "delivery")
@@ -1165,10 +1268,11 @@ class Launcher:
             else:
                 self.end_task(clear_prefix=False)
             return
-        if task.get("after_lock"):
-            activation.finish(self.project, self.held_lease, record, task)  # agents T§6.4: failed steps retried
         try:
-            snapshot = self.project.board.snapshot(max_age(self.setting("wait_poll_seconds")))
+            snapshot = self.project.board.snapshot(LIVE if force else max_age(self.setting("wait_poll_seconds")))
+            check_registry(self.project.cfg, snapshot.desc)
+            if task.get("after_lock"):
+                activation.finish(self.project, self.held_lease, record, task)  # agents T§6.4: failed steps retried
             raw: Dict[str, Any] = {card_id: value}
             events = cards.converge(self.project, self.held_lease.actor(), raw, snapshot,
                                     liveness=instances.liveness_of(self.project), state=self.store)
@@ -1180,6 +1284,8 @@ class Launcher:
                 return
             card = self.project.board.card(card_id, LIVE)
         except KankanError as err:
+            if err.status == Status.CONFIG_ERROR:
+                raise
             self.log("board_check_failed", error=err.message)
             return
         if any(event.kind == "suspend" for event in events) or card is None or card.closed:
@@ -1200,6 +1306,8 @@ class Launcher:
             self.writes = self.unsent_writes or [Write("prompt", activation.task_prompt(task["phase"]))]
             self.unsent_writes = []
         self.delivery_label_removed(card)
+        from kankan import forward
+        forward.acknowledge(self)
         self.refresh_prefix(card)
 
     # ------------------------------------------------------------------ question cards (workflow T§11)
@@ -1251,11 +1359,10 @@ class Launcher:
         except KankanError as err:
             self.log("qa_turn_failed", status=err.status.value, error=err.message)
             return
-        self.mark_task(label_prompted=True)
         text = messages.QA_LABEL_REMOVED_PROMPT
         if not self.qa_prompted:
             text = f"{activation.task_prompt(task['phase'])} {text}"
-        self.writes.append(Write("prompt", text))
+        self.writes.append(Write("prompt", text, question_label_removed=True))
         self.prompt_sent = False
 
     def question_done(self, card: Any) -> bool:
@@ -1336,7 +1443,7 @@ class Launcher:
         task_id = self.held_task["id"]
 
         def mark(state: InstanceState) -> None:
-            if not state.suspend_requested:
+            if not state.suspend_requested and not (state.task or {}).get("suspend_cause"):
                 state.suspend_requested = {"task_id": task_id, "reason": reason}
         self.update(mark)
         self.log("suspend_requested", reason=reason)
@@ -1383,7 +1490,6 @@ class Launcher:
             if state.task is not None:
                 state.task["suspend_cause"] = pending.get("reason")
             state.suspend_requested = None
-            state.pending_forward = None
         self.update(clear)
         self.ready_since = None
         self.set_state("suspending")
@@ -1625,6 +1731,7 @@ class Launcher:
         self.reset_delivery()
         self.harness_episode = None
         self.task = None
+        self.qa_resume_record = None
 
         def clear(s: InstanceState) -> None:
             s.task = None
@@ -1682,9 +1789,6 @@ def main(instance: str, cwd: Optional[str] = None) -> int:
     except Exception as err:
         alerts.post(project, "launcher_failed", alerts.problem_of(err), instance=instance)
         raise
-    if launcher.stop_error is not None:
-        alerts.post(project, "launcher_stopped", launcher.stop_error, instance=instance)
-        return FATAL_EXIT
     return code
 
 
