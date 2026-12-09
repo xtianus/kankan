@@ -1,0 +1,484 @@
+"""Trace the numbered v0.2 acceptance scenarios to collected offline tests."""
+
+import ast
+import re
+from collections.abc import Iterator
+from functools import cache
+from pathlib import Path
+
+from kankan import tune
+
+
+ROOT = Path(__file__).resolve().parents[1]
+# Targets are module stems and test names without the test_ prefix.
+ACCEPTANCE = {
+    "workflow": {
+        1: (
+            "agentcmds:kankan_question_routes_and_deletes_empty_branch",
+            "qa_e2e:question_followup_handoff_and_make_task",
+            "question_cards:question_done_while_working_goes_closing_then_idle",
+        ),
+        2: ("dispatcher_cycle:question_label_routed_to_impl_with_question_done",),
+        3: (
+            "agentcmds:analysis_done_forms_through_cli",
+            "suspension:approval_tick_advances_or_completes_analysis_and_question_label_while_held_suspends",
+            "agentcmds:revised_plan_waits_and_a_revision_replaces_the_attachment",
+        ),
+        4: (
+            "analysis_steps:pre_ticked_approval_advances_without_waiting",
+            "dispatcher_cycle:unheld_approval_tick_advances_and_completes",
+        ),
+        5: (
+            "analysis_steps:file_name_ok",
+            "agentcmds:analysis_done_forms_through_cli",
+        ),
+        6: (
+            "launcher_activation:implementer_label_added_at_activation",
+            "skill_texts:implementation_skill_requires_a_file_bullet_per_change",
+            "agentcmds:implementation_done_destinations",
+        ),
+        7: (
+            "choose_type:review_prefers_another_harness_unless_capped",
+            "agentcmds:review_head_moved_refused",
+            "agentcmds:review_changes_header_and_third_report_to_integration",
+        ),
+        8: (
+            "dispatcher_cycle:label_type_no_longer_serving_removed_when_unheld",
+            "launcher_activation:implementer_label_added_at_activation",
+        ),
+        9: (
+            "integrate:integration_journey_and_failed_verify_returns_card",
+            "integrate:third_test_failure_blocks",
+            "convergence:leaving_blocked_resets_counters_and_analysis_in_analysis",
+        ),
+        10: ("integrate:docs_only_and_skip_options",),
+        11: (
+            "eligibility:eligibility_reason_order",
+            "dispatcher_crash:active_overlapping_cards_finish_then_earlier_claim_goes_first",
+            "overlap:cards_without_files_and_cards_that_are_not_tasks_overlap_nothing",
+            "status:status_waiting_reasons_and_dependency_integrated_elsewhere",
+        ),
+        12: ("integrate:two_integrators_one_main_moved",),
+        13: ("block_resolve:block_with_merge_creates_blocked_worktree_and_resolve_done",),
+        14: (
+            "agentcmds:task_comments_mark_answers_block",
+            "skill_texts:reviewer_skill_requires_following_the_users_block_answer",
+        ),
+        15: (
+            "eligibility:eligibility_reason_order",
+            "suspension:waitinguser_clean_task_released_directly_dirty_gets_request",
+            "agentcmds:commands_refused_on_hold_or_moved_change_nothing",
+            "transitions:hold_after_integration_goes_to_done_with_revert_hint",
+        ),
+        16: ("eligibility:eligibility_reason_order",),
+        17: (
+            "eligibility:dependency_problems_make_the_card_wait",
+            "agentcmds:dependent_card_analysed_then_waits",
+            "dispatcher_cycle:complete_card_moves_when_dependency_done",
+        ),
+        18: (
+            "suspension:user_move_of_a_working_card_sends_the_request_once_and_never_moves_it_back",
+            "convergence:record_follows_user_move",
+            "convergence:moving_back_to_analysis_from_later_phase_resets_analysis_and_unticks",
+        ),
+        19: (
+            "qa_answer:handoff_goes_to_the_top_of_normalization_when_used",
+            "qa_answer:handoff_posts_the_summary_and_moves_the_card_to_the_bottom_of_analysis",
+            "qa_e2e:question_followup_handoff_and_make_task",
+            "question_cards:label_removed_while_working_prompts_once_the_agent_waits",
+        ),
+        20: (
+            "qa_answer:long_answer_parts_complete_after_crash_at_each_part",
+            "qa_answer:card_moved_or_on_hold_between_parts_gets_no_further_part",
+        ),
+        21: ("question_cards:committed_checkout_sets_error_and_next_card_discards",),
+        22: (
+            "cardsections:valid_targets",
+            "cardsections:invalid_targets",
+            "cardsections:duplicates_after_normalization",
+            "cardsections:ordinary_headings",
+            "cardsections:workflow_examples_delivery",
+            "cardsections:partial_type_targets_reach_matching_types",
+            "dispatcher_cycle:members_added_at_normalization_and_invalid_headings",
+        ),
+        23: (
+            "notify:card_without_members_gets_admins_and_normal_members_but_not_kankan_or_observers",
+            "notify:card_with_a_member_keeps_exactly_that_member",
+            "notify:members_removed_by_the_user_are_never_added_back_and_nobody_is_mentioned",
+            "launcher_activation:members_added_at_first_analyst_activation",
+        ),
+        24: (
+            "suspension:prefix_follows_state_and_user_removal_not_undone",
+            "prefix:wanted_prefix_by_state_and_cache",
+            "reconcile:reconcile_leaves_a_normalized_card_the_user_moved",
+            "qa_answer:long_text_gets_numbered_parts_within_the_limit_and_one_mention_and_note",
+        ),
+        25: (
+            "merge_request:merge_request_cards",
+            "agentcmds:implementation_done_destinations",
+            "skill_files:each_draft_names_the_commands_of_its_phase",
+        ),
+        26: (
+            "integration_branches:integration_branch_journeys",
+            "ibranches:create_branch_and_ownership_atomic",
+            "task_json:task_integration_context",
+        ),
+        27: (
+            "integration_branches:integration_branch_journeys",
+            "overlap:started_card_on_other_integration_branch_does_not_block",
+            "overlap:an_unstarted_card_waits_for_a_started_card_it_overlaps",
+        ),
+        28: (
+            "ibranches:label_validity_cases",
+            "dispatcher_cycle:integration_label_report_once_and_cleared",
+        ),
+        29: ("task_json:task_integration_context",),
+        30: (
+            "controlcards:control_card_created_and_moved_to_done_when_ahead_zero",
+            "controlcards:control_card_tick_handled_once_after_crash",
+            "controlcards:tick_after_the_earlier_request_is_done_is_refused",
+        ),
+        31: (
+            "ibranches:reopen_strictly_behind_uses_default_tree",
+            "ibranches:recreate_deleted_owned_branch_from_default_tip",
+            "controlcards:control_card_created_and_moved_to_done_when_ahead_zero",
+        ),
+        32: (
+            "merge_request:merge_request_cards",
+            "merge_request:merge_request_in_normalization_and_branch_from_target",
+            "question_cards:question_card_on_integration_branch_checkout",
+        ),
+        33: (
+            "reconcile:reconcile_done_without_merge_except_user_closed_and_question",
+            "transitions:hold_after_integration_goes_to_done_with_revert_hint",
+        ),
+        34: (
+            "agentcmds:review_changes_header_and_third_report_to_integration",
+            "skill_texts:teamreview_outcome_format",
+        ),
+        35: (
+            "normalize:normalization_steps_and_stays",
+            "suspension:user_move_of_a_working_card_sends_the_request_once_and_never_moves_it_back",
+            "checklists:ensure_items_preserves_existing_ticks",
+        ),
+        36: (
+            "normalize:hold_removed_routes_without_requiring_items",
+            "agentcmds:analysis_done_forms_through_cli",
+            "agentcmds:implementation_done_destinations",
+        ),
+        37: (
+            "e2e:analysis_through_done",
+            "normalize:card_created_in_analysis_has_no_workflow_checklist",
+            "agentcmds:implementation_done_destinations",
+            "checklists:option_falls_back_to_workflow_default_with_dashes",
+        ),
+        38: (
+            "normalize:normalization_steps_and_stays",
+            "normalize:hold_removed_before_normalization_is_added_again",
+            "normalize:normalization_off_or_list_archived_pauses",
+            "doctor:doctor_recreates_archived_list_setting_card_instructions",
+        ),
+        39: (
+            "dispatcher_cycle:question_label_routed_to_impl_with_question_done",
+            "merge_request:merge_request_in_normalization_and_branch_from_target",
+            "normalize:merge_request_items_ticked_and_routed_to_impl_top",
+            "merge_request:merge_request_cards",
+            "controlcards:control_card_tick_handled_once_after_crash",
+            "agentcmds:implementation_done_destinations",
+        ),
+        40: (
+            "agentcmds:analysis_skips_and_automatic_approvals",
+            "analysis_steps:all_skipped_bare_done_completes",
+            "skill_files:each_draft_names_the_commands_of_its_phase",
+        ),
+        41: (
+            "agentcmds:analysis_skips_and_automatic_approvals",
+            "agentcmds:analysis_done_forms_through_cli",
+        ),
+        42: (
+            "teamreview:skip_option_per_phase",
+            "agentcmds:implementation_done_destinations",
+        ),
+        43: (
+            "integrate:docs_only_and_skip_options",
+            "integrate:integrate_refuses_unverified_and_unsynced",
+            "task_json:task_policy_docs_only_and_skips",
+        ),
+        44: (
+            "checklists:only_use_items_order_and_implementation_phase_name",
+            "choose_type:choose_type_every_rule",
+        ),
+        45: (
+            "agentcmds:analysis_skips_and_automatic_approvals",
+            "agentcmds:revised_plan_waits_and_a_revision_replaces_the_attachment",
+            "agentcmds:revised_plan_preticked_continues",
+        ),
+        46: ("normalize:edited_workflow_defaults_apply_only_to_newly_normalized_cards",),
+    },
+    "workflowagents": {
+        1: (
+            "phase_settings:up_creates_the_cards_with_the_seeds_ticked",
+            "up:up_validation_errors",
+            "stop_start:start_runs_up_with_the_saved_configuration",
+        ),
+        2: (
+            "phase_settings:change_applies_from_next_card_comment",
+            "launcher_activation:claim_comment_names_type_display_and_skill_note",
+        ),
+        3: ("choose_type:choose_type_every_rule",),
+        4: ("choose_type:three_cards_are_distributed_to_three_harnesses",),
+        5: ("suspension:waitinguser_answer_resumes_beside_working_instance",),
+        6: ("dispatcher_cycle:idle_management_stops_obsolete_type_and_extra_idle",),
+        7: ("choose_type:review_prefers_another_harness_unless_capped",),
+        8: (
+            "phase_settings:change_applies_from_next_card_comment",
+            "phase_settings:every_invalid_form_sets_error_once",
+            "choose_type:choose_type_every_rule",
+        ),
+        9: (
+            "phase_settings:teamreview_zero_or_one_tick_valid",
+            "teamreview:teammates_exclude_own_harness_missing_and_rejected",
+        ),
+        10: (
+            "phase_settings:rejected_check_sets_error_and_not_verified",
+            "phase_settings:withdrawn_tick_reticks_value_in_force_before_delete",
+        ),
+        11: (
+            "limits:limit_sets_resume_label_and_stale_limit_ignored",
+            "choose_type:choose_type_every_rule",
+        ),
+        12: (
+            "login_e2e:logged_out_instance_keeps_its_card_and_resumes_after_the_login",
+            "login:logged_out_codex_leaves_claude_types_available",
+            "login:login_card_commands_by_admins_only",
+            "login:device_login_and_check_recovery",
+        ),
+        13: ("limits:harness_prompt_becomes_question",),
+        14: (
+            "unrecognized_screen:screen_blocked_error_removed_on_recovery",
+            "unrecognized_screen:keys_answer_sends_only_on_same_fingerprint",
+            "unrecognized_screen:blocked_without_a_card_alerts_once_and_takes_no_card",
+        ),
+        15: (
+            "limits:restarted_codex_gets_the_prompt_alone_once_ready",
+            "launcher_delivery:prompt_unconfirmed_twice_sets_error_then_removal_retries_and_work_recovers",
+        ),
+        16: (
+            "stop_start:stop_immediate_keeps_cards_and_comments",
+            "stop_start:stop_disables_autostart_and_start_restores",
+            "stop_start:stop_graceful_refuses_other_code",
+        ),
+        17: (
+            "launcher_process:supervisor_restarts_then_gives_up_with_a3",
+            "up:up_clears_gave_up_and_stale_stop_requested",
+        ),
+        18: ("codecheck:version_mismatch_error_and_comment_once", "agentcmds:code_mismatch_refused_first_with_alert"),
+        19: (
+            "alerts:repeats_replace_the_previous_comment_with_a_counter",
+            "alerts:rate_limit_counts_suppressed_occurrences",
+            "alerts:archived_card_is_recreated_at_the_top",
+        ),
+        20: (
+            "unrecognized_screen:trust_answered_only_under_worktree_root",
+            "adapters_v2:codex_retirement_notice_classified_as_known_and_model_check_disables_bundled_skills",
+        ),
+        21: ("limits:codex_prompt_only_when_ready_and_new_ignored_still_prompts",),
+        22: ("limits:codex_trust_window_answered_then_first_prompt",),
+    },
+    "workflowskills": {
+        1: (
+            "skill_texts:each_phase_prompt_names_its_skill",
+            "effective_skills:skill_show_header_comment_format_and_outside_any_project_prints_default",
+        ),
+        2: (
+            "effective_skills:override_acceptance_the_claim_note_and_the_next_task_read_it",
+            "launcher_activation:claim_comment_names_type_display_and_skill_note",
+        ),
+        3: ("effective_skills:extension_appended_after_marker_and_strips_extension_front_matter",),
+        4: (
+            "init:init_creates_eight_lists_in_order_and_tune_folder",
+            "doctor:doctor_recreates_archived_list_setting_card_instructions",
+            "tune_settings:ensure_structure_never_rewrites_what_exists_except_properties_documentation",
+        ),
+        5: ("effective_skills:two_projects_read_their_own_override",),
+        6: (
+            "phase_settings:teamreview_zero_or_one_tick_valid",
+            "teamreview:teammates_exclude_own_harness_missing_and_rejected",
+            "teamreview:snapshot_has_uncommitted_work_and_author_untouched",
+            "skill_texts:teamreview_outcome_format",
+        ),
+        7: (),  # Live release check for a security finding that requires a user answer.
+        8: ("agentcmds:uncommitted_spec_refused",),
+        9: (
+            "attachments:kankan_uploads_are_inputs_and_shared_across_phases",
+            "attachments:attachment_rules",
+        ),
+        10: ("integrate:docs_only_and_skip_options",),
+        11: (
+            "task_json:task_integration_context",
+            "agentcmds:implementation_done_destinations",
+            "integration_branches:integration_branch_journeys",
+        ),
+        12: (
+            "agentcmds:review_changes_header_and_third_report_to_integration",
+            "skill_texts:teamreview_outcome_format",
+        ),
+    },
+    "workflowops": {
+        1: (
+            "init:init_creates_eight_lists_in_order_and_tune_folder",
+            "init:init_toggles_normalization",
+            "init:init_without_terminal_asks_nothing_and_keeps_values",
+            "normalize:normalization_off_or_list_archived_pauses",
+            "doctor:doctor_restores_lists_without_normalization",
+            "doctor:doctor_reports_tune_problems_and_stale_integration",
+        ),
+        2: (
+            "init:init_takeover_lists_stranded",
+            "reconcile:reconcile_fix_moves_stranded_to_analysis",
+        ),
+        3: (
+            "board_version:v1_board_refuses_up_with_migrate_step",
+            "status:status_on_a_version_1_board_names_migrate",
+            "stop_start:stop_on_v1_board_stops_seats",
+            "migrate:migrate_refuses_live_seat",
+            "migrate:migrate_full",
+            "migrate:migrate_interrupted_after_each_step_reruns_cleanly",
+        ),
+        4: ("board_version:v3_board_says_upgrade",),
+        5: (
+            "doctor:doctor_recreates_archived_list_setting_card_instructions",
+            "doctor:doctor_recreates_a_setting_card_with_the_values_in_force",
+            "doctor:doctor_no_fix_reports_a_missing_setting_card",
+            "doctor:doctor_archives_a_login_card_left_without_reason",
+        ),
+        6: ("reconcile:reconcile_done_without_merge_except_user_closed_and_question",),
+        7: (
+            "reconcile:next_command_sees_user_and_kankan_moves",
+            "boardreader_actions:check_item_actions_and_list_move_actions_are_live_and_unstored",
+        ),
+        8: (
+            "destroy:destroy_refuses_while_agents_run",
+            "destroy:destroy_wrong_phrase_changes_nothing",
+            "destroy:destroy_empties_lists_and_removes_local_state_keeps_branches_tune_credentials",
+            "destroy:destroy_interrupted_run_is_finished_by_the_next",
+            "destroy:destroy_leaves_a_board_bound_to_another_clone_alone",
+        ),
+        9: (
+            "board_version:version_runs_on_v1_board",
+            "board_version:exempt_commands_need_no_project",
+        ),
+        10: (
+            "status:status_and_doctor_show_integration_branches",
+            "reconcile:reconcile_done_without_merge_except_user_closed_and_question",
+            "init:init_takeover_lists_stranded",
+            "destroy_run:destroy_then_init_keeps_the_branch_but_refuses_its_label",
+        ),
+        11: (
+            "dispatcher_crash:twenty_parallel_assignments_one_succeeds",
+            "dispatcher_crash:two_overlapping_unstarted_cards_not_both_assigned",
+        ),
+        12: ("fencing:recover_during_integrate_cannot_advance_branch",),
+        13: ("up:ten_parallel_up_one_dispatcher_no_duplicate_instance",),
+        14: (
+            "launcher_process:supervisor_restarts_then_gives_up_with_a3",
+            "launcher_resume:restart_reruns_the_after_lock_steps_and_writes_starting_with_its_task",
+            "instances:orphan_child_killed_before_reuse",
+            "instances:live_instance_never_recovered",
+            "instances:boot_id_change_recovers",
+            "instances:occupy_rotates_session_and_fences_old",
+        ),
+        15: ("session_names:same_instance_names_in_two_projects_do_not_interfere",),
+        16: (
+            "dispatcher_crash:assignment_crash_after_tx_recovered_by_idle_scan",
+            "dispatcher_crash:assignment_crash_before_new_instance_start_restarts_it_once",
+            "transitions:crash_at_each_transition_point_converges_once",
+            "agentcmds:rerun_after_crash_recognizes_its_transition",
+            "block_resolve:block_crash_at_each_step_resumes",
+            "integrate:integrate_crash_after_tx_repaired_by_merges_on_main",
+        ),
+        17: (
+            "transitions:failed_move_leaves_the_comment_pending",
+            "launcher_resume:trello_failure_after_activation_keeps_the_task_and_retries",
+        ),
+        18: ("prepush_hook:pre_push_refuses_internal_refs_and_owned_branch",),
+        19: (
+            "session_names:airesumer_session_matching_both_prefixes",
+            "session_names:airesumer_monitors_kankan_agents_even_when_the_prefix_changed",
+        ),
+        20: (
+            "launcher_delivery:attached_user_typing_postpones_writes",
+            "agentcmds:late_command_of_previous_task_has_no_effect",
+            "status:adapter_check_file_runs_offline_on_v1_board",
+        ),
+        21: (
+            "destroy:destroy_work_at_risk_prints_commands_and_needs_the_discard_phrase",
+            "destroy:destroy_missing_worktree_with_staged_file_needs_the_phrase",
+            "destroy:destroy_ignored_files_alone_ask_nothing",
+        ),
+        22: ("destroy:destroy_refuses_a_root_inside_the_state_directory_and_symbolic_links",),
+        23: (
+            "destroy:destroy_changes_during_the_questions_stop_the_run",
+            "destroy:destroy_card_moved_out_survives_and_user_hooks_and_labels_stay",
+        ),
+        24: ("destroy:destroy_without_a_terminal_needs_every_phrase_and_hides_arguments",),
+    },
+}
+
+SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10}
+LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision"}
+
+@cache
+def _test_functions(module: str) -> set[str]:
+    path = ROOT / "tests" / f"test_{module}.py"
+    assert path.is_file(), f"Missing test module: {path.name}"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    return {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+
+def test_acceptance_index_has_every_number() -> None:
+    assert ACCEPTANCE.keys() == SECTIONS.keys()
+    for spec, section in SECTIONS.items():
+        path = ROOT / "aispecs/v0.2" / f"{spec}_spec_functional.md"
+        text = path.read_text(encoding="utf-8")
+        _, heading, rest = text.partition(f"## {section}. Acceptance tests\n")
+        assert heading, path
+        scenarios = rest.split("\n## ", 1)[0]
+        numbers = {int(number) for number in re.findall(r"^(\d+)\.", scenarios, re.MULTILINE)}
+        assert numbers, path
+        assert set(ACCEPTANCE[spec]) == numbers, spec
+
+
+def test_acceptance_index_names_test_functions_or_a_live_check() -> None:
+    manual = (ROOT / "docs/developer-manual.md").read_text(encoding="utf-8")
+    manual_review = set()
+    for spec, entries in ACCEPTANCE.items():
+        for number, targets in entries.items():
+            case = spec, number
+            if not targets:
+                manual_review.add(case)
+                assert LIVE_CHECKS[case] in manual, case
+            for target in targets:
+                module, function = target.split(":", 1)
+                assert f"test_{function}" in _test_functions(module), (case, target)
+    assert manual_review == LIVE_CHECKS.keys()
+
+
+def config_reference_rows() -> Iterator[str]:
+    for setting in tune.SETTINGS:
+        default = f"`{setting.default}`" if setting.default else "Empty"
+        file = "`config.local.properties`" if setting.local else "`config.properties`"
+        values = setting.values.replace("<", "&lt;")
+        description = setting.description.replace("<", "&lt;")
+        yield f"| {setting.section} | `{setting.key}` | {values} | {default} | {file} | {description} |"
+
+
+def test_config_reference_matches_settings() -> None:
+    manual = (ROOT / "docs/user-manual.md").read_text(encoding="utf-8")
+    _, begin, after = manual.partition("<!-- BEGIN CONFIG REFERENCE -->")
+    table, end, _ = after.partition("<!-- END CONFIG REFERENCE -->")
+    assert begin and end
+    heading, divider, *rows = table.strip().splitlines()
+    assert heading == "| Section | Key | Values | Default | Usual file | Effect |"
+    assert divider == "|---|---|---|---|---|---|"
+    assert rows == list(config_reference_rows())

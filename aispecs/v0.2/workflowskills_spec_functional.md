@@ -1,4 +1,4 @@
-# Phase workflow (not implemented) — functional specification: skills and what the agents do
+# Phase workflow — functional specification: skills and what the agents do
 
 **Set.** Part of the phase workflow specification; the board, the phases and the cards are in [`workflow_spec_functional.md`](workflow_spec_functional.md), which lists the other files. This file describes the skills kankan gives to the agents, how a repository overrides or extends them, team review, and what the agents do, in the user's terms.
 

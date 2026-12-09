@@ -1,4 +1,4 @@
-# Phase workflow (not implemented) — functional specification: agents
+# Phase workflow — functional specification: agents
 
 **Set.** Part of the phase workflow specification; the board, the phases and the cards are in [`workflow_spec_functional.md`](workflow_spec_functional.md), which lists the other files. This file describes the harnesses, agent types and agent instances, how many instances serve each phase, the setting cards that choose models and efforts, how kankan drives an agent's terminal, the commands that run the agents, and the problems of agents that belong to no card.
 

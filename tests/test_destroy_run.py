@@ -604,6 +604,33 @@ def test_destroy_then_init(full_project):
     assert new.registry_id != cfg.registry_id
 
 
+def test_destroy_then_init_keeps_the_branch_but_refuses_its_label(full_project, monkeypatch):
+    from kankan import dispatcher, init
+    from kankan.project import Project
+    from kankan.refstore import card_ref, integration_ref
+    from tests.destroy_helpers import OWNED
+    from tests.helpers import comments_with
+
+    full = full_project
+    tip = git(full.repo, "rev-parse", OWNED)
+    assert full.project.refs.read(integration_ref(OWNED)) is not None
+    destroy_full(full)
+    assert git(full.repo, "rev-parse", OWNED) == tip
+    assert full.owned_label in full.fake.state["labels"]
+    assert full.project.refs.read(integration_ref(OWNED)) is None
+
+    init.init(full.repo, full.board["url"], prompt=answers(), say=lambda text: None, interactive=True)
+    project = Project.open(full.repo)
+    card = full.fake.add_card(project.cfg.lists["analysis"], "Use the old branch")
+    full.fake.user_label(card["id"], full.owned_label)
+    dispatcher.cycle(project, start=lambda project, name: pytest.fail(f"Started {name} for an ineligible card"))
+    assert full.fake.card_list(card["id"]) == project.cfg.lists["analysis"]
+    assert project.cfg.labels["error"] in full.fake.state["cards"][card["id"]]["idLabels"]
+    assert comments_with(full.fake, card["id"], OWNED)
+    assert project.refs.read(card_ref(card["id"])) is None
+    assert git(full.repo, "rev-parse", OWNED) == tip
+
+
 def test_unreachable_only_offers_branch(full_project):
     full = full_project
     git(full.impl_wt, "commit", "-q", "--allow-empty", "-m", "lonely")

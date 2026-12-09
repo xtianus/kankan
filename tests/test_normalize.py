@@ -95,6 +95,28 @@ def test_hold_removed_before_normalization_is_added_again(project, fake):
     assert project.cfg.labels["hold"] in card_of(fake, raw["id"])["idLabels"]
 
 
+def test_edited_workflow_defaults_apply_only_to_newly_normalized_cards(project, fake):
+    settings_path = project.paths.repo / "kankan.tune" / "config.properties"
+    write_settings(project.paths.repo, {"workflow.skip-review-phase": True,
+                                       "workflow.automatically-approve-technical-specification": True})
+    norm = project.cfg.lists["normalization"]
+    first = fake.add_card(norm, "Before settings edit")["id"]
+    run(project)
+    assert {name for name, ticked in items(fake, first, checklists.WORKFLOW).items() if ticked} == {
+        "skip review phase", "automatically approve technical specification",
+    }
+
+    text = settings_path.read_text(encoding="utf-8")
+    settings_path.write_text(text.replace("\nworkflow.skip-review-phase=yes\n", "\nworkflow.skip-review-phase=no\n"),
+                             encoding="utf-8")
+    second = fake.add_card(norm, "After settings edit")["id"]
+    run(project)
+    assert {name for name, ticked in items(fake, second, checklists.WORKFLOW).items() if ticked} == {
+        "automatically approve technical specification",
+    }
+    assert items(fake, first, checklists.WORKFLOW)["skip review phase"]
+
+
 def test_hold_removed_routes_without_requiring_items(project, fake):
     """A normalized card whose items were removed by hand still routes on the removal of HOLD: `Analysis` bottom,
     `skip analysis phase` to `Implementation` bottom (with `Question done` on a question card), a merge request to

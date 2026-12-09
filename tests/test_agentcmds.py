@@ -380,6 +380,29 @@ def test_dependent_card_analysed_then_waits(project, fake, agents):
     assert implementer.run("done")[1]["status"] == "needs_action"
 
 
+def test_revised_plan_waits_and_a_revision_replaces_the_attachment(project, fake, agents):
+    card = card_in(project, fake, "analysis", "Revise the plan")
+    plan = "aiplans/p_plan.md"
+    tick_options(project, card["id"], "skip functional specification", "skip technical specification",
+                 "automatically approve implementation plan in analysis")
+    analyst = agents.activate(card, "analysis")
+    analyst.commit(plan, "# Plan\n")
+    analyst.ok("done", "--plan", plan)
+    implementer = agents.activate(card, "impl")
+    assert implementer.ok("done", "--plan", plan)["signal"] == "waiting"
+    old, = kankan_attachments(fake, card["id"], "p_plan.md")
+
+    implementer.commit(plan, "# Revised plan\n")
+    assert implementer.ok("done", "--plan", plan)["signal"] == "waiting"
+    revised, = kankan_attachments(fake, card["id"], "p_plan.md")
+    assert revised["id"] != old["id"]
+    assert fake.contents[revised["id"]][0] == b"# Revised plan\n"
+    assert implementer.ok("task")["step"] == "approve_revised_plan"
+    user_tick(project, fake, card["id"], "Revised plan accepted")
+    assert implementer.ok("done", "--plan", plan)["signal"] == "continue"
+    assert implementer.ok("task")["step"] == "implement"
+
+
 def test_revised_plan_preticked_continues(project, fake, agents):
     """Workflow T§8.2: the checked plan replaces the plan's attachment; with `Revised plan accepted` already ticked
     the implementer goes on (``continue``, step ``implement``); otherwise the request says whether the plan changed and

@@ -1,4 +1,4 @@
-# Phase workflow (not implemented) — technical specification: operations
+# Phase workflow — technical specification: operations
 
 **Set.** The technical specification of [`workflowops_spec_functional.md`](workflowops_spec_functional.md): setup, settings, board version and migration, checks and repairs, the board reader, destruction, errors and the command reference. Conventions, state directory, records and locks are in [`workflow_spec_technical.md`](workflow_spec_technical.md) ([§3](workflow_spec_technical.md#3-persistent-state)). Each section names the functional sections it implements.
 
@@ -57,7 +57,7 @@ The `integration:` branches kankan created are recorded by ownership refs ([work
 
 ### 2.5 Settings
 
-**Implements F§2.5.** New: `tune.py` (with `properties.py`, reused).
+**Implements F§2.5.** `tune.py` defines the settings table and reads plain `key=value` text. The Java properties parser in `properties.py` is used for credentials. The tuning syntax preserves literal backslashes and colons in values.
 
 **Files and resolution.** `kankan.tune/config.properties` (committed) and `kankan.tune/config.local.properties` (ignored through a committed `kankan.tune/.gitignore` listing it, created by `init` and `doctor`) share the keys below. A key is resolved from the local file, then the committed file, then the default in the table. Each non-comment line is `key=value`, the value being everything after the first `=` with surrounding spaces removed; `#` starts a comment line; a key set twice in one file is reported by `doctor` and the last line wins. Booleans are `yes` or `no`; durations are whole numbers in the unit the key names; lists are comma-separated, spaces around items removed.
 

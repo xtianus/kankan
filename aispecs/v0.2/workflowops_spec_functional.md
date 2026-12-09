@@ -1,4 +1,4 @@
-# Phase workflow (not implemented) — functional specification: operations
+# Phase workflow — functional specification: operations
 
 **Set.** Part of the phase workflow specification; the board, the phases and the cards are in [`workflow_spec_functional.md`](workflow_spec_functional.md), which lists the other files. This file describes setting a project up, the board version and its migration, the checks and repairs, the destruction of a project, how kankan reads the board, what happens on errors, and the command reference.
 

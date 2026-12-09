@@ -1,5 +1,7 @@
 """Choosing a type (agents technical §6.3; agents functional §12 tests 1–4, 7; workflow functional §15 test 7;
 workflow technical §8.1; agents technical §5.9)."""
+from dataclasses import replace
+
 import pytest
 
 from kankan.boardreader import LIVE
@@ -141,6 +143,20 @@ def test_choose_type_every_rule(project, fake, types):
     assert choose(project, types, plain, phase_types=both, maxima=room,
                   views=[view("impl-claude-1", CLAUDE, "waitinguser")]) == CODEX
     assert choose(project, types, plain, phase_types=both, maxima=room) == CLAUDE
+
+
+def test_three_cards_are_distributed_to_three_harnesses(project, fake, types):
+    third = replace(types(CLAUDE), harness="other")
+    configured = {agent_type.name: agent_type for agent_type in (*map(types, (CLAUDE, CODEX)), third)}
+    serving = {"impl": list(configured)}
+    maxima = {("impl", agent_type.harness): 3 for agent_type in configured.values()}
+    cards = [card(project, fake) for _ in range(3)]
+    assigned = []
+    for card_id, expected in zip(cards, serving["impl"]):
+        chosen = choose(project, configured.__getitem__, card_id, phase_types=serving, maxima=maxima, views=assigned)
+        assert chosen == expected
+        harness = configured[chosen].harness
+        assigned.append(view(f"impl-{harness}-1", chosen, "idle", assigned=True, holds=[card_id]))
 
 
 def test_review_prefers_another_harness_unless_capped(project, fake, types):

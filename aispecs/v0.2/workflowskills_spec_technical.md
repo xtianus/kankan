@@ -1,4 +1,4 @@
-# Phase workflow (not implemented) — technical specification: skills and the agent interface
+# Phase workflow — technical specification: skills and the agent interface
 
 **Set.** The technical specification of [`workflowskills_spec_functional.md`](workflowskills_spec_functional.md): the interface between kankan and its agents (agent commands, the task, statuses), how skills reach the agents, team review and attachments. Conventions, records and locks are in [`workflow_spec_technical.md`](workflow_spec_technical.md) ([§3](workflow_spec_technical.md#3-persistent-state)). Each section names the functional sections it implements.
 
@@ -104,7 +104,7 @@ The prompt names the phase skill, and the agent reads `kankan-workflow` and its 
 | `ask "<question>"` | analysis, impl, review (not question cards: they answer) | — | `Answer needed` (cause `ask`), notifying comment with the question and the cache note; signal `waiting` |
 | `fail "<reason>"` | all | — | `Error` (cause `fail`), notifying comment with the cache note; signal `waiting` |
 | `block "<reason>"` | impl, review, integration | clean worktree unless a merge is in progress | [workflow T§13](workflow_spec_technical.md#13-blocks-and-resolve); signal `done` |
-| `yield` | all | clean worktree (task cards; question cards exempt) | releases the card where it is (`cause=yield`), worktree detached; signal `released` |
+| `yield` | all | clean worktree (task cards; question cards exempt) | releases the card where it is, detaching a task worktree. Cause is `hold` for suspension on `HOLD`, `user_move` for a moved or gone card, `question` for question routing, or `yield` otherwise. Signal `released` |
 | `question` | analysis | — | [workflow T§7.1](workflow_spec_technical.md#71-classification-and-question-routing); signal `done` |
 | `done --spec <path>` | analysis | step, committed file | [workflow T§7.3](workflow_spec_technical.md#73-analysis-steps) |
 | `done --technical <path>` | analysis | same | same |
@@ -156,7 +156,7 @@ When the last selected artifact is approved at hand-over, analysis completes dir
 | `hold` | the card has `HOLD` |
 | `doc_globs`, `docs_only` | the documentation globs and whether the branch changes only such files |
 | `attachments` | [§8](#8-attachments) |
-| `comments` | the whole thread, oldest first: `id`, `author`, `date`, `text`, `role` (`user`, `agent` for answers and handoff summaries, `kankan`), `block` (a block announcement), `answers_block` (the block it answers), and for questions `new` |
+| `comments` | comments by board members and kankan, oldest first: `id`, `author`, `date`, `text`, `role` (`user`, `agent` for answers and handoff summaries, `kankan`), `block` (a block announcement), `answers_block` (the block it answers), and for questions `new` |
 | `turn`, `integration` | question cards: the current turn token and the integration branch commit of the checkout |
 | `question_label_removed` | on question cards, true when the user removed the `question` label while the card was held |
 | `instructions` | a one-line reminder of the next step |

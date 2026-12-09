@@ -1,37 +1,15 @@
 # kankan — agent instructions
 
-- Always update the specification before writing a plan for a new feature. The specification is the pair [`aispecs/spec_functional.md`](aispecs/spec_functional.md) (what users and agents observe; new functional files, starting with the v0.2 set, describe only what the user observes, as defined in [v0.2 workflow §6.3](aispecs/v0.2/workflow_spec_functional.md#63-specification-files)) and [`aispecs/spec_technical.md`](aispecs/spec_technical.md) (how kankan implements it). Chapters 1–20 share one numbering across the two files (a number missing in one lives in the other); each feature has a chapter from 21 on, under the same number and title in both files, whose sections are numbered separately in each file, so a reference names the file (functional §21.2, technical §21.2; `F§`/`T§` in code comments). Outstanding release checks are listed in technical §20.
-- A new feature is specified in its own pair of files, `aispecs/<topic>_spec_functional.md` and `aispecs/<topic>_spec_technical.md`, never as a new chapter of the main pair: separate files keep parallel work easy to merge.
-  - Their title is marked "(not implemented)", their sections are numbered locally, and they state in their own sections how the feature changes the main pair's chapters, linking to them; the feature is planned from that pair. When it is implemented, the mark is dropped.
-  - The feature is consolidated into the main pair (a new chapter in both files, its changes folded into the chapters they change, its "changes" sections removed) only when the user asks.
-  - Chapters of the main pair:
-    - 21 board settings (model and effort);
-    - 22 questions (Q&A cards answered through comments);
-    - 23 card instructions (agent sections in a card's description and the `Instructions` help card);
-    - 24 stop all and start;
-    - 25 takeover cleanup;
-    - 26 destroy;
-    - 27 seat commands (`kankan seat start|stop|remove`);
-    - 28 board reader (one shared, freshness-stating reader of the board);
-    - 29 Q&A agent pool;
-    - 30 alerts (problems of kankan's agents that belong to no card posted on an `Alerts` card; its changes to other chapters are still stated in its own sections);
-    - 31 unexpected agent dialogs and logged-out agents (not implemented, except its logged-out half, technical §31.11, which is implemented by the `agentlogin` feature; the screen watch, `keys:`, the general settle and Codex's retirement dialog are not).
-  - Feature files not yet consolidated:
-    - `notifications` (Trello notifies card members, which kankan adds to cards without members, instead of `@` mentions);
-    - `agentlogin` (an expired agent login pauses the project quietly behind one `Login` card, from which the user signs the agents in; harness prompts that stop an agent become card questions; changes chapter 31);
-    - `agentstatus` (agents' own status statements, such as Codex's OSC 7501, gate kankan's first write after a start and confirm that prompts were taken);
-    - `reviewcomments` (reviewers get the card's comment thread, and a board member's comment answering a block is binding, so a reviewer does not block again for an overruled reason);
-    - `stuckseat` (reports launcher version mismatches, ignores stale usage-limit messages and reports stop requests pending during a usage limit);
-    - `stuckseat` (a seat's launcher running a different kankan than the installed one is reported on its card; only the latest usage-limit message counts);
-    - `workflow`, `workflowagents`, `workflowskills`, `workflowops` (not implemented; functional and technical files in `aispecs/v0.2/`): the phase workflow (an optional `Normalization` list, then `Analysis`, `Implementation`, `Review`, `Integration` lists, agent types and instances instead of seats, phase skills, team review, `kankan.tune`, board version and `kankan migrate`). By the card's request this set is self-contained and repeats the main pair instead of stating changes to it: it replaces every earlier functional file once implemented;
-    - `retick` (when `doctor` deletes a model and effort card's ticked item that the adapter no longer offers, it ticks the value in force, or the seed, in its place).
-  - Proposals not to be implemented until a need is found: `aispecs/proposals/`.
+- Always update the specification before writing a plan for a new feature. The implemented v0.2 specification lives in [`aispecs/v0.2/`](aispecs/v0.2/). Its four topics are [workflow](aispecs/v0.2/workflow_spec_functional.md), [agents](aispecs/v0.2/workflowagents_spec_functional.md), [skills](aispecs/v0.2/workflowskills_spec_functional.md) and [operations](aispecs/v0.2/workflowops_spec_functional.md), each with a functional and a technical file. The functional files describe what users observe. The technical files describe how kankan and its agents implement it. Name the topic and file when referring to a section, for example `workflow F§6.3` or `agents T§4.2`.
+- A new feature is specified before planning in its own pair of files, `aispecs/<topic>_spec_functional.md` and `aispecs/<topic>_spec_technical.md`. Mark the titles "(not implemented)", number their sections locally and link to the current specification sections the feature changes. Drop the mark when implemented. Consolidate only when the user asks.
+- The implemented v0.2 set supersedes the earlier root-level functional specifications, which were deleted with the user's approval and remain available in Git history. Earlier technical files are historical references. Unimplemented proposals remain in [`aispecs/proposals/`](aispecs/proposals/).
+- The [live release check](docs/developer-manual.md#35-live-run-with-real-agents) uses a real test board and harnesses.
 - Kanban backend requirements: `aispecs/kanban_requirements.md`.
 - Implementation plans: `aiplans/`. Project knowledge base: `aiknowledge/index.md`, which lists its topic files.
 - Python code uses 4-space indentation (PEP 8), overriding the global tabs rule (see `.editorconfig`).
 - Annotate Python code as described in [developer manual §7](docs/developer-manual.md#7-type-annotations); if another skill about Python typing is used, this file and that section prevail over it.
-- Type-check with `.venv/bin/mypy` (configured in `pyproject.toml`). It must exit 0 with the global checks applied to all of `kankan/`. Keep every module under those checks and include an error code and a reason on any `# type: ignore`. See [developer manual §7](docs/developer-manual.md#7-type-annotations) and [technical §18.1](aispecs/spec_technical.md#181-strategy).
+- Type-check with `.venv/bin/mypy` (configured in `pyproject.toml`). It must exit 0 with the global checks applied to all of `kankan/`. Keep every module under those checks and include an error code and a reason on any `# type: ignore`. See [developer manual §7](docs/developer-manual.md#7-type-annotations) and [workflow technical §21](aispecs/v0.2/workflow_spec_technical.md#21-test-strategy).
 - Runtime code uses the Python standard library only (Python >= 3.10); pytest is a dev dependency.
 - Run the full test suite in parallel: `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal` (about 2 min); single files or single tests can run serially. Do not run tests for document-only changes. See [developer manual §1](docs/developer-manual.md#1-setup-and-tests).
 - Every commit that adds, changes or removes something kankan requires from the board revises `aispecs/kanban_requirements.md` in the same commit: a Trello endpoint call, and also behaviour of the board product outside the API that kankan relies on (for example how its editor stores what users type).
-- Increment [kankan/VERSION](kankan/VERSION) in each commit that changes the installed program or its packaging. Tests and documentation outside the package can change independently. See [functional §16.1](aispecs/spec_functional.md#161-user-commands) (`kankan --version`) and [technical §16.3](aispecs/spec_technical.md#163-internal-commands).
+- Increment [kankan/VERSION](kankan/VERSION) in each commit that changes the installed program or its packaging. Tests and documentation outside the package can change independently. See [operations functional §9.2](aispecs/v0.2/workflowops_spec_functional.md#92-version) (`kankan --version`).

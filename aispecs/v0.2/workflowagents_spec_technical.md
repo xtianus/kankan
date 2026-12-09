@@ -1,4 +1,4 @@
-# Phase workflow (not implemented) — technical specification: agents
+# Phase workflow — technical specification: agents
 
 **Set.** The technical specification of [`workflowagents_spec_functional.md`](workflowagents_spec_functional.md); conventions, state directory, card records, ref transactions and lock order are in [`workflow_spec_technical.md`](workflow_spec_technical.md) ([§3](workflow_spec_technical.md#3-persistent-state)). Each section names the functional sections it implements and marks each mechanism reused, changed or new.
 
@@ -89,7 +89,7 @@ Results are kept in the shared versioned cache `~/.cache/kankan/v2/model-checks.
 
 **Reused:** the seat lease (ref + flock + session token), `procutil` (subreaper, `reap_adopted`) and the adapter's `restart_keep` preservation of shared daemons such as `codex app-server --managed-daemon`.
 - The ref `refs/agent-instances/<instance>` points to a blob `{schema: 2, instance, phase, harness, type, session, host, boot_id, created}`. The dispatcher creates it (with `session: null`) when it assigns a card to a new instance or starts an instance; the ref exists for as long as the instance does.
-- **Occupation.** A launcher starting for an instance takes the flock `instances/<instance>.lock` (non-blocking; held for the process's life), then, under the project lock, in one ref transaction replaces the ref with a new `session` (16 random hex bytes), its `boot_id` and its own identity, and rewrites the `session` of every record the instance holds with `held=active` to the new one; the old session is thereby fenced out: every agent command and every record transaction verifies the ref's oid ([workflow T§3.3](workflow_spec_technical.md#33-ref-transactions)), while the resumed card stays the instance's.
+- **Occupation.** A launcher starting for an instance takes the project lock, then takes the flock `instances/<instance>.lock` without blocking. In one ref transaction it replaces the ref with a new `session` (16 random hex bytes), its `boot_id` and its own identity, and rewrites the `session` of every record the instance holds with `held=active` to the new one; the old session is thereby fenced out: every agent command and every record transaction verifies the ref's oid ([workflow T§3.3](workflow_spec_technical.md#33-ref-transactions)), while the resumed card stays the instance's. The launcher retains the flock for its lifetime and releases the project lock before waiting for predecessor processes to exit.
 - **Liveness** (`instances.liveness`, reused): `alive` (the flock is held), `free` (no flock, no process of the recorded session), `unavailable` (no flock but processes of the recorded pane session survive: they are terminated before the worktree is reused, checking `boot_id` and each process's start time so a recycled PID is never killed), `dead` (the ref names a session whose launcher is gone).
 - **Process record** `instances/<instance>.proc.json`: supervisor and launcher PIDs with start times, the pane, the tmux session, the launcher's code identity (`build.identity()`), `gave_up`.
 
@@ -131,6 +131,7 @@ Created by the launcher at the instance's first start (`git worktree add --detac
 | `signal` | the last agent signal `{task_id, kind, payload}` |
 | `label_causes`, `comment_cursor`, `verifications`, `main_moved_count`, `block_journal`, `policy_seen`, `synced_with` | reused or as described in [workflow T](workflow_spec_technical.md); `attachment_cursor` (per card, the date of the newest member attachment forwarded, [workflow T§20.3](workflow_spec_technical.md#203-forwarding-comments)) goes with `comment_cursor` |
 | `stop_requested`, `suspend_requested`, `delivery`, `task_activity`, `turn_ended_at`, `status_last`, `status_silent`, `status_period`, `screen_blocked`, `worktree_blocked`, `question_checkout`, `prompt_cache`, `prefix_written`, `harness_prompt`, `notes` | [§5](#5-the-launcher) |
+| `convergence_failures` | number of failed convergence moves per card ([workflow T§19.2](workflow_spec_technical.md#192-convergence)) |
 | `pending_forward` | the card's comments read for a `waitinguser` holder and not yet pasted (`card`, `task_id`, `text`, `status` `queued` or `sending`, `cursor`, `newest`); a forward found `sending` at a launcher's start is dropped, never sent twice ([workflow T§20.3](workflow_spec_technical.md#203-forwarding-comments)) |
 
 ## 5. The launcher

@@ -15,7 +15,9 @@ The procedures for people (creating the board, the Trello app, key and token, ta
 
 - `python -m tests.live.agents_e2e` is a manual live run with real Claude Code and Codex agents on the test board ([developer manual §3.5](../docs/developer-manual.md#35-live-run-with-real-agents)); it is never collected by pytest. Its helpers (`tests/live/e2e_support.py`) are tested in `tests/test_e2e_support.py`.
 - Codex runs its commands with the login `PATH`, so the runner links `~/.local/bin/kankan` to the checkout's `.venv/bin/kankan` for the run and removes the link at the end (`--keep` leaves it while the agents run; `--clean-only` removes it later); it stops when `~/.local/bin/kankan` is another installation. While the link exists, every agent on every project runs the checkout as it is.
-- Its cards are named `ke-<timestamp>-<random> <title>`; its run directory is `<temp>/kankan-e2e-<run-id>/`. `--clean` (or `--clean-only`) first kills and removes what earlier runs left: `ai-kankan-e2e-*` tmux sessions, `ke-`/`kt-` cards, the registry block and `kankan-e2e-ke-*` run directories. On failure, timeout or Ctrl-C it saves pane captures, `log.jsonl` and `kankan status` in `<run dir>/diagnostics/`.
+- Its cards are named `ke-<timestamp>-<random> <title>`; its run directory is `<temp>/kankan-e2e-<run-id>/`. `--clean` (or `--clean-only`) first kills and removes what earlier runs left: the runner's phase instance, hidden and dispatcher tmux sessions, `ke-`/`kt-` cards, the registry block and `kankan-e2e-ke-*` run directories. On failure, timeout or Ctrl-C it saves pane captures, `log.jsonl` and `kankan status` in `<run dir>/diagnostics/`.
+
+- The [manual release checklist](../docs/developer-manual.md#35-live-run-with-real-agents) adds normalization, action filters, checklist capacity, model/effort checks and migration list placement.
 
 ## Publishing
 

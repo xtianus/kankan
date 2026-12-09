@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 from kankan.errors import Status
-from kankan import agentcmds, cli
+from kankan import activation, agentcmds, cli
 from tests.test_skill_files import SKILLS, skill_text
 
 
@@ -28,6 +28,26 @@ def test_workflow_skill_covers_every_status():
     actual = {name: int(code) for code, name, action in re.findall(r"^\| (\d+) \| `([^`]+)` \| (.+) \|$",
                                                                  statuses, re.MULTILINE) if action.strip()}
     assert actual == {status.value: status.exit_code for status in Status}
+
+
+def test_each_phase_prompt_names_its_skill():
+    expected = {"analysis": "kankan-analysis", "impl": "kankan-implementation",
+                "review": "kankan-review", "integration": "kankan-integration"}
+    for phase, skill in expected.items():
+        assert f"({skill} skill)" in activation.task_prompt(phase)
+
+
+def test_implementation_skill_requires_a_file_bullet_per_change():
+    text = skill_text("kankan-implementation")
+    assert "post the final comment with `kankan note`" in text
+    assert "one Markdown bullet per file created or modified, each a repository-relative path" in text
+
+
+def test_reviewer_skill_requires_following_the_users_block_answer():
+    text = skill_text("kankan-review")
+    assert "answers_block" in text
+    assert "do not report it again" in text
+    assert "never `block`, `fail` or `ask` again for it" in skill_text("kankan-workflow")
 
 
 def test_teamreview_outcome_format():
