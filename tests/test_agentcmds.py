@@ -380,18 +380,27 @@ def test_dependent_card_analysed_then_waits(project, fake, agents):
     assert implementer.run("done")[1]["status"] == "needs_action"
 
 
-def test_revised_plan_waits_and_a_revision_replaces_the_attachment(project, fake, agents):
-    card = card_in(project, fake, "analysis", "Revise the plan")
-    plan = "aiplans/p_plan.md"
+def planned_card(project, fake, agents, title, path, *options):
+    card = card_in(project, fake, "analysis", title)
     tick_options(project, card["id"], "skip functional specification", "skip technical specification",
-                 "automatically approve implementation plan in analysis")
+                 "automatically approve implementation plan in analysis", *options)
     analyst = agents.activate(card, "analysis")
-    analyst.commit(plan, "# Plan\n")
-    analyst.ok("done", "--plan", plan)
+    analyst.commit(path, "# Plan\n")
+    analyst.ok("done", "--plan", path)
+    return card
+
+
+def test_revised_plan_waits_and_a_revision_replaces_the_attachment(project, fake, agents):
+    plan = "aiplans/p_plan.md"
+    card = planned_card(project, fake, agents, "Revise the plan", plan)
     implementer = agents.activate(card, "impl")
     assert implementer.ok("done", "--plan", plan)["signal"] == "waiting"
     old, = kankan_attachments(fake, card["id"], "p_plan.md")
 
+    request = fake.user_comment(card["id"], "Please revise the plan to use the current API.")
+    inputs = implementer.ok("task")["comments"]
+    [revision] = [comment for comment in inputs if comment["id"] == request["id"]]
+    assert revision["role"] == "user" and revision["text"] == request["data"]["text"]
     implementer.commit(plan, "# Revised plan\n")
     assert implementer.ok("done", "--plan", plan)["signal"] == "waiting"
     revised, = kankan_attachments(fake, card["id"], "p_plan.md")
@@ -401,6 +410,21 @@ def test_revised_plan_waits_and_a_revision_replaces_the_attachment(project, fake
     user_tick(project, fake, card["id"], "Revised plan accepted")
     assert implementer.ok("done", "--plan", plan)["signal"] == "continue"
     assert implementer.ok("task")["step"] == "implement"
+
+
+def test_implementer_auto_approves_the_checked_plan(project, fake, agents):
+    plan = "aiplans/p_plan.md"
+    card = planned_card(project, fake, agents, "Approve the checked plan", plan,
+                        "automatically approve implementation plan in implementation")
+    implementer = agents.activate(card, "impl")
+    assert implementer.ok("task")["step"] == "check_plan"
+    implementer.commit(plan, "# Checked plan\n")
+    assert implementer.ok("done", "--plan", plan)["signal"] == "continue"
+    assert implementer.ok("task")["step"] == "implement"
+    assert item_state(project, card["id"], checklists.USER_COMMANDS, "Revised plan accepted") is None
+
+    implementer.commit("src/a.py", "change")
+    assert implementer.ok("done")["stage"] == "review"
 
 
 def test_revised_plan_preticked_continues(project, fake, agents):

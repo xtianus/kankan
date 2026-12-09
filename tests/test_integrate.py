@@ -271,6 +271,22 @@ def test_integrate_refuses_unverified_and_unsynced(project, fake, agents):
     assert gitutil.rev(agent.worktree, "MERGE_HEAD") is not None
 
 
+def test_hold_added_after_verification_prevents_integration(project, fake, agents):
+    card, agent = integrator(project, fake, agents, {"src/a.py": "a\n"})
+    agent.ok("sync")
+    tested = head(agent)
+    verified = agent.ok("verify", "--tested", tested)
+    assert verified["ok"] and not verified["skipped"]
+    before = tip(project)
+
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    code, envelope = agent.run("integrate", "--tested", tested)
+    assert code == 15 and envelope["status"] == "on_hold", envelope
+    assert tip(project) == before
+    assert record_of(project, card["id"]).merge is None
+    assert fake.card_list(card["id"]) == project.cfg.lists["integration"]
+
+
 def test_reintegration_with_the_same_test_value_merges_the_new_commits(project, fake, agents):
     """Review r1 finding 2: step 3 repairs only a merge of this very commit; a documentation-only card integrated
     once and sent back to `Integration` with a new commit is merged again, not "repaired" onto its old merge."""

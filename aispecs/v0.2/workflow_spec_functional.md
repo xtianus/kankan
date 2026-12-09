@@ -564,7 +564,7 @@ The notifying comments are: questions of agents, errors, blocks, answers to ques
 
 ### 14.2 What kankan comments
 
-Every comment kankan writes starts with `kankan:` (or names the instance, for agent notes) and never appears twice, even when kankan retries writing it. Among them: the claim of a card by an instance ("kankan: impl-claude-1 started implementing this card on branch `26kankan-Ab12Cd34`, with claude `opus 5.5`/`medium`"), notes of agents, questions, answers, the moves of [§5](#5-phases) with their reason, test failures with their counter, review reports, the outcomes of reviews ([§6.5](#65-implementation-and-the-implementer-label)), the end of the review cycle, blocks, and the expiry note of [§14.4](#144-cards-waiting-for-the-user).
+Comments kankan writes start with `kankan:`. Agent notes start with the instance name and [alerts](workflowagents_spec_functional.md#10-alerts) start with `kankan alert:`. A comment never appears twice, even when kankan retries writing it. Comments include the claim of a card by an instance ("kankan: impl-claude-1 started implementing this card on branch `26kankan-Ab12Cd34`, with claude `opus 5.5`/`medium`"), notes of agents, questions, answers, the moves of [§5](#5-phases) with their reason, test failures with their counter, review reports, the outcomes of reviews ([§6.5](#65-implementation-and-the-implementer-label)), the end of the review cycle, blocks, and the expiry note of [§14.4](#144-cards-waiting-for-the-user).
 
 ### 14.3 Answers through comments
 

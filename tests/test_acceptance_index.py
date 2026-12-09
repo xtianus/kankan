@@ -67,10 +67,10 @@ ACCEPTANCE = {
         15: (
             "eligibility:eligibility_reason_order",
             "suspension:waitinguser_clean_task_released_directly_dirty_gets_request",
-            "agentcmds:commands_refused_on_hold_or_moved_change_nothing",
+            "integrate:hold_added_after_verification_prevents_integration",
             "transitions:hold_after_integration_goes_to_done_with_revert_hint",
         ),
-        16: ("eligibility:eligibility_reason_order",),
+        16: ("eligibility:dispatch_waits_for_a_description_in_each_phase",),
         17: (
             "eligibility:dependency_problems_make_the_card_wait",
             "agentcmds:dependent_card_analysed_then_waits",
@@ -210,6 +210,7 @@ ACCEPTANCE = {
         ),
         45: (
             "agentcmds:analysis_skips_and_automatic_approvals",
+            "agentcmds:implementer_auto_approves_the_checked_plan",
             "agentcmds:revised_plan_waits_and_a_revision_replaces_the_attachment",
             "agentcmds:revised_plan_preticked_continues",
         ),
@@ -370,6 +371,7 @@ ACCEPTANCE = {
         ),
         10: (
             "status:status_and_doctor_show_integration_branches",
+            "doctor:doctor_recreates_an_archived_control_card",
             "reconcile:reconcile_done_without_merge_except_user_closed_and_question",
             "init:init_takeover_lists_stranded",
             "destroy_run:destroy_then_init_keeps_the_branch_but_refuses_its_label",
@@ -378,7 +380,10 @@ ACCEPTANCE = {
             "dispatcher_crash:twenty_parallel_assignments_one_succeeds",
             "dispatcher_crash:two_overlapping_unstarted_cards_not_both_assigned",
         ),
-        12: ("fencing:recover_during_integrate_cannot_advance_branch",),
+        12: (
+            "fencing:recover_during_integrate_cannot_advance_branch",
+            "fencing:force_release_during_integrate_cannot_advance_branch",
+        ),
         13: ("up:ten_parallel_up_one_dispatcher_no_duplicate_instance",),
         14: (
             "launcher_process:supervisor_restarts_then_gives_up_with_a3",

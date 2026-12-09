@@ -400,6 +400,31 @@ def test_doctor_moves_a_control_card_back_from_a_phase_list(project, fake_trello
     assert fake_trello.state["cards"][card["id"]]["idList"] == project.cfg.lists["kankan"]
 
 
+def test_doctor_recreates_an_archived_control_card(project, fake_trello, monkeypatch, capsys):
+    from kankan import cli, controlcards
+    from tests.test_status import owned_branch
+
+    branch = "26-cmsfix"
+    title = f"Integration {branch}"
+    owned_branch(project, branch, ahead=1)
+    doctor.run(project.paths.repo, fix=True, online=True)
+    [original] = board_cards(fake_trello, project, title)
+    fake_trello.user_archive(original["id"])
+    assert not board_cards(fake_trello, project, title)
+
+    monkeypatch.chdir(project.paths.repo)
+    assert cli.main(["doctor", "--no-fix", "--json"]) == 0
+    capsys.readouterr()
+    assert not board_cards(fake_trello, project, title)
+    assert cli.main(["doctor", "--json"]) == 0
+    [replacement] = board_cards(fake_trello, project, title)
+    assert replacement["id"] != original["id"]
+    assert replacement["idList"] == project.cfg.lists["kankan"]
+    assert ticked(fake_trello, replacement["id"]) == {"kankan": []}
+    assert controlcards.load(project.paths)["cards"][branch] == replacement["id"]
+    assert fake_trello.state["cards"][original["id"]]["closed"]
+
+
 def test_doctor_restores_lists_without_normalization(git_repo, fake_trello, monkeypatch):
     """A project without the `Normalization` list gets its archived list back and no `Normalization` list."""
     project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False)

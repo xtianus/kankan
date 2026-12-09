@@ -145,6 +145,29 @@ def test_control_card_and_complete_analysis_never_dispatched(project, fake):
     assert decide(project, complete["id"], "analysis") == "dependency"
 
 
+def test_dispatch_waits_for_a_description_in_each_phase(project, fake):
+    cards = {phase: fake.add_card(project.cfg.lists[phase], phase, desc="")["id"]
+             for phase in ("analysis", "impl", "review", "integration")}
+    waiting = dispatcher.cycle(project, start=lambda project, name: True)
+    assert waiting.reasons == {card_id: "no_description" for card_id in cards.values()}
+    assert waiting.assignments == []
+    assert all(project.refs.read(card_ref(card_id)) is None for card_id in cards.values())
+
+    with fake.lock:
+        for card_id in cards.values():
+            fake.state["cards"][card_id]["desc"] = "The requested change."
+
+    dispatched = dispatcher.cycle(project, start=lambda project, name: True)
+    assert not dispatched.errors, dispatched.errors
+    assignments = {assignment.card: assignment.instance for assignment in dispatched.assignments}
+    assert assignments.keys() == set(cards.values())
+    for phase, card_id in cards.items():
+        value = project.refs.read(card_ref(card_id))
+        record = Record.from_blob(value.meta)
+        assert card_id not in dispatched.reasons
+        assert record.stage == phase and record.held == "assigned" and record.holder == assignments[card_id]
+
+
 @pytest.mark.parametrize("case", ["waiting", "deleted", "unreadable", "other_board", "archived", "cycle", "blocked",
                                   "done", "kankan_link"])
 def test_dependency_problems_make_the_card_wait(project, fake, monkeypatch, case):
