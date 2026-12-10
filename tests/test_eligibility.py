@@ -168,6 +168,21 @@ def test_dispatch_waits_for_a_description_in_each_phase(project, fake):
         assert record.stage == phase and record.held == "assigned" and record.holder == assignments[card_id]
 
 
+def test_hold_keeps_a_card_from_dispatch_in_each_phase(project, fake):
+    """Workflow F§12, F§15 test 15: a card on `HOLD` is given to no instance in any phase list; once the user removes
+    the label it is taken."""
+    cards = {phase: fake.add_card(project.cfg.lists[phase], phase)["id"]
+             for phase in ("analysis", "impl", "review", "integration")}
+    for card_id in cards.values():
+        fake.user_label(card_id, project.cfg.labels["hold"])
+    waiting = dispatcher.cycle(project, start=lambda project, name: True)
+    assert waiting.reasons == {card_id: "hold" for card_id in cards.values()} and waiting.assignments == []
+    for card_id in cards.values():
+        fake.user_label(card_id, project.cfg.labels["hold"], add=False)
+    dispatched = dispatcher.cycle(project, start=lambda project, name: True)
+    assert {assignment.card for assignment in dispatched.assignments} == set(cards.values())
+
+
 @pytest.mark.parametrize("case", ["waiting", "deleted", "unreadable", "other_board", "archived", "cycle", "blocked",
                                   "done", "kankan_link"])
 def test_dependency_problems_make_the_card_wait(project, fake, monkeypatch, case):

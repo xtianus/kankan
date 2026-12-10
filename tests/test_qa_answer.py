@@ -11,7 +11,7 @@ from kankan.boardreader import LIVE
 from kankan.errors import KankanError, Status
 from kankan.trello import COMMENT_MAX, comment_text
 from kankan import activation, checklists, instancestate, messages, qa, qa_answer
-from tests.agent_helpers import Agents, configure, record_of
+from tests.agent_helpers import CODEX, Agents, configure, record_of
 from tests.helpers import bind_project
 
 OPS = [f"qa-0123456789abcdef-0123456789abcdef-{i}" for i in range(1, 40)]
@@ -489,6 +489,15 @@ def test_handoff_posts_the_summary_and_moves_the_card_to_the_bottom_of_analysis(
     assert checklists.find(card, checklists.USER_COMMANDS, checklists.QUESTION_DONE) is None
     assert qa.conversations(conv.project.paths) == []
     assert signal(conv)["kind"] == "done" and signal(conv)["payload"]["turn"] == conv.token
+
+
+def test_the_analyst_after_a_handoff_gets_the_summary_as_its_specification(conv, agents):
+    """Workflow F§7, F§15 test 19: the analyst that takes a card handed over from a question gets the summary in its
+    task, which prevails over the description (the question)."""
+    answer(conv, "Implement X as discussed: add a pause button to the login page.", kind="handoff")
+    analyst = agents.activate(conv.card, "analysis", name="analysis-codex-1", agent_type=CODEX)
+    task = analyst.ok("task")
+    assert task["kind"] == "task" and task["handoff"].startswith("Implement X as discussed: add a pause button")
 
 
 def test_handoff_goes_to_the_top_of_normalization_when_used(git_repo, fake_trello, monkeypatch):

@@ -41,6 +41,12 @@ def card_of(fake, card_id):
     return fake.state["cards"][card_id]
 
 
+def ordered(fake, list_id):
+    """The open cards of a list, top first."""
+    return [c["id"] for c in sorted((c for c in fake.state["cards"].values()
+                                      if c["idList"] == list_id and not c.get("closed")), key=lambda c: c["pos"])]
+
+
 def items(fake, card_id, checklist):
     return {item["name"]: item["state"] == "complete" for c in fake.state["checklists"].values()
             if c["idCard"] == card_id and c["name"] == checklist for item in c["checkItems"]}
@@ -160,6 +166,8 @@ def test_hold_removed_routes_without_requiring_items(project, fake):
     `skip analysis phase` to `Implementation` bottom (with `Question done` on a question card), a merge request to
     `Implementation` top; no record is created for a card without one."""
     norm = project.cfg.lists["normalization"]
+    fake.add_card(project.cfg.lists["analysis"], "Already in Analysis", desc="")  # no description: never taken
+    fake.add_card(project.cfg.lists["impl"], "Already in Implementation", desc="")
     plain = fake.add_card(norm, "Plain")
     skip = fake.add_card(norm, "Skip")
     question = fake.add_card(norm, "Question?")
@@ -182,18 +190,24 @@ def test_hold_removed_routes_without_requiring_items(project, fake):
     assert card_of(fake, plain["id"])["idList"] == project.cfg.lists["analysis"]
     assert card_of(fake, plain["id"])["name"] == "Plain"
     assert card_of(fake, skip["id"])["idList"] == project.cfg.lists["impl"]
+    assert ordered(fake, project.cfg.lists["analysis"])[-1] == plain["id"]  # the bottom
+    impl = project.cfg.lists["impl"]
+    assert ordered(fake, impl)[-2:] in ([skip["id"], question["id"]], [question["id"], skip["id"]])
     assert items(fake, question["id"], checklists.USER_COMMANDS) == {checklists.QUESTION_DONE: False}
     assert items(fake, skip["id"], checklists.USER_COMMANDS) == {}
     # routing creates no record: the only one is the analyst's assignment in the same cycle's dispatch
     assert Record.from_blob(project.refs.read(card_ref(plain["id"])).meta).held == "assigned"
 
 
-def test_merge_request_items_ticked_and_routed_to_impl_top(project, fake):
+@pytest.mark.parametrize("bottom", [False, True])
+def test_merge_request_items_ticked_and_routed_to_impl_top(project, fake, bottom):
+    """Workflow F§9.6, F§15 test 39: a merge request is normalized with `skip analysis phase` and `skip review phase`
+    ticked and, once `HOLD` is removed, goes to the top or the bottom of `Implementation` as requested."""
     impl = project.cfg.lists["impl"]
-    first = fake.add_card(impl, "Existing")
+    first = fake.add_card(impl, "Existing", desc="")  # no description: never taken
     raw = fake.add_card(project.cfg.lists["normalization"], "Merge", desc="kankan-merge-request: abc\n")
     record = Record(card=raw["id"], short=raw["shortLink"], stage="normalization", kind="merge_request",
-                    merge_request={"bottom": False})
+                    merge_request={"bottom": bottom})
     project.refs.create(card_ref(raw["id"]), project.refs.write_blob(record.to_dict()))
     run(project)
     workflow = items(fake, raw["id"], checklists.WORKFLOW)
@@ -201,7 +215,8 @@ def test_merge_request_items_ticked_and_routed_to_impl_top(project, fake):
     fake.user_label(raw["id"], project.cfg.labels["hold"], add=False)
     run(project)
     card = card_of(fake, raw["id"])
-    assert card["idList"] == impl and card["pos"] < card_of(fake, first["id"])["pos"]
+    assert card["idList"] == impl
+    assert ordered(fake, impl) == ([first["id"], raw["id"]] if bottom else [raw["id"], first["id"]])
     assert Record.from_blob(project.refs.read(card_ref(raw["id"])).meta).stage == "impl"
 
 

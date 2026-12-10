@@ -205,6 +205,23 @@ def test_reconcile_fix_moves_stranded_to_analysis(project, fake_trello, capsys):
     assert len([c for c in fake_trello.card_comments(other_clone["id"]) if "back to the top" in c]) == 1
 
 
+def test_reconcile_reports_missing_and_cyclic_dependencies(project, fake_trello):
+    """Workflow F§9.3, F§15 test 17: a dependency on a card that does not exist and a cycle of dependencies are
+    reported; a dependency in `Done` is not."""
+    lists = project.cfg.lists
+    missing = fake_trello.add_card(lists["impl"], "Depends on a missing card")
+    fake_trello.add_attachment(missing["id"], "https://trello.com/c/ZZZZZZZZ")
+    first = fake_trello.add_card(lists["impl"], "First of a cycle")
+    second = fake_trello.add_card(lists["analysis"], "Second of a cycle")
+    fake_trello.add_attachment(first["id"], f"https://trello.com/c/{second['shortLink']}")
+    fake_trello.add_attachment(second["id"], f"https://trello.com/c/{first['shortLink']}")
+    done = fake_trello.add_card(lists["done"], "Done")
+    satisfied = fake_trello.add_card(lists["impl"], "Depends on a finished card")
+    fake_trello.add_attachment(satisfied["id"], f"https://trello.com/c/{done['shortLink']}")
+    found = kinds(diag.reconcile(project), "unsatisfiable_dependency")
+    assert missing["id"] in found and first["id"] in found and satisfied["id"] not in found
+
+
 def test_reconcile_fix_removes_a_stale_instance_prefix(project, fake_trello):
     """Workflow F§4.6, F§15 test 24: an instance prefix on a phase-list card with a local record and no running
     holder is reported; `--fix` removes only the prefix, leaving the card in its list without a comment, and a second

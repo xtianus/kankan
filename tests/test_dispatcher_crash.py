@@ -213,6 +213,28 @@ def test_active_overlapping_cards_finish_then_earlier_claim_goes_first(project, 
     assert report.reasons[later["id"]] == f"overlaps {earlier['shortLink']}"
 
 
+@pytest.mark.parametrize("where", ["done", "blocked"])
+def test_a_card_waiting_for_an_overlap_is_taken_once_the_earlier_card_leaves(project, fake, where):
+    """Workflow F§8, F§15 test 11: card B, above started card A in the lists and overlapping it, waits with
+    `overlaps A`; when the user moves A to `Done` (or `Blocked`) its files are freed and B is taken."""
+    impl = project.cfg.lists["impl"]
+    b = fake.add_card(impl, "B")
+    a = fake.add_card(project.cfg.lists["review"], "A")
+    store = project.refs
+    for raw, files, order in ((a, ["kankan/launcher.py"], 1), (b, ["kankan/*.py"], None)):
+        stage = "review" if raw is a else "impl"
+        record = Record(card=raw["id"], short=raw["shortLink"], stage=stage, claim_order=order,
+                        branch=plan_branch(project, raw["shortLink"], files), plan={"path": "plan.md"},
+                        analysis={"step": "complete", "files": {"plan": {"path": "plan.md"}}})
+        store.create(card_ref(raw["id"]), store.write_blob(record.to_dict()))
+    report = dispatcher.cycle(project, dispatcher.occupy_lease(project), start=Starts())
+    assert report.reasons[b["id"]] == f"overlaps {a['shortLink']}"
+    assert b["id"] not in {assignment.card for assignment in report.assignments}
+    fake.user_move(a["id"], project.cfg.lists[where])
+    report = dispatcher.cycle(project, dispatcher.occupy_lease(project), start=Starts())
+    assert b["id"] in {assignment.card for assignment in report.assignments}
+
+
 def test_twenty_parallel_assignments_one_succeeds(project, fake):
     """Operations F§10 test 11: twenty assignments of one card at once, one wins; one record, one instance."""
     raw = fake.add_card(project.cfg.lists["impl"], "Card")

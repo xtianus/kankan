@@ -157,6 +157,10 @@ def test_members_added_at_first_analyst_activation(project, fake, leases):
     assert sorted(fake.state["cards"][card["id"]]["idMembers"]) == sorted([fake.owner["id"], colleague["id"]])
     record = record_of(project, card["id"])
     assert record.branch and record.label_snapshot == []
+    posts = [path for method, path in fake.requests if method == "POST" and card["id"] in path]
+    members = [i for i, path in enumerate(posts) if path.endswith("/idMembers")]
+    comments = [i for i, path in enumerate(posts) if "/actions/comments" in path]
+    assert members and comments and max(members) < min(comments)  # members before kankan's first comment
 
 
 def test_implementer_label_added_at_activation(project, fake, leases):
@@ -175,7 +179,30 @@ def test_implementer_label_added_at_activation(project, fake, leases):
     assert activation.activate(project, lease, card["id"], "4" * 16) is not None
     names = [fake.state["labels"][l]["name"] for l in fake.state["cards"][card["id"]]["idLabels"]]
     assert names.count(CLAUDE) == 1
+    colour = boardsettings.adapters_for(project)["claude"].label_color
+    assert colour and [fake.state["labels"][l]["color"] for l in fake.state["cards"][card["id"]]["idLabels"]
+                       if fake.state["labels"][l]["name"] == CLAUDE] == [colour]  # the harness's colour
     assert record_of(project, card["id"]).implementer_type == CLAUDE
+
+
+def test_labelled_task_creates_its_integration_branch_and_card_branch_from_it(project, fake, leases):
+    """Workflow F§9.8.2–§9.8.3, F§15 test 26: the first activation of a task card labelled `integration:26-cms` when no
+    such branch exists creates `26-cms` from the default integration branch, records that kankan owns it, and creates
+    the card branch from it; the default integration branch does not move."""
+    from kankan import ibranches
+    repo = project.paths.repo
+    default_tip = gitutil.rev(repo, "refs/heads/kankan-agents")
+    assert gitutil.rev(repo, "refs/heads/26-cms") is None
+    card = fake.add_card(project.cfg.lists["analysis"], "Part of the rework")
+    fake.user_label(card["id"], fake.add_label(project.cfg.board_id, "integration:26-cms", "purple")["id"])
+    lease = leases("analysis-claude-1")
+    reserve(project, card, "analysis", lease.instance, "6" * 16)
+    assert activation.activate(project, lease, card["id"], "6" * 16) is not None
+    assert gitutil.rev(repo, "refs/heads/26-cms") == default_tip and "26-cms" in ibranches.owned(project.refs)
+    record = record_of(project, card["id"])
+    assert record.integration_branch == "26-cms" and record.label_snapshot == ["integration:26-cms"]
+    assert gitutil.rev(repo, f"refs/heads/{record.branch}") == default_tip
+    assert gitutil.rev(repo, "refs/heads/kankan-agents") == default_tip
 
 
 def test_claim_comment_names_type_display_and_skill_note(project, fake, leases):

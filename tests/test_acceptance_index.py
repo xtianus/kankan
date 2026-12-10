@@ -31,6 +31,7 @@ ACCEPTANCE = {
         5: (
             "analysis_steps:file_name_ok",
             "agentcmds:analysis_done_forms_through_cli",
+            "agentcmds:a_second_card_revising_a_topic_overwrites_its_files",
         ),
         6: (
             "launcher_activation:implementer_label_added_at_activation",
@@ -57,6 +58,7 @@ ACCEPTANCE = {
             "dispatcher_crash:active_overlapping_cards_finish_then_earlier_claim_goes_first",
             "overlap:cards_without_files_and_cards_that_are_not_tasks_overlap_nothing",
             "status:status_waiting_reasons_and_dependency_integrated_elsewhere",
+            "dispatcher_crash:a_card_waiting_for_an_overlap_is_taken_once_the_earlier_card_leaves",
         ),
         12: ("integrate:two_integrators_one_main_moved",),
         13: ("block_resolve:block_with_merge_creates_blocked_worktree_and_resolve_done",),
@@ -70,12 +72,14 @@ ACCEPTANCE = {
             "integrate:hold_added_after_verification_prevents_integration",
             "transitions:hold_after_integration_goes_to_done_with_revert_hint",
             "limits:hold_during_a_limit_is_queued_and_sent_on_resumption",
+            "eligibility:hold_keeps_a_card_from_dispatch_in_each_phase",
         ),
         16: ("eligibility:dispatch_waits_for_a_description_in_each_phase",),
         17: (
             "eligibility:dependency_problems_make_the_card_wait",
             "agentcmds:dependent_card_analysed_then_waits",
             "dispatcher_cycle:complete_card_moves_when_dependency_done",
+            "reconcile:reconcile_reports_missing_and_cyclic_dependencies",
         ),
         18: (
             "suspension:user_move_of_a_working_card_sends_the_request_once_and_never_moves_it_back",
@@ -87,6 +91,7 @@ ACCEPTANCE = {
             "qa_answer:handoff_posts_the_summary_and_moves_the_card_to_the_bottom_of_analysis",
             "qa_e2e:question_followup_handoff_and_make_task",
             "question_cards:label_removed_while_working_prompts_once_the_agent_waits",
+            "qa_answer:the_analyst_after_a_handoff_gets_the_summary_as_its_specification",
         ),
         20: (
             "qa_answer:long_answer_parts_complete_after_crash_at_each_part",
@@ -119,11 +124,13 @@ ACCEPTANCE = {
             "merge_request:merge_request_cards",
             "agentcmds:implementation_done_destinations",
             "skill_files:each_draft_names_the_commands_of_its_phase",
+            "agentcmds:merge_request_with_edits_goes_to_review_unless_skip_review_is_ticked",
         ),
         26: (
             "integration_branches:integration_branch_journeys",
             "ibranches:create_branch_and_ownership_atomic",
             "task_json:task_integration_context",
+            "launcher_activation:labelled_task_creates_its_integration_branch_and_card_branch_from_it",
         ),
         27: (
             "integration_branches:integration_branch_journeys",
@@ -144,6 +151,7 @@ ACCEPTANCE = {
             "ibranches:reopen_strictly_behind_uses_default_tree",
             "ibranches:recreate_deleted_owned_branch_from_default_tip",
             "controlcards:control_card_created_and_moved_to_done_when_ahead_zero",
+            "task_json:reopened_branch_gives_an_empty_context",
         ),
         32: (
             "merge_request:merge_request_cards",
@@ -162,23 +170,27 @@ ACCEPTANCE = {
             "normalize:normalization_steps_and_stays",
             "suspension:user_move_of_a_working_card_sends_the_request_once_and_never_moves_it_back",
             "checklists:ensure_items_preserves_existing_ticks",
+            "normalize:complete_card_gets_only_the_prefix_and_the_comment",
         ),
         36: (
             "normalize:hold_removed_routes_without_requiring_items",
             "agentcmds:analysis_done_forms_through_cli",
             "agentcmds:implementation_done_destinations",
+            "agentcmds:analyst_handover_leaves_the_workflow_checklist_alone",
         ),
         37: (
             "e2e:analysis_through_done",
             "normalize:card_created_in_analysis_has_no_workflow_checklist",
             "agentcmds:implementation_done_destinations",
             "checklists:option_falls_back_to_workflow_default_with_dashes",
+            "agentcmds:workflow_default_skips_review_for_a_card_without_workflow",
         ),
         38: (
             "normalize:normalization_steps_and_stays",
             "normalize:hold_removed_before_normalization_is_added_again",
             "normalize:normalization_off_or_list_archived_pauses",
             "doctor:doctor_recreates_archived_list_setting_card_instructions",
+            "normalize:normalized_card_moved_to_implementation_by_hand_is_any_card_there",
         ),
         39: (
             "dispatcher_cycle:question_label_routed_to_impl_with_question_done",
@@ -187,6 +199,7 @@ ACCEPTANCE = {
             "merge_request:merge_request_cards",
             "controlcards:control_card_tick_handled_once_after_crash",
             "agentcmds:implementation_done_destinations",
+            "agentcmds:merge_request_with_edits_goes_to_review_unless_skip_review_is_ticked",
         ),
         40: (
             "agentcmds:analysis_skips_and_automatic_approvals",
@@ -215,6 +228,7 @@ ACCEPTANCE = {
             "agentcmds:implementer_auto_approves_the_checked_plan",
             "agentcmds:revised_plan_waits_and_a_revision_replaces_the_attachment",
             "agentcmds:revised_plan_preticked_continues",
+            "agentcmds:revised_plan_is_awaited_once_and_never_without_a_plan",
         ),
         46: ("normalize:edited_workflow_defaults_apply_only_to_newly_normalized_cards",),
     },
