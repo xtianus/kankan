@@ -231,6 +231,16 @@ def test_two_integrators_one_main_moved(git_repo, fake_trello, monkeypatch):
         merge = second.ok("integrate", "--tested", head(second))["merge"]
         assert git(project.paths.repo, "rev-parse", f"{merge}^1") == first_merge
         assert second.state().main_moved_count == 0
+        # one merge per card along the first parent, and `git revert -m 1` undoes exactly the right card
+        assert git(project.paths.repo, "rev-list", "--first-parent", "-2", merge).split() == [merge, first_merge]
+        assert f"Kankan-Card: {first_card['shortLink']}" in trailers(project, first_merge)
+        assert f"Kankan-Card: {second_card['shortLink']}" in trailers(project, merge)
+        scratch = project.paths.worktree_root / "revert-check"
+        git(project.paths.repo, "worktree", "add", "-q", "--detach", str(scratch), merge)
+        git(scratch, "revert", "--no-edit", "-m", "1", first_merge)
+        assert not (scratch / "src/a.py").exists() and (scratch / "src/b.py").read_text() == "b\n"
+        git(project.paths.repo, "worktree", "remove", "--force", str(scratch))
+        assert tip(project) == merge
     finally:
         agents.release_all()
 

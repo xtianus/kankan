@@ -69,6 +69,7 @@ ACCEPTANCE = {
             "suspension:waitinguser_clean_task_released_directly_dirty_gets_request",
             "integrate:hold_added_after_verification_prevents_integration",
             "transitions:hold_after_integration_goes_to_done_with_revert_hint",
+            "limits:hold_during_a_limit_is_queued_and_sent_on_resumption",
         ),
         16: ("eligibility:dispatch_waits_for_a_description_in_each_phase",),
         17: (
@@ -111,6 +112,7 @@ ACCEPTANCE = {
             "suspension:prefix_follows_state_and_user_removal_not_undone",
             "prefix:wanted_prefix_by_state_and_cache",
             "reconcile:reconcile_leaves_a_normalized_card_the_user_moved",
+            "reconcile:reconcile_fix_removes_a_stale_instance_prefix",
             "qa_answer:long_text_gets_numbered_parts_within_the_limit_and_one_mention_and_note",
         ),
         25: (

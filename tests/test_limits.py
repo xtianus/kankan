@@ -99,6 +99,30 @@ def test_limit_sets_resume_label_and_stale_limit_ignored(project, fake, launcher
     assert len(stops) == 1 and "stop request pending for 30 minutes" in stops[0]
 
 
+def test_hold_during_a_limit_is_queued_and_sent_on_resumption(project, fake, launchers):
+    """Workflow F§12 "During a usage limit": `HOLD` set while the holder is limited sends nothing to the stalled
+    agent and keeps the card held; once the limit ends, the suspension request is pasted once."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    pastes = len(launcher.tmux.pastes)
+    launcher.tmux.show("limit")
+    run_steps(launcher, 2)
+    assert launcher.state == "limited"
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    run_steps(launcher, 10)
+    assert launcher.state == "limited" and len(launcher.tmux.pastes) == pastes
+    assert record_of(project, card["id"]).holder == launcher.instance
+    launcher.tmux.show("ready")
+    for _ in range(12):
+        run_steps(launcher, 1)
+        if launcher.state == "suspending":
+            break
+    assert launcher.state == "suspending"
+    yields = [text for text in launcher.tmux.pastes[pastes:] if "kankan yield" in text]
+    assert yields == ["kankan: commit your work in progress and run `kankan yield`; the card was put on HOLD."]
+    assert fake.state["cards"][card["id"]]["idList"] == project.cfg.lists["impl"]
+
+
 def test_harness_prompt_becomes_question(project, fake, launchers):
     """AF§12 test 13: a harness prompt opens an episode (nothing written while it shows); the ready screen held for
     ``harness_ready_seconds`` without a signal makes it a question: `Answer needed`, the comment with the excerpt and

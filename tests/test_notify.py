@@ -108,8 +108,11 @@ def test_answers_are_the_comments_of_board_members_other_than_kankan(env):
     fake.user_comment(card["id"], "from an observer", member_id=OBSERVER["id"])
     fake.user_comment(card["id"], "kankan: a note `kankan:op-1`", member_id=fake.owner["id"])
     fake.user_comment(card["id"], "from kankan's account", member_id=fake.me["id"])
+    outsider = fake.add_member("outsider")  # a Trello user who is not a member of the board (open commenting)
+    fake.user_comment(card["id"], "from outside the board", member_id=outsider["id"])
     texts = [comment.text for comment in notify.answers(project, project.trello.comments(card["id"]))]
-    assert texts == ["an answer", "from an observer"]  # an observer is a board member; kankan's own are not answers
+    # an observer is a board member; kankan's own comments and an outsider's never reach the agent (workflow F§14.3)
+    assert texts == ["an answer", "from an observer"]
 
 
 def test_the_members_are_read_at_the_poll_seconds_setting(git_repo, fake_trello, monkeypatch):

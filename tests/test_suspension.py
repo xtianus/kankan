@@ -306,14 +306,17 @@ def test_unconfirmed_forward_does_not_consume_or_acknowledge_input(project, fake
     assert sum(c.startswith(messages.FORWARDED) for c in fake.card_comments(card["id"])) == 1
 
 
-def test_forward_survives_crash_before_paste_and_new_task_id(project, fake, launchers, monkeypatch):
+@pytest.mark.parametrize("point", ["v2_after_cursor_save", "v2_before_forward_paste"])
+def test_forward_survives_crash_before_paste_and_new_task_id(project, fake, launchers, monkeypatch, point):
+    """A crash once the forward is queued (``v2_after_cursor_save``) or just before its paste: the restarted
+    launcher, under a new task ID, delivers the comment once and acknowledges it once."""
     from kankan import faults, messages
 
     launcher = launchers()
     card = working(project, fake, launcher)
     waiting(project, launcher)
     fake.user_comment(card["id"], "An answer after the ask.")
-    monkeypatch.setenv("KANKAN_FAULT", "v2_before_forward_paste")
+    monkeypatch.setenv("KANKAN_FAULT", point)
     with pytest.raises(faults.SimulatedCrash):
         run_steps(launcher, 12)
     monkeypatch.delenv("KANKAN_FAULT")

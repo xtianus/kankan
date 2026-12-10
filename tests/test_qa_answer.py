@@ -404,6 +404,24 @@ def test_a_pending_operation_of_an_older_turn_is_completed_first_without_its_sig
 
 # ---------------------------------------------------------------------- the checkout checks
 
+def test_crash_between_the_turn_file_and_the_instance_state_posts_nothing_until_a_new_turn(conv, monkeypatch):
+    """A crash after the next turn's file is saved and before the instance state names it: an answer for the older
+    turn is refused without posting; the turn started again is answered once."""
+    later = conv.fake.user_comment(conv.card["id"], "one more")["id"]
+    monkeypatch.setenv("KANKAN_FAULT", "v2_qa_after_turn_saved")
+    with pytest.raises(faults.SimulatedCrash):
+        qa.start_turn(conv.project, conv.agent.lease, conv.agent.state().task, qa.Inputs([later], []))
+    monkeypatch.delenv("KANKAN_FAULT")
+    assert conv.agent.state().task["turn"] == conv.token != turn_file(conv)["token"]
+    with pytest.raises(KankanError) as err:
+        answer(conv, "answer")
+    assert err.value.status == Status.NEEDS_ACTION and marked(conv) == []
+    token = qa.start_turn(conv.project, conv.agent.lease, conv.agent.state().task, qa.Inputs([later], []))
+    assert conv.agent.state().task["turn"] == token == turn_file(conv)["token"]
+    answer(conv, "the answer", token)
+    assert len(marked(conv)) == 1 and turn_file(conv)["covered"]["comment"] == later
+
+
 def test_stale_turn_gives_needs_action(conv):
     qa.start_turn(conv.project, conv.agent.lease, conv.agent.state().task, qa.Inputs([conv.question], []))
     with pytest.raises(KankanError) as err:

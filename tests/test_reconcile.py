@@ -205,6 +205,28 @@ def test_reconcile_fix_moves_stranded_to_analysis(project, fake_trello, capsys):
     assert len([c for c in fake_trello.card_comments(other_clone["id"]) if "back to the top" in c]) == 1
 
 
+def test_reconcile_fix_removes_a_stale_instance_prefix(project, fake_trello):
+    """Workflow F§4.6, F§15 test 24: an instance prefix on a phase-list card with a local record and no running
+    holder is reported; `--fix` removes only the prefix, leaving the card in its list without a comment, and a second
+    repair finds nothing."""
+    lists = project.cfg.lists
+    working = fake_trello.add_card(lists["review"], "\U0001F477 Left by a stopped reviewer")
+    record(project, working, stage="review")
+    waiting = fake_trello.add_card(lists["impl"], "⚪ Left by a stopped implementer")
+    record(project, waiting, stage="impl")
+    stale = {working["id"], waiting["id"]}
+    issues = diag.reconcile(project)
+    assert kinds(issues, "stale_prefix") == stale and not kinds(issues, "stranded_card") & stale
+    fixed = diag.reconcile(project, fix=True)
+    assert kinds(fixed, "stale_prefix_removed") == stale
+    cards = fake_trello.state["cards"]
+    assert cards[working["id"]]["name"] == "Left by a stopped reviewer"
+    assert cards[waiting["id"]]["name"] == "Left by a stopped implementer"
+    assert (cards[working["id"]]["idList"], cards[waiting["id"]]["idList"]) == (lists["review"], lists["impl"])
+    assert not fake_trello.card_comments(working["id"]) and not fake_trello.card_comments(waiting["id"])
+    assert not kinds(diag.reconcile(project, fix=True), "stale_prefix_removed")
+
+
 def test_reconcile_leaves_a_normalized_card_the_user_moved(project, fake_trello):
     """Workflow F§5.1, T§6: a normalized card the user drags from `Normalization` into a phase list keeps its `✅ `
     mark until the dispatcher sees it, with no record: it is not stranded, has no stale instance prefix, and
