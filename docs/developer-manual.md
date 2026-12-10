@@ -126,7 +126,15 @@ It deletes `kt-`/`ke-` cards and `kt-` labels, archives `kt-` lists, removes any
 
 ### 3.5 Live run with real agents
 
-Before releasing the phase workflow, run these checks by hand on a disposable Trello board and Git clone using the candidate build and real Claude Code and Codex CLI installations. Use a separate bot account from the board member who answers cards. Record the kankan and harness versions and observed results. The optional `.venv/bin/python -m tests.live.agents_e2e` runner exercises the board without normalization using [the dedicated test board configuration](#33-configure-the-tests). It takes over that board and uses the checkout's executable for agent commands. The checklist below covers the release observations, including the paths through normalization and manual approvals. Run it from a development installation with the project's `kankan` executable on the login PATH. A run with `--keep` leaves its sessions, cards and clone available for inspection. Use `--clean-only` for its leftovers once those sessions are finished.
+Before releasing the phase workflow, run these checks by hand on a disposable Trello board and Git clone using the candidate build and real Claude Code and Codex CLI installations. Use a separate bot account from the board member who answers cards. Record the kankan and harness versions and observed results. The optional `.venv/bin/python -m tests.live.agents_e2e` runner exercises the board without normalization using [the dedicated test board configuration](#33-configure-the-tests). It takes over that board and uses the checkout's executable for agent commands. The checklist below covers the release observations, including the paths through normalization and manual approvals. Run it from a development installation with the project's `kankan` executable on the login PATH ([section 3.6](#36-replace-an-installed-kankan-for-a-live-run)). A run with `--keep` leaves its sessions, cards and clone available for inspection. Use `--clean-only` for its leftovers once those sessions are finished.
+
+The disposable clone needs only an initial commit on `main` with a `README.md`, an empty `.gitignore` and a `check.sh` test script, plus a local bare `origin` for checking publication. Create both inside a new directory with the runner's helper, run from the kankan checkout:
+
+```bash
+.venv/bin/python -c "import sys, pathlib; from tests.live.e2e_support import make_repos; print(*make_repos(pathlib.Path(sys.argv[1])))" ~/scratch/kankan-check
+```
+
+It prints the paths of the clone (`kankan-e2e`) and of `origin.git`. Run `kankan init` and the checklist's other `kankan` commands from inside the printed `kankan-e2e` clone. When `kankan init` asks, answer yes to the `Normalization` list and give `sh check.sh` as the test command. Commit the `kankan.tune` folder on `main` and set `push_main` to `yes` if checking publication.
 
 - [ ] **Setup and phase dispatch.** Bind the disposable clone with `kankan init` and enable normalization. Configure all four phases with `kankan up`, with both harnesses serving implementation and review. Put a small task card in `Normalization`. Check the checklist, prefix and comment, then remove `HOLD`. Approve each analysis artifact and the revised plan. Verify that working and waiting cards have the expected labels and prefixes. Check the claim comments for each phase, the cross-harness review, and that the card reaches `Done` with one merge of the verified tip and the expected trailers on the integration branch. Use a local bare origin if checking publication.
 - [ ] **Replies, attachments and suspension.** Have a task wait for a board member's reply, attach a small file and confirm the agent sees both. Add and remove `HOLD` while a second card is held and check its saved work resumes. Follow up on a question card, then tick `Question done` and confirm the instance releases it. Check a Codex startup and a reused session for ready gating and prompt delivery.
@@ -136,6 +144,24 @@ Before releasing the phase workflow, run these checks by hand on a disposable Tr
 - [ ] **Claude model slugs and efforts.** Compare each shipped Claude model slug and allowed effort to the installed CLI. Exercise the configured model check for the offered combinations and confirm accepted combinations actually start with the selected model and effort. Tick a different version on a phase card and verify the next claim starts with it while an existing holder finishes with its original type.
 - [ ] **Migration and list placement.** On a separate disposable version-1 board and bound clone, add user lists around the old workflow lists and stop the v1 seats gracefully. Run `kankan migrate`. Compare list positions and visible Trello ordering before and after the migration, including an optional `Normalization` list, reused lists, newly inserted phase lists and the relative order of user lists. Check that migrated cards preserve their specified order, old lists are archived, and the registry has `board-version: 2`. Rerun init and verify existing list positions stay put.
 - [ ] **Cleanup and evidence.** Save redacted pane captures, status, audit entries, merge trailers and representative Trello action shapes for any discrepancy. Stop the scratch project and clean up its test cards and local state.
+
+### 3.6 Replace an installed kankan for a live run
+
+Agents run `kankan` by name, inside their tmux sessions or through Codex's command daemon, so they use whatever the login PATH finds, usually `~/.local/bin/kankan`. An older kankan installed there, for example with `pipx install`, would serve the agents of a live run instead of the candidate: its commands and skills would not match the workflow under test. Check with `type -a kankan` and `kankan --version` against [`kankan/VERSION`](../kankan/VERSION).
+
+Before swapping, stop every project that still runs agents with the old kankan. Their agents would otherwise call the candidate, which refuses a version-1 board until `kankan migrate`.
+
+For the manual checklist of [section 3.5](#35-live-run-with-real-agents), replace the installation with a snapshot of the candidate, then reinstall the skills and check the setup:
+
+```bash
+pipx install --force <kankan repo path>  # e.g. ~/src/kankan; replaces the old version in ~/.local/bin
+kankan skill install --force             # moves old skill files aside as <skill>.kankan-backup-<timestamp>
+kankan doctor
+```
+
+Avoid an editable install (`pip install -e`) for this. The launcher checks that the code it started with has not changed, so editing the checkout or switching its branch during the run would break its agents. A snapshot also tests the package as users get it: an editable install reads the source tree and hides files missing from the package. A temporary link to the checkout's `.venv/bin/kankan`, which is editable, is enough for a short run that leaves the checkout untouched. The `agents_e2e` runner links `~/.local/bin/kankan` to the checkout's `.venv/bin/kankan` for the run and removes the link at the end. It refuses to start while another installation is in that place, so move the old link or file aside first.
+
+Afterwards, reinstall the old version from its source (`pipx install --force <old source>`; pipx records the source in `~/.local/share/pipx/venvs/kankan/pipx_metadata.json`). Then remove the candidate's skill directories and restore the `.kankan-backup-*` ones, or move the old link back.
 
 ## 4. Rules for changes
 
