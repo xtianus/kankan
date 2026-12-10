@@ -139,9 +139,21 @@ def test_doctor_recreates_a_deleted_list_and_label_with_new_ids_in_the_config(pr
     assert statuses(checks, "lists") == [doctor.FIXED] and statuses(checks, "labels") == [doctor.FIXED]
     saved = config.load_config(project.paths)
     assert saved.lists["review"] not in (review, None) and saved.labels["error"] not in (error, None)
-    assert fake_trello.state["lists"][saved.lists["review"]]["name"] == "Review"
+    assert fake_trello.state["lists"][saved.lists["review"]]["name"] == "kk: Review"
     assert fake_trello.state["lists"][saved.lists["review"]]["idBoard"] == project.cfg.board_id
     assert fake_trello.state["labels"][saved.labels["error"]]["name"] == config.LABEL_NAMES["error"]
+
+
+def test_doctor_leaves_list_names_alone(project, fake_trello):
+    """The prefix only names the lists kankan creates: a list the user renamed keeps its name."""
+    review, analysis = project.cfg.lists["review"], project.cfg.lists["analysis"]
+    fake_trello.state["lists"][review]["name"] = "Review"
+    fake_trello.state["lists"][analysis]["name"] = "Revisione"
+    for fix in (False, True):
+        checks = doctor.run(project.paths.repo, fix=fix, online=True)
+        assert statuses(checks, "lists") == [doctor.OK]
+        assert fake_trello.state["lists"][review]["name"] == "Review"
+        assert fake_trello.state["lists"][analysis]["name"] == "Revisione"
 
 
 def test_doctor_archives_a_login_card_left_without_reason(project, fake_trello):

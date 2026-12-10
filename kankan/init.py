@@ -28,7 +28,7 @@ from kankan.errors import KankanError, Status
 from kankan.properties import PropertiesFile
 from kankan.refstore import CARD_PREFIX, INTEGRATION_PREFIX, RefStore
 from kankan.trello import Snapshot, TList, TrelloClient
-from kankan import checklists, ibranches, instances, messages, prefix, tune, worktrees
+from kankan import checklists, ibranches, instances, listnames, messages, prefix, tune, worktrees
 from kankan.config import (BOARD_VERSION, DEFAULT_CREDENTIALS_KEYS, LABEL_KEYS, LABEL_NAMES, LIST_KEYS, LIST_NAMES,
                               BoardVersionError, Config, config_path, discover, load_config, load_credentials,
                               read_v1, save_config, v1_trello_timeout)
@@ -202,7 +202,9 @@ def stranded(paths: Paths, cfg: Config, snap: Snapshot) -> List[str]:
     lines: List[str] = []
     # a clone that was never bound knows the lists only by their names
     by_name = {lst.name: lst.id for lst in sorted(snap.lists.values(), key=lambda lst: -lst.pos) if not lst.closed}
-    lists = {key: cfg.lists.get(key) or by_name.get(LIST_NAMES[key], "") for key in LIST_KEYS}
+    known = listnames.current(paths.repo)
+    lists = {key: cfg.lists.get(key) or next((by_name[name] for name in listnames.adoption_names(key, known, known)
+                                              if name in by_name), "") for key in LIST_KEYS}
     phase_lists = {lists[key] for key in ("normalization", "analysis", "impl", "review", "integration")} - {""}
     workflow_lists = phase_lists | ({lists["blocked"]} - {""})
     cards = sorted((card for card in snap.cards.values() if not card.closed), key=lambda card: card.pos)
@@ -292,12 +294,12 @@ def list_pos(order: List[str], key: str, present: dict[str, TList], board_lists:
     return "bottom"
 
 
-def ensure_lists(cfg: Config, client: TrelloClient, snap: Snapshot, ask: _Asker, *,
-                 exclude_adopt: Collection[str] = ()) -> None:
+def ensure_lists(cfg: Config, client: TrelloClient, snap: Snapshot, ask: _Asker, *, list_prefix: str,
+                 old_list_prefix: str, exclude_adopt: Collection[str] = ()) -> None:
     """Step 3: each list of the default order (``Normalization`` only when used): the saved one when open, else an
-    open list with that exact name (offered for adoption), else created at its place. Turning normalization off
-    archives the saved `Normalization` list when it is empty and refuses (``needs_action``, naming its cards)
-    otherwise."""
+    open list named with ``list_prefix``, ``old_list_prefix`` or no prefix, in this order (offered for adoption,
+    keeping its name), else created at its place, named with ``list_prefix``. Turning normalization off archives the
+    saved `Normalization` list when it is empty and refuses (``needs_action``, naming its cards) otherwise."""
     old = dict(cfg.lists)
     if not cfg.normalization and old.get("normalization"):
         current = snap.lists.get(old["normalization"])
@@ -319,17 +321,18 @@ def ensure_lists(cfg: Config, client: TrelloClient, snap: Snapshot, ask: _Asker,
     for key in order:
         if key in present:
             continue
-        name = LIST_NAMES[key]
-        match = next((lst for lst in sorted(board_lists, key=lambda lst: lst.pos)
-                      if lst.name == name and not lst.closed and lst.id not in taken), None)
-        if match is not None and ask.yes(messages.INIT_ADOPT_LIST.format(name=name), True):
+        names = listnames.adoption_names(key, list_prefix, old_list_prefix)
+        match = min((lst for lst in board_lists if lst.name in names and not lst.closed and lst.id not in taken),
+                    key=lambda lst: (names.index(lst.name), lst.pos), default=None)
+        if match is not None and ask.yes(messages.INIT_ADOPT_LIST.format(name=match.name), True):
             present[key] = match
             taken.add(match.id)
     for key in order:
         if key in present:
             continue
         pos = list_pos(order, key, present, board_lists)
-        created = client.create_list(cfg.board_id, LIST_NAMES[key], pos=pos, exclude={lst.id for lst in board_lists})
+        created = client.create_list(cfg.board_id, listnames.title(key, list_prefix), pos=pos,
+                                     exclude={lst.id for lst in board_lists})
         board_lists.append(created)
         present[key] = created
     lists = {key: present[key].id for key in order}
@@ -380,6 +383,16 @@ def ask_settings(paths: Paths, ask: _Asker) -> None:
     wanted = [item.strip() for item in answer.split(",") if item.strip()]
     if wanted and wanted != globs:
         tune.write_value(_committed(paths), "doc_globs", ", ".join(wanted))
+
+
+def ask_list_prefix(paths: Paths, ask: _Asker) -> Tuple[str, str]:
+    """The prefix of kankan's lists before and after the question, both without surrounding spaces; `-` answers no
+    prefix. Without a terminal nothing is asked and the prefix stays."""
+    old = listnames.current(paths.repo)
+    if not ask.interactive:
+        return old, old
+    answer = ask.text(messages.INIT_ASK_LIST_PREFIX.format(current=old or "-"), old or "-").strip()
+    return old, "" if answer == "-" else answer
 
 
 def ask_workflow_defaults(paths: Paths, ask: _Asker, say: Say) -> None:
@@ -557,12 +570,19 @@ def init(cwd: Union[str, Path], url: Optional[str], credentials: Optional[Path] 
         cfg.board_id, cfg.board_short = board["id"], board.get("shortLink", short)
         bind(paths, cfg, client, board, takeover, ask, say)
         cfg.normalization = ask.yes(messages.INIT_ASK_NORMALIZATION, cfg.normalization)
-        snap = BoardReader.unbound(client, cfg.board_id).snapshot(LIVE)
-        ensure_lists(cfg, client, snap, ask)
+        tune.ensure_structure(paths.repo)
+        old_prefix, list_prefix = ask_list_prefix(paths, ask)
+        reader = BoardReader.unbound(client, cfg.board_id)
+        snap = reader.snapshot(LIVE)
+        ensure_lists(cfg, client, snap, ask, list_prefix=list_prefix, old_list_prefix=old_prefix)
         ensure_labels(cfg, client, snap)
+        if list_prefix != old_prefix:
+            # renamed before the answer is saved: after a failed rename the next run finds the rest by the old prefix
+            for list_id, name in listnames.renames(cfg, reader.snapshot(LIVE), old_prefix, list_prefix):
+                client.rename_list(list_id, name)
+            tune.write_value(_committed(paths), "list_prefix", list_prefix)
         cfg.kankan_member_id = me["id"]
         warnings += account_warnings(client, cfg)
-        tune.ensure_structure(paths.repo)
         ask_settings(paths, ask)
         warnings += ensure_integration_branch(paths, cfg, old, ask, say)
         save_config(paths, cfg)

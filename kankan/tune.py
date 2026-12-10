@@ -57,7 +57,8 @@ class Setting:
     default: str
     local: bool
     description: str
-    kind: str = "text"  # bool, int, int_or_empty, float, list, relpath, name, session_prefix, worktree_root or text
+    # bool, int, int_or_empty, float, list, relpath, name, list_prefix, session_prefix, worktree_root or text
+    kind: str = "text"
     minimum: float = 0
 
 
@@ -81,6 +82,8 @@ SETTINGS: list[Setting] = [
     _setting("Documents", "doc_globs", "comma-separated Git pathspec globs", _DOC_GLOBS, kind="list"),
     _setting("Documents", "spec_dir", _PATH_INSIDE, "aispecs", kind="relpath"),
     _setting("Documents", "plan_dir", _PATH_INSIDE, "aiplans", kind="relpath"),
+    _setting("Board", "list_prefix", "text before the name of each list kankan creates; empty: none", "kk:",
+             kind="list_prefix"),
     _setting("Integration", "push_main", "yes, no", "no", True, kind="bool"),
     _setting("Integration", "main_moved_retries", "count, >= 1", "5", kind="int", minimum=1),
     _setting("Integration", "delete_card_branches", "yes, no", "no", kind="bool"),
@@ -144,6 +147,8 @@ def _parse(setting: Setting, raw: str, main_checkout: Path) -> Any:
     elif kind == "name":
         if _NAME.fullmatch(raw):
             return raw
+    elif kind == "list_prefix":
+        return raw.strip()  # kankan adds the one space between the prefix and the name
     elif kind == "session_prefix":
         if _SESSION_PREFIX.fullmatch(raw):
             return raw

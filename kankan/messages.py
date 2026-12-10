@@ -112,6 +112,7 @@ TUNE_DESCRIPTIONS = {
     "delete_card_branches": "Delete a card's branch once it is integrated and the card is in Done.",
     "project_name": "Name of the project in session and worktree names; empty: the name of the clone directory.",
     "worktree_root": "Directory of the agents' worktrees: an absolute path or `~/...`, outside <git common dir>/kankan.",
+    "list_prefix": "Prefix of the names of the lists kankan creates, followed by one space; `kankan init` asks for it and renames kankan's lists that carry the old one.",
     "session_prefix": "Prefix of kankan's tmux session names: letters, digits or `_`, then `-`.",
     "idle_ready_minutes": "Minutes an agent may show a ready screen without a signal before its card gets an Error label.",
     "idle_exit_minutes": "Minutes an idle agent instance lives before it is asked to exit; empty: never.",
@@ -855,6 +856,7 @@ INIT_TOKEN_IS_ADMIN = ("the Trello token belongs to an admin of this board, the 
                        "`kankan init --reauth`")
 INIT_ASK_TEST_COMMAND = "Test command run by `kankan verify` {current}: "
 INIT_EMPTY_FOR_NONE = "(empty for none)"
+INIT_ASK_LIST_PREFIX = "Prefix of kankan's lists (- for none) [{current}]: "
 INIT_ASK_DOC_GLOBS = "Documentation files (comma-separated Git pathspec globs) [{current}]: "
 INIT_WORKFLOW_TITLE = "Workflow customization"
 INIT_ASK_BRANCH = "Default integration branch, where the agents integrate [{default}]: "

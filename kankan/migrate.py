@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from kankan import faults, gitutil
+from kankan import faults, gitutil, listnames
 from kankan.boardreader import LIVE, BoardReader
 from kankan.config import Paths, atomic_write_json, project_lock, read_json, registry_block, write_registry_block
 from kankan.errors import KankanError, Status
@@ -182,7 +182,9 @@ class Migration:
                 current.closed = False
         # The existing list IDs are authoritative. Adopt the other phase lists by name, or create them.
         self.cfg.lists = kept
-        init.ensure_lists(self.cfg, self.client, snap, init._Asker(input, False), exclude_adopt=self.seat_lists())
+        known = self.list_prefix()
+        init.ensure_lists(self.cfg, self.client, snap, init._Asker(input, False), list_prefix=known,
+                          old_list_prefix=known, exclude_adopt=self.seat_lists())
         if "list_positions" not in self.journal:
             old_ids = set(kept.values()) | set(self.seat_lists())
             old = [lst.pos for lst in snap.lists.values() if not lst.closed and lst.id in old_ids]
@@ -196,13 +198,23 @@ class Migration:
         fresh = self.snapshot()
         for key, ident in self.cfg.lists.items():
             current = fresh.lists[ident]
-            name = config.LIST_NAMES[key]
+            name = listnames.title(key, known)
             if current.name != name:
                 self.client.rename_list(ident, name)
             pos = self.journal["list_positions"][key]
             if current.pos != pos:
                 self.client.set_list_pos(ident, pos)
         self.journal["lists"] = self.cfg.lists
+
+    def list_prefix(self) -> str:
+        """The prefix of the phase lists: the one ``kankan.tune`` sets, else version 1's (which ``carry_properties``
+        saves later), else the default."""
+        folder = self.paths.repo / tune.TUNE_DIR
+        if any(tune.file_value(path, "list_prefix") is not None for path in (folder / tune.LOCAL_FILE,
+                                                                             folder / tune.COMMITTED_FILE)):
+            return listnames.current(self.paths.repo)
+        old = self.old.get("list_prefix")
+        return old.strip() if isinstance(old, str) else listnames.current(self.paths.repo)
 
     def labels(self) -> None:
         snap = self.snapshot()
@@ -436,6 +448,8 @@ class Migration:
                 value = "yes" if value else "no"
             elif isinstance(value, list):
                 value = ", ".join(value)
+            elif setting.kind == "list_prefix":
+                value = str(value).strip()  # version 1 kept the space; version 2 adds it
             target = local if name in ("project_name", "worktree_root") else committed
             tune.write_value(target, name, str(value))
 

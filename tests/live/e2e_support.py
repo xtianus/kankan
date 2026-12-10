@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from kankan import gitutil, prefix, qa, tune
+from kankan import gitutil, listnames, prefix, qa, tune
 from kankan.project import Project
 from kankan.refstore import CARD_PREFIX
 from kankan.config import (LIST_NAMES, REGISTRY_END, REGISTRY_START, Config, Paths, load_config, project_lock, registry_block,
@@ -259,11 +259,9 @@ def _client_for(credentials: Path) -> Optional[TrelloClient]:
 def blocking_cards(client: TrelloClient, board_id: str) -> List[Card]:
     """Open cards in workflow lists (found by name): agents would take them or reconcile would report them."""
     snap = client.snapshot(board_id)
-    lists = set()
-    for lst in snap.lists.values():
-        name = lst.name
-        if not lst.closed and name in set(LIST_NAMES.values()) - {"kankan"}:
-            lists.add(lst.id)
+    known = tune.BY_KEY["list_prefix"].default
+    names = {name for key in LIST_NAMES if key != "kankan" for name in listnames.adoption_names(key, known, known)}
+    lists = {lst.id for lst in snap.lists.values() if not lst.closed and lst.name in names}
     return [c for c in snap.cards.values() if c.list_id in lists and not c.closed]
 
 

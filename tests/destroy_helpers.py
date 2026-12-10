@@ -28,7 +28,8 @@ RESUME_OUTSIDE = "Resume 2026-11-21 11:00"
 IMPL = "impl-claude-1"
 REVIEW = "review-codex-1"
 OWNED = "26-cmsfix"
-KANKAN_LISTS = ("Normalization", "Analysis", "Blocked", "kankan", "Implementation", "Review", "Integration", "Done")
+KANKAN_LISTS = tuple("kk: " + name for name in (
+    "Normalization", "Analysis", "Blocked", "kankan", "Implementation", "Review", "Integration", "Done"))
 
 
 class Full:

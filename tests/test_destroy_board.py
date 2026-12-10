@@ -104,8 +104,8 @@ def test_board_plan_cards_open_and_archived(kproject, fake_trello):
     assert plan.seat_lists == []
     assert plan.board_id == kproject.cfg.board_id and plan.short == kproject.cfg.board_short
     assert plan.name == SECRET_NAME and plan.has_block is True
-    assert plan.list_names[ids["Analysis"]] == "Analysis" and plan.list_names[ids["Review"]] == "Review"
-    assert plan.kept_lists == [(ids[name], name) for name in LISTS]
+    assert plan.list_names[ids["Analysis"]] == "kk: Analysis" and plan.list_names[ids["Review"]] == "kk: Review"
+    assert plan.kept_lists == [(ids[name], "kk: " + name) for name in LISTS]
     assert SECRET_NAME not in repr(plan)  # the board name is never shown
     assert any(path.endswith("/cards/closed") for _, path in fake_trello.requests)
     only_gets(fake_trello)
@@ -117,7 +117,7 @@ def test_board_plan_without_normalization(git_repo, fake_trello, monkeypatch):
     card = fake_trello.add_card(stray, "the user's")["id"]
     plan, _ = plan_of(project)
     assert stray not in plan.cards and all(card not in cards for cards in plan.cards.values())
-    assert [name for _, name in plan.kept_lists] == [name for name in LISTS if name != "Normalization"]
+    assert [name for _, name in plan.kept_lists] == ["kk: " + name for name in LISTS if name != "Normalization"]
 
 
 def test_board_plan_resume_labels(kproject, fake_trello):

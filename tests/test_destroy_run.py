@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from kankan import messages as trello_messages
-from kankan.config import Paths, REGISTRY_START, write_registry_block
+from kankan.config import LIST_NAMES, Paths, REGISTRY_START, write_registry_block
 from kankan.errors import KankanError, Status
 from kankan.trello import TrelloClient
 from kankan import destroy, messages
@@ -704,7 +704,16 @@ def test_renamed_backlog_reported(full_project):
     report = destroy_full(full)
     assert {"id": full.cfg.lists["analysis"], "name": "Todo"} in report["kept_lists"]
     text = destroy.report_text(report)
-    assert "the list Todo" in text and "rename it back to Analysis" in text
+    assert "the list Todo" in text and "rename it back to kk: Analysis" in text
+
+
+def test_bare_list_names_are_not_reported_renamed(full_project):
+    """A board set up before the list prefix keeps its bare names, which the next `init` adopts as they are."""
+    full = full_project
+    for key, list_id in full.cfg.lists.items():
+        full.fake.state["lists"][list_id]["name"] = LIST_NAMES[key]
+    text = destroy.report_text(destroy_full(full))
+    assert "rename it back" not in text
 
 
 def test_partial_text_lists_board_items_without_cards(full_project, monkeypatch, virtual_time):

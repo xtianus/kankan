@@ -15,7 +15,8 @@ from kankan.project import Project
 from tests.conftest import git
 from tests.fakes.fake_trello import KEY, TOKEN
 
-ORDER = ["Normalization", "Analysis", "Blocked", "kankan", "Implementation", "Review", "Integration", "Done"]
+BARE = ["Normalization", "Analysis", "Blocked", "kankan", "Implementation", "Review", "Integration", "Done"]
+ORDER = ["kk: " + name for name in BARE]
 
 
 class Answers:
@@ -107,7 +108,8 @@ def test_init_creates_eight_lists_in_order_and_tune_folder(git_repo, env):
 
     # the user reorders two lists and writes a comment line in the file
     lists = {lst["name"]: lst for lst in open_lists(fake, board)}
-    lists["Review"]["pos"], lists["Implementation"]["pos"] = lists["Implementation"]["pos"], lists["Review"]["pos"]
+    lists["kk: Review"]["pos"], lists["kk: Implementation"]["pos"] = (lists["kk: Implementation"]["pos"],
+                                                                 lists["kk: Review"]["pos"])
     positions = {lst["id"]: lst["pos"] for lst in open_lists(fake, board)}
     path = git_repo / tune.TUNE_DIR / tune.COMMITTED_FILE
     path.write_text("# a note of mine\n" + path.read_text())
@@ -144,7 +146,18 @@ def test_init_adopts_lists_by_name_and_keeps_their_cards(git_repo, env):
     assert fake.state["cards"][card["id"]]["idList"] == review["id"]
     assert any('Adopt the existing list "Review"? [Y/n]' in q for q in asked.asked)
     names = [lst["name"] for lst in open_lists(fake, board)]
-    assert names.count("Review") == 1
+    assert names.count("Review") == 1 and "kk: Review" not in names  # adopted lists keep their name
+
+
+def test_init_adopts_prefixed_list_before_bare(git_repo, env):
+    fake, board = env
+    bare = fake.add_list(board["id"], "Review")  # pos 1024
+    prefixed = fake.add_list(board["id"], "kk: Review")  # pos 2048
+    cfg, _, asked = run(git_repo, board)
+    assert cfg.lists["review"] == prefixed["id"]
+    assert any('Adopt the existing list "kk: Review"? [Y/n]' in q for q in asked.asked)
+    assert fake.state["lists"][bare["id"]]["name"] == "Review"
+    assert fake.state["lists"][prefixed["id"]]["name"] == "kk: Review"
 
 
 def test_init_toggles_normalization(git_repo, env):
@@ -169,6 +182,90 @@ def test_init_toggles_normalization(git_repo, env):
     assert [lst["name"] for lst in open_lists(fake, board)] == ORDER[1:]
 
 
+def names_of(fake, cfg):
+    return {key: fake.state["lists"][list_id]["name"] for key, list_id in cfg.lists.items()}
+
+
+PREFIX_Q = "Prefix of kankan's lists"
+
+
+def test_init_asks_list_prefix_with_default(git_repo, env):
+    fake, board = env
+    cfg, _, asked = run(git_repo, board)
+    assert any("Prefix of kankan's lists (- for none) [kk:]: " in q for q in asked.asked)
+    assert set(names_of(fake, cfg).values()) == set(ORDER)
+    assert "\nlist_prefix=" not in props(git_repo) and "\nlist_prefix =" not in props(git_repo)
+
+
+def test_init_prefix_change_renames_matching_lists(git_repo, env):
+    fake, board = env
+    cfg, _, _ = run(git_repo, board)
+    fake.state["lists"][cfg.lists["review"]]["name"] = "Revisione"
+    ideas = fake.add_list(board["id"], "kk: Ideas")
+    card = fake.add_card(cfg.lists["analysis"], "Work")
+    positions = {lst["id"]: lst["pos"] for lst in open_lists(fake, board)}
+    again, _, _ = run(git_repo, board, {PREFIX_Q: "ai:"})
+    assert again.lists == cfg.lists
+    names = names_of(fake, again)
+    assert names.pop("review") == "Revisione"
+    assert names == {key: "ai: " + name for key, name in zip(
+        ("normalization", "analysis", "blocked", "kankan", "impl", "integration", "done"),
+        ("Normalization", "Analysis", "Blocked", "kankan", "Implementation", "Integration", "Done"))}
+    assert fake.state["lists"][ideas["id"]]["name"] == "kk: Ideas"
+    assert fake.state["cards"][card["id"]]["idList"] == cfg.lists["analysis"]
+    assert {lst["id"]: lst["pos"] for lst in open_lists(fake, board)} == positions
+    assert tune.file_value(git_repo / tune.TUNE_DIR / tune.COMMITTED_FILE, "list_prefix") == "ai:"
+    _, _, asked = run(git_repo, board)
+    assert any("[ai:]: " in q for q in asked.asked if PREFIX_Q in q)
+
+
+def test_init_prefix_answer_spacing_is_normalised(git_repo, env):
+    fake, board = env
+    cfg, _, _ = run(git_repo, board, {PREFIX_Q: "ai:   "})
+    assert names_of(fake, cfg)["review"] == "ai: Review"
+    path = git_repo / tune.TUNE_DIR / tune.COMMITTED_FILE
+    assert tune.file_value(path, "list_prefix") == "ai:"
+    before = path.read_bytes()
+    fake.inject("PUT", r"/1/lists/[^/]+/name$", "400", times=100)  # any rename would fail the run
+    run(git_repo, board, {PREFIX_Q: "ai: "})
+    assert path.read_bytes() == before
+    fake.faults.clear()
+
+
+def test_init_prefix_none_and_back(git_repo, env):
+    fake, board = env
+    cfg, _, _ = run(git_repo, board)
+    run(git_repo, board, {PREFIX_Q: "-"})
+    assert names_of(fake, cfg)["review"] == "Review" and names_of(fake, cfg)["kankan"] == "kankan"
+    _, _, asked = run(git_repo, board)
+    assert any("[-]: " in q for q in asked.asked if PREFIX_Q in q)
+    run(git_repo, board, {PREFIX_Q: "kk:"})
+    assert set(names_of(fake, cfg).values()) == set(ORDER)
+
+
+def test_init_prefix_change_resumes_after_a_failed_rename(git_repo, env):
+    fake, board = env
+    cfg, _, _ = run(git_repo, board)
+    path = git_repo / tune.TUNE_DIR / tune.COMMITTED_FILE
+    fake.inject("PUT", r"/1/lists/[^/]+/name$", "400", times=1)
+    with pytest.raises(KankanError):
+        run(git_repo, board, {PREFIX_Q: "ai:"})
+    assert tune.file_value(path, "list_prefix") is None
+    assert any(name.startswith("kk: ") for name in names_of(fake, cfg).values())
+    run(git_repo, board, {PREFIX_Q: "ai:"})
+    assert set(names_of(fake, cfg).values()) == {"ai: " + name for name in BARE}
+    assert tune.file_value(path, "list_prefix") == "ai:"
+
+
+def test_init_prefix_change_adopts_old_titles(git_repo, env):
+    """A board whose kankan lists carry the old prefix but no saved ID (after `destroy`): adopted, then renamed."""
+    fake, board = env
+    old = {name: fake.add_list(board["id"], "kk: " + name)["id"] for name in BARE}
+    cfg, _, _ = run(git_repo, board, {PREFIX_Q: "ai:"})
+    assert set(cfg.lists.values()) == set(old.values())
+    assert set(names_of(fake, cfg).values()) == {"ai: " + name for name in BARE}
+
+
 def test_list_placement_follows_the_default_order(git_repo, env):
     """Workflow T§4.1: a created list goes right after the nearest preceding list of the default order (halfway to
     the next open list, or +65536 when last), or right before the nearest following one; existing lists stay."""
@@ -179,12 +276,13 @@ def test_list_placement_follows_the_default_order(git_repo, env):
     lists = {lst["name"]: lst for lst in open_lists(fake, board)}
     assert lists["Done"]["id"] == done["id"] and lists["Done"]["pos"] == 2048 and lists["Ideas"]["pos"] == 1024
     assert [lst["name"] for lst in open_lists(fake, board)] == [
-        "Ideas", "Analysis", "Blocked", "kankan", "Implementation", "Review", "Integration", "Done"]
-    assert lists["Analysis"]["pos"] == 1536  # before Done, halfway to Ideas
-    assert lists["Blocked"]["pos"] == (1536 + 2048) / 2  # after Analysis, halfway to Done
+        "Ideas", "kk: Analysis", "kk: Blocked", "kk: kankan", "kk: Implementation", "kk: Review", "kk: Integration",
+        "Done"]  # the adopted list keeps its name
+    assert lists["kk: Analysis"]["pos"] == 1536  # before Done, halfway to Ideas
+    assert lists["kk: Blocked"]["pos"] == (1536 + 2048) / 2  # after Analysis, halfway to Done
     cfg, _, _ = run(git_repo, board, {"Normalization list": "y"})
     lists = {lst["name"]: lst for lst in open_lists(fake, board)}
-    assert lists["Normalization"]["pos"] == (1024 + 1536) / 2  # before Analysis, halfway to Ideas
+    assert lists["kk: Normalization"]["pos"] == (1024 + 1536) / 2  # before Analysis, halfway to Ideas
 
 
 def test_list_pos_rule():

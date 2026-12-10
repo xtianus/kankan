@@ -24,7 +24,7 @@ from kankan import build, gitutil
 from kankan.boardreader import LIVE
 from kankan.config import Paths, project_lock
 from kankan.errors import KankanError, Status
-from kankan import adapters, config, messages, tune
+from kankan import adapters, config, listnames, messages, tune
 
 if TYPE_CHECKING:
     from kankan.project import Project
@@ -553,7 +553,9 @@ def _repair_lists_and_labels(project: Project, fix: bool) -> List[Check]:
             project.trello.unarchive_list(fresh.lists[key])
         snap = project.board.snapshot(LIVE)
         # without a terminal, an open list of the exact name is adopted without a question
-        init.ensure_lists(fresh, project.trello, snap, init._Asker(lambda _question: "", interactive=False))
+        known = listnames.current(project.paths.repo)
+        init.ensure_lists(fresh, project.trello, snap, init._Asker(lambda _question: "", interactive=False),
+                          list_prefix=known, old_list_prefix=known)
         init.ensure_labels(fresh, project.trello, project.board.snapshot(LIVE))
         config.save_config(project.paths, fresh)
         project.cfg = fresh

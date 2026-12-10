@@ -267,14 +267,14 @@ def test_ctx_open_with_config_has_trello(vproject):
     ctx = ctx_of(vproject)
     assert ctx.reason is None and ctx.trello is not None and ctx.version == 2 and ctx.usable
     assert ctx.refs.integration_branch == "kankan-agents" and ctx.cfg.user_branch == "main"
-    assert [name for _, name in ctx.cfg.kept_lists] == ["Normalization", "Analysis", "Blocked", "kankan",
-                                                         "Implementation", "Review", "Integration", "Done"]
+    assert [name for _, name in ctx.cfg.kept_lists] == ["kk: " + name for name in (
+        "Normalization", "Analysis", "Blocked", "kankan", "Implementation", "Review", "Integration", "Done")]
     assert ctx.cfg.seat_lists == ()
 
 
 def test_ctx_open_lists_without_normalization(git_repo, fake_trello, monkeypatch):
     project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False)
-    assert "Normalization" not in [name for _, name in ctx_of(project).cfg.kept_lists]
+    assert "kk: Normalization" not in [name for _, name in ctx_of(project).cfg.kept_lists]
 
 
 def test_ctx_open_worktree_root_from_tune(git_repo, fake_trello, monkeypatch, tmp_path):

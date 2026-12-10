@@ -50,14 +50,14 @@ def test_table_has_the_sections_in_order_and_one_workflow_key_per_fixed_item():
     for setting in tune.SETTINGS:
         if setting.section not in sections:
             sections.append(setting.section)
-    assert sections == ["Workflow", "Tests", "Documents", "Integration", "Agents", "Login", "Board polling", "Alerts",
-                        "Attachments"]
+    assert sections == ["Workflow", "Tests", "Documents", "Board", "Integration", "Agents", "Login", "Board polling",
+                        "Alerts", "Attachments"]
     keys = [setting.key for setting in tune.SETTINGS]
     assert len(keys) == len(set(keys))
     workflow = [s for s in tune.SETTINGS if s.section == "Workflow"]
     assert [s.key for s in workflow] == ["workflow." + item.replace(" ", "-") for item in checklists.WORKFLOW_ITEMS]
     assert all(s.default == "no" and not s.local for s in workflow)
-    assert len(keys) == 13 + 28  # the 13 workflow defaults and the 28 other rows of the table
+    assert len(keys) == 13 + 29  # the 13 workflow defaults and the 29 other rows of the table
 
 
 def test_table_defaults_and_local_markers_are_those_of_the_specification():
@@ -70,7 +70,7 @@ def test_table_defaults_and_local_markers_are_those_of_the_specification():
                 "teamreview_timeout_minutes": "15", "login_poll_minutes": "2", "login_attempt_minutes": "15",
                 "login_probe_seconds": "20", "poll_seconds": "60", "wait_poll_seconds": "20",
                 "settings_poll_seconds": "20", "trello_timeout": "5.0", "alert_min_interval_minutes": "5",
-                "attachment_max_bytes": "26214400"}
+                "attachment_max_bytes": "26214400", "list_prefix": "kk:"}
     assert {key: table[key].default for key in expected} == expected
     assert table["doc_globs"].default == "*.md, *.txt, *.doc, *.docx, *.pdf, docs/**, aispecs/**, aiplans/**, aiknowledge/**"
     local = {s.key for s in tune.SETTINGS if s.local}
@@ -90,6 +90,7 @@ def test_defaults_resolve_to_typed_values_without_files(tmp_path):
                                          "aiplans/**", "aiknowledge/**"]
     assert settings.get("push_main") is False and settings.get("trello_timeout") == 5.0
     assert settings.get("idle_exit_minutes") is None and settings.get("session_prefix") == "kk-"
+    assert settings.get("list_prefix") == "kk:"
     assert settings.get("worktree_root") == "~/coding/.kankan" and settings.get("project_name") == ""
     assert settings.workflow_default("skip review phase") is False
     assert settings.workflow_default("only use claude for analysis") is False
@@ -153,6 +154,14 @@ def test_invalid_value_takes_default_and_is_reported(main):
         assert fragment in text, fragment
     assert "ready_settle_seconds" not in text and "alert_min_interval_minutes" not in text
     assert text.count("\n") + 1 == 13  # one problem each
+
+
+def test_list_prefix_is_stripped(main):
+    """Whatever spaces surround the prefix, kankan reads it without them (it adds the one space itself)."""
+    for raw, value in (("kk:", "kk:"), ("kk: ", "kk:"), ("  ai:   ", "ai:"), ("", "")):
+        put(main, COMMITTED, f"list_prefix = {raw}\n")
+        settings = tune.Settings.load(main)
+        assert settings.get("list_prefix") == value and settings.problems() == []
 
 
 @pytest.mark.parametrize("key, good, bad", [
@@ -236,9 +245,9 @@ def test_maintain_creates_a_complete_commented_out_file(main):
     path = main / "kankan.tune" / COMMITTED
     added = tune.maintain_file(path, local=False)
     text = path.read_text()
-    assert sections_of(text) == [f"# === {name} ===" for name in ["Workflow", "Tests", "Documents", "Integration",
-                                                                "Agents", "Login", "Board polling", "Alerts",
-                                                                "Attachments"]]
+    assert sections_of(text) == [f"# === {name} ===" for name in [
+        "Workflow", "Tests", "Documents", "Board", "Integration", "Agents", "Login", "Board polling", "Alerts",
+        "Attachments"]]
     assert text.endswith("\n") and "\r" not in text
     for setting in tune.SETTINGS:
         default_line = f"#{setting.key}={setting.default}"

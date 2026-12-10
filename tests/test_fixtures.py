@@ -39,11 +39,11 @@ def test_bind_project_board_layout(git_repo, fake_trello, monkeypatch, normaliza
     expected = ["Analysis", "Blocked", "kankan", "Implementation", "Review", "Integration", "Done"]
     if normalization:
         expected.insert(0, "Normalization")
-    assert board_lists(fake_trello, cfg.board_id) == expected
+    assert board_lists(fake_trello, cfg.board_id) == ["kk: " + name for name in expected]
     assert cfg.normalization is normalization
     assert set(cfg.lists) == set(LIST_KEYS) - ({"normalization"} if not normalization else set())
     assert {key: fake_trello.state["lists"][ident]["name"] for key, ident in cfg.lists.items()} == \
-        {key: LIST_NAMES[key] for key in cfg.lists}
+        {key: "kk: " + LIST_NAMES[key] for key in cfg.lists}
     # workflow technical §4.2 and operations technical §2.1 step 4: the four labels and their colours
     labels = {key: fake_trello.state["labels"][ident] for key, ident in cfg.labels.items()}
     assert {key: (label["name"], label["color"]) for key, label in labels.items()} == {

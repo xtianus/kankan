@@ -107,7 +107,9 @@ def test_migrate_full(v1, fake_trello, capsys):
     assert cfg.lists["review"] == adoption["id"]
     assert (cfg.lists["done"], cfg.lists["blocked"], cfg.lists["kankan"]) == (old.done, old.blocked, old.settings_list)
     active = sorted((l for l in fake.state["lists"].values() if not l["closed"]), key=lambda l: l["pos"])
-    assert [l["name"] for l in active] == [before["name"], *LIST_NAMES.values(), ideas["name"]]
+    assert [l["name"] for l in active] == [before["name"], *("kk: " + name for name in LIST_NAMES.values()),
+                                           ideas["name"]]
+    assert tune.file_value(paths.repo / "kankan.tune" / "config.properties", "list_prefix") == "kk:"
     assert [lst["pos"] for lst in (before, ideas)] == positions
     assert fake.state["cards"][idea["id"]]["idList"] == ideas["id"]
     assert ordered_cards(fake, cfg.lists["review"])[0] == existing["id"]
@@ -155,6 +157,18 @@ def test_migrate_full(v1, fake_trello, capsys):
         "PUT", f"/1/boards/{old.board_id}")
     assert invoke("migrate") == 0
     assert "nothing to migrate" in capsys.readouterr().out
+
+
+def test_migrate_carries_a_v1_list_prefix_over(v1, fake_trello, capsys):
+    """The version-1 `list_prefix` names the phase lists, without its trailing space, and is saved for `init`."""
+    paths = v1.project.paths
+    set_old_config(v1, list_prefix="ai: ")
+    assert invoke("migrate", "--json") == 0
+    capsys.readouterr()
+    cfg = load_config(paths)
+    names = {key: fake_trello.state["lists"][ident]["name"] for key, ident in cfg.lists.items()}
+    assert names == {key: "ai: " + LIST_NAMES[key] for key in cfg.lists}
+    assert tune.file_value(paths.repo / "kankan.tune" / "config.properties", "list_prefix") == "ai:"
 
 
 @pytest.mark.parametrize("point, occurrence",

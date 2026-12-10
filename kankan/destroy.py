@@ -29,7 +29,7 @@ from kankan.refstore import (CARD_PREFIX, DISPATCHER_REF, INSTANCE_PREFIX, INTEG
                              validate_seat)
 from kankan.tmux import Tmux
 from kankan.trello import TrelloClient
-from kankan import agents_up, config, init, instances, messages, teamreview, tmux_names, tune
+from kankan import agents_up, config, init, instances, listnames, messages, teamreview, tmux_names, tune
 from kankan.instancestate import INSTANCES_DIR
 from kankan.labels import resume_time
 from kankan.worktrees import worktree_list
@@ -75,8 +75,8 @@ class Binding:
     trello_timeout: float
 
 
-def _binding_v2(cfg: config.Config, timeout: float) -> Binding:
-    kept = tuple((cfg.lists[key], config.LIST_NAMES[key]) for key in config.LIST_KEYS if key in cfg.lists)
+def _binding_v2(cfg: config.Config, timeout: float, list_prefix: str) -> Binding:
+    kept = tuple((cfg.lists[key], listnames.title(key, list_prefix)) for key in config.LIST_KEYS if key in cfg.lists)
     return Binding(version=2, board_id=cfg.board_id, board_short=cfg.board_short, registry_id=cfg.registry_id,
                    integration_branch=cfg.integration_branch or None, user_branch=cfg.user_branch or None,
                    kept_lists=kept, seat_lists=(), seats=(), credentials_path=cfg.credentials_path,
@@ -202,14 +202,16 @@ class Ctx:
         if version == 2:
             try:
                 paths = config.discover(Path(cwd))  # the project name and worktree root of kankan.tune
-                timeout = float(tune.Settings.load(paths.repo).get("trello_timeout"))
+                settings = tune.Settings.load(paths.repo)
+                timeout = float(settings.get("trello_timeout"))
+                list_prefix: str = settings.get("list_prefix")
             except KankanError as err:
                 open_error = KankanError(Status.NEEDS_ACTION, messages.DESTROY_SETTINGS_INVALID.format(
                     error=err.message))
-                timeout = 5.0
+                timeout, list_prefix = 5.0, tune.BY_KEY["list_prefix"].default
             if raw is not None and schema == config.SCHEMA:
                 try:
-                    binding = _binding_v2(config.load_config(paths), timeout)
+                    binding = _binding_v2(config.load_config(paths), timeout, list_prefix)
                 except KankanError as err:
                     reason = err.message
             elif raw is not None:
@@ -1755,7 +1757,9 @@ def _new_report(ctx: Ctx, board: Optional[BoardPlan], reason: Optional[str], loc
         for list_id, name in board.kept_lists:
             kept_lists.append({"id": list_id, "name": name})
             default = defaults.get(list_id)
-            if default is not None and name != default:
+            # the bare name of a list set up before the list prefix is adopted as it is, like the prefixed default
+            bare = name in config.LIST_NAMES.values() and default is not None and default.endswith(" " + name)
+            if default is not None and name != default and not bare:
                 kept.append(messages.DESTROY_REPORT_KEPT_LIST_RENAMED.format(name=_show(name), default=default))
             else:
                 kept.append(messages.DESTROY_REPORT_KEPT_LIST.format(name=_show(name)))

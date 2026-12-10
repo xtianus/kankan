@@ -55,7 +55,7 @@ def bind_project(repo, fake, monkeypatch=None, normalization=True, **settings) -
         raise ValueError(f"unknown settings {unknown}")
     board = fake.add_board("test")
     keys = [key for key in LIST_KEYS if normalization or key != "normalization"]
-    lists = {key: fake.add_list(board["id"], LIST_NAMES[key])["id"] for key in keys}
+    lists = {key: fake.add_list(board["id"], "kk: " + LIST_NAMES[key])["id"] for key in keys}
     labels = {key: fake.add_label(board["id"], LABEL_NAMES[key], LABEL_COLORS[key])["id"] for key in LABEL_KEYS}
     board["kankan"] = {"lists": lists, "labels": labels}
     registry = secrets.token_hex(16)
