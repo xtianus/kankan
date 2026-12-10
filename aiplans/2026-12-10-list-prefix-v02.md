@@ -186,3 +186,4 @@ Decisions taken while carrying out the plan:
 - `destroy` does not report a kept list as renamed when it has its bare name (a board set up before the prefix): the next `init` adopts it as it is (`test_bare_list_names_are_not_reported_renamed`).
 - The live run's `blocking_cards` (`tests/live/e2e_support.py`) finds workflow lists by their bare or `kk: ` names.
 - Known effect on boards set up before the prefix: their lists stay bare, and answering `kk:` renames nothing, because the old prefix is already `kk:` (the default) and no list matches it. To prefix them, answer `-` once and then `kk:`, or rename them by hand.
+- The v0.2 specification was updated afterwards (workflow F§4.1 and T§4.1, ops F§2.1, §2.5, §3, §7, §10 test 25, ops T§2.1, §2.3, §2.5, §3, §4, §7), so the "known spec drift" above is resolved.

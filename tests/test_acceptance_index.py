@@ -443,6 +443,18 @@ ACCEPTANCE = {
             "destroy:destroy_card_moved_out_survives_and_user_hooks_and_labels_stay",
         ),
         24: ("destroy:destroy_without_a_terminal_needs_every_phrase_and_hides_arguments",),
+        25: (
+            "init:init_asks_list_prefix_with_default",
+            "init:init_prefix_answer_spacing_is_normalised",
+            "init:init_prefix_change_renames_matching_lists",
+            "init:init_prefix_none_and_back",
+            "init:init_prefix_change_resumes_after_a_failed_rename",
+            "init:init_prefix_change_adopts_old_titles",
+            "doctor:doctor_leaves_list_names_alone",
+            "doctor:doctor_recreates_a_deleted_list_and_label_with_new_ids_in_the_config",
+            "migrate:migrate_carries_a_v1_list_prefix_over",
+            "destroy_run:bare_list_names_are_not_reported_renamed",
+        ),
     },
 }
 
