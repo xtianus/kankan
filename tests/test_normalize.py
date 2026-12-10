@@ -88,6 +88,44 @@ def test_normalization_steps_and_stays(project, fake):
     assert Record.from_blob(project.refs.read(card_ref(raw["id"])).meta).normalization_stay == 2
 
 
+def test_normalized_card_moved_to_implementation_by_hand_is_any_card_there(project, fake):
+    """Workflow F§5.1 "Leaving", F§15 test 38: a normalized card the user drags to `Implementation` loses `✅ `,
+    stays there and follows that list's rules: it waits while `HOLD` is on and is taken once the user removes it."""
+    raw = fake.add_card(project.cfg.lists["normalization"], "Task")
+    run(project)
+    assert card_of(fake, raw["id"])["name"] == NORMALIZED + "Task"
+    fake.user_move(raw["id"], project.cfg.lists["impl"])
+    report = run(project)
+    card = card_of(fake, raw["id"])
+    assert card["name"] == "Task" and card["idList"] == project.cfg.lists["impl"]
+    assert raw["id"] not in {assignment.card for assignment in report.assignments}
+    fake.user_label(raw["id"], project.cfg.labels["hold"], add=False)
+    report = run(project)
+    assert raw["id"] in {assignment.card for assignment in report.assignments}
+    assert card_of(fake, raw["id"])["idList"] == project.cfg.lists["impl"]
+
+
+def test_complete_card_gets_only_the_prefix_and_the_comment(project, fake):
+    """Workflow F§5.1, F§15 test 35: a card that already carries `HOLD`, `Workflow` and every required item gets only
+    the `✅ ` prefix and the comment; nothing is added to it and the items the user ticked stay ticked."""
+    raw = fake.add_card(project.cfg.lists["normalization"], "Ready")
+    fake.user_label(raw["id"], project.cfg.labels["hold"])
+    run(project)  # a first card shows the complete item list offered here
+    wanted = items(fake, raw["id"], checklists.WORKFLOW)
+    other = fake.add_card(project.cfg.lists["normalization"], "Prepared by hand")
+    fake.user_label(other["id"], project.cfg.labels["hold"])
+    checklists.ensure_items(project.board, project.trello.card(other["id"]), checklists.WORKFLOW,
+                            [(name, name == "skip review phase") for name in wanted])
+    before = len(fake.requests)
+    run(project)
+    written = [(method, path) for method, path in fake.requests[before:] if method in ("POST", "PUT", "DELETE")]
+    assert not [path for _, path in written if "checkItems" in path or "checklists" in path or "idLabels" in path]
+    assert card_of(fake, other["id"])["name"] == NORMALIZED + "Prepared by hand"
+    assert len([c for c in fake.card_comments(other["id"]) if "this card is normalized" in c]) == 1
+    assert {name for name, ticked in items(fake, other["id"], checklists.WORKFLOW).items() if ticked} \
+        == {"skip review phase"}
+
+
 def test_hold_removed_before_normalization_is_added_again(project, fake):
     raw = fake.add_card(project.cfg.lists["normalization"], "Task")
     fake.user_label(raw["id"], project.cfg.labels["hold"], add=False)
@@ -171,11 +209,13 @@ def test_card_created_in_analysis_has_no_workflow_checklist(project, fake):
     """WF§15 test 37: a card created in `Analysis` is not normalized, whatever the defaults."""
     write_settings(project.paths.repo, {"workflow.skip-analysis-phase": True})
     raw = fake.add_card(project.cfg.lists["analysis"], "Task")
-    run(project)
+    report = run(project)
     card = card_of(fake, raw["id"])
     assert items(fake, raw["id"], checklists.WORKFLOW) == {}
     assert project.cfg.labels["hold"] not in card["idLabels"]
     assert card["idList"] == project.cfg.lists["analysis"]
+    # `skip analysis phase` acts only when a card leaves `Normalization`: this one is given to an analyst
+    assert raw["id"] in {assignment.card for assignment in report.assignments}
 
 
 def test_normalization_off_or_list_archived_pauses(project, fake):

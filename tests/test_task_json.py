@@ -111,6 +111,19 @@ def test_task_policy_docs_only_and_skips(project, fake, agents):
         in data["checklist"]
 
 
+def test_integration_task_without_own_commits_says_to_block(project, fake, agents):
+    """Workflow F§6.7: a card that reaches `Integration` with no commit beyond its integration branch (moved there by
+    the user) is blocked by the integrator: its task's instructions say so; once the branch has a commit, they are the
+    usual integration steps."""
+    from kankan import messages
+
+    card = fake.add_card(project.cfg.lists["integration"], "Moved here by hand")
+    agent = agents.activate(card, "integration")
+    assert agent.ok("task")["instructions"] == messages.INSTRUCTIONS_NO_COMMIT.format(base="kankan-agents")
+    agent.commit("src/code.py", "print(1)")
+    assert agent.ok("task")["instructions"] == messages.TASK_INSTRUCTIONS["integration"]
+
+
 def _merge(repo, branch, subject, trailers, files):
     """A first-parent merge of a side commit changing ``files`` into ``branch``, with ``trailers``."""
     tip = gitutil.out(repo, ["rev-parse", f"refs/heads/{branch}"])
@@ -159,6 +172,28 @@ def test_task_integration_context(project, fake, agents):
     plain = agents.activate(other, "impl", name="impl-codex-1", agent_type=CODEX)
     data = plain.ok("task")
     assert data["integration_context"] is None and data["integration_branch"] == "kankan-agents"
+
+
+def test_reopened_branch_gives_an_empty_context(project, fake, agents):
+    """Workflow F§9.8.6, F§15 test 31: once the work of `26-cms` is in the default integration branch, a new labelled
+    card reopens it ("Reopen 26-cms") and its agents get a context with no card and no file: it starts again from the
+    new base."""
+    repo = project.paths.repo
+    base = gitutil.out(repo, ["rev-parse", "kankan-agents"])
+    assert ibranches.create(project.refs, "26-cms", base, [])
+    done = _merge(repo, "26-cms", "Card A", {"Kankan-Card": "AAAAaaaa"}, {"src/a.py": "a"})
+    tree = gitutil.out(repo, ["rev-parse", f"{done}^{{tree}}"])
+    into_default = gitutil.out(repo, ["commit-tree", tree, "-p", base, "-p", done, "-m", "Merge 26-cms"])
+    gitutil.out(repo, ["update-ref", "refs/heads/kankan-agents", into_default, base])
+    card = fake.add_card(project.cfg.lists["impl"], "New work on the branch")
+    fake.user_label(card["id"], fake.add_label(project.cfg.board_id, "integration:26-cms", "green")["id"])
+    agent = agents.activate(card, "impl")
+    tip = gitutil.out(repo, ["rev-parse", "refs/heads/26-cms"])
+    assert gitutil.out(repo, ["log", "-1", "--format=%s", tip]) == "Reopen 26-cms"
+    assert gitutil.out(repo, ["rev-parse", f"{tip}^1"]) == done
+    context = agent.ok("task")["integration_context"]
+    assert context["branch"] == "26-cms" and context["base"] == into_default
+    assert context["cards"] == [] and context["files"] == []
 
 
 def test_task_lists_review_reports(project, fake, agents):

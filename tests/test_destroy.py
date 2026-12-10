@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-from kankan import gitutil
 from kankan.config import registry_block
 from kankan.errors import KankanError, Status
 from kankan import cli, destroy, messages, teamreview, tune
@@ -221,23 +220,6 @@ def test_destroy_work_at_risk_prints_commands_and_needs_the_discard_phrase(full_
     assert f"complete it: kankan up (the launcher of {IMPL}" in text and "kankan agent" not in text
     report = run(full.repo, Script("discard uncommitted work", board_phrase()))
     assert report["state_removed"] and not full.impl_wt.exists() and not blocked.exists()
-
-
-def test_destroy_missing_worktree_with_staged_file_needs_the_phrase(full_project):
-    """F§10 test 21: a worktree whose directory was deleted but whose index holds a staged file."""
-    full = full_project
-    (full.impl_wt / "staged.txt").write_text("x")
-    git(full.impl_wt, "add", "staged.txt")
-    gitutil.run(full.repo, ["worktree", "list"])
-    import shutil
-    shutil.rmtree(full.impl_wt)
-    said = []
-    assert run(full.repo, Script(None), said=said) == {"cancelled": True}
-    text = "\n".join(said)
-    assert "staged.txt" in text and str(full.impl_wt) in text
-    with pytest.raises(KankanError) as caught:
-        run(full.repo, confirm=[board_phrase()])
-    assert caught.value.status == Status.USAGE_ERROR  # the discard phrase is needed too
 
 
 def test_destroy_ignored_files_alone_ask_nothing(full_project):

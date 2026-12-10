@@ -123,6 +123,8 @@ def test_missing_clean_checkout_not_at_risk(full_project):
 
 
 def test_missing_checkout_with_staged_file_at_risk(full_project):
+    """Operations F§10 test 21: a worktree whose directory was deleted but whose index holds a staged file is at
+    risk: the plan names the file, the worktree and its index; the board phrase alone is refused."""
     full = full_project
     (full.impl_wt / "staged.txt").write_text("work")
     git(full.impl_wt, "add", "staged.txt")
@@ -135,7 +137,7 @@ def test_missing_checkout_with_staged_file_at_risk(full_project):
     said = []
     assert run(full.repo, Script(None), said=said) == {"cancelled": True}
     text = "\n".join(said)
-    assert "staged.txt" in text and str(admin / "index") in text
+    assert "staged.txt" in text and str(admin / "index") in text and str(full.impl_wt) in text
     with pytest.raises(KankanError) as caught:
         run(full.repo, confirm=[board_phrase()])
     assert caught.value.status == Status.USAGE_ERROR and admin.is_dir()

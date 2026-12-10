@@ -7,7 +7,7 @@ from kankan import build, gitutil
 from kankan.errors import KankanError, Status
 from kankan import activation, agentcmds, blocks, checklists, instances, instancestate, worktrees
 from tests.agent_helpers import CODEX, Agents, configure, record_of, write_record
-from tests.helpers import bind_project, comments_with
+from tests.helpers import bind_project, comments_with, write_settings
 
 STAGES = ("analysis", "impl", "review", "integration")
 
@@ -506,6 +506,23 @@ def test_implementation_done_destinations(project, fake, agents):
     third.commit("src/c.py", "c")
     assert third.ok("done", "--skip-review")["stage"] == "integration"
     assert item_state(project, request["id"], checklists.WORKFLOW, "skip review phase") == "complete"
+
+
+def test_workflow_default_skips_review_for_a_card_without_workflow(project, fake, agents):
+    """Workflow F§4.3 "Defaults", F§15 test 37: with `skip review phase` set to yes in the workflow defaults, a card
+    without the `Workflow` checklist goes from `Implementation` to `Integration`; its own unticked item wins."""
+    write_settings(project.paths.repo, {"workflow.skip-review-phase": True})
+    card = card_in(project, fake, "impl", "No checklist")
+    agent = agents.activate(card, "impl")
+    agent.commit("src/a.py", "a")
+    assert agent.ok("done")["stage"] == "integration"
+    assert fake.card_list(card["id"]) == project.cfg.lists["integration"]
+    own = card_in(project, fake, "impl", "Unticked by the user")
+    checklists.ensure_items(project.board, project.trello.card(own["id"]), checklists.WORKFLOW,
+                            [("skip review phase", False)])
+    second = agents.activate(own, "impl", name="impl-codex-1", agent_type=CODEX)
+    second.commit("src/b.py", "b")
+    assert second.ok("done")["stage"] == "review"
 
 
 def test_review_changes_header_and_third_report_to_integration(project, fake, agents, tmp_path):

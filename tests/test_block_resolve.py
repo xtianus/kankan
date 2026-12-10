@@ -146,6 +146,11 @@ def test_block_with_merge_creates_blocked_worktree_and_resolve_done(project, fak
     assert fake.card_list(card["id"]) == project.cfg.lists["integration"]
     assert bottom_of(fake, project.cfg.lists["integration"]) == card["id"]
     assert len(comments_with(fake, card["id"], "was finished with `kankan resolve`")) == 1
+    # the next integrator syncs without conflicts: the resolution is on the card branch
+    nxt = agents.activate(fake.state["cards"][card["id"]], "integration", name="integration-claude-1")
+    nxt.ok("sync")
+    assert blocks.conflicts(nxt.worktree) == [] and git(nxt.worktree, "status", "--porcelain") == ""
+    assert (nxt.worktree / "shared.txt").read_text() == "merged\n"
 
 
 def bottom_of(fake, list_id):

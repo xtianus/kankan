@@ -420,7 +420,7 @@ ACCEPTANCE = {
         ),
         21: (
             "destroy:destroy_work_at_risk_prints_commands_and_needs_the_discard_phrase",
-            "destroy:destroy_missing_worktree_with_staged_file_needs_the_phrase",
+            "destroy_final:missing_checkout_with_staged_file_at_risk",
             "destroy:destroy_ignored_files_alone_ask_nothing",
         ),
         22: ("destroy:destroy_refuses_a_root_inside_the_state_directory_and_symbolic_links",),

@@ -118,6 +118,7 @@ def test_control_card_tick_handled_once_after_crash(project, fake, monkeypatch):
     title = f"Merge branch cms into {default}"
     requests = [c for c in fake.state["cards"].values() if c["name"] == title]
     assert len(requests) == 1 and _ticked(project, card_id) == [merge]
+    assert _label_names(fake, requests[0]) == []  # it integrates into the default integration branch: unlabelled
     assert controlcards.load(project.paths)["handled"] == []
     controlcards.run(project, project.board.snapshot(LIVE), actor)
     assert len([c for c in fake.state["cards"].values() if c["name"] == title]) == 1
@@ -137,6 +138,10 @@ def test_control_card_tick_handled_once_after_crash(project, fake, monkeypatch):
     refused = [text for text in fake.card_comments(card_id) if f"`{update}` was not done" in text]
     assert len(refused) == 1 and "nothing to merge" in refused[0]
     assert not [c for c in fake.state["cards"].values() if c["name"] == f"Merge branch {default} into cms"]
+
+
+def _label_names(fake, card):
+    return [fake.state["labels"][label]["name"] for label in fake.state["cards"][card["id"]].get("idLabels", [])]
 
 
 def _setup_ahead(project):
@@ -172,6 +177,7 @@ def test_control_tick_retry_found_by_op_id_after_the_source_moved(project, fake,
     from tests.agent_helpers import record_of
     record = record_of(project, requests[0]["id"])
     assert record.merge_request["op_id"] == f"ctl-{handled[0]}" and record.integration_branch == "cms"
+    assert _label_names(fake, requests[0]) == ["integration:cms"]
 
 
 @pytest.mark.parametrize("status", ["main_moved", "not_owner", "network_error"])
