@@ -68,6 +68,7 @@ def isolated_home(tmp_path, monkeypatch):
     from kankan import init
     monkeypatch.setattr(init, "SETTLE_SECONDS", 0.0)
     # Explicit offline choices; runtime never supplies implicit seeds.
+    # No test reaches the real Claude Code catalog; discovery tests opt in with stub commands.
     import json
     import sys
     overrides = home / ".config/kankan/agents.json"
@@ -76,7 +77,7 @@ def isolated_home(tmp_path, monkeypatch):
         "version_command": [sys.executable, "-c", "print('fake-v1')"],
         "model_check": [sys.executable, "-c", "import sys; sys.exit(0)", "{model}", "{effort}"],
         **({"models_from": {"command": [sys.executable, "-c", "print(chr(123)+chr(125))"], "file": str(home / 'absent-models.json')},
-            "status": {"silent_seconds": 0.1}} if agent_type == 'codex' else {}),
+            "status": {"silent_seconds": 0.1}} if agent_type == 'codex' else {"models_from": None}),
         "seed": {
         role: {"model": model, "effort": "high"} for role in ("implementation", "review")}}
         for agent_type, model in (("claude", "sonnet"), ("codex", "gpt-6.1-sol"))}))

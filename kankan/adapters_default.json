@@ -73,6 +73,12 @@
       "claude",
       "--version"
     ],
+    "models_from": {
+      "protocol": "claude-stream-json",
+      "command": ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                  "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "",
+                  "--settings", "{{\"disableAllHooks\":true}}", "--tools", "", "--disable-slash-commands"]
+    },
     "models": {
       "claude-fable-5-2": {"family": "fable", "version": "5.2", "variant": "", "display": "fable 5.2", "efforts": ["max", "xhigh", "high", "medium", "low"]},
       "claude-fable-5-1": {"family": "fable", "version": "5.1", "variant": "", "display": "fable 5.1", "efforts": ["max", "xhigh", "high", "medium", "low"]},

@@ -1,4 +1,4 @@
-# Doctor model catalog refresh (not implemented)
+# Doctor model catalog refresh
 
 This extends [operations F§4](v0.2/workflowops_spec_functional.md#4-kankan-doctor) and [agents F§3](v0.2/workflowagents_spec_functional.md#3-agent-types). The [technical specification](doctor-model-refresh_spec_technical.md) describes how it is done.
 
@@ -30,7 +30,11 @@ When the harness fails, is too slow or reports nothing usable, doctor warns and 
 
 > Could not read the model list from {harness}; using {fallback}.
 
-where `{fallback}` is "the list saved earlier", "the model file of {harness}" or "kankan's default list". A failed refresh never changes doctor's exit status, and a failure for one harness does not stop the refresh of the others or the rest of the repair.
+where `{fallback}` is "the list saved earlier", "the model file of {harness}" or "kankan's default list". When the model list cannot even be saved, or the adapter cannot be read, doctor warns instead:
+
+> Could not refresh the model list of {harness}: {error}
+
+A failed refresh never changes doctor's exit status, and a failure for one harness does not stop the refresh of the others or the rest of the repair.
 
 ## 4. Effect on the setting cards
 

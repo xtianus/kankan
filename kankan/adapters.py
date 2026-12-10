@@ -52,6 +52,10 @@ class ModelDefinition(TypedDict):
 class _CatalogSource(TypedDict, total=False):
     command: list[str]
     file: str
+    protocol: str  # how the command answers (CATALOG_PROTOCOLS); ``json`` when absent
+
+
+CATALOG_PROTOCOLS = ("json", "claude-stream-json")
 
 
 class _ModelCheckHome(TypedDict, total=False):
@@ -184,21 +188,33 @@ def _merged(overrides: list[dict[str, Any]]) -> dict[str, Any]:
     return data
 
 
-def _models_overridden(overrides: list[dict[str, Any]], harness: str) -> bool:
-    """Whether the last layer that says anything about ``harness``'s ``models`` gives a list (not a ``null``)."""
-    explicit = False
-    for override in overrides:
+def _override_layer(overrides: list[dict[str, Any]], harness: str) -> int | None:
+    """The index of the layer whose ``models`` list for ``harness`` is in force: the last layer that says anything about
+    them, when it gives a list (not a ``null``, and not a ``null`` for the whole harness)."""
+    layer: int | None = None
+    for index, override in enumerate(overrides):
         entry = override.get(harness)
         if isinstance(entry, dict) and "models" in entry:
-            explicit = entry["models"] is not None
+            layer = index if entry["models"] is not None else None
         elif harness in override and entry is None:
-            explicit = False
-    return explicit
+            layer = None
+    return layer
+
+
+def _models_overridden(overrides: list[dict[str, Any]], harness: str) -> bool:
+    return _override_layer(overrides, harness) is not None
+
+
+def models_override_source(main_checkout: Path | None, harness: str) -> Path | None:
+    """The user or project file whose model list for ``harness`` is in force, standing in for the harness's catalog
+    (doctor-model-refresh T§1); ``None`` when no file sets one."""
+    layer = _override_layer(_overrides(main_checkout), harness)
+    return None if layer is None else sources(main_checkout)[layer]
 
 
 def models_overridden(main_checkout: Path | None, harness: str) -> bool:
     """Whether a user or project file gives ``harness`` its own model list, which stands in for the harness's catalog."""
-    return _models_overridden(_overrides(main_checkout), harness)
+    return models_override_source(main_checkout, harness) is not None
 
 
 def adapter_types(main_checkout: Path | None = None) -> list[str]:
@@ -327,6 +343,8 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         _template(adapter.version_command, set())
         _template(adapter.models_from.get("command", []), set())
         _template([adapter.models_from.get("file", "")], {"CODEX_HOME", "HOME"})
+        if adapter.models_from.get("protocol", "json") not in CATALOG_PROTOCOLS:
+            raise ValueError(f"models_from protocol must be one of {', '.join(CATALOG_PROTOCOLS)}")
         if adapter.model_check_home:
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", adapter.model_check_home["env"]):
                 raise ValueError("invalid model_check_home variable")

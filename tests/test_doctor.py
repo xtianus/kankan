@@ -448,3 +448,152 @@ def test_doctor_restores_lists_without_normalization(git_repo, fake_trello, monk
     assert fake_trello.state["lists"][review]["closed"] is False
     names = [lst["name"] for lst in fake_trello.state["lists"].values() if lst["idBoard"] == project.cfg.board_id]
     assert "Normalization" not in names
+
+
+# ---------------------------------------------------------------------- model catalog refresh (doctor-model-refresh)
+
+def stub_catalog(tmp_path, isolated_home, harness, *slugs, fail=False):
+    """Point ``harness``'s catalog command at a script that records each run and lists ``slugs`` (or fails)."""
+    import sys
+    marker = tmp_path / f"{harness}-catalog-runs"
+    script = tmp_path / f"{harness}-catalog.py"
+    listing = {"models": [{"slug": slug, "visibility": "list", "priority": n, "supported_reasoning_levels": ["low", "high"]}
+                          for n, slug in enumerate(slugs)]}
+    script.write_text(f"import json, pathlib, sys\np = pathlib.Path({str(marker)!r})\np.write_text(p.read_text() + 'x' "
+                      f"if p.exists() else 'x')\nsys.exit(1) if {fail} else print(json.dumps({listing!r}))\n")
+    path = isolated_home / ".config/kankan/agents.json"
+    user = json.loads(path.read_text())
+    user[harness]["models_from"] = {"command": [sys.executable, str(script)]}
+    path.write_text(json.dumps(user))
+    return marker
+
+
+def age_cards(fake):
+    stamp = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
+    for raw in fake.state["cards"].values():
+        raw["dateLastActivity"] = stamp
+
+
+def checklist_items(fake, card_id, name):
+    [checklist] = [c for c in fake.state["checklists"].values() if c["idCard"] == card_id and c["name"] == name]
+    return {item["name"]: item["state"] == "complete" for item in checklist["checkItems"]}
+
+
+def tick_only(fake, card_id, name, type_name):
+    [checklist] = [c for c in fake.state["checklists"].values() if c["idCard"] == card_id and c["name"] == name]
+    for item in checklist["checkItems"]:
+        if (item["state"] == "complete") != (item["name"] == type_name):
+            fake.user_tick_check_item(card_id, item["id"], item["name"] == type_name)
+
+
+def test_doctor_refresh_updates_the_setting_cards_in_the_same_run(project, fake_trello, tmp_path, isolated_home):
+    [review] = board_cards(fake_trello, project, "Review Agents")
+    tick_only(fake_trello, review["id"], "codex", "codex-gpt6astra-high")
+    age_cards(fake_trello)
+    boardsettings.refresh(project)  # in force: gpt 6 astra; the seed is gpt 6.1 sol
+    stub_catalog(tmp_path, isolated_home, "codex", "gpt-6.1-sol", "gpt-9-sol")
+    checks = doctor.run(project.paths.repo, fix=True, online=True)
+    assert [(c.status, c.detail) for c in by_name(checks, "catalog:codex")] == [
+        (doctor.OK, messages.DOCTOR_CATALOG_REFRESHED.format(harness="codex"))]
+    assert {"name": "catalog:codex", "status": doctor.OK} .items() <= doctor.checks_data(by_name(checks, "catalog:codex"))[0].items()
+    items = checklist_items(fake_trello, review["id"], "codex")
+    assert "codex-gpt9sol-high" in items and not [name for name in items if name.startswith("codex-gpt6astra")]
+    assert [name for name, on in items.items() if on] == ["codex-gpt61sol-high"]  # the seed, re-ticked
+    assert not [check for check in checks if check.status == doctor.MANUAL]
+
+
+def test_doctor_refresh_withdrawing_the_value_and_the_seed_leaves_the_choice_to_the_user(project, fake_trello, tmp_path,
+                                                                                         isolated_home):
+    [review] = board_cards(fake_trello, project, "Review Agents")
+    stub_catalog(tmp_path, isolated_home, "codex", "gpt-9-sol")
+    doctor.run(project.paths.repo, fix=True, online=True)
+    items = checklist_items(fake_trello, review["id"], "codex")
+    assert set(items) == {"codex-gpt9sol-high", "codex-gpt9sol-low"} and not any(items.values())
+
+
+@pytest.mark.parametrize("fix, online", [(False, True), (True, False), (False, False)])
+def test_doctor_refreshes_only_when_repairing_online(project, fake_trello, tmp_path, isolated_home, fix, online):
+    marker = stub_catalog(tmp_path, isolated_home, "codex", "gpt-9-sol")
+    checks = doctor.run(project.paths.repo, fix=fix, online=online)
+    assert not marker.exists() and not by_name(checks, "catalog:codex")
+
+
+def test_doctor_does_not_refresh_for_an_unconfirmed_binding(project, fake_trello, tmp_path, isolated_home):
+    marker = stub_catalog(tmp_path, isolated_home, "codex", "gpt-9-sol")
+    fake_trello.state["boards"][project.cfg.board_id]["desc"] = ""
+    checks = doctor.run(project.paths.repo, fix=True, online=True)
+    assert not marker.exists() and not by_name(checks, "catalog:codex")
+    assert [c for c in checks if c.status == doctor.MANUAL]
+
+
+def test_a_failed_refresh_warns_and_the_rest_of_the_repair_runs(project, fake_trello, tmp_path, isolated_home, monkeypatch):
+    from kankan import model_catalog
+    stub_catalog(tmp_path, isolated_home, "codex", fail=True)
+    analysis = project.cfg.lists["analysis"]
+    fake_trello.state["lists"][analysis]["closed"] = True
+    checks = doctor.run(project.paths.repo, fix=True, online=True)
+    fallback = messages.DOCTOR_CATALOG_FALLBACK.format(harness="codex", fallback=messages.DOCTOR_CATALOG_FROM_DEFAULTS)
+    assert [(c.status, c.detail) for c in by_name(checks, "catalog:codex")] == [(doctor.WARN, fallback)]
+    assert fake_trello.state["lists"][analysis]["closed"] is False
+    assert not [check for check in checks if check.status == doctor.MANUAL]
+    # a cache that cannot be written: a warning for that harness, the others still refreshed
+    stub_catalog(tmp_path, isolated_home, "codex", "gpt-9-sol")
+    import sys
+    from pathlib import Path
+    fixture = Path(__file__).parent / "fixtures" / "models" / "claude-2.1.341-init.jsonl"
+    user = json.loads((isolated_home / ".config/kankan/agents.json").read_text())
+    user["claude"]["models_from"] = {"protocol": "claude-stream-json",
+                                     "command": [sys.executable, "-c", f"print(open({str(fixture)!r}).read(), end='')"]}
+    (isolated_home / ".config/kankan/agents.json").write_text(json.dumps(user))
+    real = model_catalog._save
+
+    def save(harness, entry):
+        if harness == "codex":
+            raise OSError("disk full")
+        return real(harness, entry)
+    monkeypatch.setattr(model_catalog, "_save", save)
+    checks = doctor.run(project.paths.repo, fix=True, online=True)
+    [codex] = by_name(checks, "catalog:codex")
+    assert codex.status == doctor.WARN and "disk full" in codex.detail
+    assert statuses(checks, "catalog:claude") == [doctor.OK]
+    assert not [check for check in checks if check.status == doctor.MANUAL]
+
+
+def test_a_harness_offered_only_on_team_review_is_refreshed(project, fake_trello, tmp_path, isolated_home):
+    cfg = json.loads(json.dumps(AGENTS))
+    cfg["phases"] = {"analysis": [{"type": OPUS, "max": 1}], "impl": [{"type": OPUS, "max": 1}],
+                     "review": [{"type": OPUS, "max": 1}], "integration": [{"type": OPUS, "max": 1}]}
+    project.cfg.agents = cfg
+    save_config(project.paths, project.cfg)
+    stub_catalog(tmp_path, isolated_home, "codex", "gpt-9-sol")
+    checks = doctor.run(project.paths.repo, fix=True, online=True)
+    assert statuses(checks, "catalog:codex") == [doctor.OK]
+    [team] = board_cards(fake_trello, project, "Team Review Agents")
+    assert "codex-gpt9sol-high" in checklist_items(fake_trello, team["id"], "codex")
+
+
+@pytest.mark.parametrize("fix, online", [(True, True), (False, True), (True, False)])
+def test_a_project_model_list_gives_one_warning_naming_its_file(project, fake_trello, tmp_path, isolated_home, fix, online):
+    from kankan import model_catalog
+    marker = stub_catalog(tmp_path, isolated_home, "codex", "gpt-9-sol")
+    agents = project.main_checkout / tune.TUNE_DIR / "agents.json"
+    agents.write_text(json.dumps({"codex": {"models": {"gpt-6.1-sol": {"family": "gpt", "version": "6.1", "variant": "sol",
+                                                                        "efforts": ["high"]}}}}))
+    checks = doctor.run(project.paths.repo, fix=fix, online=online)
+    warning = messages.DOCTOR_CATALOG_OVERRIDE.format(path=agents, harness="codex")
+    assert [(c.status, c.detail) for c in by_name(checks, "catalog:codex")] == [(doctor.WARN, warning)]
+    assert [d["detail"] for d in doctor.checks_data(checks) if d["name"] == "catalog:codex"] == [warning]
+    assert warning in doctor.report_text(checks)
+    assert not marker.exists() and not model_catalog.cache_path("codex").exists()
+    assert not [check for check in checks if check.status == doctor.MANUAL and check.name.startswith("catalog")]
+
+
+def test_a_user_model_list_warns_even_for_an_adapter_without_a_catalog(project, fake_trello, isolated_home):
+    path = isolated_home / ".config/kankan/agents.json"
+    user = json.loads(path.read_text())
+    user["claude"]["models"] = {"claude-opus-5-5": {"family": "opus", "version": "5.5", "variant": "", "efforts": ["medium"]}}
+    path.write_text(json.dumps(user))
+    checks = doctor.run(project.paths.repo, fix=False, online=False)
+    assert [c.detail for c in by_name(checks, "catalog:claude")] == [
+        messages.DOCTOR_CATALOG_OVERRIDE.format(path=path, harness="claude")]
+    assert statuses(checks, "catalog:claude") == [doctor.WARN] and not by_name(checks, "catalog:codex")

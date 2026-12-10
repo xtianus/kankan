@@ -10,19 +10,20 @@ import math
 import os
 import re
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Mapping, TypedDict, cast
+from typing import Literal, Mapping, TypedDict, cast
 
 from kankan.config import atomic_write_json, file_lock
 from kankan.errors import KankanError, Status
 from kankan import messages
-from kankan.adapters import (Adapter, ModelDefinition, compact, display, load_adapter, models_overridden, normalize_models,
+from kankan.adapters import (Adapter, ModelDefinition, compact, display, expand, load_adapter, models_overridden, normalize_models,
                                 version_key)
 
-__all__ = ["AgentType", "Catalog", "cache_path", "cached", "compact", "display", "offered_types", "parse_catalog",
-           "parse_type", "refresh", "resolve_alias"]
+__all__ = ["AgentType", "Catalog", "DoctorRefresh", "cache_path", "cached", "compact", "display", "offered_types",
+           "parse_catalog", "parse_claude_catalog", "parse_type", "refresh", "refresh_for_doctor", "resolve_alias"]
 
 # ``<harness>-<family><version digits>-<effort>`` (agents T§2.3); empty digits parse but are never a type.
 _TYPE = re.compile(r"([a-z][a-z0-9]*)-([a-z]+)(\d*)([a-z]*)-([a-z]+)")
@@ -181,39 +182,196 @@ def _shipped_models(harness: str) -> dict[str, ModelDefinition]:
     return normalize_models(shipped[harness]['models'])
 
 
+def _protocol(adapter: Adapter) -> str:
+    return adapter.models_from.get('protocol', 'json')
+
+
+def _probe_version(adapter: Adapter, timeout: float) -> str:
+    """The CLI version ``version_command`` prints, or ``''`` when it fails or there is no time for it."""
+    if timeout <= 0 or not adapter.version_command:
+        return ''
+    try:
+        proc = subprocess.run(adapter.version_command, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                              timeout=timeout)
+        return proc.stdout.strip() if proc.returncode == 0 else ''
+    except (OSError, ValueError, subprocess.TimeoutExpired):  # ValueError: undecodable output
+        return ''
+
+
+def _probe_catalog(adapter: Adapter, harness: str, timeout: float) -> dict[str, ModelDefinition] | None:
+    """The models the harness's catalog command reports, parsed by its protocol; ``None`` on any failure. Neither the
+    raw output nor the command's stderr is ever printed (they may hold account details)."""
+    if timeout <= 0:
+        return None
+    try:
+        if _protocol(adapter) == 'claude-stream-json':
+            # A fresh directory, so no project settings, memory or hooks apply; one initialization request, then EOF.
+            with tempfile.TemporaryDirectory(prefix='kankan-catalog-') as work:
+                proc = subprocess.run(expand(adapter.models_from['command']), capture_output=True, text=True, input=CLAUDE_INITIALIZE,
+                                      cwd=work, timeout=timeout)
+            return parse_claude_catalog(proc.stdout) if proc.returncode == 0 else None
+        proc = subprocess.run(expand(adapter.models_from['command']), capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                              timeout=timeout)
+        return parse_catalog(json.loads(proc.stdout)) if proc.returncode == 0 else None
+    except (OSError, ValueError, OverflowError, RecursionError, subprocess.TimeoutExpired):
+        return None
+
+
+def _read_catalog_file(adapter: Adapter) -> dict[str, ModelDefinition] | None:
+    """The models of the harness's own catalog file (Codex's ``models_cache.json``), when it has one that parses."""
+    location = adapter.models_from.get('file')
+    if not location:
+        return None
+    try:
+        path = location.format(CODEX_HOME=os.environ.get('CODEX_HOME', str(Path.home() / '.codex')), HOME=str(Path.home()))
+        return parse_catalog(json.loads(Path(path).read_text()))
+    except (OSError, ValueError, OverflowError, RecursionError):
+        return None
+
+
 def refresh(main_checkout: Path | None, harness: str, *, force: bool = False) -> Catalog:
     """Prepare the harness's catalog: its CLI's own list, else the CLI's cached file, else the shipped list, cached for the
-    CLI version. A harness without a catalog, or whose models a user or project file lists, is not discovered."""
+    CLI version. A harness without a catalog, or whose models a user or project file lists, is not discovered. Only
+    ``json`` catalogs are probed here (migration); another protocol is left to ``kankan doctor`` (doctor-model-refresh
+    T§2): its cache, else the adapter's list, without starting a process or writing the cache."""
     observed_at = time.time_ns()
     adapter = load_adapter(main_checkout, harness)
     if not adapter.models_from or models_overridden(main_checkout, harness):
         return {'version': '', 'source': 'override', 'models': adapter.models}
-    try:
-        proc = subprocess.run(adapter.version_command, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                              timeout=adapter.model_check_timeout_seconds)
-        version = proc.stdout.strip() if proc.returncode == 0 else ''
-    except (OSError, subprocess.TimeoutExpired):
-        version = ''
+    if _protocol(adapter) != 'json':
+        return cached(harness) or {'version': '', 'source': 'shipped', 'models': adapter.models}
+    version = _probe_version(adapter, adapter.model_check_timeout_seconds)
     old = cached(harness)
     if old and version and old['version'] == version and not force:
         return old
     # No project or user lock is held while running discovery.
-    models: dict[str, ModelDefinition] | None = None
-    source = 'shipped'
-    try:
-        proc = subprocess.run(adapter.models_from['command'], capture_output=True, text=True,
-                              stdin=subprocess.DEVNULL, timeout=adapter.model_check_timeout_seconds)
-        if proc.returncode == 0:
-            models, source = parse_catalog(json.loads(proc.stdout)), 'command'
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        pass
+    source = 'command'
+    models = _probe_catalog(adapter, harness, adapter.model_check_timeout_seconds)
     if models is None:
-        try:
-            location = adapter.models_from['file'].format(CODEX_HOME=os.environ.get('CODEX_HOME', str(Path.home() / '.codex')), HOME=str(Path.home()))
-            models, source = parse_catalog(json.loads(Path(location).read_text())), 'file'
-        except (OSError, ValueError):
-            models = _shipped_models(harness)
+        source, models = 'file', _read_catalog_file(adapter)
+    if models is None:
+        source, models = 'shipped', _shipped_models(harness)
     return _save(harness, {'version': version, 'source': source, 'models': models, 'observed_at': observed_at})
+
+
+# ---------------------------------------------------------------------- the refresh of kankan doctor
+
+DOCTOR_CATALOG_SECONDS = 3.0  # for all the discovery commands of one harness (doctor-model-refresh F§3)
+
+
+@dataclass(frozen=True)
+class DoctorRefresh:
+    """Where the catalog a doctor refresh left in force comes from: the harness's command, the catalog saved earlier
+    (``kankan-cache``), the harness's catalog file or the shipped list (``defaults``). Report-only values: the cache keeps
+    its own ``source`` (``command``, ``file``, ``shipped``)."""
+    source: Literal['command', 'kankan-cache', 'file', 'defaults']
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def refresh_for_doctor(main_checkout: Path, harness: str) -> DoctorRefresh | None:
+    """Refresh the harness's catalog for ``kankan doctor`` (doctor-model-refresh T§2): ask the catalog command even when
+    the CLI version is unchanged, within one deadline for the catalog and version commands, and fall back to the catalog
+    saved earlier from the harness, its catalog file, then the shipped list. ``None`` for a harness whose models a file
+    lists or that has no catalog command: nothing runs and the cache is untouched. Never call it under a lock."""
+    adapter = load_adapter(main_checkout, harness)
+    if not adapter.models_from.get('command') or models_overridden(main_checkout, harness):
+        return None
+    observed_at = time.time_ns()
+    deadline = _now() + DOCTOR_CATALOG_SECONDS
+    models = _probe_catalog(adapter, harness, deadline - _now())
+    version = _probe_version(adapter, deadline - _now())
+    if models is not None:
+        _save(harness, {'version': version, 'source': 'command', 'models': models, 'observed_at': observed_at})
+        return DoctorRefresh('command')
+    old = cached(harness)
+    if old and old['source'] in ('command', 'file'):
+        return DoctorRefresh('kankan-cache')
+    models = _read_catalog_file(adapter)
+    if models is not None:
+        _save(harness, {'version': version, 'source': 'file', 'models': models, 'observed_at': observed_at})
+        return DoctorRefresh('file')
+    _save(harness, {'version': version, 'source': 'shipped', 'models': _shipped_models(harness), 'observed_at': observed_at})
+    return DoctorRefresh('defaults')
+
+
+# ---------------------------------------------------------------------- the Claude Code catalog
+
+CLAUDE_INITIALIZE = '{"type":"control_request","request_id":"1","request":{"subtype":"initialize"}}\n'
+CLAUDE_DEFAULT_EFFORTS = ['max', 'xhigh', 'high', 'medium', 'low']
+_EFFORT_WORD = re.compile(r"[a-z]+")  # what ``normalize_models`` accepts as an effort
+# ``claude-<family>-<major>[-<minor>][-<YYYYMMDD>]``: a minor of at most two digits is never read as a date.
+_CLAUDE_ID = re.compile(r"claude-([a-z]+)-([0-9]+)(?:-([0-9]{1,2}))?(?:-([0-9]{8}))?")
+
+
+def _claude_response(stdout: str) -> list[object]:
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        message = json.loads(line)  # a malformed line raises ValueError
+        if not isinstance(message, dict) or message.get('type') != 'control_response':
+            continue
+        response = message.get('response')
+        if not isinstance(response, dict) or response.get('request_id') != '1':
+            continue
+        body = response.get('response')
+        models = body.get('models') if isinstance(body, dict) else None
+        if response.get('subtype') != 'success' or not isinstance(models, list):
+            raise ValueError('failed initialization response')
+        return models
+    raise ValueError('no initialization response')
+
+
+def _claude_efforts(item: Mapping[str, object], slug: str) -> list[str] | None:
+    """The efforts of one entry, highest first; for an entry without any, the shipped list's efforts of the same ID, else
+    the five default efforts (doctor-model-refresh T§3). ``None`` for levels that are present but unusable."""
+    levels = item.get('supportedEffortLevels')
+    if item.get('supportsEffort') is False or levels is None or levels == []:
+        shipped = _shipped_models('claude').get(slug)
+        return list(shipped['efforts']) if shipped else list(CLAUDE_DEFAULT_EFFORTS)
+    if not isinstance(levels, list) or not all(isinstance(level, str) and level.strip() for level in levels):
+        return None
+    efforts: list[str] = []
+    for level in cast(list[str], levels):
+        if level.strip().lower() not in efforts:
+            efforts.append(level.strip().lower())
+    if not all(_EFFORT_WORD.fullmatch(effort) for effort in efforts):
+        return None
+    return list(reversed(efforts))
+
+
+def parse_claude_catalog(stdout: str) -> dict[str, ModelDefinition]:
+    """The models of Claude Code's answer to the initialization request (doctor-model-refresh T§3): one per family and
+    version, keyed by its concrete ID, in the order each version first appears. Raises ValueError for a malformed or
+    failed answer and for one without any usable model."""
+    chosen: dict[tuple[str, str], tuple[tuple[int, str, int], str, list[str]]] = {}
+    for item in _claude_response(stdout):
+        if not isinstance(item, dict):
+            continue
+        value, resolved = item.get('value'), item.get('resolvedModel')
+        slug = resolved if isinstance(resolved, str) and resolved else value
+        if not isinstance(slug, str):
+            continue
+        found = _CLAUDE_ID.fullmatch(slug)
+        if found is None:
+            continue
+        efforts = _claude_efforts(item, slug)
+        if efforts is None:
+            continue
+        family, major, minor, date = found.groups()
+        version = f"{major}.{minor}" if minor else major
+        # Undated over dated, then the latest date; for one ID its own entry, then a named alias, then `default`.
+        rank = (0 if date else 1, date or '', 2 if value == slug else 0 if value == 'default' else 1)
+        key = (family, version)
+        if key not in chosen or rank > chosen[key][0]:
+            chosen[key] = (rank, slug, efforts)
+    raw: dict[str, object] = {slug: {'family': family, 'version': version, 'variant': '', 'efforts': efforts}
+                              for (family, version), (_, slug, efforts) in chosen.items()}
+    if not raw:
+        raise ValueError('no usable Claude model')
+    return normalize_models(raw)
 
 
 def _save(harness: str, entry: Catalog) -> Catalog:

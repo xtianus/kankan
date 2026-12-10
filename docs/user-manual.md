@@ -223,6 +223,7 @@ The request pins the source commit when it creates the card. Use `--remote` to t
 - Run `kankan status --verbose` to see the dispatcher, phase settings, instances, held cards, waiting reasons and branch divergence.
 - Run `kankan claims` to see the state kankan recorded for individual cards.
 - Run `kankan doctor` to check installed tools and repair missing board items and skill loaders. Use `--no-fix` for a report or `--offline` to check the machine without reading Trello.
+- When `kankan doctor` repairs a project, it first asks Codex and Claude Code which models and efforts they offer, then updates the setting cards in the same run. Each harness has three seconds to answer. When it cannot answer, doctor warns and uses the list saved by an earlier refresh, then the harness's own model file (Codex only), then kankan's default list. A Claude model reported without efforts keeps the efforts of kankan's default list, or max to low when that list does not have it. Combinations that disappear are withdrawn from the setting cards as usual.
 - Run `kankan reconcile` to compare the board with local card and merge records. Add `--fix` to repair inconsistencies it can resolve.
 - Use `tmux attach -t kk-<project>-<instance>` to see an agent's terminal with the default prefix. Detach with Ctrl-B then D. kankan postpones terminal writes while you are typing.
 - Use `kankan instance recover <instance> --kill` after checking that an instance is stuck. The dispatcher resumes its held card. If an upgrade left an instance running old kankan code, use an immediate stop and restart, or recover the affected instance.
@@ -269,7 +270,7 @@ From a script, supply each required phrase as a separate `--confirm "phrase"` ar
 
 ### 9.5 Adapters and polling
 
-kankan merges adapter settings from the installed defaults, `~/.config/kankan/agents.json`, then `kankan.tune/agents.json`. The project file can name supported models and efforts or customize terminal screen patterns. Check a saved screen with `kankan adapter check` after making changes.
+kankan merges adapter settings from the installed defaults, `~/.config/kankan/agents.json`, then `kankan.tune/agents.json`. The project file can name supported models and efforts or customize terminal screen patterns. A model list in either file replaces the whole list for that harness (the project's wins over yours), and doctor then stops asking that harness for its models and shows a warning naming the file. Check a saved screen with `kankan adapter check` after making changes.
 
 Use `poll_seconds` for new board activity, `wait_poll_seconds` for replies to a waiting agent, and `settings_poll_seconds` for phase setting cards. The defaults are listed below.
 

@@ -645,6 +645,45 @@ def _control_cards_in_phases(project: Project, fix: bool) -> List[Check]:
     return checks
 
 
+def _refresh_model_catalogs(project: Project) -> List[Check]:
+    """Refresh each harness's model catalog before the setting cards are synchronized (doctor-model-refresh T§1): outside
+    every lock, one check per refreshed harness; a failure for one harness never stops the others."""
+    from kankan import model_catalog
+    fallbacks = {"kankan-cache": messages.DOCTOR_CATALOG_FROM_CACHE, "file": messages.DOCTOR_CATALOG_FROM_FILE,
+                 "defaults": messages.DOCTOR_CATALOG_FROM_DEFAULTS}
+    checks: List[Check] = []
+    for harness in adapters.adapter_types(project.main_checkout):
+        name = f"catalog:{harness}"
+        try:
+            result = model_catalog.refresh_for_doctor(project.main_checkout, harness)
+        except KankanError as err:
+            checks.append(Check(name, WARN, messages.DOCTOR_CATALOG_ERROR.format(harness=harness, error=err.message)))
+            continue
+        except (OSError, ValueError) as err:
+            checks.append(Check(name, WARN, messages.DOCTOR_CATALOG_ERROR.format(harness=harness, error=err)))
+            continue
+        if result is None:
+            continue
+        if result.source == "command":
+            checks.append(Check(name, OK, messages.DOCTOR_CATALOG_REFRESHED.format(harness=harness)))
+        else:
+            fallback = fallbacks[result.source].format(harness=harness)
+            checks.append(Check(name, WARN, messages.DOCTOR_CATALOG_FALLBACK.format(harness=harness, fallback=fallback)))
+    return checks
+
+
+def _catalog_overrides(main_checkout: Path) -> List[Check]:
+    """One warning per harness whose model list a user or project file sets (doctor-model-refresh F§2); an invalid file
+    is left to the adapter checks."""
+    try:
+        found = [(harness, adapters.models_override_source(main_checkout, harness))
+                 for harness in adapters.adapter_types(main_checkout)]
+    except (KankanError, ValueError):
+        return []
+    return [Check(f"catalog:{harness}", WARN, messages.DOCTOR_CATALOG_OVERRIDE.format(path=path, harness=harness))
+            for harness, path in found if path is not None]
+
+
 def online_checks(project: Project, fix: bool) -> List[Check]:
     from kankan import controlcards, diag, init
     rest = messages.DOCTOR_SKIPPED_BOARD
@@ -668,6 +707,8 @@ def online_checks(project: Project, fix: bool) -> List[Check]:
                          Check("board", SKIPPED, rest)]
     checks.append(Check("binding", OK, messages.DOCTOR_BINDING_OK.format(version=config.BOARD_VERSION)))
     checks += _repair_lists_and_labels(project, fix)
+    if fix:
+        checks += _refresh_model_catalogs(project)
     checks += _setting_cards(project, fix)
     if fix:
         for branch, what in controlcards.run(project, project.board.snapshot(LIVE)):
@@ -705,6 +746,7 @@ def project_checks(cwd: Path, fix: bool, online: bool) -> List[Check]:
     checks += check_branches(project, fix)
     checks.append(check_autostart(project, fix))
     checks += check_state(project)
+    checks += _catalog_overrides(project.main_checkout)
     if not online:
         return checks + [Check("board", SKIPPED, messages.DOCTOR_OFFLINE)]
     try:

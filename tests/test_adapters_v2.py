@@ -279,7 +279,7 @@ def test_catalog_refresh_falls_back_to_the_file_then_the_shipped_list(tmp_path, 
     assert list(model_catalog.refresh(checkout, "codex")["models"])[:2] == ["gpt-6.1-sol", "gpt-6-astra"]
 
 
-def test_claude_has_no_catalog_and_refresh_reports_the_shipped_list(tmp_path):
+def test_an_adapter_without_a_catalog_reports_its_own_list(tmp_path):  # the test configuration clears Claude's
     catalog = model_catalog.refresh(project(tmp_path, {}), "claude")
     assert catalog["source"] == "override" and "claude-opus-5-5" in catalog["models"]
 
@@ -336,3 +336,264 @@ def test_ansi_and_urls_stripped():
     assert "\x1b" not in tail(screen, 30)
     result = classify(load_adapter(None, "codex"), screen, 30, NOW, timezone.utc)
     assert result.state == "limit" and result.resume_at is None
+
+
+# ---------------------------------------------------------------------- doctor refresh (doctor-model-refresh T§2, T§3)
+
+CLAUDE_INIT = Path(__file__).parent / "fixtures" / "models" / "claude-2.1.341-init.jsonl"
+
+
+def codex_catalog(*slugs: str) -> str:
+    return json.dumps({"models": [{"slug": slug, "visibility": "list", "priority": n, "supported_reasoning_levels": ["low", "high"]}
+                                  for n, slug in enumerate(slugs)]})
+
+
+class FakeRun:
+    """``subprocess.run`` for the catalog probes, on a fake monotonic clock: ``answers`` maps a command's first argument
+    to ``(seconds, returncode, stdout)``; a command taking longer than its timeout raises ``TimeoutExpired``."""
+
+    def __init__(self, monkeypatch, answers):
+        import subprocess
+        self.now, self.answers, self.calls = 100.0, answers, []
+        monkeypatch.setattr(model_catalog, "_now", lambda: self.now)
+        monkeypatch.setattr(model_catalog.subprocess, "run", self)
+        self.expired = subprocess.TimeoutExpired
+
+    def __call__(self, argv, **kwargs):
+        import subprocess
+        cwd = kwargs.get("cwd")
+        self.calls.append({"argv": list(argv), "cwd_existed": cwd is not None and Path(cwd).is_dir(), **kwargs})
+        seconds, returncode, stdout = self.answers[argv[0]]
+        timeout = kwargs.get("timeout")
+        if timeout is not None and seconds > timeout:
+            self.now += timeout
+            raise self.expired(argv, timeout)
+        self.now += seconds
+        return subprocess.CompletedProcess(argv, returncode, stdout, "")
+
+    def timeouts(self):
+        return {call["argv"][0]: call.get("timeout") for call in self.calls}
+
+
+def fake_codex(tmp_path, **extra):
+    return project(tmp_path, {"codex": {"models_from": {"command": ["fake-catalog"], "file": str(tmp_path / "absent.json"), **extra},
+                                        "version_command": ["fake-version"]}})
+
+
+def test_doctor_refresh_reads_a_new_catalog_even_for_an_unchanged_version(tmp_path, monkeypatch):
+    checkout = fake_codex(tmp_path)
+    run = FakeRun(monkeypatch, {"fake-catalog": (0.1, 0, codex_catalog("gpt-9-sol")), "fake-version": (0.1, 0, "v1\n")})
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("command")
+    run.answers["fake-catalog"] = (0.1, 0, codex_catalog("gpt-9-sol", "gpt-10-luna"))
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("command")
+    assert list(load_adapter(checkout, "codex").models) == ["gpt-9-sol", "gpt-10-luna"]
+    assert model_catalog.cached("codex")["version"] == "v1"  # type: ignore[index]
+
+
+def test_doctor_refresh_skips_hand_set_lists_and_adapters_without_a_catalog(tmp_path, monkeypatch):
+    run = FakeRun(monkeypatch, {})
+    spec = {"gpt-9-sol": {"family": "gpt", "version": "9", "variant": "sol", "efforts": ["high"]}}
+    checkout = project(tmp_path, {"codex": {"models": spec}})
+    assert model_catalog.refresh_for_doctor(checkout, "codex") is None
+    assert model_catalog.refresh_for_doctor(checkout, "claude") is None  # the test configuration gives Claude no catalog
+    assert run.calls == [] and not model_catalog.cache_path("codex").exists()
+
+
+def test_a_project_list_wins_over_the_user_list_and_the_discovered_cache(tmp_path, isolated_home, monkeypatch):
+    def models(slug):
+        family, version, variant = slug.split("-")
+        return {slug: {"family": family, "version": version, "variant": variant, "efforts": ["high"]}}
+    FakeRun(monkeypatch, {"fake-catalog": (0.1, 0, codex_catalog("gpt-7-cache")), "fake-version": (0.1, 0, "v1")})
+    assert model_catalog.refresh_for_doctor(fake_codex(tmp_path), "codex") == model_catalog.DoctorRefresh("command")
+    cache = model_catalog.cache_path("codex").read_bytes()
+    user = json.loads((isolated_home / ".config/kankan/agents.json").read_text())
+    user["codex"]["models"] = models("gpt-8-user")
+    user_file(isolated_home, user)
+    source = {"command": ["fake-catalog"], "file": str(tmp_path / "absent.json")}
+    checkout = project(tmp_path, {"codex": {"models_from": source, "models": models("gpt-9-proj")}})
+    assert model_catalog.refresh_for_doctor(checkout, "codex") is None
+    assert list(load_adapter(checkout, "codex").models) == ["gpt-9-proj"]
+    assert adapters.models_override_source(checkout, "codex") == checkout / "kankan.tune" / "agents.json"
+    checkout = project(tmp_path, {"codex": {"models_from": source}})  # no project `models`: the user's list applies
+    assert model_catalog.refresh_for_doctor(checkout, "codex") is None
+    assert list(load_adapter(checkout, "codex").models) == ["gpt-8-user"]
+    assert adapters.models_override_source(checkout, "codex") == isolated_home / ".config/kankan/agents.json"
+    checkout = project(tmp_path, {"codex": {"models_from": source, "models": None}})  # cleared: the catalog applies
+    assert adapters.models_override_source(checkout, "codex") is None
+    assert list(load_adapter(checkout, "codex").models) == ["gpt-7-cache"]
+    assert model_catalog.cache_path("codex").read_bytes() == cache
+
+
+def test_doctor_refresh_runs_the_catalog_first_and_gives_the_version_what_is_left(tmp_path, monkeypatch):
+    checkout = fake_codex(tmp_path)
+    run = FakeRun(monkeypatch, {"fake-catalog": (2.5, 0, codex_catalog("gpt-9-sol")), "fake-version": (0.1, 0, "v1")})
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("command")
+    assert [call["argv"][0] for call in run.calls] == ["fake-catalog", "fake-version"]
+    assert run.timeouts()["fake-catalog"] == pytest.approx(3.0) and run.timeouts()["fake-version"] == pytest.approx(0.5)
+    run.calls.clear()
+    run.answers["fake-catalog"] = (3.0, 0, codex_catalog("gpt-9-sol"))
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("command")
+    assert [call["argv"][0] for call in run.calls] == ["fake-catalog"]  # no time left for the version
+    assert model_catalog.cached("codex")["version"] == ""  # type: ignore[index]
+
+
+@pytest.mark.parametrize("answer", [(5.0, 0, "late"), (0.1, 0, "not json"), (0.1, 1, ""), (0.1, 0, '{"models": []}')])
+def test_a_failed_doctor_refresh_keeps_the_catalog_saved_earlier(tmp_path, monkeypatch, answer):
+    checkout = fake_codex(tmp_path)
+    run = FakeRun(monkeypatch, {"fake-catalog": (0.1, 0, codex_catalog("gpt-9-sol")), "fake-version": (0.1, 0, "v1")})
+    model_catalog.refresh_for_doctor(checkout, "codex")
+    saved = model_catalog.cache_path("codex").read_bytes()
+    run.answers["fake-catalog"] = answer
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("kankan-cache")
+    assert model_catalog.cache_path("codex").read_bytes() == saved
+
+
+def test_a_failed_doctor_refresh_falls_back_to_the_file_then_the_defaults(tmp_path, monkeypatch):
+    FakeRun(monkeypatch, {"fake-catalog": (0.1, 1, ""), "fake-version": (0.1, 0, "v1")})
+    checkout = fake_codex(tmp_path)
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("defaults")
+    assert model_catalog.cached("codex")["source"] == "shipped"  # type: ignore[index]
+    assert "gpt-6.1-sol" in load_adapter(checkout, "codex").models
+    fixture = Path(__file__).parent / "fixtures" / "models" / "codex-0.167.0.json"
+    checkout = fake_codex(tmp_path, file=str(fixture))  # a shipped entry is not a catalog saved earlier
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("file")
+    assert model_catalog.cached("codex")["source"] == "file"  # type: ignore[index]
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("kankan-cache")
+
+
+def claude_stream(*models, request_id="1", subtype="success"):
+    return json.dumps({"type": "control_response", "response": {"subtype": subtype, "request_id": request_id,
+                                                                  "response": {"models": list(models)}}}) + "\n"
+
+
+def entry(value, resolved=None, levels=("low", "medium", "high", "xhigh", "max"), supports=True):
+    item = {"value": value, "supportsEffort": supports, "supportedEffortLevels": list(levels) if levels is not None else None}
+    if resolved:
+        item["resolvedModel"] = resolved
+    return item
+
+
+def test_the_claude_catalog_gives_one_choice_per_version_highest_effort_first(shipped):
+    models = model_catalog.parse_claude_catalog(CLAUDE_INIT.read_text())
+    assert list(models)[:4] == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-haiku-5-5"]
+    assert models["claude-opus-5-5"] == {"family": "opus", "version": "5.5", "variant": "", "display": "opus 5.5",
+                                         "efforts": ["max", "xhigh", "high", "medium", "low"]}
+    assert models["claude-opus-4-6"]["efforts"] == ["max", "high", "medium", "low"]
+    # Haiku 4.5 came without effort levels and is not in the shipped list: the five default efforts
+    assert models["claude-haiku-4-5-20251001"]["efforts"] == ["max", "xhigh", "high", "medium", "low"]
+    adapter = load_adapter(None, "claude")
+    adapter.models = models
+    assert model_catalog.offered_types(adapter)[0].name == "claude-opus55-max"
+
+
+def test_a_claude_model_without_efforts_keeps_the_shipped_efforts(shipped):
+    models = model_catalog.parse_claude_catalog(claude_stream(entry("claude-sonnet-4-6", levels=None, supports=None),
+                                                              entry("claude-opus-4-8", supports=False)))
+    assert models["claude-sonnet-4-6"]["efforts"] == ["max", "high", "medium", "low"]  # as the shipped list gives it
+    assert models["claude-opus-4-8"]["efforts"] == ["max", "xhigh", "high", "medium", "low"]
+
+
+def test_claude_aliases_dates_and_explicit_entries():
+    models = model_catalog.parse_claude_catalog(claude_stream(
+        entry("default", "claude-opus-5-5", levels=["low"]),
+        entry("opus", "claude-opus-5-5", levels=["low", "high"]),
+        entry("claude-opus-5-5", levels=["low", "high", "max"]),
+        entry("sonnet", "claude-sonnet-5-5-20260101"),
+        entry("claude-sonnet-5-5-20260301", levels=["low"]),
+        entry("claude-haiku-5-20251001", levels=["low"]),
+        entry("claude-mini-5-123"),  # three digits: neither a minor version nor a date
+        entry("best"),  # a bare alias
+        entry("default", "claude-zeta-2", levels=["HIGH", "low", "low"])))
+    assert list(models) == ["claude-opus-5-5", "claude-sonnet-5-5-20260301", "claude-haiku-5-20251001", "claude-zeta-2"]
+    assert models["claude-opus-5-5"]["efforts"] == ["max", "high", "low"]  # the explicit entry
+    assert models["claude-haiku-5-20251001"]["version"] == "5"
+    assert models["claude-zeta-2"] == {"family": "zeta", "version": "2", "variant": "", "display": "zeta 2",
+                                       "efforts": ["low", "high"]}
+    undated = model_catalog.parse_claude_catalog(claude_stream(entry("claude-sonnet-5-5-20260301", levels=["low"]),
+                                                               entry("claude-sonnet-5-5", levels=["high"])))
+    assert list(undated) == ["claude-sonnet-5-5"]
+
+
+@pytest.mark.parametrize("stdout", [
+    "",
+    "not json\n" + claude_stream(entry("claude-opus-5-5")),
+    claude_stream(entry("claude-opus-5-5"), request_id="2"),
+    claude_stream(entry("claude-opus-5-5"), subtype="error"),
+    json.dumps({"type": "control_response", "response": {"subtype": "success", "request_id": "1", "response": {}}}),
+    claude_stream(entry("best"), entry("claude-opus-5-5", levels=[""])),
+])
+def test_unusable_claude_answers_are_discovery_failures(stdout):
+    with pytest.raises(ValueError):
+        model_catalog.parse_claude_catalog(stdout)
+
+
+def test_the_claude_catalog_command_and_its_single_request(tmp_path, isolated_home, monkeypatch):
+    user = json.loads((isolated_home / ".config/kankan/agents.json").read_text())
+    user["claude"].pop("models_from")
+    user_file(isolated_home, user)
+    shipped = load_adapter(None, "claude")
+    assert shipped.models_from["protocol"] == "claude-stream-json" and "file" not in shipped.models_from
+    command = shipped.models_from["command"]
+    user["claude"]["models_from"] = {"command": ["fake-claude", *command[1:]]}
+    user["claude"]["version_command"] = ["fake-version"]
+    user_file(isolated_home, user)
+    run = FakeRun(monkeypatch, {"fake-claude": (0.7, 0, CLAUDE_INIT.read_text()), "fake-version": (0.1, 0, "2.1.341")})
+    assert model_catalog.refresh_for_doctor(tmp_path, "claude") == model_catalog.DoctorRefresh("command")
+    call = run.calls[0]
+    assert call["argv"][1:] == ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                                "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "",
+                                "--settings", '{"disableAllHooks":true}', "--tools", "", "--disable-slash-commands"]
+    assert call["input"] == '{"type":"control_request","request_id":"1","request":{"subtype":"initialize"}}\n'
+    assert call["timeout"] == pytest.approx(3.0) and call["cwd_existed"] and not Path(call["cwd"]).exists()
+    assert "claude-opus-5-5" in load_adapter(tmp_path, "claude").models
+    assert model_catalog.cached("claude")["source"] == "command"  # type: ignore[index]
+
+
+def test_migration_never_starts_the_claude_catalog(tmp_path, isolated_home, monkeypatch):
+    user = json.loads((isolated_home / ".config/kankan/agents.json").read_text())
+    user["claude"].pop("models_from")
+    user_file(isolated_home, user)
+    run = FakeRun(monkeypatch, {"claude": (0.1, 0, "2.1.341")})
+    catalog = model_catalog.refresh(tmp_path, "claude", force=True)
+    assert catalog["source"] == "shipped" and "claude-opus-5-5" in catalog["models"]
+    assert all(call["argv"][1:2] != ["-p"] for call in run.calls) and not model_catalog.cache_path("claude").exists()
+    saved = {"version": "2.1.341", "source": "command", "observed_at": 1,
+             "models": {"claude-opus-9": {"family": "opus", "version": "9", "variant": "", "efforts": ["high"]}}}
+    model_catalog.cache_path("claude").parent.mkdir(parents=True, exist_ok=True)
+    model_catalog.cache_path("claude").write_text(json.dumps(saved))
+    assert list(model_catalog.refresh(tmp_path, "claude", force=True)["models"]) == ["claude-opus-9"]
+
+
+def test_an_unknown_catalog_protocol_is_refused(tmp_path):
+    checkout = project(tmp_path, {"codex": {"models_from": {"command": ["x"], "protocol": "xml"}}})
+    assert "protocol" in refused(checkout, "codex")
+
+
+@pytest.mark.parametrize("version_command, answer", [([], None), (["fake-version"], (0.1, 0, b"\xff".decode("latin-1")))])
+def test_a_missing_or_garbled_version_keeps_the_new_catalog(tmp_path, monkeypatch, version_command, answer):
+    checkout = project(tmp_path, {"codex": {"models_from": {"command": ["fake-catalog"]}, "version_command": version_command}})
+    run = FakeRun(monkeypatch, {"fake-catalog": (0.1, 0, codex_catalog("gpt-9-sol"))})
+    if answer:
+        def garbled(argv, **kwargs):
+            if argv[0] == "fake-version":
+                raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+            return FakeRun.__call__(run, argv, **kwargs)
+        monkeypatch.setattr(model_catalog.subprocess, "run", garbled)
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("command")
+    assert model_catalog.cached("codex")["version"] == ""  # type: ignore[index]
+
+
+@pytest.mark.parametrize("stdout", ['{"models": [{"slug": "gpt-9-sol", "visibility": "list", "priority": 1' + "0" * 400
+                                    + ', "supported_reasoning_levels": ["low"]}]}', "[" * 100000 + "]" * 100000])
+def test_overflowing_or_deeply_nested_catalogs_fall_back(tmp_path, monkeypatch, stdout):
+    checkout = fake_codex(tmp_path)
+    FakeRun(monkeypatch, {"fake-catalog": (0.1, 0, stdout), "fake-version": (0.1, 0, "v1")})
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("defaults")
+
+
+def test_an_invalid_claude_effort_skips_only_that_entry():
+    models = model_catalog.parse_claude_catalog(claude_stream(entry("opus", "claude-opus-5-5", levels=["low", "high"]),
+                                                              entry("claude-opus-5-5", levels=["low", "very-high"]),
+                                                              entry("claude-sonnet-5", levels=["low"])))
+    assert models["claude-opus-5-5"]["efforts"] == ["high", "low"] and "claude-sonnet-5" in models
+
