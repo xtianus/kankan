@@ -1,0 +1,50 @@
+# Assignment Fallback on Launcher Startup Failure (not implemented)
+
+Prevents phases from blocking when an assigned agent instance fails to start repeatedly, by releasing the assignment so the dispatcher can reassign to an alternative agent type.
+
+## 1. Problem
+
+When a launcher fails to start an agent repeatedly (e.g., stuck on an unexpected startup prompt), the card assignment remains on the failed instance indefinitely. The phase becomes blocked waiting for that instance, even though alternative agent types are available.
+
+**Example:** A card is assigned to `impl-codex-1`. The Codex launcher fails to start (blocked by an unhandled prompt). The card stays assigned to `impl-codex-1`, which continues failing. The implementation phase waits indefinitely with `max reached`, unable to assign the card to `impl-claude-1` or other available agents.
+
+## 2. Assignment release on repeated startup failure
+
+When an instance with an active assignment fails to start the agent multiple times consecutively:
+
+1. **Failure detection:** The dispatcher detects N consecutive startup failures (launcher timeout or critical error) on the instance.
+2. **Assignment release:** The dispatcher calls `release_unsent` to clear the assignment from the record, with no label or comment on the card.
+3. **Requeue:** The card becomes unassigned and immediately becomes eligible for dispatch in the next cycle.
+4. **Alternative assignment:** The dispatcher can then assign it to a different agent type (e.g., from Codex to Claude) if one is available and can serve the phase.
+
+The failure count resets on successful startup, so transient issues do not trigger release.
+
+## 3. Soft assignments
+
+This behavior reinforces the design principle that **agent type assignments are soft and internal to kankan**, not user-specified. When the target type fails catastrophically, reassignment to an alternative is consistent with this principle.
+
+Compare with hard constraints:
+- **User-pinned (`only use`):** Honored even if the type is unavailable; card waits with the reason.
+- **Soft assignment (internal choice):** Fallback to alternative when target fails repeatedly.
+
+## 4. Interaction with other features
+
+**With harness-specific handlers:** If a startup prompt is caught by an adapter handler (e.g., `update_available`), the launcher succeeds and release is not triggered. This is the preferred path.
+
+**With unrecognized screens:** If the agent starts but shows an unrecognized screen, that is a separate `screen_blocked` episode. This feature releases only on launcher startup failures, not on screen blocking.
+
+**With dirty worktrees:** Assignment remains on the instance when its worktree is dirty, since the issue is local to that instance. This feature also does not apply.
+
+**With `HOLD`:** If a card is `HOLD` before startup fails, the assignment stays; `HOLD` prevents requeue. Removing `HOLD` allows the next cycle to reassign.
+
+## 5. User impact
+
+- **Phase unblocking:** Phases are no longer stuck waiting for a single failed instance when alternatives exist.
+- **Graceful degradation:** A startup issue on one harness (e.g., Codex) automatically falls back to another (e.g., Claude), maintaining workflow throughput.
+- **Lower operational burden:** Reduces manual intervention to restart instances or move cards by hand.
+
+## 6. References
+
+- Workflow agents technical §6.2: dispatch cycle recovery step  
+- Workflow agents technical §6.4: assignment and activation, `release_unsent`
+- Related fix: `adapters_default.json` update_available handler (prevents this scenario for Codex update prompts)
