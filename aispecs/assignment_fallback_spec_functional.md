@@ -12,12 +12,15 @@ When a launcher fails to start an agent repeatedly (e.g., stuck on an unexpected
 
 When an instance with an active assignment fails to start the agent multiple times consecutively:
 
-1. **Failure detection:** The dispatcher detects N consecutive startup failures (launcher timeout or critical error) on the instance.
-2. **Assignment release:** The dispatcher calls `release_unsent` to clear the assignment from the record, with no label or comment on the card.
-3. **Requeue:** The card becomes unassigned and immediately becomes eligible for dispatch in the next cycle.
-4. **Alternative assignment:** The dispatcher can then assign it to a different agent type (e.g., from Codex to Claude) if one is available and can serve the phase.
+1. **Soft assignment check:** Only if the assignment is **soft** (made by kankan internally, not constrained by user `only use` items or implementer label). Hard-assigned cards are never fallback candidates.
+2. **Failure detection:** The dispatcher detects N consecutive startup failures (launcher timeout or critical error) on the instance.
+3. **Assignment release:** The dispatcher calls `release_unsent` to clear the assignment from the record, with no label or comment on the card.
+4. **Requeue:** The card becomes unassigned and immediately becomes eligible for dispatch in the next cycle.
+5. **Alternative assignment:** The dispatcher can then assign it to a different agent type (e.g., from Codex to Claude) if one is available and can serve the phase.
 
 The failure count resets on successful startup, so transient issues do not trigger release.
+
+**Hard assignment respect:** If a card has `only use <type>` items or an implementer label that constrains it to the failed instance's type, the assignment is **never** released. The card waits with `type <type> busy` or `type unavailable`, and the phase blocks until the instance recovers or the user removes the constraint.
 
 ## 3. Alert on release
 
@@ -29,13 +32,22 @@ When an assignment is released due to repeated startup failures:
 
 The alert notifies operators that an instance is experiencing startup issues and that kankan is working around it. If reassignment fails (no alternative available), the phase will still block, and a separate alert is posted for that condition.
 
-## 4. Soft assignments
+## 4. Hard vs. soft assignments
 
-This behavior reinforces the design principle that **agent type assignments are soft and internal to kankan**, not user-specified. When the target type fails catastrophically, reassignment to an alternative is consistent with this principle.
+This feature only applies to **soft assignments** made by kankan's internal logic.
 
-Compare with hard constraints:
-- **User-pinned (`only use`):** Honored even if the type is unavailable; card waits with the reason.
-- **Soft assignment (internal choice):** Fallback to alternative when target fails repeatedly.
+**Soft assignments** (fallback eligible):
+- Chosen by the dispatcher using its type-selection rules (phase capacity, harness availability, preference)
+- No user constraint on agent type
+- When target instance fails repeatedly, fallback to alternative type is allowed
+
+**Hard assignments** (fallback ineligible):
+- User-specified via `only use <type>` or `only use <harness>` checklist items
+- Implementer label that restricts to a specific type
+- These constraints are **always honored**, even if the instance fails repeatedly
+- Card waits with the reason (e.g., `type codex-gpt61sol-high busy`) until instance recovers or constraint is removed
+
+This design respects user intent: when a user explicitly pins a card to an agent type, that choice is not overridden by automatic fallback. The phase blocks, alerting the user to the problem.
 
 ## 5. Interaction with other features
 

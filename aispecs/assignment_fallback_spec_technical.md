@@ -20,6 +20,13 @@ After reading instance state, for each instance with:
 - An active assignment (`record.holder == instance.name` and `record.held == "assigned"`)
 - AND launcher failure count ≥ threshold (e.g., 3)
 - AND assignment has been on the instance for ≥ `assignment_max_seconds` without reaching activation (e.g., 300 seconds / 5 minutes)
+- **AND the assignment is soft** (not constrained by user `only use` items or implementer label)
+
+Before release, the dispatcher checks if the card has hard constraints (workflow T§5.4 rule 1):
+- Read the card live
+- Check `only use <type>` or `only use <harness>` checklist items for the phase
+- Check the implementer label against the instance's type (if implementation or task phase)
+- If any constraint matches the assignment, **do not release** — allow the phase to block with the type as the reason
 
 The dispatcher:
 
@@ -38,7 +45,17 @@ The dispatcher:
 - **N = 3:** Allows for transient startup hiccups (network delay, disk I/O) without hair-trigger release. Can be tuned via config.
 - **Assignment age:** Prevents release of freshly assigned cards that just timed out once. Waits long enough for the launcher to have multiple startup attempts.
 
-## 3. Instance state changes
+## 3. Hard vs. soft assignment check
+
+Before releasing any assignment due to startup failure, the dispatcher determines if the assignment is **soft** or **hard**:
+
+**Soft:** Card has no `only use` items that match the instance's type or harness, and no implementer label (or implementer label differs from instance type). Assignment was chosen by dispatcher's internal logic and may be reassigned.
+
+**Hard:** Card has `only use` items (workflow T§5.4 rule 1) that require this type or harness, or implementer label matches the instance's type. Assignment was user-constrained and must be honored. No release; phase blocks with type as the reason.
+
+This check requires a live read of the card before each potential release, to ensure the user hasn't just added a constraint that makes the assignment hard.
+
+## 4. Instance state changes
 
 Add to `InstanceState` dataclass:
 
@@ -46,19 +63,19 @@ Add to `InstanceState` dataclass:
 launcher_failures: dict[str, Any] | None = None  # {count: int, since: float, last_error: str}
 ```
 
-## 4. Recovery vs. startup failure
+## 5. Recovery vs. startup failure
 
 **Distinguished from recovery (§6.2 step 2):**
 - **Recovery:** Instance is `dead` or `free`; restart it (same name, same worktree). No assignment release.
-- **Startup failure fallback:** Instance is **alive** but launcher keeps timing out. Release assignment to allow fallback.
+- **Startup failure fallback:** Instance is **alive** but launcher keeps timing out. If assignment is soft, release it to allow fallback. If hard, leave it for the phase to block.
 
 Both can occur: an instance can recover and then fail again.
 
-## 5. No change to activation
+## 6. No change to activation
 
 The activation path (`activation.py` `activate` function) remains unchanged. Activation still calls `release_unsent` when eligibility recheck fails (workflow T§5.4 rules 2–10). This feature releases **before** activation on a new path.
 
-## 6. Configuration
+## 7. Configuration
 
 New settings (workflow technical §19.1 / operations functional §8):
 
@@ -67,37 +84,41 @@ New settings (workflow technical §19.1 / operations functional §8):
 
 Both can be set in `config.properties` or `kankan.tune/config.local.properties`.
 
-## 7. Alerts
+## 8. Alerts
 
 **Alert A11: `assignment_fallback`**
 
-Posted when an assignment is released due to repeated startup failures. Content includes:
+Posted **only for soft assignments** when repeated startup failures trigger release. Content includes:
 - Instance name (e.g., `impl-codex-1`)
 - Card short link and full ID
 - Number of consecutive failures that triggered the release
 - Last startup error from the launcher's captured screen
 - Recommended action: "Monitor instance for recovery or intervention. If startup failures persist, consider restarting the instance or investigating the cause."
 
-**Deduplication:** Alert is posted once per fallback event. If the same instance has another fallback on a different card later (after failure count resets), a new alert is posted. Multiple concurrent fallbacks on different cards all post alerts.
+**Not posted for hard assignments:** When an instance with a hard-constrained assignment (user `only use` or implementer label) fails repeatedly, no A11 is posted. Instead, the existing type-unavailable reason (e.g., `type codex-gpt61sol-high busy`) is recorded in the dispatcher report. Alert `launcher_failed` is still posted for each startup failure.
 
-**Relationship to `launcher_failed`:** Distinct from the per-failure `launcher_failed` alert (posted each time the launcher fails during startup). This alert marks the threshold-crossing point where kankan gives up on that instance and fallsback.
+**Deduplication:** Alert is posted once per fallback event. If the same instance has another fallback on a different soft-assigned card later (after failure count resets), a new alert is posted. Multiple concurrent fallbacks on different cards all post alerts.
 
-## 8. Test strategy
+**Relationship to `launcher_failed`:** Distinct from the per-failure `launcher_failed` alert (posted each time the launcher fails during startup). A11 marks the threshold-crossing point where kankan gives up on that soft assignment and falls back to alternative types.
+
+## 9. Test strategy
 
 **Unit tests:**
 - Failure count increments and resets
-- Release is called with correct parameters
+- Release is called for soft assignments but not hard assignments
 - Release is not called on single failure or if assignment is too recent
+- Hard assignment detection (reading card `only use` items and implementer label)
 
 **Integration tests:**
-- Launcher fails N times, assignment is released
-- Card is reassigned to alternative type in next cycle
+- Launcher fails N times on soft assignment, assignment is released and card is reassigned to alternative type
+- Launcher fails N times on hard-assigned card, assignment is NOT released and phase blocks with type reason
 - Failure count resets and release does not happen again on subsequent failures
-- Alert is posted once per episode
+- Alert A11 is posted once per soft-assignment fallback event, not for hard assignments
+- User adding `only use` constraint to a card during failures prevents fallback
 
 **Existing tests:** No changes needed; this feature only triggers on repeated failures, which the fake launcher does not simulate by default.
 
-## 9. Future refinements
+## 10. Future refinements
 
 - **Per-harness thresholds:** Allow different failure tolerance for different harnesses (e.g., Codex may have more startup variability).
 - **Backoff:** Increase delay before next attempt on a failed instance, to avoid thrashing.
