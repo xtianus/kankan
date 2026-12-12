@@ -1,4 +1,4 @@
-# Assignment fallback when an agent does not start — technical specification (not implemented)
+# Assignment fallback when an agent does not start — technical specification
 
 **Implements [F](assignment_fallback_spec_functional.md).** The launcher counts its failed starts in the instance state. The dispatcher reads that count in its cycle: it gives back soft assignments, pauses the type in its phase and posts A9. Reused: `launcher.failed_start` and `agent_ready`, `instancestate.update_state`, `dispatcher.release_unsent`, the type rules of [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type), and `alerts.post`.
 

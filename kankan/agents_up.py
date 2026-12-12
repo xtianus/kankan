@@ -210,7 +210,8 @@ def instance_names(project: Project) -> List[str]:
 def clear_stale(project: Project, tmux: Optional[Tmux]) -> List[str]:
     """Agents T§7.1: ``stop_requested`` cleared in ``dispatcher.state.json`` and in every instance's state, and
     ``gave_up`` in every process record, the given-up supervisors' sessions closed (they keep their pane open to
-    show the error), so the dispatcher starts them again. Returns the instances (or ``dispatcher``) given up."""
+    show the error), so the dispatcher starts them again; every instance's failed starts in a row are forgotten
+    (assignment fallback T§2). Returns the instances (or ``dispatcher``) given up."""
     def clear(state: dispatcherstate.DispatcherState) -> None:
         state.stop_requested = False
     dispatcherstate.update(project.paths, clear)
@@ -220,6 +221,7 @@ def clear_stale(project: Project, tmux: Optional[Tmux]) -> List[str]:
             continue
         if instancestate.load_state(project.paths, name).stop_requested:
             instancestate.update_state(project.paths, name, lambda state: setattr(state, "stop_requested", False))
+        instancestate.clear_start_failures(project.paths, name)  # assignment fallback F§4: the pause ends
         proc = instances.read_proc(project, name)
         if proc and proc.get("gave_up"):
             with instances.recovery_lock(project, name):

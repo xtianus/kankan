@@ -57,7 +57,7 @@ def test_table_has_the_sections_in_order_and_one_workflow_key_per_fixed_item():
     workflow = [s for s in tune.SETTINGS if s.section == "Workflow"]
     assert [s.key for s in workflow] == ["workflow." + item.replace(" ", "-") for item in checklists.WORKFLOW_ITEMS]
     assert all(s.default == "no" and not s.local for s in workflow)
-    assert len(keys) == 13 + 29  # the 13 workflow defaults and the 29 other rows of the table
+    assert len(keys) == 13 + 30  # the 13 workflow defaults and the 30 other rows of the table
 
 
 def test_table_defaults_and_local_markers_are_those_of_the_specification():
@@ -66,7 +66,7 @@ def test_table_defaults_and_local_markers_are_those_of_the_specification():
                 "push_main": "no", "main_moved_retries": "5", "delete_card_branches": "no", "project_name": "",
                 "worktree_root": "~/coding/.kankan", "session_prefix": "kk-", "idle_ready_minutes": "10",
                 "idle_exit_minutes": "", "screen_blocked_minutes": "3", "ready_settle_seconds": "10",
-                "harness_ready_seconds": "30", "write_quiet_seconds": "20", "tail_lines": "30",
+                "start_failure_threshold": "3", "harness_ready_seconds": "30", "write_quiet_seconds": "20", "tail_lines": "30",
                 "teamreview_timeout_minutes": "15", "login_poll_minutes": "2", "login_attempt_minutes": "15",
                 "login_probe_seconds": "20", "poll_seconds": "60", "wait_poll_seconds": "20",
                 "settings_poll_seconds": "20", "trello_timeout": "5.0", "alert_min_interval_minutes": "5",
@@ -75,8 +75,8 @@ def test_table_defaults_and_local_markers_are_those_of_the_specification():
     assert table["doc_globs"].default == "*.md, *.txt, *.doc, *.docx, *.pdf, docs/**, aispecs/**, aiplans/**, aiknowledge/**"
     local = {s.key for s in tune.SETTINGS if s.local}
     assert local == {"push_main", "project_name", "worktree_root", "session_prefix", "idle_exit_minutes",
-                     "screen_blocked_minutes", "ready_settle_seconds", "harness_ready_seconds", "write_quiet_seconds",
-                     "tail_lines", "login_poll_minutes", "login_attempt_minutes", "login_probe_seconds",
+                     "screen_blocked_minutes", "ready_settle_seconds", "start_failure_threshold", "harness_ready_seconds",
+                     "write_quiet_seconds", "tail_lines", "login_poll_minutes", "login_attempt_minutes", "login_probe_seconds",
                      "poll_seconds", "wait_poll_seconds", "settings_poll_seconds", "trello_timeout",
                      "alert_min_interval_minutes"}
     assert all(s.description and s.values and "\n" not in s.description for s in tune.SETTINGS)
@@ -154,6 +154,18 @@ def test_invalid_value_takes_default_and_is_reported(main):
         assert fragment in text, fragment
     assert "ready_settle_seconds" not in text and "alert_min_interval_minutes" not in text
     assert text.count("\n") + 1 == 13  # one problem each
+
+
+def test_start_failure_threshold_defaults_to_3_and_is_at_least_1(main):
+    """Assignment fallback T§6: an integer >= 1; 0 or a word is invalid and takes the default."""
+    assert tune.Settings.load(main).get("start_failure_threshold") == 3
+    for value in ("0", "x"):
+        put(main, LOCAL, f"start_failure_threshold={value}\n")
+        settings = tune.Settings.load(main)
+        assert settings.get("start_failure_threshold") == 3
+        assert "`start_failure_threshold`" in "\n".join(settings.problems())
+    put(main, LOCAL, "start_failure_threshold=1\n")
+    assert tune.Settings.load(main).get("start_failure_threshold") == 1
 
 
 def test_list_prefix_is_stripped(main):

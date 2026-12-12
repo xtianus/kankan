@@ -118,6 +118,7 @@ TUNE_DESCRIPTIONS = {
     "idle_exit_minutes": "Minutes an idle agent instance lives before it is asked to exit; empty: never.",
     "screen_blocked_minutes": "Minutes an unrecognized screen may last before the agent counts as blocked and its card is reported.",
     "ready_settle_seconds": "Seconds a ready screen must last without interruption before kankan's first write to an agent without a status channel.",
+    "start_failure_threshold": "Failed starts in a row after which an instance's card goes to another agent type and its type takes no card until it starts.",
     "harness_ready_seconds": "Seconds a ready screen held without a signal after a harness prompt turns into a question for the user.",
     "write_quiet_seconds": "Seconds of typing pause in an attached pane before kankan writes to it.",
     "tail_lines": "Number of screen lines read to tell an agent's state.",
@@ -437,6 +438,7 @@ ALERT_TITLES = {
     "up_failed": "Start at boot failed",
     "screen_unrecognized": "Agent screen not recognized",
     "worktree_dirty": "Instance worktree dirty",
+    "start_failing": "Agent not starting",
 }
 ALERT_ACTIONS = {
     "launcher_stopped": ("{subject} stays stopped until the problem is fixed and the agents are started again "
@@ -456,7 +458,16 @@ ALERT_ACTIONS = {
     "worktree_dirty": ("{subject} takes no card while its worktree has uncommitted changes: commit them on a branch "
                        "or discard them in that worktree; once it is clean, {subject} takes cards again, or kankan "
                        "removes it when it is no longer needed."),
+    "start_failing": ("Look at the screen of {subject} in its tmux session and fix what stops the agent; kankan keeps "
+                      "restarting it. Once fixed, `kankan instance recover {instance}` lets its agent type take cards "
+                      "again."),
 }
+# assignment fallback F§5: alert A9
+ALERT_START_FAILING = "the agent of {instance} failed to start {count} times in a row: {reason}. {card}{hint}"
+ALERT_START_FAILING_CARD_RELEASED = "Card {short} was given back to the queue; "
+ALERT_START_FAILING_CARD_KEPT = "Card {short} stays with it because only {type} may take it; "
+ALERT_START_FAILING_CARD_BEGUN = "Card {short}, which it had begun, stays with it; "
+ALERT_START_FAILING_HINT = "{type} takes no card in {phase} until {instance} starts its agent."
 ALERT_GAVE_UP = "the launcher failed {count} times in {minutes} minutes (last exit code {code})"
 ALERT_UNEXPECTED = "unexpected error {kind}: {error}"
 

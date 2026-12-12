@@ -1,4 +1,4 @@
-# Assignment fallback when an agent does not start — functional specification (not implemented)
+# Assignment fallback when an agent does not start — functional specification
 
 When the agent of an instance repeatedly fails to start, the card kankan gave it but that it never began goes back to the queue, and the instance's agent type takes no card until the instance starts again, so the card goes to another agent type of its phase.
 

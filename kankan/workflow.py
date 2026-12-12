@@ -169,6 +169,9 @@ class InstanceView:
     restarted: bool = False  # restarted by this cycle's recovery (agents T§6.2 step 2)
     ref_oid: str = ""
     idle_since: Optional[float] = None
+    # its agent failed to start `start_failure_threshold` times in a row: its type takes no card in its phase, the
+    # instance is kept (assignment fallback T§4)
+    not_starting: bool = False
 
     def working(self) -> bool:
         """Counts as `working` for `one-working` (agents T§6.3 rule 2): its state says so, or it holds an `assigned`

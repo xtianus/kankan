@@ -123,6 +123,10 @@ def _instance_row(project: Project, name: str, type_name: str, holds: List[str],
     if state.worktree_blocked is not None:
         row["blocked"].append({"kind": "worktree dirty", "since": state.worktree_blocked.get("since"),
                                "files": state.worktree_blocked.get("files") or []})
+    from kankan import dispatcher
+    failures = state.start_failures or {}
+    if dispatcher.not_starting(state, project.settings.get("start_failure_threshold")):
+        row["blocked"].append({"kind": "agent not starting", "since": failures.get("since")})
     return row
 
 

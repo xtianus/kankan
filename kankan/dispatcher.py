@@ -40,6 +40,7 @@ BUSY = "type {type} busy"
 MAX_REACHED = "max reached"
 NOT_VERIFIED = "not verified"
 LOGGED_OUT = "harness logged out"
+NOT_STARTING = "type {type} not starting"
 
 
 def _harness_of(name: str) -> str:
@@ -108,8 +109,8 @@ def _counted(ctx: Context, phase: str, harness: str) -> list[InstanceView]:
 
 def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
     """The type that takes ``card`` in ``phase`` (agents T§6.3), or the reason none does: rule 1 (allowed), rule 2
-    (can take: no `working` instance of its harness in the phase, none `limited`, harness logged in, check `ok`),
-    rule 3 (room: an idle unblocked instance of the type, or fewer instances of its harness in the phase than its
+    (can take: no `working` instance of its harness in the phase, none `limited`, none of the type not starting,
+    harness logged in, check `ok`), rule 3 (room: an idle unblocked instance of the type, or fewer instances of its harness in the phase than its
     maximum), rule 4 (preference: in review another harness than the implementer label's, then fewest instances in the
     phase, then the order of `up`)."""
     allowed = _allowed(card, phase, ctx)
@@ -117,11 +118,15 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
         return allowed
     takers = []
     logged_out = unverified = False
+    paused: Optional[AgentType] = None
     for agent_type in allowed:
         if agent_type.harness in ctx.logged_out:
             logged_out = True
         elif ctx.check(agent_type) != "ok":
             unverified = True
+        elif any(view.not_starting and view.type == agent_type.name
+                 for view in _in_phase(ctx, phase, agent_type.harness)):
+            paused = paused or agent_type  # assignment fallback T§4, before `working`: it may hold its kept card
         elif _limited(ctx, agent_type.harness) or any(view.working() for view in
                                                        _in_phase(ctx, phase, agent_type.harness)):
             continue
@@ -132,6 +137,8 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
             return LOGGED_OUT
         if unverified:
             return NOT_VERIFIED
+        if paused is not None:
+            return UNAVAILABLE if workflow.only_use(card, phase) else NOT_STARTING.format(type=paused.name)
         return UNAVAILABLE if workflow.only_use(card, phase) else BUSY.format(type=allowed[0].name)
     roomy = [agent_type for agent_type in takers if idle_instance(ctx, phase, agent_type) is not None
              or len(_counted(ctx, phase, agent_type.harness)) < ctx.maxima.get((phase, agent_type.harness), 1)]
@@ -170,12 +177,45 @@ def _wall(value: Any) -> Optional[float]:
     return None
 
 
+def not_starting(state: instancestate.InstanceState, threshold: int) -> bool:
+    """The instance's agent failed to start ``threshold`` times in a row (assignment fallback T§3), alive, restarting
+    or given up."""
+    count = (state.start_failures or {}).get("count")
+    return isinstance(count, int) and count >= threshold
+
+
+def _instance_names(project: Project) -> list[str]:
+    names = []
+    for ref in sorted(project.refs.list_raw(INSTANCE_PREFIX)):
+        name = ref[len(INSTANCE_PREFIX):]
+        if instances.NAME_RE.match(name):
+            names.append(name)
+    return names
+
+
+def _state(project: Project, name: str) -> instancestate.InstanceState:
+    try:
+        return instancestate.load_state(project.paths, name)
+    except ValueError:
+        return instancestate.InstanceState()
+
+
+def not_starting_instances(project: Project, records: Mapping[str, cards.Record]) -> frozenset[str]:
+    """The instances (their ref exists) that hold no record and whose agent is not starting: recovery restarts them,
+    since no record does (assignment fallback T§4)."""
+    threshold = project.settings.get("start_failure_threshold")
+    holders = {record.holder for record in records.values() if record.holder}
+    return frozenset(name for name in _instance_names(project)
+                     if name not in holders and not_starting(_state(project, name), threshold))
+
+
 def instance_views(project: Project, records: Mapping[str, cards.Record], *,
                    restarted: frozenset[str] = frozenset()) -> list[InstanceView]:
     """Every instance of this project (its ref) with its liveness, state and process record, and the records naming
     it (agents T§4, §6.3)."""
     views = []
     blocked_after = project.settings.get("screen_blocked_minutes") * 60
+    threshold = project.settings.get("start_failure_threshold")
     now = time.time()
     for ref, (oid, _kind, _body) in sorted(project.refs.list_raw(INSTANCE_PREFIX).items()):
         name = ref[len(INSTANCE_PREFIX):]
@@ -184,19 +224,18 @@ def instance_views(project: Project, records: Mapping[str, cards.Record], *,
             value = project.refs.read_blob(oid)
         except KankanError:
             continue
-        try:
-            state = instancestate.load_state(project.paths, name)
-        except ValueError:
-            state = instancestate.InstanceState()
+        state = _state(project, name)
         proc = instances.read_proc(project, name) or {}
         blocked = state.screen_blocked or {}
+        paused = not_starting(state, threshold)
         since = _wall(blocked.get("since"))
         holds = [card_id for card_id, record in records.items() if record.holder == name]
         views.append(InstanceView(
             name=name, phase=phase, harness=harness, type=str(value.meta.get("type") or ""),
             liveness=instances.liveness(project, name), state=state.state, launcher_state=state.launcher_state,
             gave_up=bool(proc.get("gave_up")),
-            blocked=(since is not None and now - since >= blocked_after) or state.worktree_blocked is not None,
+            blocked=(since is not None and now - since >= blocked_after) or state.worktree_blocked is not None
+            or paused, not_starting=paused,
             stop_requested=state.stop_requested, hint=state.assignment_hint is not None, holds=holds,
             assigned=any(records[card_id].held == "assigned" for card_id in holds), restarted=name in restarted,
             ref_oid=oid, idle_since=_wall((state.notes or {}).get("idle_since"))))
@@ -430,12 +469,14 @@ def start_instance(project: Project, name: str, tmux: Optional[Tmux] = None) -> 
     return True
 
 
-def recover(project: Project, records: Mapping[str, cards.Record], start: Starter) -> frozenset[str]:
+def recover(project: Project, records: Mapping[str, cards.Record], start: Starter,
+            cardless: frozenset[str] = frozenset()) -> frozenset[str]:
     """Step 2 of the cycle (agents T§6.2): every instance holding a record that is `dead` or `free` is restarted (same
     name, same worktree), unless its supervisor gave up (it stays stopped with its card until `up` or `start` clears
-    `gave_up`); an `unavailable` one is reported. Returns the instances restarted."""
+    `gave_up`); an `unavailable` one is reported. The ``cardless`` instances (not starting, assignment fallback T§4)
+    are restarted the same way. Returns the instances restarted."""
     restarted = set()
-    for name in sorted({record.holder for record in records.values() if record.holder}):
+    for name in sorted({record.holder for record in records.values() if record.holder} | cardless):
         if not instances.NAME_RE.match(name) or project.refs.read(instance_ref(name)) is None:
             project.log("holder_unknown", instance=name)
             continue
@@ -618,7 +659,111 @@ def _read(cycle: Cycle) -> None:
 
 
 def _recovery(cycle: Cycle) -> None:
-    cycle.report.restarted = recover(cycle.project, cycle.records, cycle.start)
+    cycle.report.restarted = recover(cycle.project, cycle.records, cycle.start,
+                                     not_starting_instances(cycle.project, cycle.records))
+    if fall_back(cycle):
+        cycle.refresh()  # the dispatch step sees the cards given back
+
+
+def _other_type(card: Card, phase: str, own: str, ctx: Context) -> bool:
+    """Whether a type of ``phase`` other than ``own`` may take ``card`` under rule 1 of agents T§6.3."""
+    allowed = _allowed(card, phase, ctx)
+    return not isinstance(allowed, str) and any(agent_type.name != own for agent_type in allowed)
+
+
+def fall_back(cycle: Cycle) -> list[str]:
+    """Assignment fallback T§3 and T§5, after recovery: each not-starting instance gives back every `assigned` record
+    another type of the card's phase may take (confirmed on a live read of the card; ``release_unsent`` leaves a
+    record the launcher activated meanwhile); a record no other type may take is kept, and an `active` one is never
+    touched. Then alert A9, once per episode (``start_failures.reported``, stamped under the state lock before
+    posting). Returns the cards given back."""
+    project = cycle.project
+    threshold = project.settings.get("start_failure_threshold")
+    paused = [name for name in _instance_names(project) if not_starting(_state(project, name), threshold)]
+    if not paused:
+        return []
+    ctx = context(project, cycle.snapshot, cycle.raw)
+    given_back: list[str] = []
+    for name in paused:
+        value = project.refs.read(instance_ref(name))
+        if value is None:
+            continue
+        own = str(value.meta.get("type") or "")
+        phase = instances.parse_name(name)[0]
+        failures = dict(_state(project, name).start_failures or {})
+        since = failures.get("since")
+        released: list[cards.Record] = []
+        kept: list[cards.Record] = []
+        begun: list[cards.Record] = []
+        for card_id, record in sorted(cycle.records.items()):
+            if record.holder != name:
+                continue
+            if record.held != "assigned" or record.assignment is None:
+                begun.append(record)
+                continue
+            card = cycle.snapshot.cards.get(card_id)
+            if card is None:
+                continue
+            stage = record.stage or phase
+            if _other_type(card, stage, own, ctx):
+                live = project.board.card(card_id, LIVE)
+                if live is not None and not live.closed and live.list_id == card.list_id and _other_type(
+                        live, stage, own, replace(ctx, snapshot=replace(ctx.snapshot, cards={
+                            **ctx.snapshot.cards, card_id: live}))):
+                    if release_unsent(project, cycle.actor, card_id, record.assignment):
+                        project.log("assignment_released_not_starting", instance=name, card=card_id,
+                                    assignment=record.assignment, count=failures.get("count"))
+                        released.append(record)
+                        given_back.append(card_id)
+                        continue
+                    now = project.refs.read(card_ref(card_id))
+                    current = cards.Record.from_blob(now.meta) if now is not None else None
+                    if current is None or current.holder != name:
+                        continue
+                    if current.held != "assigned":
+                        begun.append(current)
+                        continue
+            kept.append(record)
+            _log_kept(project, name, since, record, failures.get("count"))
+        if not since or failures.get("reported") == since:
+            continue
+
+        def stamp(state: instancestate.InstanceState) -> bool:
+            current = state.start_failures
+            if not current or current.get("since") != since or current.get("reported") == since:
+                return False
+            current["reported"] = since
+            return True
+        if not instancestate.update_state(project.paths, name, stamp):
+            continue
+        if released:
+            card_text = messages.ALERT_START_FAILING_CARD_RELEASED.format(short=released[0].short)
+        elif kept:
+            card_text = messages.ALERT_START_FAILING_CARD_KEPT.format(short=kept[0].short, type=own)
+        elif begun:
+            card_text = messages.ALERT_START_FAILING_CARD_BEGUN.format(short=begun[0].short)
+        else:
+            card_text = ""
+        text = messages.ALERT_START_FAILING.format(
+            instance=name, count=failures.get("count"), reason=failures.get("reason"), card=card_text,
+            hint=messages.ALERT_START_FAILING_HINT.format(type=own, phase=messages.PHASE_NAMES[phase], instance=name))
+        project.log("start_failing_reported", instance=name, since=since,
+                    cards=[record.card for record in released + kept + begun])
+        alerts.post(project, "start_failing", text, instance=name)
+    return given_back
+
+
+def _log_kept(project: Project, name: str, since: Any, record: cards.Record, count: Any) -> None:
+    """``assignment_kept_not_starting``, once per episode and card (the card's ID in ``start_failures.kept``)."""
+    def note(state: instancestate.InstanceState) -> bool:
+        current = state.start_failures
+        if not current or current.get("since") != since or record.card in (current.get("kept") or []):
+            return False
+        current["kept"] = [*(current.get("kept") or []), record.card]
+        return True
+    if instancestate.update_state(project.paths, name, note):
+        project.log("assignment_kept_not_starting", instance=name, card=record.card, assignment=record.assignment,
+                    count=count)
 
 
 def _convergence(cycle: Cycle) -> None:
@@ -952,7 +1097,8 @@ def _obsolete(cycle: Cycle) -> None:
 def _idle(cycle: Cycle) -> None:
     """Step 5 (agents T§6.6): per phase and type, idle instances beyond one are asked to exit (the lowest number
     stays), and with ``idle_exit_minutes`` set an instance idle longer than that; then every instance whose launcher
-    has exited and that holds no record is removed."""
+    has exited and that holds no record is removed, unless its agent is not starting (assignment fallback T§4: the
+    removal would forget its count, and so end the pause)."""
     project = cycle.project
     cycle.refresh()
     views = instance_views(project, cycle.records, restarted=cycle.report.restarted)
@@ -971,7 +1117,7 @@ def _idle(cycle: Cycle) -> None:
             _request_stop(project, group[0].name, "idle_exit_minutes")
             cycle.report.stopped.append(group[0].name)
     for view in views:
-        if view.liveness in ("free", "dead") and not view.holds \
+        if view.liveness in ("free", "dead") and not view.holds and not view.not_starting \
                 and remove_instance(project, cycle.actor, view.name, cycle.tmux):
             cycle.report.removed.append(view.name)
 

@@ -291,7 +291,7 @@ def _publish(project: Project, data: Dict[str, Any], kind: str, text: str, insta
     first_line = messages.ALERT_FIRST_LINE.format(title=title)
     if repeat:
         first_line += messages.ALERT_REPEAT.format(count=repeat, since=since)
-    parts = [first_line, text, messages.ALERT_ACTIONS[kind].format(subject=subject(instance)),
+    parts = [first_line, text, messages.ALERT_ACTIONS[kind].format(subject=subject(instance), instance=instance or ""),
              messages.ALERT_FOOTER.format(host=socket.gethostname(), version=__version__)]
     if mention:
         parts.append(mention)

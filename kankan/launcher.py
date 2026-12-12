@@ -36,7 +36,8 @@ from kankan import (activation, alerts, boardsettings, cards, dirtyworktree, dis
                        messages, prefix, promptcache, screenwatch, teamreview, tmux_names)
 from kankan.adapters import Adapter, Classification, classify, clean, expiring, harness_excerpt, \
     load_adapter, parse_resume, start_command, tail
-from kankan.instancestate import DeliveryState, InstanceState, StatusLast, Store, load_state, update_state
+from kankan.instancestate import (DeliveryState, InstanceState, StatusLast, Store, count_start_failure, load_state,
+                                 update_state)
 from kankan.model_catalog import parse_type
 from kankan.project import Project
 
@@ -205,7 +206,7 @@ class Launcher:
             return "working" if self.task else "idle"
         return DERIVED.get(state, "idle")
 
-    def set_state(self, state: str) -> None:
+    def set_state(self, state: str, also: Optional[Callable[[InstanceState], None]] = None) -> None:
         old = self.derived()
         if state != self.state:
             self.log("launcher_state", old=self.state, new=state)
@@ -218,6 +219,8 @@ class Launcher:
                 s.notes["idle_since"] = clock.iso(clock.now())
             elif state != "idle":
                 s.notes.pop("idle_since", None)
+            if also is not None:
+                also(s)
         self.update(put)
         if derived != old and self.task is not None:
             self.refresh_prefix()
@@ -377,10 +380,9 @@ class Launcher:
         installed = codecheck.installed_identity()
         if installed is not None and installed["code"] == self.code_identity.get("code"):
             codecheck.clear(self.project, self.instance)  # agents T§11: the instance runs the installed kankan
-        if self.task is not None:
-            self.set_state(self.resume_state or "working")
-        else:
-            self.set_state("idle")
+        def started(s: InstanceState) -> None:
+            s.start_failures = None  # assignment fallback T§2: in the update that makes the instance ready
+        self.set_state((self.resume_state or "working") if self.task is not None else "idle", also=started)
         self.resume_state = None
 
     resume_state: Optional[str] = None
@@ -389,6 +391,8 @@ class Launcher:
         """The agent did not start: the held card (if any) gets `Error` (cause ``startup``) with the screen's last
         lines when the start timed out; the launcher fails (the supervisor restarts it)."""
         self.close_status_period("failed")
+        count = self.update(lambda state: count_start_failure(state, reason, clock.iso(clock.now())))
+        self.log("start_failure_counted", count=count, reason=reason)
         text = messages.START_FAILED.format(instance=self.instance, reason=reason)
         if screen:
             lines = [line.replace("`", "'") for line in clean(self.last_screen).splitlines() if line.strip()]

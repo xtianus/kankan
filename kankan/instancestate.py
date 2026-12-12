@@ -90,6 +90,10 @@ class InstanceState:
     # comments read for a `waitinguser` holder and not yet pasted: {card, task_id, text, status, cursor, newest}
     # (workflow T§20.3); ``status`` ``sending`` while the paste may have reached the agent, never sent twice
     pending_forward: dict[str, Any] | None = None
+    # the agent's failed starts in a row (assignment fallback T§2): {count, since (ISO, first failure of the streak),
+    # reason (the last one), reported (the ``since`` alert A9 was posted for, or None), kept (card IDs whose kept
+    # record was logged)}; cleared by a start, `up`, `start` and `instance recover`
+    start_failures: dict[str, Any] | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "InstanceState":
@@ -179,6 +183,23 @@ def update_state(paths: Paths, instance: str, fn: Callable[[InstanceState], T]) 
         result = fn(state)
         atomic_write_json(_path(paths, instance), dataclasses.asdict(state))
         return result
+
+
+def count_start_failure(state: InstanceState, reason: str, now: str) -> int:
+    """One more failed start in ``state`` (assignment fallback T§2): ``since`` and ``reported`` kept within the streak,
+    so that a failed start between two dispatcher cycles does not begin a new episode. Returns the count."""
+    current = state.start_failures or {}
+    count = int(current.get("count") or 0) + 1
+    state.start_failures = {**current, "count": count, "since": current.get("since") or now, "reason": reason,
+                            "reported": current.get("reported")}
+    return count
+
+
+def clear_start_failures(paths: Paths, instance: str) -> None:
+    """End the instance's streak of failed starts (`up`, `start`, `instance recover`); a state without one is left
+    unwritten."""
+    if load_state(paths, instance).start_failures is not None:
+        update_state(paths, instance, lambda state: setattr(state, "start_failures", None))
 
 
 def reset_state(paths: Paths, instance: str) -> None:

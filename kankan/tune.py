@@ -96,6 +96,7 @@ SETTINGS: list[Setting] = [
     _setting("Agents", "idle_exit_minutes", "minutes, >= 1, or empty: never", "", True, kind="int_or_empty", minimum=1),
     _setting("Agents", "screen_blocked_minutes", "minutes, >= 1", "3", True, kind="int", minimum=1),
     _setting("Agents", "ready_settle_seconds", "seconds, >= 0", "10", True, kind="int"),
+    _setting("Agents", "start_failure_threshold", "integer, >= 1", "3", True, kind="int", minimum=1),
     _setting("Agents", "harness_ready_seconds", "seconds, >= 1", "30", True, kind="int", minimum=1),
     _setting("Agents", "write_quiet_seconds", "seconds, >= 0", "20", True, kind="int"),
     _setting("Agents", "tail_lines", "count, >= 5", "30", True, kind="int", minimum=5),

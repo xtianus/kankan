@@ -43,6 +43,7 @@ def instance_recover(project: Project, instance: str, kill: bool = False, tmux: 
     instances.parse_name(instance)
     with instances.recovery_lock(project, instance):
         value, fenced, held = _recover_instance(project, instance, kill, tmux)
+        instancestate.clear_start_failures(project.paths, instance)  # assignment fallback F§4: the pause ends
     for card_id in held if fenced else ():
         try:
             project.trello.comment_once(card_id, messages.ADMIN_INSTANCE_RECOVERED.format(instance=instance),

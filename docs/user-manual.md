@@ -204,7 +204,7 @@ Read the block comment. For a decision, reply on the card and move it to the pha
 
 When a harness loses its login, its instances retain their cards and wait. Other harnesses can keep working. On the `Login` card, reply `login claude` or `login codex` from a board administrator account and follow the sign-in instructions. For Claude Code, reply `code: <code>` if the login page displays one. You can sign in directly on the machine with the harness's login command instead. After a successful login kankan restarts the affected instances and archives the `Login` card. Reply `resume` if kankan asks you to retry the current login.
 
-The `Alerts` card reports project and instance problems that belong to no work card. Its comments give the problem and the command or action to take. For instance failures that repeat, the alert counts the occurrences. When a usage limit stalls a held card, look for a `Resume …` label and the instructions on the card.
+The `Alerts` card reports project and instance problems that belong to no work card. Its comments give the problem and the command or action to take. For instance failures that repeat, the alert counts the occurrences. When an instance's agent fails to start several times in a row (3 by default, setting `start_failure_threshold`), kankan gives the card the instance has not begun back to the queue, unless the card's `only use` items or implementer label leave no other agent type, and the instance's agent type takes no card in that phase until the instance starts. The `Agent not starting` alert says which card went back or stayed, and `kankan status` shows the instance as `blocked: agent not starting`. Kankan keeps restarting the instance. Once you have fixed what stopped the agent, `kankan instance recover <instance>`, `kankan up` or `kankan start` lets the agent type take cards again. When a usage limit stalls a held card, look for a `Resume …` label and the instructions on the card.
 
 ## 6. Merging agent work
 
@@ -331,6 +331,7 @@ Set values as `key=value` in `kankan.tune/config.properties` or `kankan.tune/con
 | Agents | `idle_exit_minutes` | minutes, >= 1, or empty: never | Empty | `config.local.properties` | Minutes an idle agent instance lives before it is asked to exit; empty: never. |
 | Agents | `screen_blocked_minutes` | minutes, >= 1 | `3` | `config.local.properties` | Minutes an unrecognized screen may last before the agent counts as blocked and its card is reported. |
 | Agents | `ready_settle_seconds` | seconds, >= 0 | `10` | `config.local.properties` | Seconds a ready screen must last without interruption before kankan's first write to an agent without a status channel. |
+| Agents | `start_failure_threshold` | integer, >= 1 | `3` | `config.local.properties` | Failed starts in a row after which an instance's card goes to another agent type and its type takes no card until it starts. |
 | Agents | `harness_ready_seconds` | seconds, >= 1 | `30` | `config.local.properties` | Seconds a ready screen held without a signal after a harness prompt turns into a question for the user. |
 | Agents | `write_quiet_seconds` | seconds, >= 0 | `20` | `config.local.properties` | Seconds of typing pause in an attached pane before kankan writes to it. |
 | Agents | `tail_lines` | count, >= 5 | `30` | `config.local.properties` | Number of screen lines read to tell an agent's state. |

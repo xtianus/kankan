@@ -379,7 +379,8 @@ def test_every_kind_posts_with_its_title_and_action(env, kind):
     assert env.post(kind=kind, text=f"problem of {kind}")
     [text] = env.comments()
     assert text.startswith(f"kankan alert: {messages.ALERT_TITLES[kind]}")
-    assert messages.ALERT_ACTIONS[kind].format(subject=alerts.subject(None if kind == "up_failed" else "impl-claude-1")) in text
+    instance = None if kind == "up_failed" else "impl-claude-1"
+    assert messages.ALERT_ACTIONS[kind].format(subject=alerts.subject(instance), instance=instance or "") in text
 
 
 def test_dispatcher_alert_names_the_dispatcher(env):
@@ -404,3 +405,13 @@ def test_ensure_alerts_card_creates_and_keeps_its_description(env):
     assert settings_setup.ensure_alerts_card(env.project, write=True) == messages.ALERTS_CARD_UPDATED
     assert env.card()["desc"] == messages.ALERTS_DESC
     assert settings_setup.ensure_alerts_card(env.project, write=True) is None
+
+
+def test_action_may_name_the_instance(env):
+    """Alert A9's action names the instance in a command (assignment fallback F§5)."""
+    env.post(text="the agent of impl-claude-1 failed to start", kind="start_failing")
+    [text] = env.comments()
+    assert text.splitlines()[0] == "kankan alert: Agent not starting (impl-claude-1)"
+    assert ("Look at the screen of the instance impl-claude-1 in its tmux session and fix what stops the agent; "
+            "kankan keeps restarting it. Once fixed, `kankan instance recover impl-claude-1` lets its agent type "
+            "take cards again.") in text

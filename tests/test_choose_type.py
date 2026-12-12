@@ -172,3 +172,57 @@ def test_review_prefers_another_harness_unless_capped(project, fake, types):
                   views=[view("review-codex-1", CODEX, "waitinguser")]) == CLAUDE
     assert choose(project, types, labelled, "review", phase_types=review, maxima=room,
                   views=[view("review-codex-1", CODEX)]) == CLAUDE  # the Codex reviewer works
+
+
+# ---------------------------------------------------------------------- a type paused by an instance not starting
+
+CODEX_MEDIUM = "codex-gpt61sol-medium"
+
+
+def not_starting(name, agent_type):
+    """An instance whose agent failed to start the configured number of times in a row (assignment fallback T§4):
+    between two restarts, with no record."""
+    return view(name, agent_type, state=None, liveness="dead", not_starting=True)
+
+
+def test_paused_type_cannot_take(project, fake, types):
+    """Assignment fallback T§4: a not-starting instance of a type in the phase pauses the type there; the card goes
+    to the phase's other type, and the type takes cards in the other phases."""
+    room = {("impl", "claude"): 3, ("impl", "codex"): 3, ("review", "codex"): 3}
+    plain = card(project, fake)
+    assert choose(project, types, plain, phase_types={"impl": [CODEX, CLAUDE]}, maxima=room,
+                  views=[not_starting("impl-codex-1", CODEX)]) == CLAUDE
+    assert choose(project, types, plain, phase="review", phase_types={"review": [CODEX]}, maxima=room,
+                  views=[not_starting("impl-codex-1", CODEX)]) == CODEX
+
+
+def test_card_restricted_by_label_waits_not_starting(project, fake, types):
+    labelled = card(project, fake, labels=[CODEX])
+    assert choose(project, types, labelled, phase_types={"impl": [CLAUDE, CODEX]},
+                  maxima={("impl", "claude"): 3, ("impl", "codex"): 3},
+                  views=[not_starting("impl-codex-1", CODEX)]) == f"type {CODEX} not starting"
+
+
+def test_card_restricted_by_only_use_waits_unavailable(project, fake, types):
+    ticked = card(project, fake, ticks=[f"only use {CODEX} for implementation"])
+    assert choose(project, types, ticked, phase_types={"impl": [CLAUDE, CODEX]},
+                  maxima={("impl", "claude"): 3, ("impl", "codex"): 3},
+                  views=[not_starting("impl-codex-1", CODEX)]) == dispatcher.UNAVAILABLE
+
+
+def test_not_starting_reason_wins_over_busy(project, fake, types):
+    """A not-starting instance that still holds its kept card, or was just restarted, counts as `working`: the reason
+    names the pause, not a busy type."""
+    labelled = card(project, fake, labels=[CODEX])
+    holding = view("impl-codex-1", CODEX, state=None, liveness="dead", not_starting=True, restarted=True)
+    assert choose(project, types, labelled, phase_types={"impl": [CLAUDE, CODEX]},
+                  maxima={("impl", "claude"): 3, ("impl", "codex"): 3},
+                  views=[holding]) == f"type {CODEX} not starting"
+
+
+def test_not_starting_instance_counts_toward_max(project, fake, types):
+    """It exists, like a `gave_up` one: another type of its harness in the phase finds no room."""
+    plain = card(project, fake)
+    assert choose(project, types, plain, phase_types={"impl": [CODEX, CODEX_MEDIUM]},
+                  maxima={("impl", "codex"): 1},
+                  views=[not_starting("impl-codex-1", CODEX)]) == dispatcher.MAX_REACHED
