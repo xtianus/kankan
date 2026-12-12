@@ -54,7 +54,7 @@ The problem text, with an example instance and card, depends on what the instanc
 
 A kept card that is given back later, once the user lifts its restriction, posts no further alert.
 
-What to do: "look at the screen in its tmux session (`tmux attach -t <session>`) and fix what stops the agent; kankan keeps restarting it. Once fixed, `kankan instance recover <instance>` lets the agent type take cards again."
+What to do, for example: "Look at the screen of the instance impl-codex-1 in its tmux session and fix what stops the agent; kankan keeps restarting it. Once fixed, `kankan instance recover impl-codex-1` lets its agent type take cards again."
 
 The A2 alert of each failed start goes on as today.
 
