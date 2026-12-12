@@ -30,9 +30,11 @@ A card on `HOLD` is given back like any other and then waits for `HOLD` to be re
 
 ## 4. The paused agent type
 
-While an instance is not starting, its agent type takes no card in the instance's phase. This is the same as when the type's harness is stalled ([agents §6](v0.2/workflowagents_spec_functional.md#6-capacity-and-dispatch)). The phase's other types take the waiting cards. A card that only the paused type may take waits with the reason `type <type> not starting`.
+While an instance is not starting, its agent type takes no card in the instance's phase. This is the same as when the type's harness is stalled ([agents §6](v0.2/workflowagents_spec_functional.md#6-capacity-and-dispatch)). The phase's other types take the waiting cards. A card that only the paused type may take waits with the reason `type <type> not starting`, or with `workflow agent unavailable` when the card's `only use` items are what restrict it, as for any type that cannot take the card.
 
-kankan keeps restarting the instance, now without a card. The first time its agent starts, the instance becomes idle, the pause ends, and the type takes cards again. If kankan gives up restarting it (5 failures in 10 minutes, alert A3), the instance stays stopped and the type stays paused. The next `kankan up` or `kankan start` restarts the instance, as it does today, and the pause ends as soon as its agent starts.
+kankan keeps the instance and keeps restarting it, now without a card. The first time its agent starts, the instance becomes idle, the pause ends, and the type takes cards again. If kankan gives up restarting it (5 failures in 10 minutes, alert A3), the instance stays stopped and the type stays paused.
+
+`kankan up`, `kankan start` and `kankan instance recover` on the instance end the pause at once. The user uses them after fixing what stopped the agent. The instance, which holds no card, is then removed as kankan removes any stopped instance without a card. The type takes cards again and starts a new instance for the next one. If the agent still does not start, the card goes back again after the configured number of failed starts.
 
 `kankan status` shows the instance as `blocked: agent not starting since <time>`.
 
@@ -42,14 +44,17 @@ A new alert is added to [agents §10](v0.2/workflowagents_spec_functional.md#10-
 
 | Alert | When | Posted by |
 |---|---|---|
-| A9 Agent not starting | an instance's agent failed to start the configured number of times in a row; once per episode | the dispatcher |
+| A9 Agent not starting | an instance's agent failed to start the configured number of times in a row; once per episode, when that number is reached | the dispatcher |
 
-The problem text, with an example instance and card:
-- card given back: "the agent of impl-codex-1 failed to start 3 times in a row: it was not ready before its startup deadline. Card Ab12Cd34 was given back to the queue; codex-gpt61sol-high takes no card in implementation until impl-codex-1 starts its agent."
-- card kept: "the agent of impl-codex-1 failed to start 3 times in a row: it was not ready before its startup deadline. Card Ab12Cd34 stays with it because only codex-gpt61sol-high may take it; codex-gpt61sol-high takes no card in implementation until impl-codex-1 starts its agent."
+The problem text, with an example instance and card, depends on what the instance holds when the number is reached:
+- a card given back: "the agent of impl-codex-1 failed to start 3 times in a row: it was not ready before its startup deadline. Card Ab12Cd34 was given back to the queue; codex-gpt61sol-high takes no card in implementation until impl-codex-1 starts its agent."
+- a card kept: "the agent of impl-codex-1 failed to start 3 times in a row: it was not ready before its startup deadline. Card Ab12Cd34 stays with it because only codex-gpt61sol-high may take it; codex-gpt61sol-high takes no card in implementation until impl-codex-1 starts its agent."
+- a card it had begun: the same text, with "Card Ab12Cd34, which it had begun, stays with it;" before the part about the type.
 - no card: the same text without the sentence about the card.
 
-What to do: "look at the screen in its tmux session (`tmux attach -t <session>`) and fix what stops the agent; kankan keeps restarting it."
+A kept card that is given back later, once the user lifts its restriction, posts no further alert.
+
+What to do: "look at the screen in its tmux session (`tmux attach -t <session>`) and fix what stops the agent; kankan keeps restarting it. Once fixed, `kankan instance recover <instance>` lets the agent type take cards again."
 
 The A2 alert of each failed start goes on as today.
 
@@ -60,13 +65,15 @@ The user can change the number of failed starts in a row after which an instance
 ## 7. Acceptance tests
 
 1. A card goes to an instance whose agent never becomes ready. After three failed starts, the card has no holder and no label or comment from this episode, alert A9 names the instance and the card, and the card goes to an instance of the phase's other type.
-2. While the instance keeps failing, a new card in the same phase never goes to its type, even when that type has room. A card that only that type may take waits with `type <type> not starting`.
+2. While the instance keeps failing, a new card in the same phase never goes to its type, even when that type has room. A card whose implementer label names that type waits with `type <type> not starting`. A card whose `only use` item names it waits with `workflow agent unavailable`.
 3. The failing agent starts at last: `kankan status` no longer shows it as blocked, and the type takes cards again.
-4. A card in `Implementation` whose implementer label names the failing type stays with the instance after three failed starts, and A9 says so. Removing the label gives the card back, and another type takes it.
-5. Two failed starts followed by a successful start, then two more failed starts: the card is not given back and no A9 is posted.
+4. A card in `Implementation` whose implementer label names the failing type stays with the instance after three failed starts, and A9 says so. Removing the label gives the card back, and another type takes it, with no second A9.
+5. An instance whose agent fails to start twice, then starts, then fails twice more is never shown as not starting, and no A9 is posted.
 6. An agent that starts logged out is not counted as a failed start.
-7. A card the instance had already begun gets `Error` at each failed start and stays with the instance; the type is still paused after three failures.
+7. A card the instance had already begun gets `Error` at each failed start and stays with the instance. After three failures, A9 says so and the type is paused.
 8. The setting changed to 1: the card goes back after the first failed start.
+9. While the type is paused, `kankan instance recover` on the instance ends the pause: the instance is removed, and the next card of the phase may go to the type again.
+10. After kankan gives up restarting the instance (alert A3), the type stays paused until `kankan up`.
 
 ## 8. Out of scope
 
@@ -80,12 +87,12 @@ The user can change the number of failed starts in a row after which an instance
 | Decision | Asked by |
 |---|---|
 | A card whose `only use` items or implementer label leave no other type is never given back; it waits for the instance | user, 2026-12-12 |
-| The failing type is paused in its phase until its instance starts, rather than the released card alone remembering the type | user, 2026-12-12 |
+| The failing type is paused in its phase until its instance starts, or until `kankan up`, `kankan start` or `kankan instance recover`, rather than the released card alone remembering the type | user, 2026-12-12 |
 | No label or comment on a card given back; the alert reports it | carried over from how kankan gives back cards it has not begun |
 
 ## 10. Specification sections changed
 
-- [agents F§5.5](v0.2/workflowagents_spec_functional.md#55-processes-and-recovery): a row for an agent that does not start.
+- [agents F§5.5](v0.2/workflowagents_spec_functional.md#55-processes-and-recovery): a row for an agent that does not start, and the ending of the pause by `kankan up`, `kankan start` and `kankan instance recover`.
 - [agents F§6](v0.2/workflowagents_spec_functional.md#6-capacity-and-dispatch) rule 1: a paused type cannot take a card.
 - [agents F§10](v0.2/workflowagents_spec_functional.md#10-alerts): alert A9.
 - [agents F§12](v0.2/workflowagents_spec_functional.md#12-acceptance-tests): the tests of [§7](#7-acceptance-tests).
