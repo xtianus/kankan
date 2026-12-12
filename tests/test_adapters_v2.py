@@ -226,7 +226,7 @@ def test_codex_retirement_notice_classified_as_known_and_model_check_disables_bu
     assert classify(codex, RETIREMENT.replace("Use existing model", "Keep going")).state != "known"  # both texts are needed
     assert classify(codex, RETIREMENT.replace("retires on", "ends on")).state != "known"
     names = [dialog["name"] for dialog in codex.known]
-    assert names == ["model_switch", "new_conversation_location", "model_retirement"]  # the v1 dialogs stay
+    assert names == ["update_available", "model_switch", "new_conversation_location", "model_retirement"]  # update_available is new
     assert expand(codex.model_check, model="gpt-6.1-sol", effort="high") == [
         "codex", "exec", "--ephemeral", "--skip-git-repo-check", "-c", "skills.bundled.enabled=false", "--model", "gpt-6.1-sol",
         "-c", 'model_reasoning_effort="high"', "Reply OK"]
@@ -291,6 +291,26 @@ def test_known_dialog_answers():
     result = classify(codex, (SCREENS / "trust__codex_trust.txt").read_text())
     assert result.answer == ["Enter"]
     assert classify(load_adapter(None, "claude"), (SCREENS / "trust__claude_trust.txt").read_text()).answer == ["Down", "Enter"]
+
+
+def test_codex_update_available_classified_as_known():
+    """The update available prompt should be automatically skipped by answering '3' (skip until next version)."""
+    codex = load_adapter(None, "codex")
+
+    # Test the actual Codex update prompt format
+    update_prompt = """  Update available · 0.175.0 → 0.177.3
+  Release notes:
+› 1. Update now (runs 'sh -c 's=$(curl -fsSL  && CODEX_NON_INTERACTIVE=1 eval "$s"'')
+  2. Skip
+  3. Skip until next version
+  enter continue · esc skip"""
+
+    result = classify(codex, update_prompt)
+    assert (result.state, result.pattern, result.answer) == ("known", "update_available", ["3"])
+
+    # Verify both patterns must match (all: true)
+    assert classify(codex, update_prompt.replace("Update available", "Update ready")).state != "known"
+    assert classify(codex, update_prompt.replace("Skip until next version", "Skip for now")).state != "known"
 
 
 def test_limit_resume_time():

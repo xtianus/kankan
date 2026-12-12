@@ -222,6 +222,17 @@
     ],
     "known": [
       {
+        "name": "update_available",
+        "patterns": [
+          ".*update.{0,30}available",
+          "skip until next version"
+        ],
+        "all": true,
+        "answer": [
+          "3"
+        ]
+      },
+      {
         "name": "model_switch",
         "patterns": [
           "switch to .{1,60} for lower credit usage\\?",
