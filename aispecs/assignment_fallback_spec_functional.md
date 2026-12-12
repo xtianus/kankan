@@ -1,73 +1,92 @@
-# Assignment Fallback on Launcher Startup Failure (not implemented)
+# Assignment fallback when an agent does not start — functional specification (not implemented)
 
-Prevents phases from blocking when an assigned agent instance fails to start repeatedly, by releasing the assignment so the dispatcher can reassign to an alternative agent type.
+When the agent of an instance repeatedly fails to start, the card kankan gave it but that it never began goes back to the queue, and the instance's agent type takes no card until the instance starts again, so the card goes to another agent type of its phase.
 
 ## 1. Problem
 
-When a launcher fails to start an agent repeatedly (e.g., stuck on an unexpected startup prompt), the card assignment remains on the failed instance indefinitely. The phase becomes blocked waiting for that instance, even though alternative agent types are available.
+kankan gives a card to an instance before the instance's agent has started. When the agent cannot start (for example, it stops on a prompt kankan does not recognize), kankan restarts the instance again and again. The card stays with that instance: it shows no label and no comment, and no other instance takes it. kankan stops restarting only after 5 failures in 10 minutes ([agents §5.5](v0.2/workflowagents_spec_functional.md#55-processes-and-recovery)). An agent that fails by reaching its startup deadline needs about 2 minutes per attempt, so this limit may never be reached.
 
-**Example:** A card is assigned to `impl-codex-1`. The Codex launcher fails to start (blocked by an unhandled prompt). The card stays assigned to `impl-codex-1`, which continues failing. The implementation phase waits indefinitely with `max reached`, unable to assign the card to `impl-claude-1` or other available agents.
+**Example.** A card in `Implementation` goes to `impl-codex-1`. The Codex agent stops on a prompt kankan does not recognize, and its startup deadline passes again and again. The card stays with `impl-codex-1`, although `claude-opus55-medium` also serves the phase and has nothing to do.
 
-## 2. Assignment release on repeated startup failure
+## 2. Agents that do not start
 
-When an instance with an active assignment fails to start the agent multiple times consecutively:
+An instance's agent **fails to start** when it exits before it is ready, or when it is not ready before its startup deadline (2 minutes by default). Each failure works as it does today: kankan restarts the instance and posts alert A2.
 
-1. **Soft assignment check:** Only if the assignment is **soft** (made by kankan internally, not constrained by user `only use` items or implementer label). Hard-assigned cards are never fallback candidates.
-2. **Failure detection:** The dispatcher detects N consecutive startup failures (launcher timeout or critical error) on the instance.
-3. **Assignment release:** The dispatcher calls `release_unsent` to clear the assignment from the record, with no label or comment on the card.
-4. **Requeue:** The card becomes unassigned and immediately becomes eligible for dispatch in the next cycle.
-5. **Alternative assignment:** The dispatcher can then assign it to a different agent type (e.g., from Codex to Claude) if one is available and can serve the phase.
+kankan counts an instance's failed starts in a row. When the agent starts, the count goes back to zero. After a configurable number of failed starts in a row (3 by default, [§6](#6-setting)), the instance **is not starting**. It stays in that state until its agent starts.
 
-The failure count resets on successful startup, so transient issues do not trigger release.
+The following are not failed starts:
+- an agent that starts logged out ([agents §8](v0.2/workflowagents_spec_functional.md#8-logged-out-agents-the-login-card)): its instance waits for the login, as it does today;
+- an agent that started and later shows a screen kankan does not recognize ([agents §5.6](v0.2/workflowagents_spec_functional.md#56-the-agents-terminal)): that case keeps its own rules.
 
-**Hard assignment respect:** If a card has `only use <type>` items or an implementer label that constrains it to the failed instance's type, the assignment is **never** released. The card waits with `type <type> busy` or `type unavailable`, and the phase blocks until the instance recovers or the user removes the constraint.
+## 3. The card goes back
 
-## 3. Alert on release
+When an instance is not starting and holds a card it has not begun, kankan gives the card back if another agent type of the card's phase may take it. A type may take the card when it satisfies the card's `only use` items for that phase and, in `Implementation`, the card's implementer label ([workflow §4.3](v0.2/workflow_spec_functional.md#43-card-checklists), [workflow §6.5](v0.2/workflow_spec_functional.md#65-implementation-and-the-implementer-label)). The card gets no label and no comment. It keeps its place in its list and is dispatched again under the usual rules ([agents §6](v0.2/workflowagents_spec_functional.md#6-capacity-and-dispatch)). Because the instance's type is paused ([§4](#4-the-paused-agent-type)), the card goes to another type.
 
-When an assignment is released due to repeated startup failures:
+When no other type may take the card, the card stays with the instance and waits for its agent to start. kankan honours the restriction the card carries. The user lifts it by unticking the `only use` item or removing the implementer label. kankan then gives the card back the next time it looks at the instance.
 
-- **Alert A11 (new):** `assignment_fallback` posted with the instance name, card short link, and failure count
-- **Message:** "Assignment of <card> released from <instance> after <N> consecutive startup failures; reassigning to alternative agent type"
-- **Card comment:** Optional; depends on whether the card is reassigned immediately or remains unassigned
+A card the instance has already begun keeps today's behaviour. It gets `Error` with the screen's last lines, which kankan removes when the agent starts ([agents §5.6](v0.2/workflowagents_spec_functional.md#56-the-agents-terminal)). It stays with the instance, which resumes it from its worktree.
 
-The alert notifies operators that an instance is experiencing startup issues and that kankan is working around it. If reassignment fails (no alternative available), the phase will still block, and a separate alert is posted for that condition.
+A card on `HOLD` is given back like any other and then waits for `HOLD` to be removed.
 
-## 4. Hard vs. soft assignments
+## 4. The paused agent type
 
-This feature only applies to **soft assignments** made by kankan's internal logic.
+While an instance is not starting, its agent type takes no card in the instance's phase. This is the same as when the type's harness is stalled ([agents §6](v0.2/workflowagents_spec_functional.md#6-capacity-and-dispatch)). The phase's other types take the waiting cards. A card that only the paused type may take waits with the reason `type <type> not starting`.
 
-**Soft assignments** (fallback eligible):
-- Chosen by the dispatcher using its type-selection rules (phase capacity, harness availability, preference)
-- No user constraint on agent type
-- When target instance fails repeatedly, fallback to alternative type is allowed
+kankan keeps restarting the instance, now without a card. The first time its agent starts, the instance becomes idle, the pause ends, and the type takes cards again. If kankan gives up restarting it (5 failures in 10 minutes, alert A3), the instance stays stopped and the type stays paused. The next `kankan up` or `kankan start` restarts the instance, as it does today, and the pause ends as soon as its agent starts.
 
-**Hard assignments** (fallback ineligible):
-- User-specified via `only use <type>` or `only use <harness>` checklist items
-- Implementer label that restricts to a specific type
-- These constraints are **always honored**, even if the instance fails repeatedly
-- Card waits with the reason (e.g., `type codex-gpt61sol-high busy`) until instance recovers or constraint is removed
+`kankan status` shows the instance as `blocked: agent not starting since <time>`.
 
-This design respects user intent: when a user explicitly pins a card to an agent type, that choice is not overridden by automatic fallback. The phase blocks, alerting the user to the problem.
+## 5. Alert
 
-## 5. Interaction with other features
+A new alert is added to [agents §10](v0.2/workflowagents_spec_functional.md#10-alerts):
 
-**With harness-specific handlers:** If a startup prompt is caught by an adapter handler (e.g., `update_available`), the launcher succeeds and release is not triggered. This is the preferred path.
+| Alert | When | Posted by |
+|---|---|---|
+| A9 Agent not starting | an instance's agent failed to start the configured number of times in a row; once per episode | the dispatcher |
 
-**With unrecognized screens:** If the agent starts but shows an unrecognized screen, that is a separate `screen_blocked` episode. This feature releases only on launcher startup failures, not on screen blocking.
+The problem text, with an example instance and card:
+- card given back: "the agent of impl-codex-1 failed to start 3 times in a row: it was not ready before its startup deadline. Card Ab12Cd34 was given back to the queue; codex-gpt61sol-high takes no card in implementation until impl-codex-1 starts its agent."
+- card kept: "the agent of impl-codex-1 failed to start 3 times in a row: it was not ready before its startup deadline. Card Ab12Cd34 stays with it because only codex-gpt61sol-high may take it; codex-gpt61sol-high takes no card in implementation until impl-codex-1 starts its agent."
+- no card: the same text without the sentence about the card.
 
-**With dirty worktrees:** Assignment remains on the instance when its worktree is dirty, since the issue is local to that instance. This feature also does not apply.
+What to do: "look at the screen in its tmux session (`tmux attach -t <session>`) and fix what stops the agent; kankan keeps restarting it."
 
-**With `HOLD`:** If a card is `HOLD` before startup fails, the assignment stays; `HOLD` prevents requeue. Removing `HOLD` allows the next cycle to reassign.
+The A2 alert of each failed start goes on as today.
 
-## 6. User impact
+## 6. Setting
 
-- **Phase unblocking:** Phases are no longer stuck waiting for a single failed instance when alternatives exist.
-- **Graceful degradation:** A startup issue on one harness (e.g., Codex) automatically falls back to another (e.g., Claude), maintaining workflow throughput.
-- **Operational visibility:** Alert A11 informs operators of startup issues and automatic fallback actions.
-- **Lower operational burden:** Reduces manual intervention to restart instances or move cards by hand.
+The user can change the number of failed starts in a row after which an instance is not starting (3 by default). It is a workflow customization ([ops §2.5](v0.2/workflowops_spec_functional.md#25-workflow-customization)), and the local configuration may override it.
 
-## 7. References
+## 7. Acceptance tests
 
-- Workflow agents technical §6.2: dispatch cycle recovery step  
-- Workflow agents technical §6.4: assignment and activation, `release_unsent`
-- Related fix: `adapters_default.json` update_available handler (prevents this scenario for Codex update prompts)
+1. A card goes to an instance whose agent never becomes ready. After three failed starts, the card has no holder and no label or comment from this episode, alert A9 names the instance and the card, and the card goes to an instance of the phase's other type.
+2. While the instance keeps failing, a new card in the same phase never goes to its type, even when that type has room. A card that only that type may take waits with `type <type> not starting`.
+3. The failing agent starts at last: `kankan status` no longer shows it as blocked, and the type takes cards again.
+4. A card in `Implementation` whose implementer label names the failing type stays with the instance after three failed starts, and A9 says so. Removing the label gives the card back, and another type takes it.
+5. Two failed starts followed by a successful start, then two more failed starts: the card is not given back and no A9 is posted.
+6. An agent that starts logged out is not counted as a failed start.
+7. A card the instance had already begun gets `Error` at each failed start and stays with the instance; the type is still paused after three failures.
+8. The setting changed to 1: the card goes back after the first failed start.
+
+## 8. Out of scope
+
+- Giving back a card the instance has already begun: its work is in the instance's worktree.
+- Repairing the agent's startup. Prompts kankan should answer are added to the harness's adapter ([agents §9](v0.2/workflowagents_spec_functional.md#9-harness-prompts)).
+- Different thresholds for different harnesses, and a growing delay between restarts.
+- Instances that started but later stop on a screen kankan does not recognize.
+
+## 9. Decisions
+
+| Decision | Asked by |
+|---|---|
+| A card whose `only use` items or implementer label leave no other type is never given back; it waits for the instance | user, 2026-12-12 |
+| The failing type is paused in its phase until its instance starts, rather than the released card alone remembering the type | user, 2026-12-12 |
+| No label or comment on a card given back; the alert reports it | carried over from how kankan gives back cards it has not begun |
+
+## 10. Specification sections changed
+
+- [agents F§5.5](v0.2/workflowagents_spec_functional.md#55-processes-and-recovery): a row for an agent that does not start.
+- [agents F§6](v0.2/workflowagents_spec_functional.md#6-capacity-and-dispatch) rule 1: a paused type cannot take a card.
+- [agents F§10](v0.2/workflowagents_spec_functional.md#10-alerts): alert A9.
+- [agents F§12](v0.2/workflowagents_spec_functional.md#12-acceptance-tests): the tests of [§7](#7-acceptance-tests).
+- [ops F§2.5](v0.2/workflowops_spec_functional.md#25-workflow-customization): the setting.

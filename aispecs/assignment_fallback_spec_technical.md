@@ -1,125 +1,71 @@
-# Assignment Fallback on Launcher Startup Failure — Technical (not implemented)
+# Assignment fallback when an agent does not start — technical specification (not implemented)
 
-**Implements F§1–F§6.** How the dispatcher detects repeated launcher startup failures and releases assignments to allow fallback to alternative agent types.
+**Implements [F](assignment_fallback_spec_functional.md).** The launcher counts its failed starts in the instance state. The dispatcher reads that count in its cycle: it gives back soft assignments, pauses the type in its phase and posts A9. Reused: `launcher.failed_start` and `agent_ready`, `instancestate.update_state`, `dispatcher.release_unsent`, the type rules of [agents T§6.3](v0.2/workflowagents_spec_technical.md#63-choosing-a-type), and `alerts.post`.
 
-## 1. Failure tracking
+## 1. Problem
 
-Each instance tracks consecutive startup failures in its state: `launcher_failures = {count, since}`.
+No technical content: see [F§1](assignment_fallback_spec_functional.md#1-problem). The facts behind it are these. `failed_start` raises `KankanError(NEEDS_ACTION)`, so the launcher exits and posts A2 (`launcher_failed`), and the supervisor restarts it (`MAX_RESTARTS` = 5 in `WINDOW_SECONDS` = 600). The card was assigned but never activated (`held=assigned`, `self.task is None`), so `failed_start` puts no `Error` on it. Under agents T§6.3 rule 2, the instance's type can take cards again as soon as its `assigned` record is gone.
 
-- **Failure events:** When the launcher exits with a startup error (timeout during `start_timeout_seconds`, or critical error before the first ready screen is confirmed), the count increments.
-- **Reset:** Count resets to 0 on successful startup (agent reaches confirmed ready state after `ready_settle_seconds`).
-- **Timing:** `since` records when the first failure in the current streak occurred; used to distinguish old failures from active ones.
+## 2. Counting failed starts
 
-The launcher logs each startup failure as `launcher_error` with status and last screen lines. The dispatcher reads instance state including this count.
+**Implements F§2.**
 
-## 2. Dispatcher detection and release
+- New `InstanceState` field `start_failures: dict[str, Any] | None = None`, holding `{count, since, reason}`. It is documented in [agents T§4.6](v0.2/workflowagents_spec_technical.md#46-instance-state). The state file outlives launcher restarts, so the count spans the supervisor's restarts.
+- `failed_start`, before it raises: `update_state` increments `count`, sets `since` on the first failure of the streak (wall clock, ISO), and stores `reason`, the text passed to `failed_start` (for example "it was not ready before its startup deadline"). It covers both callers in `startup_step`: the agent exited, and the deadline passed. The deadline is not checked while `login.harness_out` is true, so a logged-out start never reaches `failed_start`.
+- `agent_ready` sets `start_failures` to `None` in the same update that sets the state to `working` or `idle`.
+- The instance's removal ([agents T§6.6](v0.2/workflowagents_spec_technical.md#66-idle-instances)) deletes the state file and the count with it.
 
-**During the dispatch cycle (agents T§6.2 step 2, recovery):**
+The launcher does not release anything itself. The dispatcher already holds the live card, the effective types and the dispatch lock it needs to decide (§3).
 
-After reading instance state, for each instance with:
-- An active assignment (`record.holder == instance.name` and `record.held == "assigned"`)
-- AND launcher failure count ≥ threshold (e.g., 3)
-- AND assignment has been on the instance for ≥ `assignment_max_seconds` without reaching activation (e.g., 300 seconds / 5 minutes)
-- **AND the assignment is soft** (not constrained by user `only use` items or implementer label)
+## 3. Giving back the card
 
-Before release, the dispatcher checks if the card has hard constraints (workflow T§5.4 rule 1):
-- Read the card live
-- Check `only use <type>` or `only use <harness>` checklist items for the phase
-- Check the implementer label against the instance's type (if implementation or task phase)
-- If any constraint matches the assignment, **do not release** — allow the phase to block with the type as the reason
+**Implements F§3.** A new step in the dispatch cycle, [agents T§6.2](v0.2/workflowagents_spec_technical.md#62-the-dispatch-cycle) step 2, runs after recovery. An instance is **not starting** when `start_failures.count >= start_failure_threshold`. This holds whether the instance is alive, restarting or `gave_up`. For each such instance and each record it holds with `held=assigned`:
 
-The dispatcher:
+1. compute the allowed types of the card's phase with agents T§6.3 rule 1 (`only use` items read live, the implementer label in `Implementation`), ignoring rule 2. This is the same function the dispatch step uses;
+2. when the allowed set contains a type other than the instance's (`holder_type`), call `release_unsent(project, dispatcher_actor, card_id, record.assignment)`. The call takes the project lock and returns False when the record no longer holds this assignment, so an activation that won the race is left alone. A release logs `assignment_released_not_starting` with instance, card, assignment and count;
+3. otherwise keep the record, and log `assignment_kept_not_starting` once per episode (the key is `start_failures.since` and the card).
 
-1. **Alert A11:** Posts `assignment_fallback` alert with:
-   - Instance name
-   - Card short link and ID
-   - Failure count
-   - Last error (last line from launcher's start_screen)
-   - Message: "Assignment released due to <N> consecutive startup failures; reassigning to alternative agent type"
-2. **Log:** Records `assignment_released_on_failure` audit entry with instance, card, failure count
-3. **Release:** Calls `dispatcher.release_unsent(project, actor, card_id, record.assignment)` to clear `holder`, `holder_type`, `assignment`, `held`, and (if this assignment gave it) `claim_order`
-4. **Reset:** Clears the launcher failure count in instance state to prevent duplicate releases
-5. **Result:** Next cycle requeues the card as unassigned, eligible for reassignment to any type that can serve the phase
+The step runs every cycle, so a record kept in step 3 is released at the first cycle after the user unticks the item or removes the label. A record with `held=active` is never touched: it keeps the `Error` (cause `startup`) path of `failed_start`. `HOLD` makes no difference to the step. The released card's eligibility is computed in step 4 as usual.
 
-**Threshold rationale:**
-- **N = 3:** Allows for transient startup hiccups (network delay, disk I/O) without hair-trigger release. Can be tuned via config.
-- **Assignment age:** Prevents release of freshly assigned cards that just timed out once. Waits long enough for the launcher to have multiple startup attempts.
+## 4. The paused type
 
-## 3. Hard vs. soft assignment check
+**Implements F§4.**
 
-Before releasing any assignment due to startup failure, the dispatcher determines if the assignment is **soft** or **hard**:
+- **Can take.** [agents T§6.3](v0.2/workflowagents_spec_technical.md#63-choosing-a-type) rule 2 gains a condition: no instance of the type in *P* is not starting. A not-starting instance still counts toward `max` in rule 3 (it exists, like a `gave_up` one). The reason, placed in order after `not verified`, is `type <type> not starting` (constant `NOT_STARTING` in `dispatcher.py`, next to `BUSY`).
+- **InstanceView.** `instance_views` reads `start_failures` and exposes `not_starting: bool`. The dispatcher assigns nothing to such an instance even when it is idle. This cannot normally happen, because `agent_ready` clears the count.
+- **Restarts.** Nothing changes: the supervisor keeps restarting the launcher, which has no card. `up` and `start` clear `gave_up` and leave `start_failures` alone, so the pause ends only with a successful start.
+- **Status.** `kankan status` prints `blocked: agent not starting since <since>` for an instance whose `start_failures.count` reaches the threshold. The same `blocked` flag the dispatcher uses for `screen_blocked` and `worktree_blocked` is set.
 
-**Soft:** Card has no `only use` items that match the instance's type or harness, and no implementer label (or implementer label differs from instance type). Assignment was chosen by dispatcher's internal logic and may be reassigned.
+## 5. Alert A9
 
-**Hard:** Card has `only use` items (workflow T§5.4 rule 1) that require this type or harness, or implementer label matches the instance's type. Assignment was user-constrained and must be honored. No release; phase blocks with type as the reason.
+**Implements F§5.** New kind `start_failing` for `alerts.post`, with `instance=<instance>`. It is posted by the dispatcher in the §3 step, once per episode. The episode key is `start_failures.since`, stored as `start_failures.reported` under the state lock before posting, so a dispatcher restart does not post again. The problem text is built in `messages.py` (`ALERT_START_FAILING`, plus `_CARD_RELEASED`, `_CARD_KEPT` and `_HINT`) from the instance, the count, `reason`, the card's short link (`shortLink`), the type and the phase name of [workflow F§5](v0.2/workflow_spec_functional.md#5-phases). The text carries no time, so repeats share the alert key ([agents T§10](v0.2/workflowagents_spec_technical.md#10-alerts)). When an instance holds several assigned records, which does not happen under the one-assignment rule, the text names the first and the log names all. The A9 row is added to the agents T§10 table: `A9 Agent not starting | dispatcher | an instance's start_failures.count reaches start_failure_threshold, once per episode (§3)`.
 
-This check requires a live read of the card before each potential release, to ensure the user hasn't just added a constraint that makes the assignment hard.
+## 6. Setting
 
-## 4. Instance state changes
+**Implements F§6.** A new row in the [ops T§2.5](v0.2/workflowops_spec_technical.md#25-settings) table: `| Agents | start_failure_threshold | integer, ≥ 1 | 3 | yes |`. The dispatcher reads it every cycle with the other settings. An invalid value follows the table's existing rule for invalid integers. A threshold above `MAX_RESTARTS` still works: a `gave_up` instance keeps its count, and the dispatcher handles it once `up` lets it reach the threshold. The default stays below `MAX_RESTARTS`, so fast failures are handled before the supervisor gives up.
 
-Add to `InstanceState` dataclass:
+## 7. Acceptance tests
 
-```python
-launcher_failures: dict[str, Any] | None = None  # {count: int, since: float, last_error: str}
-```
+**Implements F§7.** See §8 for how they are checked.
 
-## 5. Recovery vs. startup failure
+## 8. Test strategy
 
-**Distinguished from recovery (§6.2 step 2):**
-- **Recovery:** Instance is `dead` or `free`; restart it (same name, same worktree). No assignment release.
-- **Startup failure fallback:** Instance is **alive** but launcher keeps timing out. If assignment is soft, release it to allow fallback. If hard, leave it for the phase to block.
+- **Unit (launcher):** `failed_start` increments the count and keeps `since`. `agent_ready` clears it. A logged-out start leaves it unchanged. The count survives a new `Launcher` object over the same state file.
+- **Unit (dispatcher):**
+  - A not-starting instance with a soft assigned record: `release_unsent` is called and A9 carries the "given back" text. With a hard record (only the failing type allowed by `only use` or by the implementer label), the record is kept and A9 carries the "stays" text.
+  - The kept record is released at the cycle after the label or item goes away.
+  - An `active` record is untouched.
+  - Rule 2 excludes the paused type and records `type <type> not starting` for a card restricted to it.
+  - A9 is posted once per episode across two cycles and a dispatcher restart.
+- **Integration (fake launcher and fake board):** a fake agent that never becomes ready, with a phase served by two types, covers F§7 tests 1 to 5, 7 and 8. A fake logged-out start covers test 6. The fake launcher needs a "never ready" mode and a lowered `start_timeout_seconds` to keep the tests fast.
+- **Existing tests:** dispatch tests that build `InstanceState` keep passing (the new field defaults to `None`). The table test of ops T§2.5, if any, gains the new key.
 
-Both can occur: an instance can recover and then fail again.
+## 9. Specification sections changed
 
-## 6. No change to activation
-
-The activation path (`activation.py` `activate` function) remains unchanged. Activation still calls `release_unsent` when eligibility recheck fails (workflow T§5.4 rules 2–10). This feature releases **before** activation on a new path.
-
-## 7. Configuration
-
-New settings (workflow technical §19.1 / operations functional §8):
-
-- `launcher_failure_threshold`: Number of consecutive startup failures before release (default: 3).
-- `launcher_failure_max_age_seconds`: How long an assignment can be unactivated before fallback applies (default: 300).
-
-Both can be set in `config.properties` or `kankan.tune/config.local.properties`.
-
-## 8. Alerts
-
-**Alert A11: `assignment_fallback`**
-
-Posted **only for soft assignments** when repeated startup failures trigger release. Content includes:
-- Instance name (e.g., `impl-codex-1`)
-- Card short link and full ID
-- Number of consecutive failures that triggered the release
-- Last startup error from the launcher's captured screen
-- Recommended action: "Monitor instance for recovery or intervention. If startup failures persist, consider restarting the instance or investigating the cause."
-
-**Not posted for hard assignments:** When an instance with a hard-constrained assignment (user `only use` or implementer label) fails repeatedly, no A11 is posted. Instead, the existing type-unavailable reason (e.g., `type codex-gpt61sol-high busy`) is recorded in the dispatcher report. Alert `launcher_failed` is still posted for each startup failure.
-
-**Deduplication:** Alert is posted once per fallback event. If the same instance has another fallback on a different soft-assigned card later (after failure count resets), a new alert is posted. Multiple concurrent fallbacks on different cards all post alerts.
-
-**Relationship to `launcher_failed`:** Distinct from the per-failure `launcher_failed` alert (posted each time the launcher fails during startup). A11 marks the threshold-crossing point where kankan gives up on that soft assignment and falls back to alternative types.
-
-## 9. Test strategy
-
-**Unit tests:**
-- Failure count increments and resets
-- Release is called for soft assignments but not hard assignments
-- Release is not called on single failure or if assignment is too recent
-- Hard assignment detection (reading card `only use` items and implementer label)
-
-**Integration tests:**
-- Launcher fails N times on soft assignment, assignment is released and card is reassigned to alternative type
-- Launcher fails N times on hard-assigned card, assignment is NOT released and phase blocks with type reason
-- Failure count resets and release does not happen again on subsequent failures
-- Alert A11 is posted once per soft-assignment fallback event, not for hard assignments
-- User adding `only use` constraint to a card during failures prevents fallback
-
-**Existing tests:** No changes needed; this feature only triggers on repeated failures, which the fake launcher does not simulate by default.
-
-## 10. Future refinements
-
-- **Per-harness thresholds:** Allow different failure tolerance for different harnesses (e.g., Codex may have more startup variability).
-- **Backoff:** Increase delay before next attempt on a failed instance, to avoid thrashing.
-- **User override:** Let a user manually increase failure tolerance for a specific instance if transient issues are common.
+- [agents T§4.6](v0.2/workflowagents_spec_technical.md#46-instance-state): `start_failures`.
+- [agents T§5.9](v0.2/workflowagents_spec_technical.md#59-unrecognized-screens) "Startup": the count and its reset.
+- [agents T§6.2](v0.2/workflowagents_spec_technical.md#62-the-dispatch-cycle) step 2: the §3 step.
+- [agents T§6.3](v0.2/workflowagents_spec_technical.md#63-choosing-a-type) rule 2: the paused type and its reason.
+- [agents T§10](v0.2/workflowagents_spec_technical.md#10-alerts): A9.
+- [agents T§12](v0.2/workflowagents_spec_technical.md#12-test-strategy): the tests of §8.
+- [ops T§2.5](v0.2/workflowops_spec_technical.md#25-settings): `start_failure_threshold`.
