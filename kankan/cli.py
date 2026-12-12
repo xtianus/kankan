@@ -379,8 +379,8 @@ def _cmd_instance(args: argparse.Namespace) -> CommandResult:
     """``kankan instance recover <instance> [--kill]`` (agents technical §7.5)."""
     from kankan import admin
     data = admin.instance_recover(_user_project(args), args.instance, args.kill)
-    return data, messages.ADMIN_RECOVER_DONE.format(instance=args.instance,
-                                                    killed=" (killed)" if args.kill else "")
+    message = messages.ADMIN_RECOVER_DONE if data["cards"] else messages.ADMIN_RECOVER_CARDLESS_DONE
+    return data, message.format(instance=args.instance, killed=" (killed)" if data["killed"] else "")
 
 
 COMMANDS["instance"] = _cmd_instance

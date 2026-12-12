@@ -14,7 +14,7 @@ from kankan.cards import Record
 from kankan.config import save_config
 from kankan.tune import TUNE_DIR
 from tests.launcher_helpers import agent_inputs, wait_for
-from tests.helpers import bind_project
+from tests.helpers import bind_project, write_settings
 
 CLAUDE = "claude-opus55-medium"
 CODEX = "codex-gpt61sol-high"
@@ -86,6 +86,33 @@ def test_supervisor_restarts_then_gives_up_with_a3(project, posted, monkeypatch)
     record = instances.read_proc(project, "impl-claude-1")
     assert record["gave_up"] is True and record["supervisor"]["pid"] == os.getpid()
     assert posted == [("instance_given_up", "impl-claude-1")]
+
+
+def test_supervisor_lets_rapid_startup_failures_reach_the_threshold(project, posted, monkeypatch):
+    name = "impl-claude-1"
+    cwd = str(project.paths.repo)
+    write_settings(project.main_checkout, {"start_failure_threshold": 7})
+    instances.create(project, name, CLAUDE)
+    monkeypatch.setattr(launcher.signal, "signal", lambda *args: None)
+    monkeypatch.setattr(launcher.Launcher, "run", lambda self: self.failed_start("the agent exited before it was ready"))
+
+    class GaveUp(Exception):
+        pass
+
+    def sleep(seconds):
+        if seconds == 3600:
+            raise GaveUp
+
+    def popen(*args, **kwargs):
+        return SimpleNamespace(wait=lambda: launcher.main(name, cwd))
+
+    monkeypatch.setattr(supervisor, "subprocess", SimpleNamespace(Popen=popen))
+    monkeypatch.setattr(supervisor, "time", SimpleNamespace(sleep=sleep, monotonic=lambda: 0))
+    with pytest.raises(GaveUp):
+        supervisor.run(cwd, name)
+    assert instancestate.load_state(project.paths, name).start_failures["count"] == 7
+    assert posted == [("launcher_failed", name)] * 7 + [("instance_given_up", name)]
+    assert instances.read_proc(project, name)["gave_up"] is True
 
 
 @pytest.mark.tmux

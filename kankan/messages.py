@@ -996,6 +996,7 @@ ADMIN_RELEASED = "kankan: an administrator released this card (`kankan release -
 ADMIN_RELEASE_DONE = "released {short} from {holder}{detached}"
 ADMIN_RELEASE_DETACHED = "; its worktree was detached from the card branch"
 ADMIN_RECOVER_DONE = "{instance} recovered{killed}: the dispatcher restarts it at its next cycle"
+ADMIN_RECOVER_CARDLESS_DONE = "{instance} recovered{killed}"
 ADMIN_NO_CLAIMS = "kankan records no card"
 ADMIN_PURGED = "deleted from {remote}: {refs}"
 ADMIN_NOTHING_PURGED = "{remote} holds no refs/agent-*"

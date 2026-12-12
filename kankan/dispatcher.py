@@ -12,6 +12,7 @@ import os
 import secrets
 import socket
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -403,18 +404,29 @@ def assign(project: Project, card: Card, phase: str, agent_type: AgentType, acto
         return Assignment(card.id, name, agent_type, assignment, view is None, oid)
 
 
-def release_unsent(project: Project, actor: cards.Actor, card_id: str, assignment: str) -> bool:
+def release_unsent(project: Project, actor: cards.Actor, card_id: str, assignment: str, *,
+                   start_failure_since: Optional[str] = None) -> bool:
     """Cancel an unactivated assignment (agents T§6.4: the activation found the card no longer eligible): the
     record's holder fields cleared, and its ``claim_order`` too when this assignment gave it (workflow T§12.1). The
-    transaction verifies the actor's lease. False when the record no longer holds this assignment."""
+    transaction verifies the actor's lease. A fallback also verifies the qualifying failure episode under the
+    instance state lock, held through the transaction."""
     ref = card_ref(card_id)
-    with project_lock(project.paths):
+    with ExitStack() as locks:
+        locks.enter_context(project_lock(project.paths))
         value = project.refs.read(ref)
         if value is None:
             return False
         record = cards.Record.from_blob(value.meta)
         if record.assignment != assignment or record.held != "assigned":
             return False
+        if start_failure_since is not None:
+            if not record.holder:
+                return False
+            locks.enter_context(instancestate.state_lock(project.paths, record.holder))
+            state = _state(project, record.holder)
+            if (state.start_failures or {}).get("since") != start_failure_since or not not_starting(
+                    state, project.settings.get("start_failure_threshold")):
+                return False
         changes: dict[str, Any] = {"holder": None, "assignment": None, "held": None, "session": None,
                                    "holder_type": None}
         if record.claim_assignment == assignment:
@@ -690,11 +702,15 @@ def fall_back(cycle: Cycle) -> list[str]:
             continue
         own = str(value.meta.get("type") or "")
         phase = instances.parse_name(name)[0]
-        failures = dict(_state(project, name).start_failures or {})
+        state = _state(project, name)
+        failures = state.start_failures or {}
         since = failures.get("since")
+        if not isinstance(since, str) or not not_starting(state, threshold):
+            continue
         released: list[cards.Record] = []
         kept: list[cards.Record] = []
         begun: list[cards.Record] = []
+        deferred = False
         for card_id, record in sorted(cycle.records.items()):
             if record.holder != name:
                 continue
@@ -706,11 +722,22 @@ def fall_back(cycle: Cycle) -> list[str]:
                 continue
             stage = record.stage or phase
             if _other_type(card, stage, own, ctx):
-                live = project.board.card(card_id, LIVE)
-                if live is not None and not live.closed and live.list_id == card.list_id and _other_type(
-                        live, stage, own, replace(ctx, snapshot=replace(ctx.snapshot, cards={
-                            **ctx.snapshot.cards, card_id: live}))):
-                    if release_unsent(project, cycle.actor, card_id, record.assignment):
+                live_ctx = ctx
+                if stage == "impl":
+                    snapshot = project.board.snapshot(LIVE)
+                    config.check_registry(project.cfg, snapshot.desc)
+                    live_ctx = replace(ctx, snapshot=snapshot)
+                    live = snapshot.cards.get(card_id)
+                    if live is not None and any(label not in snapshot.labels for label in live.label_ids):
+                        deferred = True
+                        continue
+                else:
+                    live = project.board.card(card_id, LIVE)
+                if live is None or live.closed or live.list_id != card.list_id:
+                    deferred = True  # convergence handles a card that moved or disappeared
+                    continue
+                if _other_type(live, stage, own, live_ctx):
+                    if release_unsent(project, cycle.actor, card_id, record.assignment, start_failure_since=since):
                         project.log("assignment_released_not_starting", instance=name, card=card_id,
                                     assignment=record.assignment, count=failures.get("count"))
                         released.append(record)
@@ -725,12 +752,15 @@ def fall_back(cycle: Cycle) -> list[str]:
                         continue
             kept.append(record)
             _log_kept(project, name, since, record, failures.get("count"))
-        if not since or failures.get("reported") == since:
+        if failures.get("reported") == since or (deferred and not released):
             continue
+
+        threshold_now = project.settings.get("start_failure_threshold")
 
         def stamp(state: instancestate.InstanceState) -> bool:
             current = state.start_failures
-            if not current or current.get("since") != since or current.get("reported") == since:
+            if (not current or current.get("since") != since or current.get("reported") == since
+                    or not not_starting(state, threshold_now)):
                 return False
             current["reported"] = since
             return True

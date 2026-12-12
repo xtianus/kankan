@@ -10,7 +10,7 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, TypedDict, TypeVar
+from typing import Any, Callable, ContextManager, Dict, Optional, TypedDict, TypeVar
 
 from kankan.config import Paths, atomic_write_json, file_lock, read_json
 from kankan.refstore import validate_instance
@@ -176,9 +176,13 @@ def load_state(paths: Paths, instance: str) -> InstanceState:
     return InstanceState.from_dict(data)
 
 
+def state_lock(paths: Paths, instance: str) -> ContextManager[None]:
+    return file_lock(instances_dir(paths) / f"{validate_instance(instance)}.state.lock", timeout=30,
+                     what="instance state lock")
+
+
 def update_state(paths: Paths, instance: str, fn: Callable[[InstanceState], T]) -> T:
-    with file_lock(instances_dir(paths) / f"{validate_instance(instance)}.state.lock", timeout=30,
-                   what="instance state lock"):
+    with state_lock(paths, instance):
         state = load_state(paths, instance)
         result = fn(state)
         atomic_write_json(_path(paths, instance), dataclasses.asdict(state))
@@ -198,8 +202,11 @@ def count_start_failure(state: InstanceState, reason: str, now: str) -> int:
 def clear_start_failures(paths: Paths, instance: str) -> None:
     """End the instance's streak of failed starts (`up`, `start`, `instance recover`); a state without one is left
     unwritten."""
-    if load_state(paths, instance).start_failures is not None:
-        update_state(paths, instance, lambda state: setattr(state, "start_failures", None))
+    with state_lock(paths, instance):
+        state = load_state(paths, instance)
+        if state.start_failures is not None:
+            state.start_failures = None
+            atomic_write_json(_path(paths, instance), dataclasses.asdict(state))
 
 
 def reset_state(paths: Paths, instance: str) -> None:

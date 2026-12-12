@@ -5,7 +5,8 @@ import json
 
 import pytest
 
-from kankan import agents_up, admin, alerts, boardsettings, clock, diag, dispatcher, instances, instancestate, login
+from kankan import (admin, agents_up, alerts, boardsettings, clock, diag, dispatcher, instances, instancestate, login,
+                    tmux_names)
 from kankan.adapters import Classification
 from kankan.config import save_config
 from kankan.errors import KankanError
@@ -308,20 +309,84 @@ def test_kept_card_released_after_label_removed_without_second_a9(project, fake,
 
 
 def test_item_ticked_meanwhile_keeps_the_card(project, fake, posted, monkeypatch):
-    """The cycle's snapshot shows the card unrestricted; the live read made before the release shows the label the
-    user added since: the record stays."""
-    stopped_instance(project)
-    raw = held_card(project, fake)
-    label = fake.add_label(project.cfg.board_id, CODEX, "orange")
+    name = "review-codex-1"
+    stopped_instance(project, name)
+    raw = fake.add_card(project.cfg.lists["review"], "Task")
+    record = Record(card=raw["id"], short=raw["shortLink"], stage="review", holder=name, holder_type=CODEX,
+                    assignment="a" * 16, held="assigned", kind="task")
+    project.refs.create(card_ref(record.card), project.refs.write_blob(record.to_dict()))
+    checklist = project.trello.create_checklist(record.card, "Workflow")
+    item = project.trello.create_check_item(checklist.id, "only use codex for review", checked=False)
     original = dispatcher.recover
 
-    def recover_then_label(*args, **kwargs):
+    def recover_then_tick(*args, **kwargs):
+        fake.user_tick_check_item(record.card, item.id)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(dispatcher, "recover", recover_then_tick)
+    cycle(project)
+    assert record_of(project, record.card).holder == name
+    [(instance, text)] = a9s(posted)
+    assert instance == name
+    assert f"Card {record.short} stays with it because only {CODEX} may take it" in text
+
+
+def test_new_restricting_label_after_snapshot_keeps_the_card(project, fake, posted, monkeypatch):
+    stopped_instance(project)
+    raw = held_card(project, fake)
+    original = dispatcher.recover
+
+    def recover_then_create_label(*args, **kwargs):
+        label = fake.add_label(project.cfg.board_id, CODEX, "orange")
         fake.user_label(raw["id"], label["id"])
         return original(*args, **kwargs)
-    monkeypatch.setattr(dispatcher, "recover", recover_then_label)
+
+    monkeypatch.setattr(dispatcher, "recover", recover_then_create_label)
     cycle(project)
     assert record_of(project, raw["id"]).holder == "impl-codex-1"
     assert a9s(posted) == [("impl-codex-1", a9(raw["shortLink"], kept=True))]
+
+
+@pytest.mark.parametrize("reset", ["ready", "recover"])
+def test_cleared_episode_cannot_release_the_card(project, fake, made, posted, monkeypatch, reset):
+    launcher = launcher_of(project, made)
+    for _ in range(3):
+        fail(launcher)
+    raw = held_card(project, fake)
+    original = dispatcher.release_unsent
+
+    def clear_then_release(*args, **kwargs):
+        if reset == "ready":
+            launcher.agent_ready()
+        else:
+            admin.instance_recover(project, launcher.instance)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(dispatcher, "release_unsent", clear_then_release)
+    cycle(project)
+    assert failures(project) is None
+    assert record_of(project, raw["id"]).holder == launcher.instance
+    assert a9s(posted) == []
+
+
+@pytest.mark.tmux
+def test_recover_closes_given_up_session_and_frees_capacity(project, fake, posted, tmux_server):
+    name = "impl-codex-1"
+    stopped_instance(project)
+    workdir = str(project.paths.repo)
+    session = tmux_names.session_name(project.settings, project.paths.project, name)
+    tmux_server.new_session(session, workdir, ["sleep", "600"])
+    tmux_server.set_option(session, tmux_names.REPO_OPTION, workdir)
+    instances.write_proc(project, name, gave_up=True, tmux_session=session)
+    raw = fake.add_card(project.cfg.lists["impl"], "Codex task")
+    label = fake.add_label(project.cfg.board_id, CODEX, "orange")
+    fake.user_label(raw["id"], label["id"])
+
+    admin.instance_recover(project, name, tmux=tmux_server)
+    assert not tmux_server.has_session(session)
+    assert not instances.read_proc(project, name).get("gave_up")
+    assert name in dispatcher.cycle(project, start=Starts(), tmux=tmux_server).removed
+    cycle(project)
+    assert record_of(project, raw["id"]).holder_type == CODEX
 
 
 def test_activation_race_leaves_the_record(project, fake, posted, monkeypatch):

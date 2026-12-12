@@ -23,7 +23,7 @@ The launcher does not release anything itself. The dispatcher already holds the 
 **Implements F§3.** A new step in the dispatch cycle, [agents T§6.2](workflowagents_spec_technical.md#62-the-dispatch-cycle) step 2, runs after recovery. An instance is **not starting** when `start_failures.count >= start_failure_threshold`. This holds whether the instance is alive, restarting or `gave_up`. For each such instance and each record it holds with `held=assigned`:
 
 1. compute the allowed types of the card's phase with agents T§6.3 rule 1 from the cycle's snapshot (`only use` items, the implementer label in `Implementation`), ignoring rule 2. This is the same function the dispatch step uses;
-2. when the allowed set contains a type other than the instance's (`holder_type`), confirm it with a live card read: an item ticked meanwhile keeps the record. Then call `release_unsent(project, dispatcher_actor, card_id, record.assignment)`. The call takes the project lock and returns False when the record no longer holds this assignment, so an activation that won the race is left alone. A release logs `assignment_released_not_starting` with instance, card, assignment and count;
+2. when the allowed set contains a type other than the instance's (`holder_type`), confirm it from live data. In Implementation read the board again for the card and the current label names. Defer when a card refers to a label missing from that live view. In the other phases a live card read supplies the current checklist. Then call `release_unsent` with the assignment and episode. Under the project lock and then the instance state lock, it verifies the episode still meets the threshold and the record still holds the unbegun assignment. If activation, recovery or a successful startup won the race, the release is skipped. A release logs `assignment_released_not_starting` with instance, card, assignment and count;
 3. otherwise keep the record, and log `assignment_kept_not_starting` once per episode (the key is `start_failures.since` and the card). A kept card's live read happens only when the snapshot shows its restriction lifted, so a kept card costs no request per cycle.
 
 The step runs every cycle, so a record kept in step 3 is released at the first cycle after the user unticks the item or removes the label. A record with `held=active` is never touched: it keeps the `Error` (cause `startup`) path of `failed_start`. `HOLD` makes no difference to the step. The released card's eligibility is computed in step 4 as usual.
@@ -35,7 +35,7 @@ The step runs every cycle, so a record kept in step 3 is released at the first c
 - **Can take.** [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type) rule 2 gains a condition: no instance of the type in *P* is not starting. A not-starting instance still counts toward `max` in rule 3 (it exists, like a `gave_up` one). The reason, placed in order after `not verified`, is `type <type> not starting` (constant `NOT_STARTING` in `dispatcher.py`, next to `BUSY`). As with `type <type> busy`, the reason is `workflow agent unavailable` when the `only use` items restrict the card to unavailable types.
 - **InstanceView.** `instance_views` reads `start_failures` and exposes `not_starting: bool`. The dispatcher assigns nothing to such an instance even when it is idle. This cannot normally happen, because `agent_ready` clears the count.
 - **Keeping the instance.** Without a record, the instance would be removed at step 5 the first time the dispatcher sees it `dead`, which happens between two supervisor restarts or after `gave_up`. The removal loop of `_idle` ([agents T§6.6](workflowagents_spec_technical.md#66-idle-instances)) therefore skips a not-starting instance. Recovery ([agents T§6.2](workflowagents_spec_technical.md#62-the-dispatch-cycle) step 2) also restarts a not-starting instance without a record that is `dead` or `free` and not `gave_up`, which covers a supervisor that died. A `gave_up` one stays stopped.
-- **Ending.** A successful start clears the count (§2). `up`, `start` and `instance recover` clear it too (§2). The cardless instance is then an ordinary `dead` instance without a record, and step 5 removes it.
+- **Ending.** A successful start clears the count (§2). `up`, `start` and `instance recover` clear it too (§2). If the paused instance's supervisor has given up, `instance recover` uses its process recovery path even without `--kill` and clears `gave_up`. The usual removal step can remove the stopped cardless instance; a holder can restart and resume the card.
 - **Status.** `kankan status` prints `blocked: agent not starting since <since>` for an instance whose `start_failures.count` reaches the threshold. The same `blocked` flag the dispatcher uses for `screen_blocked` and `worktree_blocked` is set.
 
 ## 5. Alert A9
@@ -44,7 +44,7 @@ The step runs every cycle, so a record kept in step 3 is released at the first c
 
 ## 6. Setting
 
-**Implements F§6.** A new row in the [ops T§2.5](workflowops_spec_technical.md#25-settings) table: `| Agents | start_failure_threshold | integer, ≥ 1 | 3 | yes |`. The dispatcher reads it every cycle with the other settings. An invalid value follows the table's existing rule for invalid integers. A threshold above `MAX_RESTARTS` still works: a `gave_up` instance keeps its count, and the dispatcher handles it once `up` lets it reach the threshold. The default stays below `MAX_RESTARTS`, so fast failures are handled before the supervisor gives up.
+**Implements F§6.** A new row in the [ops T§2.5](workflowops_spec_technical.md#25-settings) table: `| Agents | start_failure_threshold | integer, ≥ 1 | 3 | yes |`. The dispatcher reads it every cycle with the other settings. An invalid value follows the table's existing rule for invalid integers. Startup failures use a dedicated launcher exit code and still post A2. When the normal restart limit is reached, the supervisor continues retrying an agent startup failure while its persisted count is positive and below the configured threshold. On reaching the threshold, the normal give-up path may run and the dispatcher can still give back the card and post A9. The restart limit for other failures is unchanged.
 
 ## 7. Acceptance tests
 
@@ -56,15 +56,18 @@ The step runs every cycle, so a record kept in step 3 is released at the first c
 - **Unit (dispatcher):**
   - A not-starting instance with a soft assigned record: `release_unsent` is called and A9 carries the "given back" text. With a hard record (only the failing type allowed by `only use` or by the implementer label), the record is kept and A9 carries the "stays" text.
   - The kept record is released at the cycle after the label or item goes away.
-  - An `active` record is untouched.
+  - An `active` record is untouched. Recovery and startup clear the episode before a pending release can act on it.
+  - Implementer labels created after the cycle snapshot and checklist items ticked during the cycle still restrict releases.
   - Rule 2 excludes the paused type and records `type <type> not starting` for a card restricted to it.
   - A9 is posted once per episode across two cycles and a dispatcher restart, with the variant matching a released, kept, active or missing record.
-  - Step 5 keeps a `dead` not-starting instance without a record. Recovery restarts it unless it is `gave_up`. Once `instance recover` clears the count, step 5 removes it.
+  - Step 5 keeps a `dead` not-starting instance without a record. Recovery restarts it unless it is `gave_up`. Plain `instance recover` closes a paused, given-up supervisor's tmux session and step 5 removes the cardless instance.
+- **Supervisor:** simulate rapid startup failures with a threshold above the normal restart limit and verify A2 on every failure, then A3 at the threshold. Ordinary launcher failures keep their existing restart limit.
 - **Integration (fake launcher and fake board):** a fake agent that never becomes ready, with a phase served by two types, covers F§7 tests 1 to 5 and 7 to 10. A fake logged-out start covers test 6. The fake launcher needs a "never ready" mode and a lowered `start_timeout_seconds` to keep the tests fast.
 - **Existing tests:** dispatch tests that build `InstanceState` keep passing (the new field defaults to `None`). The table test of ops T§2.5, if any, gains the new key.
 
 ## 9. Specification sections changed
 
+- [agents T§5.1](workflowagents_spec_technical.md#51-process-chain): the startup-failure exit code and its effect on the restart limit.
 - [agents T§4.6](workflowagents_spec_technical.md#46-instance-state): `start_failures`.
 - [agents T§5.9](workflowagents_spec_technical.md#59-unrecognized-screens) "Startup": the count and its reset.
 - [agents T§6.2](workflowagents_spec_technical.md#62-the-dispatch-cycle) step 2: the §3 step, and the restart of a cardless not-starting instance.

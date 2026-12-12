@@ -18,7 +18,7 @@
 - Status line kind `agent not starting`, shown as `blocked: agent not starting since <since>` (F§4).
 - A card given back gets no label and no comment. An `active` record is never released (F§3).
 - 4-space indentation, `.venv/bin/mypy` exits 0, and messages live in `kankan/messages.py`.
-- Increment `kankan/VERSION` in the implementation commit. `aispecs/kanban_requirements.md` is unchanged: no new Trello call, since the live card read and the `release_unsent` transaction already exist.
+- Increment `kankan/VERSION` in the implementation commit. Update `aispecs/kanban_requirements.md` for fallback's use of the existing live board and card reads. Reuse the `release_unsent` transaction.
 - `release_unsent` verifies any actor's lease (`cards._verify`), so the dispatcher passes `cycle.actor`. Today only the launcher and activation call it; this is its first dispatcher-side caller.
 - `tests/test_acceptance_index.py` checks the user manual's config reference table against `tune.SETTINGS`, so the new setting needs its generated row in `docs/user-manual.md` (Task 2). It also checks the v0.2 acceptance lists, which this plan leaves untouched because the specification is not consolidated.
 
@@ -109,7 +109,7 @@ Consumes: `_allowed`, `release_unsent`, `not_starting` (Task 2) and `alerts.post
 
   Check that the assembled sentences match F§5 word for word. The phase name is the lower-case phase list name of workflow F§5.
 - [ ] Implement `fall_back` as in T§3 and T§5:
-  - per not-starting instance, handle each of its `assigned` records. Allowed set from the snapshot with `_allowed`. A soft record gets a live read via the same live-card read the assignment uses, then `release_unsent`, and is logged as `assignment_released_not_starting`. A hard one is logged as `assignment_kept_not_starting` once per episode;
+  - per not-starting instance, handle each of its `assigned` records. Allowed set from the snapshot with `_allowed`. A soft record gets a live board read in Implementation and a live card read in other phases, then an episode-guarded `release_unsent`, and is logged as `assignment_released_not_starting`. A hard one is logged as `assignment_kept_not_starting` once per episode;
   - then, when `start_failures.reported != since`, stamp `reported` under the state lock and post the variant matching the instance's records.
   - Let the dispatch step see the released card in the same cycle by calling `cycle.refresh()` when something was released.
 - [ ] Rerun `tests/test_start_fallback.py` and confirm it passes.
@@ -132,3 +132,13 @@ Files: `tests/test_start_fallback.py`, `docs/user-manual.md`, `aiknowledge/alert
 - [ ] Remove "(not implemented)" from both feature specification titles. Do not consolidate them into `aispecs/v0.2/`: AGENTS.md reserves that for the user's request. Increment `kankan/VERSION`.
 - [ ] Optionally, reproduce the original case live (developer manual §3.5): a Codex adapter whose start screen kankan cannot answer, then confirm the fallback to Claude and A9 on the real board.
 - [ ] Check the documentation against the implementation and make one implementation commit, then push.
+
+### Task 5: Address implementation review findings
+
+Files involved include `dispatcher.py`, `instancestate.py`, `admin.py`, `launcher.py`, `supervisor.py`, `tests/test_start_fallback.py` and `tests/test_launcher_process.py`.
+
+- [x] Reproduce a newly created implementer label between the cycle snapshot and release. In Implementation confirm the card against a live board view with current label names. Defer the decision when the view lacks an applied label. For other phases confirm the checklist with the existing live card read. Record both reads in the board requirements.
+- [x] Reproduce `agent_ready` or `instance recover` clearing the streak while the dispatcher reads live board data. Recheck the same qualifying episode under the instance state lock inside the project-locked release transaction. Preserve the existing assignment and dispatcher lease checks.
+- [x] Reproduce plain `instance recover` against a paused, given-up supervisor with the only slot in its phase. Use the existing process cleanup path for that supervisor, clear its give-up state, and verify a queued card can take the freed slot.
+- [x] Simulate seven rapid failures with `start_failure_threshold = 7`. Keep A2 and distinguish startup failures in the launcher exit code. At the supervisor restart limit, let a qualifying startup streak reach the configured threshold before giving up. Cover ordinary launcher failures with the existing give-up test.
+- [x] Increment `kankan/VERSION`, run the targeted tests, then run mypy and the full parallel suite.

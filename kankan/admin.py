@@ -16,7 +16,7 @@ from kankan.config import project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import Op, RefValue, Update, card_ref, instance_ref
 from kankan.tmux import Tmux
-from kankan import cards, instances, instancestate, messages, prefix, tmux_names, worktrees
+from kankan import cards, dispatcher, instances, instancestate, messages, prefix, tmux_names, worktrees
 from kankan.cards import Record
 
 if TYPE_CHECKING:
@@ -35,25 +35,28 @@ def _without_session(value: RefValue) -> Dict[str, Any]:
 
 def instance_recover(project: Project, instance: str, kill: bool = False, tmux: Optional[Tmux] = None
                      ) -> Dict[str, Any]:
-    """With ``kill``, kill the instance's session and terminate its recorded processes (boot ID and start times
-    checked; survivors: ``needs_action``); then, under the project lock, replace the instance ref's session with
+    """With ``kill`` or for a paused instance whose supervisor gave up, end the session and its recorded processes
+    (boot ID and start times checked; survivors: ``needs_action``); then, under the project lock, replace the instance ref's session with
     ``null`` by compare-and-swap, fencing every process of the old session; the ref and the records' holder stay, so
     the dispatcher restarts the instance and its launcher resumes the card. Each held card gets a comment (op-id
     ``admin-recover-<old ref oid>``)."""
     instances.parse_name(instance)
     with instances.recovery_lock(project, instance):
-        value, fenced, held = _recover_instance(project, instance, kill, tmux)
-        instancestate.clear_start_failures(project.paths, instance)  # assignment fallback F§4: the pause ends
+        proc = instances.read_proc(project, instance)
+        given_up = bool(proc and proc.get("gave_up")) and dispatcher.not_starting(
+            instancestate.load_state(project.paths, instance), project.settings.get("start_failure_threshold"))
+        killed = kill or given_up
+        value, fenced, held = _recover_instance(project, instance, killed, tmux, clear_gave_up=given_up)
     for card_id in held if fenced else ():
         try:
             project.trello.comment_once(card_id, messages.ADMIN_INSTANCE_RECOVERED.format(instance=instance),
                                         f"admin-recover-{value.oid}")
         except KankanError as err:
             project.log("comment_failed", card=card_id, error=err.message)
-    return {"instance": instance, "killed": kill, "fenced": fenced, "cards": sorted(held)}
+    return {"instance": instance, "killed": killed, "fenced": fenced, "cards": sorted(held)}
 
 
-def _recover_instance(project: Project, instance: str, kill: bool, tmux: Optional[Tmux]
+def _recover_instance(project: Project, instance: str, kill: bool, tmux: Optional[Tmux], *, clear_gave_up: bool
                       ) -> tuple[RefValue, bool, dict[str, RefValue]]:
     ref = instance_ref(instance)
     value = project.refs.read(ref)
@@ -85,6 +88,9 @@ def _recover_instance(project: Project, instance: str, kill: bool, tmux: Optiona
                 _without_session(current)), current.oid):
             raise KankanError(Status.INELIGIBLE, messages.ADMIN_REF_CHANGED.format(instance=instance))
         held = instances.held_records(project, instance)
+        if clear_gave_up:
+            instances.write_proc(project, instance, gave_up=False)
+        instancestate.clear_start_failures(project.paths, instance)
         project.log("admin_instance_recover", instance=instance, kill=kill, old=value.oid, fenced=fenced,
                     session=value.meta.get("session"))
     return value, fenced, held

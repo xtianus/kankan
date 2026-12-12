@@ -40,6 +40,7 @@ from kankan.instancestate import (DeliveryState, InstanceState, StatusLast, Stor
                                  update_state)
 from kankan.model_catalog import parse_type
 from kankan.project import Project
+from kankan.supervisor import START_FAILED_EXIT
 
 
 def _screen_poll() -> float:
@@ -85,6 +86,10 @@ class Write:
     forwarded: Optional[str] = None  # a question turn's op-id: "forwarded to the agent" once confirmed (workflow T§11.3)
     pending_forward: bool = False
     question_label_removed: bool = False
+
+
+class AgentStartError(KankanError):
+    """The launcher reached an agent startup failure and counted it."""
 
 
 class Launcher:
@@ -391,7 +396,7 @@ class Launcher:
         """The agent did not start: the held card (if any) gets `Error` (cause ``startup``) with the screen's last
         lines when the start timed out; the launcher fails (the supervisor restarts it)."""
         self.close_status_period("failed")
-        count = self.update(lambda state: count_start_failure(state, reason, clock.iso(clock.now())))
+        count = self.update(lambda state: count_start_failure(state, reason, clock.now().isoformat(timespec="microseconds")))
         self.log("start_failure_counted", count=count, reason=reason)
         text = messages.START_FAILED.format(instance=self.instance, reason=reason)
         if screen:
@@ -404,7 +409,7 @@ class Launcher:
                                  self.store, comment=text, op_id=f"startup-{self.task['id']}")
             except KankanError as err:
                 self.log("label_failed", error=err.message)
-        raise KankanError(Status.NEEDS_ACTION, text)
+        raise AgentStartError(Status.NEEDS_ACTION, text)
 
     # ------------------------------------------------------------------ status channel (agents T§5.5)
     def open_status_period(self, reason: str, duration: float) -> bool:
@@ -1789,7 +1794,7 @@ def main(instance: str, cwd: Optional[str] = None) -> int:
             return FATAL_EXIT
         if err.status != Status.NETWORK_ERROR:
             alerts.post(project, "launcher_failed", err.message, instance=instance)
-        return 2
+        return START_FAILED_EXIT if isinstance(err, AgentStartError) else 2
     except Exception as err:
         alerts.post(project, "launcher_failed", alerts.problem_of(err), instance=instance)
         raise

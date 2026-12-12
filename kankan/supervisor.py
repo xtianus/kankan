@@ -18,6 +18,7 @@ from kankan import build
 MAX_RESTARTS = 5
 WINDOW_SECONDS = 600
 FATAL_EXIT = 3
+START_FAILED_EXIT = 4
 
 
 def _ignore_job_signals() -> None:
@@ -73,6 +74,21 @@ def _alert_gave_up(cwd: str, instance: Optional[str], count: int, code: int) -> 
                                                                             code=code), instance=instance or "dispatcher")
 
 
+def _startup_below_threshold(cwd: str, instance: str) -> bool:
+    """Let rapid startup failures reach the configured threshold before applying the restart limit."""
+    from kankan import instancestate, tune
+    from kankan.config import discover
+    from kankan.errors import KankanError
+    try:
+        paths = discover(cwd)
+        state = instancestate.load_state(paths, instance)
+        count = (state.start_failures or {}).get("count")
+        threshold = tune.Settings.load(paths.repo).get("start_failure_threshold")
+        return isinstance(count, int) and 0 < count < threshold
+    except (KankanError, OSError, ValueError):
+        return False
+
+
 def run(project_cwd: str, instance: Optional[str]) -> int:
     """Supervise the launcher of ``instance``, or the dispatcher when it is None."""
     from kankan import messages
@@ -95,7 +111,8 @@ def run(project_cwd: str, instance: Optional[str]) -> int:
             return 1
         now = time.monotonic()
         restarts = [t for t in restarts if now - t < WINDOW_SECONDS]
-        if len(restarts) >= MAX_RESTARTS:
+        if len(restarts) >= MAX_RESTARTS and not (
+                code == START_FAILED_EXIT and instance and _startup_below_threshold(project_cwd, instance)):
             _record_gave_up(project_cwd, instance)
             print(messages.SUPERVISOR_GAVE_UP.format(what=what, count=len(restarts) + 1,
                                                      minutes=WINDOW_SECONDS // 60, code=code), flush=True)

@@ -32,9 +32,9 @@ A card on `HOLD` is given back like any other and then waits for `HOLD` to be re
 
 While an instance is not starting, its agent type takes no card in the instance's phase. This is the same as when the type's harness is stalled ([agents §6](workflowagents_spec_functional.md#6-capacity-and-dispatch)). The phase's other types take the waiting cards. A card that only the paused type may take waits with the reason `type <type> not starting`, or with `workflow agent unavailable` when the card's `only use` items are what restrict it, as for any type that cannot take the card.
 
-kankan keeps the instance and keeps restarting it, now without a card. The first time its agent starts, the instance becomes idle, the pause ends, and the type takes cards again. If kankan gives up restarting it (5 failures in 10 minutes, alert A3), the instance stays stopped and the type stays paused.
+kankan keeps the instance and keeps restarting it, now without a card. The first time its agent starts, the instance becomes idle, the pause ends, and the type takes cards again. If the supervisor gives up restarting it (alert A3), the instance stays stopped and the type stays paused. For rapid startup failures, the supervisor makes enough attempts to reach the configured threshold before giving up.
 
-`kankan up`, `kankan start` and `kankan instance recover` on the instance end the pause at once. The user uses them after fixing what stopped the agent. The instance, which holds no card, is then removed as kankan removes any stopped instance without a card. The type takes cards again and starts a new instance for the next one. If the agent still does not start, the card goes back again after the configured number of failed starts.
+`kankan up`, `kankan start` and `kankan instance recover` on the instance end the pause at once. The user uses them after fixing what stopped the agent. When recovering a paused instance whose supervisor has given up, `instance recover` closes the supervisor's session and clears its give-up state. A stopped instance without a card is then removed as usual. The type takes cards again and starts a new instance for the next one. If the agent still does not start, the card goes back again after the configured number of failed starts.
 
 `kankan status` shows the instance as `blocked: agent not starting since <time>`.
 
@@ -73,7 +73,10 @@ The user can change the number of failed starts in a row after which an instance
 7. A card the instance had already begun gets `Error` at each failed start and stays with the instance. After three failures, A9 says so and the type is paused.
 8. The setting changed to 1: the card goes back after the first failed start.
 9. While the type is paused, `kankan instance recover` on the instance ends the pause: the instance is removed, and the next card of the phase may go to the type again.
-10. After kankan gives up restarting the instance (alert A3), the type stays paused until `kankan up`.
+10. After kankan gives up restarting the instance (alert A3), its type stays paused until the user runs `kankan up`, `kankan start` or `kankan instance recover`. Plain `instance recover` frees the slot held by a cardless given-up instance.
+11. A newly created implementer label or newly ticked `only use` item applied before the live recheck keeps the card with its holder.
+12. A startup or recovery that clears the pause before the release transaction keeps the assignment.
+13. With the threshold set to 7, a rapid startup failure still triggers fallback on the seventh failure.
 
 ## 8. Out of scope
 
