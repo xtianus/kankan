@@ -8,7 +8,7 @@
 
 **Tech stack**: Python ≥ 3.10, standard library at runtime, pytest and mypy for verification.
 
-**Spec**: [functional](../aispecs/assignment_fallback_spec_functional.md) (F§) and [technical](../aispecs/assignment_fallback_spec_technical.md) (T§).
+**Spec**: [functional](../aispecs/v0.2/assignment_fallback_spec_functional.md) (F§) and [technical](../aispecs/v0.2/assignment_fallback_spec_technical.md) (T§).
 
 ## Global constraints
 
