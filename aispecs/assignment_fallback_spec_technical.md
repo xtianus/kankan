@@ -23,10 +23,16 @@ After reading instance state, for each instance with:
 
 The dispatcher:
 
-1. Logs: `assignment_released_on_failure`, instance name, card ID, failure count
-2. Calls: `dispatcher.release_unsent(project, actor, card_id, record.assignment)` to clear `holder`, `holder_type`, `assignment`, `held`, and (if this assignment gave it) `claim_order`
-3. Posts alert: `assignment_fallback` with instance name and card short link
-4. Result: Next cycle requeues the card as unassigned, eligible for reassignment to any type that can serve the phase
+1. **Alert A11:** Posts `assignment_fallback` alert with:
+   - Instance name
+   - Card short link and ID
+   - Failure count
+   - Last error (last line from launcher's start_screen)
+   - Message: "Assignment released due to <N> consecutive startup failures; reassigning to alternative agent type"
+2. **Log:** Records `assignment_released_on_failure` audit entry with instance, card, failure count
+3. **Release:** Calls `dispatcher.release_unsent(project, actor, card_id, record.assignment)` to clear `holder`, `holder_type`, `assignment`, `held`, and (if this assignment gave it) `claim_order`
+4. **Reset:** Clears the launcher failure count in instance state to prevent duplicate releases
+5. **Result:** Next cycle requeues the card as unassigned, eligible for reassignment to any type that can serve the phase
 
 **Threshold rationale:**
 - **N = 3:** Allows for transient startup hiccups (network delay, disk I/O) without hair-trigger release. Can be tuned via config.
@@ -61,9 +67,20 @@ New settings (workflow technical §19.1 / operations functional §8):
 
 Both can be set in `config.properties` or `kankan.tune/config.local.properties`.
 
-## 7. Interaction with alerts
+## 7. Alerts
 
-Each release logs and posts alert `assignment_fallback` once per episode (same as `launcher_failed` alert deduplication). Clearing the failure count on successful startup ends the episode and allows future failures to start a new alert cycle.
+**Alert A11: `assignment_fallback`**
+
+Posted when an assignment is released due to repeated startup failures. Content includes:
+- Instance name (e.g., `impl-codex-1`)
+- Card short link and full ID
+- Number of consecutive failures that triggered the release
+- Last startup error from the launcher's captured screen
+- Recommended action: "Monitor instance for recovery or intervention. If startup failures persist, consider restarting the instance or investigating the cause."
+
+**Deduplication:** Alert is posted once per fallback event. If the same instance has another fallback on a different card later (after failure count resets), a new alert is posted. Multiple concurrent fallbacks on different cards all post alerts.
+
+**Relationship to `launcher_failed`:** Distinct from the per-failure `launcher_failed` alert (posted each time the launcher fails during startup). This alert marks the threshold-crossing point where kankan gives up on that instance and fallsback.
 
 ## 8. Test strategy
 

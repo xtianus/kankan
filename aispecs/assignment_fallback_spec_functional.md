@@ -19,7 +19,17 @@ When an instance with an active assignment fails to start the agent multiple tim
 
 The failure count resets on successful startup, so transient issues do not trigger release.
 
-## 3. Soft assignments
+## 3. Alert on release
+
+When an assignment is released due to repeated startup failures:
+
+- **Alert A11 (new):** `assignment_fallback` posted with the instance name, card short link, and failure count
+- **Message:** "Assignment of <card> released from <instance> after <N> consecutive startup failures; reassigning to alternative agent type"
+- **Card comment:** Optional; depends on whether the card is reassigned immediately or remains unassigned
+
+The alert notifies operators that an instance is experiencing startup issues and that kankan is working around it. If reassignment fails (no alternative available), the phase will still block, and a separate alert is posted for that condition.
+
+## 4. Soft assignments
 
 This behavior reinforces the design principle that **agent type assignments are soft and internal to kankan**, not user-specified. When the target type fails catastrophically, reassignment to an alternative is consistent with this principle.
 
@@ -27,7 +37,7 @@ Compare with hard constraints:
 - **User-pinned (`only use`):** Honored even if the type is unavailable; card waits with the reason.
 - **Soft assignment (internal choice):** Fallback to alternative when target fails repeatedly.
 
-## 4. Interaction with other features
+## 5. Interaction with other features
 
 **With harness-specific handlers:** If a startup prompt is caught by an adapter handler (e.g., `update_available`), the launcher succeeds and release is not triggered. This is the preferred path.
 
@@ -37,13 +47,14 @@ Compare with hard constraints:
 
 **With `HOLD`:** If a card is `HOLD` before startup fails, the assignment stays; `HOLD` prevents requeue. Removing `HOLD` allows the next cycle to reassign.
 
-## 5. User impact
+## 6. User impact
 
 - **Phase unblocking:** Phases are no longer stuck waiting for a single failed instance when alternatives exist.
 - **Graceful degradation:** A startup issue on one harness (e.g., Codex) automatically falls back to another (e.g., Claude), maintaining workflow throughput.
+- **Operational visibility:** Alert A11 informs operators of startup issues and automatic fallback actions.
 - **Lower operational burden:** Reduces manual intervention to restart instances or move cards by hand.
 
-## 6. References
+## 7. References
 
 - Workflow agents technical §6.2: dispatch cycle recovery step  
 - Workflow agents technical §6.4: assignment and activation, `release_unsent`
