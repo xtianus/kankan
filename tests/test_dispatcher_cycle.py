@@ -1,0 +1,394 @@
+"""The dispatch cycle's work on cards no instance holds (agents technical §6.2 step 3): question routing (WF§15 tests 2,
+39), analysis completions waiting for dependencies, approvals, label and heading reports (WF§15 test 23), and the
+user's action winning over a step decided from the snapshot (review focus 2)."""
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from kankan import gitutil
+from kankan.boardreader import BoardReader
+from kankan.refstore import card_ref, instance_ref
+from kankan import analysis, boardsettings, checklists, dispatcher, dispatcherstate, instances, teamreview
+from kankan.cards import Record
+from kankan.config import save_config
+from tests.helpers import bind_project
+
+CLAUDE = "claude-opus55-medium"
+
+
+@pytest.fixture
+def project(git_repo, fake_trello, monkeypatch):
+    project = bind_project(git_repo, fake_trello, monkeypatch)
+    project.cfg.agents = {"phases": {phase: [{"type": CLAUDE, "max": 1}]
+                                     for phase in ("analysis", "impl", "review", "integration")}}
+    save_config(project.paths, project.cfg)
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    return project
+
+
+@pytest.fixture
+def fake(fake_trello):
+    return fake_trello
+
+
+class Starts(list):
+    def __call__(self, project, name):
+        self.append(name)
+        return True
+
+
+def run(project):
+    return dispatcher.cycle(project, start=Starts())
+
+
+def store(project, record):
+    project.refs.create(card_ref(record.card), project.refs.write_blob(record.to_dict()))
+
+
+def record_of(project, card_id):
+    value = project.refs.read(card_ref(card_id))
+    return None if value is None else Record.from_blob(value.meta)
+
+
+def items(fake, card_id, checklist):
+    return {item["name"]: item["state"] == "complete" for c in fake.state["checklists"].values()
+            if c["idCard"] == card_id and c["name"] == checklist for item in c["checkItems"]}
+
+
+def add_item(project, card_id, checklist, name, ticked=False):
+    checklists.ensure_items(project.board, project.trello.card(card_id), checklist, [(name, ticked)])
+
+
+def list_of(fake, card_id):
+    return fake.state["cards"][card_id]["idList"]
+
+
+def test_question_label_routed_to_impl_with_question_done(project, fake):
+    """An unheld `question` card in `Analysis` goes to `Implementation` bottom with `Question done` and no record; a
+    yielded analysis gets `kind=question` and its empty card branch deleted; a `question` card the user put in
+    `Implementation` gets the item; ticked, the card goes to `Done`."""
+    cfg = project.cfg
+    asked = fake.add_card(cfg.lists["analysis"], "Why?")
+    fake.user_label(asked["id"], cfg.labels["question"])
+    yielded = fake.add_card(cfg.lists["analysis"], "Was a task")
+    fake.user_label(yielded["id"], cfg.labels["question"])
+    branch = f"26kankan-{yielded['shortLink']}"
+    gitutil.out(project.paths.repo, ["branch", branch, "kankan-agents"])
+    store(project, Record(card=yielded["id"], short=yielded["shortLink"], stage="analysis", branch=branch,
+                          integration_branch="kankan-agents", analysis={"step": "classify"}))
+    direct = fake.add_card(cfg.lists["impl"], "Direct question")
+    fake.user_label(direct["id"], cfg.labels["question"])
+    report = run(project)
+    assert {(asked["id"], "question_routed"), (yielded["id"], "question_routed branch_deleted"),
+            (direct["id"], "question_done_added")} <= set(report.unheld)
+    for raw in (asked, yielded, direct):
+        assert list_of(fake, raw["id"]) == cfg.lists["impl"]
+        assert items(fake, raw["id"], checklists.USER_COMMANDS) == {checklists.QUESTION_DONE: False}
+    assert record_of(project, asked["id"]) is None
+    record = record_of(project, yielded["id"])
+    assert (record.kind, record.stage, record.analysis, record.branch) == ("question", "impl", None, None)
+    assert gitutil.rev(project.paths.repo, f"refs/heads/{branch}") is None
+    # `Question done` ticked on an unheld question card: `Done`, top
+    for checklist in fake.state["checklists"].values():
+        if checklist["idCard"] == asked["id"]:
+            fake.user_tick_check_item(asked["id"], checklist["checkItems"][0]["id"])
+    report = run(project)
+    assert (asked["id"], "question_done") in report.unheld
+    assert list_of(fake, asked["id"]) == cfg.lists["done"]
+
+
+def test_question_label_removed_on_unheld_card_goes_back_as_task(project, fake):
+    cfg = project.cfg
+    raw = fake.add_card(cfg.lists["impl"], "Question")
+    store(project, Record(card=raw["id"], short=raw["shortLink"], stage="impl", kind="question", conversation="c1"))
+    add_item(project, raw["id"], checklists.USER_COMMANDS, checklists.QUESTION_DONE)
+    report = run(project)
+    assert (raw["id"], "question_label_removed:normalization") in report.unheld
+    assert list_of(fake, raw["id"]) == cfg.lists["normalization"]
+    assert items(fake, raw["id"], checklists.USER_COMMANDS) == {}
+    record = record_of(project, raw["id"])
+    assert (record.kind, record.conversation, record.stage) == ("task", None, "normalization")
+    assert [c for c in fake.card_comments(raw["id"]) if "the card goes to analysis as a task" in c]
+
+
+def test_complete_card_moves_when_dependency_done(project, fake):
+    cfg = project.cfg
+    dependency = fake.add_card(cfg.lists["review"], "Dependency")
+    raw = fake.add_card(cfg.lists["analysis"], "Complete")
+    fake.add_attachment(raw["id"], dependency["url"])
+    store(project, Record(card=raw["id"], short=raw["shortLink"], stage="analysis",
+                          analysis={"step": "complete", "selected": {}, "files": {}}))
+    run(project)
+    assert list_of(fake, raw["id"]) == cfg.lists["analysis"]
+    fake.user_move(dependency["id"], cfg.lists["done"])
+    report = run(project)
+    assert (raw["id"], "completion_moved") in report.unheld
+    assert list_of(fake, raw["id"]) == cfg.lists["impl"]
+    assert record_of(project, raw["id"]).stage == "impl"
+
+
+def test_unheld_approval_tick_advances_and_completes(project, fake):
+    """An unheld card at `approve_plan` whose item is ticked: analysis completes directly (summary, move); a card at
+    `approve_functional` with the technical step selected advances; the revised plan is approved in `Implementation`."""
+    cfg = project.cfg
+    last = fake.add_card(cfg.lists["analysis"], "Last")
+    store(project, Record(card=last["id"], short=last["shortLink"], stage="analysis",
+                          analysis={"step": "approve_plan", "selected": {"functional": False, "technical": False,
+                                                                          "plan": True},
+                                    "files": {"plan": {"path": "aiplans/x_plan.md"}}}))
+    first = fake.add_card(cfg.lists["analysis"], "First")
+    store(project, Record(card=first["id"], short=first["shortLink"], stage="analysis",
+                          analysis={"step": "approve_functional", "selected": {"functional": True},
+                                    "files": {"functional": {"path": "aispecs/x_spec_functional.md"}}}))
+    revised = fake.add_card(cfg.lists["impl"], "Revised")
+    store(project, Record(card=revised["id"], short=revised["shortLink"], stage="impl",
+                          plan={"path": "p.md", "revised": True, "revised_approved": False}))
+    add_item(project, last["id"], checklists.USER_COMMANDS, analysis.APPROVAL_ITEMS["plan"], ticked=True)
+    add_item(project, first["id"], checklists.USER_COMMANDS, analysis.APPROVAL_ITEMS["functional"], ticked=True)
+    add_item(project, revised["id"], checklists.USER_COMMANDS, analysis.REVISED_PLAN_ITEM, ticked=True)
+    report = run(project)
+    assert {(last["id"], "analysis_complete moved"), (first["id"], "approved:functional"),
+            (revised["id"], "revised_plan_approved")} <= set(report.unheld)
+    assert list_of(fake, last["id"]) == cfg.lists["impl"]
+    assert [c for c in fake.card_comments(last["id"]) if "analysis complete" in c and "x_plan.md" in c]
+    assert record_of(project, first["id"]).analysis["step"] == "technical"
+    assert record_of(project, revised["id"]).plan["revised_approved"] is True
+
+
+def test_user_action_during_a_step_wins(project, fake, monkeypatch):
+    """Review focus 2: the card is moved by the user between the snapshot and the step's live read: the step does
+    nothing, no move back, no comment, and the next cycle sees the card where the user put it."""
+    cfg = project.cfg
+    raw = fake.add_card(cfg.lists["analysis"], "Why?")
+    fake.user_label(raw["id"], cfg.labels["question"])
+    real = BoardReader.card
+
+    def moved_meanwhile(self, card_id, fresh):
+        if card_id == raw["id"] and list_of(fake, raw["id"]) == cfg.lists["analysis"]:
+            fake.user_move(raw["id"], cfg.lists["blocked"])
+        return real(self, card_id, fresh)
+    monkeypatch.setattr(BoardReader, "card", moved_meanwhile)
+    report = run(project)
+    assert report.unheld == []
+    assert list_of(fake, raw["id"]) == cfg.lists["blocked"]
+    assert items(fake, raw["id"], checklists.USER_COMMANDS) == {}
+    assert fake.card_comments(raw["id"]) == []
+
+
+def test_members_added_at_normalization_and_invalid_headings(project, fake):
+    """WF§15 test 23: members are given before the normalization comment and before the heading refusal."""
+    alice = fake.add_member("alice")
+    fake.add_board_member(cfg_board(project), alice)
+    normal = fake.add_card(project.cfg.lists["normalization"], "Normalize me")
+    bad = fake.add_card(project.cfg.lists["analysis"], "Bad", desc="Do it.\n\n## agent: nobody-knows\nx\n")
+    run(project)
+    for raw in (normal, bad):
+        assert alice["id"] in fake.state["cards"][raw["id"]]["idMembers"]
+    assert project.cfg.labels["error"] in fake.state["cards"][bad["id"]]["idLabels"]
+    assert [c for c in fake.card_comments(bad["id"]) if "this card is not started" in c]
+    assert dispatcherstate.load(project.paths).reasons[bad["id"]] == "invalid_headings"
+
+
+def cfg_board(project):
+    return project.cfg.board_id
+
+
+def test_integration_label_report_once_and_cleared(project, fake):
+    cfg = project.cfg
+    raw = fake.add_card(cfg.lists["impl"], "Two labels")
+    added = []
+    for name in ("integration: one", "integration: two"):
+        added.append(fake.add_label(cfg.board_id, name)["id"])
+        fake.user_label(raw["id"], added[-1])
+    run(project)
+    run(project)
+    assert cfg.labels["error"] in fake.state["cards"][raw["id"]]["idLabels"]
+    assert len([c for c in fake.card_comments(raw["id"]) if "`integration:` labels are invalid" in c]) == 1
+    assert raw["id"] in dispatcherstate.load(project.paths).ilabel_reported
+    fake.user_label(raw["id"], added[-1], add=False)
+    run(project)
+    assert cfg.labels["error"] not in fake.state["cards"][raw["id"]]["idLabels"]
+    assert raw["id"] not in dispatcherstate.load(project.paths).ilabel_reported
+
+
+# ---------------------------------------------------------------------- instances: obsolete, extra, removed
+
+def idle_instance(project, name, agent_type=CLAUDE):
+    """A running idle instance: its ref, its lease flock held by this test, an idle state."""
+    import os
+    from kankan import instances, instancestate
+    instances.create(project, name, agent_type)
+    fd = instances._try_flock(project.paths, name)
+    assert fd is not None
+
+    def idle(state):
+        state.state = "idle"
+        state.launcher_state = "idle"
+    instancestate.update_state(project.paths, name, idle)
+    return fd
+
+
+def stop_requested(project, name):
+    from kankan import instancestate
+    return instancestate.load_state(project.paths, name).stop_requested
+
+
+def close_all(fds):
+    import os
+    for fd in fds:
+        os.close(fd)
+
+
+def test_idle_management_stops_obsolete_type_and_extra_idle(project, fake):
+    """AF§12 test 6: of two idle instances of one type the higher number is asked to exit; an idle instance of a type
+    no longer serving its phase is asked to exit; an exited instance holding nothing is removed."""
+    from kankan.refstore import instance_ref
+    from kankan import instances
+    project.cfg.agents["phases"]["impl"] = [{"type": CLAUDE, "max": 3}]
+    save_config(project.paths, project.cfg)
+    fds = [idle_instance(project, "impl-claude-1"), idle_instance(project, "impl-claude-2"),
+           idle_instance(project, "review-claude-1", "claude-opus48-medium")]
+    instances.create(project, "integration-claude-1", CLAUDE)  # never started, holds nothing: removed
+    try:
+        report = run(project)
+        assert not stop_requested(project, "impl-claude-1")
+        assert stop_requested(project, "impl-claude-2") and stop_requested(project, "review-claude-1")
+        assert {"impl-claude-2", "review-claude-1"} <= set(report.stopped)
+        assert report.removed == ["integration-claude-1"]
+        assert project.refs.read(instance_ref("integration-claude-1")) is None
+        assert project.refs.read(instance_ref("impl-claude-2")) is not None  # alive: asked to exit, not removed
+    finally:
+        close_all(fds)
+
+
+def test_obsolete_idle_stopped_before_dispatch_frees_room(project, fake):
+    """The obsolete idle instance is asked to exit in step 3, so that the card is assigned in this cycle's dispatch
+    though the harness's maximum is 1."""
+    fds = [idle_instance(project, "impl-claude-1", "claude-opus48-medium")]
+    raw = fake.add_card(project.cfg.lists["impl"], "Card")
+    try:
+        report = run(project)
+        steps = report.steps
+        assert steps.index("obsolete_instances") < steps.index("dispatch") < steps.index("idle")
+        assert "impl-claude-1" in report.stopped
+        [assigned] = report.assignments
+        assert (assigned.card, assigned.instance, assigned.type.name) == (raw["id"], "impl-claude-2", CLAUDE)
+    finally:
+        close_all(fds)
+
+
+def test_label_type_no_longer_serving_removed_when_unheld(project, fake):
+    """WF§15 test 8: a card back in `Implementation` whose labelled type no longer serves the phase loses the label
+    and `implementer_type`, and is taken by the phase's type."""
+    raw = fake.add_card(project.cfg.lists["impl"], "Back")
+    old = fake.add_label(project.cfg.board_id, "claude-opus48-medium", "orange")
+    fake.user_label(raw["id"], old["id"])
+    store(project, Record(card=raw["id"], short=raw["shortLink"], stage="impl",
+                          implementer_type="claude-opus48-medium"))
+    report = run(project)
+    assert (raw["id"], "implementer_label_removed") in report.unheld
+    assert old["id"] not in fake.state["cards"][raw["id"]]["idLabels"]
+    record = record_of(project, raw["id"])
+    assert record.implementer_type is None and record.holder_type == CLAUDE
+
+
+def test_cycle_runs_the_steps_in_order(project):
+    report = run(project)
+    assert report.steps == ["read", "recovery", "convergence", "stale_prefixes", "normalization", "unheld",
+                            "control_cards", "label_reports", "branch_reports", "heading_reports",
+                            "implementer_labels", "repairs", "resume_gc", "settings", "obsolete_instances", "dispatch",
+                            "idle"]
+    assert report.errors == {}
+    assert dispatcherstate.load(project.paths).cycle == 1
+
+
+def test_automatic_repairs(project, fake):
+    """Operations T§5.1: kankan's labels leave a card in `Done` without a record, attachment directories of cards
+    without a record go, a leftover `teamreview-*` worktree of no running instance goes."""
+    from kankan import attachments
+    raw = fake.add_card(project.cfg.lists["done"], "Done card")
+    fake.user_label(raw["id"], project.cfg.labels["error"])
+    fake.user_label(raw["id"], project.cfg.labels["hold"])
+    attachments.card_dir(project.paths, "Zz99Yy88").mkdir(parents=True)
+    instances.ensure_worktree(project, "impl-claude-1")
+    leftover = teamreview.snapshot(project, "impl-claude-1")
+    report = run(project)
+    assert {(raw["id"], "done_labels"), ("Zz99Yy88", "orphan_attachments"),
+            ("teamreview-impl-claude-1", "teamreview_worktree")} <= set(report.repairs)
+    assert fake.state["cards"][raw["id"]]["idLabels"] == [project.cfg.labels["hold"]]
+    assert not leftover.exists()
+    assert "Zz99Yy88" not in attachments.directories(project.paths)
+
+
+def test_cycle_defers_busy_teamreview_cleanup_and_retries_after_release(project):
+    busy, available = "impl-claude-1", "impl-claude-2"
+    for name in (busy, available):
+        instances.create(project, name, CLAUDE)
+        instances.ensure_worktree(project, name)
+        teamreview.snapshot(project, name)
+    root = project.paths.worktree_root
+    busy_snapshot = root / (teamreview.PREFIX + busy)
+    available_snapshot = root / (teamreview.PREFIX + available)
+    with ThreadPoolExecutor(max_workers=1) as dispatcher_thread:
+        with teamreview.snapshot_lock(project.paths, busy):
+            # Keep the actual flock held by this thread until the dispatcher's cycle has returned.
+            report = dispatcher_thread.submit(run, project).result(timeout=5)
+            assert report.steps[-1] == "idle" and report.errors == {}
+            assert (available_snapshot.name, "teamreview_worktree") in report.repairs
+            assert (busy_snapshot.name, "teamreview_worktree") not in report.repairs
+            assert report.removed == [available]
+            assert busy_snapshot.is_dir() and (root / busy).is_dir()
+            assert project.refs.read(instance_ref(busy)) is not None
+            assert not available_snapshot.exists()
+
+        report = dispatcher_thread.submit(run, project).result(timeout=5)
+    assert (busy_snapshot.name, "teamreview_worktree") in report.repairs
+    assert report.removed == [busy] and not busy_snapshot.exists()
+    assert project.refs.read(instance_ref(busy)) is None
+
+
+def test_exited_instance_kept_while_its_supervisor_or_session_runs(project, fake, monkeypatch):
+    """A free instance holding nothing is not removed while its supervisor runs (a crashed launcher being restarted)
+    or a session of this clone runs it (one still starting)."""
+    instances.create(project, "impl-claude-1", CLAUDE)
+    instances.ensure_worktree(project, "impl-claude-1")
+    snapshot = teamreview.snapshot(project, "impl-claude-1")
+    (snapshot / "review-output").touch()
+    monkeypatch.setattr(instances, "supervisor_running", lambda project, name: True)
+    actor = dispatcher.occupy_lease(project)
+    assert not dispatcher.remove_instance(project, actor, "impl-claude-1")
+    monkeypatch.setattr(instances, "supervisor_running", lambda project, name: False)
+    monkeypatch.setattr(dispatcher, "session_running", lambda project, name, tmux: True)
+    assert not dispatcher.remove_instance(project, actor, "impl-claude-1", tmux=object())
+    assert project.refs.read(instance_ref("impl-claude-1")) is not None
+    assert snapshot.is_dir()
+    assert dispatcher.remove_instance(project, actor, "impl-claude-1")
+    assert project.refs.read(instance_ref("impl-claude-1")) is None
+    assert not snapshot.exists()
+
+
+def test_question_label_removed_goes_to_analysis_when_normalization_list_closed(project, fake):
+    """Review fix 4 (WT§11.6): `Normalization` only when used and open; otherwise `Analysis` bottom."""
+    cfg = project.cfg
+    fake.state["lists"][cfg.lists["normalization"]]["closed"] = True
+    raw = fake.add_card(cfg.lists["impl"], "Question")
+    store(project, Record(card=raw["id"], short=raw["shortLink"], stage="impl", kind="question", conversation="c1"))
+    add_item(project, raw["id"], checklists.USER_COMMANDS, checklists.QUESTION_DONE)
+    report = run(project)
+    assert (raw["id"], "question_label_removed:analysis") in report.unheld
+    assert list_of(fake, raw["id"]) == cfg.lists["analysis"]
+    assert [c for c in fake.card_comments(raw["id"])
+            if "kankan: the `question` label was removed; the card goes to analysis as a task." in c]
+
+
+def test_question_label_removed_without_normalization(git_repo, fake_trello, monkeypatch):
+    project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False)
+    project.cfg.agents = {"phases": {phase: [{"type": CLAUDE, "max": 1}]
+                                     for phase in ("analysis", "impl", "review", "integration")}}
+    save_config(project.paths, project.cfg)
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    raw = fake_trello.add_card(project.cfg.lists["impl"], "Question")
+    store(project, Record(card=raw["id"], short=raw["shortLink"], stage="impl", kind="question", conversation="c1"))
+    report = run(project)
+    assert (raw["id"], "question_label_removed:analysis") in report.unheld
+    assert list_of(fake_trello, raw["id"]) == project.cfg.lists["analysis"]

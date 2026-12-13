@@ -1,4 +1,5 @@
-"""Who kankan notifies and whose comments it forwards (spec §14.2, §14.3; notifications F§3, F§4, T§2).
+"""Who kankan notifies and whose comments it forwards (spec §14.2, §14.3; notifications F§3, F§4, T§2), for the
+version 0.2 project: its polling interval is the ``poll_seconds`` setting.
 
 kankan acts through its own Trello account (the token owner). Trello notifies a card's members about its comments;
 kankan gives the cards it works on members when they have none and never had any. Only a card that never had members
@@ -20,10 +21,9 @@ if TYPE_CHECKING:
 
 
 def kankan_member_id(project: Project) -> str:
-    """The id of kankan's own Trello account (recorded by init; read from Trello for older configurations)."""
+    """The id of kankan's own Trello account (recorded by init; read from Trello when the configuration has none)."""
     if not project.cfg.kankan_member_id:
-        me = project.board.me(max_age(86400))  # the token's member, kept per credentials
-        project.cfg.kankan_member_id, project.cfg.kankan_username = me["id"], me["username"]
+        project.cfg.kankan_member_id = project.board.me(max_age(86400))["id"]  # the token's member, kept per credentials
     return project.cfg.kankan_member_id
 
 
@@ -33,7 +33,7 @@ def recipients(project: Project, card_id: str) -> list[tuple[str, str]]:
     creator = project.board.card_creator(card_id)
     if creator and creator[0] != me:
         return [creator]
-    return [a for a in project.board.admins(max_age(project.cfg.poll_seconds)) if a[0] != me]
+    return [a for a in project.board.admins(max_age(project.settings.get("poll_seconds"))) if a[0] != me]
 
 
 def members(project: Project, card_id: str) -> list[str] | None:
@@ -64,7 +64,7 @@ def ensure_members(project: Project, card_id: str) -> bool:
             return True
         me = kankan_member_id(project)
         people = [(member_id, username) for member_id, username, kind
-                  in project.board.members(max_age(project.cfg.poll_seconds))
+                  in project.board.members(max_age(project.settings.get("poll_seconds")))
                   if kind in ("admin", "normal") and member_id != me]
         failed: list[str] = []
         for member_id, username in people:  # each one tried: one refusal does not stop the others

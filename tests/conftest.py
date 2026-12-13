@@ -48,7 +48,7 @@ def isolated_home(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    for var in ("KANKAN_FAULT", "KANKAN_TRELLO_KEY", "KANKAN_TRELLO_TOKEN", "KANKAN_SEAT",
+    for var in ("KANKAN_FAULT", "KANKAN_TRELLO_KEY", "KANKAN_TRELLO_TOKEN", "KANKAN_SEAT", "KANKAN_INSTANCE",
                 "KANKAN_SESSION", "KANKAN_PROJECT", "KANKAN_SEAT_EXISTING_ONLY",
                 "CODEX_HOME", "CLAUDE_CONFIG_DIR"):
         monkeypatch.delenv(var, raising=False)
@@ -65,10 +65,10 @@ def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setattr(trello._BUCKET, "limit", 10 ** 9)
     # `kankan init` waits settle_seconds (3 s) before reading the registry back from the real Trello; the fake
     # server is consistent at once, so tests skip that wait (it is the only clock call in kankan.init)
-    import types
-    from kankan import init as init_mod
-    monkeypatch.setattr(init_mod, "clock", types.SimpleNamespace(sleep=lambda seconds: None))
+    from kankan import init
+    monkeypatch.setattr(init, "SETTLE_SECONDS", 0.0)
     # Explicit offline choices; runtime never supplies implicit seeds.
+    # No test reaches the real Claude Code catalog; discovery tests opt in with stub commands.
     import json
     import sys
     overrides = home / ".config/kankan/agents.json"
@@ -77,7 +77,7 @@ def isolated_home(tmp_path, monkeypatch):
         "version_command": [sys.executable, "-c", "print('fake-v1')"],
         "model_check": [sys.executable, "-c", "import sys; sys.exit(0)", "{model}", "{effort}"],
         **({"models_from": {"command": [sys.executable, "-c", "print(chr(123)+chr(125))"], "file": str(home / 'absent-models.json')},
-            "status": {"silent_seconds": 0.1}} if agent_type == 'codex' else {}),
+            "status": {"silent_seconds": 0.1}} if agent_type == 'codex' else {"models_from": None}),
         "seed": {
         role: {"model": model, "effort": "high"} for role in ("implementation", "review")}}
         for agent_type, model in (("claude", "sonnet"), ("codex", "gpt-6.1-sol"))}))
@@ -114,9 +114,7 @@ def fake_trello():
 @pytest.fixture
 def kproject(git_repo, fake_trello, monkeypatch):
     """A project bound to a fake board, with fast process kills."""
-    from kankan import seats
     from tests.helpers import bind_project
-    monkeypatch.setattr(seats, "KILL_GRACE", 0.5)
     return bind_project(git_repo, fake_trello, monkeypatch)
 
 
