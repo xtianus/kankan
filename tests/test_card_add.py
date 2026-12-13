@@ -176,17 +176,40 @@ def test_unreadable_or_server_error_answers_are_uncertain(project, fake, fault):
     assert len(creates(fake)) == 1
 
 
-def test_incomplete_answer_is_uncertain(project, fake, monkeypatch):
+@pytest.mark.parametrize("answer", [
+    lambda status, card: (status, {k: v for k, v in card.items() if k != "url"}),  # incomplete
+    lambda status, card: (status, {**card, "id": 1, "shortLink": ["x"]}),  # wrong types
+    lambda status, card: (201, {}),  # another success status without a card
+])
+def test_unconfirmed_answers_are_uncertain(project, fake, monkeypatch, answer):
     original = fake.route
 
-    def without_url(method, path, p):
+    def route(method, path, p):
         status, payload = original(method, path, p)
         if method == "POST" and path == "/1/cards" and isinstance(payload, dict):
-            payload = {k: v for k, v in payload.items() if k != "url"}
+            return answer(status, payload)
         return status, payload
-    monkeypatch.setattr(fake, "route", without_url)
+    monkeypatch.setattr(fake, "route", route)
     code, envelope = run(project.cfg.lists["impl"], "Task", "d")
     assert envelope["status"] == "needs_reconciliation", envelope
+
+
+def test_truncated_rejection_stays_definite(project, fake):
+    fake.inject("POST", "^/1/cards$", "truncate")
+    code, envelope = run(project.cfg.lists["impl"], "Task", "d", "--pos=-5")
+    assert envelope["status"] == "trello_error" and envelope["data"]["status"] == 400, envelope
+
+
+def test_values_starting_with_a_dash_after_the_delimiter(project, fake):
+    """The options first, then ``--`` and the three values (the skill's form)."""
+    mine = add_list(fake, project, "-dashed")
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = cli.main(["card", "add", "--json", "--pos=1e3", "--", "-dashed", "-title", "- item\n- item"])
+    envelope = json.loads(out.getvalue())
+    assert code == 0, envelope
+    card = fake.state["cards"][envelope["data"]["card"]]
+    assert (card["idList"], card["name"], card["desc"], card["pos"]) == (mine["id"], "-title", "- item\n- item", 1000)
 
 
 def test_stale_binding_is_refused(project, fake):

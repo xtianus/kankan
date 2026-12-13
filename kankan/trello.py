@@ -496,12 +496,15 @@ class TrelloClient:
                 payload = response.read()
                 return Response(response.status, json.loads(payload) if payload else None, _date(response.headers.get("Date")))
         except urllib.error.HTTPError as err:
-            text = err.read().decode("utf-8", "replace")[:200]
             if err.code == 429:
                 retry = err.headers.get("Retry-After")
                 raise _Transient("rate limited (429)", float(retry) if retry and retry.isdigit() else None)
             if err.code >= 500:
                 raise _Transient(f"server error {err.code}")
+            try:  # the error body is only a reason: a truncated one keeps the definite status
+                text = err.read().decode("utf-8", "replace")[:200]
+            except (OSError, http.client.HTTPException):
+                text = ""
             return Response(err.code, text)
         except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, OSError) as err:
             reason = getattr(err, "reason", err)
@@ -1108,14 +1111,19 @@ class TrelloClient:
         body: Dict[str, Any] = {"idList": list_id, "name": name, "pos": pos}
         if desc:
             body["desc"] = desc
-        payload = self._ok("POST", "/1/cards", body=body, retry=False)
+        status, payload = self._request("POST", "/1/cards", body=body, retry=False)
+        if not 200 <= status < 300:
+            raise KankanError(Status.TRELLO_ERROR, f"Trello POST /1/cards: HTTP {status}: {str(payload)[:120]}",
+                              {"status": status})
+        malformed = KankanError(Status.TRELLO_ERROR, f"Trello POST /1/cards: a malformed answer (HTTP {status})",
+                                {MALFORMED_RESPONSE: True})
+        if status != 200 or not isinstance(payload, dict) or not isinstance(payload.get("id"), str) or \
+                not payload["id"] or not all(isinstance(payload.get(key, ""), str) for key in ("shortLink", "url")):
+            raise malformed
         try:
-            if not isinstance(payload, dict):
-                raise TypeError(type(payload).__name__)
             return _card(payload)
         except (KeyError, TypeError, AttributeError, ValueError) as err:
-            raise KankanError(Status.TRELLO_ERROR, "Trello POST /1/cards: a malformed answer",
-                              {MALFORMED_RESPONSE: True}) from err
+            raise malformed from err
 
     @_reports("card_set", card="card_id")
     def delete_card(self, card_id: str) -> None:
