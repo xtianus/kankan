@@ -4,6 +4,7 @@ promise of `--no-fix`, `--offline` and a board of another version: nothing writt
 
 import json
 import os
+import shutil
 import subprocess
 from datetime import datetime, timedelta, timezone
 
@@ -597,3 +598,46 @@ def test_a_user_model_list_warns_even_for_an_adapter_without_a_catalog(project, 
     assert [c.detail for c in by_name(checks, "catalog:claude")] == [
         messages.DOCTOR_CATALOG_OVERRIDE.format(path=path, harness="claude")]
     assert statuses(checks, "catalog:claude") == [doctor.WARN] and not by_name(checks, "catalog:codex")
+
+
+def _fake_login_shell(monkeypatch, stdout):
+    """Replaces `doctor._run` with a fake returning `stdout`; returns the list of keyword arguments of its calls."""
+    calls = []
+
+    def fake(argv, *args, **kwargs):
+        calls.append(kwargs)
+        return subprocess.CompletedProcess(argv, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(doctor, "_run", fake)
+    return calls
+
+
+def test_kankan_path_ignores_what_the_startup_files_print(monkeypatch):
+    """doctor-profile T§2.2-2.3: only the path after the sentinel is the detail, in a shell without a terminal."""
+    calls = _fake_login_shell(monkeypatch, "Welcome!\nlogin banner\n%s/opt/bin/kankan\n" % doctor.KANKAN_PATH_SENTINEL)
+    check = doctor.check_kankan_path()
+    assert (check.status, check.detail) == (doctor.OK, "/opt/bin/kankan")
+    assert calls and calls[0].get("new_session") is True
+
+
+@pytest.mark.parametrize("stdout", ["Welcome!\nkankan is great\n", "banner\n%s\n" % doctor.KANKAN_PATH_SENTINEL])
+def test_kankan_path_without_a_path_after_the_sentinel_is_manual(monkeypatch, stdout):
+    """doctor-profile T§2.2: a banner alone, or the sentinel with an empty path, is not a `kankan` found."""
+    _fake_login_shell(monkeypatch, stdout)
+    check = doctor.check_kankan_path()
+    assert (check.status, check.detail) == (doctor.MANUAL, messages.DOCTOR_KANKAN_NOT_ON_PATH)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_kankan_path_with_a_real_login_shell_whose_profile_prints(monkeypatch, tmp_path):
+    """doctor-profile T§3: a real `bash -l` reading a `.profile` that prints a banner reports the path alone."""
+    home, bindir = tmp_path / "login-home", tmp_path / "login-bin"
+    home.mkdir()
+    bindir.mkdir()
+    stub = bindir / "kankan"
+    stub.write_text("#!/bin/sh\nexit 0\n")
+    stub.chmod(0o755)
+    (home / ".profile").write_text('echo "Welcome to this machine"\nprintf "no newline"\nexport PATH="%s:$PATH"\n' % bindir)
+    monkeypatch.setenv("HOME", str(home))
+    check = doctor.check_kankan_path()
+    assert (check.status, check.detail) == (doctor.OK, str(stub))

@@ -1,4 +1,4 @@
-# `kankan doctor`: login `PATH` check without startup-file output — technical specification (not implemented)
+# `kankan doctor`: login `PATH` check without startup-file output — technical specification
 
 Changes the `kankan` on the login `PATH` check of [operations T§4](v0.2/workflowops_spec_technical.md#4-kankan-doctor) (machine checks). No functional specification: the user-visible change is that the `kankan-path` row of `kankan doctor` shows only the path of `kankan`.
 
