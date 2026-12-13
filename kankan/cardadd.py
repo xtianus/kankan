@@ -11,7 +11,7 @@ from kankan.boardreader import LIVE
 from kankan.config import check_registry
 from kankan.errors import KankanError, Status
 from kankan.project import Project
-from kankan.trello import MALFORMED_RESPONSE, TList
+from kankan.trello import MALFORMED_RESPONSE, TList, WriteEffect
 
 Position = Union[str, int, float]
 
@@ -83,13 +83,20 @@ def check_title(project: Project, title: str, lst: TList) -> None:
                           {"title": title, "list": lst.id})
 
 
-def _uncertain(reason: str, where: dict[str, str]) -> KankanError:
-    return KankanError(Status.NEEDS_RECONCILIATION, messages.CARD_UNCERTAIN.format(reason=reason, **where), where)
+def _uncertain(reason: str, where: dict[str, str], mark_failures: list[str]) -> KankanError:
+    """``needs_reconciliation`` with the destination and the title, and the cache warning when the mark failed: the
+    check for the card must then read the board live."""
+    message, data = messages.CARD_UNCERTAIN.format(reason=reason, **where), dict(where)
+    if mark_failures:
+        data["cache_warning"] = messages.CARD_CACHE_MARK_FAILED.format(reason=mark_failures[0])
+        message += "; " + data["cache_warning"]
+    return KankanError(Status.NEEDS_RECONCILIATION, message, data)
 
 
 def add(project: Project, wanted_list: str, title: str, description: str, pos: Position) -> dict[str, Any]:
     """Check the binding and the destination on one live read, then create the card in a single attempt. A lost or
-    unreadable answer is ``needs_reconciliation``: the card may exist, and nothing is retried (card creation T§3)."""
+    unreadable answer is ``needs_reconciliation``: the card may exist, and nothing is retried (card creation T§3).
+    The local board cache is still marked after the request, but a failing mark never hides the board's answer."""
     snapshot = project.board.snapshot(LIVE)
     check_registry(project.cfg, snapshot.desc)
     open_lists = sorted((lst for lst in snapshot.lists.values() if not lst.closed), key=lambda lst: lst.pos)
@@ -97,16 +104,34 @@ def add(project: Project, wanted_list: str, title: str, description: str, pos: P
     check_title(project, title, lst)
     where = {"list": lst.id, "list_name": lst.name, "title": title}
     trello = project.trello
+    hook = trello.on_write
+    mark_failures: list[str] = []
+
+    def mark(effect: WriteEffect) -> None:
+        assert hook is not None
+        try:
+            hook(effect)
+        except Exception as err:  # reported with the outcome below: the board's answer decides it
+            mark_failures.append(trello.redact(str(err) or type(err).__name__))
+
+    trello.on_write = mark if hook is not None else None
     try:
         card = trello.create_card(lst.id, title, desc=description, pos=pos)
     except KankanError as err:
-        if err.status == Status.TRELLO_ERROR and not (err.data or {}).get(MALFORMED_RESPONSE):
-            raise KankanError(Status.TRELLO_ERROR,
-                              messages.CARD_REJECTED.format(reason=trello.redact(err.message), **where),
+        definite = err.status == Status.CONFIG_ERROR or \
+            (err.status == Status.TRELLO_ERROR and not (err.data or {}).get(MALFORMED_RESPONSE))
+        if definite:
+            raise KankanError(err.status, messages.CARD_REJECTED.format(reason=trello.redact(err.message), **where),
                               {**(err.data or {}), **where}) from err
-        raise _uncertain(trello.redact(err.message), where) from err
-    except Exception as err:  # the local board cache mark failed after the request: the card may exist
-        raise _uncertain(trello.redact(str(err) or type(err).__name__), where) from err
+        raise _uncertain(trello.redact(err.message), where, mark_failures) from err
+    except Exception as err:  # an unexpected failure out of the create call: the card may exist
+        raise _uncertain(trello.redact(str(err) or type(err).__name__), where, mark_failures) from err
+    finally:
+        trello.on_write = hook
     if not all(value.strip() for value in (card.id, card.short, card.url)):
-        raise _uncertain(messages.CARD_ANSWER_INCOMPLETE, where)
-    return {"card": card.id, "short": card.short, "url": card.url, "list": lst.id, "list_name": lst.name}
+        raise _uncertain(messages.CARD_ANSWER_INCOMPLETE, where, mark_failures)
+    result: dict[str, Any] = {"card": card.id, "short": card.short, "url": card.url, "list": lst.id,
+                              "list_name": lst.name}
+    if mark_failures:
+        result["cache_warning"] = messages.CARD_CACHE_MARK_FAILED.format(reason=mark_failures[0])
+    return result

@@ -740,6 +740,8 @@ CARD_LIST_ENTRY = "`{name}` ({id})"
 CARD_REJECTED = "the board refused to create the card `{title}` in `{list_name}`: {reason}"
 CARD_UNCERTAIN = ("the creation of the card `{title}` in `{list_name}` ({list}) is uncertain: {reason}. Tell the "
                   "requester and check whether the card exists; retry only on a new request of the user")
+CARD_CACHE_MARK_FAILED = ("the local board cache could not record the new card ({reason}): other kankan commands "
+                          "may not see it until they read the board again")
 CARD_ANSWER_INCOMPLETE = "the board's answer lacks the card's id, shortLink or url, or one is blank"
 RESOLVE_HELP = ("Card {short} is blocked in {path}.\nFiles still in conflict:\n{files}\n"
                 "Steps: edit the files, `git add` them, `git commit`, then run `kankan resolve {short} --done` in the "

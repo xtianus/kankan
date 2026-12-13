@@ -238,21 +238,89 @@ def test_error_body_is_redacted_before_it_is_shortened(project, fake, monkeypatc
     assert status == 400 and "faketoken" not in text and text.startswith("x" * 180)
 
 
-@pytest.mark.parametrize("fault", [None, "late_success"])
-def test_a_failing_cache_mark_leaves_the_creation_uncertain(project, fake, monkeypatch, fault):
-    """T§3: when marking the local board cache fails after a confirmed or a lost create, the card may exist:
-    needs_reconciliation with the destination and the title, never internal_error."""
+def _broken_mark(monkeypatch):
     def broken(self, effect):
         raise OSError("disk full")
     monkeypatch.setattr(BoardReader, "on_write", broken)
+
+
+def test_a_failing_cache_mark_keeps_a_confirmed_create(project, fake, monkeypatch):
+    """T§3: a failing mark of the local board cache after a confirmed create keeps the link, with a warning."""
+    _broken_mark(monkeypatch)
     impl = project.cfg.lists["impl"]
-    if fault:
-        fake.inject("POST", "^/1/cards$", fault)
+    code, envelope = run(impl, "Task", "d")
+    assert envelope["status"] == "success" and code == 0, envelope
+    card = fake.state["cards"][envelope["data"]["card"]]
+    assert card["name"] == "Task" and envelope["data"]["url"] in envelope["message"]
+    assert "disk full" in envelope["data"]["cache_warning"] and "disk full" in envelope["message"]
+    assert len(creates(fake)) == 1
+
+
+def test_a_failing_cache_mark_keeps_a_definite_rejection(project, fake, monkeypatch):
+    """T§3: a failing mark after a definite rejection still reports the board's reason."""
+    _broken_mark(monkeypatch)
+    code, envelope = run(project.cfg.lists["impl"], "Task", "d", "--pos=-5")
+    assert envelope["status"] == "trello_error" and code == 21, envelope
+    assert envelope["data"]["status"] == 400 and "refused" in envelope["message"]
+
+
+def test_a_failing_cache_mark_keeps_a_lost_create_uncertain(project, fake, monkeypatch):
+    _broken_mark(monkeypatch)
+    impl = project.cfg.lists["impl"]
+    fake.inject("POST", "^/1/cards$", "late_success")
     code, envelope = run(impl, "Task", "d")
     assert envelope["status"] == "needs_reconciliation" and code == 30, envelope
     assert envelope["data"]["list"] == impl and envelope["data"]["title"] == "Task"
+    assert "disk full" in envelope["data"]["cache_warning"] and "disk full" in envelope["message"]
     assert len(creates(fake)) == 1
     assert len([c for c in fake.state["cards"].values() if c["name"] == "Task"]) == 1
+
+
+def test_rate_limited_create_is_uncertain(project, fake):
+    """T§3: a 429 is not a refusal: the POST is not retried and its outcome is unknown."""
+    fake.inject("POST", "^/1/cards$", "429")
+    code, envelope = run(project.cfg.lists["impl"], "Task", "d")
+    assert envelope["status"] == "needs_reconciliation" and code == 30, envelope
+    assert len(creates(fake)) == 1
+
+
+def _answer_after_create(fake, monkeypatch, status):
+    """The board creates the card, then answers ``status`` instead of the card."""
+    original = fake.route
+
+    def route(method, path, p):
+        answer = original(method, path, p)
+        if method == "POST" and path == "/1/cards":
+            return status, "elsewhere"
+        return answer
+    monkeypatch.setattr(fake, "route", route)
+
+
+@pytest.mark.parametrize("status", [301, 303, 307])
+def test_a_redirect_leaves_the_creation_uncertain(project, fake, monkeypatch, status):
+    """T§3: a redirect does not confirm or refuse the POST: needs_reconciliation with the destination and title."""
+    _answer_after_create(fake, monkeypatch, status)
+    impl = project.cfg.lists["impl"]
+    code, envelope = run(impl, "Task", "d")
+    assert envelope["status"] == "needs_reconciliation" and code == 30, envelope
+    assert envelope["data"] == {"list": impl, "list_name": fake.state["lists"][impl]["name"], "title": "Task"}
+    assert len(creates(fake)) == 1
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_refused_credentials_are_a_definite_rejection(project, fake, monkeypatch, status):
+    """T§3: the client's 401/403 rejection keeps its config_error status and is reported as a refusal."""
+    original = fake.route
+
+    def route(method, path, p):
+        if method == "POST" and path == "/1/cards":
+            return status, "unauthorized"
+        return original(method, path, p)
+    monkeypatch.setattr(fake, "route", route)
+    code, envelope = run(project.cfg.lists["impl"], "Task", "d")
+    assert envelope["status"] == "config_error" and code == 40, envelope
+    assert "refused" in envelope["message"] and envelope["data"]["title"] == "Task"
+    assert len(creates(fake)) == 1
 
 
 def test_truncated_rejection_stays_definite(project, fake):

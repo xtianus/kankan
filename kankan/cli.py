@@ -566,7 +566,8 @@ def _cmd_card(args: argparse.Namespace) -> CommandResult:
     pos = cardadd.parse_position(args.pos)
     cardadd.check_content(args.title, args.description)
     data = cardadd.add(Project.open(os.getcwd()), args.list, args.title, args.description, pos)
-    return data, messages.CARD_ADDED.format(short=data["short"], list_name=data["list_name"], url=data["url"])
+    text = messages.CARD_ADDED.format(short=data["short"], list_name=data["list_name"], url=data["url"])
+    return data, text + (f"; {data['cache_warning']}" if "cache_warning" in data else "")
 
 
 COMMANDS["card"] = _cmd_card

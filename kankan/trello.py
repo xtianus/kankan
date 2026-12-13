@@ -1107,16 +1107,17 @@ class TrelloClient:
     @_reports("card_set", list_="list_id")
     def create_card(self, list_id: str, name: str, desc: str = "", pos: str | int | float = "bottom") -> Card:
         """C6: create a card in a single attempt. ``pos`` is ``top``, ``bottom`` or a number, sent as a JSON number.
-        An answer of the board that is not a card raises ``TRELLO_ERROR`` with ``MALFORMED_RESPONSE`` in its data:
-        the card may exist (card creation T§3)."""
+        A 4xx answer (but 429) is a definite rejection: ``TRELLO_ERROR`` with the status in its data, or the
+        client's ``CONFIG_ERROR`` for 401 and 403. Any other answer that is not a card, a redirect included, raises
+        ``TRELLO_ERROR`` with ``MALFORMED_RESPONSE`` in its data: the card may exist (card creation T§3)."""
         body: Dict[str, Any] = {"idList": list_id, "name": name, "pos": pos}
         if desc:
             body["desc"] = desc
         status, payload = self._request("POST", "/1/cards", body=body, retry=False)
-        if not 200 <= status < 300:
+        if 400 <= status < 500:
             raise KankanError(Status.TRELLO_ERROR, f"Trello POST /1/cards: HTTP {status}: {str(payload)[:120]}",
                               {"status": status})
-        malformed = KankanError(Status.TRELLO_ERROR, f"Trello POST /1/cards: a malformed answer (HTTP {status})",
+        malformed = KankanError(Status.TRELLO_ERROR, f"Trello POST /1/cards: an answer that does not confirm a card (HTTP {status})",
                                 {MALFORMED_RESPONSE: True})
         if status != 200 or not isinstance(payload, dict) or not isinstance(payload.get("id"), str) or \
                 not payload["id"] or not all(isinstance(payload.get(key, ""), str) for key in ("shortLink", "url")):
