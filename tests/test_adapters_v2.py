@@ -1,0 +1,619 @@
+"""The v0.2 adapters (agents technical §2, §3.6, §5.4, §5.9; skills technical §9.1): the layers of overrides, the new keys,
+the shipped defaults and the catalog cache of the versioned v2 cache directory."""
+import json
+import sys
+from datetime import datetime, timezone
+from importlib import resources
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from kankan.errors import KankanError, Status
+from kankan import adapters, model_catalog
+from kankan.adapters import adapter_types, classify, expand, load_adapter, parse_resume, tail
+
+SCREENS = Path(__file__).parent / "fixtures" / "screens"
+NOW = datetime(2026, 11, 8, 14, 0, tzinfo=timezone.utc)
+
+RETIREMENT = """\
+ GPT-5.6 Sol retires on December 23, 2026. Switch to GPT-6.2 Sol to continue working in Codex.
+
+ › 1. Try new model
+   2. Use existing model
+
+ Press enter to confirm
+"""
+
+
+def project(tmp_path: Path, agents: object) -> Path:
+    """A main checkout whose `kankan.tune/agents.json` holds ``agents``."""
+    checkout = tmp_path / "proj"
+    (checkout / "kankan.tune").mkdir(parents=True, exist_ok=True)
+    (checkout / "kankan.tune" / "agents.json").write_text(json.dumps(agents))
+    return checkout
+
+
+def user_file(home: Path, agents: object) -> None:
+    path = home / ".config" / "kankan" / "agents.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(agents))
+
+
+@pytest.fixture
+def shipped(isolated_home):
+    """The shipped adapters alone: the isolated home's overrides (a no-op model check, a fake CLI version) are removed."""
+    (isolated_home / ".config" / "kankan" / "agents.json").unlink()
+
+
+def refused(checkout: Path | None = None, harness: str = "claude") -> str:
+    """The message of the `config_error` that loading ``harness`` raises."""
+    with pytest.raises(KankanError) as error:
+        load_adapter(checkout, harness)
+    assert error.value.status is Status.CONFIG_ERROR
+    return error.value.message
+
+
+# ---------------------------------------------------------------------- layers (§2.1)
+
+def test_project_override_reads_kankan_tune_and_null_deletes_key(tmp_path):
+    checkout = project(tmp_path, {"codex": {"ready": ["press any key"], "known": None, "status": None,
+                                            "prompt_cache": {"lifetime_minutes": 45}}})
+    adapter = load_adapter(checkout, "codex")
+    assert adapter.ready == ["press any key"]  # replaced
+    assert adapter.known == [] and adapter.status is None  # null deletes the key: the field takes its default
+    assert adapter.prompt_cache["lifetime_minutes"] == 45 and adapter.prompt_cache["expiry"] == "estimated"  # merged
+    assert adapter.new_conversation == "/new"  # untouched keys stay
+    assert load_adapter(None, "codex").known and load_adapter(None, "codex").status is not None  # no project: the shipped value
+
+
+def test_null_deletes_nested_keys_and_whole_harnesses(tmp_path):
+    assert adapters._deep_merge({"a": {"b": 1, "c": 2}, "d": 3}, {"a": {"b": None}, "d": None, "e": None}) == {"a": {"c": 2}}
+    assert adapters._deep_merge({"a": {"b": 1}}, {"a": {"x": {"y": None}}}) == {"a": {"b": 1, "x": {}}}
+    checkout = project(tmp_path, {"codex": None})
+    assert adapter_types(checkout) == ["claude"]
+    assert "no adapter defined" in refused(checkout=checkout, harness="codex")
+
+
+def test_the_user_file_applies_before_the_project_file(tmp_path, isolated_home):
+    user_file(isolated_home, {"claude": {"ready": ["from user"], "working": ["user working"]}})
+    checkout = project(tmp_path, {"claude": {"ready": ["from project"]}})
+    adapter = load_adapter(checkout, "claude")
+    assert adapter.ready == ["from project"] and adapter.working == ["user working"]
+    assert load_adapter(None, "claude").ready == ["from user"]  # without a project, the user file alone
+    assert adapters.sources(checkout) == [isolated_home / ".config" / "kankan" / "agents.json",
+                                          checkout / "kankan.tune" / "agents.json"]
+
+
+def test_v1_seeds_in_the_shared_user_file_are_ignored(isolated_home):
+    """`~/.config/kankan/agents.json` is shared with v1, whose seed question writes seeds there."""
+    user_file(isolated_home, {"claude": {"seed": {"implementation": {"model": "opus", "effort": "high"}}},
+                              "codex": {"seed": {"review": {"model": "gpt-6.1-sol", "effort": "high"}}, "ready": ["x"]}})
+    assert load_adapter(None, "claude").type == "claude"
+    assert load_adapter(None, "codex").ready == ["x"]
+    assert adapter_types(None) == ["claude", "codex"]
+
+
+def test_models_override_replaces_the_list_and_stands_in_for_the_catalog(tmp_path):
+    spec = {"gpt-9-sol": {"family": "gpt", "version": "9", "variant": "sol", "efforts": ["high", "low"]}}
+    checkout = project(tmp_path, {"codex": {"models": spec}})
+    adapter = load_adapter(checkout, "codex")
+    assert list(adapter.models) == ["gpt-9-sol"]
+    assert adapter.models["gpt-9-sol"] == {"family": "gpt", "version": "9", "variant": "sol", "display": "gpt 9 sol",
+                                           "efforts": ["high", "low"]}
+    assert model_catalog.refresh(checkout, "codex")["source"] == "override"  # no discovery runs
+
+
+def test_reserved_and_underscore_keys(tmp_path):
+    assert "_comment" not in adapter_types(None)
+    with pytest.raises(KankanError) as error:
+        adapter_types(project(tmp_path, {"All": {}}))
+    assert error.value.status is Status.CONFIG_ERROR
+    with pytest.raises(KankanError):
+        load_adapter(None, "ALL")
+
+
+def test_unreadable_override_files_are_config_errors(tmp_path):
+    checkout = project(tmp_path, ["not", "an", "object"])
+    assert "invalid adapter overrides" in refused(checkout=checkout)
+    (checkout / "kankan.tune" / "agents.json").write_text("{broken")
+    assert "invalid adapter overrides" in refused(checkout=checkout)
+    (checkout / "kankan.tune" / "agents.json").write_text(json.dumps({"claude": "x"}))
+    assert "must be an object" in refused(checkout=checkout)
+
+
+# ---------------------------------------------------------------------- validation (§2.1)
+
+def test_command_without_every_full_access_argument_is_a_config_error(tmp_path):
+    assert "--dangerously-skip-permissions" in refused(checkout=project(tmp_path, {"claude": {"command": ["claude"]}}))
+    ok = project(tmp_path, {"claude": {"command": ["claude", "--dangerously-skip-permissions", "--verbose"]}})
+    assert load_adapter(ok, "claude").command[-1] == "--verbose"
+
+
+def test_invalid_regular_expressions_fail_at_load_including_known_dialogs(tmp_path):
+    for change in ({"ready": ["("]}, {"known": [{"name": "x", "patterns": ["("], "answer": ["1"]}]},
+                   {"harness_prompt": ["[a"]}):
+        assert "pattern" in refused(checkout=project(tmp_path, {"claude": change}))
+    for known in ({"patterns": "x"}, {"patterns": [1]}, {"patterns": ["x"], "answer": "1"}, "x"):
+        assert "known" in refused(checkout=project(tmp_path, {"claude": {"known": [known]}}))
+
+
+def test_a_missing_required_key_is_a_config_error(tmp_path):
+    assert "invalid adapter for claude" in refused(checkout=project(tmp_path, {"claude": {"ready": None}}))
+
+
+@pytest.mark.parametrize("models, reason", [
+    ({}, "nonempty object"),
+    ({"claude-x-1": {"family": "x", "efforts": ["low"]}}, "version"),
+    ({"claude-x-1": {"version": "1", "efforts": ["low"]}}, "family"),
+    ({"opus": {"efforts": ["low"]}}, "family"),  # a v1 alias list: models need a family and a version
+    ({"claude-x-1": {"family": "X", "version": "1", "efforts": ["low"]}}, "family"),
+    ({"claude-x-1": {"family": "x1", "version": "1", "efforts": ["low"]}}, "family"),
+    ({"claude-x-1": {"family": "x", "version": "5.x", "efforts": ["low"]}}, "version"),
+    ({"claude-x-1": {"family": "x", "version": "5.", "efforts": ["low"]}}, "version"),
+    ({"claude-x-1": {"family": "x", "version": "", "efforts": ["low"]}}, "version"),
+    ({"claude-x-1": {"family": "x", "version": "1", "variant": "Sol", "efforts": ["low"]}}, "variant"),
+    ({"claude-x-1": {"family": "x", "version": "1", "efforts": []}}, "efforts"),
+    ({"claude-x-1": {"family": "x", "version": "1", "efforts": ["low", "low"]}}, "efforts"),
+    ({"claude-x-1": {"family": "x", "version": "1", "efforts": ["Low"]}}, "efforts"),
+    ({"claude-x-1": {"family": "x", "version": "1", "efforts": ["x-high"]}}, "efforts"),
+    ({"claude-x-1": {"family": "x", "version": "1", "efforts": "low"}}, "efforts"),
+    ({"claude-x-1": {"family": "x", "version": "1", "display": "two\nlines", "efforts": ["low"]}}, "display"),
+    ({"claude-x-1": "low"}, "model"),
+    ({"claude-x-1-1": {"family": "x", "version": "1.1", "efforts": ["low"]},
+      "claude-x-11": {"family": "x", "version": "11", "efforts": ["low"]}}, "x11"),  # the same compact name twice
+])
+def test_invalid_models_are_refused_with_the_reason(tmp_path, models, reason):
+    assert reason in refused(checkout=project(tmp_path, {"claude": {"models": models}}))
+
+
+def test_harness_names_must_be_valid_type_prefixes(tmp_path):
+    entry = json.loads(resources.files("kankan").joinpath("adapters_default.json").read_text())["claude"]
+    assert "harness" in refused(checkout=project(tmp_path, {"my-agent": entry}), harness="my-agent")
+    assert load_adapter(project(tmp_path, {"myagent": entry}), "myagent").type == "myagent"
+
+
+def test_new_keys_are_validated(tmp_path):
+    for change in ({"label_color": 5}, {"label_color": "Orange!"}, {"skills_dir": 5}, {"skills_dir": ["x"]},
+                   {"teamreview": ["claude", "-p"]}, {"teamreview": ["claude", "{model}", "{effort}", "{bogus}"]},
+                   {"teamreview": ["claude", "{model}", "{model}", "{effort}"]}, {"teamreview": "claude"},
+                   {"teamreview": ["claude", "{model!r}", "{effort}"]}):
+        assert refused(checkout=project(tmp_path, {"claude": change}))
+    ok = load_adapter(project(tmp_path, {"claude": {"label_color": "blue_dark", "skills_dir": "~/x", "teamreview": []}}), "claude")
+    assert (ok.label_color, ok.skills_dir, ok.teamreview) == ("blue_dark", "~/x", [])  # no template: not a teammate
+
+
+# ---------------------------------------------------------------------- the shipped defaults
+
+def test_shipped_defaults_are_versioned_and_carry_the_new_keys(shipped):
+    data = json.loads(resources.files("kankan").joinpath("adapters_default.json").read_text())
+    assert [key for key in data if not key.startswith("_")] == ["claude", "codex"]
+    claude, codex = load_adapter(None, "claude"), load_adapter(None, "codex")
+    assert (claude.label_color, codex.label_color) == ("orange", "green")
+    assert (claude.skills_dir, codex.skills_dir) == ("~/.claude/skills", "~/.codex/skills")
+    for adapter in (claude, codex):
+        for slug, model in adapter.models.items():
+            assert set(model) == {"family", "version", "variant", "display", "efforts"}, slug
+            assert model["version"] and model["family"] and model["display"], slug
+    assert "claude-opus-5-5" in claude.models and "claude-sonnet-4-6" in claude.models
+    assert not {"fable", "opus", "sonnet", "haiku"} & set(claude.models)  # no unversioned alias is a model
+    assert [claude.models[slug]["version"] for slug in claude.models if claude.models[slug]["family"] == "opus"] == ["5.5", "5", "4.8"]
+
+
+def test_the_shipped_claude_models_use_the_exact_cli_slugs(shipped):
+    claude = load_adapter(None, "claude")
+    for slug, model in claude.models.items():
+        assert slug == f"claude-{model['family']}-{model['version'].replace('.', '-')}"
+    assert expand(claude.model_args, model="claude-opus-5-5") == ["--model", "claude-opus-5-5"]
+
+
+def test_team_review_templates_are_pure_argument_lists(shipped):
+    claude, codex = load_adapter(None, "claude"), load_adapter(None, "codex")
+    assert expand(claude.teamreview, model="claude-opus-5-5", effort="max") == [
+        "claude", "-p", "--no-session-persistence", "--model", "claude-opus-5-5", "--effort", "max", "--permission-mode", "plan",
+        "--disallowedTools", "Edit,Write,NotebookEdit"]
+    assert expand(codex.teamreview, model="gpt-6.1-sol", effort="high") == [
+        "codex", "exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never", "--model",
+        "gpt-6.1-sol", "-c", 'model_reasoning_effort="high"', "-"]
+    for argv in (claude.teamreview, codex.teamreview):
+        assert not {"<", ">", "|", "&&", ";", "<<", "2>&1"} & set(argv)  # the wrapper redirects the prompt, not a shell
+
+
+def test_codex_retirement_notice_classified_as_known_and_model_check_disables_bundled_skills(shipped):
+    codex = load_adapter(None, "codex")
+    result = classify(codex, RETIREMENT)
+    assert (result.state, result.pattern, result.answer) == ("known", "model_retirement", ["2"])
+    assert classify(codex, RETIREMENT.replace("Use existing model", "Keep going")).state != "known"  # both texts are needed
+    assert classify(codex, RETIREMENT.replace("retires on", "ends on")).state != "known"
+    names = [dialog["name"] for dialog in codex.known]
+    assert names == ["update_available", "model_switch", "new_conversation_location", "model_retirement"]  # update_available is new
+    assert expand(codex.model_check, model="gpt-6.1-sol", effort="high") == [
+        "codex", "exec", "--ephemeral", "--skip-git-repo-check", "-c", "skills.bundled.enabled=false", "--model", "gpt-6.1-sol",
+        "-c", 'model_reasoning_effort="high"', "Reply OK"]
+    claude = load_adapter(None, "claude")
+    assert expand(claude.model_check, model="claude-opus-5-5", effort="high")[3:7] == ["--model", "claude-opus-5-5", "--effort", "high"]
+    assert "--disable-slash-commands" in claude.model_check
+
+
+@pytest.mark.parametrize("path", sorted(SCREENS.glob("*.txt")), ids=lambda p: p.stem)
+def test_every_v1_screen_classifies_the_same_with_the_v2_adapters(path):
+    state = path.stem.split("__")[0]
+    harnesses = [name for name in ("claude", "codex") if name in path.stem] or ["claude", "codex"]
+    for harness in harnesses:
+        result = classify(load_adapter(None, harness), path.read_text(), 30, NOW, timezone.utc)
+        assert result.state == state, (harness, result)
+
+
+def test_catalog_refresh_writes_the_v2_cache_and_feeds_the_adapter(tmp_path, isolated_home):
+    script = tmp_path / "catalog.py"
+    script.write_text("import json\nprint(json.dumps({'models': [{'slug': 'gpt-9-sol', 'visibility': 'list', 'priority': 1, "
+                      "'supported_reasoning_levels': ['low', 'high']}, {'slug': 'gpt-8-luna', 'visibility': 'list', 'priority': 2, "
+                      "'supported_reasoning_levels': ['low']}]}))\n")
+    checkout = project(tmp_path, {"codex": {"models_from": {"command": [sys.executable, str(script)],
+                                                             "file": str(tmp_path / "absent")},
+                                            "version_command": [sys.executable, "-c", "print('v1')"]}})
+    assert "gpt-9-sol" not in load_adapter(checkout, "codex").models  # loading never runs discovery
+    catalog = model_catalog.refresh(checkout, "codex")
+    assert catalog["source"] == "command" and catalog["version"] == "v1"
+    cache = isolated_home / ".cache" / "kankan" / "v2" / "codex-models.json"
+    assert cache.is_file() and not (isolated_home / ".cache" / "kankan" / "codex-models.json").exists()
+    assert json.loads(cache.read_text())["models"]["gpt-9-sol"]["family"] == "gpt"
+    adapter = load_adapter(checkout, "codex")
+    assert list(adapter.models) == ["gpt-9-sol", "gpt-8-luna"]
+    assert adapter.models["gpt-8-luna"] == {"family": "gpt", "version": "8", "variant": "luna", "display": "gpt 8 luna",
+                                            "efforts": ["low"]}
+    assert [t.name for t in model_catalog.offered_types(adapter)] == ["codex-gpt9sol-high", "codex-gpt9sol-low", "codex-gpt8luna-low"]
+    cache.write_text(cache.read_text().replace('"gpt"', '"GPT"'))  # a damaged cache falls back to the shipped list
+    assert "gpt-6.1-sol" in load_adapter(checkout, "codex").models
+
+
+def test_catalog_refresh_falls_back_to_the_file_then_the_shipped_list(tmp_path, isolated_home):
+    absent = {"command": [sys.executable, "-c", "raise SystemExit(1)"], "file": str(tmp_path / "absent.json")}
+    checkout = project(tmp_path, {"codex": {"models_from": absent, "version_command": [sys.executable, "-c", "print('v2')"]}})
+    assert model_catalog.refresh(checkout, "codex", force=True)["source"] == "shipped"
+    assert "gpt-6.1-sol" in model_catalog.cached("codex")["models"]  # type: ignore[index]
+    fixture = Path(__file__).parent / "fixtures" / "models" / "codex-0.167.0.json"
+    checkout = project(tmp_path, {"codex": {"models_from": {**absent, "file": str(fixture)},
+                                            "version_command": [sys.executable, "-c", "print('v2')"]}})
+    assert model_catalog.refresh(checkout, "codex", force=True)["source"] == "file"
+    assert list(model_catalog.refresh(checkout, "codex")["models"])[:2] == ["gpt-6.1-sol", "gpt-6-astra"]
+
+
+def test_an_adapter_without_a_catalog_reports_its_own_list(tmp_path):  # the test configuration clears Claude's
+    catalog = model_catalog.refresh(project(tmp_path, {}), "claude")
+    assert catalog["source"] == "override" and "claude-opus-5-5" in catalog["models"]
+
+
+def test_known_dialog_answers():
+    codex = load_adapter(None, "codex")
+    result = classify(codex, (SCREENS / "known__codex_model_switch.txt").read_text())
+    assert result.answer == ["3"]
+    result = classify(codex, (SCREENS / "trust__codex_trust.txt").read_text())
+    assert result.answer == ["Enter"]
+    assert classify(load_adapter(None, "claude"), (SCREENS / "trust__claude_trust.txt").read_text()).answer == ["Down", "Enter"]
+
+
+def test_codex_update_available_classified_as_known():
+    """The update available prompt should be automatically skipped by answering '3' (skip until next version)."""
+    codex = load_adapter(None, "codex")
+
+    # Test the actual Codex update prompt format
+    update_prompt = """  Update available · 0.175.0 → 0.177.3
+  Release notes:
+› 1. Update now (runs 'sh -c 's=$(curl -fsSL  && CODEX_NON_INTERACTIVE=1 eval "$s"'')
+  2. Skip
+  3. Skip until next version
+  enter continue · esc skip"""
+
+    result = classify(codex, update_prompt)
+    assert (result.state, result.pattern, result.answer) == ("known", "update_available", ["3"])
+
+    # Verify both patterns must match (all: true)
+    assert classify(codex, update_prompt.replace("Update available", "Update ready")).state != "known"
+    assert classify(codex, update_prompt.replace("Skip until next version", "Skip for now")).state != "known"
+
+
+def test_limit_resume_time():
+    claude = load_adapter(None, "claude")
+    result = classify(claude, (SCREENS / "limit__claude_session_limit.txt").read_text(), 30, NOW, timezone.utc)
+    assert result.resume_at == datetime(2026, 11, 8, 16, 0, tzinfo=ZoneInfo("Europe/Rome"))
+    codex = load_adapter(None, "codex")
+    result = classify(codex, (SCREENS / "limit__codex_usage_limit.txt").read_text(), 30, NOW, timezone.utc)
+    assert result.resume_at == datetime(2026, 11, 8, 19, 5, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("latest", ["You've hit your usage limit", "Usage limit reached"])
+def test_resume_time_comes_from_last_limit_message(latest):
+    screen = f"You've hit your usage limit · resets 1:59 PM\n{latest}\nTry again at 2:30 PM\n"
+    result = classify(load_adapter(None, "codex"), screen, 30, NOW, timezone.utc)
+    assert result.state == "limit"
+    assert result.resume_at == datetime(2026, 11, 8, 14, 30, tzinfo=timezone.utc)
+
+
+def test_old_limit_outside_tail_ignored():
+    claude = load_adapter(None, "claude")
+    screen = (SCREENS / "ready__claude_old_limit_scrolled.txt").read_text()
+    assert classify(claude, screen, 30).state == "ready"
+    assert classify(claude, screen, 100).state == "limit"
+
+
+def test_resume_past_time_rolls_to_tomorrow():
+    result = parse_resume("resets 1pm", NOW, timezone.utc)
+    assert result == datetime(2026, 11, 9, 13, 0, tzinfo=timezone.utc)
+    assert parse_resume("resets 13:30", NOW, timezone.utc) == datetime(2026, 11, 9, 13, 30, tzinfo=timezone.utc)
+
+
+def test_resume_uses_message_timezone():
+    result = parse_resume("resets 4pm (America/New_York)", NOW, timezone.utc)
+    assert result == datetime(2026, 11, 8, 16, 0, tzinfo=ZoneInfo("America/New_York"))
+    assert parse_resume("try again in 2 hours 5 minutes", NOW).isoformat() == "2026-11-08T16:05:00+00:00"
+    assert parse_resume("resets Nov 10, 9am", NOW, timezone.utc) == datetime(2026, 11, 10, 9, tzinfo=timezone.utc)
+    assert parse_resume("nothing here", NOW) is None
+
+
+def test_ansi_and_urls_stripped():
+    screen = "\x1b[31mYou've hit your usage limit\x1b[0m https://example.com/10:30pm\n"
+    assert "\x1b" not in tail(screen, 30)
+    result = classify(load_adapter(None, "codex"), screen, 30, NOW, timezone.utc)
+    assert result.state == "limit" and result.resume_at is None
+
+
+# ---------------------------------------------------------------------- doctor refresh (doctor-model-refresh T§2, T§3)
+
+CLAUDE_INIT = Path(__file__).parent / "fixtures" / "models" / "claude-2.1.341-init.jsonl"
+
+
+def codex_catalog(*slugs: str) -> str:
+    return json.dumps({"models": [{"slug": slug, "visibility": "list", "priority": n, "supported_reasoning_levels": ["low", "high"]}
+                                  for n, slug in enumerate(slugs)]})
+
+
+class FakeRun:
+    """``subprocess.run`` for the catalog probes, on a fake monotonic clock: ``answers`` maps a command's first argument
+    to ``(seconds, returncode, stdout)``; a command taking longer than its timeout raises ``TimeoutExpired``."""
+
+    def __init__(self, monkeypatch, answers):
+        import subprocess
+        self.now, self.answers, self.calls = 100.0, answers, []
+        monkeypatch.setattr(model_catalog, "_now", lambda: self.now)
+        monkeypatch.setattr(model_catalog.subprocess, "run", self)
+        self.expired = subprocess.TimeoutExpired
+
+    def __call__(self, argv, **kwargs):
+        import subprocess
+        cwd = kwargs.get("cwd")
+        self.calls.append({"argv": list(argv), "cwd_existed": cwd is not None and Path(cwd).is_dir(), **kwargs})
+        seconds, returncode, stdout = self.answers[argv[0]]
+        timeout = kwargs.get("timeout")
+        if timeout is not None and seconds > timeout:
+            self.now += timeout
+            raise self.expired(argv, timeout)
+        self.now += seconds
+        return subprocess.CompletedProcess(argv, returncode, stdout, "")
+
+    def timeouts(self):
+        return {call["argv"][0]: call.get("timeout") for call in self.calls}
+
+
+def fake_codex(tmp_path, **extra):
+    return project(tmp_path, {"codex": {"models_from": {"command": ["fake-catalog"], "file": str(tmp_path / "absent.json"), **extra},
+                                        "version_command": ["fake-version"]}})
+
+
+def test_doctor_refresh_reads_a_new_catalog_even_for_an_unchanged_version(tmp_path, monkeypatch):
+    checkout = fake_codex(tmp_path)
+    run = FakeRun(monkeypatch, {"fake-catalog": (0.1, 0, codex_catalog("gpt-9-sol")), "fake-version": (0.1, 0, "v1\n")})
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("command")
+    run.answers["fake-catalog"] = (0.1, 0, codex_catalog("gpt-9-sol", "gpt-10-luna"))
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("command")
+    assert list(load_adapter(checkout, "codex").models) == ["gpt-9-sol", "gpt-10-luna"]
+    assert model_catalog.cached("codex")["version"] == "v1"  # type: ignore[index]
+
+
+def test_doctor_refresh_skips_hand_set_lists_and_adapters_without_a_catalog(tmp_path, monkeypatch):
+    run = FakeRun(monkeypatch, {})
+    spec = {"gpt-9-sol": {"family": "gpt", "version": "9", "variant": "sol", "efforts": ["high"]}}
+    checkout = project(tmp_path, {"codex": {"models": spec}})
+    assert model_catalog.refresh_for_doctor(checkout, "codex") is None
+    assert model_catalog.refresh_for_doctor(checkout, "claude") is None  # the test configuration gives Claude no catalog
+    assert run.calls == [] and not model_catalog.cache_path("codex").exists()
+
+
+def test_a_project_list_wins_over_the_user_list_and_the_discovered_cache(tmp_path, isolated_home, monkeypatch):
+    def models(slug):
+        family, version, variant = slug.split("-")
+        return {slug: {"family": family, "version": version, "variant": variant, "efforts": ["high"]}}
+    FakeRun(monkeypatch, {"fake-catalog": (0.1, 0, codex_catalog("gpt-7-cache")), "fake-version": (0.1, 0, "v1")})
+    assert model_catalog.refresh_for_doctor(fake_codex(tmp_path), "codex") == model_catalog.DoctorRefresh("command")
+    cache = model_catalog.cache_path("codex").read_bytes()
+    user = json.loads((isolated_home / ".config/kankan/agents.json").read_text())
+    user["codex"]["models"] = models("gpt-8-user")
+    user_file(isolated_home, user)
+    source = {"command": ["fake-catalog"], "file": str(tmp_path / "absent.json")}
+    checkout = project(tmp_path, {"codex": {"models_from": source, "models": models("gpt-9-proj")}})
+    assert model_catalog.refresh_for_doctor(checkout, "codex") is None
+    assert list(load_adapter(checkout, "codex").models) == ["gpt-9-proj"]
+    assert adapters.models_override_source(checkout, "codex") == checkout / "kankan.tune" / "agents.json"
+    checkout = project(tmp_path, {"codex": {"models_from": source}})  # no project `models`: the user's list applies
+    assert model_catalog.refresh_for_doctor(checkout, "codex") is None
+    assert list(load_adapter(checkout, "codex").models) == ["gpt-8-user"]
+    assert adapters.models_override_source(checkout, "codex") == isolated_home / ".config/kankan/agents.json"
+    checkout = project(tmp_path, {"codex": {"models_from": source, "models": None}})  # cleared: the catalog applies
+    assert adapters.models_override_source(checkout, "codex") is None
+    assert list(load_adapter(checkout, "codex").models) == ["gpt-7-cache"]
+    assert model_catalog.cache_path("codex").read_bytes() == cache
+
+
+def test_doctor_refresh_runs_the_catalog_first_and_gives_the_version_what_is_left(tmp_path, monkeypatch):
+    checkout = fake_codex(tmp_path)
+    run = FakeRun(monkeypatch, {"fake-catalog": (2.5, 0, codex_catalog("gpt-9-sol")), "fake-version": (0.1, 0, "v1")})
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("command")
+    assert [call["argv"][0] for call in run.calls] == ["fake-catalog", "fake-version"]
+    assert run.timeouts()["fake-catalog"] == pytest.approx(3.0) and run.timeouts()["fake-version"] == pytest.approx(0.5)
+    run.calls.clear()
+    run.answers["fake-catalog"] = (3.0, 0, codex_catalog("gpt-9-sol"))
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("command")
+    assert [call["argv"][0] for call in run.calls] == ["fake-catalog"]  # no time left for the version
+    assert model_catalog.cached("codex")["version"] == ""  # type: ignore[index]
+
+
+@pytest.mark.parametrize("answer", [(5.0, 0, "late"), (0.1, 0, "not json"), (0.1, 1, ""), (0.1, 0, '{"models": []}')])
+def test_a_failed_doctor_refresh_keeps_the_catalog_saved_earlier(tmp_path, monkeypatch, answer):
+    checkout = fake_codex(tmp_path)
+    run = FakeRun(monkeypatch, {"fake-catalog": (0.1, 0, codex_catalog("gpt-9-sol")), "fake-version": (0.1, 0, "v1")})
+    model_catalog.refresh_for_doctor(checkout, "codex")
+    saved = model_catalog.cache_path("codex").read_bytes()
+    run.answers["fake-catalog"] = answer
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("kankan-cache")
+    assert model_catalog.cache_path("codex").read_bytes() == saved
+
+
+def test_a_failed_doctor_refresh_falls_back_to_the_file_then_the_defaults(tmp_path, monkeypatch):
+    FakeRun(monkeypatch, {"fake-catalog": (0.1, 1, ""), "fake-version": (0.1, 0, "v1")})
+    checkout = fake_codex(tmp_path)
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("defaults")
+    assert model_catalog.cached("codex")["source"] == "shipped"  # type: ignore[index]
+    assert "gpt-6.1-sol" in load_adapter(checkout, "codex").models
+    fixture = Path(__file__).parent / "fixtures" / "models" / "codex-0.167.0.json"
+    checkout = fake_codex(tmp_path, file=str(fixture))  # a shipped entry is not a catalog saved earlier
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("file")
+    assert model_catalog.cached("codex")["source"] == "file"  # type: ignore[index]
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("kankan-cache")
+
+
+def claude_stream(*models, request_id="1", subtype="success"):
+    return json.dumps({"type": "control_response", "response": {"subtype": subtype, "request_id": request_id,
+                                                                  "response": {"models": list(models)}}}) + "\n"
+
+
+def entry(value, resolved=None, levels=("low", "medium", "high", "xhigh", "max"), supports=True):
+    item = {"value": value, "supportsEffort": supports, "supportedEffortLevels": list(levels) if levels is not None else None}
+    if resolved:
+        item["resolvedModel"] = resolved
+    return item
+
+
+def test_the_claude_catalog_gives_one_choice_per_version_highest_effort_first(shipped):
+    models = model_catalog.parse_claude_catalog(CLAUDE_INIT.read_text())
+    assert list(models)[:4] == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-haiku-5-5"]
+    assert models["claude-opus-5-5"] == {"family": "opus", "version": "5.5", "variant": "", "display": "opus 5.5",
+                                         "efforts": ["max", "xhigh", "high", "medium", "low"]}
+    assert models["claude-opus-4-6"]["efforts"] == ["max", "high", "medium", "low"]
+    # Haiku 4.5 came without effort levels and is not in the shipped list: the five default efforts
+    assert models["claude-haiku-4-5-20251001"]["efforts"] == ["max", "xhigh", "high", "medium", "low"]
+    adapter = load_adapter(None, "claude")
+    adapter.models = models
+    assert model_catalog.offered_types(adapter)[0].name == "claude-opus55-max"
+
+
+def test_a_claude_model_without_efforts_keeps_the_shipped_efforts(shipped):
+    models = model_catalog.parse_claude_catalog(claude_stream(entry("claude-sonnet-4-6", levels=None, supports=None),
+                                                              entry("claude-opus-4-8", supports=False)))
+    assert models["claude-sonnet-4-6"]["efforts"] == ["max", "high", "medium", "low"]  # as the shipped list gives it
+    assert models["claude-opus-4-8"]["efforts"] == ["max", "xhigh", "high", "medium", "low"]
+
+
+def test_claude_aliases_dates_and_explicit_entries():
+    models = model_catalog.parse_claude_catalog(claude_stream(
+        entry("default", "claude-opus-5-5", levels=["low"]),
+        entry("opus", "claude-opus-5-5", levels=["low", "high"]),
+        entry("claude-opus-5-5", levels=["low", "high", "max"]),
+        entry("sonnet", "claude-sonnet-5-5-20260101"),
+        entry("claude-sonnet-5-5-20260301", levels=["low"]),
+        entry("claude-haiku-5-20251001", levels=["low"]),
+        entry("claude-mini-5-123"),  # three digits: neither a minor version nor a date
+        entry("best"),  # a bare alias
+        entry("default", "claude-zeta-2", levels=["HIGH", "low", "low"])))
+    assert list(models) == ["claude-opus-5-5", "claude-sonnet-5-5-20260301", "claude-haiku-5-20251001", "claude-zeta-2"]
+    assert models["claude-opus-5-5"]["efforts"] == ["max", "high", "low"]  # the explicit entry
+    assert models["claude-haiku-5-20251001"]["version"] == "5"
+    assert models["claude-zeta-2"] == {"family": "zeta", "version": "2", "variant": "", "display": "zeta 2",
+                                       "efforts": ["low", "high"]}
+    undated = model_catalog.parse_claude_catalog(claude_stream(entry("claude-sonnet-5-5-20260301", levels=["low"]),
+                                                               entry("claude-sonnet-5-5", levels=["high"])))
+    assert list(undated) == ["claude-sonnet-5-5"]
+
+
+@pytest.mark.parametrize("stdout", [
+    "",
+    "not json\n" + claude_stream(entry("claude-opus-5-5")),
+    claude_stream(entry("claude-opus-5-5"), request_id="2"),
+    claude_stream(entry("claude-opus-5-5"), subtype="error"),
+    json.dumps({"type": "control_response", "response": {"subtype": "success", "request_id": "1", "response": {}}}),
+    claude_stream(entry("best"), entry("claude-opus-5-5", levels=[""])),
+])
+def test_unusable_claude_answers_are_discovery_failures(stdout):
+    with pytest.raises(ValueError):
+        model_catalog.parse_claude_catalog(stdout)
+
+
+def test_the_claude_catalog_command_and_its_single_request(tmp_path, isolated_home, monkeypatch):
+    user = json.loads((isolated_home / ".config/kankan/agents.json").read_text())
+    user["claude"].pop("models_from")
+    user_file(isolated_home, user)
+    shipped = load_adapter(None, "claude")
+    assert shipped.models_from["protocol"] == "claude-stream-json" and "file" not in shipped.models_from
+    command = shipped.models_from["command"]
+    user["claude"]["models_from"] = {"command": ["fake-claude", *command[1:]]}
+    user["claude"]["version_command"] = ["fake-version"]
+    user_file(isolated_home, user)
+    run = FakeRun(monkeypatch, {"fake-claude": (0.7, 0, CLAUDE_INIT.read_text()), "fake-version": (0.1, 0, "2.1.341")})
+    assert model_catalog.refresh_for_doctor(tmp_path, "claude") == model_catalog.DoctorRefresh("command")
+    call = run.calls[0]
+    assert call["argv"][1:] == ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                                "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "",
+                                "--settings", '{"disableAllHooks":true}', "--tools", "", "--disable-slash-commands"]
+    assert call["input"] == '{"type":"control_request","request_id":"1","request":{"subtype":"initialize"}}\n'
+    assert call["timeout"] == pytest.approx(3.0) and call["cwd_existed"] and not Path(call["cwd"]).exists()
+    assert "claude-opus-5-5" in load_adapter(tmp_path, "claude").models
+    assert model_catalog.cached("claude")["source"] == "command"  # type: ignore[index]
+
+
+def test_migration_never_starts_the_claude_catalog(tmp_path, isolated_home, monkeypatch):
+    user = json.loads((isolated_home / ".config/kankan/agents.json").read_text())
+    user["claude"].pop("models_from")
+    user_file(isolated_home, user)
+    run = FakeRun(monkeypatch, {"claude": (0.1, 0, "2.1.341")})
+    catalog = model_catalog.refresh(tmp_path, "claude", force=True)
+    assert catalog["source"] == "shipped" and "claude-opus-5-5" in catalog["models"]
+    assert all(call["argv"][1:2] != ["-p"] for call in run.calls) and not model_catalog.cache_path("claude").exists()
+    saved = {"version": "2.1.341", "source": "command", "observed_at": 1,
+             "models": {"claude-opus-9": {"family": "opus", "version": "9", "variant": "", "efforts": ["high"]}}}
+    model_catalog.cache_path("claude").parent.mkdir(parents=True, exist_ok=True)
+    model_catalog.cache_path("claude").write_text(json.dumps(saved))
+    assert list(model_catalog.refresh(tmp_path, "claude", force=True)["models"]) == ["claude-opus-9"]
+
+
+def test_an_unknown_catalog_protocol_is_refused(tmp_path):
+    checkout = project(tmp_path, {"codex": {"models_from": {"command": ["x"], "protocol": "xml"}}})
+    assert "protocol" in refused(checkout, "codex")
+
+
+@pytest.mark.parametrize("version_command, answer", [([], None), (["fake-version"], (0.1, 0, b"\xff".decode("latin-1")))])
+def test_a_missing_or_garbled_version_keeps_the_new_catalog(tmp_path, monkeypatch, version_command, answer):
+    checkout = project(tmp_path, {"codex": {"models_from": {"command": ["fake-catalog"]}, "version_command": version_command}})
+    run = FakeRun(monkeypatch, {"fake-catalog": (0.1, 0, codex_catalog("gpt-9-sol"))})
+    if answer:
+        def garbled(argv, **kwargs):
+            if argv[0] == "fake-version":
+                raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+            return FakeRun.__call__(run, argv, **kwargs)
+        monkeypatch.setattr(model_catalog.subprocess, "run", garbled)
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("command")
+    assert model_catalog.cached("codex")["version"] == ""  # type: ignore[index]
+
+
+@pytest.mark.parametrize("stdout", ['{"models": [{"slug": "gpt-9-sol", "visibility": "list", "priority": 1' + "0" * 400
+                                    + ', "supported_reasoning_levels": ["low"]}]}', "[" * 100000 + "]" * 100000])
+def test_overflowing_or_deeply_nested_catalogs_fall_back(tmp_path, monkeypatch, stdout):
+    checkout = fake_codex(tmp_path)
+    FakeRun(monkeypatch, {"fake-catalog": (0.1, 0, stdout), "fake-version": (0.1, 0, "v1")})
+    assert model_catalog.refresh_for_doctor(checkout, "codex") == model_catalog.DoctorRefresh("defaults")
+
+
+def test_an_invalid_claude_effort_skips_only_that_entry():
+    models = model_catalog.parse_claude_catalog(claude_stream(entry("opus", "claude-opus-5-5", levels=["low", "high"]),
+                                                              entry("claude-opus-5-5", levels=["low", "very-high"]),
+                                                              entry("claude-sonnet-5", levels=["low"])))
+    assert models["claude-opus-5-5"]["efforts"] == ["high", "low"] and "claude-sonnet-5" in models
+

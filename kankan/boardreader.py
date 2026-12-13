@@ -20,8 +20,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from kankan.config import atomic_write_json, file_lock
 from kankan.errors import KankanError, Status
-from kankan.trello import (Card, Comment, Read, SettingsRead, Snapshot, TList, TrelloClient, WriteEffect, decode_card,
-                           decode_comment, decode_snapshot)
+from kankan.trello import (Action, Card, Comment, Read, SettingsRead, Snapshot, TList, TrelloClient, WriteEffect,
+                           decode_card, decode_comment, decode_snapshot)
 
 FORMAT = 1
 STORE_LOCK = "board-store.lock"
@@ -411,6 +411,14 @@ class BoardReader:
     def member_history(self, card_id: str) -> List[str]:
         """Member IDs the card's member actions name (notifications T§4)."""
         return self.client.card_member_history(card_id)
+
+    def check_item_actions(self, card_id: str, limit: int = 50) -> List[Action]:
+        """The card's check-item state changes, newest first (workflow technical §15.6): read live, never stored."""
+        return self.client.check_item_actions(card_id, limit)
+
+    def list_move_actions(self, card_id: str, limit: int = 50) -> List[Action]:
+        """The card's moves between lists, newest first (workflow ops technical §5.1): read live, never stored."""
+        return self.client.list_move_actions(card_id, limit)
 
     def closed_cards(self, *, limit: int = 1000) -> List[Card]:
         return self.client.closed_cards(self._bound_board_id, limit=limit)

@@ -1,4 +1,7 @@
-"""Card attachments as task inputs (spec §13.3): classification, URL validation, local copies, pruning.
+"""Card attachments as task inputs (skills technical §8), the version 0.2 copy of ``kankan.attachments``: classification,
+URL validation, local copies, pruning. Changed: the files kankan's own account uploaded (analysis files, plans, review
+reports) are inputs alongside the board members' attachments; the size limit is the ``attachment_max_bytes`` setting;
+``serve`` gives the local copies of chosen attachments (the forwarded ones, workflow technical §20.3).
 
 Policy only: ``trello.TrelloClient`` lists the attachments and transfers the bytes. The local copies live in
 ``<gcd>/kankan/attachments/<shortLink>/<attachment-id>/<sanitized file name>``. Every change inside a card's
@@ -21,13 +24,14 @@ import tempfile
 import time
 import urllib.parse
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, List, Optional, Set
+from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, List, Optional, Set, Tuple
 
+from kankan import auditlog, clock, config
 from kankan.boardreader import LIVE
-from kankan import auditlog, clock, config, deps, messages, notify
 from kankan.config import Paths
 from kankan.errors import KankanError, Status
 from kankan.trello import Attachment, Card, DownloadTooLarge, _origin
+from kankan import deps, messages, notify
 
 if TYPE_CHECKING:
     from kankan.project import Project
@@ -43,17 +47,17 @@ _MAX_EXT_BYTES = 32  # a longer extension is truncated with the rest of the name
 _TRELLO_ORIGIN = ("https", "trello.com", 443)
 _KEYS = ("id", "name", "kind", "url", "mime_type", "bytes", "path", "status", "message")
 
-NOT_MEMBER = "added by someone who is not a board member (or by kankan)"
-UNEXPECTED_URL = "the URL is not Trello's download URL for this card's attachment: not fetched"
-NOT_YET = "not downloaded yet: run `kankan task` again"
-UNSAFE = "unsafe attachment path"
-INVALID_ID = "invalid attachment id"
-NOT_HELD = messages.NOT_HELD
+NOT_MEMBER = messages.ATTACHMENT_NOT_MEMBER
+UNEXPECTED_URL = messages.ATTACHMENT_UNEXPECTED_URL
+NOT_YET = messages.ATTACHMENT_NOT_YET
+UNSAFE = messages.ATTACHMENT_UNSAFE
+INVALID_ID = messages.ATTACHMENT_INVALID_ID
+NOT_HELD = messages.AGENT_NOT_HELD
 
 
 class Hold(enum.Enum):
-    """What a ``for_task`` ownership check found: the seat holds the card, its ref is gone, or anything else
-    (another owner or phase, or the ref could not be read)."""
+    """What a ``for_task`` ownership check found: the instance holds the card, its record is gone, or anything else
+    (another holder or assignment, or the record could not be read)."""
     HELD = "held"
     GONE = "gone"
     OTHER = "other"
@@ -170,27 +174,21 @@ def discard(paths: Paths, short: str) -> bool:
     return False
 
 
-def for_task(project: Project, card: Card, still_held: Callable[[], Hold]) -> List[Dict[str, Any]]:
-    """The ``attachments`` field of ``kankan task``: one entry per non-dependency attachment, in the card's order.
+def is_input(att: Attachment, members: Set[str], kankan_id: str) -> bool:
+    """Whether the attachment reaches the agents (skills T§8): added by a board member other than kankan's account, or
+    a file kankan's own account uploaded (analysis files, plans, review reports)."""
+    return att.member_id in members or (att.is_upload and att.member_id == kankan_id)
 
-    Reads the attachments and the board members without a lock (their failures raise), then, under the card
-    attachment lock and between two ``still_held()`` checks, serves cached copies, downloads the missing files
-    and prunes every copy that is not a file with status ``ok``. When ``still_held()`` is not ``Hold.HELD``
-    it raises ``KankanError(INELIGIBLE)``, deleting the card's directory first only for ``Hold.GONE``: with
-    ``Hold.OTHER`` the card may belong to another seat whose ``task`` returned paths into that directory.
-    """
-    budget = DOWNLOAD_BUDGET_SECONDS
-    deadline = clock.monotonic() + budget
-    max_bytes = project.cfg.attachment_max_bytes
+
+def entries(project: Project, card: Card, *, members: Optional[Set[str]] = None
+            ) -> Tuple[List[Dict[str, Any]], List[Tuple[Dict[str, Any], Attachment, str]]]:
+    """One entry per non-dependency attachment of ``card`` (a fresh read), in the card's order, classified, and the
+    files still to serve from the cache or download: ``(entry, attachment, api path)``."""
     short_ok = _valid_short(card.short)
-    members = None
     result: List[Dict[str, Any]] = []
-    files = []  # (entry, attachment, api path) still to serve from the cache or download
-    listed_at = time.time()  # wall clock, comparable with st_mtime: copies published later are not pruned
-    listed = project.board.card(card.id, LIVE)  # after ``listed_at``: copies published later are never pruned
-    if listed is None:
-        raise KankanError(Status.INELIGIBLE, messages.NOT_HELD)  # the card was deleted since the task's read
-    for att in listed.attachment_items:  # the card's order (board reader T§28.9)
+    files = []
+    kankan_id = notify.kankan_member_id(project)
+    for att in card.attachment_items:  # the card's order (board reader T§28.9)
         if deps.attachment_short(att.url):
             continue
         entry: Dict[str, Any] = {"id": att.id, "name": att.name, "kind": "file" if att.is_upload else "link", "url": att.url}
@@ -199,7 +197,7 @@ def for_task(project: Project, card: Card, still_held: Callable[[], Hold]) -> Li
         result.append(entry)
         if members is None:
             members = notify.input_members(project)
-        if att.member_id not in members:
+        if not is_input(att, members, kankan_id):
             del entry["url"]
             _set(entry, "not_member", NOT_MEMBER)
         elif not att.is_upload:
@@ -212,15 +210,57 @@ def for_task(project: Project, card: Card, still_held: Callable[[], Hold]) -> Li
                 _set(entry, "unexpected_url", UNEXPECTED_URL)
             else:
                 files.append((entry, att, api_path))
+    return result, files
+
+
+def max_bytes(project: Project) -> int:
+    return int(project.settings.get("attachment_max_bytes"))
+
+
+def for_task(project: Project, card: Card, still_held: Callable[[], Hold]) -> List[Dict[str, Any]]:
+    """The ``attachments`` field of ``kankan task``: one entry per non-dependency attachment, in the card's order.
+
+    Reads the attachments and the board members without a lock (their failures raise), then, under the card
+    attachment lock and between two ``still_held()`` checks, serves cached copies, downloads the missing files
+    (no download starts after ``DOWNLOAD_BUDGET_SECONDS``) and prunes every copy that is not a file with status
+    ``ok``. When ``still_held()`` is not ``Hold.HELD`` it raises ``KankanError(INELIGIBLE)``, deleting the card's
+    directory first only for ``Hold.GONE``: with ``Hold.OTHER`` the card may belong to another instance whose ``task``
+    returned paths into that directory. Never called under the project lock (workflow T§3.4).
+    """
+    budget = DOWNLOAD_BUDGET_SECONDS
+    deadline = clock.monotonic() + budget
+    limit = max_bytes(project)
+    short_ok = _valid_short(card.short)
+    listed_at = time.time()  # wall clock, comparable with st_mtime: copies published later are not pruned
+    listed = project.board.card(card.id, LIVE)  # after ``listed_at``: copies published later are never pruned
+    if listed is None:
+        raise KankanError(Status.INELIGIBLE, NOT_HELD)  # the card was deleted since the task's read
+    result, files = entries(project, listed)
     if short_ok:
         with card_lock(project.paths, card.short, budget + LOCK_MARGIN_SECONDS):
             _require_held(project, card.short, still_held)
             for entry, att, api_path in files:
-                _serve(project, card.short, entry, att, api_path, max_bytes, deadline)
+                _serve(project, card.short, entry, att, api_path, limit, deadline)
             _prune(project, card.short, {e["id"]: Path(e["path"]).name for e in result if "path" in e},
                    {att.id for _, att, _ in files}, listed_at)
             _require_held(project, card.short, still_held)
     return [{key: entry[key] for key in _KEYS if key in entry} for entry in result]
+
+
+def serve(project: Project, card: Card, wanted: Set[str]) -> List[Dict[str, Any]]:
+    """The entries of the attachments ``wanted`` (IDs) of ``card`` (a fresh read), the files among them served from the
+    cache or downloaded under the card attachment lock within the download budget, nothing pruned: the attachments a
+    forwarded prompt names (workflow T§20.3). Never called under the project lock."""
+    deadline = clock.monotonic() + DOWNLOAD_BUDGET_SECONDS
+    limit = max_bytes(project)
+    result, files = entries(project, card)
+    chosen = [entry for entry in result if entry["id"] in wanted]
+    todo = [item for item in files if item[0]["id"] in wanted]
+    if todo and _valid_short(card.short):
+        with card_lock(project.paths, card.short, DOWNLOAD_BUDGET_SECONDS + LOCK_MARGIN_SECONDS):
+            for entry, att, api_path in todo:
+                _serve(project, card.short, entry, att, api_path, limit, deadline)
+    return [{key: entry[key] for key in _KEYS if key in entry} for entry in chosen]
 
 
 # ---------------------------------------------------------------- internals

@@ -1,0 +1,58 @@
+"""Card title prefixes (workflow technical §4.6): the emoji kankan puts before a card's title, and their removal."""
+
+from __future__ import annotations
+
+# State name -> the prefix: an emoji followed by one ASCII space. ``working``, ``stalled`` and ``waitinguser`` are the
+# instance states shown to the user (agents technical §5.3); ``normalized`` marks a card of ``Normalization``.
+PREFIXES: dict[str, str] = {
+    "working": "\U0001F477 ",
+    "stalled": "\U0001F634 ",
+    "waitinguser_warm": "\U0001F7E2 ",
+    "waitinguser_cold": "⚪ ",
+    "normalized": "✅ ",
+}
+
+_EMOJI: tuple[str, ...] = tuple(text[:-1] for text in PREFIXES.values())
+_VARIATION_SELECTOR = "️"
+
+
+def plain_title(name: str) -> str:
+    """The title without any kankan prefix: every prefix at the start is removed, repeatedly, with or without its
+    space and with an emoji variation selector tolerated. Tasks, commit messages, comments and status never show them."""
+    while True:
+        stripped = plain_title_once(name)
+        if stripped is None:
+            return name
+        name = stripped
+
+
+def has_instance_prefix(name: str) -> bool:
+    """Whether the title starts with an instance-state prefix, among any kankan prefixes: the ``normalized`` mark is
+    not one (a normalized card the user moved keeps it until the dispatcher sees the card, workflow T§6)."""
+    normalized = PREFIXES["normalized"][:-1]
+    while True:
+        stripped = plain_title_once(name)
+        if stripped is None:
+            return False
+        if not name.startswith(normalized):
+            return True
+        name = stripped
+
+
+def plain_title_once(name: str) -> str | None:
+    """The title without its first kankan prefix, or None when it has none."""
+    for emoji in _EMOJI:
+        if name.startswith(emoji):
+            rest = name[len(emoji):]
+            if rest.startswith(_VARIATION_SELECTOR):
+                rest = rest[1:]
+            return rest[1:] if rest.startswith(" ") else rest
+    return None
+
+
+def wanted(state: str, cache_warm: bool) -> str:
+    """The prefix a card should carry for an instance ``state`` (``working``, ``stalled``, ``waitinguser``, any
+    other state, such as ``idle``, none) or ``normalized``. ``cache_warm`` tells the two ``waitinguser`` variants."""
+    if state == "waitinguser":
+        state = "waitinguser_warm" if cache_warm else "waitinguser_cold"
+    return PREFIXES.get(state, "")

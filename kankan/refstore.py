@@ -1,8 +1,10 @@
 """The only module that reads and writes kankan refs (spec §10.1).
 
 Refs under ``refs/agent-cards/`` and ``refs/agent-seats/`` point to immutable JSON
-blobs. Every change is a compare-and-swap ``git update-ref`` or an atomic
-``git update-ref --stdin`` transaction.
+blobs; so do the v0.2 refs ``refs/agent-instances/``, ``refs/agent-integration/`` and ``refs/agent-dispatcher``
+(workflow T§3.3). Every change is a compare-and-swap ``git update-ref`` or an atomic ``git update-ref --stdin``
+transaction. A store reads blobs of one schema (``schema``: 1 for v1, 2 for v0.2); a ``migrate`` run reads with one
+store and writes with the other.
 """
 
 from __future__ import annotations
@@ -21,10 +23,14 @@ from kankan.errors import KankanError, Status
 ZERO = "0" * 40
 CARD_PREFIX = "refs/agent-cards/"
 SEAT_PREFIX = "refs/agent-seats/"
+INSTANCE_PREFIX = "refs/agent-instances/"
+INTEGRATION_PREFIX = "refs/agent-integration/"
+DISPATCHER_REF = "refs/agent-dispatcher"
 
 _CARD_RE = re.compile(r"^[0-9a-f]{24}$")
 _SHORT_RE = re.compile(r"^[A-Za-z0-9]{8}$")
 _SEAT_RE = re.compile(r"^[a-z]+-([0-9]+|qa([2-9]|[1-9][0-9]+)?)$")
+_INSTANCE_RE = re.compile(r"^(analysis|impl|review|integration)-[a-z][a-z0-9]*-[1-9][0-9]*$")
 # expected-value mismatches and lock-file contention only; anything else (permissions...) is an error
 _MISMATCH = ("but expected", "reference already exists", "unable to resolve reference", "File exists")
 
@@ -47,12 +53,39 @@ def validate_seat(value: str) -> str:
     return _validate(_SEAT_RE, value, "seat")
 
 
+def validate_instance(value: str) -> str:
+    return _validate(_INSTANCE_RE, value, "instance")
+
+
+def validate_branch(value: str) -> str:
+    """A branch name that ``git check-ref-format --branch`` accepts. It prints the name back: inside a repository it
+    expands a shorthand such as ``@{-1}`` to a branch name, which is not the name given, so that is refused."""
+    if isinstance(value, str) and value and "\0" not in value:
+        proc = subprocess.run(["git", "check-ref-format", "--branch", value], capture_output=True, text=True)
+        if proc.returncode == 0 and proc.stdout.strip() == value:
+            return value
+    raise KankanError(Status.USAGE_ERROR, f"invalid branch name: {value!r}")
+
+
 def card_ref(card_id: str) -> str:
     return CARD_PREFIX + validate_card_id(card_id)
 
 
 def seat_ref(seat: str) -> str:
     return SEAT_PREFIX + validate_seat(seat)
+
+
+def instance_ref(instance: str) -> str:
+    return INSTANCE_PREFIX + validate_instance(instance)
+
+
+def integration_ref(branch: str) -> str:
+    """The ownership ref of an integration branch (workflow T§15.2)."""
+    return INTEGRATION_PREFIX + validate_branch(branch)
+
+
+def dispatcher_ref() -> str:
+    return DISPATCHER_REF
 
 
 @dataclass
@@ -92,7 +125,16 @@ class Main:
     old: str
 
 
-Op = Union[Verify, Create, Update, Delete, Main]
+@dataclass
+class Integration:
+    """A move of ``refs/heads/<branch>`` for any integration branch, the default one or one kankan owns (workflow
+    T§3.3): ``update`` from ``old``, or ``create`` when ``old`` is None (the branch must not exist)."""
+    branch: str
+    new: str
+    old: Optional[str] = None
+
+
+Op = Union[Verify, Create, Update, Delete, Main, Integration]
 
 
 def _check_ref(ref: str) -> str:
@@ -100,15 +142,22 @@ def _check_ref(ref: str) -> str:
         validate_card_id(ref[len(CARD_PREFIX):])
     elif ref.startswith(SEAT_PREFIX):
         validate_seat(ref[len(SEAT_PREFIX):])
+    elif ref.startswith(INSTANCE_PREFIX):
+        validate_instance(ref[len(INSTANCE_PREFIX):])
+    elif ref.startswith(INTEGRATION_PREFIX):
+        validate_branch(ref[len(INTEGRATION_PREFIX):])
+    elif ref == DISPATCHER_REF:
+        pass
     else:
         raise KankanError(Status.INTERNAL_ERROR, f"not a kankan ref: {ref}")
     return ref
 
 
 class RefStore:
-    def __init__(self, repo: Path, integration_branch: str) -> None:
+    def __init__(self, repo: Path, integration_branch: str, schema: int = 1) -> None:
         self.repo: Path = Path(repo)
         self.integration_branch: str = integration_branch
+        self.schema: int = schema  # the only schema this store reads
 
     def write_blob(self, meta: dict) -> str:
         meta = dict(meta)
@@ -123,7 +172,7 @@ class RefStore:
             meta = json.loads(body)
         except ValueError:
             raise KankanError(Status.NEEDS_RECONCILIATION, f"{ref} points to a malformed blob", {"ref": ref})
-        if not isinstance(meta, dict) or meta.get("schema") != 1:
+        if not isinstance(meta, dict) or meta.get("schema") != self.schema:
             raise KankanError(Status.NEEDS_RECONCILIATION, f"{ref} has an unknown schema", {"ref": ref})
         return RefValue(oid, meta)
 
@@ -183,10 +232,12 @@ class RefStore:
     def delete_exact(self, refs: Dict[str, str]) -> Optional[str]:
         """Delete every ref of ``refs`` (name -> expected OID) in one ``update-ref --no-deref --stdin`` transaction:
         a symbolic ref is never followed, and a ref whose value changed fails the whole transaction. Any name under
-        ``refs/agent-cards/`` or ``refs/agent-seats/`` is accepted (``kankan destroy`` deletes leftovers whose
-        names kankan would not write). Returns git's error text when the transaction fails, else None."""
+        ``refs/agent-cards/``, ``refs/agent-seats/``, ``refs/agent-instances/`` or ``refs/agent-integration/`` is
+        accepted, and ``refs/agent-dispatcher`` itself (``kankan destroy`` deletes leftovers whose names kankan would
+        not write). Returns git's error text when the transaction fails, else None."""
         for ref in refs:
-            if not ref.startswith((CARD_PREFIX, SEAT_PREFIX)):
+            if ref != DISPATCHER_REF and not ref.startswith((CARD_PREFIX, SEAT_PREFIX, INSTANCE_PREFIX,
+                                                             INTEGRATION_PREFIX)):
                 raise KankanError(Status.INTERNAL_ERROR, f"not a kankan ref: {ref}")
         lines = "start\n" + "".join(f"delete {ref} {oid}\n" for ref, oid in sorted(refs.items())) + "prepare\ncommit\n"
         proc = gitutil.run(self.repo, ["update-ref", "--no-deref", "--stdin"], input=lines, check=False)
@@ -206,6 +257,9 @@ class RefStore:
                 lines.append(f"delete {_check_ref(op.ref)} {op.old}")
             elif isinstance(op, Main):
                 lines.append(f"update refs/heads/{self.integration_branch} {op.new} {op.old}")
+            elif isinstance(op, Integration):
+                head = f"refs/heads/{validate_branch(op.branch)}"  # the name comes from a label: never trusted
+                lines.append(f"create {head} {op.new}" if op.old is None else f"update {head} {op.new} {op.old}")
             else:
                 raise KankanError(Status.INTERNAL_ERROR, f"unknown op {op!r}")
         lines += ["prepare", "commit", ""]

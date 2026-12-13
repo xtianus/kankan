@@ -1,132 +1,169 @@
-"""Agent sections in card descriptions (card instructions F§23.2, T§23.2)."""
+"""Card instructions of version 0.2 (workflow functional §11, technical §18): the heading line, the targets (phases,
+phase and harness, partial type targets), duplicates, fenced code blocks, the delivery to an instance and the
+`Instructions` card's text."""
+import pytest
 
-from kankan.cardsections import fingerprint, for_seat, parse, problems_text
+from kankan import cardsections
+from kankan.cardsections import for_instance, help_text, normalize_help, parse
 
-TYPES = ("claude", "codex")
-
-EXAMPLE = ("Implement feature X: … (the specification)\n"
-           "## agent: claude review\n"
-           "Consult your advisor before `kankan integrate`.\n"
-           "## agent: all implementation\n"
-           "Write the commit messages in Italian.\n")
-
-
-def test_no_heading_spec_is_whole_input():
-    parsed = parse("a\r\nb  \n", TYPES)
-    assert parsed.spec == "a\r\nb  \n"
-    assert parsed.sections == () and parsed.valid
+HARNESSES = ["claude", "codex"]
+TYPES = ["claude-opus55-high", "claude-opus55-medium", "claude-opus46-high", "claude-sonnet46-medium",
+         "codex-gpt61sol-high", "codex-gpt61sol-low", "codex-gpt61-high", "codex-gpt6astra-high", "codex-gpt7sol-high"]
 
 
-def test_example_routing():
-    parsed = parse(EXAMPLE, TYPES)
-    assert parsed.valid
-    assert parsed.spec == "Implement feature X: … (the specification)\n"
-    assert for_seat(parsed, "claude", "review") == "## agent: claude review\nConsult your advisor before `kankan integrate`."
-    assert for_seat(parsed, "codex", "review") is None
-    for agent_type in TYPES:
-        assert for_seat(parsed, agent_type, "implementation") == "## agent: all implementation\nWrite the commit messages in Italian."
+def targets(desc):
+    parsed = parse(desc, HARNESSES, TYPES)
+    assert parsed.valid, parsed.problems
+    return [section.target for section in parsed.sections]
 
 
-def test_order_and_specificity_inputs():
-    desc = ("S\n## agent: all\nA\n## agent: claude review\nCR\n## agent: claude\nC\n## agent: all review\nAR\n"
-            "## agent: codex\nX\n## agent: claude implementation\nCI\n")
-    parsed = parse(desc, TYPES)
-    assert for_seat(parsed, "claude", "review") == (
-        "## agent: all\nA\n\n## agent: claude review\nCR\n\n## agent: claude\nC\n\n## agent: all review\nAR")
-
-
-def test_case_spacing_closing_hashes():
-    parsed = parse("S\n   ### Agent:  Claude  Review ##  \nbody\n", TYPES)
-    assert parsed.valid
-    section = parsed.sections[0]
-    assert (section.target, section.phase) == ("claude", "review")
-    assert for_seat(parsed, "claude", "review") == "   ### Agent:  Claude  Review ##\nbody"
-
-
-def test_other_headings_are_text():
-    parsed = parse("S\n## Tests\nrun them\n## agent: claude\n### Style\nshort\n", TYPES)
-    assert parsed.spec == "S\n## Tests\nrun them\n"
-    assert for_seat(parsed, "claude", "review") == "## agent: claude\n### Style\nshort"
-
-
-def test_fenced_heading_is_text():
-    backtick = "S\n```\n## agent: cluade\n```\n"
-    tilde = "S\n~~~~\n## agent: cluade\n~~~~\n"
-    nested = "S\n````\n```\n## agent: cluade\n```\n````\n"
-    unclosed = "S\n```\ncode\n## agent: claude\nbody\n"
-    for desc in (backtick, tilde, nested, unclosed):
-        parsed = parse(desc, TYPES)
-        assert parsed.valid and parsed.sections == () and parsed.spec == desc, desc
-    after = parse(backtick + "## agent: claude\nx\n", TYPES)
-    assert after.spec == backtick and for_seat(after, "claude", "review") == "## agent: claude\nx"
-
-
-def test_four_space_indent_is_not_a_heading():
-    desc = "S\n    ## agent: cluade\n"
-    parsed = parse(desc, TYPES)
-    assert parsed.valid and parsed.spec == desc and parsed.sections == ()
-
-
-def test_problems_collected():
-    desc = ("S\n## agent:\n## agent: cluade\n## agent: claude deploy\n## agent: claude review now\n"
-            "## agent: claude review\nok\n## agent: Claude review\n")
-    parsed = parse(desc, TYPES)
+def problems(desc):
+    parsed = parse(desc, HARNESSES, TYPES)
     assert not parsed.valid
-    assert [p.line for p in parsed.problems] == [2, 3, 4, 5, 8]
-    assert "cluade" in parsed.problems[1].reason
-    assert "deploy" in parsed.problems[2].reason
-    assert parsed.spec == "S\n"
+    return cardsections.problems_text(parsed.problems)
 
 
-def test_problem_reasons_never_contain_bodies():
-    parsed = parse("S\n## agent: cluade\nsecret body\n## agent: codex\nother secret\n", TYPES)
-    assert "secret" not in problems_text(parsed.problems)
-    assert problems_text(parsed.problems).startswith("line 2: ")
+def reached(desc, phase, agent_type):
+    parsed = parse(desc, HARNESSES, TYPES)
+    return [section.target for section in parsed.sections if cardsections.reaches(section, phase, agent_type)]
 
 
-def test_heading_first_line_empty_spec():
-    assert parse("## agent: claude\nbody\n", TYPES).spec == ""
+# ---------------------------------------------------------------------- targets (T§18.2)
+
+@pytest.mark.parametrize("heading, target", [
+    ("## agent: all", "all"),
+    ("## agent: review", "review"),
+    ("## agent: implementation", "impl"),
+    ("## agent: claude", "claude"),
+    ("## agent: impl claude", "impl-claude"),
+    ("## agent: impl-claude", "impl-claude"),
+    ("## agent: impl - claude", "impl-claude"),
+    ("##AGENT:Impl Claude", "impl-claude"),
+    ("##agent impl claude", "impl-claude"),
+    ("### Agent:   Integration\tCodex  ##", "integration-codex"),
+    ("## agent: codex-gpt61sol-high", "codex-gpt61sol-high"),
+    ("## agent: codex-gptsol", "codex-gptsol"),
+    ("## agent: codex-gpt61", "codex-gpt61"),
+    ("## agent: claude-opus-high", "claude-opus-high"),
+    ("## agent: claude-opus", "claude-opus"),
+    ("## agent: none", "none"), ("## agent: no", "none"), ("## agent: skip", "none"), ("## agent: ignore", "none"),
+])
+def test_valid_targets(heading, target):
+    assert targets(f"Spec.\n\n{heading}\nbody") == [target]
 
 
-def test_empty_body_delivers_heading():
-    parsed = parse("S\n## agent: claude\n\n## agent: codex\nx\n", TYPES)
-    assert for_seat(parsed, "claude", "review") == "## agent: claude"
+@pytest.mark.parametrize("heading, reason", [
+    ("## agent: cluade", "`cluade` is not a target"),
+    ("## agent: all review", "`all review` is not a target"),
+    ("## agent: claude review", "write the phase before the harness"),
+    ("## agent: claude-review", "write the phase before the harness"),
+    ("## agent: impl cluade", "`cluade` is not a harness"),
+    ("## agent: codex-gpt99", "`codex-gpt99` is not an agent type codex offers"),
+    ("## agent: codex-gptluna", "is not an agent type codex offers"),  # an unknown variant
+    ("## agent: claude-opus-ultra", "is not an agent type claude offers"),  # no Opus at that effort
+    ("## agent: claude-opus55-high-x", "is not an agent type claude offers"),
+    ("## agent: codex-gpt7astra", "is not an agent type codex offers"),  # parts each known, no such type
+    ("## agent: impl claude please", "is not a target"),
+    ("## Agent notes", "`notes` is not a target"),
+    ("## agent", "no target after `agent`"),
+    ("## agent:", "no target after `agent`"),
+])
+def test_invalid_targets(heading, reason):
+    assert reason in problems(f"Spec.\n\n{heading}\nbody")
 
 
-def test_editor_blank_lines():
-    parsed = parse("S\n\n## agent: claude\n\nbody\n\n", TYPES)
-    assert parsed.spec == "S\n\n"
-    assert for_seat(parsed, "claude", "review") == "## agent: claude\nbody"
+def test_ordinary_headings():
+    desc = "Spec.\n## Agents\n## Agentic tools\n## Tests\n`## agent: all` in a code span"
+    parsed = parse(desc, HARNESSES, TYPES)
+    assert parsed.valid and parsed.sections == () and parsed.spec == desc
 
 
-def test_crlf_sections_rendered_lf():
-    parsed = parse("S\r\n## agent: claude\r\n  line one\r\nline two\r\n", TYPES)
-    assert parsed.spec == "S\r\n"
-    assert for_seat(parsed, "claude", "review") == "## agent: claude\n  line one\nline two"
+def test_duplicates_after_normalization():
+    text = problems("Spec.\n## agent: none\na\n## agent: skip\nb\n## agent: ignore\nc")
+    assert text == "line 4: duplicate heading (first at line 2); line 6: duplicate heading (first at line 2)"
+    assert "duplicate heading" in problems("## agent: impl\na\n## agent: Implementation\nb")
+    assert "duplicate heading" in problems("## agent: impl claude\na\n## agent: impl-claude\nb")
+    assert "duplicate heading" in problems("## agent: codex-gptsol\na\n## agent: CODEX-GPTSOL\nb")
+    assert targets("## agent: codex-gptsol\na\n## agent: codex-gpt61sol-high\nb") == ["codex-gptsol",
+                                                                                      "codex-gpt61sol-high"]
 
 
-def test_fingerprint():
-    assert fingerprint("a\r\nb", TYPES) == fingerprint("a\nb", TYPES) == fingerprint("a\rb", ("codex", "claude"))
-    assert fingerprint("a\nb", TYPES) != fingerprint("a\nb", ("claude",))
-    assert len(fingerprint("x", TYPES)) == 12
+def test_fenced_blocks():
+    desc = ("Spec.\n```\n## agent: cluade\n```\n~~~~\n## agent: all\n~~~\nstill fenced\n~~~~\n"
+            "## agent: review\nbody\n```python\n## agent: claude\n```\nafter")
+    parsed = parse(desc, HARNESSES, TYPES)
+    assert parsed.valid and [s.target for s in parsed.sections] == ["review"]
+    assert parsed.sections[0].body == "## agent: review\nbody\n```python\n## agent: claude\n```\nafter"
+    assert parsed.spec.startswith("Spec.\n```\n## agent: cluade")
+    unclosed = parse("Spec.\n## agent: all\nx\n```\n## agent: cluade\n## agent: all\n", HARNESSES, TYPES)
+    assert unclosed.valid and [s.target for s in unclosed.sections] == ["all"]
+    assert unclosed.sections[0].body.endswith("## agent: all")
 
 
-def test_long_token_quoted_short():
-    parsed = parse("S\n## agent: " + "x" * 2000 + "\n", TYPES)
-    assert len(parsed.problems[0].reason) < 80 and "…" in parsed.problems[0].reason
+# ---------------------------------------------------------------------- delivery (T§18.3)
+
+def test_partial_type_targets_reach_matching_types():
+    desc = ("Spec.\n## agent: codex-gptsol\nsol\n## agent: codex-gpt61\nsix one\n## agent: claude-opus-high\nopus high\n"
+            "## agent: claude-opus\nopus\n## agent: codex-gpt61sol-high\nexact")
+    assert reached(desc, "review", "codex-gpt61sol-high") == ["codex-gptsol", "codex-gpt61", "codex-gpt61sol-high"]
+    assert reached(desc, "impl", "codex-gpt61sol-low") == ["codex-gptsol", "codex-gpt61"]
+    assert reached(desc, "impl", "codex-gpt7sol-high") == ["codex-gptsol"]
+    assert reached(desc, "impl", "codex-gpt61-high") == ["codex-gpt61"]
+    assert reached(desc, "impl", "codex-gpt6astra-high") == []
+    assert reached(desc, "analysis", "claude-opus55-high") == ["claude-opus-high", "claude-opus"]
+    assert reached(desc, "analysis", "claude-opus46-high") == ["claude-opus-high", "claude-opus"]
+    assert reached(desc, "analysis", "claude-opus55-medium") == ["claude-opus"]
+    assert reached(desc, "analysis", "claude-sonnet46-medium") == []
 
 
-def test_inline_triple_backtick_is_not_a_fence():
-    parsed = parse("```python -V``` prints the version.\n## agent: claude review\nreviewer only\n", TYPES)
-    assert parsed.spec == "```python -V``` prints the version.\n"
-    assert for_seat(parsed, "claude", "review") == "## agent: claude review\nreviewer only"
+def test_workflow_examples_delivery():
+    """Workflow F§11.2 and F§15 test 22: every reaching section, in description order, with its heading line; `none`
+    reaches nobody."""
+    desc = ("Build it.\n\n## agent: all\nRun the full test suite before committing.\nWrite commit messages in English.\n\n"
+            "## agent: review codex\nOnly run the tests touching the changed module.\n\n## agent: impl claude\nAdvisor.\n"
+            "\n## agent: codex-gptsol\nSol.\n\n## agent: codex-gpt61sol-high\nExact.\n\n## agent: none\nFor people.")
+    parsed = parse(desc, HARNESSES, TYPES)
+    assert parsed.spec == "Build it.\n\n"
+    assert for_instance(parsed, "review", "codex-gpt61sol-high") == (
+        "## agent: all\nRun the full test suite before committing.\nWrite commit messages in English.\n\n"
+        "## agent: review codex\nOnly run the tests touching the changed module.\n\n"
+        "## agent: codex-gptsol\nSol.\n\n## agent: codex-gpt61sol-high\nExact.")
+    assert for_instance(parsed, "impl", "claude-opus55-high") == (
+        "## agent: all\nRun the full test suite before committing.\nWrite commit messages in English.\n\n"
+        "## agent: impl claude\nAdvisor.")
+    assert reached(desc, "review", "claude-opus55-high") == ["all"]  # impl claude reaches only Claude implementers
+    assert all("For people." not in (for_instance(parsed, phase, agent_type) or "")
+               for phase in ("analysis", "impl", "review", "integration") for agent_type in TYPES)
+    assert for_instance(parse("Spec only.", HARNESSES, TYPES), "impl", "claude-opus55-high") is None
+    phases = parse("## agent: analysis\na\n## agent: integration\ni\n## agent: claude\nc", HARNESSES, TYPES)
+    assert for_instance(phases, "integration", "codex-gpt7sol-high") == "## agent: integration\ni"
+    assert for_instance(phases, "analysis", "claude-opus55-high") == "## agent: analysis\na\n\n## agent: claude\nc"
 
 
-def test_unicode_line_separators_are_not_line_breaks():
-    parsed = parse("Spec text ## agent: claude\fstill text\nmore", ["claude"])
-    assert parsed.valid and not parsed.sections and parsed.spec.endswith("more")
+def test_invalid_description_keeps_spec_and_lists_problems():
+    parsed = parse("Spec.\n## agent: cluade\nx\n## agent: claude review\ny\n## agent: all\nz", HARNESSES, TYPES)
+    assert parsed.spec == "Spec.\n" and len(parsed.problems) == 2
+    assert [problem.line for problem in parsed.problems] == [2, 4]
 
 
-def test_for_seat_ignores_the_case_of_the_configured_type():
-    parsed = parse("Spec\n## agent: claude review\nUse the advisor.", ["Claude"])
-    assert for_seat(parsed, "Claude", "review") == "## agent: claude review\nUse the advisor."
+# ---------------------------------------------------------------------- the `Instructions` card (T§18.5)
+
+def test_help_text():
+    text = help_text(["codex", "claude"], ["codex-gpt61sol-high", "claude-opus55-high"])
+    assert text == help_text(["claude", "codex"], ["claude-opus55-high", "codex-gpt61sol-high", "claude-opus55-high"])
+    assert "`claude`, `codex`" in text and "`claude-opus55-high`, `codex-gpt61sol-high`" in text
+    assert "left out" in text and "`none`, `no`, `skip` or `ignore`" in text
+    assert "## agent: claude\nInstructions for claude go here.\n## agent: analysis claude\n" in text
+    for phase in ("analysis", "impl", "review", "integration"):
+        assert f"## agent: {phase} codex\nInstructions for {phase} codex go here." in text
+    assert "```\n## agent: all\nInstructions for all go here.\n## agent: analysis\n" in text
+    assert "## agent: none\nInstructions for none go here.\n```" in text
+    assert "type the headings" in text and "more specific prevails" in text and "`## agent: cluade`" in text
+    assert text.rstrip().endswith("This card is maintained by `kankan doctor`: edits to it are overwritten.")
+    # the examples of the help card are valid headings for the configured harnesses
+    blocks = "\n".join(line for line in text.splitlines() if line.startswith("## agent: "))
+    assert parse(blocks.replace("\n", "\nx\n"), ["claude", "codex"], ["codex-gpt61sol-high", "claude-opus55-high"]).valid
+    many = help_text(["claude", "codex"], [f"codex-gpt{n}sol-high" for n in range(1, 2000)])
+    assert "go here" not in many  # too long with the placeholder lines: the headings only
+    assert normalize_help(text.replace("\n", "\r\n") + "  \n\n") == normalize_help(text)
+    assert normalize_help(text + "x") != normalize_help(text)
