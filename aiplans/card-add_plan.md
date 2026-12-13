@@ -16,6 +16,8 @@ Remove the implementation markers from both feature specifications once implemen
 
 ## Affected files
 
+- aiknowledge/testing.md
+- aiknowledge/trello.md
 - aispecs/card-add_spec_functional.md
 - aispecs/card-add_spec_technical.md
 - aispecs/kanban_requirements.md
