@@ -658,6 +658,15 @@ class FakeTrello:
                     others = [c["pos"] for c in st["cards"].values() if c["idList"] == p["idList"]]
                     return 200, self.add_card(p["idList"], p.get("name", ""), p.get("desc", ""), pos=min(others or [1024]) / 2,
                                               creator=self.me["id"])
+                if p.get("pos") not in (None, "bottom"):  # a number (Trello refuses a negative one)
+                    try:
+                        pos = float(p["pos"])
+                    except (TypeError, ValueError):
+                        return 400, "invalid value for pos"
+                    if pos < 0:
+                        return 400, "invalid value for pos"
+                    return 200, self.add_card(p["idList"], p.get("name", ""), p.get("desc", ""), pos=pos,
+                                              creator=self.me["id"])
                 return 200, self.add_card(p["idList"], p.get("name", ""), p.get("desc", ""), creator=self.me["id"])
             card = self._find("cards", parts[1])
             if card is None:

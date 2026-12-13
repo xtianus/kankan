@@ -403,6 +403,10 @@ def _iso_date(value: Any) -> Optional[datetime]:
     return parsed.astimezone(timezone.utc) if parsed.tzinfo is not None else None
 
 
+# The data key of a ``TRELLO_ERROR`` raised for a truncated or unreadable answer of a successful status: the request
+# may have been applied (card creation T§3).
+MALFORMED_RESPONSE = "malformed_response"
+
 _WriteMethod = TypeVar("_WriteMethod", bound=Callable[..., object])
 _WriteResult = TypeVar("_WriteResult")
 
@@ -502,8 +506,10 @@ class TrelloClient:
         except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, OSError) as err:
             reason = getattr(err, "reason", err)
             raise _Transient(f"connection failed: {type(reason).__name__}")
+        except http.client.HTTPException:  # a truncated answer: the request may have been applied
+            raise KankanError(Status.TRELLO_ERROR, f"{method} {path}: truncated response", {MALFORMED_RESPONSE: True})
         except ValueError:
-            raise KankanError(Status.TRELLO_ERROR, f"{method} {path}: response is not JSON")
+            raise KankanError(Status.TRELLO_ERROR, f"{method} {path}: response is not JSON", {MALFORMED_RESPONSE: True})
 
     def _request(self, method: str, path: str, params: Optional[Dict[str, Any]] = None, body: Optional[Dict[str, Any]] = None,
                  retry: bool = True, ok_codes: Tuple[int, ...] = (200,), raw: Optional[Tuple[bytes, str]] = None) -> Response:
@@ -1095,11 +1101,21 @@ class TrelloClient:
         return _card(self._ok("PUT", f"/1/cards/{card_id}", body={"name": name}))
 
     @_reports("card_set", list_="list_id")
-    def create_card(self, list_id: str, name: str, desc: str = "", pos: str = "bottom") -> Card:
-        body = {"idList": list_id, "name": name, "pos": pos}
+    def create_card(self, list_id: str, name: str, desc: str = "", pos: str | int | float = "bottom") -> Card:
+        """C6: create a card in a single attempt. ``pos`` is ``top``, ``bottom`` or a number, sent as a JSON number.
+        An answer of the board that is not a card raises ``TRELLO_ERROR`` with ``MALFORMED_RESPONSE`` in its data:
+        the card may exist (card creation T§3)."""
+        body: Dict[str, Any] = {"idList": list_id, "name": name, "pos": pos}
         if desc:
             body["desc"] = desc
-        return _card(self._ok("POST", "/1/cards", body=body, retry=False))
+        payload = self._ok("POST", "/1/cards", body=body, retry=False)
+        try:
+            if not isinstance(payload, dict):
+                raise TypeError(type(payload).__name__)
+            return _card(payload)
+        except (KeyError, TypeError, AttributeError, ValueError) as err:
+            raise KankanError(Status.TRELLO_ERROR, "Trello POST /1/cards: a malformed answer",
+                              {MALFORMED_RESPONSE: True}) from err
 
     @_reports("card_set", card="card_id")
     def delete_card(self, card_id: str) -> None:

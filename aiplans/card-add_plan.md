@@ -29,3 +29,4 @@ Remove the implementation markers from both feature specifications once implemen
 - tests/fakes/fake_trello.py
 - tests/test_board_version.py
 - tests/test_card_add.py
+- tests/test_skill_texts.py

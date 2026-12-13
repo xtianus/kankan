@@ -16,9 +16,16 @@ def test_every_command_named_in_skills_exists_with_options():
         for command, arguments in re.findall(r"`kankan ([a-z-]+)([^`\n]*)`", skill_text(skill)):
             named.add(command)
             assert command in subcommands and command in cli.COMMANDS, (skill, command)
-            options = {option for action in subcommands[command]._actions for option in action.option_strings}
+            target = subcommands[command]
+            actions = next((action.choices for action in target._actions if action.dest == "action"), None)
+            if actions is not None:  # a command with actions (`card add`): the options are the action's
+                words = arguments.split()
+                assert words and words[0] in actions, (skill, command, arguments)
+                target = actions[words[0]]
+            options = {option for action in target._actions for option in action.option_strings}
             assert set(re.findall(r"--[a-z][a-z-]*", arguments)) <= options, (skill, command, arguments)
-    assert named == agentcmds.NAMES
+    # the agent commands, and `card add`, which any agent runs on a user's request (card creation F§1)
+    assert named == agentcmds.NAMES | {"card"}
     assert parser.parse_args(["teamreview", "--file", "prompt.md", "--json"]).file == Path("prompt.md")
     assert parser.parse_args(["teamreview", "--json"]).file is None
 

@@ -1,4 +1,4 @@
-# Agent card creation technical specification (not implemented)
+# Agent card creation technical specification
 
 ## 1. Command wiring
 

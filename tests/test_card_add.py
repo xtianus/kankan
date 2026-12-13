@@ -1,0 +1,213 @@
+"""``kankan card add`` (card creation F§§1-3, T§4): placement, destination, content checks and write outcomes."""
+import contextlib
+import io
+import json
+
+import pytest
+
+from kankan import boardsettings, cli, dispatcher, normalize
+from kankan.config import registry_block, save_config, write_registry_block
+from kankan.refstore import INTEGRATION_PREFIX
+from tests.helpers import bind_project
+
+CLAUDE = "claude-opus55-medium"
+PROMPT = "Investigate why login expires after 30 seconds.\n\n- check the session\n- **fix** it\n"
+
+
+@pytest.fixture
+def project(git_repo, fake_trello, monkeypatch):
+    project = bind_project(git_repo, fake_trello, monkeypatch)
+    monkeypatch.chdir(git_repo)
+    return project
+
+
+@pytest.fixture
+def fake(fake_trello):
+    return fake_trello
+
+
+def run(*argv, as_json=True):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = cli.main(["card", "add", *argv, *(["--json"] if as_json else [])])
+    if not as_json:
+        return code, out.getvalue(), err.getvalue()
+    return code, json.loads(out.getvalue().strip().splitlines()[-1])
+
+
+def creates(fake):
+    return [r for r in fake.requests if r[0] == "POST" and r[1] == "/1/cards"]
+
+
+def ordered(fake, list_id):
+    return [c["id"] for c in sorted((c for c in fake.state["cards"].values()
+                                     if c["idList"] == list_id and not c.get("closed")), key=lambda c: c["pos"])]
+
+
+def add_list(fake, project, name, closed=False):
+    return fake.add_list(project.cfg.board_id, name, closed=closed)
+
+
+def test_card_at_the_top_with_title_and_multiline_description(project, fake):
+    """F§3 test 1: no --pos puts the card at the top of the list named exactly, with the title and the description
+    unchanged, and the envelope gives the link."""
+    analysis = project.cfg.lists["analysis"]
+    other = fake.add_card(analysis, "Older")
+    name = fake.state["lists"][analysis]["name"]
+    code, envelope = run(name, "Fix login timeout", PROMPT)
+    assert code == 0, envelope
+    data = envelope["data"]
+    card = fake.state["cards"][data["card"]]
+    assert card["name"] == "Fix login timeout" and card["desc"] == PROMPT
+    assert ordered(fake, analysis) == [data["card"], other["id"]]
+    assert data == {"card": card["id"], "short": card["shortLink"], "url": card["url"], "list": analysis,
+                    "list_name": name}
+    assert card["url"] in envelope["message"]
+
+
+def test_text_output_prints_the_url(project, fake):
+    code, out, _ = run(project.cfg.lists["impl"], "Task", "Do it.", as_json=False)
+    assert code == 0
+    card = next(c for c in fake.state["cards"].values() if c["name"] == "Task")
+    assert card["url"] in out
+
+
+def test_list_id_bottom_and_numeric_positions(project, fake):
+    """F§3 test 2: by list ID at the bottom, by unique name at a numeric position, also in a user-managed list."""
+    mine = add_list(fake, project, "Ideas")
+    first = fake.add_card(mine["id"], "First", pos=100)
+    last = fake.add_card(mine["id"], "Last", pos=300)
+    code, bottom = run(mine["id"], "Bottom", "b", "--pos", "bottom")
+    assert code == 0, bottom
+    code, middle = run("Ideas", "Middle", "m", "--pos", "2e2")
+    assert code == 0, middle
+    code, integer = run("Ideas", "Early", "e", "--pos=150")
+    assert code == 0, integer
+    assert fake.state["cards"][middle["data"]["card"]]["pos"] == 200
+    assert ordered(fake, mine["id"]) == [first["id"], integer["data"]["card"], middle["data"]["card"], last["id"],
+                                         bottom["data"]["card"]]
+
+
+def test_list_id_takes_precedence_over_a_name(project, fake):
+    """F§3 test 4: a valid open list ID selects that list even when another list's name is that string."""
+    target = add_list(fake, project, "Target")
+    add_list(fake, project, target["id"])
+    code, envelope = run(target["id"], "Task", "d")
+    assert code == 0 and envelope["data"]["list"] == target["id"]
+
+
+@pytest.mark.parametrize("pos", ["middle", "1e999", "nan", "inf", "0x10", "1.2.3", ""])
+def test_malformed_positions_are_usage_errors(project, fake, pos):
+    code, envelope = run(project.cfg.lists["impl"], "Task", "d", f"--pos={pos}")
+    assert envelope["status"] == "usage_error" and code == 41
+    assert creates(fake) == []
+
+
+@pytest.mark.parametrize("title, desc", [("", "d"), ("  ", "d"), ("Task", ""), ("Task", " \n"),
+                                         ("Two\nlines", "d"), ("Trailing\n", "d"), ("Sep arated", "d")])
+def test_blank_or_multiline_content_is_refused_before_any_write(project, fake, title, desc):
+    code, envelope = run(project.cfg.lists["impl"], title, desc)
+    assert envelope["status"] == "usage_error", envelope
+    assert creates(fake) == []
+
+
+def test_ambiguous_unknown_and_unavailable_lists(project, fake):
+    """F§3 test 4: an ambiguous name lists the IDs, an unknown or archived list lists the open lists; nothing is
+    created."""
+    one, two = add_list(fake, project, "Twin"), add_list(fake, project, "Twin")
+    archived = add_list(fake, project, "Old", closed=True)
+    code, envelope = run("Twin", "Task", "d")
+    assert envelope["status"] == "needs_action" and code == 14
+    assert {entry["id"] for entry in envelope["data"]["lists"]} == {one["id"], two["id"]}
+    assert one["id"] in envelope["message"] and two["id"] in envelope["message"]
+    for wanted in ("Nowhere", archived["id"], "Old", "twin"):
+        code, envelope = run(wanted, "Task", "d")
+        assert envelope["status"] == "needs_action", wanted
+        names = {entry["name"] for entry in envelope["data"]["lists"]}
+        assert "Twin" in names and "Old" not in names
+    assert creates(fake) == []
+
+
+def test_reserved_titles(project, fake, git_repo):
+    """F§3 test 5: a state prefix is refused everywhere; reserved and setting titles, and the control card of an owned
+    integration branch, only in the `kankan` list."""
+    kankan_list = project.cfg.lists["kankan"]
+    project.refs.create(INTEGRATION_PREFIX + "26-cms", project.refs.write_blob({"branch": "26-cms"}))
+    for title in ("✅ Fix login", "\U0001F477 Busy"):
+        code, envelope = run(project.cfg.lists["analysis"], title, "d")
+        assert envelope["status"] == "needs_action" and "prefix" in envelope["message"]
+    for title in ("Alerts", "Instructions", "Login", "Analysis Agents", "Team Review Agents", "Integration 26-cms"):
+        code, envelope = run(kankan_list, title, "d")
+        assert envelope["status"] == "needs_action" and "reserved" in envelope["message"], title
+    assert creates(fake) == []
+    assert run(project.cfg.lists["analysis"], "Alerts", "d")[0] == 0
+    assert run(kankan_list, "Integration other", "d")[0] == 0
+
+
+def test_board_rejection_is_a_definite_failure(project, fake):
+    """F§3 test 6: a position the board refuses gives the reason, without credentials."""
+    code, envelope = run(project.cfg.lists["impl"], "Task", "d", "--pos=-5")
+    assert envelope["status"] == "trello_error" and code == 21
+    assert envelope["data"]["status"] == 400 and envelope["data"]["title"] == "Task"
+    fake.inject("POST", "^/1/cards$", "404")
+    code, envelope = run(project.cfg.lists["impl"], "Task", "d")
+    assert envelope["status"] == "trello_error"
+    assert fake.token not in envelope["message"] and "[redacted]" in envelope["message"]
+    assert not [c for c in fake.state["cards"].values() if c["name"] == "Task"]
+
+
+def test_lost_answer_is_uncertain_and_never_retried(project, fake):
+    """F§3 test 6, T§3: the card is created but the answer is lost: one request, one card, needs_reconciliation with
+    the destination and the title."""
+    impl = project.cfg.lists["impl"]
+    fake.inject("POST", "^/1/cards$", "late_success")
+    code, envelope = run(impl, "Task", "d")
+    assert envelope["status"] == "needs_reconciliation" and code == 30
+    assert envelope["data"] == {"list": impl, "list_name": fake.state["lists"][impl]["name"], "title": "Task"}
+    assert len(creates(fake)) == 1
+    assert len([c for c in fake.state["cards"].values() if c["name"] == "Task"]) == 1
+
+
+@pytest.mark.parametrize("fault", ["truncate", "500"])
+def test_unreadable_or_server_error_answers_are_uncertain(project, fake, fault):
+    fake.inject("POST", "^/1/cards$", fault)
+    code, envelope = run(project.cfg.lists["impl"], "Task", "d")
+    assert envelope["status"] == "needs_reconciliation", envelope
+    assert len(creates(fake)) == 1
+
+
+def test_incomplete_answer_is_uncertain(project, fake, monkeypatch):
+    original = fake.route
+
+    def without_url(method, path, p):
+        status, payload = original(method, path, p)
+        if method == "POST" and path == "/1/cards" and isinstance(payload, dict):
+            payload = {k: v for k, v in payload.items() if k != "url"}
+        return status, payload
+    monkeypatch.setattr(fake, "route", without_url)
+    code, envelope = run(project.cfg.lists["impl"], "Task", "d")
+    assert envelope["status"] == "needs_reconciliation", envelope
+
+
+def test_stale_binding_is_refused(project, fake):
+    """T§2: the binding is checked on the read that chooses the list."""
+    board = fake.state["boards"][project.cfg.board_id]
+    board["desc"] = write_registry_block(board["desc"], {**registry_block(board["desc"]), "registry-id": "other"})
+    code, envelope = run(project.cfg.lists["impl"], "Task", "d")
+    assert envelope["status"] == "config_error"
+    assert creates(fake) == []
+
+
+def test_card_created_in_normalization_is_normalized(project, fake, monkeypatch):
+    """F§3 test 3: a card created by the command in `Normalization` is normalized like any other."""
+    project.cfg.agents = {"phases": {phase: [{"type": CLAUDE, "max": 1}]
+                                     for phase in ("analysis", "impl", "review", "integration")}}
+    save_config(project.paths, project.cfg)
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    code, envelope = run("kk: Normalization", "Fix login timeout", PROMPT)
+    assert code == 0, envelope
+    report = dispatcher.cycle(project, start=lambda project, name: True)
+    card = fake.state["cards"][envelope["data"]["card"]]
+    assert (card["id"], "normalized") in report.normalized
+    assert card["name"] == normalize.NORMALIZED + "Fix login timeout"
+    assert project.cfg.labels["hold"] in card["idLabels"]

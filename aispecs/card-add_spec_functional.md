@@ -1,4 +1,4 @@
-# Agent card creation (not implemented)
+# Agent card creation
 
 ## 1. User request
 

@@ -25,7 +25,7 @@ PARSED = ("init", "migrate", "up", "autostart", "stop", "start", "status", "doct
           "statusline", "skill", "dispatcher", "supervisor", "launcher",
           "task", "note", "ask", "fail", "block", "yield", "question", "done", "changes", "answer", "handoff",
           "make-task", "teamreview", "resolve", "sync", "verify", "integrate", "tests-failed", "merge-request", "instance",
-          "release", "claims", "purge-remote", "reconcile")
+          "release", "claims", "purge-remote", "reconcile", "card")
 
 # operations technical §1 and §3: what runs on a board of another version (the invocation is the evidence)
 EXEMPT = [
@@ -40,6 +40,8 @@ EXEMPT = [
     # the hidden processes check the board themselves (agents technical §6.1)
     ["dispatcher"], ["supervisor", "--dispatcher"], ["supervisor", "--instance=impl-claude-1"],
     ["launcher", "--instance=impl-claude-1"],
+    # `card add` checks the binding on the read that chooses its list (card creation T§2)
+    ["card", "add", "Analysis", "A title", "A description"], ["card", "add", "L", "T", "D", "--pos=-1e3"],
 ]
 # every other command is refused, `adapter check` of an instance among them
 REFUSED = [

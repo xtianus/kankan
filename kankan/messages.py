@@ -719,6 +719,28 @@ MR_DESC = ("Merge request created by `kankan merge-request`: merge exactly commi
            "merge from {source} ({short_commit})\"`.\n\n{line}\n{op}")
 MR_CREATED = "merge request card {short} created: {url}"
 MERGE_REQUEST_HELP = "ask the agents to merge a snapshot of a branch into an integration branch"
+
+# card creation F§2, T§§1-3: ``kankan card add``
+CARD_HELP = "work on the board's cards"
+CARD_ADD_HELP = "add a card to an open list of the board"
+CARD_ADD_LIST_HELP = "the ID or the exact name of an open list"
+CARD_ADD_TITLE_HELP = "the card's title, on one line"
+CARD_ADD_DESCRIPTION_HELP = "the card's description (Markdown); put `--` before a value starting with a dash"
+CARD_ADD_POS_HELP = "top (default), bottom or a number; write --pos=<value> for a negative number such as -1e3"
+CARD_ADDED = "card {short} created in `{list_name}`: {url}"
+CARD_POS_INVALID = "invalid position `{value}`: use top, bottom or a finite number"
+CARD_TITLE_BLANK = "the card title is empty"
+CARD_TITLE_MULTILINE = "the card title must fit on one line"
+CARD_DESCRIPTION_BLANK = "the card description is empty"
+CARD_TITLE_PREFIX = "the title `{title}` starts with a kankan state prefix: choose another title"
+CARD_TITLE_RESERVED = "the title `{title}` is reserved in the `{list_name}` list: choose another title"
+CARD_LIST_AMBIGUOUS = "several open lists are named `{name}`: use one of their IDs: {lists}"
+CARD_LIST_UNKNOWN = "no open list of the board has the ID or name `{name}`; the open lists are: {lists}"
+CARD_LIST_ENTRY = "`{name}` ({id})"
+CARD_REJECTED = "the board refused to create the card `{title}` in `{list_name}`: {reason}"
+CARD_UNCERTAIN = ("the creation of the card `{title}` in `{list_name}` ({list}) is uncertain: {reason}. Tell the "
+                  "requester and check whether the card exists; retry only on a new request of the user")
+CARD_ANSWER_INCOMPLETE = "the board's answer lacks the card's id, shortLink or url"
 RESOLVE_HELP = ("Card {short} is blocked in {path}.\nFiles still in conflict:\n{files}\n"
                 "Steps: edit the files, `git add` them, `git commit`, then run `kankan resolve {short} --done` in the "
                 "project clone.")
