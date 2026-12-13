@@ -42,6 +42,15 @@ INIT_REAUTH_ENV = ("Unset KANKAN_TRELLO_KEY and KANKAN_TRELLO_TOKEN or renew tha
                    "The environment takes precedence over credentials saved by `kankan init --reauth`.")
 INIT_REAUTH_MIGRATION_FILE = "Use `kankan init --reauth` without `--credentials` to renew credentials for migration."
 UP_HELP = "save the agent configuration (agent types of each phase with their maximum) and start what the board needs"
+UP_DESCRIPTION = (
+    "Save the agent configuration (agent types of each phase with their maximum) and start what the board needs.\n\n"
+    "  kankan up [<type>[:<max>][,...] ...] [<phase>=<type>[:<max>][,...] ...] [teamreview=[<type>,...]]\n\n"
+    "A shared list (<type>[:<max>] entries without a phase, one type per harness) applies to analysis, impl, review "
+    "and integration and names the teamreview teammates;\n"
+    "<phase>=... overrides one phase (impl or implementation), teamreview=... the teammates, and an empty "
+    "teamreview= clears them.\n"
+    "A type given without a maximum gets 5. Without arguments, `kankan up` reuses the saved configuration.\n\n"
+    "Example:\n  kankan up claude-opus55-medium,codex-gpt61sol-high:2 integration=claude-sonnet5-medium")
 AUTOSTART_HELP = "start the agents at boot (systemd user service)"
 STOP_HELP = "stop every instance and the dispatcher, and disable autostart"
 STOP_GRACEFUL_HELP = "wait for each instance to finish its card"
@@ -899,14 +908,18 @@ INSTRUCTIONS_CARD_OUTDATED = "Instructions card outdated"
 INIT_CREDENTIALS_DONE = "Trello credentials checked"
 
 # ---------------------------------------------------------------------- `kankan up` (agents technical §7.1)
-UP_EXAMPLE = ("kankan up analysis=claude-opus55-high impl=claude-opus55-medium:3,codex-gpt61sol-high:2 "
-              "review=codex-gpt61sol-high integration=claude-sonnet5-medium teamreview=codex-gpt61sol-high")
-UP_BAD_ARGUMENT = "not a <phase>=<type>[:<max>][,...] argument: {word!r}"
-UP_UNKNOWN_KEY = "unknown phase {key!r}: the phases are analysis, impl (or implementation), review and integration, plus teamreview"
+UP_EXAMPLE = ("kankan up claude-opus55-medium,codex-gpt61sol-high:2 integration=claude-sonnet5-medium")
+UP_EMPTY_ENTRY = "{word!r} has an empty entry: write <type>[:<max>] entries separated by single commas"
+UP_EMPTY_LIST = "{key}= names no agent type: a phase needs at least one <type>[:<max>]"
+UP_TEAMREVIEW_MAX = "teamreview takes agent types without a maximum: {word!r}"
+UP_UNKNOWN_KEY = ("unknown phase {key!r}: the phases with agents are analysis, impl (or implementation), review and "
+                  "integration, plus teamreview")
 UP_REPEATED = "{key} is given twice"
 UP_BAD_MAX = "the maximum of {word!r} must be a whole number of at least 1"
-UP_HARNESS_TWICE = "{phase} names two types of {harness}: a phase takes at most one type per harness"
-UP_FIRST_NEEDS_ALL = "the first `kankan up` names the four phases; missing: {missing}. For example:\n  {example}"
+UP_SHARED_LIST = "the shared list"
+UP_HARNESS_TWICE = "{phase} names two types of {harness}: a list takes at most one type per harness"
+UP_FIRST_NEEDS_ALL = ("the first `kankan up` names the four phases, or gives a shared list of types for all of them; "
+                      "missing: {missing}. For example:\n  {example}")
 UP_NOTHING_SAVED = "no agent configuration is saved: name the agents of each phase, for example:\n  {example}"
 UP_HARNESS_MISSING = ("cannot start the agents: the command of {harnesses} is not on the PATH; install it, or fix "
                       "the adapter's command, then run `kankan up` again")
