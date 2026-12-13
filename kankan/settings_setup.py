@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
-from typing import TYPE_CHECKING, Any, Callable, Collection, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Collection, ContextManager, Mapping, Optional
 
 from kankan.boardreader import LIVE
 from kankan.config import file_lock, project_lock
@@ -28,6 +28,12 @@ POS_STEP = 1024
 
 def _quiet(_text: str) -> None:
     pass
+
+
+def construction_lock(project: Project) -> ContextManager[None]:
+    """``settings-construction.lock``, reentrant within one process: ``kankan up`` holds it from the save of its
+    configuration to the end of the construction, so that an overlapping ``up`` cannot save between the two."""
+    return file_lock(project.paths.kankan_dir / "settings-construction.lock", what="settings construction lock")
 
 
 def ensure(project: Project, *, say: Callable[[str], None] = _quiet) -> list[str]:
@@ -69,7 +75,7 @@ def _construct(project: Project, named: Collection[str], teamreview: Optional[li
         say(text)
 
     list_id = boardsettings.kankan_list(project)
-    with file_lock(project.paths.kankan_dir / "settings-construction.lock", what="settings construction lock"):
+    with construction_lock(project):
         read = project.board.settings_cards(list_id, LIVE)
         if not read.list_available:
             raise KankanError(Status.CONFIG_ERROR, messages.SETTINGS_LIST_UNAVAILABLE)

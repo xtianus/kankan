@@ -12,6 +12,7 @@ from kankan.config import atomic_write_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import INSTANCE_PREFIX
 from kankan import agents_up, alerts, boardconfig, boardsettings, build, dispatcherstate, instances, instancestate, tmux_names
+from kankan import settings_setup
 from kankan.config import discover, file_lock, load_config
 from kankan.project import Project
 from tests.helpers import NoTmux
@@ -268,6 +269,7 @@ def test_up_refuses_invalid_short_syntax_and_changes_nothing(project, fake_trell
                           ([f"impl={OPUS},"], "'impl' has an empty entry"),
                           ([f"{OPUS}:0"], "at least 1"),
                           ([f"{OPUS}:x"], "at least 1"),
+                          ([f"{OPUS}:" + "9" * 5000], "at least 1"),  # beyond Python's integer conversion limit
                           ([f"{OPUS}", f"teamreview={OPUS}:2"], "teamreview takes agent types without a maximum"),
                           ([f"{OPUS}", f"impl={OPUS}", f"implementation={CODEX}"], "implementation is given twice"),
                           ([f"{OPUS}", "review="], "review= names no agent type"),
@@ -363,6 +365,32 @@ def test_up_merges_again_under_the_saving_lock(project, monkeypatch):
     agents = saved(project)
     assert agents["phases"]["analysis"] == [{"type": OPUS, "max": 2}]
     assert agents["phases"]["review"] == [{"type": OPUS, "max": 5}]
+
+
+def test_up_holds_the_construction_lock_from_the_save_to_the_ticks(project, monkeypatch):
+    """An overlapping `up` cannot save between another `up`'s save and its construction of the setting cards, so the
+    cards never go back to a configuration saved earlier."""
+    from kankan.config import FileLockTimeout, file_lock, save_config
+    run_up(project, FULL)
+    busy = []
+
+    def held() -> bool:
+        def probe() -> None:
+            try:
+                with file_lock(project.paths.kankan_dir / "settings-construction.lock", timeout=0.2):
+                    busy.append(False)
+            except FileLockTimeout:
+                busy.append(True)
+        thread = threading.Thread(target=probe)
+        thread.start()
+        thread.join()
+        return busy[-1]
+
+    real_apply = settings_setup.apply_seeds
+    monkeypatch.setattr(agents_up, "save_config", lambda *args: (held(), save_config(*args)))
+    monkeypatch.setattr(settings_setup, "apply_seeds", lambda *args, **kwargs: (held(), real_apply(*args, **kwargs))[1])
+    run_up(project, [OPUS, "teamreview="])
+    assert busy == [True, True]
 
 
 def test_up_clears_gave_up_and_stale_stop_requested(project, tmux_server):

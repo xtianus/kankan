@@ -66,3 +66,13 @@ def test_up_json_reports_the_expanded_short_form(git_repo, fake_trello, monkeypa
     assert agents["phases"] == {"analysis": both, "impl": both, "review": both,
                                 "integration": [{"type": "claude-opus55-low", "max": 5}]}
     assert agents["teamreview"] == ["claude-opus55-medium", "codex-gpt61sol-high"]
+
+
+def test_up_json_unrepresentable_maximum_is_a_usage_error(git_repo, fake_trello, monkeypatch, capsys):
+    """up-short-syntax T§2: a maximum beyond the interpreter's integer conversion limit is a usage error naming it."""
+    bind_project(git_repo, fake_trello, monkeypatch)
+    monkeypatch.chdir(git_repo)
+    entry = "claude-opus55-medium:" + "9" * 4301
+    assert cli.main(["up", "--json", entry]) == 41
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "usage_error" and entry in result["message"]

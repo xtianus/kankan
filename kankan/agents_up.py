@@ -70,9 +70,12 @@ def _entries(value: str, word: str) -> List[Tuple[str, int]]:
             raise KankanError(Status.USAGE_ERROR, messages.UP_EMPTY_ENTRY.format(word=word))
         maximum = DEFAULT_MAX
         if colon:
-            if not (count.isascii() and count.isdigit()) or int(count) < 1:
+            try:
+                maximum = int(count) if count.isascii() and count.isdigit() else 0
+            except ValueError:  # beyond the interpreter's limit on the digits of an integer conversion
+                maximum = 0
+            if maximum < 1:
                 raise KankanError(Status.USAGE_ERROR, messages.UP_BAD_MAX.format(word=part.strip()))
-            maximum = int(count)
         entries.append((name, maximum))
     return entries
 
@@ -399,16 +402,19 @@ def up(project: Project, items: List[str], *, tmux: Optional[Tmux] = None, say: 
     check_worktree_root(project)
     preflight(project, agents, adapters, say=say)
     say(messages.UP_PROGRESS_SAVING)
-    with project_lock(project.paths):
-        # merged again with the configuration as it is now: an `up` that saved meanwhile keeps its phases
-        cfg = project.reload_config()
-        current = cfg.agents if isinstance(cfg.agents, dict) else {}
-        agents = merged(current, wanted) if items else dict(current or agents)
-        cfg.agents = agents
-        save_config(project.paths, cfg)
-    project.cfg.agents = agents
-    say(messages.UP_PROGRESS_BOARD)
-    reports = settings_setup.apply_seeds(project, agents, teamreview, named=list(wanted.phases), say=say, progress=say)
+    with settings_setup.construction_lock(project):
+        # held from the save to the end of the construction: an overlapping `up` saves and ticks before or after
+        with project_lock(project.paths):
+            # merged again with the configuration as it is now: an `up` that saved meanwhile keeps its phases
+            cfg = project.reload_config()
+            current = cfg.agents if isinstance(cfg.agents, dict) else {}
+            agents = merged(current, wanted) if items else dict(current or agents)
+            cfg.agents = agents
+            save_config(project.paths, cfg)
+        project.cfg.agents = agents
+        say(messages.UP_PROGRESS_BOARD)
+        reports = settings_setup.apply_seeds(project, agents, teamreview, named=list(wanted.phases), say=say,
+                                             progress=say)
     alerts.reset(project)
     given_up = clear_stale(project, tmux)
     before = dispatcherstate.load(project.paths).cycle
