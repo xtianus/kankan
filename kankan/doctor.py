@@ -50,9 +50,11 @@ def _version(text: str) -> Optional[tuple[int, int]]:
     return (int(match.group(1)), int(match.group(2))) if match else None
 
 
-def _run(argv: List[str], timeout: float = 10, cwd: Optional[Path] = None) -> Optional[subprocess.CompletedProcess[str]]:
+def _run(argv: List[str], timeout: float = 10, cwd: Optional[Path] = None,
+         new_session: bool = False) -> Optional[subprocess.CompletedProcess[str]]:
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, cwd=cwd)
+        return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout,
+                              stdin=subprocess.DEVNULL, cwd=cwd, start_new_session=new_session)
     except (OSError, subprocess.TimeoutExpired):
         return None
 
@@ -85,10 +87,20 @@ def check_tmux() -> Check:
     return Check("tmux", OK, "tmux %d.%d" % version)
 
 
+KANKAN_PATH_SENTINEL = "kankan-doctor-path:"
+"""Starts the line on which the login shell of :func:`check_kankan_path` prints the path of ``kankan``."""
+
+
 def check_kankan_path() -> Check:
-    """``kankan`` on the login ``PATH`` (``bash -lc 'command -v kankan'``): Codex runs commands with that ``PATH``."""
-    proc = _run(["bash", "-lc", "command -v kankan"])
-    found = proc.stdout.strip() if proc is not None and proc.returncode == 0 else ""
+    """``kankan`` on the login ``PATH`` (``bash -lc 'command -v kankan'``): Codex runs commands with that ``PATH``.
+
+    The path is read from the last line starting with :data:`KANKAN_PATH_SENTINEL`: whatever the startup files print
+    is discarded, and the shell runs in a new session, without a controlling terminal to write to."""
+    script = "printf '\\n%%s%%s\\n' '%s' \"$(command -v kankan)\"" % KANKAN_PATH_SENTINEL
+    proc = _run(["bash", "-lc", script], new_session=True)
+    lines = proc.stdout.splitlines() if proc is not None else []
+    marked = [line for line in lines if line.startswith(KANKAN_PATH_SENTINEL)]
+    found = marked[-1][len(KANKAN_PATH_SENTINEL):].strip() if marked else ""
     if not found:
         return Check("kankan-path", MANUAL, messages.DOCTOR_KANKAN_NOT_ON_PATH, messages.DOCTOR_KANKAN_INSTALL)
     return Check("kankan-path", OK, found)
