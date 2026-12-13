@@ -140,14 +140,26 @@ A board belongs to one clone. To move it, stop kankan in the old clone and run `
 
 ### 4.1 Starting agents
 
-At the first `up`, give each phase at least one agent type. Use one type per harness in a phase. A type includes the harness, model version and reasoning effort. Separate multiple types with commas and add `:N` for the maximum number of instances of that type, including those waiting for you. The default is one.
+A type includes the harness, model version and reasoning effort, for example `claude-opus55-medium`. Separate multiple types with commas, one type per harness in a list, and add `:N` for the maximum number of instances of that type, including those waiting for you. A type given without a maximum gets 5.
+
+The quickest start is a shared list of types: every phase (analysis, implementation, review and integration) uses it, and its types become the team review teammates. Name a phase to override its list, and give `teamreview=` to choose other teammates:
+
+```bash
+kankan up claude-opus55-medium,codex-gpt61sol-high integration=claude-opus55-low
+```
+
+Here analysis, implementation and review use both types with a maximum of 5 each, integration uses only `claude-opus55-low`, and both shared types are teammates. The shared list can also be spread over several arguments (`kankan up claude-opus55-medium:2 codex-gpt61sol-high:3`), and overrides take effect wherever they stand on the line.
+
+You can instead configure every phase separately. At the first `up` without a shared list, name all four phases; without `teamreview=`, no teammate is selected:
 
 ```bash
 kankan up analysis=claude-opus55-high:2 impl=claude-opus55-medium:3,codex-gpt61sol-high:3 \
     review=codex-gpt61sol-high:2 integration=claude-sonnet46-medium teamreview=codex-gpt61sol-high,claude-opus55-max
 ```
 
-Use combinations offered by your installed harness adapters. Later, `kankan up` reuses the saved configuration, and arguments update the named phases. The dispatcher watches the board and starts instances as needed. It keeps at most one working instance per type in each phase, plus instances waiting for you within the configured maximum. Other eligible cards can proceed while a card waits for a busy type.
+Later, a shared list replaces all four phases and the teammates (apart from what you override), while named phases alone replace only those phases and keep the saved teammates. An empty `teamreview=` clears every teammate. `kankan up` without arguments, `kankan start` and autostart reuse the saved configuration with its maxima. A type you supply without a maximum gets 5; every maximum already saved is reused as it is, and an entry saved by an older kankan without a maximum keeps 1. A `Normalization` list has no agents, so `normalization=` is refused.
+
+Use combinations offered by your installed harness adapters. The dispatcher watches the board and starts instances as needed. It keeps at most one working instance per type in each phase, plus instances waiting for you within the configured maximum. Other eligible cards can proceed while a card waits for a busy type.
 
 `kankan up` prints its progress on stderr, including a line every 15 seconds while it waits for the dispatcher or agents.
 
@@ -235,7 +247,7 @@ The request pins the source commit when it creates the card. Use `--remote` to t
 
 Pull the kankan source clone and compare its `kankan/VERSION` with `kankan --version`. If they differ, stop the agents in each project before reinstalling. Run `pipx install --force ~/tools/kankan` from any directory, check the installed version, then run `kankan skill install`.
 
-For a board already on the phase workflow, run `kankan start` from each stopped project. To upgrade a seat-based board, finish or stop the old work with `kankan stop --graceful` and run `kankan migrate` in its bound clone after installing the update. Migration converts the old list and label layout, preserves blocked work and moves the configured test command into `kankan.tune`. Rerun `migrate` if it is interrupted. Then run [`kankan up` with the four phase configurations](#41-starting-agents). `kankan status` reports the board version independently of the installed version.
+For a board already on the phase workflow, run `kankan start` from each stopped project. To upgrade a seat-based board, finish or stop the old work with `kankan stop --graceful` and run `kankan migrate` in its bound clone after installing the update. Migration converts the old list and label layout, preserves blocked work and moves the configured test command into `kankan.tune`. Rerun `migrate` if it is interrupted. Then run [`kankan up` with a shared list of types or the four phase configurations](#41-starting-agents). `kankan status` reports the board version independently of the installed version.
 
 ## 9. Advanced usage
 
@@ -283,7 +295,7 @@ Use `poll_seconds` for new board activity, `wait_poll_seconds` for replies to a 
 | `kankan --version` | Print the installed version. |
 | `kankan init [<board-url>] [--credentials <file>] [--takeover] [--reauth]` | Bind or configure a project. |
 | `kankan migrate` | Convert a stopped version-1 board. |
-| `kankan up [<phase>=<type>[:<max>][,...] ...]` | Save phase configuration and start the dispatcher. |
+| `kankan up [<type>[:<max>][,...] ...] [<phase>=<type>[:<max>][,...] ...] [teamreview=[<type>,...]]` | Save the phase configuration (a shared list for all phases, phase overrides, teammates) and start the dispatcher. |
 | `kankan stop [--graceful] [--yes]` and `kankan start` | Stop or resume the project. |
 | `kankan autostart enable\|disable` | Manage startup at boot. |
 | `kankan instance recover <instance> [--kill]` | Recover a stuck instance. |

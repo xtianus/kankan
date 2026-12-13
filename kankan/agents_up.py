@@ -46,66 +46,95 @@ def _quiet(text: str) -> None:
     pass
 
 
+DEFAULT_MAX = 5  # the maximum of an entry given without one (up-short-syntax technical §2)
+LEGACY_MAX = 1  # the maximum of a saved entry without one, as the dispatcher reads it
+
+
 @dataclass
 class Wanted:
-    """What the arguments of ``up`` name: per phase the (type, max) entries, the teammates (None: not given) and the
-    order in which the phases were named."""
+    """What the arguments of ``up`` name: per phase the (type, max) entries, the teammates (None: not given), the
+    order in which the phases were named (explicit ones first, inherited ones after) and the shared list as given."""
     phases: Dict[str, List[Tuple[str, int]]] = field(default_factory=dict)
     teamreview: Optional[List[str]] = None
     order: List[str] = field(default_factory=list)
+    shared: List[Tuple[str, int]] = field(default_factory=list)
+
+
+def _entries(value: str, word: str) -> List[Tuple[str, int]]:
+    """``<type>[:<max>][,…]`` of a shared argument or a phase assignment; an empty entry is a ``usage_error`` naming
+    ``word``, the argument or the assignment key."""
+    entries: List[Tuple[str, int]] = []
+    for part in value.split(","):
+        name, colon, count = part.strip().partition(":")
+        if not name:
+            raise KankanError(Status.USAGE_ERROR, messages.UP_EMPTY_ENTRY.format(word=word))
+        maximum = DEFAULT_MAX
+        if colon:
+            try:
+                maximum = int(count) if count.isascii() and count.isdigit() else 0
+            except ValueError:  # beyond the interpreter's limit on the digits of an integer conversion
+                maximum = 0
+            if maximum < 1:
+                raise KankanError(Status.USAGE_ERROR, messages.UP_BAD_MAX.format(word=part.strip()))
+        entries.append((name, maximum))
+    return entries
 
 
 def parse_wanted(items: List[str]) -> Wanted:
-    """``<phase>=<type>[:<max>][,…]`` and ``teamreview=<type>,…`` (agents T§7.1), syntax only: ``usage_error``."""
+    """``<type>[:<max>][,…]`` (the shared list), ``<phase>=<type>[:<max>][,…]`` and ``teamreview=[<type>,…]``
+    (up-short-syntax technical §§1–2), syntax only: ``usage_error``. The phases and the teammates not named take the
+    shared list, phase overrides winning wherever they stand."""
     wanted = Wanted()
     for item in items:
         key, equals, value = item.partition("=")
         if not equals:
-            raise KankanError(Status.USAGE_ERROR, messages.UP_BAD_ARGUMENT.format(word=item))
+            wanted.shared += _entries(item, item)
+            continue
         if key == TEAMREVIEW:
             if wanted.teamreview is not None:
                 raise KankanError(Status.USAGE_ERROR, messages.UP_REPEATED.format(key=key))
-            wanted.teamreview = [name.strip() for name in value.split(",") if name.strip()]
+            names = [name.strip() for name in value.split(",") if name.strip()]
+            for name in names:
+                if ":" in name:
+                    raise KankanError(Status.USAGE_ERROR, messages.UP_TEAMREVIEW_MAX.format(word=name))
+            wanted.teamreview = names
             continue
         phase = PHASE_ALIASES.get(key)
         if phase is None:
             raise KankanError(Status.USAGE_ERROR, messages.UP_UNKNOWN_KEY.format(key=key))
         if phase in wanted.phases:
             raise KankanError(Status.USAGE_ERROR, messages.UP_REPEATED.format(key=key))
-        entries: List[Tuple[str, int]] = []
-        for part in value.split(","):
-            name, colon, count = part.strip().partition(":")
-            if not name:
-                raise KankanError(Status.USAGE_ERROR, messages.UP_BAD_ARGUMENT.format(word=item))
-            maximum = 1
-            if colon:
-                if not (count.isascii() and count.isdigit()) or int(count) < 1:
-                    raise KankanError(Status.USAGE_ERROR, messages.UP_BAD_MAX.format(word=part.strip()))
-                maximum = int(count)
-            entries.append((name, maximum))
-        wanted.phases[phase] = entries
+        if not value.strip():
+            raise KankanError(Status.USAGE_ERROR, messages.UP_EMPTY_LIST.format(key=key))
+        wanted.phases[phase] = _entries(value, key)
         wanted.order.append(phase)
+    if wanted.shared:
+        for phase in PHASES:
+            if phase not in wanted.phases:
+                wanted.phases[phase] = list(wanted.shared)
+                wanted.order.append(phase)
+        if wanted.teamreview is None:
+            wanted.teamreview = [name for name, _ in wanted.shared]
     return wanted
 
 
+def _types(names: List[str], adapters: Mapping[str, Adapter], label: str) -> List[AgentType]:
+    """The types of one list, valid and at most one per harness (``usage_error`` naming ``label`` and the harness)."""
+    types = [parse_type(name, adapters) for name in names]
+    harnesses = [agent_type.harness for agent_type in types]
+    for harness in dict.fromkeys(harnesses):
+        if harnesses.count(harness) > 1:
+            raise KankanError(Status.USAGE_ERROR, messages.UP_HARNESS_TWICE.format(phase=label, harness=harness))
+    return types
+
+
 def validate(wanted: Wanted, adapters: Mapping[str, Adapter]) -> Tuple[Dict[str, List[AgentType]], Optional[List[AgentType]]]:
-    """Every type valid; at most one type per harness in a phase (``usage_error``)."""
-    phases: Dict[str, List[AgentType]] = {}
-    for phase, entries in wanted.phases.items():
-        types = [parse_type(name, adapters) for name, _ in entries]
-        harnesses = [agent_type.harness for agent_type in types]
-        for harness in dict.fromkeys(harnesses):
-            if harnesses.count(harness) > 1:
-                raise KankanError(Status.USAGE_ERROR, messages.UP_HARNESS_TWICE.format(phase=phase, harness=harness))
-        phases[phase] = types
-    teamreview = None
-    if wanted.teamreview is not None:
-        teamreview = [parse_type(name, adapters) for name in wanted.teamreview]
-        harnesses = [agent_type.harness for agent_type in teamreview]
-        for harness in dict.fromkeys(harnesses):
-            if harnesses.count(harness) > 1:
-                raise KankanError(Status.USAGE_ERROR, messages.UP_HARNESS_TWICE.format(phase=TEAMREVIEW,
-                                                                                         harness=harness))
+    """Every type valid; at most one type per harness in the shared list, a phase or the teammates
+    (``usage_error``). The shared list is checked even when every phase overrides it."""
+    _types([name for name, _ in wanted.shared], adapters, messages.UP_SHARED_LIST)
+    phases = {phase: _types([name for name, _ in entries], adapters, phase)
+              for phase, entries in wanted.phases.items()}
+    teamreview = None if wanted.teamreview is None else _types(wanted.teamreview, adapters, TEAMREVIEW)
     return phases, teamreview
 
 
@@ -139,7 +168,9 @@ def up_command(agents: Mapping[str, Any]) -> str:
         else []
     words = []
     for phase in list(dict.fromkeys(order + [phase for phase in PHASES if phase in phases])):
-        entries = [f"{entry['type']}:{entry.get('max', 1)}" if entry.get("max", 1) != 1 else str(entry["type"])
+        # a saved 1, also the legacy one of an entry without a maximum, stays explicit: replayed, it keeps capacity
+        entries = [str(entry["type"]) if entry.get("max", LEGACY_MAX) == DEFAULT_MAX
+                   else f"{entry['type']}:{entry.get('max', LEGACY_MAX)}"
                    for entry in phases[phase] if isinstance(entry, dict) and entry.get("type")]
         words.append(f"{phase}={','.join(entries)}")
     teamreview = boardsettings.saved_teammates(agents)
@@ -371,16 +402,19 @@ def up(project: Project, items: List[str], *, tmux: Optional[Tmux] = None, say: 
     check_worktree_root(project)
     preflight(project, agents, adapters, say=say)
     say(messages.UP_PROGRESS_SAVING)
-    with project_lock(project.paths):
-        # merged again with the configuration as it is now: an `up` that saved meanwhile keeps its phases
-        cfg = project.reload_config()
-        current = cfg.agents if isinstance(cfg.agents, dict) else {}
-        agents = merged(current, wanted) if items else dict(current or agents)
-        cfg.agents = agents
-        save_config(project.paths, cfg)
-    project.cfg.agents = agents
-    say(messages.UP_PROGRESS_BOARD)
-    reports = settings_setup.apply_seeds(project, agents, teamreview, named=list(wanted.phases), say=say, progress=say)
+    with settings_setup.construction_lock(project):
+        # held from the save to the end of the construction: an overlapping `up` saves and ticks before or after
+        with project_lock(project.paths):
+            # merged again with the configuration as it is now: an `up` that saved meanwhile keeps its phases
+            cfg = project.reload_config()
+            current = cfg.agents if isinstance(cfg.agents, dict) else {}
+            agents = merged(current, wanted) if items else dict(current or agents)
+            cfg.agents = agents
+            save_config(project.paths, cfg)
+        project.cfg.agents = agents
+        say(messages.UP_PROGRESS_BOARD)
+        reports = settings_setup.apply_seeds(project, agents, teamreview, named=list(wanted.phases), say=say,
+                                             progress=say)
     alerts.reset(project)
     given_up = clear_stale(project, tmux)
     before = dispatcherstate.load(project.paths).cycle
