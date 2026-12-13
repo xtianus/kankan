@@ -27,7 +27,7 @@ In `kankan/doctor.py`:
 
 ## 4. Version, type check, tests, mark
 
-- Increment `kankan/VERSION` from 0.2.10 to 0.2.11.
+- Increment the patch number of `kankan/VERSION` above the integration branch's (0.2.17 on `kankan-agents` at the plan check, so 0.2.18), to avoid a conflict at integration.
 - `.venv/bin/mypy` exits 0.
 - `.venv/bin/python -m pytest -q tests/test_doctor.py` passes.
 - Check by hand: `kankan doctor --no-fix --offline` shows the `kankan-path` row with the path alone on a machine whose `.profile` prints a banner.
