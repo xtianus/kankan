@@ -203,6 +203,18 @@ def test_start_runs_up_with_the_saved_configuration(project, monkeypatch, tmux_s
     assert seen == [[]] and report["autostart"] == "unchanged"
 
 
+def test_start_announces_up_once(project, monkeypatch):
+    from kankan.config import atomic_write_json
+    atomic_write_json(stopall.record_path(project.paths), {"autostart": False, "at": "2026-12-08T00:00:00Z"})
+    monkeypatch.setattr(agents_up, "start_dispatcher", lambda *args, **kwargs: True)
+    monkeypatch.setattr(agents_up, "wait_started", lambda *args, **kwargs: ([], []))
+    lines = []
+    stopall.start_all(project, say=lines.append)
+    assert lines[0] == "kankan up: checking the agent configuration..."
+    assert lines.count(lines[0]) == 1
+    assert "updating the setting cards on the board..." in lines
+
+
 # ---------------------------------------------------------------------- a clone still of version 1
 
 def test_stop_on_v1_board_stops_seats(git_repo, fake_trello, monkeypatch, tmux_server, capsys):

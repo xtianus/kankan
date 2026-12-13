@@ -310,7 +310,7 @@ def _cmd_up(args: argparse.Namespace) -> CommandResult:
     from kankan import agents_up
     project = _user_project(args)
     try:
-        report = agents_up.up(project, list(args.wanted), say=_say)
+        report = agents_up.up(project, list(args.wanted), say=_say, announced=True)
     except KankanError as err:
         if not sys.stdin.isatty():
             from kankan import alerts
@@ -788,6 +788,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in AGENT_COMMANDS:  # skills technical §5.1: the code identity is checked first
             from kankan import agentcmds
             agentcmds.check_code_first()
+        if command == "up":
+            _say(messages.UP_PROGRESS_START)
         if not is_exempt(args):
             args.project = check_board_version()
         result = handler(args)

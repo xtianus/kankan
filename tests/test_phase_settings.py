@@ -31,7 +31,7 @@ def project(git_repo, fake_trello, monkeypatch):
     return bind_project(git_repo, fake_trello, monkeypatch)
 
 
-def up(project, agents=None, teamreview=None, named=boardconfig.PHASES):
+def up(project, agents=None, teamreview=None, named=boardconfig.PHASES, **kwargs):
     """What `kankan up` does with the setting cards: save the configuration, then apply the seeds."""
     cfg = json.loads(json.dumps(agents or AGENTS))
     if teamreview is not None:
@@ -42,7 +42,7 @@ def up(project, agents=None, teamreview=None, named=boardconfig.PHASES):
     save_config(project.paths, project.cfg)
     adapters = boardsettings.adapters_for(project)
     types = None if teamreview is None else [parse_type(name, adapters) for name in teamreview]
-    return settings_setup.apply_seeds(project, cfg, types, named=named)
+    return settings_setup.apply_seeds(project, cfg, types, named=named, **kwargs)
 
 
 def age(fake, seconds=30):
@@ -283,7 +283,10 @@ def test_omitting_teamreview_on_later_up_keeps_teammates(project, fake_trello):
     up(project, teamreview=["claude-opus55-max"], named=())
     assert ticked(fake_trello, team, "codex") == [] and ticked(fake_trello, team, "claude") == ["claude-opus55-max"]
     assert [t.name for t in boardsettings.teammates(project)] == ["claude-opus55-max"]
-    up(project, teamreview=[], named=())  # passed empty: cleared
+    lines = []
+    up(project, teamreview=[], named=(), say=lines.append, progress=lines.append)
+    assert lines[0] == "unticking claude on Team Review Agents..."
+    assert len(lines) == 2 and lines[1].startswith("Team Review Agents: ticked ")
     assert ticked(fake_trello, team, "claude") == []
     judge(project, fake_trello)
     assert boardsettings.teammates(project) == []
@@ -299,14 +302,42 @@ def test_later_up_ticks_another_seed_and_the_same_seed_changes_nothing(project, 
     assert ticked(fake_trello, impl, "claude") == ["claude-opus5-medium"]
     agents = json.loads(json.dumps(AGENTS))
     agents["phases"]["impl"][0]["type"] = "claude-opus48-medium"
-    reports = up(project, agents, named=("impl",))
+    lines = []
+    reports = up(project, agents, named=("impl",), say=lines.append, progress=lines.append)
     assert ticked(fake_trello, impl, "claude") == ["claude-opus48-medium"]
     assert effective_name(project, "impl", "claude") == ("claude-opus48-medium", "card")
     assert any("ticked `claude-opus48-medium`" in r for r in reports)
+    assert lines == ["ticking claude-opus48-medium on Implementation Agents...", *reports]
     judge(project, fake_trello)
     assert kankan_comments(fake_trello, impl, "applied: `claude-opus5-medium` → `claude-opus48-medium`")
     lines = boardsettings.effective_lines(project)
     assert "impl: claude `claude-opus48-medium` (card)" in lines and "teamreview: claude none (card)" in lines
+
+
+def test_up_announces_new_harness_before_adding_its_checklist(project, fake_trello):
+    agents = json.loads(json.dumps(AGENTS))
+    agents["phases"]["impl"].pop()
+    up(project, agents)
+    judge(project, fake_trello)
+    impl = card(project, fake_trello, IMPL)["id"]
+    lines = []
+
+    def progress(line):
+        assert checklists(fake_trello, impl, "codex") == []
+        lines.append(line)
+
+    up(project, AGENTS, named=("impl",), progress=progress)
+    assert lines == ["adding checklist codex to Implementation Agents..."]
+    assert ticked(fake_trello, impl, "codex") == ["codex-gpt61sol-high"]
+
+
+def test_ensure_creates_missing_card_with_only_the_existing_report(project, fake_trello):
+    up(project)
+    impl = card(project, fake_trello, IMPL)
+    fake_trello.user_archive(impl["id"])
+    lines = []
+    assert settings_setup.ensure(project, say=lines.append) == lines
+    assert len(lines) == 1 and lines[0].startswith("Implementation Agents: created with ")
 
 
 def test_card_invalid_from_creation_leaves_the_seeds(project, fake_trello):

@@ -359,6 +359,10 @@ SETTINGS_RETICKED_SEED = "kankan: {harness}: `{withdrawn}` is no longer offered;
 SETTINGS_LIST_UNAVAILABLE = "the `kankan` list is missing or archived: run `kankan doctor`"
 SETTINGS_CREATED = "{title}: created with {values}"
 SETTINGS_TICKED = "{title}: ticked {values}"
+SETTINGS_PROGRESS_CREATING = "creating card {title} in the kankan list..."
+SETTINGS_PROGRESS_CHECKLIST = "adding checklist {harness} to {title}..."
+SETTINGS_PROGRESS_TICKING = "ticking {item} on {title}..."
+SETTINGS_PROGRESS_UNTICKING = "unticking {harness} on {title}..."
 SETTINGS_EFFECTIVE = "{phase}: {harness} `{type}` ({origin})"
 SETTINGS_EFFECTIVE_NONE = "{phase}: {harness} none ({origin})"
 SETTINGS_NO_SEED = ("{phase}: no agent type of {harness} is configured or ticked; run `kankan up` naming one")
@@ -912,6 +916,14 @@ UP_DISPATCHER_NOT_STARTED = ("the dispatcher did not start: look at its tmux ses
                              "{session}`) or the audit log, then run `kankan up` again")
 UP_NO_CYCLE = ("the dispatcher completed no cycle in time: look at its tmux session {session} or the audit log, then "
                "run `kankan up` again")
+UP_PROGRESS_START = "kankan up: checking the agent configuration..."
+UP_PROGRESS_INSTALLATION = "checking this kankan installation..."
+UP_PROGRESS_HARNESSES = "checking harnesses ({harnesses})..."
+UP_PROGRESS_SAVING = "saving the agent configuration"
+UP_PROGRESS_BOARD = "updating the setting cards on the board..."
+UP_PROGRESS_DISPATCHER = "starting the dispatcher..."
+UP_PROGRESS_CYCLE = "waiting for the dispatcher's next cycle (up to {seconds} s)..."
+UP_PROGRESS_STILL = "still waiting ({seconds} s)"
 UP_WAITING_INSTANCES = "Waiting for the agents of {instances} to start..."
 UP_NOT_STARTED = ("these instances did not start their agent in time: {instances}; look at their tmux sessions and "
                   "`kankan status`, then run `kankan up` again")

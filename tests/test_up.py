@@ -11,8 +11,8 @@ import pytest
 from kankan.config import atomic_write_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import INSTANCE_PREFIX
-from kankan import agents_up, alerts, boardconfig, dispatcherstate, instances, instancestate, tmux_names
-from kankan.config import discover, load_config
+from kankan import agents_up, alerts, boardconfig, boardsettings, build, dispatcherstate, instances, instancestate, tmux_names
+from kankan.config import discover, file_lock, load_config
 from kankan.project import Project
 from tests.helpers import NoTmux
 from tests.launcher_helpers import wait_for
@@ -61,6 +61,31 @@ def saved(project):
 def setting_cards(fake, project):
     return {card["name"]: card for card in fake.state["cards"].values()
             if card["idList"] == project.cfg.lists["kankan"] and not card["closed"]}
+
+
+def test_up_announces_each_step_and_card_in_order(project):
+    lines = []
+    report = run_up(project, FULL, say=lines.append)
+    assert lines[:5] == [
+        "kankan up: checking the agent configuration...",
+        "checking this kankan installation...",
+        "checking harnesses (claude, codex)...",
+        "saving the agent configuration",
+        "updating the setting cards on the board...",
+    ]
+    cards = [boardconfig.TITLES[key] for key in boardconfig.KEYS]
+    assert lines[5::2] == [f"creating card {title} in the kankan list..." for title in cards]
+    reports = lines[6::2]
+    assert [line.split(": created with ")[0] for line in reports] == cards
+    assert report["settings"] == reports
+    lines.clear()
+    run_up(project, [], say=lines.append, announced=True)
+    assert lines == [
+        "checking this kankan installation...",
+        "checking harnesses (claude, codex)...",
+        "saving the agent configuration",
+        "updating the setting cards on the board...",
+    ]
 
 
 def test_up_validation_errors(project, fake_trello, monkeypatch):
@@ -120,22 +145,29 @@ def test_up_refuses_a_worktree_root_overlapping_kankans_state(project):
     assert saved(project) == {}
 
 
-def test_up_preflight_refuses_a_missing_harness(project, monkeypatch, tmp_path):
+def test_up_preflight_refuses_a_missing_harness(project, fake_trello, monkeypatch, tmp_path):
     monkeypatch.delenv("KANKAN_SKIP_PREFLIGHT")
     import shutil
     only_git = tmp_path / "only-git"
     only_git.mkdir()
     (only_git / "git").symlink_to(shutil.which("git"))
     monkeypatch.setenv("PATH", str(only_git))
+    lines = []
+    before = setting_cards(fake_trello, project)
     with pytest.raises(KankanError) as err:
-        run_up(project, FULL)
+        run_up(project, FULL, say=lines.append)
     assert err.value.status == Status.CONFIG_ERROR and "claude" in err.value.message and "codex" in err.value.message
+    assert lines == [
+        "kankan up: checking the agent configuration...",
+        "checking this kankan installation...",
+        "checking harnesses (claude, codex)...",
+    ]
+    assert saved(project) == {} and setting_cards(fake_trello, project) == before
 
 
 def test_up_preflight_checks_that_kankan_imports(project, monkeypatch):
     """Agents T§7.1: an import check of kankan, run as the agents' processes run it: a broken installation is a
     ``config_error`` at once, nothing saved."""
-    from kankan import build
     monkeypatch.delenv("KANKAN_SKIP_PREFLIGHT")
     monkeypatch.setattr(build, "command", lambda *args: [sys.executable, "-c", "import kankan.nonexistent"])
     with pytest.raises(KankanError) as err:
@@ -203,10 +235,51 @@ def test_up_clears_gave_up_and_stale_stop_requested(project, tmux_server):
     assert len(resets) == 1
 
 
+@pytest.mark.tmux
+def test_dispatcher_announces_start_and_existing_session(project, tmux_server, monkeypatch):
+    monkeypatch.setattr(build, "command", lambda *args: [sys.executable, "-c", "import time; time.sleep(60)"])
+    lines = []
+    assert agents_up.start_dispatcher(project, tmux_server, say=lines.append)
+    assert not agents_up.start_dispatcher(project, tmux_server, say=lines.append)
+    assert lines == ["starting the dispatcher...", "dispatcher already running"]
+
+
+@pytest.mark.parametrize("cycle_at, ready_at, jump, cycle_beats, instance_beats", [
+    (40, 60, 0.5, [15, 30], [15]),
+    (5, 10, 0.5, [], []),
+    (40, 45, 31, [15, 30], []),
+])
+def test_wait_started_reports_each_elapsed_interval(project, cycle_at, ready_at, jump, cycle_beats, instance_beats):
+    now = 0.0
+    name = "impl-claude-1"
+    lines = []
+
+    def sleep(seconds):
+        nonlocal now
+        before = now
+        now += jump if now == 0 else seconds
+        if before < cycle_at <= now:
+            def finish(state):
+                state.cycle += 1
+                state.started = [name]
+            dispatcherstate.update(project.paths, finish)
+        if before < ready_at <= now:
+            instancestate.update_state(project.paths, name, lambda state: setattr(state, "launcher_state", "idle"))
+
+    with file_lock(project.paths.kankan_dir / "dispatcher.lock", what="dispatcher"):
+        assert agents_up.wait_started(project, 0, None, adapters=boardsettings.adapters_for(project),
+                                      say=lines.append, clock_now=lambda: now, sleep=sleep) == ([name], [])
+    assert lines == [
+        "waiting for the dispatcher's next cycle (up to 110 s)...",
+        *(f"still waiting ({elapsed} s)" for elapsed in cycle_beats),
+        f"Waiting for the agents of {name} to start...",
+        *(f"still waiting ({elapsed} s)" for elapsed in instance_beats),
+    ]
+
+
 def test_up_waits_for_the_next_cycle_and_its_instances(project):
     """The wait: the dispatcher's next completed cycle, then the instances it started, past ``starting``; one that
     does not start in time is reported (``needs_action``)."""
-    from kankan import boardsettings
     adapters = boardsettings.adapters_for(project)
     now = [0.0]
 
@@ -236,7 +309,6 @@ def test_up_waits_for_the_next_cycle_and_its_instances(project):
 
 
 def test_up_without_a_dispatcher_reports_it(project):
-    from kankan import boardsettings
     now = [0.0]
     with pytest.raises(KankanError) as err:
         agents_up.wait_started(project, 0, NoTmux(), adapters=boardsettings.adapters_for(project),

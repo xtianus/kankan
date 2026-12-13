@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Tuple
 
@@ -36,6 +37,7 @@ DISPATCHER_START_SECONDS = 30.0  # the dispatcher's session must hold dispatcher
 CYCLE_SLACK_SECONDS = 90.0  # added to wait_poll_seconds for the dispatcher's next completed cycle
 START_SLACK_SECONDS = 30.0  # added to the adapter's start_timeout_seconds for an instance's agent (agents T§7.1)
 POLL_SECONDS = 0.5
+HEARTBEAT_SECONDS = 15
 
 Say = Callable[[str], None]
 
@@ -156,15 +158,20 @@ def harnesses_of(agents: Mapping[str, Any]) -> List[str]:
     return list(dict.fromkeys(found))
 
 
-def preflight(project: Project, agents: Mapping[str, Any], adapters: Mapping[str, Adapter]) -> None:
+def preflight(project: Project, agents: Mapping[str, Any], adapters: Mapping[str, Adapter], say: Say = _quiet) -> None:
     """The offline checks of agents T§7.1 (a minimal ``doctor.preflight``): the command of each harness the
     configuration needs is on the agents' ``PATH`` (the adapter's loading already refused a command without its
     full-access arguments). Skipped with ``KANKAN_SKIP_PREFLIGHT=1`` (tests)."""
-    if os.environ.get("KANKAN_SKIP_PREFLIGHT") == "1":
+    say(messages.UP_PROGRESS_INSTALLATION)
+    skip = os.environ.get("KANKAN_SKIP_PREFLIGHT") == "1"
+    path = None if skip else instances.agent_path(project.paths)
+    if path is not None:
+        check_import(project, path)
+    harnesses = harnesses_of(agents)
+    say(messages.UP_PROGRESS_HARNESSES.format(harnesses=", ".join(harnesses)))
+    if path is None:
         return
-    path = instances.agent_path(project.paths)
-    check_import(project, path)
-    missing = [f"{harness} ({adapters[harness].command[0]})" for harness in harnesses_of(agents)
+    missing = [f"{harness} ({adapters[harness].command[0]})" for harness in harnesses
                if harness in adapters and shutil.which(adapters[harness].command[0], path=path) is None]
     if missing:
         raise KankanError(Status.CONFIG_ERROR, messages.UP_HARNESS_MISSING.format(harnesses=", ".join(missing)))
@@ -260,7 +267,7 @@ def _kill(project: Project, tmux: Optional[Tmux], names: List[str]) -> None:
 
 # ---------------------------------------------------------------------- the dispatcher
 
-def start_dispatcher(project: Project, tmux: Tmux) -> bool:
+def start_dispatcher(project: Project, tmux: Tmux, *, say: Say = _quiet) -> bool:
     """Under ``dispatcher-start.lock`` (never nested with the project lock), start the session ``kankan-<project>``
     running ``kankan supervisor --dispatcher`` with ``@kankan_repo`` set, unless a dispatcher holds
     ``dispatcher.lock`` or its session exists (one being started). True when a session was created."""
@@ -268,12 +275,28 @@ def start_dispatcher(project: Project, tmux: Tmux) -> bool:
     session = tmux_names.dispatcher_session(project.paths.project)
     with file_lock(project.paths.kankan_dir / "dispatcher-start.lock", timeout=60, what="dispatcher start lock"):
         if login.dispatcher_alive(project.paths) or session in tmux_names.project_sessions(tmux, repo):
+            say(messages.UP_DISPATCHER_RUNNING)
             return False
+        say(messages.UP_PROGRESS_DISPATCHER)
         tmux.new_session(session, repo, build.command("supervisor", "--dispatcher"),
                          env={"PATH": instances.agent_path(project.paths)})
         tmux.set_option(session, tmux_names.REPO_OPTION, repo)
     project.log("dispatcher_session_started", session=session)
     return True
+
+
+class _Heartbeat:
+    def __init__(self, say: Say, clock_now: Callable[[], float]) -> None:
+        self.say: Say = say
+        self.clock_now: Callable[[], float] = clock_now
+        self.started_at: float = clock_now()
+        self.next_seconds: int = HEARTBEAT_SECONDS
+
+    def beat(self) -> None:
+        elapsed = self.clock_now() - self.started_at
+        while elapsed >= self.next_seconds:
+            self.say(messages.UP_PROGRESS_STILL.format(seconds=self.next_seconds))
+            self.next_seconds += HEARTBEAT_SECONDS
 
 
 def wait_started(project: Project, before: int, tmux: Optional[Tmux], *, adapters: Mapping[str, Adapter],
@@ -284,7 +307,10 @@ def wait_started(project: Project, before: int, tmux: Optional[Tmux], *, adapter
     ``start_timeout_seconds`` plus 30 seconds. Returns (started, not started); ``needs_action`` when no cycle
     completes in time."""
     session = tmux_names.dispatcher_session(project.paths.project)
-    deadline = clock_now() + project.settings.get("wait_poll_seconds") + CYCLE_SLACK_SECONDS
+    cycle_seconds = project.settings.get("wait_poll_seconds") + CYCLE_SLACK_SECONDS
+    say(messages.UP_PROGRESS_CYCLE.format(seconds=int(cycle_seconds)))
+    heartbeat = _Heartbeat(say, clock_now)
+    deadline = heartbeat.started_at + cycle_seconds
     start_by = clock_now() + DISPATCHER_START_SECONDS
     while True:
         state = dispatcherstate.load(project.paths)
@@ -296,10 +322,12 @@ def wait_started(project: Project, before: int, tmux: Optional[Tmux], *, adapter
             raise KankanError(Status.NEEDS_ACTION, messages.UP_DISPATCHER_NOT_STARTED.format(session=session))
         if clock_now() >= deadline:
             raise KankanError(Status.NEEDS_ACTION, messages.UP_NO_CYCLE.format(session=session))
+        heartbeat.beat()
         sleep(POLL_SECONDS)
     started = [name for name in state.started if instances.NAME_RE.match(name)]
     if started:
         say(messages.UP_WAITING_INSTANCES.format(instances=", ".join(started)))
+    heartbeat = _Heartbeat(say, clock_now)
     limits = {}
     for name in started:
         harness = instances.parse_name(name)[1]
@@ -313,6 +341,7 @@ def wait_started(project: Project, before: int, tmux: Optional[Tmux], *, adapter
                 pending.remove(name)
         if not pending or all(clock_now() >= limits[name] for name in pending):
             break
+        heartbeat.beat()
         sleep(POLL_SECONDS)
     ready = [name for name in started if name not in pending]
     return ready, pending
@@ -325,8 +354,10 @@ Waiter = Callable[..., Tuple[List[str], List[str]]]
 
 
 def up(project: Project, items: List[str], *, tmux: Optional[Tmux] = None, say: Say = _quiet,
-       start: Optional[Starter] = None, wait: Optional[Waiter] = None) -> Dict[str, Any]:
+       start: Optional[Starter] = None, wait: Optional[Waiter] = None, announced: bool = False) -> Dict[str, Any]:
     """``kankan up`` (agents T§7.1). ``start`` and ``wait`` replace the dispatcher's start and the wait (tests)."""
+    if not announced:
+        say(messages.UP_PROGRESS_START)
     tmux = tmux or Tmux()
     wanted = parse_wanted(items)
     adapters = boardsettings.adapters_for(project)
@@ -338,7 +369,8 @@ def up(project: Project, items: List[str], *, tmux: Optional[Tmux] = None, say: 
             raise KankanError(Status.USAGE_ERROR, messages.UP_NOTHING_SAVED.format(example=messages.UP_EXAMPLE))
         agents = merged(saved, wanted) if items else dict(saved)
     check_worktree_root(project)
-    preflight(project, agents, adapters)
+    preflight(project, agents, adapters, say=say)
+    say(messages.UP_PROGRESS_SAVING)
     with project_lock(project.paths):
         # merged again with the configuration as it is now: an `up` that saved meanwhile keeps its phases
         cfg = project.reload_config()
@@ -347,11 +379,12 @@ def up(project: Project, items: List[str], *, tmux: Optional[Tmux] = None, say: 
         cfg.agents = agents
         save_config(project.paths, cfg)
     project.cfg.agents = agents
-    reports = settings_setup.apply_seeds(project, agents, teamreview, named=list(wanted.phases), say=say)
+    say(messages.UP_PROGRESS_BOARD)
+    reports = settings_setup.apply_seeds(project, agents, teamreview, named=list(wanted.phases), say=say, progress=say)
     alerts.reset(project)
     given_up = clear_stale(project, tmux)
     before = dispatcherstate.load(project.paths).cycle
-    started_session = (start or start_dispatcher)(project, tmux)
+    started_session = (start or partial(start_dispatcher, say=say))(project, tmux)
     ready, failed = (wait or wait_started)(project, before, tmux, adapters=adapters, say=say)
     project.log("up", agents=agents, dispatcher_started=started_session, started=ready, failed=failed,
                 given_up=given_up)

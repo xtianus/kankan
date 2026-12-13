@@ -149,6 +149,8 @@ kankan up analysis=claude-opus55-high:2 impl=claude-opus55-medium:3,codex-gpt61s
 
 Use combinations offered by your installed harness adapters. Later, `kankan up` reuses the saved configuration, and arguments update the named phases. The dispatcher watches the board and starts instances as needed. It keeps at most one working instance per type in each phase, plus instances waiting for you within the configured maximum. Other eligible cards can proceed while a card waits for a busy type.
 
+`kankan up` prints its progress on stderr, including a line every 15 seconds while it waits for the dispatcher or agents.
+
 ### 4.2 Model, effort and team review
 
 In the `kankan` list, the four phase setting cards have one checklist per serving harness. Tick exactly one type in each checklist. The new value applies to the next card. Instances holding cards finish with the type they started with. An invalid selection gets `Error` and a comment. If the harness rejects a combination, that type pauses until the selection is fixed. `kankan status` shows the effective type and model-check state.
