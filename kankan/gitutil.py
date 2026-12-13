@@ -40,9 +40,9 @@ def is_ancestor(repo: PathLike, ancestor: str, descendant: str) -> bool:
 
 def run_bytes(repo: PathLike, args: List[str], check: bool = True,
               env: Mapping[str, str] | Mapping[bytes, bytes] | None = None,
-              timeout: float | None = None) -> subprocess.CompletedProcess[bytes]:
+              timeout: float | None = None, *, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
     """Like ``run`` but with raw bytes output (file names that are not UTF-8, or that hold ``\\r``)."""
-    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=env, timeout=timeout)
+    proc = subprocess.run(["git", "-C", str(repo), *args], input=input, capture_output=True, env=env, timeout=timeout)
     if check and proc.returncode != 0:
         stderr = proc.stderr.decode("utf-8", "replace").strip()
         raise KankanError(Status.INTERNAL_ERROR, f"git {args[0]} failed: {stderr}", {"args": args, "stderr": stderr})

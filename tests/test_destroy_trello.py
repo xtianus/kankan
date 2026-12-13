@@ -1,3 +1,6 @@
+"""``kankan destroy`` of version 0.2: the Trello client and registry helpers it uses (closed_cards, C10), copied from
+``tests/test_destroy_trello.py`` so that they stay tested after the version-0.2 swap."""
+
 import pytest
 
 from kankan import messages

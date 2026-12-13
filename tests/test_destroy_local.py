@@ -1,4 +1,5 @@
-"""``kankan destroy``: local inventory (destroy spec T§26.3)."""
+"""``kankan destroy`` of version 0.2: the local inventory (operations F§7 steps 2–3, T§7), ported from
+``tests/test_destroy_local.py``: instances instead of seats, their block journals and snapshots, every agent ref."""
 
 import os
 import shutil
@@ -6,24 +7,33 @@ import subprocess
 
 import pytest
 
-from kankan import destroy, init, messages, seats
-from kankan.config import Paths, SeatConfig, load_config, save_config
-from kankan.project import Project
-from kankan.seatstate import update_state
+from kankan.config import Paths
 from kankan.errors import KankanError, Status
+from kankan import destroy, init, instances, messages, tune
+from kankan.instancestate import update_state
+from kankan.project import Project
 from tests.conftest import git
+from tests.helpers import bind_project
 
 SHORT = "Ab12Cd34"
 
 
-def with_seats(project, *names, **cfg_changes):
-    cfg = load_config(project.paths)
+IMPL = "impl-claude-1"
+
+
+@pytest.fixture
+def kproject(git_repo, fake_trello, monkeypatch):
+    return bind_project(git_repo, fake_trello, monkeypatch)
+
+
+def with_seats(project, *names, **settings):
+    """The instances ``names`` created; ``settings`` saved in ``config.local.properties``."""
+    for key, value in settings.items():
+        tune.write_value(project.paths.repo / tune.TUNE_DIR / tune.LOCAL_FILE, key, value)
+    project = Project.open(project.paths.repo)
     for name in names:
-        cfg.seats[name] = SeatConfig(type=name.split("-")[0])
-    for key, value in cfg_changes.items():
-        setattr(cfg, key, value)
-    save_config(project.paths, cfg)
-    return Project.open(project.paths.repo)
+        instances.create(project, name, "claude-opus55-medium")
+    return project
 
 
 def plan_of(repo):
@@ -31,9 +41,9 @@ def plan_of(repo):
     return destroy.local_plan(ctx, destroy.known_seats(ctx))
 
 
-def seat_wt(kproject, seat="claude-1"):
+def seat_wt(kproject, seat=IMPL):
     project = with_seats(kproject, seat)
-    return project, seats.ensure_worktree(project, seat)
+    return project, instances.ensure_worktree(project, seat)
 
 
 def only_target(plan):
@@ -74,7 +84,7 @@ def test_clean_worktree_not_at_risk(kproject):
     target = only_target(plan_of(project.paths.repo))
     assert target.dirty == [] and target.operation is None and target.unreachable_total == 0
     assert not target.at_risk
-    assert target.admin_dir == project.paths.gcd / "worktrees" / "claude-1"
+    assert target.admin_dir == project.paths.gcd / "worktrees" / IMPL
 
 
 def test_rebase_in_progress(kproject):
@@ -126,6 +136,7 @@ def test_ignored_counted_not_at_risk(kproject):
     (repo / ".gitignore").write_text("build/\n")
     git(repo, "add", ".gitignore")
     git(repo, "commit", "-qm", "ignore build")
+    git(repo, "branch", "-f", "kankan-agents", "main")
     project, wt = seat_wt(kproject)
     (wt / "build" / "sub").mkdir(parents=True)
     for index in range(6):
@@ -139,9 +150,10 @@ def test_ignored_counted_not_at_risk(kproject):
 
 def test_custom_root_user_worktree_kept(kproject, tmp_path):
     root = tmp_path / "my root"
-    project = with_seats(kproject, "claude-1", worktree_root=str(root))
-    wt = seats.ensure_worktree(project, "claude-1")
-    assert wt == root / "claude-1"
+    project = with_seats(kproject, IMPL, worktree_root=str(root))
+    wt = instances.ensure_worktree(project, IMPL)
+    assert wt == root / project.paths.project / IMPL
+    root = root / project.paths.project
     git(project.paths.repo, "worktree", "add", "-q", "--detach", str(root / "mine"))
     plan = plan_of(project.paths.repo)
     assert [t.path for t in plan.worktrees] == [wt]
@@ -150,7 +162,7 @@ def test_custom_root_user_worktree_kept(kproject, tmp_path):
 
 def test_blocked_worktree_is_target(kproject):
     project = with_seats(kproject)
-    blocked = project.paths.blocked_worktree(SHORT)
+    blocked = project.paths.worktree_root / f"blocked-{SHORT}"
     blocked.parent.mkdir(parents=True, exist_ok=True)
     git(project.paths.repo, "worktree", "add", "-q", "--detach", str(blocked))
     invalid = project.paths.worktree_root / "blocked-nope"
@@ -162,10 +174,10 @@ def test_blocked_worktree_is_target(kproject):
 
 def test_symlink_alias_not_followed(kproject, tmp_path):
     project, wt = seat_wt(kproject)
-    project = with_seats(project, "claude-2")
+    project = with_seats(project, "impl-claude-2")
     elsewhere = tmp_path / "elsewhere"
     git(project.paths.repo, "worktree", "add", "-q", "--detach", str(elsewhere))
-    alias = project.paths.worktree_root / "claude-2"
+    alias = project.paths.worktree_root / "impl-claude-2"
     os.symlink(elsewhere, alias)
     plan = plan_of(project.paths.repo)
     assert [t.path for t in plan.worktrees] == [wt]
@@ -174,7 +186,7 @@ def test_symlink_alias_not_followed(kproject, tmp_path):
 
 def test_unregistered_directory_kept(kproject):
     project, wt = seat_wt(kproject)
-    stray = project.paths.worktree_root / "claude-9"
+    stray = project.paths.worktree_root / "my-notes"
     stray.mkdir()
     plan = plan_of(project.paths.repo)
     assert [t.path for t in plan.worktrees] == [wt]
@@ -186,7 +198,7 @@ def test_missing_registered_dir(kproject):
     shutil.rmtree(wt)
     target = only_target(plan_of(project.paths.repo))
     assert target.path == wt and target.missing
-    assert target.admin_dir == project.paths.gcd / "worktrees" / "claude-1" and target.admin_dir.is_dir()
+    assert target.admin_dir == project.paths.gcd / "worktrees" / IMPL and target.admin_dir.is_dir()
     assert target.dirty == [] and not target.at_risk
 
 
@@ -194,7 +206,7 @@ def test_inventory_writes_nothing(kproject):
     project, wt = seat_wt(kproject)
     (wt / "README.md").write_text("changed\n")
     os.utime(wt / "README.md", (1, 1))  # a stat mismatch that a status with optional locks would refresh
-    update_state(project.paths, "claude-1", lambda s: setattr(s, "block_journal", {"short": SHORT}))
+    update_state(project.paths, IMPL, lambda s: setattr(s, "block_journal", {"short": SHORT}))
     before = tree(project.paths.gcd), tree(project.paths.worktree_root)
     plan = plan_of(project.paths.repo)
     assert plan.worktrees[0].dirty == ["README.md"]
@@ -203,8 +215,10 @@ def test_inventory_writes_nothing(kproject):
 
 # --- Interrupted blocks -------------------------------------------------------------------------------------
 
-def snapshot(project, *files):
-    snap = project.paths.kankan_dir / "blocks" / SHORT
+def snapshot(project, *files, instance=None):
+    """A block snapshot: version 0.2's ``instances/<instance>.block``, or version 1's ``blocks/<short>``."""
+    snap = project.paths.kankan_dir / "instances" / f"{instance}.block" if instance \
+        else project.paths.kankan_dir / "blocks" / SHORT
     for name in files:
         (snap / "files" / name).parent.mkdir(parents=True, exist_ok=True)
         (snap / "files" / name).write_text("work")
@@ -214,17 +228,21 @@ def snapshot(project, *files):
 
 
 def journal(project, **extra):
-    update_state(project.paths, "claude-1", lambda s: setattr(s, "block_journal", {
+    update_state(project.paths, IMPL, lambda s: setattr(s, "block_journal", {
         "card": "c" * 24, "short": SHORT, "branch": "26kankan-" + SHORT, "merging": True, "done": [], **extra}))
 
 
+def state_file(project):
+    return project.paths.kankan_dir / "instances" / f"{IMPL}.state.json"
+
+
 def test_block_journal_only(kproject):
-    project = with_seats(kproject, "claude-1")
+    project = with_seats(kproject, IMPL)
     journal(project)
     plan = plan_of(project.paths.repo)
     assert len(plan.blocks) == 1
     block = plan.blocks[0]
-    assert (block.seat, block.short, block.snapshot, block.files) == ("claude-1", SHORT, None, [])
+    assert (block.seat, block.short, block.snapshot, block.files) == (IMPL, SHORT, None, [])
     assert not plan.empty
 
 
@@ -238,55 +256,80 @@ def test_block_snapshot_only(kproject):
     assert block.files == ["a.txt", "dir/b.txt"]
 
 
+def test_instance_snapshot_without_journal(kproject):
+    project = with_seats(kproject, IMPL)
+    snap = snapshot(project, "a.txt", instance=IMPL)
+    block, = plan_of(project.paths.repo).blocks
+    assert (block.seat, block.short, block.snapshot, block.files) == (IMPL, "", snap, ["a.txt"])
+
+
 def test_block_both(kproject):
-    project = with_seats(kproject, "claude-1")
-    snap = snapshot(project, "a.txt")
+    project = with_seats(kproject, IMPL)
+    snap = snapshot(project, "a.txt", instance=IMPL)
     journal(project, done=["snapshot"], files=["a.txt", "gone.txt"])
     plan = plan_of(project.paths.repo)
     assert len(plan.blocks) == 1
     block = plan.blocks[0]
-    assert (block.seat, block.short, block.snapshot, block.files) == ("claude-1", SHORT, snap, ["a.txt", "gone.txt"])
+    assert (block.seat, block.short, block.snapshot, block.files) == (IMPL, SHORT, snap, ["a.txt", "gone.txt"])
 
 
 @pytest.mark.parametrize("content", ["{not json", "[1, 2]", "[]", "false", "null", "0", '""', '{"block_journal": {"short": "../x"}}',
                                      '{"block_journal": "text"}', '{"block_journal": {"short": "Ab12Cd34", "files": 3}}'])
-def test_block_indeterminate_seat_state_needs_action(kproject, content):
-    project = with_seats(kproject, "claude-1")
-    project.paths.seats_dir.mkdir(parents=True, exist_ok=True)
-    (project.paths.seats_dir / "claude-1.state.json").write_text(content)
+def test_block_indeterminate_instance_state_needs_action(kproject, content):
+    project = with_seats(kproject, IMPL)
+    state_file(project).parent.mkdir(parents=True, exist_ok=True)
+    state_file(project).write_text(content)
     with pytest.raises(KankanError) as caught:
         plan_of(project.paths.repo)
-    assert caught.value.status == Status.NEEDS_ACTION and "claude-1.state.json" in caught.value.message
+    assert caught.value.status == Status.NEEDS_ACTION and f"{IMPL}.state.json" in caught.value.message
+
+
+def test_block_version_1_seat_journal(kproject):
+    seats_dir = kproject.paths.seats_dir
+    seats_dir.mkdir(parents=True)
+    (seats_dir / "claude-1.state.json").write_text('{"block_journal": {"short": "%s", "files": ["x"]}}' % SHORT)
+    block, = plan_of(kproject.paths.repo).blocks
+    assert (block.seat, block.short, block.files) == ("claude-1", SHORT, ["x"])
 
 
 def test_block_absent_journal_is_no_block(kproject):
-    project = with_seats(kproject, "claude-1")
-    project.paths.seats_dir.mkdir(parents=True, exist_ok=True)
-    (project.paths.seats_dir / "claude-1.state.json").write_text('{"block_journal": null}')
+    project = with_seats(kproject, IMPL)
+    state_file(project).parent.mkdir(parents=True, exist_ok=True)
+    state_file(project).write_text('{"block_journal": null}')
     assert plan_of(project.paths.repo).blocks == []
 
 
 # --- Refs, hook, configuration, exclude ---------------------------------------------------------------------
 
 def test_refs_listed(kproject):
-    from tests.helpers import put_card_ref
-    value = put_card_ref(kproject, "a" * 24, SHORT, phase="impl")
-    plan = plan_of(kproject.paths.repo)
-    assert plan.refs == {"refs/agent-cards/" + "a" * 24: value.oid}
-    assert plan.symbolic_refs == []
-
-
-def test_symbolic_ref_reported(kproject):
+    """Every ref kankan writes: card records, instances, integration branch ownership, the dispatcher's lease, and
+    version 1's seat refs."""
     repo = kproject.paths.repo
-    git(repo, "symbolic-ref", "refs/agent-seats/x", "refs/heads/main")
+    oid = git(repo, "rev-parse", "HEAD")
+    refs = ["refs/agent-cards/" + "a" * 24, f"refs/agent-instances/{IMPL}", "refs/agent-integration/26-cmsfix",
+            "refs/agent-integration/team/x", "refs/agent-dispatcher", "refs/agent-seats/claude-1"]
+    for ref in refs:
+        git(repo, "update-ref", ref, oid)
+    git(repo, "update-ref", "refs/agent-other/x", oid)
     plan = plan_of(repo)
-    assert plan.symbolic_refs == ["refs/agent-seats/x"]
+    assert plan.refs == {ref: oid for ref in refs}
+    assert plan.symbolic_refs == []
+    assert [item["name"] for item in plan.owned_branches] == ["26-cmsfix", "team/x"]
+
+
+@pytest.mark.parametrize("ref", ["refs/agent-seats/x", "refs/agent-instances/x", "refs/agent-integration/x",
+                                 "refs/agent-dispatcher"])
+def test_symbolic_ref_reported(kproject, ref):
+    repo = kproject.paths.repo
+    git(repo, "symbolic-ref", ref, "refs/heads/main")
+    plan = plan_of(repo)
+    assert plan.symbolic_refs == [ref]
     assert not plan.empty
 
 
 def test_hook_kinds(kproject):
     paths = kproject.paths
-    hook = init.hook_path(paths)
+    hook = destroy.hook_path(paths)
     assert plan_of(paths.repo).hook == "absent"
     init.install_hook(paths)
     plan = plan_of(paths.repo)
@@ -302,7 +345,7 @@ def test_hook_kinds(kproject):
 
 def test_hook_unreadable_is_foreign(kproject, monkeypatch):
     init.install_hook(kproject.paths)
-    hook = init.hook_path(kproject.paths)
+    hook = destroy.hook_path(kproject.paths)
     real = type(hook).read_bytes
 
     def denied(self):
@@ -338,7 +381,9 @@ def test_exclude_pair_only(kproject):
 def test_state_keeps_lock_files(kproject):
     kdir = kproject.paths.kankan_dir
     for name in ("attachments/Ab12Cd34/x/yarn.lock", "project.lock", "seats/claude-1.lock",
-                 "seats/claude-1.state.lock", "attachment-locks/Ab12Cd34.lock", "qa/c1/op.lock", "qa/c1/record.json",
+                 f"instances/{IMPL}.lock", f"instances/{IMPL}.block.lock", f"instances/{IMPL}.proc.json",
+                 "dispatcher.lock", "skills/kankan-review/SKILL.md", "seats/claude-1.state.lock",
+                 "attachment-locks/Ab12Cd34.lock", "qa/c1/op.lock", "qa/c1/record.json",
                  "seats/sub/deep.lock", "qa/op.lock"):
         (kdir / name).parent.mkdir(parents=True, exist_ok=True)
         (kdir / name).write_text("")
@@ -346,9 +391,9 @@ def test_state_keeps_lock_files(kproject):
     assert all(path.is_absolute() for path in state)
     rel = {str(path.relative_to(kdir)) for path in state}
     assert {"config.json", "attachments/Ab12Cd34/x/yarn.lock", "qa/c1/record.json", "seats/sub/deep.lock",
-            "qa/op.lock"} <= rel
+            "qa/op.lock", f"instances/{IMPL}.proc.json", "skills/kankan-review/SKILL.md"} <= rel
     for name in ("project.lock", "seats/claude-1.lock", "seats/claude-1.state.lock", "attachment-locks/Ab12Cd34.lock",
-                 "qa/c1/op.lock"):
+                 "qa/c1/op.lock", f"instances/{IMPL}.lock", f"instances/{IMPL}.block.lock", "dispatcher.lock"):
         assert name not in rel
 
 
@@ -365,7 +410,7 @@ def test_empty_with_only_lock_files(git_repo):
         (paths.kankan_dir / name).parent.mkdir(parents=True, exist_ok=True)
         (paths.kankan_dir / name).write_text("")
     init.install_hook(paths)
-    hook = init.hook_path(paths)
+    hook = destroy.hook_path(paths)
     hook.write_text("#!/bin/sh\nexit 0\n")  # a foreign hook is kept and does not count
     plan = plan_of(git_repo)
     assert plan.state == [] and plan.hook == "foreign" and plan.integration is None
@@ -424,7 +469,7 @@ def test_integration_foreign_hook_note(git_repo, tmp_path):
     git(git_repo, "branch", "kankan-agents")
     git(git_repo, "push", "-q", "origin", "kankan-agents")
     paths = Paths.discover(git_repo)
-    hook = init.hook_path(paths)
+    hook = destroy.hook_path(paths)
     hook.parent.mkdir(parents=True, exist_ok=True)
     hook.write_text("#!/bin/sh\nexit 0\n")
     commands = plan_of(git_repo).integration.commands
@@ -461,6 +506,9 @@ def test_integration_timeout_unknown(git_repo, tmp_path, monkeypatch):
 
 
 def test_integration_is_user_branch(kproject):
+    import json
+    path = kproject.paths.kankan_dir / "config.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "integration_branch": "main"}))
     integration = plan_of(kproject.paths.repo).integration  # kproject: integration_branch == user_branch == main
     assert integration.name == "main" and integration.local and integration.is_user_branch
     assert integration.commands == [] and not integration.default
@@ -498,7 +546,7 @@ def test_ref_listing_failure_propagates(git_repo, monkeypatch):
 
 def test_unreadable_seat_state_needs_action(kproject, monkeypatch):
     from kankan.errors import KankanError, Status
-    project = with_seats(kproject, "claude-1")
+    project = with_seats(kproject, IMPL)
     journal(project)
 
     def denied(paths, seat):
@@ -508,7 +556,7 @@ def test_unreadable_seat_state_needs_action(kproject, monkeypatch):
     with pytest.raises(KankanError) as caught:
         plan_of(project.paths.repo)
     assert caught.value.status == Status.NEEDS_ACTION
-    assert "claude-1.state.json" in caught.value.message and "Permission denied" in caught.value.message
+    assert f"{IMPL}.state.json" in caught.value.message and "Permission denied" in caught.value.message
 
 
 def test_unreadable_state_directory_needs_action(kproject, monkeypatch):
@@ -595,7 +643,7 @@ def test_missing_on_branch_and_operation(kproject):
     project, wt = seat_wt(kproject)
     git(wt, "switch", "-q", "-c", "topic")
     shutil.rmtree(wt)
-    admin = project.paths.gcd / "worktrees" / "claude-1"
+    admin = project.paths.gcd / "worktrees" / IMPL
     (admin / "MERGE_HEAD").write_text(git(project.paths.repo, "rev-parse", "main") + "\n")
     target = only_target(plan_of(project.paths.repo))
     assert target.missing and target.branch == "topic" and target.unreachable_total == 0
@@ -605,7 +653,7 @@ def test_missing_on_branch_and_operation(kproject):
 def test_missing_invalid_admin_head_needs_action(kproject):
     project, wt = seat_wt(kproject)
     shutil.rmtree(wt)
-    (project.paths.gcd / "worktrees" / "claude-1" / "HEAD").write_text("garbage\n")
+    (project.paths.gcd / "worktrees" / IMPL / "HEAD").write_text("garbage\n")
     with pytest.raises(KankanError) as caught:
         plan_of(project.paths.repo)
     assert caught.value.status == Status.NEEDS_ACTION
@@ -693,7 +741,7 @@ def test_remote_listing_failure_unknown(git_repo, monkeypatch):
 
 def test_ancestor_checkout_not_discovered(kproject):
     project, wt = seat_wt(kproject)
-    admin = project.paths.gcd / "worktrees" / "claude-1"
+    admin = project.paths.gcd / "worktrees" / IMPL
     root = project.paths.worktree_root
     # the checkout was moved up to the root by hand, and a user directory was recreated at the registered path
     (root / ".git").write_text(f"gitdir: {admin}\n")
@@ -926,10 +974,10 @@ def record_reads(monkeypatch):
 
 @pytest.mark.parametrize("with_journal", [False, True])
 def test_block_snapshot_files_link_is_never_followed(kproject, tmp_path, monkeypatch, with_journal):
-    project = with_seats(kproject, "claude-1")
+    project = with_seats(kproject, IMPL)
     outside = external_tree(tmp_path)
     try:
-        snap = snapshot(project)
+        snap = snapshot(project, instance=IMPL)
         os.symlink(outside, snap / "files")
         if with_journal:
             journal(project, files=["a.txt"])

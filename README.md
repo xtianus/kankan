@@ -1,53 +1,25 @@
 # kankan
 
-kankan turns a Trello board into a team of AI coding agents. You write tasks as cards; several agents (Claude Code and Codex CLI) pick them up in parallel, implement them, review each other's work and deliver the result to your Git repository. You decide what gets done and in which order; the agents do the rest and come to you only when they need a decision.
-
-![A kankan board: the Backlog, Done, Blocked and Q&A lists, the kankan settings list, and the lists of two agents, claude-1 and codex-1](docs/images/board.png)
-*A project board while the agents work. Cards wait in `Backlog`, each agent has its own `In Progress`, `Implemented` and `Review` lists, and finished cards end up in `Done`.*
-
-kankan is most useful when you have a development sandbox in a linux server that runs overnight. Your agents may use the API or a subscription, in which case an external "resumer" process should also be running so that work resumes at the usage limit reset time.
+kankan coordinates Claude Code and Codex CLI agents through a Trello board. Write a task as a card and let the agents analyse, implement, review and integrate it. Order the work on the board, approve the specifications and plan, and answer questions in the card's comments.
 
 ## How it works
 
-1. **You write a card.** Its title and description say what you want, like a ticket for a colleague. The order of the `Backlog` is the order of the work.
-2. **An agent implements it.** A free agent takes the top card, moves it to its own `In Progress` list, works on a branch of its own and moves the card to `Implemented` when it is finished.
-3. **An agent of the other kind reviews it.** A Claude implementation is reviewed by Codex and vice versa. The reviewer fixes what it finds, runs the tests and integrates the card only if they pass.
-4. **The card reaches `Done`.** Every step leaves a comment on the card, so its history tells you who did what.
+1. **Prepare the card.** Start in `Analysis`, or use the optional `Normalization` list to choose the workflow for this card.
+2. **Approve the plan.** An analyst attaches the specifications and plan. Approve them with checkboxes or request changes in a comment.
+3. **Implement and review.** An implementer makes the change. A reviewer checks it, with a different harness preferred when available.
+4. **Integrate.** An integrator synchronizes, verifies and merges the exact tested tip, then moves the card to `Done`. You choose when to merge the integration branch into your own branch.
 
-![The comments of a finished card: implemented by codex-1, reviewed, fixed and integrated by claude-1](docs/images/card-done.png)
-*A finished card tells its own story: codex-1 implemented it, claude-1 reviewed it, fixed a problem and integrated it.*
+Add `HOLD` to pause a card. Reply on the card when it has `Answer needed`. Attach another card to make it a dependency. Set model and effort for each phase on the cards in the `kankan` list, and use `integration:<branch>` labels to develop related work on a branch of its own.
 
-Two agents never work on the same card, and only reviewed and tested work is delivered. The agents deliver into a branch of their own: your branches are never touched, and you take their work when you choose.
+## Ask about your code
 
-## You stay in charge
-
-- **Agents ask when in doubt.** A card with a `Question` label is waiting for you: you get a Trello notification, and you answer with a comment on the card.
-
-![A card in progress with the Question label: the agent asks whether "tomato" should also match "cherry tomatoes"](docs/images/card-question.png)
-*claude-1 asks a question about a card in progress; replying with a comment sends the answer to the agent, which carries on.*
-
-- **Stop anything with `HOLD`.** Put the `HOLD` label on a card and no agent takes it; if one is already working on it, it saves its work and puts the card back. Removing the label lets the work resume.
-- **Problems come back to you.** When an agent cannot safely resolve a conflict, it moves the card to `Blocked` and explains why; `Error` marks a card that needs a look.
-
-![A blocked card: the agent explains the conflict and how to resolve it](docs/images/card-blocked.png)
-*A card the agent could not finish safely: the comment says what went wrong and which files are affected.*
-
-- **Cards can depend on each other.** Attach one card to another and the second waits until the first is done.
-- **Add instructions for one kind of agent.** A section such as `agent: claude review` in a card's description reaches only that agent, in that phase.
-- **Choose models from the board.** The `kankan` list holds setting cards where you tick the model and effort each kind of agent uses for implementation, review and Q&A.
-
-## Ask questions about your code
-
-Not every card has to be a change. A card in the `Q&A` list is a question: a dedicated agent reads the code and answers with a comment. You can continue the conversation with more comments, and when the discussion turns into a change you want, the agent hands the card over to the normal workflow.
-
-![A Q&A card answered by the agent with a comment](docs/images/card-qa.png)
-*A question answered from the code, with the exact setting and file to look at.*
+Add the lowercase `question` label to a card and an implementer answers it from the repository. Continue in the comments, or tick `Question done` to close it. A question can turn into a task after the agent summarizes the conversation.
 
 ## Learn more
 
-- [User manual](docs/user-manual.md): installation, setting up a board, starting the agents and everyday use.
-- [Developer manual](docs/developer-manual.md): working on kankan itself.
-- [Specification](aispecs/spec_functional.md): the complete description of kankan's behaviour.
+- [User manual](docs/user-manual.md) for installing, starting and using kankan.
+- [Developer manual](docs/developer-manual.md) for testing and releases.
+- [Phase workflow specifications](aispecs/v0.2/workflow_spec_functional.md) for the full behaviour, with links to the agents, skills and operations specifications.
 
 ## License
 

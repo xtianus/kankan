@@ -1,99 +1,63 @@
-"""Names used when provisioning or renaming the board's managed lists."""
+"""The names kankan gives its lists: the ``list_prefix`` setting, one space, then the list's name (``kk: Analysis``).
+
+The prefix is informative only: kankan identifies its lists by their IDs. It names the lists kankan creates, it is
+tried first when a list without a saved ID is adopted by name, and ``kankan init`` renames kankan's lists that carry
+the old prefix when the user answers a new one (:func:`renames`)."""
 
 from __future__ import annotations
 
-from dataclasses import replace
-from typing import TYPE_CHECKING, Iterable, Optional
+from pathlib import Path
+from typing import TYPE_CHECKING, List, Tuple
 
-from kankan.boardreader import LIVE
-from kankan.config import DEFAULT_LIST_PREFIX, ListPrefixUpdate, ListRename, check_registry, project_lock, save_config
+from kankan import tune
+from kankan.config import LIST_KEYS, LIST_NAMES
 
 if TYPE_CHECKING:
     from kankan.config import Config
-    from kankan.project import Project
-    from kankan.trello import TList
+    from kankan.trello import Snapshot
 
 
-def base_names(cfg: Optional[Config], name: str) -> list[str]:
-    """``name`` without each prefix a managed list may have (this clone's current and previous ones, the default
-    one used by another clone, none), for recognizing lists by name (takeover T§25.2)."""
-    prefixes = (DEFAULT_LIST_PREFIX, "") if cfg is None else (cfg.list_prefix, cfg.applied_list_prefix, DEFAULT_LIST_PREFIX, "")
-    return list(dict.fromkeys(name[len(prefix):] for prefix in prefixes if name.startswith(prefix)))
+def join(prefix: str, name: str) -> str:
+    """``name`` after ``prefix`` and exactly one space; ``name`` alone without a prefix."""
+    prefix = prefix.strip()
+    return f"{prefix} {name}" if prefix else name
 
 
-def find_for_adoption(cfg: Config, lists: Iterable[TList], base: str) -> Optional[TList]:
-    """Find an open, unassigned list with the current or a legacy spelling."""
-    names = (cfg.list_prefix + base, cfg.applied_list_prefix + base, base)
-    assigned = cfg.workflow_lists()
-    return min((lst for lst in lists if not lst.closed and lst.name in names
-                and lst.id not in assigned and lst.id != cfg.settings_list),
-               key=lambda lst: (names.index(lst.name), lst.pos), default=None)
+def title(key: str, prefix: str) -> str:
+    """The name kankan gives the list of ``key`` (a key of ``config.LIST_NAMES``)."""
+    return join(prefix, LIST_NAMES[key])
 
 
-def _renames(cfg: Config, lists: dict[str, TList]) -> dict[str, ListRename]:
-    managed = cfg.workflow_lists()
-    if cfg.settings_list:
-        managed[cfg.settings_list] = "kankan"
-    previous = cfg.list_prefix_update.renames if cfg.list_prefix_update else {}
-    renames = {}
-    for ident, base in managed.items():
-        lst = lists.get(ident)
-        if lst is None or lst.name == cfg.list_prefix + base:
+def adoption_names(key: str, prefix: str, old_prefix: str) -> Tuple[str, ...]:
+    """The names under which an open list without a saved ID is adopted for ``key``, preferred first."""
+    return tuple(dict.fromkeys((title(key, prefix), title(key, old_prefix), LIST_NAMES[key])))
+
+
+def current(repo: Path) -> str:
+    """The ``list_prefix`` in force in the main checkout ``repo``."""
+    value: str = tune.Settings.load(repo).get("list_prefix")
+    return value
+
+
+def renames(cfg: Config, snap: Snapshot, old: str, new: str) -> List[Tuple[str, str]]:
+    """``(list ID, new name)`` of kankan's open lists (``cfg.lists``) that carry the prefix ``old``, in the default
+    order, when the prefix changes to ``new``: the rest of the name is kept. With no old prefix every kankan list
+    matches, except one that already starts with the new prefix. The user's own lists never match."""
+    old, new = old.strip(), new.strip()
+    if old == new:
+        return []
+    result: List[Tuple[str, str]] = []
+    for key in LIST_KEYS:
+        lst = snap.lists.get(cfg.lists.get(key, ""))
+        if lst is None or lst.closed:
             continue
-        interrupted = previous.get(ident)
-        if interrupted and lst.name in (interrupted.before, interrupted.after):
-            suffix = interrupted.suffix
-        elif (cfg.applied_list_prefix and cfg.applied_list_prefix != cfg.list_prefix
-              and lst.name.startswith(cfg.applied_list_prefix)):
-            # A previous prefix can overlap the requested one. Keep the whole suffix.
-            suffix = lst.name.removeprefix(cfg.applied_list_prefix)
-        elif lst.name.startswith(cfg.list_prefix):
-            continue
+        if old:
+            if not lst.name.startswith(old + " "):
+                continue
+            rest = lst.name[len(old) + 1:]
         else:
-            suffix = lst.name
-        desired = cfg.list_prefix + suffix
-        if suffix and desired != lst.name:
-            renames[ident] = ListRename(lst.name, desired, suffix)
-    return renames
-
-
-def needs_update(cfg: Config, lists: dict[str, TList]) -> bool:
-    return bool(cfg.list_prefix_update or _renames(cfg, lists))
-
-
-def synchronize(project: Project) -> bool:
-    """Apply the configured prefix. Return whether any list names changed."""
-    with project_lock(project.paths):
-        cfg = project.reload_config()
-        snap = project.board.snapshot(LIVE)
-        check_registry(cfg, snap.desc)
-        lists = dict(snap.lists)
-        changed = False
-        if cfg.list_prefix_update and cfg.list_prefix_update.prefix == cfg.list_prefix:
-            changed = _finish_update(project, cfg, lists)
-        renames = _renames(cfg, lists)
-        if renames or cfg.list_prefix != cfg.applied_list_prefix or cfg.list_prefix_update:
-            cfg.list_prefix_update = ListPrefixUpdate(cfg.list_prefix, renames)
-            save_config(project.paths, cfg)
-            changed = _finish_update(project, cfg, lists) or changed
-        return changed
-
-
-def _finish_update(project: Project, cfg: Config, lists: dict[str, TList]) -> bool:
-    update = cfg.list_prefix_update
-    if update is None:
-        return False
-    managed = cfg.workflow_lists()
-    changed = False
-    for ident, rename in update.renames.items():
-        if ident not in managed and ident != cfg.settings_list:
-            continue
-        lst = lists.get(ident)
-        if lst is not None and lst.name == rename.before:
-            project.trello.rename_list(ident, rename.after)
-            lists[ident] = replace(lst, name=rename.after)
-            changed = True
-    cfg.applied_list_prefix = update.prefix
-    cfg.list_prefix_update = None
-    save_config(project.paths, cfg)
-    return changed
+            if lst.name.startswith(new + " "):
+                continue
+            rest = lst.name
+        result.append((lst.id, join(new, rest)))
+    return result
