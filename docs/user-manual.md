@@ -183,6 +183,8 @@ Give the card a descriptive title and a description with the desired result and 
 
 In `Normalization`, kankan adds `HOLD`, a `Workflow` checklist and `✅` to the title. Choose the options, then remove `HOLD`. The card goes to `Analysis`, or to `Implementation` when you ticked `skip analysis phase`. Create a card directly in `Analysis` to use the project defaults without preparing a checklist. You can also add a `Workflow` checklist by hand. A missing item uses the project default in force when that step reads it.
 
+You can ask an agent to add a card for you while you talk with it, for example "add a card in Analysis titled Fix login timeout, asking to investigate why login expires after 30 seconds". The agent runs `kankan card add "kk: Analysis" "Fix login timeout" "Investigate why login expires after 30 seconds."`, gives you the card's link and goes on with its work. The card goes to the top of the list unless the request names another position (`--pos bottom` or a number), and then follows the workflow like any card you create.
+
 The options let you skip individual analysis files, approve them automatically, skip review, or change which tests and team reviews run. `skip all tests` skips agent tests and kankan verification. `skip full test suite and kankan verify` still allows focused tests. Integration still synchronizes and checks the exact commit it will merge. Use `only use <type> for <phase>` to require an exact type, or `only use <harness> for <phase>` to follow that harness's model and effort changes. The phase names for these options are `analysis`, `implementation` and `review`.
 
 ### 5.2 Approving, reviewing and integrating work
@@ -301,6 +303,7 @@ Use `poll_seconds` for new board activity, `wait_poll_seconds` for replies to a 
 | `kankan instance recover <instance> [--kill]` | Recover a stuck instance. |
 | `kankan status [--verbose]` and `kankan claims` | Inspect settings, instances and cards. |
 | `kankan merge-request [<source>] [--into <branch>] [--remote] [--bottom]` | Create a merge request. |
+| `kankan card add <list> <title> <description> [--pos <top\|bottom\|number>]` | Add a card to an open list, by its ID or exact name. |
 | `kankan resolve <shortLink> [--done]` | Resolve a blocked merge. |
 | `kankan doctor [--no-fix] [--offline]` and `kankan reconcile [--fix]` | Diagnose and repair a project. |
 | `kankan adapter check <instance-or-file> [--harness <name>]` | Classify a terminal screen. |

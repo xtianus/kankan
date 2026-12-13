@@ -403,6 +403,10 @@ def _iso_date(value: Any) -> Optional[datetime]:
     return parsed.astimezone(timezone.utc) if parsed.tzinfo is not None else None
 
 
+# The data key of a ``TRELLO_ERROR`` raised for a truncated or unreadable answer of a successful status: the request
+# may have been applied (card creation T§3).
+MALFORMED_RESPONSE = "malformed_response"
+
 _WriteMethod = TypeVar("_WriteMethod", bound=Callable[..., object])
 _WriteResult = TypeVar("_WriteResult")
 
@@ -492,18 +496,24 @@ class TrelloClient:
                 payload = response.read()
                 return Response(response.status, json.loads(payload) if payload else None, _date(response.headers.get("Date")))
         except urllib.error.HTTPError as err:
-            text = err.read().decode("utf-8", "replace")[:200]
             if err.code == 429:
                 retry = err.headers.get("Retry-After")
                 raise _Transient("rate limited (429)", float(retry) if retry and retry.isdigit() else None)
             if err.code >= 500:
                 raise _Transient(f"server error {err.code}")
+            try:  # the error body is only a reason: a truncated one keeps the definite status; redacted before it
+                # is shortened, so a cut credential leaves no fragment
+                text = self.redact(err.read().decode("utf-8", "replace"))[:200]
+            except (OSError, http.client.HTTPException):
+                text = ""
             return Response(err.code, text)
         except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, OSError) as err:
             reason = getattr(err, "reason", err)
             raise _Transient(f"connection failed: {type(reason).__name__}")
+        except http.client.HTTPException:  # a truncated answer: the request may have been applied
+            raise KankanError(Status.TRELLO_ERROR, f"{method} {path}: truncated response", {MALFORMED_RESPONSE: True})
         except ValueError:
-            raise KankanError(Status.TRELLO_ERROR, f"{method} {path}: response is not JSON")
+            raise KankanError(Status.TRELLO_ERROR, f"{method} {path}: response is not JSON", {MALFORMED_RESPONSE: True})
 
     def _request(self, method: str, path: str, params: Optional[Dict[str, Any]] = None, body: Optional[Dict[str, Any]] = None,
                  retry: bool = True, ok_codes: Tuple[int, ...] = (200,), raw: Optional[Tuple[bytes, str]] = None) -> Response:
@@ -1095,11 +1105,27 @@ class TrelloClient:
         return _card(self._ok("PUT", f"/1/cards/{card_id}", body={"name": name}))
 
     @_reports("card_set", list_="list_id")
-    def create_card(self, list_id: str, name: str, desc: str = "", pos: str = "bottom") -> Card:
-        body = {"idList": list_id, "name": name, "pos": pos}
+    def create_card(self, list_id: str, name: str, desc: str = "", pos: str | int | float = "bottom") -> Card:
+        """C6: create a card in a single attempt. ``pos`` is ``top``, ``bottom`` or a number, sent as a JSON number.
+        A 4xx answer (but 429) is a definite rejection: ``TRELLO_ERROR`` with the status in its data, or the
+        client's ``CONFIG_ERROR`` for 401 and 403. Any other answer that is not a card, a redirect included, raises
+        ``TRELLO_ERROR`` with ``MALFORMED_RESPONSE`` in its data: the card may exist (card creation T§3)."""
+        body: Dict[str, Any] = {"idList": list_id, "name": name, "pos": pos}
         if desc:
             body["desc"] = desc
-        return _card(self._ok("POST", "/1/cards", body=body, retry=False))
+        status, payload = self._request("POST", "/1/cards", body=body, retry=False)
+        if 400 <= status < 500:
+            raise KankanError(Status.TRELLO_ERROR, f"Trello POST /1/cards: HTTP {status}: {str(payload)[:120]}",
+                              {"status": status})
+        malformed = KankanError(Status.TRELLO_ERROR, f"Trello POST /1/cards: an answer that does not confirm a card (HTTP {status})",
+                                {MALFORMED_RESPONSE: True})
+        if status != 200 or not isinstance(payload, dict) or not isinstance(payload.get("id"), str) or \
+                not payload["id"] or not all(isinstance(payload.get(key, ""), str) for key in ("shortLink", "url")):
+            raise malformed
+        try:
+            return _card(payload)
+        except (KeyError, TypeError, AttributeError, ValueError) as err:
+            raise malformed from err
 
     @_reports("card_set", card="card_id")
     def delete_card(self, card_id: str) -> None:

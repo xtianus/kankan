@@ -41,7 +41,8 @@ EXEMPT_COMMANDS = frozenset({"migrate", "doctor", "destroy", "status", "stop", "
 # The hidden ``dispatcher`` and ``supervisor`` check the board themselves at every cycle and stop with ``FATAL_EXIT``
 # and alert A1 on a board of another version (operations technical §3, agents technical §6.1): a refusal by the
 # frame would only make the supervisor restart them.
-SELF_CHECKING_COMMANDS = frozenset({"init", "dispatcher", "supervisor", "launcher"})
+# ``card`` checks the binding on the same live read that chooses its list (card creation T§2).
+SELF_CHECKING_COMMANDS = frozenset({"init", "dispatcher", "supervisor", "launcher", "card"})
 
 
 def _common() -> argparse.ArgumentParser:
@@ -116,6 +117,13 @@ def build_parser() -> argparse.ArgumentParser:
     request.add_argument("--into", metavar="<branch>")
     request.add_argument("--remote", action="store_true")
     request.add_argument("--bottom", action="store_true")
+    card = sub.add_parser("card", help=messages.CARD_HELP)
+    card_actions = card.add_subparsers(dest="action", parser_class=parser_class, metavar="<action>", required=True)
+    card_add = card_actions.add_parser("add", parents=[_common()], help=messages.CARD_ADD_HELP)
+    card_add.add_argument("list", metavar="<list>", help=messages.CARD_ADD_LIST_HELP)
+    card_add.add_argument("title", metavar="<title>", help=messages.CARD_ADD_TITLE_HELP)
+    card_add.add_argument("description", metavar="<description>", help=messages.CARD_ADD_DESCRIPTION_HELP)
+    card_add.add_argument("--pos", default="top", metavar="<top|bottom|number>", help=messages.CARD_ADD_POS_HELP)
     resolve = sub.add_parser("resolve", parents=[_common()], help=messages.RESOLVE_COMMAND_HELP)
     resolve.add_argument("short", metavar="<shortLink>")
     resolve.add_argument("--done", action="store_true", help=messages.RESOLVE_DONE_HELP)
@@ -549,6 +557,20 @@ def _cmd_merge_request(args: argparse.Namespace) -> CommandResult:
 
 
 COMMANDS["merge-request"] = _cmd_merge_request
+
+
+def _cmd_card(args: argparse.Namespace) -> CommandResult:
+    """``kankan card add <list> <title> <description> [--pos ...]`` (card creation T§1): any worktree of the bound
+    repository, no task needed. The arguments are checked before the board is read."""
+    from kankan import cardadd
+    pos = cardadd.parse_position(args.pos)
+    cardadd.check_content(args.title, args.description)
+    data = cardadd.add(Project.open(os.getcwd()), args.list, args.title, args.description, pos)
+    text = messages.CARD_ADDED.format(short=data["short"], list_name=data["list_name"], url=data["url"])
+    return data, text + (f"; {data['cache_warning']}" if "cache_warning" in data else "")
+
+
+COMMANDS["card"] = _cmd_card
 
 
 def _cmd_dispatcher(args: argparse.Namespace) -> CommandResult:
