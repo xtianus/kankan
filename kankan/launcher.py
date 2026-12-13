@@ -60,6 +60,8 @@ CLOSING_SECONDS = 60.0
 # agents T§5.3: the derived state of each launcher state (``starting`` depends on the task)
 DERIVED = {"idle": "idle", "working": "working", "suspending": "working", "closing": "working",
            "waiting_human": "waitinguser", "limited": "stalled", "logged_out": "stalled"}
+# agents T§5.7: the states in which a ready status or screen ends the agent's turn (`waiting_human`: after `kankan ask`)
+TURN_STATES = ("working", "suspending", "waiting_human")
 
 
 def _wall() -> float:
@@ -126,6 +128,7 @@ class Launcher:
         self.start_deadline: Optional[float] = None
         self.ready_since: Optional[float] = None
         self.last_cls = "unknown"
+        self.turn_recorded = False  # the status path recorded a turn end in this step (it prevails over the screen)
         self.inactivity_reported = False
         self.waiting_saw_ready = False
         self.closing_since = 0.0
@@ -348,6 +351,7 @@ class Launcher:
         self.settle_ready = None
         self.fresh_agent = True
         self.qa_prompted = False
+        self.last_cls = "unknown"  # the first ready screen of a new process ends no turn of its predecessor
 
         def fresh(state: InstanceState) -> None:
             state.status_silent = False
@@ -444,8 +448,9 @@ class Launcher:
             record: StatusLast = {"status": last.status, "value": last.value,
                                   "at": _wall() + last.at - clock.monotonic()}
             self.update(lambda state: setattr(state, "status_last", record))
-            if last.status == "ready" and self.state in ("working", "suspending"):
-                self.update(lambda state: setattr(state, "turn_ended_at", record["at"]))
+            if last.status == "ready" and self.state in TURN_STATES:
+                self.record_turn_end(record["at"])
+                self.turn_recorded = True
         unknown = channel.unknown_values()
         if unknown:
             self.log("status_value_unknown", value=unknown[0])
@@ -719,6 +724,7 @@ class Launcher:
         """One pass (agents T§5.2): True when the launcher must exit."""
         if self.exit_now:
             return True
+        self.turn_recorded = False
         if self.lease_revoked():
             return True
         cls = self.screen() if self.agent is not None or self.state != "starting" else Classification("unknown")
@@ -1583,12 +1589,18 @@ class Launcher:
         if cls.state == "ready" and self.last_cls == "working" and self.task is not None \
                 and self.task.get("kind") == "question" and self.lease is not None:
             self.question_turn_ended()
-        if cls.state == "ready" and self.last_cls == "working" and self.adapter.status is None:
-            self.update(lambda state: setattr(state, "turn_ended_at", _wall()))
-            if self.state == "waiting_human":
-                self.refresh_prefix()
+        if cls.state == "ready" and self.last_cls == "working" and not self.turn_recorded:
+            if self.adapter.status is None or (not self.status_listening and self.state in TURN_STATES):
+                self.record_turn_end(_wall())
         if cls.state in ("ready", "working"):
             self.last_cls = cls.state
+
+    def record_turn_end(self, at: float) -> None:
+        """The agent's turn ended at wall time ``at`` (agents T§5.7): persisted, then a waiting card's prefix turns
+        warm at once."""
+        self.update(lambda state: setattr(state, "turn_ended_at", at))
+        if self.derived() == "waitinguser":
+            self.refresh_prefix()
 
     def check_inactivity(self, cls: Classification) -> None:
         """A working instance whose screen stays ready without a signal for ``idle_ready_minutes`` (×3 while

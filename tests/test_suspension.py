@@ -2,24 +2,33 @@
 §20.3), in-process with a fake tmux and virtual time: `HOLD` and moves (suspension request, or the direct release of
 a ``waitinguser`` holder), resuming a waiting task, title prefixes, approval ticks, the `question` label on a held
 analysis card, and forwarded comments (review focus 2: the user's action wins)."""
+import json
+import os
+import time
+
 import pytest
 
 from kankan.refstore import card_ref
-from kankan import analysis, boardsettings, checklists, instancestate, prefix
+from kankan import analysis, boardsettings, checklists, clock, instances, instancestate, prefix, promptcache
+from kankan.adapters import Classification
+from kankan.agentstatus import Event
 from kankan.cards import Record
 from kankan.config import save_config
 from tests.helpers import bind_project
 from tests.launcher_fakes import make_launcher, release, run_steps
 
 CLAUDE = "claude-opus55-medium"
+CODEX = "codex-gpt61sol-high"
 WORKING = prefix.PREFIXES["working"]
+WARM = prefix.PREFIXES["waitinguser_warm"]
+COLD = prefix.PREFIXES["waitinguser_cold"]
 
 
 @pytest.fixture
 def project(git_repo, fake_trello, monkeypatch, virtual_time):
     project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False, ready_settle_seconds=2,
                               wait_poll_seconds=5, poll_seconds=5, idle_ready_minutes=1)
-    project.cfg.agents = {"phases": {phase: [{"type": CLAUDE, "max": 2}]
+    project.cfg.agents = {"phases": {phase: [{"type": CLAUDE, "max": 2}, {"type": CODEX, "max": 1}]
                                      for phase in ("analysis", "impl", "review", "integration")}}
     save_config(project.paths, project.cfg)
     monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
@@ -49,11 +58,11 @@ def record_of(project, card_id):
     return None if value is None else Record.from_blob(value.meta)
 
 
-def working(project, fake, launcher, list_key="impl", stage="impl", title="Task", **fields):
+def working(project, fake, launcher, list_key="impl", stage="impl", title="Task", holder_type=CLAUDE, **fields):
     """A card activated by ``launcher`` whose agent took the prompt: the instance is working."""
     card = fake.add_card(project.cfg.lists[list_key], title)
     record = Record(card=card["id"], short=card["shortLink"], stage=stage, holder=launcher.instance,
-                    holder_type=CLAUDE, assignment=card["id"][-16:].rjust(16, "0"), held="assigned", **fields)
+                    holder_type=holder_type, assignment=card["id"][-16:].rjust(16, "0"), held="assigned", **fields)
     project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
 
     def react(text):
@@ -163,8 +172,9 @@ def test_prefix_follows_state_and_user_removal_not_undone(project, fake, launche
     assert name_of(fake, card["id"]) == "Task (renamed)"
     waiting(project, launcher)
     run_steps(launcher, 1)
-    assert name_of(fake, card["id"]) in (prefix.PREFIXES["waitinguser_warm"] + "Task (renamed)",
-                                         prefix.PREFIXES["waitinguser_cold"] + "Task (renamed)")
+    # agents T§5.7: without a status channel the ready screen ends the turn, so the estimated expiry is warm
+    assert launcher.load().turn_ended_at is not None
+    assert name_of(fake, card["id"]) == WARM + "Task (renamed)"
     instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "done")
     value = project.refs.read(card_ref(card["id"]))
     released = Record.from_blob(value.meta).evolve(holder=None, assignment=None, held=None, session=None,
@@ -352,3 +362,127 @@ def test_resumed_holder_receives_a_suspension_for_persistent_hold(project, fake,
     run_steps(restarted, 10)
     assert restarted.state == "suspending"
     assert len(restarted.tmux.pastes) == 1 and "kankan yield" in restarted.tmux.pastes[0]
+
+
+@pytest.fixture
+def wall_time(monkeypatch, virtual_time):
+    """Wall time advancing with the virtual offset, as monotonic time does."""
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + virtual_time[0])
+    return virtual_time
+
+
+class FakeStatusChannel:
+    """A status channel whose periods always open and whose events are queued by the test."""
+
+    def __init__(self, config):
+        self.config = config
+        self.pipe_error = None
+        self.queued = []
+        self.periods = []
+
+    def listen(self, reason, hard_deadline):
+        self.periods.append(reason)
+        return True
+
+    def start_reader(self):
+        pass
+
+    def events(self):
+        events, self.queued = self.queued, []
+        return events
+
+    def unknown_values(self):
+        return []
+
+    def stop(self):
+        pass
+
+
+def codex_working(project, fake, launchers):
+    launcher = launchers("impl-codex-1", harness="codex", agent_type=CODEX)
+    assert launcher.adapter.status is not None
+    launcher.status_channel = FakeStatusChannel(launcher.adapter.status)
+    card = working(project, fake, launcher, holder_type=CODEX)
+    assert launcher.status_channel.periods == ["confirmation"] and not launcher.status_listening
+    return launcher, card
+
+
+def test_codex_waiting_mid_turn_turns_warm_at_the_ready_screen_and_cold_at_expiry(project, fake, launchers,
+                                                                                  wall_time):
+    """Agents T§5.7 with a status channel: `kankan ask` signals `waiting` while the turn goes on (cold, no turn end);
+    the ready screen after working records the turn end with no status period listening and the prefix turns warm at
+    once; the estimated expiry passing during the wait turns it cold on the next board check."""
+    launcher, card = codex_working(project, fake, launchers)
+    instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "waiting")
+    run_steps(launcher, 1)
+    assert launcher.state == "waiting_human" and launcher.load().turn_ended_at is None
+    assert name_of(fake, card["id"]) == COLD + "Task"
+    launcher.next_board_check = clock.monotonic() + 100  # the prefix must not wait for the board check
+    launcher.tmux.show("ready")
+    before = time.time()
+    run_steps(launcher, 1)
+    ended = launcher.load().turn_ended_at
+    assert ended is not None and ended >= before
+    assert name_of(fake, card["id"]) == WARM + "Task"
+    launcher.next_board_check = 0.0
+    wall_time[0] += promptcache.lifetime_seconds(launcher.adapter) + launcher.setting("wait_poll_seconds")
+    run_steps(launcher, 1)
+    assert launcher.state == "waiting_human" and launcher.load().turn_ended_at == ended
+    assert name_of(fake, card["id"]) == COLD + "Task"
+
+
+def test_codex_ready_event_while_waiting_records_the_event_time(project, fake, launchers, wall_time):
+    """A `ready` status event read in `waiting_human` during a status period records the event's wall time and
+    refreshes the prefix at once."""
+    launcher, card = codex_working(project, fake, launchers)
+    instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "waiting")
+    run_steps(launcher, 1)
+    assert launcher.open_status_period("confirmation", 25)
+    launcher.status_channel.queued.append(Event("ready", "idle", clock.monotonic() - 3))
+    expected = time.time() - 3
+    launcher.read_status_events()
+    assert abs(launcher.load().turn_ended_at - expected) < 1
+    assert name_of(fake, card["id"]) == WARM + "Task"
+
+
+def test_codex_listener_closing_on_the_ready_poll_prefers_the_event_time(project, fake, launchers, wall_time):
+    """A listener closed by delivery checking in the poll that sees working-to-ready: a `ready` event it read keeps
+    its earlier time; without one the screen supplies the poll's time."""
+    launcher, card = codex_working(project, fake, launchers)
+    ready = Classification("ready")
+    for event_seen in (True, False):
+        launcher.last_cls = "working"
+        launcher.turn_recorded = False
+        assert launcher.open_status_period("confirmation", 25)
+        if event_seen:
+            launcher.status_channel.queued.append(Event("ready", "idle", clock.monotonic() - 10))
+        now = time.time()
+        launcher.close_status_period("confirmed")
+        launcher.track_turn(ready)
+        ended = launcher.load().turn_ended_at
+        if event_seen:
+            assert ended < now - 5
+        else:
+            assert ended >= now
+
+
+def test_claude_exact_expiry_prevails_over_the_estimate(project, fake, launchers, wall_time):
+    """Claude Code's exact reading for the current agent process decides the prefix: warm before the reported
+    expiry, cold after it on a board check while the estimate from the turn end would still be warm."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    instances.write_proc(project, launcher.instance, agent=os.getpid())  # this process stands for the agent
+    agent = instances.read_proc(project, launcher.instance)["agent"]
+    expires = time.time() + 60
+    (instancestate.instances_dir(project.paths) / f"{launcher.instance}.cache.json").write_text(
+        json.dumps({"agent": agent, "expires_at": expires}))
+    waiting(project, launcher)
+    assert launcher.load().turn_ended_at is not None
+    run_steps(launcher, 1)
+    assert name_of(fake, card["id"]) == WARM + "Task"
+    launcher.next_board_check = 0.0
+    wall_time[0] += 120
+    run_steps(launcher, 1)
+    assert launcher.load().turn_ended_at + promptcache.lifetime_seconds(launcher.adapter) > time.time()
+    assert name_of(fake, card["id"]) == COLD + "Task"

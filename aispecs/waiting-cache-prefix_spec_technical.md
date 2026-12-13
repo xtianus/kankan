@@ -1,4 +1,4 @@
-# Waiting Cache Prefix Fix (not implemented)
+# Waiting Cache Prefix Fix
 
 ## 1. Scope
 
