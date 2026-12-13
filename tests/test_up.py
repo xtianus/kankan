@@ -214,6 +214,26 @@ def test_up_shared_list_replaces_a_configuration_and_clears_the_teammates(projec
     assert cards["Integration Agents"]["claude"] == [OPUS_LOW]
 
 
+def test_up_back_to_back_replaces_the_ticks_of_cards_not_judged_yet(project, fake_trello):
+    """up-short-syntax F§2: a second `up` right after the first (its setting cards not settled nor judged) still
+    ticks the supplied seeds and clears the teammates, though the value in force is already the new seed; a card
+    this `up` does not supply keeps its ticks."""
+    run_up(project, FULL)
+    before = ticks(fake_trello, project)
+    assert before["Team Review Agents"] == {"claude": [], "codex": [CODEX]}
+    assert before["Analysis Agents"]["claude"] == [OPUS_HIGH]
+    run_up(project, [f"analysis={OPUS}", "teamreview="])
+    after = ticks(fake_trello, project)
+    assert after["Team Review Agents"] == {"claude": [], "codex": []}
+    assert after["Analysis Agents"]["claude"] == [OPUS]
+    assert after["Review Agents"] == before["Review Agents"]
+    run_up(project, [OPUS])
+    after = ticks(fake_trello, project)
+    assert all(after[title]["claude"] == [OPUS] for title in
+               ("Analysis Agents", "Implementation Agents", "Review Agents", "Integration Agents"))
+    assert after["Team Review Agents"] == {"claude": [OPUS], "codex": []}
+
+
 def test_up_one_phase_alone_and_the_four_phases_without_teammates(project, fake_trello):
     """up-short-syntax F§4 test 4: one phase alone takes the default maximum and keeps the rest; on a fresh project
     it reports the missing phases, and the four phases without a shared list leave the teammates unselected."""

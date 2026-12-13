@@ -8,6 +8,7 @@ builds in ``construction`` so that the judgement does not evaluate a half-built 
 from __future__ import annotations
 
 import dataclasses
+import functools
 from typing import TYPE_CHECKING, Any, Callable, Collection, Mapping, Optional
 
 from kankan.boardreader import LIVE
@@ -85,12 +86,15 @@ def _construct(project: Project, named: Collection[str], teamreview: Optional[li
                 continue  # invalid user choices are not repaired by guessing
             current = boardconfig.in_force(state, spec)
             wanted = dict(current)
-            if key in named:
+            supplied = key in named
+            if supplied:
                 wanted.update({harness: seed for harness, seed in spec.seeds.items() if seed})
             if key == TEAMREVIEW and teamreview is not None:
                 chosen = {agent_type.harness: agent_type.name for agent_type in teamreview}
                 wanted = {harness: chosen.get(harness) for harness in spec.harnesses}
-            _build(project, list_id, spec, cards[0] if cards else None, current, wanted, report, progress)
+                supplied = True
+            _build(project, list_id, spec, cards[0] if cards else None, current, wanted, report, progress,
+                   supplied=supplied)
         read = project.board.settings_cards(list_id, LIVE)
         boardsettings.apply_read(project, read)
         boardsettings.ensure_list_members(project, read)
@@ -99,7 +103,11 @@ def _construct(project: Project, named: Collection[str], teamreview: Optional[li
 
 
 def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Card], current: Mapping[str, Optional[str]],
-           wanted: Mapping[str, Optional[str]], report: Callable[[str], None], progress: Callable[[str], None]) -> None:
+           wanted: Mapping[str, Optional[str]], report: Callable[[str], None], progress: Callable[[str], None], *,
+           supplied: bool = False) -> None:
+    """Create or update the card of ``spec``. When ``supplied`` (this ``up`` names its values), the checklists are
+    brought to ``wanted`` from their actual ticks, also on a card not judged yet whose value in force is the seed
+    just saved; otherwise only a ``wanted`` value other than the value in force is ticked."""
     key = spec.key
     known = set(adapter_types(project.main_checkout))
     with project_lock(project.paths):
@@ -132,13 +140,14 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
         for text in _sync_checklist(project, card.id, checklist, offered, current.get(harness), spec.seeds.get(harness),
                                     target, creating=new):
             report(text)
-        if not new and target != current.get(harness):
-            if target is None:
-                progress(messages.SETTINGS_PROGRESS_UNTICKING.format(harness=harness, title=spec.title))
-            else:
-                progress(messages.SETTINGS_PROGRESS_TICKING.format(item=target, title=spec.title))
-            _tick(project, card.id, checklist, offered, target)
-            ticked[harness] = target
+        if not new and (supplied or target != current.get(harness)):
+            def announce(target: Optional[str] = target, harness: str = harness) -> None:
+                if target is None:
+                    progress(messages.SETTINGS_PROGRESS_UNTICKING.format(harness=harness, title=spec.title))
+                else:
+                    progress(messages.SETTINGS_PROGRESS_TICKING.format(item=target, title=spec.title))
+            if _tick(project, card.id, checklist, offered, target, announce) or target != current.get(harness):
+                ticked[harness] = target
     with project_lock(project.paths):
         state = boardsettings.load(project)
         if key in PHASES:  # agents T§3.5: a checklist of a removed harness stays until its holders finish
@@ -177,24 +186,33 @@ def _items(checklist: Checklist) -> dict[str, list[CheckItem]]:
     return by_name
 
 
-def _tick(project: Project, card_id: str, checklist: Checklist, offered: tuple[str, ...], target: Optional[str]) -> None:
+def _tick(project: Project, card_id: str, checklist: Checklist, offered: tuple[str, ...], target: Optional[str],
+          announce: Callable[[], None] = lambda: None) -> bool:
     """Tick ``target`` (created when missing) and untick every other item of the checklist; ``None`` unticks all.
-    The checklist is read again first, so items added by ``_sync_checklist`` are seen."""
+    The checklist is read again first, so items added by ``_sync_checklist`` are seen. ``announce`` runs once before
+    the first write; returns whether anything was written."""
     card = project.board.card(card_id, LIVE)
     fresh = next((c for c in card.checklists if c.id == checklist.id), checklist) if card else checklist
     by_name = _items(fresh)
+    writes: list[Callable[[], object]] = []
     if target is not None:
         matches = by_name.get(target)
         if matches:
             if matches[0].state != "complete":
-                project.trello.set_check_item(card_id, matches[0].id, True)
+                writes.append(lambda: project.trello.set_check_item(card_id, matches[0].id, True))
         else:
             position = (offered.index(target) + 1) * POS_STEP if target in offered else None
-            project.trello.create_check_item(checklist.id, target, True, position, card_id=card_id)
+            writes.append(lambda: project.trello.create_check_item(checklist.id, target, True, position,
+                                                                   card_id=card_id))
     for name, items in by_name.items():
         for index, item in enumerate(items):
             if item.state == "complete" and (name != target or index > 0):
-                project.trello.set_check_item(card_id, item.id, False)
+                writes.append(functools.partial(project.trello.set_check_item, card_id, item.id, False))
+    if writes:
+        announce()
+    for write in writes:
+        write()
+    return bool(writes)
 
 
 def _sync_checklist(project: Project, card_id: str, checklist: Checklist, offered: tuple[str, ...],

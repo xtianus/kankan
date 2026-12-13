@@ -26,7 +26,7 @@ Feed the expanded `Wanted` into the existing `agents_up.merged` flow. Use `None`
 
 Save the existing `agents.phases`, `agents.teamreview` and `agents.order` schema. Maxima materialized at parse time are stored as explicit integers. Keep the historical fallback of 1 in `dispatcher.maxima` and the status renderer in `diag.py` for old saved entries with no maximum. In `up_command`, omit the maximum only when its saved value equals the new parse default. Render both a saved 1 and the legacy fallback 1 as an explicit `:1` so that replay preserves capacity.
 
-Call `settings_setup.apply_seeds` with the effective named phase keys and the validated Team Review list. The existing settings construction code applies inherited seeds, clears or replaces teammates, and handles removed phase harnesses. Reuse its settings lock, feedback, and board calls. Dispatch, stop/start and autostart continue to consume the saved expanded configuration through the existing startup flow.
+Call `settings_setup.apply_seeds` with the effective named phase keys and the validated Team Review list. The existing settings construction code applies inherited seeds, clears or replaces teammates, and handles removed phase harnesses. For the keys this `up` supplies, the construction compares the supplied values with the checklists' actual ticks rather than with the value in force, which falls back to the newly saved seed on a card not judged yet; keys it omits keep the settling rule. Reuse its settings lock, feedback, and board calls. Dispatch, stop/start and autostart continue to consume the saved expanded configuration through the existing startup flow.
 
 ## 4. Changes to the v0.2 technical specification
 

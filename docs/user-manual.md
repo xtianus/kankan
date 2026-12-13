@@ -157,7 +157,7 @@ kankan up analysis=claude-opus55-high:2 impl=claude-opus55-medium:3,codex-gpt61s
     review=codex-gpt61sol-high:2 integration=claude-sonnet46-medium teamreview=codex-gpt61sol-high,claude-opus55-max
 ```
 
-Later, a shared list replaces all four phases and the teammates (apart from what you override), while named phases alone replace only those phases and keep the saved teammates. An empty `teamreview=` clears every teammate. `kankan up` without arguments, `kankan start` and autostart reuse the saved configuration with its maxima: entries saved before the default became 5 keep their maximum of 1. A `Normalization` list has no agents, so `normalization=` is refused.
+Later, a shared list replaces all four phases and the teammates (apart from what you override), while named phases alone replace only those phases and keep the saved teammates. An empty `teamreview=` clears every teammate. `kankan up` without arguments, `kankan start` and autostart reuse the saved configuration with its maxima. A type you supply without a maximum gets 5; every maximum already saved is reused as it is, and an entry saved by an older kankan without a maximum keeps 1. A `Normalization` list has no agents, so `normalization=` is refused.
 
 Use combinations offered by your installed harness adapters. The dispatcher watches the board and starts instances as needed. It keeps at most one working instance per type in each phase, plus instances waiting for you within the configured maximum. Other eligible cards can proceed while a card waits for a busy type.
 

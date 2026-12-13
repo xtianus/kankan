@@ -23,6 +23,7 @@ Run `.venv/bin/mypy` and the focused pytest files `tests/test_up.py`, `tests/tes
 - `kankan/agents_up.py`
 - `kankan/cli.py`
 - `kankan/messages.py`
+- `kankan/settings_setup.py`
 - `kankan/VERSION`
 - `tests/test_up.py`
 - `tests/test_cli_entry.py`
