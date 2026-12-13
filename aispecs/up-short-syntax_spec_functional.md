@@ -1,41 +1,33 @@
 # Short syntax for `kankan up` — functional specification (not implemented)
 
-## 1. Command
+## 1. Shared defaults and overrides
 
-```text
-kankan up [--json] [<type>[:<max>][,<type>[:<max>]…] …] [<phase>=<type>[:<max>][,<type>[:<max>]…] …] [teamreview=[<type>[,<type>]…]]
-```
+With `kankan up`, the user can supply a shared list of agent types. Types within an argument are separated by commas. The user can also spread the list across several arguments, with each argument containing one or more complete entries. Each type may carry a positive integer instance maximum, which defaults to 1. The shared list allows one type per harness.
 
-An argument without `=` contributes to a shared list of agent types. The user can separate types with commas, spaces, or both. The command keeps their order. A maximum is a positive integer and defaults to 1. A list can contain one type per harness.
+Analysis, Implementation, Review and Integration each inherit the shared list and its maxima. A named phase override supplies that phase's entire list, including its maxima. The names “impl” and “implementation” both identify the Implementation phase. Normalization has no agent list. The order of types in each resulting phase list breaks dispatch ties under [Agents §6](v0.2/workflowagents_spec_functional.md#6-capacity-and-dispatch).
 
-Each of the four agent phases (`analysis`, `impl` or `implementation`, `review`, and `integration`) gets the shared list unless the user supplies a list for that phase. A phase assignment replaces the whole list for that phase, including its maxima. `Normalization` has no agent list.
+Team Review inherits the agent types in shared-list order. Its list contains agent types alone. The user can supply a separate Team Review list, including an empty one to clear the teammate selection. Phase and Team Review overrides take precedence wherever they appear in the command.
 
-Team review gets the types from the shared list in the same order. Instance maxima apply only to the four phases. An explicit `teamreview=` assignment replaces the inherited team review list, accepts types without maxima, and can be empty to clear the team review selection. The position of an assignment relative to the shared list does not change which list wins.
+## 2. Saved configuration, setting cards and feedback
 
-```sh
-kankan up claude-opus55-medium,codex-gpt62sol-medium integration=claude-opus55-low
-```
+Supplying a shared list updates all four saved phase lists and the saved Team Review list, with any overrides applied. Without a shared list, explicit assignments update the entries they name and omitted entries retain their saved values. A first run requires a list for each agent phase. If the first run supplies no Team Review list through either form, the Team Review Agents card starts with no teammates selected. Running `kankan up` without configuration arguments, running `kankan start` or using autostart reuses the saved configuration.
 
-This configures Analysis, Implementation, Review and Team Review with `claude-opus55-medium` and `codex-gpt62sol-medium`. Integration gets `claude-opus55-low` alone. Each phase maximum is 1.
+Inherited and explicit phase lists follow the same setting-card seeding and harness removal rules as a phase assignment in [Agents §§4.4 and 7.1](v0.2/workflowagents_spec_functional.md#44-seeds-and-kankan-up). Whenever the command supplies a Team Review list, it selects those teammates on the Team Review Agents card and clears all other selections. Omitting Team Review when there is no shared list preserves existing teammate selections. Instances start on demand.
 
-## 2. Saved configuration and feedback
+Invalid input is refused before the agent configuration or setting cards change and before instances start. An empty shared-list entry, including a comma at the start or end of an argument, is a usage error. So are an empty phase list, a duplicate phase or Team Review assignment, and any assignment key outside the four agent phases and Team Review. The command identifies the invalid argument, assignment key or conflicting harness. Old seat assignments retain their existing migration hints. Existing agent type and maximum validation applies.
 
-Supplying the shared list updates all four phases and team review according to §1, even if they already have saved values. The resulting phase lists and teammates are saved and seed the settings cards by the same rules as explicit assignments. `kankan up` without configuration arguments, `kankan start` and autostart use the saved configuration.
-
-Without a shared list, explicit assignments update the entries they name. Omitted entries keep their saved values. A first run still needs a list for each of the four phases. Startup remains demand-driven.
-
-An invalid shared list or assignment is refused before the agent configuration or settings cards change and before any instances start. The command identifies the invalid argument or conflicting harness. Existing type and maximum validation applies. An empty shared-list entry or repeated assignment to the same phase or to `teamreview` is a usage error. `kankan up --help` shows how to supply a shared list, override a phase and clear team review. `--json` uses the existing JSON output format with the same configuration behavior as the text command.
+The command's help shows how to supply a shared list, override a phase and clear Team Review. JSON output uses the existing format and reports the resulting saved phase lists with their maxima and the saved teammate list.
 
 ## 3. Changes to the v0.2 specification
 
-- [Agents §7.1](v0.2/workflowagents_spec_functional.md#71-kankan-up) accepts a shared default list in addition to the phase-by-phase input. With a shared list, a first run can configure all four phases in one argument.
-- [Agents §4.4](v0.2/workflowagents_spec_functional.md#44-seeds-and-kankan-up) applies its existing seeding rules to both inherited and explicitly supplied types.
+- [Agents §7.1](v0.2/workflowagents_spec_functional.md#71-kankan-up) accepts a shared default list alongside the phase-by-phase input. With a shared list, a first run can configure all four phases in one argument.
+- [Agents §4.4](v0.2/workflowagents_spec_functional.md#44-seeds-and-kankan-up) applies its phase seeding rules to inherited and explicit values and gains the Team Review selection rule in §2.
 - [Agents §12](v0.2/workflowagents_spec_functional.md#12-acceptance-tests) gains the acceptance cases below.
 
 ## 4. Acceptance tests
 
-1. On a fresh project, run the example in §1. The five settings cards get the specified seeds and each phase has the specified maxima. A subsequent `kankan up` without configuration arguments reuses the saved phase lists and teammates.
-2. Run `kankan up claude-opus55-medium:2 codex-gpt62sol-medium:3 review=codex-gpt62sol-medium:4 teamreview=claude-opus55-low`. Analysis, Implementation and Integration get both types in input order with maxima 2 and 3. Review has only Codex with maximum 4. Team Review has only Claude at low effort. Moving the overrides before the shared list yields the same lists.
-3. On a configured project, run the example from §1 with `--json` and `teamreview=`. The JSON command succeeds, the new lists replace the old phase lists, and the Team Review card has no teammate selected.
-4. With a saved configuration, run a phase-only assignment. It changes that phase and retains the other phases and team review. On a fresh project the same command reports missing phases.
-5. Supply a shared list containing a duplicate harness, an empty entry, or an invalid maximum. Also try `teamreview` with a maximum, or both `impl=` and `implementation=` assignments. Each invocation reports the error and leaves the existing configuration and settings cards intact.
+1. On a fresh project, supply `claude-opus55-medium` and `codex-gpt62sol-medium` as a comma-separated shared list and supply `claude-opus55-low` as the Integration override. Analysis, Implementation and Review select both shared types with a maximum of 1 each. Integration has only the Claude checklist with `claude-opus55-low` selected and a maximum of 1. Team Review selects both shared types. Running the command again without configuration arguments preserves these selections.
+2. Supply `claude-opus55-medium` with maximum 2 and `codex-gpt62sol-medium` with maximum 3 as separate shared-list arguments. Override Review with the Codex type at maximum 4 and Team Review with `claude-opus55-low` alone. Analysis, Implementation and Integration get both types in input order with maxima 2 and 3. Review has only Codex with maximum 4. Only Claude at low effort is selected for Team Review. Moving the overrides before the shared list yields the same lists.
+3. On a configured project with Team Review selections, use the shared list and Integration override from case 1 with an empty Team Review assignment and JSON output. The JSON reports the four phase lists and maxima from case 1 and an empty teammate list. Every checklist on the Team Review Agents card has no selection.
+4. On a configured project, assign one phase alone. That phase changes and the other phases and Team Review retain their selections. On a fresh project the same input reports the missing phases. Supplying all four phase lists with no shared list and no Team Review assignment succeeds, with Team Review showing no teammate selected.
+5. Try a duplicate harness in the shared list, a shared-list argument with a trailing comma, an invalid maximum, a maximum in a Team Review assignment, both aliases of Implementation in the same command, an empty Review assignment, and a Normalization assignment. Each invocation reports the error and leaves the existing configuration and setting cards intact.
