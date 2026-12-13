@@ -20,7 +20,7 @@ The shell command prints the result of `command -v kankan` on a line of its own 
 - A sentinel line with an empty path, no sentinel line (the startup files called `exit`, or the shell failed), a timeout or a failure to start `bash`: `MANUAL` with the current `DOCTOR_KANKAN_NOT_ON_PATH` detail and `DOCTOR_KANKAN_INSTALL` action.
 - The exit status of the shell is no longer the criterion: the presence of a non-empty path after the sentinel is.
 
-Everything else on stdout, and all of stderr (already captured and never shown), is discarded.
+Everything else on stdout, and all of stderr (already captured and never shown), is discarded. `doctor._run` decodes what it captures with `errors="replace"`, so bytes that are not valid text in the locale's encoding (a banner in another encoding, on either stream) are replaced instead of raising `UnicodeDecodeError` before the sentinel is read.
 
 ### 2.3 No controlling terminal
 
@@ -36,4 +36,5 @@ In `tests/test_doctor.py`:
 
 - A fake `doctor._run` returning a banner followed by the sentinel line and a path: `check_kankan_path` returns `OK` with the path alone as detail, and the call asks for a new session.
 - A fake returning only banner text (no sentinel line), and one returning the sentinel with an empty path: both `MANUAL`.
+- A real-shell test whose `.profile` prints a byte that is not valid UTF-8, on stdout and on stderr: `OK` with the stub's path.
 - One test with the real `bash`: a temporary `HOME` whose `.profile` echoes a banner and prepends a temporary directory holding an executable `kankan` stub to `PATH`; the detail is the stub's path alone. Skipped when `bash` is not available.

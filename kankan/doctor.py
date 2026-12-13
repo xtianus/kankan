@@ -53,8 +53,8 @@ def _version(text: str) -> Optional[tuple[int, int]]:
 def _run(argv: List[str], timeout: float = 10, cwd: Optional[Path] = None,
          new_session: bool = False) -> Optional[subprocess.CompletedProcess[str]]:
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, cwd=cwd,
-                              start_new_session=new_session)
+        return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout,
+                              stdin=subprocess.DEVNULL, cwd=cwd, start_new_session=new_session)
     except (OSError, subprocess.TimeoutExpired):
         return None
 
