@@ -1162,7 +1162,10 @@ class Launcher:
             sequence = config.confirm.get(kind) if config is not None else None
             return bool(sequence) and match(sequence or [], (e for e in self.status_events if e.at <= deadline),
                                             awaiting.sent_at)
-        if timely_match() or (kind == "prompt" and cls.state == "working") or self.activity_since(awaiting.wall_at):
+        by_status = timely_match()
+        if by_status or (kind == "prompt" and cls.state == "working") or self.activity_since(awaiting.wall_at):
+            if by_status and kind == "prompt":
+                self.last_cls = "working"  # agents T§5.7: the turn began, so a ready screen ends it even unseen working
             self.complete_write("confirmed")
         elif clock.monotonic() >= deadline:
             self.close_status_period("timeout")
