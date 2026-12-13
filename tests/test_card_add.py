@@ -6,6 +6,7 @@ import json
 import pytest
 
 from kankan import boardsettings, cli, dispatcher, normalize
+from kankan.boardreader import BoardReader
 from kankan.config import registry_block, save_config, write_registry_block
 from kankan.refstore import INTEGRATION_PREFIX
 from tests.helpers import bind_project
@@ -192,6 +193,66 @@ def test_unconfirmed_answers_are_uncertain(project, fake, monkeypatch, answer):
     monkeypatch.setattr(fake, "route", route)
     code, envelope = run(project.cfg.lists["impl"], "Task", "d")
     assert envelope["status"] == "needs_reconciliation", envelope
+
+
+@pytest.mark.parametrize("field", ["id", "shortLink", "url"])
+def test_blank_answer_fields_are_uncertain(project, fake, monkeypatch, field):
+    """T§3: a whitespace-only id, shortLink or url does not confirm the card."""
+    original = fake.route
+
+    def route(method, path, p):
+        status, payload = original(method, path, p)
+        if method == "POST" and path == "/1/cards" and isinstance(payload, dict):
+            return status, {**payload, field: "  "}
+        return status, payload
+    monkeypatch.setattr(fake, "route", route)
+    code, envelope = run(project.cfg.lists["impl"], "Task", "d")
+    assert envelope["status"] == "needs_reconciliation" and code == 30, envelope
+    assert len(creates(fake)) == 1
+
+
+def _echo_token(fake, monkeypatch, before):
+    """The board refuses the create with a body echoing the token after ``before`` characters."""
+    original = fake.route
+
+    def route(method, path, p):
+        if method == "POST" and path == "/1/cards":
+            return 400, "x" * before + fake.token + " y"
+        return original(method, path, p)
+    monkeypatch.setattr(fake, "route", route)
+
+
+@pytest.mark.parametrize("before", [100, 150, 190])
+def test_rejection_reason_never_shows_part_of_a_credential(project, fake, monkeypatch, before):
+    """T§3: the reason is redacted before it is shortened, so a token cut by a length limit leaves no fragment."""
+    _echo_token(fake, monkeypatch, before)
+    code, envelope = run(project.cfg.lists["impl"], "Task", "d")
+    assert envelope["status"] == "trello_error", envelope
+    assert "faketoken" not in json.dumps(envelope)
+
+
+def test_error_body_is_redacted_before_it_is_shortened(project, fake, monkeypatch):
+    """The client keeps 200 characters of an error body: a token crossing that limit leaves no fragment."""
+    _echo_token(fake, monkeypatch, 180)
+    status, text = project.trello._request("POST", "/1/cards", body={"idList": "x"}, retry=False)
+    assert status == 400 and "faketoken" not in text and text.startswith("x" * 180)
+
+
+@pytest.mark.parametrize("fault", [None, "late_success"])
+def test_a_failing_cache_mark_leaves_the_creation_uncertain(project, fake, monkeypatch, fault):
+    """T§3: when marking the local board cache fails after a confirmed or a lost create, the card may exist:
+    needs_reconciliation with the destination and the title, never internal_error."""
+    def broken(self, effect):
+        raise OSError("disk full")
+    monkeypatch.setattr(BoardReader, "on_write", broken)
+    impl = project.cfg.lists["impl"]
+    if fault:
+        fake.inject("POST", "^/1/cards$", fault)
+    code, envelope = run(impl, "Task", "d")
+    assert envelope["status"] == "needs_reconciliation" and code == 30, envelope
+    assert envelope["data"]["list"] == impl and envelope["data"]["title"] == "Task"
+    assert len(creates(fake)) == 1
+    assert len([c for c in fake.state["cards"].values() if c["name"] == "Task"]) == 1
 
 
 def test_truncated_rejection_stays_definite(project, fake):

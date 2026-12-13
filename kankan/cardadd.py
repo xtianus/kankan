@@ -83,6 +83,10 @@ def check_title(project: Project, title: str, lst: TList) -> None:
                           {"title": title, "list": lst.id})
 
 
+def _uncertain(reason: str, where: dict[str, str]) -> KankanError:
+    return KankanError(Status.NEEDS_RECONCILIATION, messages.CARD_UNCERTAIN.format(reason=reason, **where), where)
+
+
 def add(project: Project, wanted_list: str, title: str, description: str, pos: Position) -> dict[str, Any]:
     """Check the binding and the destination on one live read, then create the card in a single attempt. A lost or
     unreadable answer is ``needs_reconciliation``: the card may exist, and nothing is retried (card creation T§3)."""
@@ -96,15 +100,13 @@ def add(project: Project, wanted_list: str, title: str, description: str, pos: P
     try:
         card = trello.create_card(lst.id, title, desc=description, pos=pos)
     except KankanError as err:
-        reason = trello.redact(err.message)
-        if err.status == Status.NETWORK_ERROR or (err.data or {}).get(MALFORMED_RESPONSE):
-            raise KankanError(Status.NEEDS_RECONCILIATION, messages.CARD_UNCERTAIN.format(reason=reason, **where),
-                              where) from err
-        if err.status == Status.TRELLO_ERROR:
-            raise KankanError(Status.TRELLO_ERROR, messages.CARD_REJECTED.format(reason=reason, **where),
+        if err.status == Status.TRELLO_ERROR and not (err.data or {}).get(MALFORMED_RESPONSE):
+            raise KankanError(Status.TRELLO_ERROR,
+                              messages.CARD_REJECTED.format(reason=trello.redact(err.message), **where),
                               {**(err.data or {}), **where}) from err
-        raise
-    if not (card.id and card.short and card.url):
-        raise KankanError(Status.NEEDS_RECONCILIATION,
-                          messages.CARD_UNCERTAIN.format(reason=messages.CARD_ANSWER_INCOMPLETE, **where), where)
+        raise _uncertain(trello.redact(err.message), where) from err
+    except Exception as err:  # the local board cache mark failed after the request: the card may exist
+        raise _uncertain(trello.redact(str(err) or type(err).__name__), where) from err
+    if not all(value.strip() for value in (card.id, card.short, card.url)):
+        raise _uncertain(messages.CARD_ANSWER_INCOMPLETE, where)
     return {"card": card.id, "short": card.short, "url": card.url, "list": lst.id, "list_name": lst.name}

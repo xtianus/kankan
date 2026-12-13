@@ -501,8 +501,9 @@ class TrelloClient:
                 raise _Transient("rate limited (429)", float(retry) if retry and retry.isdigit() else None)
             if err.code >= 500:
                 raise _Transient(f"server error {err.code}")
-            try:  # the error body is only a reason: a truncated one keeps the definite status
-                text = err.read().decode("utf-8", "replace")[:200]
+            try:  # the error body is only a reason: a truncated one keeps the definite status; redacted before it
+                # is shortened, so a cut credential leaves no fragment
+                text = self.redact(err.read().decode("utf-8", "replace"))[:200]
             except (OSError, http.client.HTTPException):
                 text = ""
             return Response(err.code, text)
