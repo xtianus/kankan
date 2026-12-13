@@ -13,6 +13,7 @@ from kankan import analysis, boardsettings, checklists, clock, instances, instan
 from kankan.adapters import Classification
 from kankan.agentstatus import Event
 from kankan.cards import Record
+from kankan.launcher import AwaitingWrite
 from kankan.config import save_config
 from tests.helpers import bind_project
 from tests.launcher_fakes import make_launcher, release, run_steps
@@ -446,14 +447,26 @@ def test_codex_ready_event_while_waiting_records_the_event_time(project, fake, l
     assert name_of(fake, card["id"]) == WARM + "Task"
 
 
-@pytest.mark.parametrize("event_seen", [True, False])
+class ClosingStatusChannel(FakeStatusChannel):
+    """Events held back until the period's closing drain (``stop``)."""
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.on_stop = []
+
+    def stop(self):
+        self.queued.extend(self.on_stop)
+        self.on_stop = []
+
+
+@pytest.mark.parametrize("event_seen", [True, "on_close", False])
 def test_codex_short_turn_confirmed_by_status_records_its_end(project, fake, launchers, wall_time, event_seen):
     """A prompt confirmed by a `busy` event in a poll that shows the ready screen (the turn was too short for a
     working screen): the delivery check closes the listener, and the turn end is the `ready` event's earlier time when
-    the period read one, else the time of the next poll's ready screen (the confirming poll's screen was captured
-    before the status was read)."""
+    the period read one, also in its closing drain, else the time of the next poll's ready screen (the confirming
+    poll's screen was captured before the status was read)."""
     launcher = launchers("impl-codex-1", harness="codex", agent_type=CODEX)
-    channel = launcher.status_channel = FakeStatusChannel(launcher.adapter.status)
+    channel = launcher.status_channel = ClosingStatusChannel(launcher.adapter.status)
     card = fake.add_card(project.cfg.lists["impl"], "Task")
     record = Record(card=card["id"], short=card["shortLink"], stage="impl", holder=launcher.instance,
                     holder_type=CODEX, assignment=card["id"][-16:].rjust(16, "0"), held="assigned")
@@ -463,8 +476,8 @@ def test_codex_short_turn_confirmed_by_status_records_its_end(project, fake, lau
         if text.startswith("Run the current kankan task"):
             now = clock.monotonic()
             channel.queued.append(Event("busy", "working", now + 0.1))
-            if event_seen:
-                channel.queued.append(Event("ready", "idle", now + 0.2))
+            (channel.on_stop if event_seen == "on_close" else channel.queued if event_seen else []).append(
+                Event("ready", "idle", now + 0.2))
     launcher.tmux.on_paste = react
     launcher.fresh_agent = True
     for _ in range(8):
@@ -498,6 +511,28 @@ class SwitchingStatusChannel(FakeStatusChannel):
         if any(event.status == "busy" for event in events):
             self.tmux.show("working")
         return events
+
+
+def test_codex_question_turn_ended_by_ready_event_in_the_confirming_poll(project, fake, launchers, wall_time):
+    """Team review: `busy` and `ready` read together while confirming a question card's prompt end the turn, so its
+    journal and commit check runs in that poll although the screen it captured is stale."""
+    launcher, card = codex_working(project, fake, launchers)
+    checks = []
+    launcher.question_turn_ended = lambda: checks.append(launcher.load().turn_ended_at)
+    launcher.task = dict(launcher.task, kind="question")
+    launcher.last_cls = "ready"
+    assert launcher.open_status_period("confirmation", 25)
+    now = clock.monotonic()
+    launcher.awaiting = AwaitingWrite("prompt", now - 1, time.time() - 1)
+    launcher.delivery = {"kind": "prompt", "attempt": 1, "n": 0, "failed": False, "label_set": False}
+    launcher.status_channel.queued += [Event("busy", "working", now - 0.75), Event("ready", "idle", now - 0.5)]
+    launcher.turn_recorded = launcher.screen_stale = False
+    launcher.check_delivery(Classification("ready"))
+    launcher.track_turn(Classification("ready"))
+    assert len(checks) == 1 and checks[0] is not None and launcher.last_cls == "ready"
+    launcher.turn_recorded = launcher.screen_stale = False
+    launcher.track_turn(Classification("ready"))
+    assert len(checks) == 1  # the next ready screen starts no second check
 
 
 def test_codex_ready_capture_before_busy_ends_no_turn(project, fake, launchers, wall_time):

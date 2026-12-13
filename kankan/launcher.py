@@ -1166,13 +1166,13 @@ class Launcher:
                                             awaiting.sent_at)
         by_status = timely_match()
         if by_status or (kind == "prompt" and cls.state == "working") or self.activity_since(awaiting.wall_at):
+            self.complete_write("confirmed")  # its closing drain may read the turn's ready event
             if by_status and kind == "prompt":
                 # agents T§5.7: the turn began, so the next ready screen ends it even unseen working, unless a ready
                 # event already did; this step's screen was captured before the status and ends nothing
                 self.screen_stale = True
                 if not self.turn_recorded:
                     self.last_cls = "working"
-            self.complete_write("confirmed")
         elif clock.monotonic() >= deadline:
             self.close_status_period("timeout")
             self.awaiting = None
@@ -1595,7 +1595,10 @@ class Launcher:
     def track_turn(self, cls: Classification) -> None:
         """The end of the agent's turn (working, then ready) for the estimated cache expiry (agents T§5.7), and on a
         question card for its journal and commit check (workflow T§11.5)."""
-        if self.screen_stale:
+        if self.screen_stale:  # a ready event of the confirming poll ended the turn: the question check is due
+            if self.turn_recorded and self.task is not None and self.task.get("kind") == "question" \
+                    and self.lease is not None:
+                self.question_turn_ended()
             return
         if cls.state == "ready" and self.last_cls == "working" and self.task is not None \
                 and self.task.get("kind") == "question" and self.lease is not None:
