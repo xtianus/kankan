@@ -40,3 +40,39 @@ def test_up_announces_before_board_check_and_keeps_stdout_json(git_repo, fake_tr
     assert result["ok"] and result["status"] == "success"
     assert set(result["data"]) == {"agents", "dispatcher_started", "started", "not_started", "given_up_cleared", "settings"}
     assert all(": created with " in line for line in result["data"]["settings"])
+
+
+def test_up_help_shows_the_short_form(capsys):
+    """up-short-syntax F§2: the help shows a shared list, a phase override, the default maximum and how to clear the
+    teammates."""
+    with pytest.raises(SystemExit):
+        cli.main(["up", "--help"])
+    out = capsys.readouterr().out
+    assert "kankan up [<type>[:<max>][,...] ...] [<phase>=<type>[:<max>][,...] ...] [teamreview=[<type>,...]]" in out
+    assert "an empty teamreview= clears them" in out and "without a maximum gets 5" in out
+    assert "kankan up claude-opus55-medium,codex-gpt61sol-high:2 integration=claude-sonnet5-medium" in out
+
+
+def test_up_json_reports_the_expanded_short_form(git_repo, fake_trello, monkeypatch, capsys):
+    """up-short-syntax F§2: JSON reports the saved phase lists with their maxima and the saved teammates."""
+    bind_project(git_repo, fake_trello, monkeypatch)
+    monkeypatch.chdir(git_repo)
+    monkeypatch.setattr(agents_up, "start_dispatcher", lambda *args, **kwargs: True)
+    monkeypatch.setattr(agents_up, "wait_started", lambda *args, **kwargs: ([], []))
+    shared = ["claude-opus55-medium", "codex-gpt61sol-high:2"]
+    assert cli.main(["up", "--json", ",".join(shared), "integration=claude-opus55-low"]) == 0
+    agents = json.loads(capsys.readouterr().out)["data"]["agents"]
+    both = [{"type": "claude-opus55-medium", "max": 5}, {"type": "codex-gpt61sol-high", "max": 2}]
+    assert agents["phases"] == {"analysis": both, "impl": both, "review": both,
+                                "integration": [{"type": "claude-opus55-low", "max": 5}]}
+    assert agents["teamreview"] == ["claude-opus55-medium", "codex-gpt61sol-high"]
+
+
+def test_up_json_unrepresentable_maximum_is_a_usage_error(git_repo, fake_trello, monkeypatch, capsys):
+    """up-short-syntax T§2: a maximum beyond the interpreter's integer conversion limit is a usage error naming it."""
+    bind_project(git_repo, fake_trello, monkeypatch)
+    monkeypatch.chdir(git_repo)
+    entry = "claude-opus55-medium:" + "9" * 4301
+    assert cli.main(["up", "--json", entry]) == 41
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "usage_error" and entry in result["message"]

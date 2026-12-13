@@ -38,7 +38,7 @@ def initialize(repo, fake, monkeypatch, tmux, scenarios, scripts):
 
 
 def start(repo):
-    return command(repo, "up", *(f"{phase}=claude-opus55-medium" for phase in ("analysis", "impl", "review", "integration")))
+    return command(repo, "up", *(f"{phase}=claude-opus55-medium:1" for phase in ("analysis", "impl", "review", "integration")))
 
 
 def diagnostics(project, scenarios):

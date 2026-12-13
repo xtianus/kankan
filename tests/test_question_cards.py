@@ -444,6 +444,7 @@ def test_new_input_while_waiting_starts_the_next_turn(lproject, fake, launcher, 
     run_steps(launcher, 6)
     assert agent.ok("task")["turn"] == first_turn
     answered_and_waiting(launcher, agent)
+    assert launcher.load().turn_ended_at is not None  # agents T§5.7: the answered turn's end is recorded
     run_steps(launcher, 6)
     assert launcher.tmux.pastes[-1] == messages.QA_TURN_PROMPT and launcher.state == "working"
     data = agent.ok("task")
