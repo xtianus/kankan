@@ -129,6 +129,7 @@ class Launcher:
         self.ready_since: Optional[float] = None
         self.last_cls = "unknown"
         self.turn_recorded = False  # the status path recorded a turn end in this step (it prevails over the screen)
+        self.screen_stale = False  # this step's screen predates a turn start confirmed by status: it ends no turn
         self.inactivity_reported = False
         self.waiting_saw_ready = False
         self.closing_since = 0.0
@@ -725,6 +726,7 @@ class Launcher:
         if self.exit_now:
             return True
         self.turn_recorded = False
+        self.screen_stale = False
         if self.lease_revoked():
             return True
         cls = self.screen() if self.agent is not None or self.state != "starting" else Classification("unknown")
@@ -1165,7 +1167,11 @@ class Launcher:
         by_status = timely_match()
         if by_status or (kind == "prompt" and cls.state == "working") or self.activity_since(awaiting.wall_at):
             if by_status and kind == "prompt":
-                self.last_cls = "working"  # agents T§5.7: the turn began, so a ready screen ends it even unseen working
+                # agents T§5.7: the turn began, so the next ready screen ends it even unseen working, unless a ready
+                # event already did; this step's screen was captured before the status and ends nothing
+                self.screen_stale = True
+                if not self.turn_recorded:
+                    self.last_cls = "working"
             self.complete_write("confirmed")
         elif clock.monotonic() >= deadline:
             self.close_status_period("timeout")
@@ -1589,6 +1595,8 @@ class Launcher:
     def track_turn(self, cls: Classification) -> None:
         """The end of the agent's turn (working, then ready) for the estimated cache expiry (agents T§5.7), and on a
         question card for its journal and commit check (workflow T§11.5)."""
+        if self.screen_stale:
+            return
         if cls.state == "ready" and self.last_cls == "working" and self.task is not None \
                 and self.task.get("kind") == "question" and self.lease is not None:
             self.question_turn_ended()

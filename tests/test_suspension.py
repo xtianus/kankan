@@ -448,9 +448,10 @@ def test_codex_ready_event_while_waiting_records_the_event_time(project, fake, l
 
 @pytest.mark.parametrize("event_seen", [True, False])
 def test_codex_short_turn_confirmed_by_status_records_its_end(project, fake, launchers, wall_time, event_seen):
-    """A prompt confirmed by a `busy` event in the poll that already shows the ready screen (the turn was too short
-    for a working screen): the delivery check closes the listener, and the turn end is the `ready` event's earlier
-    time when the period read one, else the poll's time from the screen."""
+    """A prompt confirmed by a `busy` event in a poll that shows the ready screen (the turn was too short for a
+    working screen): the delivery check closes the listener, and the turn end is the `ready` event's earlier time when
+    the period read one, else the time of the next poll's ready screen (the confirming poll's screen was captured
+    before the status was read)."""
     launcher = launchers("impl-codex-1", harness="codex", agent_type=CODEX)
     channel = launcher.status_channel = FakeStatusChannel(launcher.adapter.status)
     card = fake.add_card(project.cfg.lists["impl"], "Task")
@@ -472,12 +473,62 @@ def test_codex_short_turn_confirmed_by_status_records_its_end(project, fake, lau
         if launcher.awaiting is None and launcher.state == "working":
             break
     assert channel.periods == ["confirmation"] and not launcher.status_listening
-    ended = launcher.load().turn_ended_at
-    assert ended is not None
     if event_seen:
-        assert ended < before  # the event's time, before the confirming poll
+        ended = launcher.load().turn_ended_at
+        assert ended is not None and ended < before  # the event's time, before the confirming poll
+        run_steps(launcher, 1)
+        assert launcher.load().turn_ended_at == ended  # the next ready screen does not move it
     else:
-        assert ended >= before
+        assert launcher.load().turn_ended_at is None
+        before = time.time()
+        run_steps(launcher, 1)
+        ended = launcher.load().turn_ended_at
+        assert ended is not None and ended >= before
+
+
+class SwitchingStatusChannel(FakeStatusChannel):
+    """Reading a queued `busy` event switches the pane to working: the agent started after the poll's capture."""
+
+    def __init__(self, config, tmux):
+        super().__init__(config)
+        self.tmux = tmux
+
+    def events(self):
+        events = super().events()
+        if any(event.status == "busy" for event in events):
+            self.tmux.show("working")
+        return events
+
+
+def test_codex_ready_capture_before_busy_ends_no_turn(project, fake, launchers, wall_time):
+    """Review 1: a poll captures the ready screen, then its delivery check reads `busy` while the agent starts
+    working. That capture ends no turn: after a mid-turn `waiting` the card stays cold until the pane is ready."""
+    launcher = launchers("impl-codex-1", harness="codex", agent_type=CODEX)
+    channel = launcher.status_channel = SwitchingStatusChannel(launcher.adapter.status, launcher.tmux)
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", holder=launcher.instance,
+                    holder_type=CODEX, assignment=card["id"][-16:].rjust(16, "0"), held="assigned")
+    project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
+
+    def react(text):  # the pane stays ready until the delivery check reads `busy`
+        if text.startswith("Run the current kankan task"):
+            channel.queued.append(Event("busy", "working", clock.monotonic() + 0.1))
+    launcher.tmux.on_paste = react
+    launcher.fresh_agent = True
+    for _ in range(8):
+        run_steps(launcher, 1)
+        if launcher.awaiting is None and launcher.state == "working":
+            break
+    assert channel.periods == ["confirmation"] and not launcher.status_listening
+    assert launcher.load().turn_ended_at is None
+    instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "waiting")
+    run_steps(launcher, 2)
+    assert launcher.state == "waiting_human" and launcher.load().turn_ended_at is None
+    assert name_of(fake, card["id"]) == COLD + "Task"
+    launcher.tmux.show("ready")
+    run_steps(launcher, 1)
+    assert launcher.load().turn_ended_at is not None
+    assert name_of(fake, card["id"]) == WARM + "Task"
 
 
 def test_claude_exact_expiry_prevails_over_the_estimate(project, fake, launchers, wall_time):
