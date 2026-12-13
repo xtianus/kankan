@@ -8,7 +8,8 @@ builds in ``construction`` so that the judgement does not evaluate a half-built 
 from __future__ import annotations
 
 import dataclasses
-from typing import TYPE_CHECKING, Any, Callable, Collection, Mapping, Optional
+import functools
+from typing import TYPE_CHECKING, Any, Callable, Collection, ContextManager, Mapping, Optional
 
 from kankan.boardreader import LIVE
 from kankan.config import file_lock, project_lock
@@ -27,6 +28,12 @@ POS_STEP = 1024
 
 def _quiet(_text: str) -> None:
     pass
+
+
+def construction_lock(project: Project) -> ContextManager[None]:
+    """``settings-construction.lock``, reentrant within one process: ``kankan up`` holds it from the save of its
+    configuration to the end of the construction, so that an overlapping ``up`` cannot save between the two."""
+    return file_lock(project.paths.kankan_dir / "settings-construction.lock", what="settings construction lock")
 
 
 def ensure(project: Project, *, say: Callable[[str], None] = _quiet) -> list[str]:
@@ -48,18 +55,19 @@ def missing_titles(project: Project) -> list[str]:
 
 
 def apply_seeds(project: Project, agents_cfg: Mapping[str, Any], teamreview: Optional[list[AgentType]], *,
-                named: Collection[str] = (), say: Callable[[str], None] = _quiet) -> list[str]:
+                named: Collection[str] = (), say: Callable[[str], None] = _quiet,
+                progress: Callable[[str], None] = _quiet) -> list[str]:
     """``kankan up`` (agents T§3.4): ``agents_cfg`` is the configuration ``up`` saved in ``config.json`` (``project.cfg``
     is brought in step with it); a missing card is created with the seeds ticked and the checklist of a newly
     configured harness with its seed. For the phases in ``named`` (those this ``up`` names), a seed other than the
     value in force is ticked and the other items of its checklist unticked. ``teamreview`` None keeps the teammates
     of `Team Review Agents`; a list ticks them, and ``[]`` clears them. Returns the reports printed with ``say``."""
     project.cfg.agents = dict(agents_cfg)
-    return _construct(project, named, teamreview, say)
+    return _construct(project, named, teamreview, say, progress)
 
 
 def _construct(project: Project, named: Collection[str], teamreview: Optional[list[AgentType]],
-               say: Callable[[str], None]) -> list[str]:
+               say: Callable[[str], None], progress: Callable[[str], None] = _quiet) -> list[str]:
     reports: list[str] = []
 
     def report(text: str) -> None:
@@ -67,7 +75,7 @@ def _construct(project: Project, named: Collection[str], teamreview: Optional[li
         say(text)
 
     list_id = boardsettings.kankan_list(project)
-    with file_lock(project.paths.kankan_dir / "settings-construction.lock", what="settings construction lock"):
+    with construction_lock(project):
         read = project.board.settings_cards(list_id, LIVE)
         if not read.list_available:
             raise KankanError(Status.CONFIG_ERROR, messages.SETTINGS_LIST_UNAVAILABLE)
@@ -84,12 +92,15 @@ def _construct(project: Project, named: Collection[str], teamreview: Optional[li
                 continue  # invalid user choices are not repaired by guessing
             current = boardconfig.in_force(state, spec)
             wanted = dict(current)
-            if key in named:
+            supplied = key in named
+            if supplied:
                 wanted.update({harness: seed for harness, seed in spec.seeds.items() if seed})
             if key == TEAMREVIEW and teamreview is not None:
                 chosen = {agent_type.harness: agent_type.name for agent_type in teamreview}
                 wanted = {harness: chosen.get(harness) for harness in spec.harnesses}
-            _build(project, list_id, spec, cards[0] if cards else None, current, wanted, report)
+                supplied = True
+            _build(project, list_id, spec, cards[0] if cards else None, current, wanted, report, progress,
+                   supplied=supplied)
         read = project.board.settings_cards(list_id, LIVE)
         boardsettings.apply_read(project, read)
         boardsettings.ensure_list_members(project, read)
@@ -98,7 +109,11 @@ def _construct(project: Project, named: Collection[str], teamreview: Optional[li
 
 
 def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Card], current: Mapping[str, Optional[str]],
-           wanted: Mapping[str, Optional[str]], report: Callable[[str], None]) -> None:
+           wanted: Mapping[str, Optional[str]], report: Callable[[str], None], progress: Callable[[str], None], *,
+           supplied: bool = False) -> None:
+    """Create or update the card of ``spec``. When ``supplied`` (this ``up`` names its values), the checklists are
+    brought to ``wanted`` from their actual ticks, also on a card not judged yet whose value in force is the seed
+    just saved; otherwise only a ``wanted`` value other than the value in force is ticked."""
     key = spec.key
     known = set(adapter_types(project.main_checkout))
     with project_lock(project.paths):
@@ -106,10 +121,14 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
         creating = existing is None or bool(state.construction.get(key, {}).get("creating"))
         state.construction[key] = {"card_id": existing.id if existing else None, "creating": creating}
         boardsettings._save(project, state)
-    card = existing or project.trello._write_once(
-        lambda: project.trello.create_card(list_id, spec.title, _help(key), pos="bottom"),
-        lambda: next((c for c in project.board.settings_cards(list_id, LIVE).cards
-                      if c.name == spec.title and not c.closed), None))
+    if existing is None:
+        progress(messages.SETTINGS_PROGRESS_CREATING.format(title=spec.title))
+        card = project.trello._write_once(
+            lambda: project.trello.create_card(list_id, spec.title, _help(key), pos="bottom"),
+            lambda: next((c for c in project.board.settings_cards(list_id, LIVE).cards
+                          if c.name == spec.title and not c.closed), None))
+    else:
+        card = existing
     with project_lock(project.paths):
         state = boardsettings.load(project)
         state.construction[key] = {"card_id": card.id, "creating": creating}
@@ -120,13 +139,21 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
         if len(checklists) > 1:
             continue
         new = creating or not checklists
+        if existing is not None and not checklists:
+            progress(messages.SETTINGS_PROGRESS_CHECKLIST.format(harness=harness, title=spec.title))
         checklist = checklists[0] if checklists else project.trello.create_checklist(card.id, harness)
+        target = wanted.get(harness)
         for text in _sync_checklist(project, card.id, checklist, offered, current.get(harness), spec.seeds.get(harness),
-                                    wanted.get(harness), creating=new):
+                                    target, creating=new):
             report(text)
-        if not new and wanted.get(harness) != current.get(harness):
-            _tick(project, card.id, checklist, offered, wanted.get(harness))
-            ticked[harness] = wanted.get(harness)
+        if not new and (supplied or target != current.get(harness)):
+            def announce(target: Optional[str] = target, harness: str = harness) -> None:
+                if target is None:
+                    progress(messages.SETTINGS_PROGRESS_UNTICKING.format(harness=harness, title=spec.title))
+                else:
+                    progress(messages.SETTINGS_PROGRESS_TICKING.format(item=target, title=spec.title))
+            if _tick(project, card.id, checklist, offered, target, announce) or target != current.get(harness):
+                ticked[harness] = target
     with project_lock(project.paths):
         state = boardsettings.load(project)
         if key in PHASES:  # agents T§3.5: a checklist of a removed harness stays until its holders finish
@@ -165,24 +192,33 @@ def _items(checklist: Checklist) -> dict[str, list[CheckItem]]:
     return by_name
 
 
-def _tick(project: Project, card_id: str, checklist: Checklist, offered: tuple[str, ...], target: Optional[str]) -> None:
+def _tick(project: Project, card_id: str, checklist: Checklist, offered: tuple[str, ...], target: Optional[str],
+          announce: Callable[[], None] = lambda: None) -> bool:
     """Tick ``target`` (created when missing) and untick every other item of the checklist; ``None`` unticks all.
-    The checklist is read again first, so items added by ``_sync_checklist`` are seen."""
+    The checklist is read again first, so items added by ``_sync_checklist`` are seen. ``announce`` runs once before
+    the first write; returns whether anything was written."""
     card = project.board.card(card_id, LIVE)
     fresh = next((c for c in card.checklists if c.id == checklist.id), checklist) if card else checklist
     by_name = _items(fresh)
+    writes: list[Callable[[], object]] = []
     if target is not None:
         matches = by_name.get(target)
         if matches:
             if matches[0].state != "complete":
-                project.trello.set_check_item(card_id, matches[0].id, True)
+                writes.append(lambda: project.trello.set_check_item(card_id, matches[0].id, True))
         else:
             position = (offered.index(target) + 1) * POS_STEP if target in offered else None
-            project.trello.create_check_item(checklist.id, target, True, position, card_id=card_id)
+            writes.append(lambda: project.trello.create_check_item(checklist.id, target, True, position,
+                                                                   card_id=card_id))
     for name, items in by_name.items():
         for index, item in enumerate(items):
             if item.state == "complete" and (name != target or index > 0):
-                project.trello.set_check_item(card_id, item.id, False)
+                writes.append(functools.partial(project.trello.set_check_item, card_id, item.id, False))
+    if writes:
+        announce()
+    for write in writes:
+        write()
+    return bool(writes)
 
 
 def _sync_checklist(project: Project, card_id: str, checklist: Checklist, offered: tuple[str, ...],

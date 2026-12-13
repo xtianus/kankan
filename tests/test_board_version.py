@@ -17,6 +17,7 @@ from tests.helpers import bind_project
 
 REFUSED_V1 = "board version 1, this kankan needs 2: run `kankan migrate`"
 REFUSED_V3 = "the board was set up by a newer kankan (board version 3): upgrade kankan"
+UP_START = "kankan up: checking the agent configuration...\n"
 SCREEN = "SCREEN"  # replaced by the path of a saved screen file
 
 # every command the frame knows how to parse
@@ -128,8 +129,9 @@ def argv_with(argv, screen):
 def test_v1_board_refuses_up_with_migrate_step(v1_board, recorder, capsys):
     code, out, err = run(capsys, ["up"])
     assert code == 40 and out == ""  # config_error
-    assert err == f"config_error: {REFUSED_V1}\n"
-    code, out, _ = run(capsys, ["--json", "up", "analysis=claude-opus55-high"])
+    assert err == f"{UP_START}config_error: {REFUSED_V1}\n"
+    code, out, err = run(capsys, ["--json", "up", "analysis=claude-opus55-high"])
+    assert err == UP_START
     envelope = json.loads(out)
     assert code == 40 and envelope["ok"] is False and envelope["status"] == "config_error"
     assert envelope["message"] == REFUSED_V1 and envelope["data"] == {"board_version": 1}
@@ -141,7 +143,7 @@ def test_schema_2_configuration_on_a_version_1_board_refuses_the_same_way(v2_pro
     and 7): a run interrupted between them leaves a board that still counts as version 1, whatever the file says."""
     set_registry(fake_trello, v2_project.cfg.board_id, **{"board-version": None})
     code, _, err = run(capsys, ["up"])
-    assert code == 40 and err == f"config_error: {REFUSED_V1}\n"
+    assert code == 40 and err == f"{UP_START}config_error: {REFUSED_V1}\n"
     set_registry(fake_trello, v2_project.cfg.board_id, **{"board-version": "1"})
     assert run(capsys, ["start"])[2] == f"config_error: {REFUSED_V1}\n"
     assert recorder.calls == []
@@ -150,7 +152,7 @@ def test_schema_2_configuration_on_a_version_1_board_refuses_the_same_way(v2_pro
 def test_v3_board_says_upgrade(v2_project, fake_trello, recorder, capsys):
     set_registry(fake_trello, v2_project.cfg.board_id, **{"board-version": "3"})
     code, _, err = run(capsys, ["up"])
-    assert code == 40 and err == f"config_error: {REFUSED_V3}\n"
+    assert code == 40 and err == f"{UP_START}config_error: {REFUSED_V3}\n"
     _, out, _ = run(capsys, ["--json", "start"])
     assert json.loads(out)["data"] == {"board_version": 3}
     assert recorder.calls == []
@@ -166,10 +168,10 @@ def test_a_malformed_board_version_is_refused(v2_project, fake_trello, recorder,
 def test_a_board_bound_to_another_clone_is_still_refused(v2_project, fake_trello, recorder, capsys):
     set_registry(fake_trello, v2_project.cfg.board_id, **{"registry-id": "f" * 32})
     code, _, err = run(capsys, ["up"])
-    assert code == 40 and err == f"config_error: {messages.REGISTRY_OTHER_CLONE}\n"
+    assert code == 40 and err == f"{UP_START}config_error: {messages.REGISTRY_OTHER_CLONE}\n"
     fake_trello.state["boards"][v2_project.cfg.board_id]["desc"] = "a description without the block"
     code, _, err = run(capsys, ["up"])
-    assert code == 40 and err == f"config_error: {messages.REGISTRY_MISSING}\n"
+    assert code == 40 and err == f"{UP_START}config_error: {messages.REGISTRY_MISSING}\n"
     assert recorder.calls == []
 
 
@@ -187,7 +189,7 @@ def test_an_uninitialized_clone_refuses(git_repo, recorder, monkeypatch, capsys)
 def test_a_version_2_board_reaches_the_handler(v2_project, recorder, capsys, argv):
     """The positive control: a gate that refuses everything must not pass the other tests."""
     code, _, err = run(capsys, argv)
-    assert (code, err) == (0, "")
+    assert (code, err) == (0, UP_START if argv[0] == "up" else "")
     assert recorder.names == [argv[0]]
 
 
@@ -223,7 +225,8 @@ def test_init_is_not_checked_by_the_frame(v1_board, recorder, capsys):
 @pytest.mark.parametrize("argv", REFUSED, ids=lambda argv: " ".join(argv))
 def test_everything_else_is_refused_on_v1_board(v1_board, recorder, screen, capsys, argv):
     code, _, err = run(capsys, argv_with(argv, screen))
-    assert code == 40 and err == f"config_error: {REFUSED_V1}\n"
+    progress = UP_START if argv[0] == "up" else ""
+    assert code == 40 and err == f"{progress}config_error: {REFUSED_V1}\n"
     assert recorder.calls == []
 
 

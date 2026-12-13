@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Tuple
 
@@ -36,6 +37,7 @@ DISPATCHER_START_SECONDS = 30.0  # the dispatcher's session must hold dispatcher
 CYCLE_SLACK_SECONDS = 90.0  # added to wait_poll_seconds for the dispatcher's next completed cycle
 START_SLACK_SECONDS = 30.0  # added to the adapter's start_timeout_seconds for an instance's agent (agents T§7.1)
 POLL_SECONDS = 0.5
+HEARTBEAT_SECONDS = 15
 
 Say = Callable[[str], None]
 
@@ -44,66 +46,95 @@ def _quiet(text: str) -> None:
     pass
 
 
+DEFAULT_MAX = 5  # the maximum of an entry given without one (up-short-syntax technical §2)
+LEGACY_MAX = 1  # the maximum of a saved entry without one, as the dispatcher reads it
+
+
 @dataclass
 class Wanted:
-    """What the arguments of ``up`` name: per phase the (type, max) entries, the teammates (None: not given) and the
-    order in which the phases were named."""
+    """What the arguments of ``up`` name: per phase the (type, max) entries, the teammates (None: not given), the
+    order in which the phases were named (explicit ones first, inherited ones after) and the shared list as given."""
     phases: Dict[str, List[Tuple[str, int]]] = field(default_factory=dict)
     teamreview: Optional[List[str]] = None
     order: List[str] = field(default_factory=list)
+    shared: List[Tuple[str, int]] = field(default_factory=list)
+
+
+def _entries(value: str, word: str) -> List[Tuple[str, int]]:
+    """``<type>[:<max>][,…]`` of a shared argument or a phase assignment; an empty entry is a ``usage_error`` naming
+    ``word``, the argument or the assignment key."""
+    entries: List[Tuple[str, int]] = []
+    for part in value.split(","):
+        name, colon, count = part.strip().partition(":")
+        if not name:
+            raise KankanError(Status.USAGE_ERROR, messages.UP_EMPTY_ENTRY.format(word=word))
+        maximum = DEFAULT_MAX
+        if colon:
+            try:
+                maximum = int(count) if count.isascii() and count.isdigit() else 0
+            except ValueError:  # beyond the interpreter's limit on the digits of an integer conversion
+                maximum = 0
+            if maximum < 1:
+                raise KankanError(Status.USAGE_ERROR, messages.UP_BAD_MAX.format(word=part.strip()))
+        entries.append((name, maximum))
+    return entries
 
 
 def parse_wanted(items: List[str]) -> Wanted:
-    """``<phase>=<type>[:<max>][,…]`` and ``teamreview=<type>,…`` (agents T§7.1), syntax only: ``usage_error``."""
+    """``<type>[:<max>][,…]`` (the shared list), ``<phase>=<type>[:<max>][,…]`` and ``teamreview=[<type>,…]``
+    (up-short-syntax technical §§1–2), syntax only: ``usage_error``. The phases and the teammates not named take the
+    shared list, phase overrides winning wherever they stand."""
     wanted = Wanted()
     for item in items:
         key, equals, value = item.partition("=")
         if not equals:
-            raise KankanError(Status.USAGE_ERROR, messages.UP_BAD_ARGUMENT.format(word=item))
+            wanted.shared += _entries(item, item)
+            continue
         if key == TEAMREVIEW:
             if wanted.teamreview is not None:
                 raise KankanError(Status.USAGE_ERROR, messages.UP_REPEATED.format(key=key))
-            wanted.teamreview = [name.strip() for name in value.split(",") if name.strip()]
+            names = [name.strip() for name in value.split(",") if name.strip()]
+            for name in names:
+                if ":" in name:
+                    raise KankanError(Status.USAGE_ERROR, messages.UP_TEAMREVIEW_MAX.format(word=name))
+            wanted.teamreview = names
             continue
         phase = PHASE_ALIASES.get(key)
         if phase is None:
             raise KankanError(Status.USAGE_ERROR, messages.UP_UNKNOWN_KEY.format(key=key))
         if phase in wanted.phases:
             raise KankanError(Status.USAGE_ERROR, messages.UP_REPEATED.format(key=key))
-        entries: List[Tuple[str, int]] = []
-        for part in value.split(","):
-            name, colon, count = part.strip().partition(":")
-            if not name:
-                raise KankanError(Status.USAGE_ERROR, messages.UP_BAD_ARGUMENT.format(word=item))
-            maximum = 1
-            if colon:
-                if not (count.isascii() and count.isdigit()) or int(count) < 1:
-                    raise KankanError(Status.USAGE_ERROR, messages.UP_BAD_MAX.format(word=part.strip()))
-                maximum = int(count)
-            entries.append((name, maximum))
-        wanted.phases[phase] = entries
+        if not value.strip():
+            raise KankanError(Status.USAGE_ERROR, messages.UP_EMPTY_LIST.format(key=key))
+        wanted.phases[phase] = _entries(value, key)
         wanted.order.append(phase)
+    if wanted.shared:
+        for phase in PHASES:
+            if phase not in wanted.phases:
+                wanted.phases[phase] = list(wanted.shared)
+                wanted.order.append(phase)
+        if wanted.teamreview is None:
+            wanted.teamreview = [name for name, _ in wanted.shared]
     return wanted
 
 
+def _types(names: List[str], adapters: Mapping[str, Adapter], label: str) -> List[AgentType]:
+    """The types of one list, valid and at most one per harness (``usage_error`` naming ``label`` and the harness)."""
+    types = [parse_type(name, adapters) for name in names]
+    harnesses = [agent_type.harness for agent_type in types]
+    for harness in dict.fromkeys(harnesses):
+        if harnesses.count(harness) > 1:
+            raise KankanError(Status.USAGE_ERROR, messages.UP_HARNESS_TWICE.format(phase=label, harness=harness))
+    return types
+
+
 def validate(wanted: Wanted, adapters: Mapping[str, Adapter]) -> Tuple[Dict[str, List[AgentType]], Optional[List[AgentType]]]:
-    """Every type valid; at most one type per harness in a phase (``usage_error``)."""
-    phases: Dict[str, List[AgentType]] = {}
-    for phase, entries in wanted.phases.items():
-        types = [parse_type(name, adapters) for name, _ in entries]
-        harnesses = [agent_type.harness for agent_type in types]
-        for harness in dict.fromkeys(harnesses):
-            if harnesses.count(harness) > 1:
-                raise KankanError(Status.USAGE_ERROR, messages.UP_HARNESS_TWICE.format(phase=phase, harness=harness))
-        phases[phase] = types
-    teamreview = None
-    if wanted.teamreview is not None:
-        teamreview = [parse_type(name, adapters) for name in wanted.teamreview]
-        harnesses = [agent_type.harness for agent_type in teamreview]
-        for harness in dict.fromkeys(harnesses):
-            if harnesses.count(harness) > 1:
-                raise KankanError(Status.USAGE_ERROR, messages.UP_HARNESS_TWICE.format(phase=TEAMREVIEW,
-                                                                                         harness=harness))
+    """Every type valid; at most one type per harness in the shared list, a phase or the teammates
+    (``usage_error``). The shared list is checked even when every phase overrides it."""
+    _types([name for name, _ in wanted.shared], adapters, messages.UP_SHARED_LIST)
+    phases = {phase: _types([name for name, _ in entries], adapters, phase)
+              for phase, entries in wanted.phases.items()}
+    teamreview = None if wanted.teamreview is None else _types(wanted.teamreview, adapters, TEAMREVIEW)
     return phases, teamreview
 
 
@@ -137,7 +168,9 @@ def up_command(agents: Mapping[str, Any]) -> str:
         else []
     words = []
     for phase in list(dict.fromkeys(order + [phase for phase in PHASES if phase in phases])):
-        entries = [f"{entry['type']}:{entry.get('max', 1)}" if entry.get("max", 1) != 1 else str(entry["type"])
+        # a saved 1, also the legacy one of an entry without a maximum, stays explicit: replayed, it keeps capacity
+        entries = [str(entry["type"]) if entry.get("max", LEGACY_MAX) == DEFAULT_MAX
+                   else f"{entry['type']}:{entry.get('max', LEGACY_MAX)}"
                    for entry in phases[phase] if isinstance(entry, dict) and entry.get("type")]
         words.append(f"{phase}={','.join(entries)}")
     teamreview = boardsettings.saved_teammates(agents)
@@ -156,15 +189,20 @@ def harnesses_of(agents: Mapping[str, Any]) -> List[str]:
     return list(dict.fromkeys(found))
 
 
-def preflight(project: Project, agents: Mapping[str, Any], adapters: Mapping[str, Adapter]) -> None:
+def preflight(project: Project, agents: Mapping[str, Any], adapters: Mapping[str, Adapter], say: Say = _quiet) -> None:
     """The offline checks of agents T§7.1 (a minimal ``doctor.preflight``): the command of each harness the
     configuration needs is on the agents' ``PATH`` (the adapter's loading already refused a command without its
     full-access arguments). Skipped with ``KANKAN_SKIP_PREFLIGHT=1`` (tests)."""
-    if os.environ.get("KANKAN_SKIP_PREFLIGHT") == "1":
+    say(messages.UP_PROGRESS_INSTALLATION)
+    skip = os.environ.get("KANKAN_SKIP_PREFLIGHT") == "1"
+    path = None if skip else instances.agent_path(project.paths)
+    if path is not None:
+        check_import(project, path)
+    harnesses = harnesses_of(agents)
+    say(messages.UP_PROGRESS_HARNESSES.format(harnesses=", ".join(harnesses)))
+    if path is None:
         return
-    path = instances.agent_path(project.paths)
-    check_import(project, path)
-    missing = [f"{harness} ({adapters[harness].command[0]})" for harness in harnesses_of(agents)
+    missing = [f"{harness} ({adapters[harness].command[0]})" for harness in harnesses
                if harness in adapters and shutil.which(adapters[harness].command[0], path=path) is None]
     if missing:
         raise KankanError(Status.CONFIG_ERROR, messages.UP_HARNESS_MISSING.format(harnesses=", ".join(missing)))
@@ -260,7 +298,7 @@ def _kill(project: Project, tmux: Optional[Tmux], names: List[str]) -> None:
 
 # ---------------------------------------------------------------------- the dispatcher
 
-def start_dispatcher(project: Project, tmux: Tmux) -> bool:
+def start_dispatcher(project: Project, tmux: Tmux, *, say: Say = _quiet) -> bool:
     """Under ``dispatcher-start.lock`` (never nested with the project lock), start the session ``kankan-<project>``
     running ``kankan supervisor --dispatcher`` with ``@kankan_repo`` set, unless a dispatcher holds
     ``dispatcher.lock`` or its session exists (one being started). True when a session was created."""
@@ -268,12 +306,28 @@ def start_dispatcher(project: Project, tmux: Tmux) -> bool:
     session = tmux_names.dispatcher_session(project.paths.project)
     with file_lock(project.paths.kankan_dir / "dispatcher-start.lock", timeout=60, what="dispatcher start lock"):
         if login.dispatcher_alive(project.paths) or session in tmux_names.project_sessions(tmux, repo):
+            say(messages.UP_DISPATCHER_RUNNING)
             return False
+        say(messages.UP_PROGRESS_DISPATCHER)
         tmux.new_session(session, repo, build.command("supervisor", "--dispatcher"),
                          env={"PATH": instances.agent_path(project.paths)})
         tmux.set_option(session, tmux_names.REPO_OPTION, repo)
     project.log("dispatcher_session_started", session=session)
     return True
+
+
+class _Heartbeat:
+    def __init__(self, say: Say, clock_now: Callable[[], float]) -> None:
+        self.say: Say = say
+        self.clock_now: Callable[[], float] = clock_now
+        self.started_at: float = clock_now()
+        self.next_seconds: int = HEARTBEAT_SECONDS
+
+    def beat(self) -> None:
+        elapsed = self.clock_now() - self.started_at
+        while elapsed >= self.next_seconds:
+            self.say(messages.UP_PROGRESS_STILL.format(seconds=self.next_seconds))
+            self.next_seconds += HEARTBEAT_SECONDS
 
 
 def wait_started(project: Project, before: int, tmux: Optional[Tmux], *, adapters: Mapping[str, Adapter],
@@ -284,7 +338,10 @@ def wait_started(project: Project, before: int, tmux: Optional[Tmux], *, adapter
     ``start_timeout_seconds`` plus 30 seconds. Returns (started, not started); ``needs_action`` when no cycle
     completes in time."""
     session = tmux_names.dispatcher_session(project.paths.project)
-    deadline = clock_now() + project.settings.get("wait_poll_seconds") + CYCLE_SLACK_SECONDS
+    cycle_seconds = project.settings.get("wait_poll_seconds") + CYCLE_SLACK_SECONDS
+    say(messages.UP_PROGRESS_CYCLE.format(seconds=int(cycle_seconds)))
+    heartbeat = _Heartbeat(say, clock_now)
+    deadline = heartbeat.started_at + cycle_seconds
     start_by = clock_now() + DISPATCHER_START_SECONDS
     while True:
         state = dispatcherstate.load(project.paths)
@@ -296,10 +353,12 @@ def wait_started(project: Project, before: int, tmux: Optional[Tmux], *, adapter
             raise KankanError(Status.NEEDS_ACTION, messages.UP_DISPATCHER_NOT_STARTED.format(session=session))
         if clock_now() >= deadline:
             raise KankanError(Status.NEEDS_ACTION, messages.UP_NO_CYCLE.format(session=session))
+        heartbeat.beat()
         sleep(POLL_SECONDS)
     started = [name for name in state.started if instances.NAME_RE.match(name)]
     if started:
         say(messages.UP_WAITING_INSTANCES.format(instances=", ".join(started)))
+    heartbeat = _Heartbeat(say, clock_now)
     limits = {}
     for name in started:
         harness = instances.parse_name(name)[1]
@@ -313,6 +372,7 @@ def wait_started(project: Project, before: int, tmux: Optional[Tmux], *, adapter
                 pending.remove(name)
         if not pending or all(clock_now() >= limits[name] for name in pending):
             break
+        heartbeat.beat()
         sleep(POLL_SECONDS)
     ready = [name for name in started if name not in pending]
     return ready, pending
@@ -325,8 +385,10 @@ Waiter = Callable[..., Tuple[List[str], List[str]]]
 
 
 def up(project: Project, items: List[str], *, tmux: Optional[Tmux] = None, say: Say = _quiet,
-       start: Optional[Starter] = None, wait: Optional[Waiter] = None) -> Dict[str, Any]:
+       start: Optional[Starter] = None, wait: Optional[Waiter] = None, announced: bool = False) -> Dict[str, Any]:
     """``kankan up`` (agents T§7.1). ``start`` and ``wait`` replace the dispatcher's start and the wait (tests)."""
+    if not announced:
+        say(messages.UP_PROGRESS_START)
     tmux = tmux or Tmux()
     wanted = parse_wanted(items)
     adapters = boardsettings.adapters_for(project)
@@ -338,20 +400,25 @@ def up(project: Project, items: List[str], *, tmux: Optional[Tmux] = None, say: 
             raise KankanError(Status.USAGE_ERROR, messages.UP_NOTHING_SAVED.format(example=messages.UP_EXAMPLE))
         agents = merged(saved, wanted) if items else dict(saved)
     check_worktree_root(project)
-    preflight(project, agents, adapters)
-    with project_lock(project.paths):
-        # merged again with the configuration as it is now: an `up` that saved meanwhile keeps its phases
-        cfg = project.reload_config()
-        current = cfg.agents if isinstance(cfg.agents, dict) else {}
-        agents = merged(current, wanted) if items else dict(current or agents)
-        cfg.agents = agents
-        save_config(project.paths, cfg)
-    project.cfg.agents = agents
-    reports = settings_setup.apply_seeds(project, agents, teamreview, named=list(wanted.phases), say=say)
+    preflight(project, agents, adapters, say=say)
+    say(messages.UP_PROGRESS_SAVING)
+    with settings_setup.construction_lock(project):
+        # held from the save to the end of the construction: an overlapping `up` saves and ticks before or after
+        with project_lock(project.paths):
+            # merged again with the configuration as it is now: an `up` that saved meanwhile keeps its phases
+            cfg = project.reload_config()
+            current = cfg.agents if isinstance(cfg.agents, dict) else {}
+            agents = merged(current, wanted) if items else dict(current or agents)
+            cfg.agents = agents
+            save_config(project.paths, cfg)
+        project.cfg.agents = agents
+        say(messages.UP_PROGRESS_BOARD)
+        reports = settings_setup.apply_seeds(project, agents, teamreview, named=list(wanted.phases), say=say,
+                                             progress=say)
     alerts.reset(project)
     given_up = clear_stale(project, tmux)
     before = dispatcherstate.load(project.paths).cycle
-    started_session = (start or start_dispatcher)(project, tmux)
+    started_session = (start or partial(start_dispatcher, say=say))(project, tmux)
     ready, failed = (wait or wait_started)(project, before, tmux, adapters=adapters, say=say)
     project.log("up", agents=agents, dispatcher_started=started_session, started=ready, failed=failed,
                 given_up=given_up)

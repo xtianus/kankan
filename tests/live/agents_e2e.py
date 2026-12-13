@@ -350,8 +350,8 @@ def _main(args, state) -> int:
         from kankan import agents_up
         from kankan.cards import AdminActor
         state["agents_started"] = True
-        agents_up.up(project, ["analysis=claude-opus55-medium", "impl=claude-opus55-medium",
-                               "review=codex-gpt61sol-high", "integration=claude-opus55-medium"], tmux=tmux)
+        agents_up.up(project, ["analysis=claude-opus55-medium:1", "impl=claude-opus55-medium:1",
+                               "review=codex-gpt61sol-high:1", "integration=claude-opus55-medium:1"], tmux=tmux)
         if not args.no_settings:
             choose_settings(client, project)
         cards = es.create_cards(client, project, run_id, es.scenario(ask=not args.no_ask, hold=not args.no_hold,

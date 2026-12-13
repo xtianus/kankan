@@ -11,8 +11,9 @@ import pytest
 from kankan.config import atomic_write_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import INSTANCE_PREFIX
-from kankan import agents_up, alerts, boardconfig, dispatcherstate, instances, instancestate, tmux_names
-from kankan.config import discover, load_config
+from kankan import agents_up, alerts, boardconfig, boardsettings, build, dispatcherstate, instances, instancestate, tmux_names
+from kankan import settings_setup
+from kankan.config import discover, file_lock, load_config
 from kankan.project import Project
 from tests.helpers import NoTmux
 from tests.launcher_helpers import wait_for
@@ -63,6 +64,31 @@ def setting_cards(fake, project):
             if card["idList"] == project.cfg.lists["kankan"] and not card["closed"]}
 
 
+def test_up_announces_each_step_and_card_in_order(project):
+    lines = []
+    report = run_up(project, FULL, say=lines.append)
+    assert lines[:5] == [
+        "kankan up: checking the agent configuration...",
+        "checking this kankan installation...",
+        "checking harnesses (claude, codex)...",
+        "saving the agent configuration",
+        "updating the setting cards on the board...",
+    ]
+    cards = [boardconfig.TITLES[key] for key in boardconfig.KEYS]
+    assert lines[5::2] == [f"creating card {title} in the kankan list..." for title in cards]
+    reports = lines[6::2]
+    assert [line.split(": created with ")[0] for line in reports] == cards
+    assert report["settings"] == reports
+    lines.clear()
+    run_up(project, [], say=lines.append, announced=True)
+    assert lines == [
+        "checking this kankan installation...",
+        "checking harnesses (claude, codex)...",
+        "saving the agent configuration",
+        "updating the setting cards on the board...",
+    ]
+
+
 def test_up_validation_errors(project, fake_trello, monkeypatch):
     """Agents F§12 test 1: invalid types, two types of one harness in a phase, a maximum below 1, an unknown phase,
     the first `up` without the four phases and an `up` without arguments and without a saved configuration are
@@ -73,7 +99,7 @@ def test_up_validation_errors(project, fake_trello, monkeypatch):
                           ([f"analysis={OPUS},{OPUS_HIGH}"] + FULL[1:], "two types of claude"),
                           ([f"analysis={OPUS}:0"] + FULL[1:], "at least 1"),
                           (["qa=x"] + FULL, "unknown phase"),
-                          (["analysis"] + FULL[1:], "not a <phase>"),
+                          (["analysis"] + FULL[1:], "`analysis` is not an agent type"),
                           (FULL + [f"analysis={OPUS}"], "twice"),
                           ([], "no agent configuration is saved")):
         with pytest.raises(KankanError) as err:
@@ -83,13 +109,13 @@ def test_up_validation_errors(project, fake_trello, monkeypatch):
         assert saved(project) == {}
     with pytest.raises(KankanError) as err:
         run_up(project, [])
-    assert "kankan up analysis=" in err.value.message  # with an example
+    assert "kankan up claude-opus55-medium," in err.value.message  # with an example
     items = [FULL[0], f"implementation={OPUS}:3,{CODEX}:2", *FULL[2:]]
     seams = Seams()
     report = run_up(project, items, seams)
     agents = saved(project)
     assert agents["phases"]["impl"] == [{"type": OPUS, "max": 3}, {"type": CODEX, "max": 2}]
-    assert agents["phases"]["analysis"] == [{"type": OPUS_HIGH, "max": 1}]
+    assert agents["phases"]["analysis"] == [{"type": OPUS_HIGH, "max": 5}]  # the default maximum
     assert agents["teamreview"] == [CODEX]
     assert agents["order"] == ["analysis", "impl", "review", "integration"]
     assert seams.starts == 1 and len(seams.waits) == 1
@@ -111,6 +137,177 @@ def test_up_validation_errors(project, fake_trello, monkeypatch):
         f"kankan up review={OPUS}:2 analysis={OPUS_HIGH} impl={OPUS}:3,{CODEX}:2 integration={SONNET}")
 
 
+OPUS_LOW = "claude-opus55-low"
+
+
+def ticks(fake, project):
+    """The ticked items of every setting card, by card title and checklist name."""
+    return {title: {checklist["name"]: [item["name"] for item in checklist["checkItems"] if item["state"] == "complete"]
+                    for checklist in fake.state["checklists"].values() if checklist["idCard"] == card["id"]}
+            for title, card in setting_cards(fake, project).items()}
+
+
+def judged(project, fake, seconds=boardconfig.SETTLE_SECONDS + 20):
+    """Every setting card old enough to be judged (agents F§4.3) and judged, as on a project configured a while ago."""
+    from datetime import datetime, timedelta, timezone
+    stamp = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
+    for raw in fake.state["cards"].values():
+        raw["dateLastActivity"] = stamp
+    boardsettings.refresh(Project.open(project.paths.repo))
+
+
+def both(opus=5, codex=5):
+    return [{"type": OPUS, "max": opus}, {"type": CODEX, "max": codex}]
+
+
+def test_up_shared_list_with_an_override_on_a_fresh_project(project, fake_trello):
+    """up-short-syntax F§4 test 1: the shared list configures every phase not named and the teammates, at the default
+    maximum of 5; an argumentless `up` reuses it."""
+    report = run_up(project, [f"{OPUS},{CODEX}", f"integration={OPUS_LOW}"])
+    agents = saved(project)
+    assert agents["phases"] == {"analysis": both(), "impl": both(), "review": both(),
+                                "integration": [{"type": OPUS_LOW, "max": 5}]}
+    assert agents["teamreview"] == [OPUS, CODEX]
+    assert agents["order"] == ["integration", "analysis", "impl", "review"]
+    assert report["agents"] == agents
+    shared = {"claude": [OPUS], "codex": [CODEX]}
+    assert ticks(fake_trello, project) == {"Analysis Agents": shared, "Implementation Agents": shared,
+                                           "Review Agents": shared, "Integration Agents": {"claude": [OPUS_LOW]},
+                                           "Team Review Agents": shared}
+    run_up(project, [])
+    assert saved(project) == agents
+    assert agents_up.up_command(agents) == f"kankan up integration={OPUS_LOW} analysis={OPUS},{CODEX} " \
+        f"impl={OPUS},{CODEX} review={OPUS},{CODEX} teamreview={OPUS},{CODEX}"
+
+
+def test_up_shared_arguments_maxima_and_overrides_in_any_place(project, fake_trello):
+    """up-short-syntax F§4 test 2: a shared list spread over two arguments keeps its order and maxima; the overrides
+    of a phase and of the teammates win wherever they stand."""
+    items = [f"{OPUS}:2", f"{CODEX}:3", f"review={CODEX}:4", f"teamreview={OPUS_LOW}"]
+    run_up(project, items)
+    agents = saved(project)
+    assert agents["phases"] == {"analysis": both(2, 3), "impl": both(2, 3), "review": [{"type": CODEX, "max": 4}],
+                                "integration": both(2, 3)}
+    assert agents["teamreview"] == [OPUS_LOW]
+    assert ticks(fake_trello, project)["Team Review Agents"] == {"claude": [OPUS_LOW], "codex": []}
+    run_up(project, items[2:] + items[:2])
+    assert saved(project)["phases"] == agents["phases"] and saved(project)["teamreview"] == [OPUS_LOW]
+
+
+def test_up_shared_list_replaces_a_configuration_and_clears_the_teammates(project, fake_trello, monkeypatch, capsys):
+    """up-short-syntax F§4 test 3: on a configured project (its setting cards judged) the shared list replaces the
+    four phases and an empty `teamreview=` clears every teammate; JSON reports the saved configuration."""
+    from kankan import cli
+    run_up(project, FULL)
+    assert ticks(fake_trello, project)["Team Review Agents"] == {"claude": [], "codex": [CODEX]}
+    judged(project, fake_trello)
+    monkeypatch.setattr(agents_up, "start_dispatcher", lambda *args, **kwargs: True)
+    monkeypatch.setattr(agents_up, "wait_started", lambda *args, **kwargs: ([], []))
+    monkeypatch.chdir(project.paths.repo)
+    assert cli.main(["up", "--json", f"{OPUS},{CODEX}", f"integration={OPUS_LOW}", "teamreview="]) == 0
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert data["agents"]["phases"] == {"analysis": both(), "impl": both(), "review": both(),
+                                        "integration": [{"type": OPUS_LOW, "max": 5}]}
+    assert data["agents"]["teamreview"] == [] and saved(project) == data["agents"]
+    cards = ticks(fake_trello, project)
+    assert cards["Team Review Agents"] == {"claude": [], "codex": []}
+    assert cards["Analysis Agents"] == {"claude": [OPUS], "codex": [CODEX]}
+    assert cards["Integration Agents"]["claude"] == [OPUS_LOW]
+
+
+def test_up_back_to_back_replaces_the_ticks_of_cards_not_judged_yet(project, fake_trello):
+    """up-short-syntax F§2: a second `up` right after the first (its setting cards not settled nor judged) still
+    ticks the supplied seeds and clears the teammates, though the value in force is already the new seed; a card
+    this `up` does not supply keeps its ticks."""
+    run_up(project, FULL)
+    before = ticks(fake_trello, project)
+    assert before["Team Review Agents"] == {"claude": [], "codex": [CODEX]}
+    assert before["Analysis Agents"]["claude"] == [OPUS_HIGH]
+    run_up(project, [f"analysis={OPUS}", "teamreview="])
+    after = ticks(fake_trello, project)
+    assert after["Team Review Agents"] == {"claude": [], "codex": []}
+    assert after["Analysis Agents"]["claude"] == [OPUS]
+    assert after["Review Agents"] == before["Review Agents"]
+    run_up(project, [OPUS])
+    after = ticks(fake_trello, project)
+    assert all(after[title]["claude"] == [OPUS] for title in
+               ("Analysis Agents", "Implementation Agents", "Review Agents", "Integration Agents"))
+    assert after["Team Review Agents"] == {"claude": [OPUS], "codex": []}
+
+
+def test_up_one_phase_alone_and_the_four_phases_without_teammates(project, fake_trello):
+    """up-short-syntax F§4 test 4: one phase alone takes the default maximum and keeps the rest; on a fresh project
+    it reports the missing phases, and the four phases without a shared list leave the teammates unselected."""
+    with pytest.raises(KankanError) as err:
+        run_up(project, [f"review={OPUS}"])
+    assert err.value.status == Status.USAGE_ERROR and "missing: analysis, impl, integration" in err.value.message
+    assert saved(project) == {}
+    run_up(project, FULL[:4])
+    assert saved(project)["teamreview"] == []
+    assert ticks(fake_trello, project)["Team Review Agents"] == {"claude": [], "codex": []}
+    before = saved(project)
+    judged(project, fake_trello)
+    run_up(project, [f"review={OPUS}"])
+    after = saved(project)
+    assert after["phases"]["review"] == [{"type": OPUS, "max": 5}]
+    assert {phase: entries for phase, entries in after["phases"].items() if phase != "review"} == \
+        {phase: entries for phase, entries in before["phases"].items() if phase != "review"}
+    assert after["teamreview"] == before["teamreview"]
+    assert ticks(fake_trello, project)["Review Agents"]["claude"] == [OPUS]  # codex retires (agents T§3.5)
+
+
+def test_up_refuses_invalid_short_syntax_and_changes_nothing(project, fake_trello):
+    """up-short-syntax F§4 test 5: each invalid input is a usage error naming what is wrong; the configuration, the
+    setting cards and the dispatcher stay as they were."""
+    run_up(project, FULL)
+    agents, cards = saved(project), ticks(fake_trello, project)
+    for items, needle in (([f"{OPUS},{OPUS_LOW}"], "the shared list names two types of claude"),
+                          ([f"{OPUS},{OPUS_LOW}", *FULL[:4]], "the shared list names two types of claude"),  # all overridden
+                          ([f"{OPUS},"], f"{OPUS + ','!r} has an empty entry"),
+                          ([f",{OPUS}"], "has an empty entry"),
+                          ([f"{OPUS},,{CODEX}"], "has an empty entry"),
+                          ([f"impl={OPUS},"], "'impl' has an empty entry"),
+                          ([f"{OPUS}:0"], "at least 1"),
+                          ([f"{OPUS}:x"], "at least 1"),
+                          ([f"{OPUS}:" + "9" * 5000], "at least 1"),  # beyond Python's integer conversion limit
+                          ([f"{OPUS}", f"teamreview={OPUS}:2"], "teamreview takes agent types without a maximum"),
+                          ([f"{OPUS}", f"impl={OPUS}", f"implementation={CODEX}"], "implementation is given twice"),
+                          ([f"{OPUS}", "review="], "review= names no agent type"),
+                          ([f"{OPUS}", f"normalization={OPUS}"], "unknown phase 'normalization'"),
+                          ([f"{OPUS}", f"teamreview={OPUS}", "teamreview="], "teamreview is given twice")):
+        seams = Seams()
+        with pytest.raises(KankanError) as err:
+            run_up(project, items, seams)
+        assert err.value.status == Status.USAGE_ERROR, items
+        assert needle in err.value.message, (items, err.value.message)
+        assert saved(project) == agents and ticks(fake_trello, project) == cards and seams.starts == 0, items
+
+
+def test_up_one_shared_type_on_a_fresh_project(project, fake_trello):
+    """up-short-syntax F§4 test 6: one shared type alone configures the four phases at 5 and the teammates."""
+    run_up(project, [OPUS])
+    agents = saved(project)
+    assert agents["phases"] == {phase: [{"type": OPUS, "max": 5}] for phase in agents_up.PHASES}
+    assert agents["teamreview"] == [OPUS]
+    assert ticks(fake_trello, project)["Team Review Agents"]["claude"] == [OPUS]
+
+
+def test_up_command_keeps_old_maxima_when_replayed(project):
+    """up-short-syntax T§3: only the default maximum is omitted; a saved 1, and the 1 of a legacy entry without a
+    maximum, stay explicit so that replaying the command keeps the capacity."""
+    agents = {"phases": {"analysis": [{"type": OPUS, "max": 1}], "impl": [{"type": OPUS}, {"type": CODEX, "max": 5}],
+                         "review": [{"type": CODEX, "max": 2}], "integration": [{"type": SONNET, "max": 5}]},
+              "teamreview": [CODEX], "order": list(agents_up.PHASES)}
+    command = agents_up.up_command(agents)
+    assert command == (f"kankan up analysis={OPUS}:1 impl={OPUS}:1,{CODEX} review={CODEX}:2 integration={SONNET} "
+                       f"teamreview={CODEX}")
+    run_up(project, command.split()[2:])
+    replayed = saved(project)
+    assert replayed["phases"]["analysis"] == [{"type": OPUS, "max": 1}]
+    assert replayed["phases"]["impl"] == [{"type": OPUS, "max": 1}, {"type": CODEX, "max": 5}]
+    assert agents_up.up_command(replayed) == command
+
+
 def test_up_refuses_a_worktree_root_overlapping_kankans_state(project):
     """The worktree root (``<worktree_root>/<project>``) must not contain ``<gcd>/kankan`` nor lie inside it."""
     write_settings(project.paths.repo, {"worktree_root": str(project.paths.repo.parent)})  # .../coding/proj = repo
@@ -120,22 +317,29 @@ def test_up_refuses_a_worktree_root_overlapping_kankans_state(project):
     assert saved(project) == {}
 
 
-def test_up_preflight_refuses_a_missing_harness(project, monkeypatch, tmp_path):
+def test_up_preflight_refuses_a_missing_harness(project, fake_trello, monkeypatch, tmp_path):
     monkeypatch.delenv("KANKAN_SKIP_PREFLIGHT")
     import shutil
     only_git = tmp_path / "only-git"
     only_git.mkdir()
     (only_git / "git").symlink_to(shutil.which("git"))
     monkeypatch.setenv("PATH", str(only_git))
+    lines = []
+    before = setting_cards(fake_trello, project)
     with pytest.raises(KankanError) as err:
-        run_up(project, FULL)
+        run_up(project, FULL, say=lines.append)
     assert err.value.status == Status.CONFIG_ERROR and "claude" in err.value.message and "codex" in err.value.message
+    assert lines == [
+        "kankan up: checking the agent configuration...",
+        "checking this kankan installation...",
+        "checking harnesses (claude, codex)...",
+    ]
+    assert saved(project) == {} and setting_cards(fake_trello, project) == before
 
 
 def test_up_preflight_checks_that_kankan_imports(project, monkeypatch):
     """Agents T§7.1: an import check of kankan, run as the agents' processes run it: a broken installation is a
     ``config_error`` at once, nothing saved."""
-    from kankan import build
     monkeypatch.delenv("KANKAN_SKIP_PREFLIGHT")
     monkeypatch.setattr(build, "command", lambda *args: [sys.executable, "-c", "import kankan.nonexistent"])
     with pytest.raises(KankanError) as err:
@@ -161,6 +365,32 @@ def test_up_merges_again_under_the_saving_lock(project, monkeypatch):
     agents = saved(project)
     assert agents["phases"]["analysis"] == [{"type": OPUS, "max": 2}]
     assert agents["phases"]["review"] == [{"type": OPUS, "max": 5}]
+
+
+def test_up_holds_the_construction_lock_from_the_save_to_the_ticks(project, monkeypatch):
+    """An overlapping `up` cannot save between another `up`'s save and its construction of the setting cards, so the
+    cards never go back to a configuration saved earlier."""
+    from kankan.config import FileLockTimeout, file_lock, save_config
+    run_up(project, FULL)
+    busy = []
+
+    def held() -> bool:
+        def probe() -> None:
+            try:
+                with file_lock(project.paths.kankan_dir / "settings-construction.lock", timeout=0.2):
+                    busy.append(False)
+            except FileLockTimeout:
+                busy.append(True)
+        thread = threading.Thread(target=probe)
+        thread.start()
+        thread.join()
+        return busy[-1]
+
+    real_apply = settings_setup.apply_seeds
+    monkeypatch.setattr(agents_up, "save_config", lambda *args: (held(), save_config(*args)))
+    monkeypatch.setattr(settings_setup, "apply_seeds", lambda *args, **kwargs: (held(), real_apply(*args, **kwargs))[1])
+    run_up(project, [OPUS, "teamreview="])
+    assert busy == [True, True]
 
 
 def test_up_clears_gave_up_and_stale_stop_requested(project, tmux_server):
@@ -203,10 +433,51 @@ def test_up_clears_gave_up_and_stale_stop_requested(project, tmux_server):
     assert len(resets) == 1
 
 
+@pytest.mark.tmux
+def test_dispatcher_announces_start_and_existing_session(project, tmux_server, monkeypatch):
+    monkeypatch.setattr(build, "command", lambda *args: [sys.executable, "-c", "import time; time.sleep(60)"])
+    lines = []
+    assert agents_up.start_dispatcher(project, tmux_server, say=lines.append)
+    assert not agents_up.start_dispatcher(project, tmux_server, say=lines.append)
+    assert lines == ["starting the dispatcher...", "dispatcher already running"]
+
+
+@pytest.mark.parametrize("cycle_at, ready_at, jump, cycle_beats, instance_beats", [
+    (40, 60, 0.5, [15, 30], [15]),
+    (5, 10, 0.5, [], []),
+    (40, 45, 31, [15, 30], []),
+])
+def test_wait_started_reports_each_elapsed_interval(project, cycle_at, ready_at, jump, cycle_beats, instance_beats):
+    now = 0.0
+    name = "impl-claude-1"
+    lines = []
+
+    def sleep(seconds):
+        nonlocal now
+        before = now
+        now += jump if now == 0 else seconds
+        if before < cycle_at <= now:
+            def finish(state):
+                state.cycle += 1
+                state.started = [name]
+            dispatcherstate.update(project.paths, finish)
+        if before < ready_at <= now:
+            instancestate.update_state(project.paths, name, lambda state: setattr(state, "launcher_state", "idle"))
+
+    with file_lock(project.paths.kankan_dir / "dispatcher.lock", what="dispatcher"):
+        assert agents_up.wait_started(project, 0, None, adapters=boardsettings.adapters_for(project),
+                                      say=lines.append, clock_now=lambda: now, sleep=sleep) == ([name], [])
+    assert lines == [
+        "waiting for the dispatcher's next cycle (up to 110 s)...",
+        *(f"still waiting ({elapsed} s)" for elapsed in cycle_beats),
+        f"Waiting for the agents of {name} to start...",
+        *(f"still waiting ({elapsed} s)" for elapsed in instance_beats),
+    ]
+
+
 def test_up_waits_for_the_next_cycle_and_its_instances(project):
     """The wait: the dispatcher's next completed cycle, then the instances it started, past ``starting``; one that
     does not start in time is reported (``needs_action``)."""
-    from kankan import boardsettings
     adapters = boardsettings.adapters_for(project)
     now = [0.0]
 
@@ -236,7 +507,6 @@ def test_up_waits_for_the_next_cycle_and_its_instances(project):
 
 
 def test_up_without_a_dispatcher_reports_it(project):
-    from kankan import boardsettings
     now = [0.0]
     with pytest.raises(KankanError) as err:
         agents_up.wait_started(project, 0, NoTmux(), adapters=boardsettings.adapters_for(project),
