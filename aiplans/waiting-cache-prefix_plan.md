@@ -29,3 +29,4 @@ Plan check against `kankan-agents` at `d9fae9a`: the integration branch gained `
 - `tests/test_question_cards.py`
 - `aiknowledge/architecture.md`
 - `kankan/VERSION`
+- `aispecs/waiting-cache-prefix_spec_technical.md`
