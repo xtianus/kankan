@@ -1,4 +1,4 @@
-# Progress messages of `kankan up` — functional specification (not implemented)
+# Progress messages of `kankan up` — functional specification
 
 While `kankan up` works, it says what it is doing, so the user can tell that it is busy and not hung.
 

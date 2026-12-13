@@ -1,4 +1,4 @@
-# Progress messages of `kankan up` — technical specification (not implemented)
+# Progress messages of `kankan up` — technical specification
 
 Implements the [functional specification](up-progress_spec_functional.md) (cited `F§`). It changes [agents T§7.1](v0.2/workflowagents_spec_technical.md#71-kankan-up) ([§6](#6-changes-to-the-current-specification)). No Trello call is added, removed or changed: [`kanban_requirements.md`](kanban_requirements.md) is unchanged.
 

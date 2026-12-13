@@ -1,7 +1,10 @@
 """The public command line accepts JSON on either side of the command name."""
+import json
+
 import pytest
 
-from kankan import cli
+from kankan import agents_up, cli
+from tests.helpers import bind_project
 
 
 @pytest.mark.parametrize("argv", [["--json", "status"], ["status", "--json"]])
@@ -11,3 +14,29 @@ def test_command_receives_json_flag(argv, monkeypatch):
     monkeypatch.setitem(cli.COMMANDS, "status", lambda args: received.append(args.json) or {})
     assert cli.main(argv) == 0
     assert received == [True]
+
+
+def test_up_announces_before_board_check_and_keeps_stdout_json(git_repo, fake_trello, monkeypatch, capsys):
+    bind_project(git_repo, fake_trello, monkeypatch)
+    monkeypatch.chdir(git_repo)
+    real_check = cli.check_board_version
+    at_check = []
+
+    def check():
+        at_check.append(capsys.readouterr())
+        return real_check()
+
+    monkeypatch.setattr(cli, "check_board_version", check)
+    monkeypatch.setattr(agents_up, "start_dispatcher", lambda *args, **kwargs: True)
+    monkeypatch.setattr(agents_up, "wait_started", lambda *args, **kwargs: ([], []))
+    items = [f"{phase}=claude-opus55-medium" for phase in agents_up.PHASES]
+    assert cli.main(["up", "--json", *items]) == 0
+    out, err = capsys.readouterr()
+    opening = "kankan up: checking the agent configuration...\n"
+    assert at_check == [("", opening)]
+    assert opening not in err
+    assert "updating the setting cards on the board...\n" in err
+    result = json.loads(out)
+    assert result["ok"] and result["status"] == "success"
+    assert set(result["data"]) == {"agents", "dispatcher_started", "started", "not_started", "given_up_cleared", "settings"}
+    assert all(": created with " in line for line in result["data"]["settings"])
