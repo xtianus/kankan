@@ -88,7 +88,7 @@ The `integration:` branches kankan created are recorded by ownership refs ([work
 | Agents | `ready_settle_seconds` | seconds, ≥ 0 | `10` | yes |
 | Agents | `harness_ready_seconds` | seconds, ≥ 1 | `30` | yes |
 | Agents | `write_quiet_seconds` | seconds, ≥ 0: typing pause in an attached pane before kankan writes | `20` | yes |
-| Agents | `tail_lines` | count, ≥ 5: screen lines read to tell an agent's state | `30` | yes |
+| Agents | `tail_lines` | count, ≥ 5: non-blank screen lines read to tell an agent's state | `30` | yes |
 | Agents | `teamreview_timeout_minutes` | minutes, ≥ 1 | `15` | |
 | Login | `login_poll_minutes` | minutes, ≥ 1 | `2` | yes |
 | Login | `login_attempt_minutes` | minutes, ≥ 1 | `15` | yes |

@@ -490,12 +490,11 @@ def clean(screen: str) -> str:
 
 
 def tail(screen: str, lines: int) -> str:
-    """The last ``lines`` lines ending at the last non-blank line."""
-    rows = clean(screen).split("\n")
-    end = len(rows)
-    while end > 0 and not rows[end - 1].strip():
-        end -= 1
-    return "\n".join(rows[max(0, end - lines):end])
+    """The last ``lines`` non-blank lines (agents T§5.4). Blank rows are dropped, never counted: a full-screen harness
+    such as Codex pins its composer to the bottom of the pane, and the blank rows between the transcript and the
+    composer, as many as the pane is tall, would otherwise push a recent message (a usage limit) out of the window."""
+    rows = [row for row in clean(screen).split("\n") if row.strip()]
+    return "\n".join(rows[-lines:]) if lines > 0 else ""
 
 
 def _first(patterns: List[str], text: str) -> Optional[str]:
