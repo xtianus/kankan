@@ -12,7 +12,7 @@ Add focused coverage in `tests/test_card_add.py` via `cli.main`. Exercise valid 
 
 Add syntax, an explicit live-request example and uncertain-create handling to `kankan/skills/kankan-workflow/SKILL.md`. Show the `--pos=<value>` form for negative exponents. Add a short example in the task-preparation section of `docs/user-manual.md` and an entry in its command reference. Keep the existing rules for cards placed in workflow lists. Exercise normalization with a card created by the command in the fake-board tests.
 
-Remove the implementation markers from both feature specifications once implemented and increment `kankan/VERSION` in the installed-program commit. Run `.venv/bin/mypy`, then `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal` for the full policy or the relevant tests for the focused policy. Apply the workflow's selected policy when implementing, when the branch includes runtime code.
+Remove the implementation markers from both feature specifications once implemented and increment `kankan/VERSION` from the integration branch's 0.2.19 to 0.2.20 in the installed-program commit. Run `.venv/bin/mypy`, then `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal` for the full policy or the relevant tests for the focused policy. Apply the workflow's selected policy when implementing, when the branch includes runtime code.
 
 ## Affected files
 
