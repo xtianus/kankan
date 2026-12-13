@@ -7,32 +7,32 @@ import sys
 
 from kankan import auditlog, statusline
 from kankan.config import Paths, read_json
-from kankan.seats import write_proc
+from kankan.instances import write_proc
 from tests.conftest import ROOT
 
 INPUT = {"session_id": "s", "prompt_cache": {"expires_at": 1890000000, "ttl": "1h", "warm": True}}
 
 
-def _seat_env(monkeypatch, seat="claude-qa2"):
-    monkeypatch.setenv("KANKAN_SEAT", seat)
+def _instance_env(monkeypatch, seat="analysis-claude-1"):
+    monkeypatch.setenv("KANKAN_INSTANCE", seat)
     monkeypatch.setenv("KANKAN_SESSION", "x" * 32)
 
 
 def test_statusline_writes_reading(kproject, monkeypatch):
-    _seat_env(monkeypatch)
-    write_proc(kproject, "claude-qa2", agent=os.getpid())  # the agent: an ancestor of the command (here: itself)
+    _instance_env(monkeypatch)
+    write_proc(kproject, "analysis-claude-1", agent=os.getpid())  # the agent: an ancestor of the command (here: itself)
     out = statusline.run(json.dumps(INPUT), str(kproject.paths.repo))
     assert out == ""
-    reading = read_json(kproject.paths.seats_dir / "claude-qa2.cache.json", None)
+    reading = read_json((kproject.paths.kankan_dir / "instances") / "analysis-claude-1.cache.json", None)
     assert reading["expires_at"] == 1890000000 and reading["ttl"] == "1h"
     assert reading["agent"]["pid"] == os.getpid() and reading["agent"]["start"] is not None
     assert reading["read_at"] > 0
     statusline.run(json.dumps({"prompt_cache": None}), str(kproject.paths.repo))  # before the first request
-    assert read_json(kproject.paths.seats_dir / "claude-qa2.cache.json", None)["expires_at"] is None
+    assert read_json((kproject.paths.kankan_dir / "instances") / "analysis-claude-1.cache.json", None)["expires_at"] is None
 
 
 def test_statusline_chains_user_status_line_by_precedence(kproject, monkeypatch, tmp_path):
-    _seat_env(monkeypatch)
+    _instance_env(monkeypatch)
     worktree = tmp_path / "wt"
     (worktree / ".claude").mkdir(parents=True)
     home = tmp_path / "home" / ".claude"
@@ -52,14 +52,14 @@ def test_statusline_chains_user_status_line_by_precedence(kproject, monkeypatch,
 
 
 def test_statusline_no_seat_does_nothing(kproject, monkeypatch):
-    for var in ("KANKAN_SEAT", "KANKAN_SESSION"):
+    for var in ("KANKAN_INSTANCE", "KANKAN_SESSION"):
         monkeypatch.delenv(var, raising=False)
     assert statusline.run(json.dumps(INPUT), str(kproject.paths.repo)) == ""
-    assert not list(kproject.paths.seats_dir.glob("*.cache.json")) if kproject.paths.seats_dir.exists() else True
+    assert not list((kproject.paths.kankan_dir / "instances").glob("*.cache.json")) if (kproject.paths.kankan_dir / "instances").exists() else True
 
 
 def test_statusline_failing_user_command_exits_zero(kproject, monkeypatch, tmp_path):
-    _seat_env(monkeypatch)
+    _instance_env(monkeypatch)
     worktree = kproject.paths.repo
     (worktree / ".claude").mkdir(exist_ok=True)
     (worktree / ".claude" / "settings.local.json").write_text(json.dumps(

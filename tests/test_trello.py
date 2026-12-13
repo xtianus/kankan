@@ -220,6 +220,9 @@ def test_attachments_fields_and_order(fake, board, virtual_time):
     assert got_upload.url.endswith(f"/attachments/{upload['id']}/download/notes.txt")
     assert got_link.bytes is None and not got_link.is_upload and got_link.name == "Spec"
     assert got_link.url == "https://example.com/spec"
+    assert got_upload.date == upload["date"] and all(a.date for a in found)
+    assert trello_mod.ATTACHMENT_FIELDS.endswith(",date")  # the fake returns every field: the request must ask
+    assert trello_mod._attachment({"id": "x"}).date == ""  # a payload without a date decodes to an empty one
     assert fake.requests[-1] == ("GET", f"/1/cards/{card['id']}/attachments")
 
 
@@ -412,16 +415,6 @@ def test_card_read_returns_attachment_fields(fake, board, virtual_time):
     assert got.member_id == fake.owner["id"] and got.is_upload is True and got.date == upload["date"] != ""
     assert not link.is_upload and link.url == "https://trello.com/c/Zz12Zz12/9-dep"
     assert trello.snapshot(board[0]["id"]).cards[card["id"]].attachment_items == read.attachment_items  # board reader T§28.3
-
-
-def test_attachments_include_date(fake, board, virtual_time):
-    card = board[2]
-    upload = fake.upload(card["id"], "notes.txt", b"hello")
-    found = client(fake).attachments(card["id"])
-    assert all(a.date for a in found)
-    assert found[-1].date == upload["date"]
-    assert trello_mod.ATTACHMENT_FIELDS.endswith(",date")
-    assert trello_mod._attachment({"id": "x"}).date == ""
 
 
 def test_move_card_bottom(fake, board, virtual_time):
