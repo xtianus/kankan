@@ -1,6 +1,6 @@
 # Phase workflow
 
-The authoritative description is the [workflow specification](../aispecs/v0.2/workflow_spec_functional.md). Implementation details and lock ordering are in [the technical specification](../aispecs/v0.2/workflow_spec_technical.md).
+The authoritative description is the [workflow specification](../aispecs/workflow_spec_functional.md). Implementation details and lock ordering are in [the technical specification](../aispecs/workflow_spec_technical.md).
 
 - The board uses optional `Normalization`, followed by the working phases `Analysis`, `Implementation`, `Review` and `Integration`. `Blocked` holds cards waiting for intervention and `Done` holds integrated or closed cards. The `kankan` list holds settings and controls.
 - `normalize` gives each stay a `Workflow` checklist, a `HOLD` label and a normalized title prefix. It preserves existing ticks. `checklists.option` uses the named item's value when present and the current `tune` default otherwise. `User Commands` contains approval and question closure items. Branch controls use the `kankan` checklist.

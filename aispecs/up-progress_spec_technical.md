@@ -1,6 +1,6 @@
 # Progress messages of `kankan up` — technical specification
 
-Implements the [functional specification](up-progress_spec_functional.md) (cited `F§`). It changes [agents T§7.1](v0.2/workflowagents_spec_technical.md#71-kankan-up) ([§6](#6-changes-to-the-current-specification)). No Trello call is added, removed or changed: [`kanban_requirements.md`](kanban_requirements.md) is unchanged.
+Implements the [functional specification](up-progress_spec_functional.md) (cited `F§`). It changes [agents T§7.1](workflowagents_spec_technical.md#71-kankan-up) ([§6](#6-changes-to-the-current-specification)). No Trello call is added, removed or changed: [`kanban_requirements.md`](kanban_requirements.md) is unchanged.
 
 ## 1. Output channel
 
@@ -51,7 +51,7 @@ The texts live in `kankan/messages.py`:
 
 ## 6. Changes to the current specification
 
-- [agents T§7.1](v0.2/workflowagents_spec_technical.md#71-kankan-up) gains a bullet: **Progress:** `up` says a line on stderr before each step and every 15 s during its waits, as in [up-progress T§1–§5](#1-output-channel); `doctor`'s card construction says none.
+- [agents T§7.1](workflowagents_spec_technical.md#71-kankan-up) gains a bullet: **Progress:** `up` says a line on stderr before each step and every 15 s during its waits, as in [up-progress T§1–§5](#1-output-channel); `doctor`'s card construction says none.
 
 ## 7. Test strategy
 

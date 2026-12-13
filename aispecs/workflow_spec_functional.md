@@ -6,7 +6,7 @@
 - [`workflowskills_spec_functional.md`](workflowskills_spec_functional.md): the skills given to the agents, what the agents do, team review and the `kankan.tune` folder;
 - [`workflowops_spec_functional.md`](workflowops_spec_functional.md): setup, board version and `kankan migrate`, `doctor`, `reconcile`, `destroy`, the board reader, errors, the command reference.
 
-**Self-contained.** The earlier root-level functional specification files are available in Git history. Unimplemented proposals remain in [the proposals directory](../proposals/).
+**Self-contained.** The earlier specification files are available in Git history. Unimplemented proposals remain in [the proposals directory](proposals/).
 
 **Functional only.** This set describes kankan as the **user** observes it: the person working on the board and at the terminal ([§6.3](#63-specification-files) defines the distinction). The agents are part of kankan's implementation: these files say what an agent does as the user sees it (an analyst writes a specification and asks through comments, a card moves), never the interface it uses to talk to kankan. The agent commands, the task an agent reads, the statuses and exit codes, exact command syntax, and kankan's storage, locks and timings belong to the technical specification. It is the set of four files `workflow*_spec_technical.md` next to these, one per functional file.
 
@@ -387,7 +387,7 @@ The implementer merges exactly that commit and resolves any conflicts keeping th
 
 A **plain merge** completes without conflicts or additional edits by the implementer. For a plain merge, the implementer skips team review and declares the card done as a plain merge: kankan sends it directly to the bottom of `Integration`, ticking `skip review phase` when the card has the item. If the implementer resolves conflicts or makes additional edits, it runs team review when the workflow calls for it and declares the card done as usual: the card goes to `Review`, or to `Integration` when `skip review phase` is ticked (as it is by default on a normalized merge-request card). If the card enters `Review`, the reviewer checks every conflict resolution against both sides. Both paths use the usual integration steps, including synchronization and verification as applicable ([§6.7](#67-integration)). A merge-request card overlaps no other card ([§8](#8-implementation-order-and-overlapping-cards)).
 
-**User manual.** The [merge-request instructions](../../docs/user-manual.md#per-card-integration-branches-in-the-phase-workflow) cover both forms, their defaults and how to bring existing work into an `integration:` branch.
+**User manual.** The [merge-request instructions](../docs/user-manual.md#per-card-integration-branches-in-the-phase-workflow) cover both forms, their defaults and how to bring existing work into an `integration:` branch.
 
 ### 9.7 Integration branch and user branches
 

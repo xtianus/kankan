@@ -1,6 +1,6 @@
 # Doctor model catalog refresh
 
-This extends [operations F§4](v0.2/workflowops_spec_functional.md#4-kankan-doctor) and [agents F§3](v0.2/workflowagents_spec_functional.md#3-agent-types). The [technical specification](doctor-model-refresh_spec_technical.md) describes how it is done.
+This extends [operations F§4](workflowops_spec_functional.md#4-kankan-doctor) and [agents F§3](workflowagents_spec_functional.md#3-agent-types). The [technical specification](doctor-model-refresh_spec_technical.md) describes how it is done.
 
 ## 1. When catalogs refresh
 
@@ -38,7 +38,7 @@ A failed refresh never changes doctor's exit status, and a failure for one harne
 
 ## 4. Effect on the setting cards
 
-The same run uses the resulting lists for the setting card checklists and the model checks. Combinations that are no longer offered are withdrawn as in [agents F§4.6](v0.2/workflowagents_spec_functional.md#46-withdrawn-combinations). When neither the value in force nor the seed of a phase is still offered, the checklist waits for the user to tick a new combination.
+The same run uses the resulting lists for the setting card checklists and the model checks. Combinations that are no longer offered are withdrawn as in [agents F§4.6](workflowagents_spec_functional.md#46-withdrawn-combinations). When neither the value in force nor the seed of a phase is still offered, the checklist waits for the user to tick a new combination.
 
 The first refresh of Claude Code can withdraw combinations kankan's default list offered: an effort Claude Code does not report for a model, or a model it no longer offers. A model reported without effort levels (one Haiku version in trials) keeps its choices, as described in §1.
 

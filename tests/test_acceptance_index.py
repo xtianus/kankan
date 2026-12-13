@@ -472,7 +472,7 @@ def _test_functions(module: str) -> set[str]:
 def test_acceptance_index_has_every_number() -> None:
     assert ACCEPTANCE.keys() == SECTIONS.keys()
     for spec, section in SECTIONS.items():
-        path = ROOT / "aispecs/v0.2" / f"{spec}_spec_functional.md"
+        path = ROOT / "aispecs" / f"{spec}_spec_functional.md"
         text = path.read_text(encoding="utf-8")
         _, heading, rest = text.partition(f"## {section}. Acceptance tests\n")
         assert heading, path

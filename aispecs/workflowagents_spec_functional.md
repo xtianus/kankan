@@ -201,7 +201,7 @@ The line about kankan's last write appears only when a write was sent less than 
 - Lowering a maximum below the running count stops idle instances at once; instances holding cards finish them first.
 - A harness removed from a phase: its idle instances stop; instances holding cards finish them; its checklist is removed from the phase card once no instance of it holds a card in that phase.
 - Before starting anything, `up` runs the offline checks of `doctor` for the harnesses it needs ([ops §4](workflowops_spec_functional.md#4-kankan-doctor)) and refuses with the manual steps when a harness is missing or kankan cannot be imported.
-- `up` prints a line on stderr before each step and every 15 seconds while waiting for the dispatcher or agents. See [up-progress F§2–§3](../up-progress_spec_functional.md#2-the-messages).
+- `up` prints a line on stderr before each step and every 15 seconds while waiting for the dispatcher or agents. See [up-progress F§2–§3](up-progress_spec_functional.md#2-the-messages).
 
 ### 7.2 `kankan autostart`
 

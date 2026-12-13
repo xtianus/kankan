@@ -284,7 +284,7 @@ kankan up analysis=claude-opus55-high:2 impl=claude-opus55-medium:3,codex-gpt61s
 - **Board:** setting cards created or updated with the seeds ([§3.4](#34-seeds)); a harness removed from a phase marked for checklist removal ([§3.5](#35-effective-values)).
 - **Dispatcher:** under `dispatcher-start.lock`, start the session `kankan-<project>` (`kankan supervisor --dispatcher`, `@kankan_repo` set) unless the flock `dispatcher.lock` is held; ten parallel `up` start one dispatcher and no duplicate instance (instance creation is the dispatcher's alone).
 - **Wait:** `up` waits for the dispatcher's next completed cycle (`cycle` counter in its state), then for each instance listed in that cycle's `started` to report its agent ready (`launcher_state` past `starting`) within the adapter's `start_timeout_seconds` (120) plus 30 seconds, and reports those that did not start.
-- **Progress:** `up` says a line on stderr before each step and every 15 seconds during its waits. `doctor`'s card construction skips these lines. See [up-progress T§1–§5](../up-progress_spec_technical.md#1-output-channel).
+- **Progress:** `up` says a line on stderr before each step and every 15 seconds during its waits. `doctor`'s card construction skips these lines. See [up-progress T§1–§5](up-progress_spec_technical.md#1-output-channel).
 - Alerts' rate limit is reset (`alerts.reset`); stale `stop_requested` is cleared in `dispatcher.state.json` and surviving instances, and `gave_up` is cleared in every process record, so given-up instances are restarted. Without a terminal, a failure posts alert A6.
 
 ### 7.2 `kankan autostart`

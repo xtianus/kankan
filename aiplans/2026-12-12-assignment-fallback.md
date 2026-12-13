@@ -8,7 +8,7 @@
 
 **Tech stack**: Python ≥ 3.10, standard library at runtime, pytest and mypy for verification.
 
-**Spec**: [functional](../aispecs/v0.2/assignment_fallback_spec_functional.md) (F§) and [technical](../aispecs/v0.2/assignment_fallback_spec_technical.md) (T§).
+**Spec**: [functional](../aispecs/assignment_fallback_spec_functional.md) (F§) and [technical](../aispecs/assignment_fallback_spec_technical.md) (T§).
 
 ## Global constraints
 
@@ -129,7 +129,7 @@ Files: `tests/test_start_fallback.py`, `docs/user-manual.md`, `aiknowledge/alert
   - the user manual's `Alerts` paragraph (about line 207), and the settings list if it enumerates `Agents` keys: what happens when an agent does not start, A9, and how to end the pause;
   - `aiknowledge/alerts.md`: add `start_failing` to the kinds;
   - `aiknowledge/workflow.md`: one line on the not-starting pause in dispatch.
-- [ ] Remove "(not implemented)" from both feature specification titles. Do not consolidate them into `aispecs/v0.2/`: AGENTS.md reserves that for the user's request. Increment `kankan/VERSION`.
+- [ ] Remove "(not implemented)" from both feature specification titles. Do not consolidate them into `aispecs/`: AGENTS.md reserves that for the user's request. Increment `kankan/VERSION`.
 - [ ] Optionally, reproduce the original case live (developer manual §3.5): a Codex adapter whose start screen kankan cannot answer, then confirm the fallback to Claude and A9 on the real board.
 - [ ] Check the documentation against the implementation and make one implementation commit, then push.
 

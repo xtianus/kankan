@@ -6,7 +6,7 @@ With `kankan up`, the user can supply a shared list of agent types. Types within
 
 Each type in the shared list or a named phase list can specify a positive integer maximum for its instances in that phase. An omitted maximum defaults to 5.
 
-Analysis, Implementation, Review and Integration each inherit the shared list and its maxima. A named phase override supplies that phase's entire list, including its maxima. The names “impl” and “implementation” both identify the Implementation phase. Normalization has no agent list. The order of types in each resulting phase list breaks dispatch ties under [Agents §6](v0.2/workflowagents_spec_functional.md#6-capacity-and-dispatch).
+Analysis, Implementation, Review and Integration each inherit the shared list and its maxima. A named phase override supplies that phase's entire list, including its maxima. The names “impl” and “implementation” both identify the Implementation phase. Normalization has no agent list. The order of types in each resulting phase list breaks dispatch ties under [Agents §6](workflowagents_spec_functional.md#6-capacity-and-dispatch).
 
 Team Review inherits the agent types in shared-list order. Its list contains agent types alone. The user can supply a separate Team Review list, including an empty one to clear the teammate selection. Phase and Team Review overrides take precedence wherever they appear in the command.
 
@@ -16,7 +16,7 @@ On the first run, one shared list supplies all four required phase lists and the
 
 On subsequent runs, a shared list replaces all four saved phase lists and the saved Team Review list, with any overrides applied. When the user supplies explicit assignments alone, the command replaces the lists they name and keeps saved values for omitted lists. Running `kankan up` without configuration arguments, running `kankan start` or using autostart reuses the saved configuration, including its maxima.
 
-Inherited and explicit phase lists follow the same setting-card seeding and harness removal rules as a phase assignment in [Agents §§4.4 and 7.1](v0.2/workflowagents_spec_functional.md#44-seeds-and-kankan-up). Whenever the command supplies a Team Review list, it selects those teammates on the Team Review Agents card and clears all other selections. Omitting Team Review when there is no shared list preserves existing teammate selections. Instances start on demand.
+Inherited and explicit phase lists follow the same setting-card seeding and harness removal rules as a phase assignment in [Agents §§4.4 and 7.1](workflowagents_spec_functional.md#44-seeds-and-kankan-up). Whenever the command supplies a Team Review list, it selects those teammates on the Team Review Agents card and clears all other selections. Omitting Team Review when there is no shared list preserves existing teammate selections. Instances start on demand.
 
 Invalid input is refused before the agent configuration or setting cards change and before instances start. An empty shared-list entry, including a comma at the start or end of an argument, is a usage error. So are an empty phase list, a duplicate phase or Team Review assignment, and any assignment key outside the four agent phases and Team Review. The command identifies the invalid argument, assignment key or conflicting harness. Old seat assignments retain their existing migration hints. Existing agent type and maximum validation applies.
 
@@ -24,9 +24,9 @@ The command's help shows how to supply a shared list, override a phase and clear
 
 ## 3. Changes to the v0.2 specification
 
-- [Agents §7.1](v0.2/workflowagents_spec_functional.md#71-kankan-up) accepts a shared default list alongside the phase-by-phase input, including on the first run. It changes the default maximum for a newly supplied phase entry from 1 to 5.
-- [Agents §4.4](v0.2/workflowagents_spec_functional.md#44-seeds-and-kankan-up) applies its phase seeding rules to inherited and explicit values and gains the Team Review selection rule in §2.
-- [Agents §12](v0.2/workflowagents_spec_functional.md#12-acceptance-tests) gains the acceptance cases below.
+- [Agents §7.1](workflowagents_spec_functional.md#71-kankan-up) accepts a shared default list alongside the phase-by-phase input, including on the first run. It changes the default maximum for a newly supplied phase entry from 1 to 5.
+- [Agents §4.4](workflowagents_spec_functional.md#44-seeds-and-kankan-up) applies its phase seeding rules to inherited and explicit values and gains the Team Review selection rule in §2.
+- [Agents §12](workflowagents_spec_functional.md#12-acceptance-tests) gains the acceptance cases below.
 
 ## 4. Acceptance tests
 

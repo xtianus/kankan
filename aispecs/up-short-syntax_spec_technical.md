@@ -30,9 +30,9 @@ Call `settings_setup.apply_seeds` with the effective named phase keys and the va
 
 ## 4. Changes to the v0.2 technical specification
 
-- [Agents §7.1](v0.2/workflowagents_spec_technical.md) gains the synopsis, pre-save expansion and command reconstruction rules in §§1–3. Its previous argument default of 1 becomes 5 for newly supplied entries, with the historical fallback in §3 for saved entries.
-- [Agents §3.4](v0.2/workflowagents_spec_technical.md) applies its existing seed rules to the expanded set of named phases and teammates, including inherited selections.
-- [Operations §9.1](v0.2/workflowops_spec_technical.md) uses the synopsis in §1. The existing board capabilities cover all setting-card and checklist operations.
+- [Agents §7.1](workflowagents_spec_technical.md) gains the synopsis, pre-save expansion and command reconstruction rules in §§1–3. Its previous argument default of 1 becomes 5 for newly supplied entries, with the historical fallback in §3 for saved entries.
+- [Agents §3.4](workflowagents_spec_technical.md) applies its existing seed rules to the expanded set of named phases and teammates, including inherited selections.
+- [Operations §9.1](workflowops_spec_technical.md) uses the synopsis in §1. The existing board capabilities cover all setting-card and checklist operations.
 
 ## 5. Verification
 
