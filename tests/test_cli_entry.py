@@ -40,3 +40,14 @@ def test_up_announces_before_board_check_and_keeps_stdout_json(git_repo, fake_tr
     assert result["ok"] and result["status"] == "success"
     assert set(result["data"]) == {"agents", "dispatcher_started", "started", "not_started", "given_up_cleared", "settings"}
     assert all(": created with " in line for line in result["data"]["settings"])
+
+
+def test_up_help_shows_the_short_form(capsys):
+    """up-short-syntax F§2: the help shows a shared list, a phase override, the default maximum and how to clear the
+    teammates."""
+    with pytest.raises(SystemExit):
+        cli.main(["up", "--help"])
+    out = capsys.readouterr().out
+    assert "kankan up [<type>[:<max>][,...] ...] [<phase>=<type>[:<max>][,...] ...] [teamreview=[<type>,...]]" in out
+    assert "an empty teamreview= clears them" in out and "without a maximum gets 5" in out
+    assert "kankan up claude-opus55-medium,codex-gpt61sol-high:2 integration=claude-sonnet5-medium" in out

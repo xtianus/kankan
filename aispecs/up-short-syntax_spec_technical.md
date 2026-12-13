@@ -1,4 +1,4 @@
-# Short syntax for `kankan up` — technical specification (not implemented)
+# Short syntax for `kankan up` — technical specification
 
 This specification implements the [functional specification](up-short-syntax_spec_functional.md) on the v0.2 phase-based `kankan up` in the card's integration branch. The analysis worktree may predate that implementation.
 

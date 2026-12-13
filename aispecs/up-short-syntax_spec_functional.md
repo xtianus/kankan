@@ -1,4 +1,4 @@
-# Short syntax for `kankan up` — functional specification (not implemented)
+# Short syntax for `kankan up` — functional specification
 
 ## 1. Shared defaults and overrides
 

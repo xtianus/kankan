@@ -64,8 +64,9 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--takeover", action="store_true", help=messages.INIT_TAKEOVER_HELP)
     init.add_argument("--reauth", action="store_true", help=messages.INIT_REAUTH_HELP)
     sub.add_parser("migrate", parents=[_common()], help=messages.MIGRATE_HELP)
-    up = sub.add_parser("up", parents=[_common()], help=messages.UP_HELP)
-    up.add_argument("wanted", nargs="*", metavar="<phase>=<type>[:<max>][,...]")
+    up = sub.add_parser("up", parents=[_common()], help=messages.UP_HELP, description=messages.UP_DESCRIPTION,
+                        formatter_class=argparse.RawDescriptionHelpFormatter)
+    up.add_argument("wanted", nargs="*", metavar="[<phase>=]<type>[:<max>][,...]")
     autostart = sub.add_parser("autostart", parents=[_common()], help=messages.AUTOSTART_HELP)
     autostart.add_argument("action", choices=["enable", "disable"])
     stop = sub.add_parser("stop", parents=[_common()], help=messages.STOP_HELP)
@@ -305,7 +306,8 @@ def _confirm(args: argparse.Namespace, command: str) -> Callable[[str], bool]:
 
 
 def _cmd_up(args: argparse.Namespace) -> CommandResult:
-    """``kankan up [<phase>=<type>[:<max>][,...] ...] [teamreview=<type>,...]`` (agents technical §7.1); without a
+    """``kankan up [<type>[:<max>][,...] ...] [<phase>=<type>[:<max>][,...] ...] [teamreview=[<type>,...]]`` (agents
+    technical §7.1, up-short-syntax technical §1); without a
     terminal (in practice at boot, by autostart) a failure posts alert A6."""
     from kankan import agents_up
     project = _user_project(args)
