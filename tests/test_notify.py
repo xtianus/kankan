@@ -135,3 +135,25 @@ def test_kankans_account_is_read_from_trello_when_the_configuration_has_none(env
     project.cfg.kankan_member_id = ""
     assert notify.kankan_member_id(project) == fake.me["id"] == project.cfg.kankan_member_id
     assert not hasattr(project.cfg, "kankan_username")  # version 1's field, not part of schema 2
+
+
+def test_answers_reread_the_roster_live_for_an_unknown_author(env, monkeypatch):
+    """A person who joined after the kept roster (refreshed by every board read, board-reads T§5.2) and replied is
+    not dropped: an unknown author makes the roster read live once; an outsider is still never forwarded."""
+    monkeypatch.delenv("KANKAN_TEST_NO_CACHE", raising=False)
+    project, fake = env
+    card = _card(env)
+    project.board.snapshot(max_age(60))  # keeps the roster
+    newcomer = fake.add_member("newcomer")
+    fake.add_board_member(project.cfg.board_id, newcomer)
+    fake.user_comment(card["id"], "a reply from a new member", member_id=newcomer["id"])
+    outsider = fake.add_member("outsider")
+    fake.user_comment(card["id"], "from outside the board", member_id=outsider["id"])
+    ages = []
+    real = project.board.members
+    monkeypatch.setattr(project.board, "members", lambda fresh: ages.append(fresh) or real(fresh))
+    texts = [c.text for c in notify.answers(project, project.trello.comments(card["id"]), max_age(60))]
+    assert texts == ["a reply from a new member"] and len(ages) == 2 and ages[1].live
+    ages.clear()
+    known = [c for c in project.trello.comments(card["id"]) if c.member_id == newcomer["id"]]
+    assert notify.answers(project, known, max_age(60)) and len(ages) == 1  # every author known: no live read

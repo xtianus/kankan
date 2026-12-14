@@ -568,6 +568,7 @@ class BoardReader:
                     return {"members": kept}
                 board = self._load("board")
                 if board is not None and self._usable(board, "board", not_before, marks) \
+                        and self._usable(board, "members", not_before, marks) \
                         and isinstance(board.payload, dict) and isinstance(board.payload.get("memberships"), list):
                     return {"members": Read(board.payload["memberships"], board.sent_at, board.response_date)}
                 return None

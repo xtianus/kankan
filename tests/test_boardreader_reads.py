@@ -295,3 +295,32 @@ def test_slower_combined_fetch_never_replaces_newer_units(env):
     stale.store = [(k, Read(r.payload, old.sent_at, r.response_date)) for k, r in stale.store]
     assert reader._store_all(stale.store) == set()  # skipped, not rejected
     assert reader._load(f"thread:{card['id']}").sent_at == newer
+
+
+def test_comment_deleted_during_the_continuation_is_never_returned(env, monkeypatch):
+    """board-reads T§2.5 and F§4 test 9: the merged thread carries the card read's send time, so a deletion during
+    the M2 continuation rejects it and the thread is read again without the deleted comment."""
+    from kankan import boardreader
+    from kankan.trello import Read
+    fake, client, reader, _, card = env
+    monkeypatch.setattr(boardreader, "NESTED_COMMENTS_MAX", 3)
+    made = comments(fake, card, 5)
+    original_card, original_comments = client.read_card, client.read_comments
+
+    def limited(card_id, comments=False):  # a full nested page of 3, as a card of 1000 comments has on Trello
+        read = original_card(card_id, comments)
+        if comments and isinstance(read.payload, dict):
+            return Read(dict(read.payload, actions=read.payload["actions"][:3]), read.sent_at, read.response_date)
+        return read
+    deleted = []
+
+    def continuation(card_id, since=None, before=None):
+        if not deleted:
+            deleted.append(made[0]["id"])
+            client.delete_comment(card_id, made[0]["id"])  # marks the thread after the card read was sent
+        return original_comments(card_id, since, before)
+    monkeypatch.setattr(client, "read_card", limited)
+    monkeypatch.setattr(client, "read_comments", continuation)
+    thread = reader.thread(card["id"], max_age(60))
+    assert [c.id for c in thread] == [m["id"] for m in made[1:]] and fake.nested_reads == 2
+    assert reader._load(f"thread:{card['id']}").sent_at > reader._marks()[f"thread:{card['id']}"]

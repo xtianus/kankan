@@ -118,4 +118,8 @@ def answers(project: Project, comments: Iterable[Comment], fresh: Freshness | No
     if not candidates:
         return []
     members = input_members(project, fresh)
+    if fresh is not None and not fresh.live and any(c.member_id not in members for c in candidates):
+        # the roster may predate a person who joined and replied (it also comes with every board read,
+        # board-reads T§5.2): read it live before dropping a comment the poller's cursor then passes
+        members = input_members(project, LIVE)
     return [c for c in candidates if c.member_id in members]
