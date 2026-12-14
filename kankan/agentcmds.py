@@ -99,7 +99,6 @@ REPORT_LIMIT = 1024 * 1024
 REVIEW_CYCLE_LIMIT = 4
 TRUNCATED = "… (truncated)"
 HOLDER_FIELDS: dict[str, Any] = dict(activation.HOLDER_FIELDS)
-_REVIEW_NAME = re.compile(r"^review_(\d+)\.md$")
 _REVIEW_HEADER = re.compile(r"^# Review (\d+) by (\S+) \(")
 
 
@@ -892,7 +891,8 @@ def report_header(project: Project, n: int, agent_type: str) -> str:
 def changes(ctx: AgentContext, path: str, key: str) -> dict[str, Any]:
     """``kankan changes --file <report>`` (workflow T§9): the report attached as ``review_<n>.md`` behind its header,
     then the card to the top of `Implementation`, or, at the fourth report of the cycle, the end-of-cycle comment and
-    the bottom of `Integration`. A repeat finds the attachment by name and uploads nothing twice."""
+    the bottom of `Integration`. Activation seeds the sequence from existing uploads. A repeat on the same
+    assignment finds the attachment by name and uploads nothing twice."""
     text = read_report(ctx, path)
     _check_review_head(ctx)
     project = ctx.project
@@ -1080,7 +1080,7 @@ def _reviews(project: Project, card: Card, inputs: list[dict[str, Any]], comment
     mine = {att.id for att in card.attachment_items if att.is_upload and att.member_id == me}
     found = []
     for entry in inputs:
-        matched = _REVIEW_NAME.match(str(entry.get("name") or ""))
+        matched = activation.REVIEW_NAME.fullmatch(str(entry.get("name") or ""))
         if not matched or entry["id"] not in mine:
             continue
         n = int(matched.group(1))

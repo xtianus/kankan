@@ -50,6 +50,11 @@ def test_implementation_skill_requires_a_file_bullet_per_change():
     assert "one Markdown bullet per file created or modified, each a repository-relative path" in text
 
 
+def test_implementation_skill_judges_last_review_when_reopened():
+    text = skill_text("kankan-implementation")
+    assert "If the user moves the card back to `Implementation`, judge that report like any other" in text
+
+
 def test_reviewer_skill_requires_following_the_users_block_answer():
     text = skill_text("kankan-review")
     assert "answers_block" in text

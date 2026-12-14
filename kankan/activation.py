@@ -17,6 +17,7 @@ process kill (``instances.occupy`` is never called here)."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
 
 HOLDER_FIELDS: dict[str, Any] = {"holder": None, "assignment": None, "held": None, "session": None,
                                  "holder_type": None}
+REVIEW_NAME = re.compile(r"^review_(\d+)\.md$")
 
 
 def task_prompt(phase: str) -> str:
@@ -287,6 +289,20 @@ def _context(project: Project) -> workflow.Context:
     return dispatcher.context(project, snapshot)
 
 
+def highest_review(project: Project, card: Card) -> int:
+    """The highest numbered report uploaded by kankan, or zero when there is none."""
+    member = notify.kankan_member_id(project)
+    highest = 0
+    for attachment in card.attachment_items:
+        if not attachment.is_upload or attachment.member_id != member:
+            continue
+        for name in (attachment.file_name, attachment.name):
+            match = REVIEW_NAME.fullmatch(name or "")
+            if match:
+                highest = max(highest, int(match.group(1)))
+    return highest
+
+
 def activate(project: Project, lease: Lease, card_id: str, assignment: str,
              store: Optional[instancestate.Store] = None, *, restarts: int = 0) -> Optional[Activated]:
     """Activate the assignment ``assignment`` of ``card_id`` to the lease's instance (agents T§6.4): None when the
@@ -314,6 +330,8 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
     if early is not None:
         _give_back(project, lease, card_id, assignment, early)
         return None
+    if phase == "review" and not project.cfg.kankan_member_id:
+        notify.kankan_member_id(project)  # Resolve the account before taking the project lock.
     failure: Optional[Failure] = None
     with project_lock(project.paths):
         fresh = project.board.card(card_id, LIVE)
@@ -344,6 +362,8 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
                 and bool(record.holder_type)
             if set_implementer:
                 changes["implementer_type"] = record.holder_type
+            if phase == "review":
+                changes["review_seq"] = max(record.review_seq, highest_review(project, fresh))
             new = record.evolve(held="active", session=lease.session, cause=None, **changes)
             extra: dict[str, Any] = {"integration_branch": new.integration_branch or project.cfg.integration_branch}
             if phase == "review" and new.branch:  # workflow T§9: the card branch tip at activation

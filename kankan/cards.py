@@ -596,7 +596,8 @@ def _finish_pending(project: Project, actor: Actor, ref: str, value: RefValue, c
 def _follow(project: Project, actor: Actor, ref: str, value: RefValue, record: Record, card: Optional[Card],
             state: Optional[ActorState], board_labels: Mapping[str, Label]) -> list[Event]:
     """The record follows the list the user moved its card to (workflow T§19.2), releasing any holder: a phase list
-    or ``Normalization`` -> ``stage`` updated (leaving ``Blocked`` resets the counters and the block, T§13.3; moving back
+    or ``Normalization`` -> ``stage`` updated (leaving ``Blocked`` resets the counters and the block, T§13.3;
+    moving from ``Integration`` to ``Implementation`` or ``Review`` starts a new review cycle; moving back
     to ``Analysis`` from a later list resets ``analysis`` and ``plan`` and unticks their approvals, T§7.3); ``Blocked``
     -> ``stage=blocked``; ``Done`` -> kankan's labels removed and the record deleted; any other list, archived,
     deleted or on another board -> out of the workflow, the record deleted. No card is moved, no lease but the
@@ -620,6 +621,8 @@ def _follow(project: Project, actor: Actor, ref: str, value: RefValue, record: R
     elif record.stage == "blocked":
         changes.update(review_cycle=0, test_failures=0, block=None)
         _merge_not_completed(project, card, record, value.oid)
+    elif record.stage == "integration" and dest in ("impl", "review"):
+        changes.update(review_cycle=0)
     if dest == "analysis" and record.stage in _AFTER_ANALYSIS:
         # ticks first: a crash before the record write repeats the unticking, never leaves stale approvals behind
         _untick_rework_items(project, card)

@@ -8,7 +8,7 @@ from kankan.refstore import card_ref
 from kankan import cards, checklists, instances, integrate
 from tests.conftest import git
 from tests.agent_helpers import CLAUDE, CODEX, Agents, configure, record_of, write_record
-from tests.helpers import bind_project, comments_with
+from tests.helpers import bind_project, comments_with, dispatcher_actor
 
 FAILING = "test ! -e fail.txt"
 
@@ -160,6 +160,46 @@ def test_third_test_failure_blocks(project, fake, agents, tmp_path):
     found = comments_with(fake, card["id"], "kankan: tests failed (3/3)")
     assert len(found) == 1 and "expected 1, got 2" in found[0]
     assert agent.signal() == "done"
+
+
+@pytest.mark.parametrize("reopen_from, count, stage", [("done", 1, "impl"), ("integration", 3, "blocked")])
+def test_tests_failed_after_reopening(project, fake, agents, tmp_path, reopen_from, count, stage):
+    card = fake.add_card(project.cfg.lists["integration"], "Reopened")
+    card_id = card["id"]
+    write_record(project, card_id, cards.Record(card=card_id, short=card["shortLink"], stage="integration",
+                                                test_failures=2, review_cycle=4))
+    actor = dispatcher_actor(project)
+    if reopen_from == "done":
+        fake.user_move(card_id, project.cfg.lists["done"])
+        cards.converge(project, actor, cards.parse_records(project), project.board.snapshot(LIVE),
+                       liveness=lambda _: "dead")
+        assert record_of(project, card_id) is None
+    fake.user_move(card_id, project.cfg.lists["impl"])
+    cards.converge(project, actor, cards.parse_records(project), project.board.snapshot(LIVE),
+                   liveness=lambda _: "dead")
+    implementer = agents.activate(card, "impl")
+    implementer.commit("src/fix.py", "fix = True\n")
+    assert implementer.ok("done")["stage"] == "review"
+    assert agents.activate(card, "review").ok("done")["stage"] == "integration"
+    agent = agents.activate(card, "integration")
+    summary = tmp_path / "summary.md"
+    summary.write_text("Tests failed again.\n")
+
+    assert agent.ok("tests-failed", "--file", str(summary)) == {
+        "card": card_id, "stage": stage, "test_failures": count,
+    }
+    assert fake.card_list(card_id) == project.cfg.lists[stage]
+    assert len(comments_with(fake, card_id, f"kankan: tests failed ({count}/3)")) == 1
+
+
+def test_tests_failed_move_preserves_review_cycle(project, fake, agents, tmp_path):
+    card, agent = integrator(project, fake, agents, {"src/fix.py": "fix = True\n"}, review_cycle=4, review_seq=7)
+    summary = tmp_path / "summary.md"
+    summary.write_text("Tests failed.\n")
+
+    assert agent.ok("tests-failed", "--file", str(summary))["stage"] == "impl"
+    record = record_of(project, card["id"])
+    assert (record.review_cycle, record.review_seq) == (4, 7)
 
 
 def test_integrate_crash_after_tx_repaired_by_merges_on_main(project, fake, agents, monkeypatch):
