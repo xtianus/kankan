@@ -155,11 +155,20 @@ def test_stored_card_unit_has_no_actions(env):
     assert len(reader._load(f"thread:{card['id']}").payload) == 2
 
 
-def test_card_thread_deleted_card(env):
+@pytest.mark.parametrize("refused", [False, True])
+def test_deleted_card_same_result_with_and_without_the_capability(env, refused):
+    """F§2.5: ``card_thread`` gives ``(None, [])``; ``thread`` and ``new_comments`` raise M2's 404, as before."""
+    from kankan.errors import KankanError
     fake, _, reader, _, card = env
-    assert reader.card_thread("5f00000000000000000fffff", max_age(60)) == (None, [])
-    assert reader.thread("5f00000000000000000fffff", max_age(60)) == []
-    assert fake.request_count == 2 and reader._capable(NESTED_COMMENTS)
+    if refused:
+        reader._refuse(NESTED_COMMENTS)
+    gone = "5f00000000000000000fffff"
+    assert reader.card_thread(gone, max_age(60)) == (None, [])
+    for read in (lambda: reader.thread(gone, max_age(60)), lambda: reader._thread_after(gone, "", max_age(60))):
+        with pytest.raises(KankanError) as err:
+            read()
+        assert (err.value.data or {}).get("status") == 404
+    assert reader._capable(NESTED_COMMENTS) != refused
 
 
 def test_card_thread_short_link(env):

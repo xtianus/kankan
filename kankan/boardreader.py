@@ -504,7 +504,7 @@ class BoardReader:
     def thread(self, card_id: str, fresh: Freshness) -> List[Comment]:
         """Every comment of the card, oldest first by date: from the thread unit, otherwise read with the card (C1
         with the nested comments, which also fills the card unit), or with M2 alone once the board refused that
-        (board-reads T§3). A deleted card has none."""
+        (board-reads T§3). A deleted card raises M2's error (404) on either path, as before (F§2.5)."""
         fresh = _fresh(fresh)
         key = f"thread:{card_id}"
         if self._capable(NESTED_COMMENTS):
@@ -513,7 +513,7 @@ class BoardReader:
                 return [decode_comment(raw) for raw in units[key].payload]
             card = units.get(f"card:{card_id}")
             if card is not None and card.payload is None:
-                return []
+                raise _gone(card_id)
             fresh = LIVE  # refused just now: the card was read after the call, so is its thread
         return self._m2_thread(card_id, fresh)
 
@@ -711,18 +711,18 @@ class BoardReader:
                             if a["data"]["card"]["id"] == card_id and a["date"] > after]
                 return comments, max(log["cursor"], after)
         read = self._thread_after(card_id, after, fresh)
-        comments = [decode_comment(raw) for raw in read.payload if raw["date"] > after] if read is not None else []
+        comments = [decode_comment(raw) for raw in read.payload if raw["date"] > after]
         point = max([after] + [c.date for c in comments])
         # the log's cursor counts only for comments read at or after the log read (T§6.3)
-        if read is not None and not log.get("unsupported") and read.sent_at >= log_read.sent_at:
+        if not log.get("unsupported") and read.sent_at >= log_read.sent_at:
             point = max(point, log["cursor"])
         return comments, point
 
-    def _thread_after(self, card_id: str, after: str, fresh: Freshness) -> Optional[Read]:
+    def _thread_after(self, card_id: str, after: str, fresh: Freshness) -> Read:
         """The card's comments from ``after`` on (raw, oldest first, possibly older ones too) for a card outside the
         comment log (board-reads T§6.3): the thread unit when it satisfies ``fresh`` and its mark, otherwise the card
         read with its nested comments (storing both units), continued with M2 when the page does not reach back to
-        ``after``; M2 alone once the board refused the nested read. None when the card is gone."""
+        ``after``; M2 alone once the board refused the nested read. A deleted card raises M2's error (404)."""
         key = f"thread:{card_id}"
         if self._capable(NESTED_COMMENTS):
             units = self._read_units([key], fresh, "cards", lambda: self._card_fetch(card_id, after=after))
@@ -730,7 +730,7 @@ class BoardReader:
                 return units[key]
             card = units.get(f"card:{card_id}")
             if card is not None and card.payload is None:
-                return None
+                raise _gone(card_id)
             fresh = LIVE  # refused just now
         if self.state_dir is not None and not fresh.live:
             cached = self._cached_units([key], fresh.not_before(time.time()))
@@ -751,6 +751,13 @@ def _write_cache_file(path: Path, document: Dict[str, Any]) -> None:
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def _gone(card_id: str) -> KankanError:
+    """The error M2 gives for a deleted card, raised as well when the card read with its comments found it gone, so
+    the result does not depend on the board's capabilities (board-reads F§2.5)."""
+    path = f"/1/cards/{card_id}/actions"
+    return KankanError(Status.TRELLO_ERROR, f"Trello GET {path}: HTTP 404", {"status": 404})
 
 
 def _merged(first: List[Any], second: List[Any]) -> List[Any]:
