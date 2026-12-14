@@ -2,6 +2,8 @@
 
 Implements [background work functional](../aispecs/background-work_spec_functional.md) and [technical](../aispecs/background-work_spec_technical.md). Card `2s7YMcx2`. One commit at the end, with [`kankan/VERSION`](../kankan/VERSION) incremented (0.2.31 → next).
 
+Checked at implementation start against `kankan-agents` at `84eeb5b` (2026-12-14): the integration branch has not moved since analysis, and the functions, tests and skill sections this plan names exist as described.
+
 ## 1. Adapter key and classification (T§2)
 
 - `kankan/adapters.py`: add `background: List[str]` (default empty) to `Adapter`; validate it explicitly (a list, not a bare string; non-empty strings; compiling); add `Classification.background: Optional[str] = None`; add `background(adapter, text)` matching only the lines below the last `prompt_line` match of the tail; in `classify`, set `background` on a `ready` result.
