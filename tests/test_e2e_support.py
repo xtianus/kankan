@@ -158,6 +158,10 @@ def test_cleanup_board(board):
     lst = fake.add_list(b["id"], "Backlog")
     kt_list = fake.add_list(b["id"], "kt-1 A")
     kt_archived = fake.add_list(b["id"], "kt-2 B", closed=True)
+    kt_used, kt_used_archived = fake.add_list(b["id"], "kt-3 C"), fake.add_list(b["id"], "kt-4 D", closed=True)
+    other_work = fake.add_card(kt_used["id"], "real work in a kt- list")
+    archived_work = fake.add_card(kt_used_archived["id"], "archived work")
+    fake.state["cards"][archived_work["id"]]["closed"] = True
     boards = set(fake.state["boards"])
     ke, kt, keep = (fake.add_card(lst["id"], n) for n in ("ke-1 a", "kt-1 b", "real work"))
     fake.state["boards"][b["id"]]["desc"] = write_registry_block(f"{MARKER}", {"registry-id": "any"})
@@ -167,6 +171,9 @@ def test_cleanup_board(board):
     # Trello cannot delete a list: open and archived kt- lists leave through a purge board, which is deleted.
     assert kt_list["id"] not in fake.state["lists"] and kt_archived["id"] not in fake.state["lists"]
     assert lst["id"] in fake.state["lists"] and set(fake.state["boards"]) == boards
+    # A kt- list holding a card that is not a test leftover, open or archived, stays with its card.
+    assert kt_used["id"] in fake.state["lists"] and kt_used_archived["id"] in fake.state["lists"]
+    assert other_work["id"] in fake.state["cards"] and archived_work["id"] in fake.state["cards"]
     desc = fake.state["boards"][b["id"]]["desc"]
     assert registry_block(desc) is None and MARKER in desc
 
