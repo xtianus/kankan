@@ -71,3 +71,19 @@ def test_teamreview_outcome_format():
     assert "`<type>: <total> objections, <invalid> not valid`" in team
     assert "`<type>: no answer`" in team
     assert team.index("Team review outcome:") < team.index("findings applied, rejected")
+
+
+def test_workflow_skill_keeps_the_turn_while_processes_run():
+    """Background work F§5 test 12: the rules of F§2 are in the general skill, before Suspension."""
+    text = skill_text("kankan-workflow")
+    section = text.split("## Processes you start\n", 1)[1].split("\n## ", 1)[0]
+    assert text.index("## Processes you start") < text.index("## Suspension")
+    assert "keep your turn" in section and "Never end your turn to wait for it" in section
+    assert "do not rely on your harness to wake you" in section
+    assert "Run commands in the foreground" in section and "repeated bounded waits" in section
+    assert 'echo "exit $?"' in section and "tail --pid=<pid>" in section
+    assert "Between two waits, run `kankan task --json`" in section
+    assert "other than `task`, `note`, `teamreview` and `card add`" in section
+    suspension = text.split("## Suspension\n", 1)[1].split("\n## ", 1)[0]
+    assert "Stop the processes you started instead of waiting for them" in suspension
+    assert "say so with `kankan note` before `kankan yield`" in suspension

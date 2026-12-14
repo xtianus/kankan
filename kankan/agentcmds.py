@@ -9,7 +9,7 @@ requires the same assignment, so a command of an earlier task finishing after th
 (``not_owner``). A command outside its phases or kinds (``COMMANDS``) is a ``usage_error`` that changes nothing.
 
 Every command that changes Trello or a record does so under the project lock from a live read of the card, which must
-still be in its list (``ineligible``) and without `HOLD` (``on_hold``); ``yield`` is exempt. A user's action during a
+still be in its list (``ineligible``) and without `HOLD` (``on_hold``); ``yield`` and ``note`` are exempt. A user's action during a
 step wins: nothing is moved back or commented twice.
 
 A releasing command (``done``, ``changes``, ``block``, ``question``, ``yield``) records its intent in the task before
@@ -412,7 +412,9 @@ def note(ctx: AgentContext, text: str) -> dict[str, Any]:
     record_activity(ctx)
     op_id = "note-" + hashlib.sha1(f"{ctx.task['id']}\0{text}".encode()).hexdigest()[:16]
     with project_lock(ctx.project.paths):
-        locked_card(ctx)
+        # exempt from the list and `HOLD` checks like `yield`: a suspended holder reports half-done work before it
+        # yields (background-work T§3a); the ownership checks still apply
+        locked_card(ctx, check=False)
         comment = ctx.project.trello.comment_once(ctx.card_id, f"{ctx.instance}: {text}", op_id)
     return {"card": ctx.card_id, "comment": comment.id}
 

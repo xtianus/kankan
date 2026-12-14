@@ -1,4 +1,4 @@
-# Agents' background work — functional specification (not implemented)
+# Agents' background work — functional specification
 
 An agent never ends its turn, and never tells kankan that it finished, asks or gives a card back, while a process it started is still running. kankan reminds an agent that does, once while it holds the card, before it reports the card as stopped.
 

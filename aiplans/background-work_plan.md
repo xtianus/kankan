@@ -69,8 +69,16 @@ Checked at implementation start against `kankan-agents` at `84eeb5b` (2026-12-14
 - `tests/test_status.py`
 - `tests/test_agentcmds.py`
 - `tests/test_skill_texts.py`
+- `tests/fixtures/screens/ready__claude_background_shell.txt`
+- `tests/fixtures/screens/ready__claude_background_two_shells.txt`
+- `tests/fixtures/screens/ready__claude_background_manual_mode.txt`
+- `tests/fixtures/screens/ready__claude_background_ended.txt`
+- `tests/fixtures/screens/ready__claude_background_stale_line.txt`
+- `tests/fixtures/screens/working__claude_background_working.txt`
+- `tests/fixtures/screens/unknown__claude_running_command_panel.txt`
 - `docs/user-manual.md`
 - `docs/adapter-notes.md`
 - `aiknowledge/architecture.md`
 - `aispecs/background-work_spec_functional.md`
 - `aispecs/background-work_spec_technical.md`
+- `aiplans/background-work_plan.md`
