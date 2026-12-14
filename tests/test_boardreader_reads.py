@@ -342,13 +342,15 @@ def _comments_alone(reader, card_id, how, fresh=max_age(60)):
     return len(reader._thread_after(card_id, "", fresh).payload)  # new_comments outside the log (T§6.3)
 
 
+@pytest.mark.parametrize("mode", ["refuse", "ignore"])
 @pytest.mark.parametrize("how", ["thread", "after"])
-def test_comments_alone_refused_costs_one_extra_request(env, tmp_path, how):
-    """F§2.5, F§4 test 8: the refused nested read is not read again plainly when only the comments are needed, so
-    the first refusal costs one request more than M2 alone, and later reads, by any process, none."""
+def test_comments_alone_refused_costs_one_extra_request(env, tmp_path, how, mode):
+    """F§2.5, F§4 test 8: the refused nested read (a 400, or a 200 without the comments) is not read again plainly
+    when only the comments are needed, so the first refusal costs one request more than M2 alone, and later reads,
+    by any process, none."""
     fake, client, reader, board, card = env
     comments(fake, card, 2)
-    fake.nested_comments = "refuse"
+    fake.nested_comments = mode
     assert _comments_alone(reader, card["id"], how) == 2
     assert fake.request_count == 2 and not reader._capable(NESTED_COMMENTS)
     other = BoardReader(tmp_path / "kankan", client, board["id"])
@@ -367,12 +369,13 @@ def test_comments_alone_after_a_refusal_recorded_while_waiting(env, monkeypatch,
     assert _comments_alone(reader, card["id"], how) == 2 and fake.request_count == 1
 
 
-def test_comments_alone_refused_leaves_the_thread_for_a_waiting_reader(env, tmp_path):
-    """The first refused read leaves the thread stored and the refusal recorded, which is what a reader that waited
-    for its fetch lock finds: a later reader sends nothing."""
+@pytest.mark.parametrize("mode", ["refuse", "ignore"])
+def test_comments_alone_refused_leaves_the_thread_for_a_waiting_reader(env, tmp_path, mode):
+    """The first refused read (a 400, or a 200 without the comments: review 2) leaves the thread stored and the
+    refusal recorded, which is what a reader that waited for its fetch lock finds: a later reader sends nothing."""
     fake, client, reader, board, card = env
     comments(fake, card, 2)
-    fake.nested_comments = "refuse"
+    fake.nested_comments = mode
     assert _comments_alone(reader, card["id"], "thread") == 2 and fake.request_count == 2
     other = BoardReader(tmp_path / "kankan", client, board["id"])
     assert _comments_alone(other, card["id"], "thread") == 2 and fake.request_count == 2
@@ -388,3 +391,23 @@ def test_comments_alone_400_then_a_deleted_card_records_no_refusal(env, monkeypa
     with pytest.raises(KankanError) as err:
         _comments_alone(reader, gone, how)
     assert (err.value.data or {}).get("status") == 404 and reader._capable(NESTED_COMMENTS)
+
+
+@pytest.mark.parametrize("how", ["thread", "after"])
+def test_comments_alone_answered_without_comments_serves_an_overlapping_reader(env, tmp_path, monkeypatch, how):
+    """Review 2: a C1 answered 200 without the comments is followed by M2 inside the fetch lock, so a reader that
+    runs as soon as the lock is released sends at most M2 (``after`` keeps its comments in memory only, as for a
+    400), and the whole thread is read once."""
+    fake, client, reader, board, card = env
+    comments(fake, card, 2)
+    fake.nested_comments = "ignore"
+    other = BoardReader(tmp_path / "kankan", client, board["id"])
+    real = reader._read_units
+
+    def then_other(*args, **kwargs):
+        units = real(*args, **kwargs)
+        assert _comments_alone(other, card["id"], how) == 2
+        return units
+    monkeypatch.setattr(reader, "_read_units", then_other)
+    assert _comments_alone(reader, card["id"], how) == 2
+    assert fake.request_count == (2 if how == "thread" else 3)

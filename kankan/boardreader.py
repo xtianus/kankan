@@ -317,8 +317,9 @@ class BoardReader:
         thread that is not stored is kept in memory from ``after`` on, read on with M2 when the nested page does not
         reach back to it (§6.3). A refusal is recorded and leaves the thread out. With ``thread_only`` (the caller
         needs the comments alone) a refusal by 400 is not read again plainly: M2 answers instead, and the refusal is
-        recorded once it did; once the board refused, M2 alone is sent. Both happen under the caller's fetch lock, so
-        a process waiting for it finds the thread or the refusal (§2.2)."""
+        recorded once it did, and an answer without the comments is followed by M2 as well; once the board refused,
+        M2 alone is sent. All happen under the caller's fetch lock, so a process waiting for it finds the thread or the
+        refusal (§2.2)."""
         nested = self._capable(NESTED_COMMENTS)
         if thread_only and not nested:
             return self._comments_fetch(id_or_short, after)  # refused meanwhile, by another process
@@ -327,12 +328,17 @@ class BoardReader:
             fetched = self._comments_fetch(id_or_short, after)  # a deleted card raises M2's 404: nothing recorded
             self._refuse(NESTED_COMMENTS)
             return fetched
-        if read.refused:
-            self._refuse(NESTED_COMMENTS)
         payload = read.payload
         if not isinstance(payload, dict):  # gone: a short link that names no card is not stored
             return _Fetched([(f"card:{id_or_short}", read)] if _CARD_ID.match(id_or_short) else [])
         card_id = str(payload.get("id") or id_or_short)
+        if read.refused and thread_only:  # answered without the comments: M2 under the same lock (review 2)
+            fetched = self._comments_fetch(card_id, after)
+            fetched.store.insert(0, (f"card:{card_id}", read))
+            self._refuse(NESTED_COMMENTS)
+            return fetched
+        if read.refused:
+            self._refuse(NESTED_COMMENTS)
         actions = payload.get("actions")
         if not nested or read.refused or not isinstance(actions, list):
             return _Fetched([(f"card:{card_id}", read)])
@@ -367,8 +373,9 @@ class BoardReader:
     def _fetch_board(self, members_only: bool = False) -> _Fetched:
         """B3, with the memberships and the cards' members while the board allows it: the board unit, and the members
         unit from the same request (board-reads T§5.2). With ``members_only`` a refusal by 400 is not read again
-        plainly: B6 answers instead, and the refusal is recorded once it did; once the board refused, B6 alone is
-        sent. Both happen under the caller's board fetch lock, so a process waiting for it finds the members."""
+        plainly: B6 answers instead, and the refusal is recorded once it did; an answer without the memberships is
+        followed by B6 as well; once the board refused, B6 alone is sent. All happen under the caller's board fetch
+        lock, so a process waiting for it finds the members."""
         members = self._capable(BOARD_MEMBERSHIPS)
         if members_only and not members:  # refused meanwhile, by another process
             return _Fetched([("members", self.client.read_members(self._bound_board_id))])
@@ -377,11 +384,13 @@ class BoardReader:
             fetched = _Fetched([("members", self.client.read_members(self._bound_board_id))])
             self._refuse(BOARD_MEMBERSHIPS)
             return fetched
+        fetched = _Fetched([("board", read)])
+        if read.refused and members_only:  # answered without the memberships: B6 under the same lock (review 2)
+            fetched.store.append(("members", self.client.read_members(self._bound_board_id)))
         if read.refused:
             self._refuse(BOARD_MEMBERSHIPS)
         if self.state_dir is not None:
             self._prune(read.payload)
-        fetched = _Fetched([("board", read)])
         memberships = read.payload.get("memberships") if isinstance(read.payload, dict) else None
         if members and not read.refused and isinstance(memberships, list):
             fetched.store.append(("members", Read(memberships, read.sent_at, read.response_date)))

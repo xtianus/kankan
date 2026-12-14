@@ -273,13 +273,18 @@ def test_board_unit_rejected_does_not_refetch_members(env, monkeypatch):
     assert board_reads(fake) == 1 and reader._load("board") is None and reader._load("members") is not None
 
 
-def test_members_alone_refused_costs_one_extra_request(env, tmp_path):
-    """F§2.5, F§4 test 8 (review 1): the refused board read is not read again plainly when only the members are
-    needed: B3 refused, then B6; later reads, by any process, B6 alone."""
+@pytest.mark.parametrize("mode", ["refuse", "ignore"])
+def test_members_alone_refused_costs_one_extra_request(env, tmp_path, mode):
+    """F§2.5, F§4 test 8 (review 1): the refused board read (a 400, or a 200 without the memberships) is not read
+    again plainly when only the members are needed: B3 refused, then B6, both under the board fetch lock, so a
+    reader that waited for it finds the members (review 2); later live reads, by any process, B6 alone."""
     fake, client, reader, board, *_ = env
-    fake.board_memberships = "refuse"
+    fake.board_memberships = mode
     assert {m[0] for m in reader.members(max_age(60))} == {fake.owner["id"], fake.me["id"]}
     assert fake.request_count == 2 and not reader._capable(BOARD_MEMBERSHIPS)
+    waiter = BoardReader(tmp_path / "kankan", client, board["id"])
+    assert {m[0] for m in waiter.members(max_age(60))} == {fake.owner["id"], fake.me["id"]}
+    assert fake.request_count == 2
     other = BoardReader(tmp_path / "kankan", client, board["id"])
     other.members(LIVE)
     assert fake.request_count == 3 and [p for _, p in fake.requests][-1].endswith("/memberships")
@@ -292,3 +297,20 @@ def test_members_alone_after_a_refusal_recorded_while_waiting(env, monkeypatch):
     monkeypatch.setattr(reader, "_capable", lambda name: real(name) if calls or calls.append(name) else True)
     assert {m[0] for m in reader.members(max_age(60))} == {fake.owner["id"], fake.me["id"]}
     assert fake.request_count == 1 and [p for _, p in fake.requests][-1].endswith("/memberships")
+
+
+def test_members_alone_answered_without_memberships_serves_an_overlapping_reader(env, tmp_path, monkeypatch):
+    """Review 2: a B3 answered 200 without the memberships is followed by B6 inside the board fetch lock, so a reader
+    that runs as soon as the lock is released finds the members: B3 and one B6 for both readers."""
+    fake, client, reader, board, *_ = env
+    fake.board_memberships = "ignore"
+    other = BoardReader(tmp_path / "kankan", client, board["id"])
+    real = reader._read_units
+
+    def then_other(*args, **kwargs):
+        units = real(*args, **kwargs)
+        other.members(max_age(60))  # between the first reader's fetch and anything it does after it
+        return units
+    monkeypatch.setattr(reader, "_read_units", then_other)
+    assert {m[0] for m in reader.members(max_age(60))} == {fake.owner["id"], fake.me["id"]}
+    assert fake.request_count == 2

@@ -33,7 +33,7 @@ Implements F§2.1 and F§2.5.
 | Answer | Result | Capability |
 |---|---|---|
 | 200 with an `actions` list of objects that each have `id`, `date` and `data` | card and comments | unchanged |
-| 200 without an `actions` list, or with malformed entries | the card, read as one without comments | refused (§7) |
+| 200 without an `actions` list, or with malformed entries | the card, read as one without comments; when the comments alone are needed (`thread`, §6.3), followed by M2 and the refusal recorded once M2 answers, both under the fetch lock the reader holds, as for a 400 | refused (§7) |
 | 404 | `None`, as today | unchanged |
 | 400, the card needed (`card`, `card_thread`, `snapshot`) | retried once without the nested parameters; see the next three rows | |
 | 400, the comments alone needed (`thread`, §6.3) | not retried: the reader reads M2 and, once M2 answers, records the refusal, both under the fetch lock it holds; M2's errors (a 404 for a deleted card) are reported as today and leave the capability unchanged | refused after M2 |
@@ -101,7 +101,7 @@ Implements F§2.2 and F§2.4.
 - With `members=True`, which `read_board` passes for a bound reader while the capability of §7 allows it, the read adds:
   - `idMembers` to `card_fields`;
   - `memberships=all`, `memberships_member=true` and `memberships_member_fields=username`, which return the board memberships in `memberships`, in B6's shape.
-- The answers follow §2.2's table: a 400 is retried once without these parameters when the board view is needed (`snapshot`). For `members` (§5.3), which needs the memberships alone, a 400 is not retried (`read_board(..., retry=False)`): the reader reads B6 and records the refusal once B6 answers, both under the board fetch lock, and a `members` read that finds the capability refused under the board fetch lock sends B6 alone. A retry answering 200, or a 200 without a well-formed `memberships` list, marks the capability refused. Each entry must have `idMember`, `memberType` and `member.username`.
+- The answers follow §2.2's table: a 400 is retried once without these parameters when the board view is needed (`snapshot`). For `members` (§5.3), which needs the memberships alone, a 400 is not retried (`read_board(..., retry=False)`): the reader reads B6 and records the refusal once B6 answers, both under the board fetch lock; a 200 without a well-formed `memberships` list is followed by B6 under the same lock as well; a `members` read that finds the capability refused under the board fetch lock sends B6 alone. A retry answering 200, or a 200 without a well-formed `memberships` list, marks the capability refused. Each entry must have `idMember`, `memberType` and `member.username`.
 - `idMembers` stays with the memberships: one capability covers both.
 
 ### 5.2 Units filled
@@ -220,7 +220,7 @@ Request counts follow F§4. In `tests/test_boardreader_*.py` and `tests/test_tre
 | `new_comments` outside the log | one nested card read, which also fills the thread unit; a thread older than the log does not advance the point past its newest comment; a reply between two polls delivered exactly once |
 | a stored card unit | has no `actions` |
 | `qa.first` | reads the card and its comments in one request |
-| a 400 on a read of the comments alone or of the members alone, also when the refusal is recorded while the reader waits | two requests the first time, one later (F§4 test 8) |
+| a 400, or a 200 without the nested list, on a read of the comments alone or of the members alone, also when the refusal is recorded while the reader waits and when a second reader runs as soon as the fetch lock is released | two requests the first time, one later; the second reader sends nothing for a stored unit (F§4 test 8) |
 | a full nested page outside the log, the comments between `after` and the nested page fitting in one M2 page | one C1 and one M2 |
 | a snapshot, a join, a reply before the kept roster expires | the reply is forwarded; an outsider's comment costs one live roster read, once |
 
