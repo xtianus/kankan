@@ -301,16 +301,15 @@ def test_members_alone_after_a_refusal_recorded_while_waiting(env, monkeypatch):
 
 def test_members_alone_answered_without_memberships_serves_an_overlapping_reader(env, tmp_path, monkeypatch):
     """Review 2: a B3 answered 200 without the memberships is followed by B6 inside the board fetch lock, so a reader
-    that runs as soon as the lock is released finds the members: B3 and one B6 for both readers."""
+    that runs as soon as the refusal is recorded finds the members: B3 and one B6 for both readers."""
     fake, client, reader, board, *_ = env
     fake.board_memberships = "ignore"
     other = BoardReader(tmp_path / "kankan", client, board["id"])
-    real = reader._read_units
+    real = reader._refuse
 
-    def then_other(*args, **kwargs):
-        units = real(*args, **kwargs)
-        other.members(max_age(60))  # between the first reader's fetch and anything it does after it
-        return units
-    monkeypatch.setattr(reader, "_read_units", then_other)
+    def then_other(name):
+        real(name)
+        other.members(max_age(60))  # as soon as the refusal is visible (team review)
+    monkeypatch.setattr(reader, "_refuse", then_other)
     assert {m[0] for m in reader.members(max_age(60))} == {fake.owner["id"], fake.me["id"]}
     assert fake.request_count == 2

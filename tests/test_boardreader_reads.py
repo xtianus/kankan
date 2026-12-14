@@ -396,18 +396,26 @@ def test_comments_alone_400_then_a_deleted_card_records_no_refusal(env, monkeypa
 @pytest.mark.parametrize("how", ["thread", "after"])
 def test_comments_alone_answered_without_comments_serves_an_overlapping_reader(env, tmp_path, monkeypatch, how):
     """Review 2: a C1 answered 200 without the comments is followed by M2 inside the fetch lock, so a reader that
-    runs as soon as the lock is released sends at most M2 (``after`` keeps its comments in memory only, as for a
+    runs as soon as the refusal is recorded sends at most M2 (``after`` keeps its comments in memory only, as for a
     400), and the whole thread is read once."""
     fake, client, reader, board, card = env
     comments(fake, card, 2)
     fake.nested_comments = "ignore"
     other = BoardReader(tmp_path / "kankan", client, board["id"])
-    real = reader._read_units
+    real = reader._refuse
 
-    def then_other(*args, **kwargs):
-        units = real(*args, **kwargs)
-        assert _comments_alone(other, card["id"], how) == 2
-        return units
-    monkeypatch.setattr(reader, "_read_units", then_other)
+    def then_other(name):
+        real(name)
+        assert _comments_alone(other, card["id"], how) == 2  # as soon as the refusal is visible (team review)
+    monkeypatch.setattr(reader, "_refuse", then_other)
     assert _comments_alone(reader, card["id"], how) == 2
     assert fake.request_count == (2 if how == "thread" else 3)
+
+
+@pytest.mark.parametrize("how", ["thread", "after"])
+def test_comments_alone_by_short_link_answered_without_comments_reads_m2_once(env, how):
+    """Team review: the M2 that follows a C1 answered without the comments keeps the key the caller asked for."""
+    fake, _, reader, _, card = env
+    comments(fake, card, 2)
+    fake.nested_comments = "ignore"
+    assert _comments_alone(reader, card["shortLink"], how) == 2 and fake.request_count == 2

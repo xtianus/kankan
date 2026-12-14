@@ -81,9 +81,11 @@ def _unit_path(cache: Path, key: str) -> Path:
 class _Fetched:
     """What one fetch brought: the units to store, and data used in memory without being stored (an incomplete
     thread, a thread's suffix), keyed by the unit it comes from and checked against that unit's mark (board-reads
-    T§2.4)."""
+    T§2.4), and a capability to record as refused once the units are stored, so a reader that sees the refusal
+    finds the unit read in its place (§2.2)."""
     store: List[Tuple[str, Read]]
     memory: Dict[str, Read] = field(default_factory=dict)
+    refuse: Optional[str] = None
 
 
 def _asked(key: str, asked: Collection[str]) -> bool:
@@ -298,6 +300,8 @@ class BoardReader:
         for _ in range(REFETCH_LIMIT + 1):
             fetched = fetch()
             rejected = self._store_all(fetched.store)
+            if fetched.refuse is not None:
+                self._refuse(fetched.refuse)
             if fetched.memory:
                 marks = self._marks()
                 rejected |= {k for k, read in fetched.memory.items() if read.sent_at <= marks.get(k, float("-inf"))}
@@ -326,16 +330,16 @@ class BoardReader:
         read = self.client.read_card(id_or_short, comments=nested, retry=not thread_only)
         if read.refused and read.payload is None:
             fetched = self._comments_fetch(id_or_short, after)  # a deleted card raises M2's 404: nothing recorded
-            self._refuse(NESTED_COMMENTS)
+            fetched.refuse = NESTED_COMMENTS
             return fetched
         payload = read.payload
         if not isinstance(payload, dict):  # gone: a short link that names no card is not stored
             return _Fetched([(f"card:{id_or_short}", read)] if _CARD_ID.match(id_or_short) else [])
         card_id = str(payload.get("id") or id_or_short)
         if read.refused and thread_only:  # answered without the comments: M2 under the same lock (review 2)
-            fetched = self._comments_fetch(card_id, after)
+            fetched = self._comments_fetch(id_or_short, after)  # the key the caller asked for
             fetched.store.insert(0, (f"card:{card_id}", read))
-            self._refuse(NESTED_COMMENTS)
+            fetched.refuse = NESTED_COMMENTS
             return fetched
         if read.refused:
             self._refuse(NESTED_COMMENTS)
@@ -381,13 +385,12 @@ class BoardReader:
             return _Fetched([("members", self.client.read_members(self._bound_board_id))])
         read = self.client.read_board(self._bound_board_id, members=members, retry=not members_only)
         if read.refused and read.payload is None:
-            fetched = _Fetched([("members", self.client.read_members(self._bound_board_id))])
-            self._refuse(BOARD_MEMBERSHIPS)
-            return fetched
+            return _Fetched([("members", self.client.read_members(self._bound_board_id))], refuse=BOARD_MEMBERSHIPS)
         fetched = _Fetched([("board", read)])
         if read.refused and members_only:  # answered without the memberships: B6 under the same lock (review 2)
             fetched.store.append(("members", self.client.read_members(self._bound_board_id)))
-        if read.refused:
+            fetched.refuse = BOARD_MEMBERSHIPS
+        elif read.refused:
             self._refuse(BOARD_MEMBERSHIPS)
         if self.state_dir is not None:
             self._prune(read.payload)
