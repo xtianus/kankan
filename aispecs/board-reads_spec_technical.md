@@ -1,6 +1,6 @@
 # kankan board reads: fewer requests, more cached data — technical specification (not implemented)
 
-Implements [board-reads F](board-reads_spec_functional.md). Changes [operations T§6](v0.2/workflowops_spec_technical.md#6-board-reader) (board view, comments, members) and the Trello rows B3, B6, C1, M2 and M7 of [kanban_requirements](kanban_requirements.md). The cache units, send times, write marks, fetch locks and `REFETCH_LIMIT` of operations T§6 are kept unless this file says otherwise. Modules: `kankan/trello.py` (requests), `kankan/boardreader.py` (units), and the callers named below.
+Implements [board-reads F](board-reads_spec_functional.md). Changes [operations T§6](v0.2/workflowops_spec_technical.md#6-board-reader) (board view, comments, members) and the Trello rows B3, B6, C1, M2 and M7 of [kanban_requirements](kanban_requirements.md). The cache units, send times, write marks, newest-wins storage, fetch locks and `REFETCH_LIMIT` of operations T§6 are kept unless this file says otherwise. Modules: `kankan/trello.py` (requests), `kankan/boardreader.py` (units), and the callers named below.
 
 ## 1. Rule for every cached read
 
@@ -9,7 +9,14 @@ Implements F§1. A method of `BoardReader` that stores its result chooses the Tr
 1. answers the caller completely with the fewest requests;
 2. among requests with the same count, fills the most cache units, or the most data of one unit.
 
-Extra parameters are added only to requests whose results are stored. The reads of an unbound reader (`BoardReader.unbound`: `kankan init` and `kankan destroy`), `card_place`, `closed_cards`, `board_info` and the card history reads (`member_history`, `check_item_actions`, `list_move_actions`) stay unchanged. `card_creator` is already kept in the immutable unit and also stays unchanged. Reads inside the client's write recovery (`find()` closures, the reread of `move_card`) are out of scope (F§5).
+Extra parameters are sent only on requests whose results are stored. The client methods take them as opt-in arguments that only `BoardReader`'s cache-filling paths pass (§2.1, §5.1). These reads keep today's request parameters:
+
+- the client's own reads: `card()` in write recovery and in the reread of `move_card`, `comments()` and `find_comment`, and `board_payload` for `kankan destroy`;
+- the reads of an unbound reader (`BoardReader.unbound`, used by `kankan init` and `kankan destroy`);
+- `card_place`, `closed_cards` and `board_info`;
+- the card history reads (`member_history`, `check_item_actions`, `list_move_actions`).
+
+`card_creator` is already kept in the immutable unit and also stays unchanged. Recovery reads are out of scope (F§5). The only change they see is M2's larger page (§4), which can only save requests.
 
 ## 2. The card read with its comments
 
@@ -17,56 +24,69 @@ Implements F§2.1 and F§2.5.
 
 ### 2.1 Request
 
-`TrelloClient.read_card` sends C1 with the nested comments: the parameters of `_CARD_PARAMS` plus `actions=commentCard`, `actions_limit=1000`, `action_fields=idMemberCreator,data,date,type` and `action_memberCreator_fields=username` (one constant, `_CARD_WITH_COMMENTS_PARAMS`). The payload keeps `actions` (newest first, as observed in [aiknowledge/trello.md](../aiknowledge/trello.md)). Every other field and the 404/400 handling of `read_card` stay as they are.
+- `TrelloClient.read_card(id_or_short, comments=False)` keeps sending C1 with `_CARD_PARAMS`.
+- With `comments=True`, it adds `actions=commentCard`, `actions_limit=1000`, `action_fields=idMemberCreator,data,date,type` and `action_memberCreator_fields=username` (one constant, `_CARD_WITH_COMMENTS_PARAMS`). The payload keeps `actions`, newest first, as observed in [aiknowledge/trello.md](../aiknowledge/trello.md).
+- `BoardReader` passes `comments=True` on every bound, cache-filling card read while the capability of §7 allows it.
 
-### 2.2 Fallback
+### 2.2 Answers to the nested request
 
-- The client remembers the refusal per instance in the existing `_nested_comments` flag, which `card_with_comments` uses today.
-- A 400 answer to the nested request is retried once without the nested parameters. If the retry answers 200, the flag goes `False` and the retried result is returned. If the retry answers 400 as well, the existing short-link rule applies (`None` for a short link) and the flag is unchanged.
-- A 200 answer without an `actions` list also sets the flag `False`. Its card is used, and it counts as a read without comments.
-- While the flag is `False`, `read_card` sends plain C1. Comments then come from M2 (§4).
+| Answer | Result | Capability |
+|---|---|---|
+| 200 with an `actions` list of objects that each have `id`, `date` and `data` | card and comments | unchanged |
+| 200 without an `actions` list, or with malformed entries | the card, read as one without comments | refused (§7) |
+| 404 | `None`, as today | unchanged |
+| 400 | retried once without the nested parameters; see the next three rows | |
+| retry 200 | that card | refused (§7) |
+| retry 404 | `None` | unchanged |
+| retry 400 | the existing rule: `None` for a short link, `trello_error` for a full ID | unchanged |
+| any other status, or a malformed card | the existing errors of `read_card` | unchanged |
 
 ### 2.3 Units filled
 
 `BoardReader` splits a card response into two units with the same send time and response date:
 
 - **The card unit:** the payload without `actions`, so its format stays as it is.
-- **The thread unit:** the comment actions sorted by `comment_order` (oldest first, as M2 stores them). It is filled only when the response has an `actions` list with fewer than 1000 entries, so the thread is known to be complete.
+- **The thread unit:** the comment actions sorted by `comment_order` (oldest first, as M2 stores them). It is filled when the response has fewer than 1000 comment actions, so the thread is known to be complete, or after the continuation of §2.5.
 
-A response of exactly 1000 comment actions fills only the card unit. Its comments are passed in memory to §2.5 and never stored as a thread.
+### 2.4 Storing and checking two units
 
-### 2.4 Storing two units
-
-- `_store_all(reads)` stores several `(key, Read)` pairs under one acquisition of the store lock. It applies to each pair the existing mark check and the newest-wins rule, and returns the keys their marks rejected.
-- The unit the caller asked for decides a refetch. If its key is rejected, the read is fetched again as in operations T§6, up to `REFETCH_LIMIT`. If a key the caller did not ask for is rejected, that unit is simply not stored.
-- `card_thread` (§3) asks for both units, so either rejection causes a refetch.
-- Every fetch that sends `read_card` takes the cards fetch lock (`board-cards.fetch.lock`) only, also when it fills the thread unit. A process never holds two fetch locks. The threads fetch lock (`board-threads.fetch.lock`) is taken only for an M2 read (§4).
+- `_store_all(reads)` stores several `(key, Read)` pairs under one acquisition of the store lock. To each pair it applies the existing mark check and the newest-wins rule. It returns the keys their marks rejected. A pair skipped because a newer result is stored is not rejected.
+- **A rejected unit the caller asked for:** the whole read is fetched again, as in operations T§6, up to `REFETCH_LIMIT`, then `trello_error`. `card_thread` (§3) asks for both units.
+- **A rejected unit the caller did not ask for:** that unit is not stored, and the read goes on.
+- **Data used in memory without being stored** (an incomplete thread, the comments of §6.2): checked against its unit's mark with the send time of the earliest request it came from, under the same rule. A result is never returned if its send time is not after the mark of a unit it covers.
+- **Fetch locks follow the request sent, not the key asked for:** C1 under the cards fetch lock, M2 under the threads fetch lock, B3 under the board fetch lock and B6 under the members fetch lock. A miss of the thread unit served by a nested card read therefore takes the cards lock. A process holds at most one fetch lock: it releases one before taking another, and after waiting for a lock it checks the asked unit in the cache again. `LIVE` reads still take no fetch lock.
+- A `card_thread` result always comes from one place. Either both units come from the cache, or both come from the same fetch: a hit on one unit is never combined with a fetch of the other, except in the fallback of §3.
 
 ### 2.5 Threads of 1000 comments or more
 
-- When `read_card` returned 1000 comment actions and the caller needs the whole thread, the reader continues with M2: `GET /1/cards/{id}/actions?filter=commentCard&before=<oldest nested date>&limit=1000`, paged as `_comment_pages` does.
-- The nested comments and the pages are merged and deduplicated by action ID, and stored as the thread unit with the send time of the card read. That send time is the older of the two reads, so the unit never claims to be fresher than its first request.
-- Accepted limitation: a comment whose date equals the oldest nested date to the millisecond, but which Trello left out of the nested page, is missed. `before` is exclusive, and two comments of one card sharing a millisecond at that boundary are improbable.
+- When the nested comments number 1000 and the caller needs the whole thread, the reader continues with M2 (`_comment_pages`, §4), starting at `before=<oldest nested date + 1 ms>`.
+- That `before` is exclusive, so comments dated at the oldest nested date are read again. The nested comments and the pages are merged and deduplicated by action ID.
+- The merged thread carries the send time of the card read, the earlier request, so it never claims to be fresher than its first request.
 
 ## 3. `card_thread` and its callers
 
 Implements F§2.1.
 
-- The new method `BoardReader.card_thread(card_id, fresh) -> Tuple[Optional[Card], List[Comment]]` serves both units from the cache when each satisfies `fresh` and its own mark. The card follows the rules of `card` (the board unit or the card unit, whichever is fresher). Otherwise it sends one `read_card` and stores both units (§2.4), continuing as in §2.5 when needed.
-- A deleted card (`None`) returns `(None, [])` and stores the card unit as today.
+- The new method `BoardReader.card_thread(card_id, fresh) -> Tuple[Optional[Card], List[Comment]]` serves both units from the cache when each satisfies `fresh` and its own mark. The card follows the rules of `card` (the board unit or the card unit, whichever is fresher).
+- Otherwise it sends one nested `read_card`, stores both units (§2.4) and continues as in §2.5 when needed.
+- A deleted card returns `(None, [])` with no comment read, and stores the card unit as today.
 - A short link is read live, as `card` reads one.
-- `card` (C1) and `thread` (formerly M2) both fetch through `read_card`, so each fills the other's unit. `thread` reads M2 directly only when the client's flag is `False`.
-- Callers that read a card and then its comments switch to `card_thread`:
-  - `agentcmds.task_data`: the card at the start and the thread later. The thread is the one read together with the card. Between the two points `task_data` only computes, so the data is as fresh as the card read the check relied on.
-  - `qa.pending_inputs`: at the caller's freshness.
+- **When the capability of §7 is refused:** a cached usable card with a thread miss costs one M2 read; a cached usable thread with a card miss costs one plain C1; a miss on both costs C1, then M2 for an existing card.
+- `card` and `thread` both fetch through the nested `read_card` while the capability allows it, so each fills the other's unit. `thread` reads M2 directly only when the capability is refused.
+- These callers switch from reading a card and then its comments to `card_thread`:
+  - `agentcmds.task_data`, which reads the card at the start and the thread later. It now uses the thread read with the card; between the two points it only computes.
+  - `qa.first`, at `LIVE`.
+  - `qa.pending_inputs`, at the caller's freshness.
   - `alerts` (T§30.2 step 4): `card_with_comments` becomes `card_thread(card_id, LIVE)`. The card now carries the full C1 fields instead of `name,closed,idList,idMembers,pos`.
-- `TrelloClient.card_with_comments`, `_NESTED_COMMENT_PARAMS` and `BoardReader.card_with_comments` are removed. `test_static_reads.READS` loses `card_with_comments`.
+- `TrelloClient.card_with_comments`, `_NESTED_COMMENT_PARAMS`, the client flag `_nested_comments` and `BoardReader.card_with_comments` are removed. `test_static_reads.READS` loses `card_with_comments`.
 
-## 4. M2 page size
+## 4. M2 pages
 
 Implements F§2.3.
 
-`read_comments` pages by 1000 (`_comment_pages(..., 1000)`). The endpoint accepts `limit=1000`: `card_creator` and `card_member_history` already send it. M2 is used for the §2.5 continuation, while the client's flag is `False`, and by `new_comments` (§6).
+- `read_comments` pages by 1000 (`_comment_pages(..., 1000)`). The endpoint accepts `limit=1000`: `card_creator` and `card_member_history` already send it.
+- Each next page is requested with `before=<oldest date of the page + 1 ms>` and deduplicated by ID, so comments that share the boundary millisecond are not lost.
+- A page that adds no new ID ends the paging with `trello_error` ("the card's comments could not be paged"), instead of looping. This happens only if 1000 comments share one millisecond.
 
 ## 5. The board read
 
@@ -74,28 +94,37 @@ Implements F§2.2 and F§2.4.
 
 ### 5.1 Request
 
-- `_board_read` adds `idMembers` to `card_fields`. Board cards then decode with `member_ids` set, so `card(card_id, fresh)` served from the board unit carries them.
-- It also adds `memberships=all`, `memberships_member=true` and `memberships_member_fields=username`, which return the board memberships in `memberships`, in B6's shape.
-- Fallback: a 400 answer to the board read with these parameters is retried once without `memberships*`. If the retry answers 200, the client's new `_board_memberships` flag goes `False` for the instance. A 200 answer without a `memberships` list also sets it. While the flag is `False`, B3 is sent without them. `idMembers` in `card_fields` needs no fallback: it is a card field the client already sends on C1.
+- `_board_read(board_id, members=False)` keeps today's B3 parameters, which `board_payload` (destroy) and unbound readers use.
+- With `members=True`, which `read_board` passes for a bound reader while the capability of §7 allows it, the read adds:
+  - `idMembers` to `card_fields`;
+  - `memberships=all`, `memberships_member=true` and `memberships_member_fields=username`, which return the board memberships in `memberships`, in B6's shape.
+- The answers follow §2.2's table: a 400 is retried once without these parameters. A retry answering 200, or a 200 without a well-formed `memberships` list, marks the capability refused. Each entry must have `idMember`, `memberType` and `member.username`.
+- `idMembers` stays with the memberships: one capability covers both.
 
 ### 5.2 Units filled
 
-- `_fetch_board` returns the board `Read`. `BoardReader` stores the board unit as today.
-- When the payload has `memberships`, the reader also stores the members unit, with the same send time, through `_store_all` (§2.4). The board unit decides a refetch; a rejected members unit is not stored.
-- The board unit keeps `memberships` in its payload. `decode_snapshot` ignores the key.
+- The board unit keeps `memberships` in its payload; `decode_snapshot` ignores the key. Board cards decode with `member_ids` set, so `card(card_id, fresh)` served from the board unit carries them.
+- When the payload has `memberships`, `_store_all` stores the members unit with the same send time. The board unit is the unit asked for; a rejected members unit is not stored.
 
 ### 5.3 Members
 
 `members(fresh)` serves the members unit when it satisfies `fresh` and its mark. Otherwise:
 
-- a bound reader whose client flag is `True` reads the board: `_read("board", fresh, self._fetch_board)` under the board fetch lock. A fresh enough board unit that already holds `memberships` answers without a request; otherwise one B3 request refreshes both units.
-- a bound reader whose client flag is `False`, an unbound reader, or a board payload without `memberships` reads B6 as today.
+- **A bound reader with the capability allowed** uses the board unit when it satisfies `fresh` and its mark and its payload holds `memberships`. Otherwise it reads B3 under the board fetch lock, which fills both units.
+- **A board unit stored before this change** (no `memberships`, even when fresh) counts as a miss for `members`. It still serves `snapshot`.
+- **The capability refused, or an unbound reader:** B6, under the members fetch lock, as today.
 
 `admins` follows `members`. The unbound `admins(LIVE)` of `kankan init` stays B6.
 
 ### 5.4 Board view after kankan's writes
 
-`BOARD_PATCH_MAX` becomes 0. When the board unit is fresh enough but cards fall short of `fresh` or of their marks, `snapshot` reads the board again live instead of reading the stale cards one by one. The second attempt keeps its per-card patch. It applies only when a write overtook that live read, which `_fetch`'s refetch makes rare. Operations T§6's sentence "at most 3 stale cards are re-read one by one, else the whole board" becomes "the whole board is read again".
+- `BOARD_PATCH_MAX` becomes 0. When the board unit is fresh enough but cards fall short of `fresh` or of their marks, `snapshot` reads the board again live instead of reading the stale cards one by one.
+- The second attempt keeps its per-card patch. It applies only when a write overtook that live read, which `_fetch`'s refetch makes rare.
+- Operations T§6's sentence "at most 3 stale cards are re-read one by one, else the whole board" becomes "the whole board is read again".
+
+### 5.5 Accepted limitation
+
+On a board with 1000 labels or more, B3 sends extra label pages (`_all_labels`). There, a members miss or a one-card refresh through B3 costs more requests than B6 or C1 would. Such boards are not expected; kankan's boards hold a few dozen labels.
 
 ## 6. The comment log and `new_comments`
 
@@ -111,72 +140,91 @@ Implements F§2.3.
 | `cursor` | the newest date, or `""` on an empty page |
 | `horizon` | `ORIGIN` when the page has fewer than `LOG_PAGE` actions (the board's whole comment history is known); otherwise the oldest date in the page |
 
-The existing pruning of entries older than `LOG_KEEP` then moves the horizon as it does for a refreshed log. With a full page, every comment dated after its oldest date is in the page, so `new_comments` serves `after >= horizon` correctly.
+**Pruning.** An entry is dropped only when it is older than `LOG_KEEP` and not among the newest `LOG_PAGE` entries. The startup window therefore survives on a quiet board, and the log stays bounded by a day of comments plus one page. The horizon moves only for entries actually dropped, as today.
+
+With a full page, every comment dated after its oldest date is in the page, so `new_comments` serves `after >= horizon` correctly.
 
 ### 6.2 Cards outside the log
 
 `new_comments` for a card outside the log (`after < horizon`) or with the log unsupported:
 
-- it serves the thread unit when that satisfies `fresh` and its mark, filtered by `date > after`;
-- otherwise it reads `read_card` (§2), which stores both units, and filters its comments by `date > after`. When the nested page is full and its oldest date is after `after`, it continues with M2 `since=after&before=<oldest nested date>`.
-- The completeness point stays `max([cursor, after] + dates)` as today, with the log's cursor taken only when the log is supported.
+- **Read order:** the log is read first, as today.
+- **A thread unit at `fresh`:** served when it satisfies `fresh` and its mark, filtered by `date > after`.
+- **Otherwise:** it reads the nested `read_card` (§2), which stores both units, and filters its comments by `date > after`.
+- **A full nested page** whose oldest date is after `after`: it continues with M2 `since=after` (paged as §4) and merges the pages. That merged suffix answers this call only: it is never stored as the whole thread.
+- **The marks:** the comments returned are checked against the thread unit's mark as §2.4 says.
+- **The completeness point:** `max([after] + dates)`, plus the log's cursor only when the comments came from a read sent at or after the log read's send time. A thread older than the log could miss a reply the log's cursor covers; its point stops at its own newest comment, and the next poll reads again.
 
-## 7. Requirements and documentation
+## 7. Capabilities
 
-- **kanban_requirements:** revise in the implementing commit, as `AGENTS.md` asks:
-  - B3: `idMembers` among the card fields, and the nested memberships with their fallback;
-  - B6: also served from B3, and read directly for unbound readers and after the fallback;
-  - C1: nested comments on every card read, with the retry without them; the alerts parameters are removed;
-  - M2: `limit=1000`, and the `before` continuation after a full nested page;
+Implements F§2.5.
+
+- A bound reader records each refused combined read in `<gcd>/kankan/board-capabilities.json`:
+  - `{"format": 1, "board_id": ..., "nested_comments": {"refused_at": <time>}, "board_memberships": {"refused_at": <time>}}`;
+  - written under the store lock, outside `board-cache/` like the marks.
+- A refusal holds for every process of the project for `LOG_KEEP` (a day). After that, the next read tries the combined request again, as the unsupported comment log does.
+- An unbound reader keeps no file and never sends the combined requests.
+- `BoardReader` reads the file before choosing the request and passes the opt-in arguments of §2.1 and §5.1. The client stays stateless about these capabilities.
+
+## 8. Requirements and documentation
+
+- **kanban_requirements:** revised in the implementing commit, as `AGENTS.md` asks:
+  - B3: the members variant (`idMembers` among the card fields, the nested memberships) and its fallback, next to the plain read kept for destroy and unbound readers;
+  - B6: also served from B3, and read directly for unbound readers and after a refusal;
+  - C1: the nested-comments variant for the board reader, the plain read for recovery, destroy and refusals, and the removal of the alerts parameters;
+  - M2: `limit=1000`, the boundary rule of §4, and the continuations of §2.5 and §6.2;
   - M7: the log starts with a page of 1000.
-- **aiknowledge/trello.md:** record what the live checks of §8 observe.
+- **aiknowledge/trello.md:** record what the live checks of §9.4 observe.
 - **Version:** increment `kankan/VERSION`.
 - **Specifications:** the v0.2 files are not edited. Consolidation into operations F§6 and T§6 is done when the user asks.
 
-## 8. Test strategy
+## 9. Test strategy
 
-### 8.1 Fake board
+### 9.1 Fake board
 
 `tests/fakes/fake_trello.py`:
 
-- **Board read:** honours `memberships=all&memberships_member=true&memberships_member_fields=username` with B6's shape and `idMembers` in `card_fields`. It accepts a `board_memberships` mode (`serve`, `refuse` for 400, `ignore` for 200 without the key), like `nested_comments`.
+- **Board read:** honours `memberships=all&memberships_member=true&memberships_member_fields=username` with B6's shape and `idMembers` in `card_fields`. It accepts a `board_memberships` mode (`serve`, `refuse` for 400, `ignore` for 200 without the key), like the existing `nested_comments` mode.
 - **Card read:** with `actions=commentCard` it honours `actions_limit` up to 1000, together with `attachments`, `checklists` and the full fields.
-- **Per-card actions:** `before` on the M2 path is checked against a 1500-comment card.
+- **Comment actions:** dates can repeat to the millisecond, and the per-card actions honour `before` with a date.
 
 The fake already records `requests`, and the tests count them.
 
-### 8.2 Unit tests
+### 9.2 Unit tests
 
 Request counts follow F§4. In `tests/test_boardreader_*.py` and `tests/test_trello.py`:
 
 | Test | Covers |
 |---|---|
-| `card_thread` with neither, one or both units cached | F§4 tests 1–3 |
-| `thread` after `card`, and `card` after `thread`, at `max_age` | no request |
-| at `LIVE` | one request |
+| `card_thread` with neither, one or both units cached, with the capability allowed and refused | F§4 tests 1–3 |
+| `thread` after `card`, and `card` after `thread` | no request at `max_age`, one at `LIVE` |
 | stale cards in a fresh board view | one board request (test 4) |
-| threads of 120, 999, 1000, 1001 and 1500 comments | test 5, and test 6 through `task_data` |
-| members after a fresh board view, without a members unit | no request (test 7) |
-| members miss | one board request filling both units |
-| refuse and ignore modes, for card reads and board reads | one extra request the first time, none later (test 8) |
-| a 400 short link under the nested read | `None` with the flag unchanged |
-| marks: a write to the card, to its thread, or a comment edit while a `read_card` is under way | refetch when the asked unit is rejected; the other unit not stored; `card_thread` refetches on either (test 9) |
-| log start on boards with 0, 10 and 1200 comments | horizon `ORIGIN` or the oldest page date; a waiting card inside the window served without a card request (test 10) |
-| `new_comments` outside the log | one `read_card`, which also fills the thread unit |
-| a `read_card` payload | the stored card unit has no `actions` |
+| threads of 120, 999, 1000, 1001 and 1500 comments, and ties at the boundary millisecond | test 5, and test 6 through `task_data` |
+| members after a fresh board view without a members unit | no request (test 7) |
+| members with a board unit stored before this change | one B3 request |
+| members with the capability refused | B6 |
+| the answer table of §2.2 and its counterpart for §5.1 | a nested 400 followed by a plain 404 returns `None` with the capability unchanged; a 400 short link returns `None` |
+| the capability file | refuse and ignore modes cost one extra request the first time and none later, also from a second process (test 8); the combined read is tried again after a day |
+| recovery and destroy reads | the parameters sent are unchanged (§1) |
+| marks: a write to the card, to its thread, or a comment edit while a nested read or its continuation is under way | refetch when an asked unit is rejected; an unasked unit not stored; a slower combined fetch never replaces a newer stored unit (test 9) |
+| log start on boards with 0, 10 and 1200 comments, and with comments on both sides of the one-day cutoff | horizon `ORIGIN` or the oldest page date; a waiting card inside the window served without a card request (test 10) |
+| `new_comments` outside the log | one nested card read, which also fills the thread unit; a thread older than the log does not advance the point past its newest comment; a reply between two polls delivered exactly once |
+| a stored card unit | has no `actions` |
+| `qa.first` | reads the card and its comments in one request |
 
-### 8.3 Callers, the static guard and mypy
+### 9.3 Processes, callers and checks
 
-- **Callers:** existing tests of `kankan task`, question polling, alerts and notifications keep passing. Their read assertions are updated where they counted requests.
+- **Processes:** in `tests/test_boardreader_procs.py`, a card miss and a thread miss on the same card from two processes send one request, as do a members miss and a board refresh.
+- **Callers:** existing tests of `kankan task`, question activation and polling, alerts and notifications keep passing, with their read assertions updated. One command test runs with the cache enabled and the capability refused, for F§4 test 8.
 - **Static guard:** `tests/test_static_reads.py` stays green with `card_with_comments` removed from `READS`.
 - **mypy:** `.venv/bin/mypy` exits 0.
 
-### 8.4 Live checks
+### 9.4 Live checks
 
 In `tests/live/test_trello_live.py`, on the live test board:
 
 - C1 with `_CARD_PARAMS` plus the nested comments returns the full fields, the attachments, the checklists and `actions` with M2's fields, including `data.card.id`.
-- B3 with `memberships=all&memberships_member=true&memberships_member_fields=username` returns B6's shape, and `idMembers` in `card_fields` returns each open card's member IDs.
-- M2 with `limit=1000` and `before=<date>` returns only older comments.
+- B3 with the members variant returns memberships identical to B6 for the board's known members and roles, and `idMembers` for each open card.
+- M2 with `limit=1000` returns all 60 comments of a card created for the test in one page, newest first: more than the former page of 50. With `before=<date>` it returns only older comments. The full-page case is covered by the fake, because seeding 1000 comments on the live board costs 1000 writes.
 
 These checks run before the code relies on the new parameters (plan step 1). A refusal there means the fallback of §2.2 or §5.1 becomes the normal path, and the plan's later steps are adjusted.
