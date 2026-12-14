@@ -157,12 +157,16 @@ def test_cleanup_board(board):
     fake, b, _ = board
     lst = fake.add_list(b["id"], "Backlog")
     kt_list = fake.add_list(b["id"], "kt-1 A")
+    kt_archived = fake.add_list(b["id"], "kt-2 B", closed=True)
+    boards = set(fake.state["boards"])
     ke, kt, keep = (fake.add_card(lst["id"], n) for n in ("ke-1 a", "kt-1 b", "real work"))
     fake.state["boards"][b["id"]]["desc"] = write_registry_block(f"{MARKER}", {"registry-id": "any"})
     es.cleanup_board(client(fake), b["id"])
     assert ke["id"] not in fake.state["cards"] and kt["id"] not in fake.state["cards"]
     assert keep["id"] in fake.state["cards"]
-    assert fake.state["lists"][kt_list["id"]]["closed"]
+    # Trello cannot delete a list: open and archived kt- lists leave through a purge board, which is deleted.
+    assert kt_list["id"] not in fake.state["lists"] and kt_archived["id"] not in fake.state["lists"]
+    assert lst["id"] in fake.state["lists"] and set(fake.state["boards"]) == boards
     desc = fake.state["boards"][b["id"]]["desc"]
     assert registry_block(desc) is None and MARKER in desc
 

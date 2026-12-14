@@ -561,6 +561,8 @@ class FakeTrello:
                 if member["username"] == parts[1] or member["id"] == parts[1]:
                     return 200, member
             return 404, "member not found"
+        if parts == ["boards"] and method == "POST":
+            return 200, self.add_board(p["name"], p.get("desc", ""))
         if parts[0] == "boards":
             board = self._find("boards", parts[1])
             if board is None:
@@ -587,6 +589,13 @@ class FakeTrello:
                     out["labels"] = [{k: l[k] for k in ("id", "name", "color")}
                                      for l in st["labels"].values() if l["idBoard"] == board["id"]][:limit]
                 return 200, out
+            if len(parts) == 2 and method == "DELETE":
+                with self.lock:
+                    del st["boards"][board["id"]]
+                    for kind in ("lists", "cards", "labels"):
+                        for key in [k for k, v in st[kind].items() if v.get("idBoard") == board["id"]]:
+                            del st[kind][key]
+                return 200, {}
             if len(parts) == 2 and method == "PUT":
                 if "desc" in p:
                     board["desc"] = p["desc"]
@@ -630,6 +639,14 @@ class FakeTrello:
                              if c["idList"] == lst["id"] and not c["closed"]]
             if len(parts) == 3 and parts[2] == "closed" and method == "PUT":
                 lst["closed"] = str(p.get("value")).lower() == "true"
+                return 200, lst
+            if len(parts) == 3 and parts[2] == "idBoard" and method == "PUT":
+                if p.get("value") not in st["boards"]:
+                    return 400, "invalid value for idBoard"
+                lst["idBoard"] = p["value"]
+                for card in st["cards"].values():
+                    if card["idList"] == lst["id"]:
+                        card["idBoard"] = p["value"]
                 return 200, lst
             if len(parts) == 3 and parts[2] == "name" and method == "PUT":
                 lst["name"] = p["value"]

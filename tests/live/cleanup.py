@@ -1,6 +1,7 @@
 """Remove leftovers of interrupted live runs: ``python -m tests.live.cleanup``.
 
-Deletes ``kt-``/``ke-`` cards and ``kt-`` labels, archives ``kt-`` lists and removes any kankan registry block.
+Deletes ``kt-``/``ke-`` cards and ``kt-`` labels, removes ``kt-`` lists (open or archived) through a purge board and
+removes any kankan registry block.
 The workflow lists and labels of the live agents run stay.
 """
 
