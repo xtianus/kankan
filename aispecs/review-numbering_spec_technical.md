@@ -13,11 +13,19 @@ A user move from `Integration` to `Implementation` or `Review` reaches `cards._f
 Implements [review numbering F§2](review-numbering_spec_functional.md#2-report-numbers).
 
 - A helper `activation.highest_review(project, card) -> int` returns the highest `<n>` of the card's attachments that kankan uploaded (`is_upload` and `member_id` equal to `notify.kankan_member_id(project)`, as in `agentcmds._own_uploads`) whose `file_name` or `name` matches `^review_(\d+)\.md$`; 0 without any. The regex moves from `agentcmds._REVIEW_NAME` to `activation.REVIEW_NAME`, and `agentcmds._reviews` uses it from there (`agentcmds` already imports `activation`).
-- `activation.activate`, under the project lock and from the live read `fresh` it already makes, adds `review_seq = highest_review(project, fresh)` to the record's activation changes when the phase is `review`, the record's kind is `task` and that number is higher than `record.review_seq`. The value is written in the same ref transaction that sets `held=active`, so no extra write and no extra Trello read are needed: the live card read (C1) already carries the attachments.
+- `activation.activate`, under the project lock and from the live read `fresh` it already makes, adds `review_seq = highest_review(project, fresh)` to the record's activation changes when the phase is `review` and that number is higher than `record.review_seq`, whatever the record's kind: a merge request whose `skip review phase` is unticked is reviewed too. The value is written in the same ref transaction that sets `held=active`, so no extra write and no extra Trello read are needed: the live card read (C1) already carries the attachments.
 - `agentcmds.changes` is unchanged: `n = review_seq + 1`. Its retry guarantee stays as it is. A reviewer interrupted after the upload and before the transition repeats `changes` on the same active record (activation runs once per assignment, from `held=assigned`, `activation._mine`), so it computes the same `n` and finds the attachment by name. A reviewer released in between leaves its attached report behind; the next reviewer's activation counts it, and the new report takes the next number.
 - A card whose record already has a stale `review_seq` (such as "BoardReader optimization") is corrected at its next review activation.
 
 Activation is the only place where a reviewer gets a card ([agents T§6.4](v0.2/workflowagents_spec_technical.md#64-assignment)); the number is seeded there rather than where records are created, because records are created in several places (`dispatcher.assign`, `cards.transition` from `Normalization`) and the review phase is the only reader of `review_seq`.
+
+### 2.1 Limitations
+
+These cases need a person to edit kankan's attachments by hand or a race of a few seconds. They are accepted:
+
+- `review_seq` is never lowered: a report deleted by hand after it was counted leaves its number unused, which [review numbering F§2](review-numbering_spec_functional.md#2-report-numbers) allows ("may reuse").
+- A reviewer released after its upload and before the transition leaves its report attached but not counted in the cycle; the next reviewer's report takes the next number. Before this change, the next reviewer's report was lost instead.
+- A card archived and restored, or moved to `Done` and back, between two observations of convergence keeps its record and its cycle; its numbers stay right.
 
 ## 3. The cycle reset on a move from `Integration`
 
@@ -26,6 +34,7 @@ Implements [review numbering F§3](review-numbering_spec_functional.md#3-a-new-r
 - In `cards._follow`, when `record.stage == "integration"` and the destination is `impl` or `review`, the changes include `review_cycle = 0`; `test_failures` is kept. `_follow` runs only for a move by the user: kankan's own moves finish through `_finish_pending` (the record carries `target_list`), so the test-failure move from `Integration` to `Implementation` never resets the cycle.
 - A card coming back from `Done`, from outside the workflow or from the archive gets a new record, whose counters start at 0: no change is needed there.
 - A move between `Implementation` and `Review`, and a move from `Integration` to `Analysis` or `Normalization`, keep the cycle.
+- When convergence drops a pending kankan move that the user overtook, `_follow` sees the pending move's destination as `record.stage`: a user move made in the few seconds of a kankan move from `Review` to `Integration` can reset the cycle, and one made during a move from `Integration` to `Implementation` can keep it. The same holds for the existing reset on leaving `Blocked`; it is accepted.
 
 ## 4. The last report of a reopened card
 
@@ -44,8 +53,9 @@ None changes: the attachments come with the card read that activation already ma
 
 ## 7. Test strategy
 
-- `tests/test_launcher_activation.py`: activation of a review on a card with kankan's `review_1.md` to `review_4.md` and a record with `review_seq = 0` writes `review_seq = 4`; a person's `review_9.md` is not counted; a higher `review_seq` is kept; an implementation activation leaves `review_seq` unchanged.
-- `tests/test_agentcmds.py`: after such an activation, `kankan changes` attaches `review_5.md` with the header `# Review 5 by …` and moves the card to `Implementation` (functional tests 1 and 7); the repeat after an upload without transition attaches nothing more and completes the move (functional test 8); the cycle ends at the fourth report of the new cycle (functional test 2).
+- `tests/test_launcher_activation.py`: activation of a review on a card with kankan's `review_1.md` to `review_4.md` and a record with `review_seq = 0` writes `review_seq = 4`, also for a merge request; a person's `review_9.md` is not counted; a higher `review_seq` is kept; an implementation activation leaves `review_seq` unchanged.
+- `tests/test_agentcmds.py`, on the fake board and through the real moves: a card with four kankan reports moved to `Done` (convergence deletes the record), moved back to `Implementation`, then to `Review`, assigned and activated: `kankan changes` attaches `review_5.md` with the header `# Review 5 by …` and moves the card to the top of `Implementation`; the task lists `review_1.md` to `review_5.md` in order, `review_5.md` with `outcome_posted` false (functional test 1); three more reports end the cycle at `review_8.md`, bottom of `Integration`, with the limit comment (functional test 2); the same after archive and restore (functional test 7); a person's `review_2.md` beside kankan's `review_1.md`: kankan attaches its own `review_2.md` and the person's is kept (functional test 5); the repeat after an upload without transition attaches nothing more, completes the move with `review_cycle` 1, and the next report is `review_3.md` (functional test 8).
+- `tests/test_integrate.py` or `tests/test_agentcmds.py`: a test failure after a reopening from `Done` is counted `1/3`; after a user move from `Integration` with two earlier failures, `3/3` and `Blocked` (functional test 4).
 - `tests/test_convergence.py`: a user move from `Integration` to `Implementation` and to `Review` resets `review_cycle` and keeps `test_failures` and `review_seq` (functional tests 3 and 4); a move from `Review` to `Implementation` keeps `review_cycle` (functional test 6); a kankan transition from `Integration` to `Implementation` (`tests-failed`) keeps it.
-- The skill text test that checks the implementation skill's outcome sentence, if any, follows §4.
+- `tests/test_skill_texts.py`: a new assertion that the implementation skill tells the implementer to judge the last report of a cycle when the user moved the card back to `Implementation` (§4).
 - Type-check with `.venv/bin/mypy`; run the focused test files of the card's workflow.
