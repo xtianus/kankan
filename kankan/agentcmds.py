@@ -1,5 +1,4 @@
-"""The agent commands of version 0.2 (skills technical §5-§8; workflow technical §7-§9, §13.1), the version 0.2 copy
-of ``kankan.agentcmds``.
+"""The agent commands (skills technical §5-§8; workflow technical §7-§9, §13.1).
 
 Every command identifies its instance and session (``KANKAN_INSTANCE``/``KANKAN_SESSION`` or ``kankan-agent.json``),
 checks its code identity against the launcher's first (``config_error`` and alert A5, agents T§11), then the instance

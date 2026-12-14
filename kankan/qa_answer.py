@@ -1,5 +1,4 @@
-"""Answers and handoffs of question cards (workflow technical §11.4-§11.6), the version 0.2 copy of
-``kankan.qa_answer``: splitting long texts into parts, the answer journal (``pending.json``), ``answer``, ``handoff``,
+"""Answers and handoffs of question cards (workflow technical §11.4-§11.6): splitting long texts into parts, the answer journal (``pending.json``), ``answer``, ``handoff``,
 ``make-task``, the commit check and the completion of a journal after a crash (``complete_pending``).
 
 Lock order: the conversation lock, then the project lock, then the instance-state lock (workflow T§3.4). The project

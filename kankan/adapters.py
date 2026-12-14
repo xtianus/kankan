@@ -1,5 +1,4 @@
-"""Per-harness adapters and screen classification (agents technical §2, §5.4), the version 0.2 copy of ``kankan.adapters``
-until the swap: the adapter of a harness is the shipped ``adapters_default.json`` deep-merged with
+"""Per-harness adapters and screen classification (agents technical §2, §5.4): the adapter of a harness is the shipped ``adapters_default.json`` deep-merged with
 ``~/.config/kankan/agents.json`` and ``kankan.tune/agents.json`` of the main checkout (a ``null`` deletes a key), and
 every model carries the family, version and variant that make agent types."""
 
@@ -27,7 +26,7 @@ _URL = re.compile(r"https?://\S*")
 _FLAGS = re.I | re.M
 
 
-CACHE_REPORTERS = ("claude_status_line",)  # the mechanisms kankan knows for an exact cache expiry (qapool T§29.3)
+CACHE_REPORTERS = ("claude_status_line",)  # the mechanisms kankan knows for an exact cache expiry (agents T§5.7)
 DEFAULT_PROMPT_CACHE = {"expiry": "estimated", "lifetime_minutes": 30, "reporter": None}
 MAX_COMBINATIONS = 200  # one check item per combination on a setting card checklist; Trello caps a checklist at 200 items
 # The parts of an agent type ``<harness>-<family><version>-<effort>`` (agents T§2.3): every name must parse back.
@@ -78,7 +77,7 @@ class Adapter:
     trust_answer: List[str]
     known: list[dict[str, Any]] = field(default_factory=list)
     login_check: List[str] = field(default_factory=list)
-    full_access: List[str] = field(default_factory=list)  # arguments that must be in `command` (spec §8.7)
+    full_access: List[str] = field(default_factory=list)  # arguments that must be in `command` (agents T§2.2)
     models: dict[str, ModelDefinition] = field(default_factory=dict)
     model_args: List[str] = field(default_factory=list)
     effort_args: List[str] = field(default_factory=list)
@@ -92,9 +91,9 @@ class Adapter:
     model_check_timeout_seconds: float = 90
     model_check_retry_seconds: float = 600
     restart_keep: List[str] = field(default_factory=list)
-    # how the prompt cache's expiry is known (qapool T§29.2): exact with a reporter, or estimated from the last turn's end
+    # how the prompt cache's expiry is known (agents T§5.7): exact with a reporter, or estimated from the last turn's end
     prompt_cache: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_PROMPT_CACHE))
-    # Logged-out agents (T§31.11) and the login pause (agentlogin T§4, T§13)
+    # Logged-out agents and their login (agents T§8)
     logged_out: List[str] = field(default_factory=list)
     logged_out_layout: List[str] = field(default_factory=list)  # all must match too, unless the login check confirms
     login_expiring: List[str] = field(default_factory=list)
@@ -105,13 +104,13 @@ class Adapter:
     login_code_prompt: str = ""
     login_files: List[str] = field(default_factory=list)
     login_restart: bool = True
-    # Harness prompts (agentlogin T§7): every pattern must match; ``harness_operation`` extracts the group ``op``
+    # Harness prompts (agents T§9): every pattern must match; ``harness_operation`` extracts the group ``op``
     harness_prompt: List[str] = field(default_factory=list)
     harness_operation: str = ""
     status: StatusConfig | None = None
-    # stuckseat T§2.1: a prompt line, submitted message or composer; two below a limit message make it stale
+    # agents T§5.4: a prompt line, submitted message or composer; two below a limit message make it stale
     prompt_line: List[str] = field(default_factory=list)
-    # v0.2 (agents T§2.2): the colour of the agent type labels, the harness's user skill folder and the team review
+    # agents T§2.2: the colour of the agent type labels, the harness's user skill folder and the team review
     # command template with ``{model}`` and ``{effort}`` (skills T§9.1; empty: the harness is not a teammate)
     label_color: str = ""
     skills_dir: str = ""
@@ -131,7 +130,7 @@ class Classification:
     resume_window: str | None = None
 
 
-# ``all`` names every agent type in card agent headings (card instructions T§23.2).
+# ``all`` names every agent type in card agent headings (workflow T§18.2).
 RESERVED_TYPE = "all"
 RESERVED_MESSAGE = "the adapter type `all` is reserved"
 
@@ -393,7 +392,7 @@ def _check_known(adapter: Adapter) -> None:
 
 
 def _status_config(raw: object) -> StatusConfig | None:
-    """Validate the adapter's status channel (agentstatus T§2.3)."""
+    """Validate the adapter's status channel (agents T§5.5)."""
     if raw is None:
         return None
     if not isinstance(raw, dict):
@@ -441,7 +440,7 @@ def _status_config(raw: object) -> StatusConfig | None:
 
 
 def _check_login(adapter: Adapter) -> None:
-    """The login and harness keys (agentlogin T§4, T§7): string lists, strings and booleans of the right shape."""
+    """The login and harness keys (agents T§8, T§9): string lists, strings and booleans of the right shape."""
     for key in ("logged_out", "logged_out_layout", "login_expiring", "login_command", "login_files", "harness_prompt"):
         value = getattr(adapter, key)
         if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
@@ -460,7 +459,7 @@ def _check_login(adapter: Adapter) -> None:
 
 
 def _check_prompt_cache(adapter: Adapter) -> None:
-    """``prompt_cache`` (qapool T§29.2): ``expiry`` exact (with a known reporter) or estimated, a positive lifetime."""
+    """``prompt_cache`` (agents T§5.7): ``expiry`` exact (with a known reporter) or estimated, a positive lifetime."""
     cache = adapter.prompt_cache
     if not isinstance(cache, dict):
         raise ValueError("prompt_cache must be an object")
@@ -513,7 +512,7 @@ def classify(adapter: Adapter, screen: str, tail_lines: int = 30, now: Optional[
         if patterns and ((dialog.get("all") and len(hits) == len(patterns)) or (not dialog.get("all") and hits)):
             return Classification("known", dialog.get("name") or hits[0], list(dialog.get("answer") or []))
     if adapter.harness_prompt and all(_compile(p).search(text) for p in adapter.harness_prompt):
-        return Classification("harness_prompt", adapter.harness_prompt[0])  # agentlogin T§7: before limits
+        return Classification("harness_prompt", adapter.harness_prompt[0])  # agents T§9: before limits
     pattern = _first(adapter.trust, text)
     if pattern:
         return Classification("trust", pattern, list(adapter.trust_answer))
@@ -536,7 +535,7 @@ def classify(adapter: Adapter, screen: str, tail_lines: int = 30, now: Optional[
 
 def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[datetime],
                     tz: Optional[tzinfo]) -> Optional[Classification]:
-    """Use the latest limit line for both freshness and resume time (stuckseat T§2.2)."""
+    """Use the latest limit line for both freshness and resume time (agents T§5.8)."""
     lines = text.split("\n")
     for index in range(len(lines) - 1, -1, -1):
         if not _first(adapter.limit, lines[index]):
@@ -554,7 +553,7 @@ def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[dat
 
 
 def _logged_out(adapter: Adapter, text: str) -> Optional[str]:
-    """A ``logged_out`` pattern (T§31.11). For a type whose login check cannot confirm a logout, the match counts only on
+    """A ``logged_out`` pattern (agents T§8). For a type whose login check cannot confirm a logout, the match counts only on
     its standalone authentication dialog: every ``logged_out_layout`` pattern matches and the normal prompt does not."""
     pattern = _first(adapter.logged_out, text)
     if pattern is None or adapter.login_check_confirms:
@@ -565,7 +564,7 @@ def _logged_out(adapter: Adapter, text: str) -> Optional[str]:
 
 
 def expiring(adapter: Adapter, screen: str, tail_lines: int = 30) -> Optional[str]:
-    """The time left of an advance login warning (T§31.11 "Advance warning"), never part of the classification."""
+    """The time left of an advance login warning (agents T§8), never part of the classification."""
     text = tail(screen, tail_lines)
     for pattern in adapter.login_expiring:
         match = _compile(pattern).search(text)
@@ -575,7 +574,7 @@ def expiring(adapter: Adapter, screen: str, tail_lines: int = 30) -> Optional[st
 
 
 def harness_excerpt(adapter: Adapter, screen: str, lines: int = 15) -> tuple[str, str]:
-    """A harness prompt's operation line and excerpt (agentlogin T§7): at most ``lines`` lines, the countdown removed
+    """A harness prompt's operation line and excerpt (agents T§9): at most ``lines`` lines, the countdown removed
     so two captures of one prompt compare equal."""
     rows = [row for row in tail(screen, 30).split("\n") if not re.search(r"automatically block this request", row, re.I)]
     excerpt = "\n".join(rows[-lines:]).strip("\n")

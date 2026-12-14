@@ -1,4 +1,4 @@
-"""The launcher of one agent instance (agents technical §5), the version 0.2 copy of ``kankan.launcher``.
+"""The launcher of one agent instance (agents technical §5).
 
 ``kankan launcher --instance <instance>`` runs under the instance's supervisor in its tmux pane: it occupies the
 instance's lease, renames the session, starts the agent with the instance type's model and effort, and then runs one
@@ -9,8 +9,8 @@ launcher state. An idle instance activates the assignment the dispatcher reserve
 harness prompts and inactivity; a ``waitinguser`` one forwards the card's new comments and approval ticks
 (``forward``).
 
-Removed from version 1: seats, the Q&A pool, model checks and pair restarts, the project-wide login pause, the
-launcher's own claims (``workflow.tick``) and its idle self-exit (the dispatcher manages idle instances)."""
+The launcher claims no card itself and never exits when idle: the dispatcher assigns cards and manages idle
+instances."""
 
 from __future__ import annotations
 

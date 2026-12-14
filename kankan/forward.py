@@ -1,6 +1,5 @@
 """A ``waitinguser`` instance's card: its new comments forwarded to the agent, its approval ticks, and an answer typed
-in the terminal (workflow technical §7.3, §8.2, §20.3; agents technical §5.6), the version 0.2 copy of
-``kankan.forward``."""
+in the terminal (workflow technical §7.3, §8.2, §20.3; agents technical §5.6)."""
 
 from __future__ import annotations
 

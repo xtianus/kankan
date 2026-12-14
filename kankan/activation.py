@@ -453,7 +453,7 @@ def after_lock(project: Project, lease: Lease, activated: Activated) -> None:
 def finish(project: Project, lease: Lease, record: Record, task: dict[str, Any],
            activated: Optional[Activated] = None) -> list[str]:
     """Run the after-lock steps still listed in ``task["after_lock"]``, each on its own: ``members`` (the card's
-    members, notifications F§3, before its first comment, so a failed ``members`` postpones ``claim``), ``label``
+    members, workflow F§14.1, before its first comment, so a failed ``members`` postpones ``claim``), ``label``
     (the implementer label, listed only when the activation set ``implementer_type``: a label the user removed later
     is never added again, workflow T§8.1) and ``claim`` (the claim comment, op-id ``claim-<assignment>``, idempotent).
     The steps left are written back to the task (here and in the instance state) and returned."""

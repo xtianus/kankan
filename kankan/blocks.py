@@ -1,4 +1,4 @@
-"""``kankan block`` (workflow technical §13.1), the version 0.2 copy of the block part of ``kankan.integrate``.
+"""``kankan block`` (workflow technical §13.1).
 
 Without a merge in progress the card goes to the bottom of `Blocked` from a clean, detached worktree. With a merge in
 progress (``MERGE_HEAD``) the unfinished merge is moved to the worktree ``<worktree_root>/blocked-<shortLink>`` by the

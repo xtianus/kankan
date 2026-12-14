@@ -1,4 +1,4 @@
-"""Who kankan notifies and whose comments it forwards (spec §14.2, §14.3; notifications F§3, F§4, T§2), for the
+"""Who kankan notifies and whose comments it forwards (workflow F§14.1, F§14.3, T§20.1), for the
 version 0.2 project: its polling interval is the ``poll_seconds`` setting.
 
 kankan acts through its own Trello account (the token owner). Trello notifies a card's members about its comments;
@@ -55,7 +55,7 @@ def had_members(project: Project, card_id: str) -> bool:
 
 
 def ensure_members(project: Project, card_id: str) -> bool:
-    """Notifications F§3: a card without members that never had any gets the board's admins and normal members
+    """Workflow F§14.1: a card without members that never had any gets the board's admins and normal members
     other than kankan's account. Returns True when nothing more is due; False after a Trello failure (logged: the
     caller goes on and the comment that follows falls back to a mention)."""
     try:
@@ -82,7 +82,7 @@ def ensure_members(project: Project, card_id: str) -> bool:
 
 
 def mention(project: Project, card_id: str) -> str:
-    """``@user`` mentions for a comment on a card (notifications F§4): '' when the card has members (Trello notifies
+    """``@user`` mentions for a comment on a card (workflow F§14.1): '' when the card has members (Trello notifies
     them) or had members that were all removed (the user chose silence); otherwise the recipients ('' if nobody can
     be found: the comment is still written). A failing read never silences: it falls back to the recipients."""
     try:
@@ -104,7 +104,7 @@ def mention(project: Project, card_id: str) -> str:
 
 def input_members(project: Project, fresh: Freshness | None = None) -> set[str]:
     """Ids of the board members whose comments and card attachments reach the agent: every member but kankan's
-    own account (spec §13.3, §14.3)."""
+    own account (workflow F§14.3)."""
     members = {member_id for member_id, _, _ in project.board.members(fresh or LIVE)}  # pollers pass their interval
     return members - {kankan_member_id(project)}
 

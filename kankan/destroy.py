@@ -1,10 +1,10 @@
-"""``kankan destroy`` of version 0.2 (operations F§7, T§7), adapted from ``kankan/destroy.py``: remove everything
+"""``kankan destroy`` (operations F§7, T§7): remove everything
 kankan created for a project, on the board and in the clone.
 
 A clone still configured by version 1 (a ``config.json`` without ``schema``, read through ``config.read_v1``) is
 destroyed as version 1 did it: its seats, seat refs and seat worktrees are removed and its seat lists archived. The
 local inventory always covers both versions' files (``seats/`` and ``instances/``, every ``refs/agent-*`` ref), so a
-clone left half-way by either version is cleaned. No module that the version swap removes is imported."""
+clone left half-way by either version is cleaned, without version 1's code."""
 
 from __future__ import annotations
 
@@ -1170,7 +1170,7 @@ def _git_config_result(paths: Paths, proc: subprocess.CompletedProcess[bytes]) -
 
 
 def local_plan(ctx: Ctx, seats: List[str]) -> LocalPlan:
-    """What destroy removes and keeps in the clone (T§26.3). Read only: it creates and changes no file."""
+    """What destroy removes and keeps in the clone (operations T§7 step 2). Read only: it creates and changes no file."""
     ref_format = _ref_format(ctx.paths)
     if ref_format != "files":
         # dangling symbolic refs and worktree HEADs cannot be read from loose files there
@@ -1223,7 +1223,7 @@ def _owned_branches(repo: Path, names: List[str]) -> List[Dict[str, Any]]:
 
 @dataclass
 class BoardPlan:
-    """What destroy deletes, archives and keeps on the board (T§26.3); every collection is keyed by Trello ID."""
+    """What destroy deletes, archives and keeps on the board (operations T§7 step 2); every collection is keyed by Trello ID."""
     board_id: str
     short: str
     name: str = field(repr=False)  # never printed: only the URL built from ``short`` is shown
@@ -1319,7 +1319,7 @@ def _target_lists(cfg: Binding) -> Tuple[List[str], List[str]]:
 
 
 def board_plan(ctx: Ctx) -> Tuple[Optional[BoardPlan], Optional[str]]:
-    """What destroy does on the board (T§26.3), read only (GET requests only).
+    """What destroy does on the board (operations T§7 step 2), read only (GET requests only).
 
     Returns ``(None, reason)`` when the board is left alone: ``no configuration``, ``unreadable: <status>``,
     ``unreadable: credentials`` or ``another clone``. Raises ``NEEDS_ACTION`` for a damaged registry block, when
@@ -1394,7 +1394,7 @@ def board_plan(ctx: Ctx) -> Tuple[Optional[BoardPlan], Optional[str]]:
     return plan, None
 
 
-# --- Questions and execution (T§26.4, T§26.5) ---------------------------------------------------------------------
+# --- Questions and execution (operations T§7) ---------------------------------------------------------------------
 
 DISCARD_PHRASE = "discard uncommitted work"
 LOCAL_PHRASE = "remove local kankan state"
@@ -1599,7 +1599,7 @@ def _where(local: bool, origin: Optional[bool]) -> str:
 
 
 def _integration_lines(info: Optional[dict[str, Any]], hook_removed: bool) -> List[str]:
-    """F§26.3.7: the integration branch is kept; how to reuse it or start from a clean one."""
+    """Operations F§7 step 7: the integration branch is kept; how to reuse it or start from a clean one."""
     if not info:
         return []
     name = _show(info["name"])
@@ -1675,7 +1675,7 @@ def _gate_error(entries: List[dict[str, Any]]) -> KankanError:
 
 def destroy(ctx: Ctx, *, tmux: Tmux, ask: Callable[[str], Optional[str]], say: Callable[[str], None],
             confirm: List[str]) -> dict[str, Any]:
-    """``kankan destroy`` (T§26.4): gate, inventory, questions, then destruction under the project lock.
+    """``kankan destroy`` (operations T§7): gate, inventory, questions, then destruction under the project lock.
 
     Returns the report, ``{"nothing_to_destroy": True}`` or ``{"cancelled": True}``. Nothing is written before
     every needed phrase was given; a stop during destruction raises ``NEEDS_ACTION`` with the partial report.
@@ -1818,7 +1818,7 @@ def _trello_failure(err: KankanError) -> str:
 
 def _recheck_board(ctx: Ctx, board: BoardPlan) -> BoardPlan:
     """Under the lock: the board is inventoried again; its name and binding must be those the user confirmed
-    (T§26.4.4), and it may hold no card or Resume label the user did not confirm, nor a confirmed card in another of
+    (operations F§7 step 6), and it may hold no card or Resume label the user did not confirm, nor a confirmed card in another of
     kankan's lists (destroy would delete what the user did not see, or strand it once the configuration is gone).
     Returns the fresh plan: what left kankan's lists, or a Resume label a card outside them now carries, is no
     longer deleted, and the report shows the current names."""
@@ -2114,7 +2114,7 @@ def _git_step(ctx: Ctx, local: LocalPlan, report: dict[str, Any]) -> None:
 
 
 def _remove_state(kankan_dir: Path) -> None:
-    """Every state entry (T§26.3), freshly listed, then the directories left empty, then ``log.jsonl`` and, last,
+    """Every state entry (operations T§7), freshly listed, then the directories left empty, then ``log.jsonl`` and, last,
     ``config.json``. kankan's lock files and the directories holding them stay."""
     if kankan_dir.is_symlink():
         raise KankanError(Status.NEEDS_ACTION, messages.DESTROY_STATE_SYMLINK.format(
@@ -2152,7 +2152,7 @@ def _os_error(path: Union[str, Path], err: OSError) -> str:
 
 def _execute(ctx: Ctx, tmux: Tmux, say: Callable[[str], None], local: LocalPlan, board: Optional[BoardPlan],
              reason: Optional[str], seat_names: List[str], discard: bool) -> dict[str, Any]:
-    """T§26.4.4, under the project lock: re-check, then board → worktrees → refs → hook/config/exclude → state."""
+    """Operations F§7 step 6, under the project lock: re-check, then board → worktrees → refs → hook/config/exclude → state."""
     report = _new_report(ctx, board, reason, local)
     # the only targets git may remove with --force, and the only ones that may have changed since the inventory:
     # those whose work at risk the user agreed to discard
@@ -2263,7 +2263,7 @@ def _rest_left(targets: List[Worktree], refs: Dict[str, str]) -> List[str]:
 # --- report ---
 
 def report_text(report: dict[str, Any], partial: bool = False) -> str:
-    """The report (F§26.3.7); with ``partial`` only what was done, for a run that stopped."""
+    """The report (operations F§7 step 7); with ``partial`` only what was done, for a run that stopped."""
     if report.get("cancelled"):
         return messages.DESTROY_REPORT_CANCELLED
     if report.get("nothing_to_destroy"):

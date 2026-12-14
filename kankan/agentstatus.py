@@ -1,4 +1,4 @@
-"""Short-lived channels for the agent's own status statements (agentstatus T§2–4)."""
+"""Short-lived channels for the agent's own status statements (agents technical §5.5)."""
 
 from __future__ import annotations
 

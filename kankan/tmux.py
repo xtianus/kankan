@@ -1,4 +1,4 @@
-"""tmux sessions, screen capture and buffered pastes (spec §8.6)."""
+"""tmux sessions, screen capture and buffered pastes (agents technical §4.3, §5.5)."""
 
 from __future__ import annotations
 

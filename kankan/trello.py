@@ -154,7 +154,7 @@ class Action:
 @dataclass(frozen=True)
 class Read:
     """A raw read for the board reader: the undecoded payload (None when the object is gone), the local time taken
-    just before the request was first sent, and Trello's ``Date`` header (board reader technical §28.3)."""
+    just before the request was first sent, and Trello's ``Date`` header (operations technical §6)."""
     payload: Any
     sent_at: float
     response_date: Optional[datetime] = None
@@ -162,7 +162,7 @@ class Read:
 
 @dataclass(frozen=True)
 class WriteEffect:
-    """What a write changed, reported to ``TrelloClient.on_write`` (board reader technical §28.4): ``card`` (one card's
+    """What a write changed, reported to ``TrelloClient.on_write`` (operations technical §6): ``card`` (one card's
     fields, labels, attachments or checklists), ``comment`` (a new comment of ``card_id``), ``comment_edit`` (a comment of
     ``card_id`` edited or deleted), ``card_set`` (a card created, deleted, archived or restored), ``board`` (lists,
     board description, labels, or a checklist write whose card is not known)."""
@@ -309,7 +309,7 @@ def decode_comment(data: dict[str, Any]) -> "Comment":
 
 def comment_order(comment: Any) -> Tuple[str, str]:
     """Comments are ordered by their action date (milliseconds), never by ID: Trello's IDs of one second are not in
-    creation order (board reader technical §28.3). The ID only breaks a tie of equal dates."""
+    creation order (operations technical §6). The ID only breaks a tie of equal dates."""
     return (comment.date, comment.id) if isinstance(comment, Comment) else (comment.get("date", ""), comment["id"])
 
 
@@ -370,7 +370,7 @@ def _multipart(file_name: str, content: bytes, mime_type: str) -> Tuple[bytes, s
 
 _CARD_PARAMS = {"attachments": "true", "attachment_fields": CARD_ATTACHMENT_FIELDS, "checklists": "all",
                 "fields": "name,desc,idBoard,idList,pos,idLabels,url,shortLink,closed,dateLastActivity,idMembers"}
-# C1 with the card's comments nested (alerts T§30.2 step 4; checked on Trello 2026-12-04: newest first, M2's fields,
+# C1 with the card's comments nested (the `Alerts` card, agents T§10; checked on Trello 2026-12-04: newest first, M2's fields,
 # ``actions_limit`` at most 1000)
 _NESTED_COMMENT_PARAMS = {"fields": "name,closed,idList,idMembers,pos", "actions": "commentCard", "actions_limit": "1000",
                           "action_fields": "idMemberCreator,data,date,type", "action_memberCreator_fields": "username"}
@@ -452,7 +452,7 @@ class TrelloClient:
     def deadline(self, at: float) -> Iterator[None]:
         """Within the block, every request, its retries, the reread of ``_write_once`` and the rate-limit wait stop
         at the monotonic time ``at`` (``network_error``), and each attempt's socket timeout is at most the time left
-        (alerts T§30.2: a failure path is delayed by a bounded time). Nested blocks keep the earlier deadline."""
+        (an alert delays a failure path by a bounded time, agents T§10). Nested blocks keep the earlier deadline."""
         previous = self._deadline
         self._deadline = at if previous is None else min(previous, at)
         try:
@@ -638,8 +638,8 @@ class TrelloClient:
         return Read(response.payload, sent_at, response.response_date)
 
     def card_with_comments(self, card_id: str) -> Tuple[Optional[Card], List[Comment]]:
-        """The card (C1: state, list, members; None when gone) and every comment, oldest first by date (alerts
-        T§30.2 step 4). One request when the board nests the comments in the card read; otherwise, and for the rest
+        """The card (C1: state, list, members; None when gone) and every comment, oldest first by date (the
+        `Alerts` card, agents T§10). One request when the board nests the comments in the card read; otherwise, and for the rest
         of the process once the board refused it or answered without ``actions``, the card and then its comments."""
         if self._nested_comments:
             response = self._request("GET", f"/1/cards/{urllib.parse.quote(card_id)}", _NESTED_COMMENT_PARAMS)
@@ -977,7 +977,7 @@ class TrelloClient:
 
     @_reports("card", card="card_id")
     def add_card_member(self, card_id: str, member_id: str) -> None:
-        """Make a board member a member of the card (notifications T§4); already a member is success."""
+        """Make a board member a member of the card (workflow T§20.1); already a member is success."""
         status, payload = self._request("POST", f"/1/cards/{card_id}/idMembers", body={"value": member_id})
         if status == 400 and "already" in str(payload):
             return
@@ -1080,17 +1080,17 @@ class TrelloClient:
 
     @_reports("card", card="card_id")
     def set_card_desc(self, card_id: str, desc: str) -> Card:
-        """C9: update a card's description (the `Instructions` card, card instructions T§23.6)."""
+        """C9: update a card's description (the `Instructions` card, workflow T§18.5)."""
         return _card(self._ok("PUT", f"/1/cards/{card_id}", body={"desc": desc}))
 
     @_reports("card_set", card="card_id")
     def archive_card(self, card_id: str) -> Card:
-        """C10: archive a card (``closed=true``): the `Login` card once the login pause is over (agentlogin T§6)."""
+        """C10: archive a card (``closed=true``): the `Login` card once nothing keeps it (agents T§8)."""
         return _card(self._ok("PUT", f"/1/cards/{card_id}", body={"closed": "true"}))
 
     @_reports("card", card="card_id")
     def set_card_name(self, card_id: str, name: str) -> Card:
-        """C11: update a card's title (the Q&A title prefix, qapool T§29.8). Not conditional: a concurrent user edit
+        """C11: update a card's title (its title prefix, workflow T§4.6). Not conditional: a concurrent user edit
         can be overwritten, or overwrite it (G8)."""
         return _card(self._ok("PUT", f"/1/cards/{card_id}", body={"name": name}))
 

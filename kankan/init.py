@@ -1,5 +1,4 @@
-"""``kankan init`` of version 0.2 (operations technical §2.1–§2.3): bind a clone to a Trello board, copied from
-``kankan/init.py`` and changed for the phase workflow.
+"""``kankan init`` (operations technical §2.1–§2.3): bind a clone to a Trello board for the phase workflow.
 
 Under the project lock, in the order of §2.1: the credentials, the binding (registry block with ``board-version: 2``,
 read back after a settle wait), the normalization question and the eight lists of the default order, the four labels,

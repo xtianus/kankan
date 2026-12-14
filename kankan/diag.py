@@ -1,4 +1,4 @@
-"""Diagnostics of version 0.2, adapted from ``kankan/diag.py``: ``kankan status`` (operations technical §9.1), the
+"""Diagnostics: ``kankan status`` (operations technical §9.1), the
 rows of the owned `integration:` branches that ``status`` and ``doctor`` print, ``kankan reconcile`` (operations
 technical §5.1) and ``kankan adapter check`` (agents technical §2.4)."""
 

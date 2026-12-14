@@ -35,10 +35,9 @@ def _git_repo_template(tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def board_reader_test_hooks(monkeypatch):
-    """Board reader test switches (plan Task 9): polling reads behave as live ones, since tests change the fake
-    board directly, which sets no write mark (the reader's own tests unset it); launchers log ``poll_done``."""
+    """Board reader test switch: polling reads behave as live ones, since tests change the fake board directly, which
+    sets no write mark (the reader's own tests unset it)."""
     monkeypatch.setenv("KANKAN_TEST_NO_CACHE", "1")
-    monkeypatch.setenv("KANKAN_TEST_READS", "1")
 
 
 @pytest.fixture(autouse=True)
