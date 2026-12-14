@@ -13,22 +13,26 @@ import json
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, cast
+from typing import Any, Callable, Collection, Dict, List, Optional, Set, Tuple, cast
 
 from kankan.config import atomic_write_json, file_lock
 from kankan.errors import KankanError, Status
-from kankan.trello import (Action, Card, Comment, Read, SettingsRead, Snapshot, TList, TrelloClient, WriteEffect,
-                           decode_card, decode_comment, decode_snapshot)
+from kankan.trello import (NESTED_COMMENTS_MAX, Action, Card, Comment, Read, SettingsRead, Snapshot, TList,
+                           TrelloClient, WriteEffect, comment_order, decode_card, decode_comment, decode_snapshot,
+                           just_after)
 
 FORMAT = 1
 STORE_LOCK = "board-store.lock"
 MARKS = "board-marks.json"
+CAPABILITIES = "board-capabilities.json"  # the combined reads the board refused (board-reads T§7)
+NESTED_COMMENTS = "nested_comments"  # C1 with the card's comments
+BOARD_MEMBERSHIPS = "board_memberships"  # B3 with the memberships and the cards' members
 CACHE = "board-cache"
 REFETCH_LIMIT = 3  # a fetch overtaken by writes this many times in a row is returned as it is
-BOARD_PATCH_MAX = 3  # at most this many stale cards of the board view are read one by one (technical §28.3)
+BOARD_PATCH_MAX = 0  # stale cards of a fresh board view: the whole board is read again (board-reads T§5.4)
 PRUNE_AGE = 86400  # card and thread files of cards absent from a board read are deleted after a day
 LOG_PAGE = 1000  # M7's largest page
 LOG_KEEP = 86400  # the comment log keeps a day of comments
@@ -71,6 +75,22 @@ def _unit_path(cache: Path, key: str) -> Path:
     if kind == "thread":
         return cache / "threads" / f"{ident}.json"
     return cache / f"{kind}.json"
+
+
+@dataclass
+class _Fetched:
+    """What one fetch brought: the units to store, and data used in memory without being stored (an incomplete
+    thread, a thread's suffix), keyed by the unit it comes from and checked against that unit's mark (board-reads
+    T§2.4), and a capability to record as refused once the units are stored, so a reader that sees the refusal
+    finds the unit read in its place (§2.2)."""
+    store: List[Tuple[str, Read]]
+    memory: Dict[str, Read] = field(default_factory=dict)
+    refuse: Optional[str] = None
+
+
+def _asked(key: str, asked: Collection[str]) -> bool:
+    """``asked`` names keys, or kinds (``card``, ``thread``) for a read whose card ID is known only from its answer."""
+    return key in asked or key.partition(":")[0] in asked
 
 
 def _effect_keys(effect: WriteEffect) -> List[str]:
@@ -148,29 +168,69 @@ class BoardReader:
         return {k: float(v) for k, v in marks.items() if isinstance(v, (int, float))} if isinstance(marks, dict) else {}
 
     def _store(self, key: str, read: Read) -> bool:
-        """Newest wins: a result replaces the stored one only when it was sent later. Returns False when the unit's
-        mark rejects the result (sent before a write to it), checked under the store lock, where marks are written."""
+        """``_store_all`` of one unit: False when its mark rejects the result."""
+        return key not in self._store_all([(key, read)])
+
+    def _store_all(self, reads: List[Tuple[str, Read]]) -> Set[str]:
+        """Store several units under one acquisition of the store lock, where marks are written. Newest wins: a
+        result replaces the stored one only when it was sent later (and is then skipped, not rejected). Returns the
+        keys whose mark rejects the result, sent before a write to the unit; those are not stored."""
         if self.state_dir is None:
-            return True
+            return set()
+        rejected: Set[str] = set()
         with file_lock(self.state_dir / STORE_LOCK, what="board cache store lock"):
-            if read.sent_at <= self._marks().get(key, float("-inf")):
-                return False
-            stored = self._load(key)
-            if stored is not None and stored.sent_at >= read.sent_at:
-                return True
-            document = {"format": FORMAT, "board_id": self.board_id, "sent_at": read.sent_at,
-                        "response_date": read.response_date.isoformat() if read.response_date else None,
-                        "payload": read.payload}
-            for _ in range(2):  # the cache directory may be deleted meanwhile: harmless, write it again
-                try:
-                    self._ensure_cache()
-                    path = _unit_path(self._cache, key)
-                    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                    _write_cache_file(path, document)
-                    break
-                except FileNotFoundError:
+            marks = self._marks()
+            for key, read in reads:
+                if read.sent_at <= marks.get(key, float("-inf")):
+                    rejected.add(key)
                     continue
+                stored = self._load(key)
+                if stored is not None and stored.sent_at >= read.sent_at:
+                    continue
+                document = {"format": FORMAT, "board_id": self.board_id, "sent_at": read.sent_at,
+                            "response_date": read.response_date.isoformat() if read.response_date else None,
+                            "payload": read.payload}
+                for _ in range(2):  # the cache directory may be deleted meanwhile: harmless, write it again
+                    try:
+                        self._ensure_cache()
+                        path = _unit_path(self._cache, key)
+                        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                        _write_cache_file(path, document)
+                        break
+                    except FileNotFoundError:
+                        continue
+        return rejected
+
+    # ------------------------------------------------------------------ capabilities (board-reads T§7)
+    def _capable(self, name: str) -> bool:
+        """Whether a bound reader may send the combined read ``name``: not once the board refused it. An unbound
+        reader never sends one."""
+        if self.state_dir is None:
+            return False
+        try:
+            with open(self.state_dir / CAPABILITIES) as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
             return True
+        return not (isinstance(data, dict) and data.get("format") == FORMAT and data.get("board_id") == self.board_id
+                    and isinstance(data.get(name), dict))
+
+    def _refuse(self, name: str) -> None:
+        """Record that the board refused the combined read ``name``, for every process of the project."""
+        if self.state_dir is None:
+            return
+        with file_lock(self.state_dir / STORE_LOCK, what="board cache store lock"):
+            path = self.state_dir / CAPABILITIES
+            try:
+                with open(path) as handle:
+                    data = json.load(handle)
+            except (OSError, ValueError):
+                data = None
+            if not isinstance(data, dict) or data.get("format") != FORMAT or data.get("board_id") != self.board_id:
+                data = {"format": FORMAT, "board_id": self.board_id}
+            data[name] = {"refused_at": time.time()}
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(path, data, sort_keys=False)
 
     # ------------------------------------------------------------------ marks
     def on_write(self, effect: WriteEffect) -> None:
@@ -191,42 +251,156 @@ class BoardReader:
         return read is not None and read.sent_at >= not_before and read.sent_at > marks.get(key, float("-inf"))
 
     def _read(self, key: str, fresh: Freshness, fetch: Callable[[], Read]) -> Read:
-        """One unit read: from the cache when it satisfies ``fresh`` and its mark, otherwise fetched; a fetch
-        overtaken by a write to the unit is fetched again, so a result predating a write is returned only to a
-        read called before that write (technical §28.4)."""
+        """One unit read by a request that fills only that unit (``_read_units``)."""
+        return self._read_units([key], fresh, _lock_kind(key), lambda: _Fetched([(key, fetch())]))[key]
+
+    def _cached_units(self, asked: Collection[str], not_before: float) -> Optional[Dict[str, Read]]:
+        """The asked units from the cache when each satisfies ``not_before`` and its mark, else None."""
+        marks = self._marks()
+        found = {}
+        for key in asked:
+            cached = self._load(key)
+            if cached is None or not self._usable(cached, key, not_before, marks):
+                return None
+            found[key] = cached
+        return found
+
+    def _read_units(self, asked: Collection[str], fresh: Freshness, lock: str, fetch: Callable[[], _Fetched],
+                    cached: Optional[Callable[[float], Optional[Dict[str, Read]]]] = None) -> Dict[str, Read]:
+        """The asked units (keys): from the cache when every one satisfies ``fresh`` and its mark, otherwise fetched
+        under the fetch lock of the request sent (``lock``: cards, threads, board, members or log), so that a process
+        waiting for another's fetch finds its result in the cache (board-reads T§2.4). Returns the units fetched and
+        not rejected, the data kept in memory under its unit's key when that unit was not stored; a fetch overtaken by
+        a write to an asked unit is fetched again, so a result predating a write is returned only to a read called
+        before that write (technical §28.4). ``cached`` finds the asked units in the cache by the caller's rules
+        (default: each asked unit's own file)."""
         called_at = time.time()
         not_before = fresh.not_before(called_at)
         if self.state_dir is None or fresh.live:
-            return self._fetch(key, fetch)
-        cached = self._load(key)
-        if cached is not None and self._usable(cached, key, not_before, self._marks()):
-            return cached
+            return self._fetch_units(asked, fetch)
+        find = cached or (lambda at: self._cached_units(asked, at))
+        found = find(not_before)
+        if found is not None:
+            return found
         try:
-            with file_lock(self.state_dir / f"board-{_lock_kind(key)}.fetch.lock",
+            with file_lock(self.state_dir / f"board-{lock}.fetch.lock",
                            timeout=getattr(self.client, "budget", 15.0) + FETCH_WAIT_EXTRA, what="board fetch lock"):
-                cached = self._load(key)  # another process may have fetched while this one waited
-                if cached is not None and self._usable(cached, key, not_before, self._marks()):
-                    return cached
-                return self._fetch(key, fetch)
+                found = find(not_before)  # another process may have fetched while this one waited
+                if found is not None:
+                    return found
+                return self._fetch_units(asked, fetch)
         except KankanError as err:
             if err.message.startswith("timed out waiting for the board fetch lock"):
-                return self._fetch(key, fetch)  # the other fetch is stuck: one more request than needed
+                return self._fetch_units(asked, fetch)  # the other fetch is stuck: one more request than needed
             raise
 
-    def _fetch(self, key: str, fetch: Callable[[], Read]) -> Read:
-        """Fetch until a result is not overtaken by a write to the unit; never return one that is (technical §28.4)."""
+    def _fetch_units(self, asked: Collection[str], fetch: Callable[[], _Fetched]) -> Dict[str, Read]:
+        """Fetch until no asked unit is overtaken by a write; a unit not asked for that is overtaken is only left out
+        (board-reads T§2.4). Data kept in memory is checked against its unit's mark with its own send time."""
         for _ in range(REFETCH_LIMIT + 1):
-            read = fetch()
-            if self._store(key, read):
-                return read
-        raise KankanError(Status.TRELLO_ERROR, f"the board changed during every read of {key}; try again")
+            fetched = fetch()
+            rejected = self._store_all(fetched.store)
+            if fetched.refuse is not None:
+                self._refuse(fetched.refuse)
+            if fetched.memory:
+                marks = self._marks()
+                rejected |= {k for k, read in fetched.memory.items() if read.sent_at <= marks.get(k, float("-inf"))}
+            if not any(_asked(key, asked) for key in rejected):
+                units = dict(fetched.memory)
+                units.update(fetched.store)
+                return {k: read for k, read in units.items() if k not in rejected}
+        raise KankanError(Status.TRELLO_ERROR, f"the board changed during every read of {', '.join(sorted(asked))}; "
+                                               f"try again")
+
+    # ------------------------------------------------------------------ the card read (board-reads T§2)
+    def _card_fetch(self, id_or_short: str, *, whole_thread: bool = False, after: Optional[str] = None,
+                    thread_only: bool = False) -> _Fetched:
+        """One C1, with the card's comments nested while the board allows it, split into the card unit and the
+        thread unit (board-reads T§2.3). The thread is stored when the nested page holds it whole, or, with
+        ``whole_thread``, after reading the rest with M2 (§2.5). With ``after`` (a date, ``""`` for the start), a
+        thread that is not stored is kept in memory from ``after`` on, read on with M2 when the nested page does not
+        reach back to it (§6.3). A refusal is recorded and leaves the thread out. With ``thread_only`` (the caller
+        needs the comments alone) a refusal by 400 is not read again plainly: M2 answers instead, and the refusal is
+        recorded once it did, and an answer without the comments is followed by M2 as well; once the board refused,
+        M2 alone is sent. All happen under the caller's fetch lock, so a process waiting for it finds the thread or the
+        refusal (§2.2)."""
+        nested = self._capable(NESTED_COMMENTS)
+        if thread_only and not nested:
+            return self._comments_fetch(id_or_short, after)  # refused meanwhile, by another process
+        read = self.client.read_card(id_or_short, comments=nested, retry=not thread_only)
+        if read.refused and read.payload is None:
+            fetched = self._comments_fetch(id_or_short, after)  # a deleted card raises M2's 404: nothing recorded
+            fetched.refuse = NESTED_COMMENTS
+            return fetched
+        payload = read.payload
+        if not isinstance(payload, dict):  # gone: a short link that names no card is not stored
+            return _Fetched([(f"card:{id_or_short}", read)] if _CARD_ID.match(id_or_short) else [])
+        card_id = str(payload.get("id") or id_or_short)
+        if read.refused and thread_only:  # answered without the comments: M2 under the same lock (review 2)
+            fetched = self._comments_fetch(id_or_short, after)  # the key the caller asked for
+            fetched.store.insert(0, (f"card:{card_id}", read))
+            fetched.refuse = NESTED_COMMENTS
+            return fetched
+        if read.refused:
+            self._refuse(NESTED_COMMENTS)
+        actions = payload.get("actions")
+        if not nested or read.refused or not isinstance(actions, list):
+            return _Fetched([(f"card:{card_id}", read)])
+        card = Read({k: v for k, v in payload.items() if k != "actions"}, read.sent_at, read.response_date)
+        comments = sorted((a for a in actions if a.get("type", "commentCard") == "commentCard"), key=comment_order)
+        fetched = _Fetched([(f"card:{card_id}", card)])
+        thread_key = f"thread:{card_id}"
+        # the merged thread carries the card read's send time, the earlier request (§2.5)
+        if len(actions) < NESTED_COMMENTS_MAX:
+            fetched.store.append((thread_key, Read(comments, read.sent_at, read.response_date)))
+        elif whole_thread:
+            older = self.client.read_comments(card_id, before=just_after(min(a["date"] for a in actions))).payload
+            fetched.store.append((thread_key, Read(_merged(comments, older), read.sent_at, read.response_date)))
+        elif after is not None:
+            oldest = min(a["date"] for a in actions)
+            if not after or oldest > after:  # only the comments between ``after`` and the nested page (§6.3)
+                comments = _merged(comments, self.client.read_comments(card_id, after or None,
+                                                                       before=just_after(oldest)).payload)
+            fetched.memory[thread_key] = Read([a for a in comments if a["date"] > after], read.sent_at,
+                                              read.response_date)
+        return fetched
+
+    def _comments_fetch(self, card_id: str, after: Optional[str]) -> _Fetched:
+        """M2 for a read of the comments alone: the whole thread, stored, or with ``after`` the comments from
+        ``after`` on, kept in memory (board-reads T§6.3)."""
+        key = f"thread:{card_id}"
+        if after is None:
+            return _Fetched([(key, self.client.read_comments(card_id))])
+        return _Fetched([], {key: self.client.read_comments(card_id, after or None)})
 
     # ------------------------------------------------------------------ board view (technical §28.3)
-    def _fetch_board(self) -> Read:
-        read = self.client.read_board(self._bound_board_id)
+    def _fetch_board(self, members_only: bool = False) -> _Fetched:
+        """B3, with the memberships and the cards' members while the board allows it: the board unit, and the members
+        unit from the same request (board-reads T§5.2). With ``members_only`` a refusal by 400 is not read again
+        plainly: B6 answers instead, and the refusal is recorded once it did; an answer without the memberships is
+        followed by B6 as well; once the board refused, B6 alone is sent. All happen under the caller's board fetch
+        lock, so a process waiting for it finds the members."""
+        members = self._capable(BOARD_MEMBERSHIPS)
+        if members_only and not members:  # refused meanwhile, by another process
+            return _Fetched([("members", self.client.read_members(self._bound_board_id))])
+        read = self.client.read_board(self._bound_board_id, members=members, retry=not members_only)
+        if read.refused and read.payload is None:
+            return _Fetched([("members", self.client.read_members(self._bound_board_id))], refuse=BOARD_MEMBERSHIPS)
+        fetched = _Fetched([("board", read)])
+        if read.refused and members_only:  # answered without the memberships: B6 under the same lock (review 2)
+            fetched.store.append(("members", self.client.read_members(self._bound_board_id)))
+            fetched.refuse = BOARD_MEMBERSHIPS
+        elif read.refused:
+            self._refuse(BOARD_MEMBERSHIPS)
         if self.state_dir is not None:
             self._prune(read.payload)
-        return read
+        memberships = read.payload.get("memberships") if isinstance(read.payload, dict) else None
+        if members and not read.refused and isinstance(memberships, list):
+            fetched.store.append(("members", Read(memberships, read.sent_at, read.response_date)))
+        return fetched
+
+    def _board(self, fresh: Freshness) -> Read:
+        return self._read_units(["board"], fresh, "board", self._fetch_board)["board"]
 
     def _prune(self, payload: Any) -> None:
         state_dir = self.state_dir
@@ -260,11 +434,12 @@ class BoardReader:
 
     def snapshot(self, fresh: Freshness) -> Snapshot:
         """The board unit with each card replaced by its card unit when fresher; a view whose cards fall short of
-        ``fresh`` or of their marks is patched card by card (at most ``BOARD_PATCH_MAX``) or read again."""
+        ``fresh`` or of their marks is read again whole (``BOARD_PATCH_MAX`` 0, board-reads T§5.4), and patched card
+        by card only when a write overtakes that second read."""
         fresh = _fresh(fresh)
         called_at = time.time()
         not_before = fresh.not_before(called_at)
-        board = self._read("board", fresh, self._fetch_board)
+        board = self._board(fresh)
         for attempt in range(2):
             marks = self._marks()
             snap = decode_snapshot(board.payload, board.response_date, self.board_id)
@@ -290,7 +465,7 @@ class BoardReader:
                     self._apply(snap, card_id, decode_card(read.payload))
                 snap.response_date = _oldest(dates)
                 return snap
-            board = self._read("board", LIVE, self._fetch_board)
+            board = self._board(LIVE)
         raise AssertionError("unreachable")
 
     def _apply(self, snap: Snapshot, card_id: str, card: Optional[Card]) -> None:
@@ -300,41 +475,52 @@ class BoardReader:
         else:
             snap.cards[card_id] = card
 
-    def _card_read(self, card_id: str) -> Read:
-        return self._read(f"card:{card_id}", LIVE, lambda: self.client.read_card(card_id))
+    def _card_read(self, card_id: str, fresh: Freshness = LIVE) -> Read:
+        """The card from the cache (``_cached_card``), else fetched by C1 under the cards fetch lock; the same
+        request fills the thread unit when the board nests the comments (board-reads T§2.3)."""
+        key = f"card:{card_id}"
+
+        def cached(not_before: float) -> Optional[Dict[str, Read]]:
+            read = self._cached_card(card_id, not_before)
+            return {key: read} if read is not None else None
+        return self._read_units([key], fresh, "cards", lambda: self._card_fetch(card_id), cached)[key]
+
+    def _cached_card(self, card_id: str, not_before: float) -> Optional[Read]:
+        """The card from the fresher of the card unit and the board unit when they satisfy ``not_before`` and the
+        card's mark (a payload of None: deleted), else None; a newer board read without an open cached card needs
+        C1."""
+        key = f"card:{card_id}"
+        marks = self._marks()
+        unit = self._load(key)
+        board = self._load("board")
+        nested = self._nested_card(board.payload, card_id) if board is not None and \
+            isinstance(board.payload, dict) else None
+        board_newer = board is not None and (unit is None or board.sent_at > unit.sent_at)
+        if board is not None and nested is not None and board_newer and self._usable(board, key, not_before, marks) \
+                and self._usable(board, "board", not_before, marks):
+            return Read(nested, board.sent_at, board.response_date)
+        contradicted = board_newer and nested is None and unit is not None and _open_here(unit, self.board_id)
+        if not contradicted and unit is not None and self._usable(unit, key, not_before, marks):
+            return unit
+        return None
 
     def card(self, card_id: str, fresh: Freshness) -> Optional[Card]:
         """One card (``None`` when deleted, a closed card when archived), from the fresher of its card unit and the
-        board unit when they satisfy ``fresh`` and the card's mark, otherwise read (C1). A short link reads live."""
+        board unit when they satisfy ``fresh`` and the card's mark, otherwise read (C1, which also fills the thread
+        unit). A short link reads live."""
         if not _CARD_ID.match(card_id or ""):
             return decode_card(self.client.read_card(card_id).payload) if self.state_dir is None \
-                else self._card_by_short(card_id)
-        fresh = _fresh(fresh)
-        called_at = time.time()
-        not_before = fresh.not_before(called_at)
-        key = f"card:{card_id}"
-        if self.state_dir is not None and not fresh.live:
-            marks = self._marks()
-            unit = self._load(key)
-            board = self._load("board")
-            nested = self._nested_card(board.payload, card_id) if board is not None and \
-                isinstance(board.payload, dict) else None
-            board_newer = board is not None and (unit is None or board.sent_at > unit.sent_at)
-            if nested is not None and board_newer and self._usable(board, key, not_before, marks) and \
-                    self._usable(board, "board", not_before, marks):
-                return decode_card(nested)
-            contradicted = board_newer and nested is None and unit is not None and _open_here(unit, self.board_id)
-            if not contradicted and unit is not None and self._usable(unit, key, not_before, marks):
-                return decode_card(unit.payload)  # a newer board read without an open cached card needs C1
-        return decode_card(self._card_read(card_id).payload)
+                else self._card_by_short(card_id)[0]
+        return decode_card(self._card_read(card_id, _fresh(fresh)).payload)
 
-    def _card_by_short(self, short: str) -> Optional[Card]:
-        for _ in range(REFETCH_LIMIT + 1):
-            read = self.client.read_card(short)
-            card = decode_card(read.payload)
-            if card is None or self._store(f"card:{card.id}", read):
-                return card
-        raise KankanError(Status.TRELLO_ERROR, f"the card {short} changed during every read; try again")
+    def _card_by_short(self, short: str, whole_thread: bool = False) -> Tuple[Optional[Card], Optional[List[Comment]]]:
+        """A short link read live: the card, and its thread when the same request brought it whole."""
+        asked = ["card", "thread"] if whole_thread else ["card"]
+        units = self._fetch_units(asked, lambda: self._card_fetch(short, whole_thread=whole_thread))
+        card_read = next((read for key, read in units.items() if key.startswith("card:")), None)
+        card = decode_card(card_read.payload) if card_read is not None else None
+        thread = next((read for key, read in units.items() if key.startswith("thread:")), None)
+        return card, [decode_comment(raw) for raw in thread.payload] if thread is not None else None
 
     def list_info(self, list_id: str, fresh: Freshness) -> Optional[TList]:
         """A list from the board view (``closed`` set when archived); None when the board read lacks it (deleted)."""
@@ -350,14 +536,88 @@ class BoardReader:
         return SettingsRead(cards, snap.response_date, True)
 
     # ------------------------------------------------------------------ threads, members, immutable (technical §28.2)
+    def _m2_thread(self, card_id: str, fresh: Freshness) -> List[Comment]:
+        key = f"thread:{card_id}"
+        read = self._read_units([key], fresh, "threads", lambda: _Fetched([(key, self.client.read_comments(card_id))]))
+        return [decode_comment(raw) for raw in read[key].payload]
+
     def thread(self, card_id: str, fresh: Freshness) -> List[Comment]:
-        """Every comment of the card (M2, all pages), oldest first by date."""
-        read = self._read(f"thread:{card_id}", _fresh(fresh), lambda: self.client.read_comments(card_id))
-        return [decode_comment(raw) for raw in read.payload]
+        """Every comment of the card, oldest first by date: from the thread unit, otherwise read with the card (C1
+        with the nested comments, which also fills the card unit), or with M2 alone once the board refused that
+        (board-reads T§3). A deleted card raises M2's error (404) on either path, as before (F§2.5)."""
+        fresh = _fresh(fresh)
+        key = f"thread:{card_id}"
+        if self._capable(NESTED_COMMENTS):
+            units = self._read_units([key], fresh, "cards",
+                                     lambda: self._card_fetch(card_id, whole_thread=True, thread_only=True))
+            if key in units:
+                return [decode_comment(raw) for raw in units[key].payload]
+            card = units.get(f"card:{card_id}")
+            if card is not None and card.payload is None:
+                raise _gone(card_id)
+            fresh = LIVE  # refused just now by an answer without comments: read after the call
+        return self._m2_thread(card_id, fresh)
+
+    def card_thread(self, card_id: str, fresh: Freshness) -> Tuple[Optional[Card], List[Comment]]:
+        """The card and every comment, oldest first (board-reads T§3): both from the cache when each satisfies
+        ``fresh`` and its mark, otherwise both from one C1 with the nested comments; never a cached unit combined with
+        a fetched one, except after the board refused that read (then the card's read, and M2 for its comments). A
+        deleted card is ``(None, [])``. A short link reads live."""
+        if not _CARD_ID.match(card_id or ""):
+            if self.state_dir is None:
+                card = decode_card(self.client.read_card(card_id).payload)
+                return (card, self.thread(card.id, LIVE)) if card is not None else (None, [])
+            card, comments = self._card_by_short(card_id, whole_thread=True)
+            if card is None:
+                return None, []
+            return card, comments if comments is not None else self._m2_thread(card.id, LIVE)
+        fresh = _fresh(fresh)
+        if not self._capable(NESTED_COMMENTS):
+            card = self.card(card_id, fresh)
+            return (card, self.thread(card_id, fresh)) if card is not None else (None, [])
+        card_key, thread_key = f"card:{card_id}", f"thread:{card_id}"
+
+        def cached(not_before: float) -> Optional[Dict[str, Read]]:
+            card = self._cached_card(card_id, not_before)
+            if card is None or card.payload is None:
+                return {card_key: card} if card is not None else None  # a deleted card has no thread
+            thread = self._load(thread_key)
+            if thread is None or not self._usable(thread, thread_key, not_before, self._marks()):
+                return None
+            return {card_key: card, thread_key: thread}
+        units = self._read_units([card_key, thread_key], fresh, "cards",
+                                 lambda: self._card_fetch(card_id, whole_thread=True), cached)
+        card_read = units.get(card_key)
+        card = decode_card(card_read.payload) if card_read is not None else None
+        if card is None:
+            return None, []
+        if thread_key in units:
+            return card, [decode_comment(raw) for raw in units[thread_key].payload]
+        return card, self._m2_thread(card_id, LIVE)  # refused just now (§3's fallback)
 
     def members(self, fresh: Freshness) -> List[Tuple[str, str, str]]:
-        """(member id, username, member type) of the board's members."""
-        read = self._read("members", _fresh(fresh), lambda: self.client.read_members(self._bound_board_id))
+        """(member id, username, member type) of the board's members: from the members unit, else from the board
+        unit's memberships, else from a board read that fills both (board-reads T§5.3); B6 for an unbound reader and
+        once the board refused the combined read. A board unit stored without memberships is a miss here."""
+        fresh = _fresh(fresh)
+        read: Optional[Read] = None
+        if self._capable(BOARD_MEMBERSHIPS):
+            def cached(not_before: float) -> Optional[Dict[str, Read]]:
+                marks = self._marks()
+                kept = self._load("members")
+                if kept is not None and self._usable(kept, "members", not_before, marks):
+                    return {"members": kept}
+                board = self._load("board")
+                if board is not None and self._usable(board, "board", not_before, marks) \
+                        and self._usable(board, "members", not_before, marks) \
+                        and isinstance(board.payload, dict) and isinstance(board.payload.get("memberships"), list):
+                    return {"members": Read(board.payload["memberships"], board.sent_at, board.response_date)}
+                return None
+            units = self._read_units(["members"], fresh, "board", lambda: self._fetch_board(members_only=True), cached)
+            read = units.get("members")
+            fresh = LIVE if read is None else fresh  # refused just now by an answer without memberships
+        if read is None:
+            read = self._read("members", fresh, lambda: self.client.read_members(self._bound_board_id))
         return [(m["idMember"], (m.get("member") or {}).get("username", ""), m.get("memberType", ""))
                 for m in read.payload]
 
@@ -404,10 +664,6 @@ class BoardReader:
         return creator
 
     # ------------------------------------------------------------------ always live, never stored
-    def card_with_comments(self, card_id: str) -> Tuple[Optional[Card], List[Comment]]:
-        """The card and its comments, oldest first, read live and never stored (alerts T§30.2 step 4)."""
-        return self.client.card_with_comments(card_id)
-
     def member_history(self, card_id: str) -> List[str]:
         """Member IDs the card's member actions name (notifications T§4)."""
         return self.client.card_member_history(card_id)
@@ -438,8 +694,10 @@ class BoardReader:
     # ------------------------------------------------------------------ comment log (technical §28.7)
     def _refresh_log(self) -> Read:
         """Start or refresh the log from the stored one: newest first by date, ``since`` the cursor (exclusive),
-        pages ``before`` the oldest date of a full page; entries older than a day pruned into the horizon. M7
-        refused (400/404) marks the log unsupported."""
+        pages ``before`` the oldest date of a full page. A new log starts with the board's latest page of comments
+        (board-reads T§6.1): its horizon is the page's oldest date, or ``ORIGIN`` when the page holds the board's whole
+        history. Entries older than a day and outside the newest page are pruned into the horizon. M7 refused
+        (400/404) marks the log unsupported."""
         sent_at = time.time()
         stored = self._load("log")
         log = stored.payload if stored is not None and isinstance(stored.payload, dict) else None
@@ -447,9 +705,10 @@ class BoardReader:
             return Read(log, sent_at)  # M7 refused: probed again once a day
         try:
             if log is None or log.get("unsupported"):
-                page = self.client.read_board_comments(self._bound_board_id, limit=1).payload
-                cursor = page[0]["date"] if page else ""
-                log = {"cursor": cursor, "horizon": cursor or ORIGIN, "entries": []}
+                page = self.client.read_board_comments(self._bound_board_id, limit=LOG_PAGE).payload
+                dates = [a["date"] for a in page]
+                log = {"cursor": max(dates, default=""),
+                       "horizon": ORIGIN if len(page) < LOG_PAGE else min(dates), "entries": list(page)}
             else:
                 fetched: list[Any]
                 cursor, fetched, before = log["cursor"], [], None
@@ -470,12 +729,13 @@ class BoardReader:
                             sent_at)
             raise
         cutoff = datetime.fromtimestamp(time.time() - LOG_KEEP, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-        dropped = [a["date"] for a in log["entries"] if a["date"] < cutoff]
+        log["entries"].sort(key=lambda a: (a["date"], a["id"]))
+        newest = {a["id"] for a in log["entries"][-LOG_PAGE:]}  # the newest page stays, however old (T§6.1)
+        dropped = [a["date"] for a in log["entries"] if a["date"] < cutoff and a["id"] not in newest]
         if dropped:
-            log["entries"] = [a for a in log["entries"] if a["date"] >= cutoff]
+            log["entries"] = [a for a in log["entries"] if a["date"] >= cutoff or a["id"] in newest]
             newest = max(dropped)
             log["horizon"] = newest if log["horizon"] == ORIGIN else max(log["horizon"], newest)
-        log["entries"].sort(key=lambda a: (a["date"], a["id"]))
         return Read(log, sent_at)
 
     def new_comments(self, card_id: str, after: str, fresh: Freshness) -> Tuple[List[Comment], str]:
@@ -483,19 +743,43 @@ class BoardReader:
         point (a comment date) up to which the answer is complete, never before ``after``. Served by the log when it
         reaches back to ``after``; otherwise the log is brought to ``fresh`` and the card's comments are read."""
         after = after or ""
-        log = self._read("log", _fresh(fresh), self._refresh_log).payload
-        if log.get("unsupported"):
-            comments = [decode_comment(raw) for raw in self.client.read_comments(card_id, after or None).payload]
-            return comments, max([after] + [c.date for c in comments])
-        horizon = log["horizon"]
-        if horizon == ORIGIN or (after and after >= horizon):
-            comments = [decode_comment(a) for a in log["entries"]
-                        if a["data"]["card"]["id"] == card_id and a["date"] > after]
-            return comments, max(log["cursor"], after)
-        cursor = log["cursor"]
-        comments = [decode_comment(raw) for raw in self.client.read_comments(card_id, after or None).payload
-                    if raw["date"] > after]
-        return comments, max([cursor, after] + [c.date for c in comments])
+        fresh = _fresh(fresh)
+        log_read = self._read("log", fresh, self._refresh_log)
+        log = log_read.payload
+        if not log.get("unsupported"):
+            horizon = log["horizon"]
+            if horizon == ORIGIN or (after and after >= horizon):
+                comments = [decode_comment(a) for a in log["entries"]
+                            if a["data"]["card"]["id"] == card_id and a["date"] > after]
+                return comments, max(log["cursor"], after)
+        read = self._thread_after(card_id, after, fresh)
+        comments = [decode_comment(raw) for raw in read.payload if raw["date"] > after]
+        point = max([after] + [c.date for c in comments])
+        # the log's cursor counts only for comments read at or after the log read (T§6.3)
+        if not log.get("unsupported") and read.sent_at >= log_read.sent_at:
+            point = max(point, log["cursor"])
+        return comments, point
+
+    def _thread_after(self, card_id: str, after: str, fresh: Freshness) -> Read:
+        """The card's comments from ``after`` on (raw, oldest first, possibly older ones too) for a card outside the
+        comment log (board-reads T§6.3): the thread unit when it satisfies ``fresh`` and its mark, otherwise the card
+        read with its nested comments (storing both units), continued with M2 when the page does not reach back to
+        ``after``; M2 alone once the board refused the nested read. A deleted card raises M2's error (404)."""
+        key = f"thread:{card_id}"
+        if self._capable(NESTED_COMMENTS):
+            units = self._read_units([key], fresh, "cards",
+                                     lambda: self._card_fetch(card_id, after=after, thread_only=True))
+            if key in units:
+                return units[key]
+            card = units.get(f"card:{card_id}")
+            if card is not None and card.payload is None:
+                raise _gone(card_id)
+            fresh = LIVE  # refused just now by an answer without comments
+        if self.state_dir is not None and not fresh.live:
+            cached = self._cached_units([key], fresh.not_before(time.time()))
+            if cached is not None:
+                return cached[key]
+        return self._fetch_units([key], lambda: self._comments_fetch(card_id, after))[key]
 
 
 def _write_cache_file(path: Path, document: Dict[str, Any]) -> None:
@@ -510,6 +794,18 @@ def _write_cache_file(path: Path, document: Dict[str, Any]) -> None:
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def _gone(card_id: str) -> KankanError:
+    """The error M2 gives for a deleted card, raised as well when the card read with its comments found it gone, so
+    the result does not depend on the board's capabilities (board-reads F§2.5)."""
+    path = f"/1/cards/{card_id}/actions"
+    return KankanError(Status.TRELLO_ERROR, f"Trello GET {path}: HTTP 404", {"status": 404})
+
+
+def _merged(first: List[Any], second: List[Any]) -> List[Any]:
+    """Two lists of comment actions merged, without duplicate IDs, oldest first."""
+    return sorted({a["id"]: a for a in first + second}.values(), key=comment_order)
 
 
 def _lock_kind(key: str) -> str:

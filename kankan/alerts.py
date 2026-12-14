@@ -179,7 +179,7 @@ def _locked(project: Project, kind: str, text: str, instance: Optional[str], ide
 
 
 def _people(project: Project, data: Dict[str, Any], now: datetime, refresh: bool) -> List[Tuple[str, str, str]]:
-    """The board's members (id, username, type), cached in the record for ``REPEAT_HOURS``; read again (B6) when
+    """The board's members (id, username, type), cached in the record for ``REPEAT_HOURS``; read again (board-reads T§5.3) when
     ``refresh``, missing or old. A failed read uses the cached list, or none."""
     cached = data.get("people") or {}
     members = [(str(m[0]), str(m[1]), str(m[2])) for m in cached.get("members", [])
@@ -212,7 +212,7 @@ def _find_card(project: Project, data: Dict[str, Any], me: str, now: datetime
     for candidate in read.cards:  # settings_cards orders by position; a card may disappear after the list read
         if not usable(candidate):
             continue
-        card, comments = project.board.card_with_comments(candidate.id)
+        card, comments = project.board.card_thread(candidate.id, LIVE)
         if usable(card):
             return card.id, [m for m in card.member_ids or [] if m != me], False, comments
     created = project.trello._write_once(

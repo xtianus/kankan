@@ -623,3 +623,147 @@ def test_on_write_called_after_timeout(fake, board):
     with pytest.raises(KankanError):
         c.move_card(card["id"], backlog["id"])
     assert effects and effects[-1].card_id == card["id"]
+
+
+# ---------------------------------------------------------------- board-reads T§2, T§4, T§5: opt-in combined reads
+def _spy(monkeypatch, c):
+    sent = []
+    original = c._request
+
+    def request(method, path, params=None, *args, **kwargs):
+        sent.append((method, path, dict(params or {})))
+        return original(method, path, params, *args, **kwargs)
+    monkeypatch.setattr(c, "_request", request)
+    return sent
+
+
+def test_card_read_parameters_with_and_without_comments(fake, board, monkeypatch):
+    _, _, card = board
+    c = client(fake)
+    sent = _spy(monkeypatch, c)
+    c.read_card(card["id"])
+    c.read_card(card["id"], comments=True)
+    assert sent[0][2] == trello_mod._CARD_PARAMS
+    assert sent[1][2] == trello_mod.CARD_WITH_COMMENTS_PARAMS
+    assert sent[1][2]["actions_limit"] == "1000" and sent[1][2]["fields"] == trello_mod._CARD_PARAMS["fields"]
+
+
+def test_board_read_parameters_with_and_without_members(fake, board, monkeypatch):
+    board_, _, _ = board
+    c = client(fake)
+    sent = _spy(monkeypatch, c)
+    c.read_board(board_["id"])
+    c.board_payload(board_["id"])
+    c.read_board(board_["id"], members=True)
+    assert sent[0][2] == sent[1][2] == trello_mod._BOARD_PARAMS
+    assert "idMembers" not in sent[0][2]["card_fields"]
+    assert sent[2][2] == trello_mod.BOARD_WITH_MEMBERS_PARAMS
+    assert sent[2][2]["card_fields"].endswith(",idMembers") and sent[2][2]["memberships"] == "all"
+
+
+def test_recovery_reads_keep_todays_parameters(fake, board, monkeypatch):
+    """board-reads T§1: the client's own reads never send the combined parameters."""
+    _, backlog, card = board
+    c = client(fake)
+    sent = _spy(monkeypatch, c)
+    c.card(card["id"])
+    c.comments(card["id"])
+    c.find_comment(card["id"], "op-x")
+    c.move_card(card["id"], backlog["id"])
+    for _, path, params in sent:
+        assert "actions" not in params and "memberships" not in params, (path, params)
+        if path.endswith("/actions"):
+            assert params["limit"] == "1000"  # M2's larger page is the only change they see
+
+
+@pytest.mark.parametrize("mode,requests", [("refuse", 2), ("ignore", 1)])
+def test_card_read_refused_combination(fake, board, mode, requests):
+    _, _, card = board
+    fake.user_comment(card["id"], "hello")
+    fake.nested_comments = mode
+    c = client(fake)
+    before = fake.request_count
+    read = c.read_card(card["id"], comments=True)
+    assert read.refused and "actions" not in read.payload and read.payload["id"] == card["id"]
+    assert fake.request_count - before == requests
+
+
+def test_card_read_malformed_actions_is_a_refusal(fake, board, monkeypatch):
+    _, _, card = board
+    c = client(fake)
+    original = c._request
+
+    def request(method, path, params=None, *args, **kwargs):
+        response = original(method, path, params, *args, **kwargs)
+        if params and params.get("actions") == "commentCard":
+            return type(response)(response.status, dict(response.payload, actions=[{"id": "x"}]), response.response_date)
+        return response
+    monkeypatch.setattr(c, "_request", request)
+    read = c.read_card(card["id"], comments=True)
+    assert read.refused and "actions" not in read.payload
+
+
+def test_card_read_nested_400_then_404_is_gone_and_not_refused(fake, board):
+    missing = "5f00000000000000000fffff"
+    fake.inject("GET", f"/1/cards/{missing}$", "400")
+    read = client(fake).read_card(missing, comments=True)
+    assert read.payload is None and not read.refused
+
+
+def test_card_read_nested_400_twice(fake, board):
+    _, _, card = board
+    fake.inject("GET", "/1/cards/Zz99Zz99$", "400", times=2)
+    assert client(fake).read_card("Zz99Zz99", comments=True).payload is None  # a short link: gone
+    fake.inject("GET", f"/1/cards/{card['id']}$", "400", times=2)
+    with pytest.raises(KankanError) as err:
+        client(fake).read_card(card["id"], comments=True)
+    assert err.value.status == Status.TRELLO_ERROR
+
+
+def test_card_read_nested_retry_200_is_refused(fake, board):
+    _, _, card = board
+    fake.inject("GET", f"/1/cards/{card['id']}$", "400")
+    read = client(fake).read_card(card["id"], comments=True)
+    assert read.refused and read.payload["id"] == card["id"]
+
+
+def test_board_read_members_400_then_retry(fake, board):
+    board_, _, _ = board
+    fake.inject("GET", f"/1/boards/{board_['id']}$", "400")
+    read = client(fake).read_board(board_["id"], members=True)
+    assert read.refused and "memberships" not in read.payload and read.payload["cards"]
+
+
+def test_comment_pages_of_1000_with_ties_at_the_boundary(fake, board):
+    """board-reads T§4: comments sharing the boundary millisecond are neither lost nor duplicated."""
+    _, _, card = board
+    # 40 groups of 30 comments sharing a millisecond: the first page of 1000 ends inside a group
+    made = [fake.user_comment(card["id"], f"m{i}", date=f"2026-12-01T10:00:{i // 30:02d}.000Z") for i in range(1200)]
+    before = fake.request_count
+    got = client(fake).read_comments(card["id"]).payload
+    assert sorted(a["id"] for a in got) == sorted(m["id"] for m in made) and len(got) == 1200
+    assert [(a["date"], a["id"]) for a in got] == sorted((a["date"], a["id"]) for a in got)
+    assert fake.request_count - before == 2
+
+
+@pytest.mark.parametrize("count,requests", [(120, 1), (999, 1), (1000, 2), (1001, 2)])
+def test_comment_page_counts(fake, board, count, requests):
+    _, _, card = board
+    for i in range(count):
+        fake.user_comment(card["id"], f"m{i}", date=f"2026-12-01T{i // 3600:02d}:{(i // 60) % 60:02d}:{i % 60:02d}.000Z")
+    before = fake.request_count
+    assert len(client(fake).read_comments(card["id"]).payload) == count
+    assert fake.request_count - before == requests
+
+
+def test_comment_pages_without_progress_fail(fake, board):
+    _, _, card = board
+    for i in range(1001):
+        fake.user_comment(card["id"], f"m{i}", date="2026-12-01T10:00:00.000Z")
+    with pytest.raises(KankanError, match="could not be paged"):
+        client(fake).read_comments(card["id"])
+
+
+def test_just_after_adds_one_millisecond():
+    assert trello_mod.just_after("2026-12-01T10:00:59.999Z") == "2026-12-01T10:01:00.000Z"
+    assert trello_mod.just_after("2026-12-01T10:00:00.000Z") == "2026-12-01T10:00:00.001Z"

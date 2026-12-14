@@ -135,3 +135,52 @@ def test_kankans_account_is_read_from_trello_when_the_configuration_has_none(env
     project.cfg.kankan_member_id = ""
     assert notify.kankan_member_id(project) == fake.me["id"] == project.cfg.kankan_member_id
     assert not hasattr(project.cfg, "kankan_username")  # version 1's field, not part of schema 2
+
+
+def _roster_reads(fake):
+    """Requests that read the board's members: B6, or B3 with the memberships (board-reads T§5)."""
+    return sum(1 for m, p, q in fake.request_params
+               if m == "GET" and (p.endswith("/memberships") or q.get("memberships") == "all"))
+
+
+def test_a_member_who_joins_after_the_kept_roster_is_forwarded_and_an_outsider_costs_one_read(
+        git_repo, fake_trello, monkeypatch):
+    """board-reads F§3 (review 1): a board read keeps the roster; a person who joins the board and replies within its
+    freshness is still forwarded, because the poller checks an unknown author against the roster read live. An
+    outsider's comment costs that read once: the cursor then moves past it."""
+    from kankan import forward
+    from kankan.boardreader import LIVE
+    from kankan.launcher import Launcher
+    from tests.agent_helpers import Agents, configure
+    from tests.launcher_fakes import FakeTmux
+    fake = fake_trello
+    project = bind_project(git_repo, fake, monkeypatch, normalization=False)
+    configure(project, monkeypatch)
+    agents = Agents(project, fake, monkeypatch)
+    try:
+        card = fake.add_card(project.cfg.lists["impl"], "Waiting")
+        agent = agents.activate(card, "impl")
+        agent.ok("ask", "Who can answer?")
+        monkeypatch.delenv("KANKAN_TEST_NO_CACHE", raising=False)
+        project.board.snapshot(LIVE)  # keeps the roster, without the person who joins next
+        joiner = fake.add_member("joiner")
+        fake.add_board_member(project.cfg.board_id, joiner)
+        fake.user_comment(card["id"], "a late reply", member_id=joiner["id"])
+        launcher = Launcher(project, FakeTmux(), agent.instance)
+        launcher.lease = agent.lease
+        launcher.task = agent.state().task
+        before = _roster_reads(fake)
+        forward.poll(launcher)
+        pending = agent.state().pending_forward
+        assert pending is not None and "a late reply" in pending["text"]
+        assert _roster_reads(fake) == before + 1
+        forward.confirm(launcher, forward.forward_op_id(pending))
+        outsider = fake.add_member("outsider")
+        fake.user_comment(card["id"], "from outside the board", member_id=outsider["id"])
+        before = _roster_reads(fake)
+        forward.poll(launcher)
+        assert agent.state().pending_forward is None and _roster_reads(fake) == before + 1
+        forward.poll(launcher)  # the cursor moved past the outsider's comment: no read for it again
+        assert _roster_reads(fake) == before + 1
+    finally:
+        agents.release_all()

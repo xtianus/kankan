@@ -1,6 +1,8 @@
 """The agent commands of version 0.2 (skills technical §5; workflow technical §7-§9, §13.1): the phase and kind table,
 the binding to the task current when a command starts, the code identity check, and each command's effect, run through
 the command line as an agent runs them."""
+import re
+
 import pytest
 
 from kankan import build, gitutil
@@ -806,3 +808,43 @@ def test_rerun_starts_from_the_record_read_under_the_lock(project, fake, agents,
     assert record.target_list is None and record.test_failures == 1 and fake.card_list(card["id"]) == \
         project.cfg.lists["blocked"]
     assert len(comments_with(fake, card["id"], "blocked this card")) == 1
+
+
+# ---------------------------------------------------------------------- board-reads F§4 tests 1, 6 and 8
+
+def card_and_comment_reads(fake, card_id, since=0):
+    """``(nested card reads, separate comment reads)`` of the card since request ``since``."""
+    rows = fake.request_params[since:]
+    nested = sum(1 for m, p, q in rows if m == "GET" and p == f"/1/cards/{card_id}" and q.get("actions") == "commentCard")
+    separate = sum(1 for m, p, q in rows if m == "GET" and p == f"/1/cards/{card_id}/actions"
+                   and q.get("filter") == "commentCard")
+    return nested, separate
+
+
+@pytest.mark.parametrize("count,separate", [(10, 0), (1500, 1)])
+def test_task_reads_the_card_and_its_comments_in_one_request(project, fake, agents, count, separate):
+    """F§4 test 1: the card and 10 comments cost one request, where they cost two; test 6: 1500 comments all shown.
+    The attachments' listing reads the card again live, as before: the second nested read."""
+    card = card_in(project, fake, "review")
+    for i in range(count):
+        fake.user_comment(card["id"], f"m{i}", date=f"2026-12-01T{i // 3600:02d}:{(i // 60) % 60:02d}:{i % 60:02d}.000Z")
+    reviewer = agents.activate(card, "review", name="review-claude-1")
+    since = len(fake.request_params)
+    texts = [c["text"] for c in reviewer.ok("task")["comments"]]
+    assert sum(1 for t in texts if re.fullmatch(r"m\d+", t)) == count
+    assert card_and_comment_reads(fake, card["id"], since) == (2, separate)
+
+
+def test_task_with_the_cache_and_the_combined_read_refused(project, fake, agents, monkeypatch):
+    """F§4 test 8: the command behaves as before; the refused read is tried once, then the separate reads."""
+    monkeypatch.delenv("KANKAN_TEST_NO_CACHE", raising=False)
+    card = card_in(project, fake, "review")
+    fake.user_comment(card["id"], "a reply")
+    reviewer = agents.activate(card, "review", name="review-claude-1")
+    fake.nested_comments = "refuse"
+    since = len(fake.request_params)
+    assert "a reply" in [c["text"] for c in reviewer.ok("task")["comments"]]
+    assert card_and_comment_reads(fake, card["id"], since) == (1, 1)
+    since = len(fake.request_params)
+    assert "a reply" in [c["text"] for c in reviewer.ok("task")["comments"]]
+    assert card_and_comment_reads(fake, card["id"], since) == (0, 1)

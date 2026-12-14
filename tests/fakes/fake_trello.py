@@ -46,6 +46,7 @@ class FakeTrello:
         self._ids = itertools.count(1)
         self.request_count = 0
         self.requests = []  # (method, path)
+        self.request_params = []  # (method, path, query parameters)
         self.faults = []  # [method, regex, fault, remaining]
         self.redirects = []  # [method, regex, location]: 302 to any matching request
         self.auth_log = []  # (method, path, has_auth)
@@ -61,6 +62,9 @@ class FakeTrello:
         # C1 with nested comment actions (alerts T§30.2 step 4): "serve" as Trello does, "refuse" (400) or "ignore"
         # (answered without ``actions``), for the client's fallback
         self.nested_comments = "serve"
+        # B3 with nested memberships (board-reads T§5.1): "serve", "refuse" (400) or "ignore" (answered without them)
+        self.board_memberships = "serve"
+        self.nested_reads = 0  # card reads answered with nested comments
         self.me = {"id": self.new_id(), "username": "kankanbot", "fullName": "Kankan Bot"}  # the token owner
         self.owner = {"id": self.new_id(), "username": "boardowner", "fullName": "Board Owner"}  # the human
         self.members = {self.me["id"]: self.me, self.owner["id"]: self.owner}
@@ -132,6 +136,14 @@ class FakeTrello:
             before = self._point(p["before"])
             rows = [c for c in rows if c["date"] < before]
         return 200, [copy.deepcopy(c) for c in rows[:limit]]
+
+    def _memberships_out(self, board: dict) -> list:
+        out = []
+        for m in board.get("memberships", []):
+            member = self.members[m["idMember"]]
+            out.append({"idMember": m["idMember"], "memberType": m["memberType"],
+                        "member": {"id": member["id"], "username": member["username"]}})
+        return out
 
     def _comment_actions(self, card_ids, p: dict):
         return self._action_page((c for c in self.state["comments"].values() if c["data"]["card"]["id"] in card_ids), p)
@@ -338,9 +350,13 @@ class FakeTrello:
         self.members[member["id"]] = member
         return member
 
-    def user_comment(self, card_id: str, text: str, member_id: str = None) -> dict:
+    def user_comment(self, card_id: str, text: str, member_id: str = None, date: str = None) -> dict:
+        """A person's comment; ``date`` sets its date (several comments can then share a millisecond)."""
         with self.lock:
-            return self._comment(card_id, text, member_id or self.owner["id"])
+            comment = self._comment(card_id, text, member_id or self.owner["id"])
+            if date is not None:
+                comment["date"] = date
+            return comment
 
     def _comment(self, card_id: str, text: str, member_id: str) -> dict:
         member = self.members[member_id]
@@ -348,6 +364,12 @@ class FakeTrello:
                    "data": {"text": text, "card": {"id": card_id}}, "memberCreator": {"id": member_id, "username": member["username"]}}
         self.state["comments"][comment["id"]] = comment
         return comment
+
+    def member_reads(self) -> int:
+        """Reads of the board's members: B6, or B3 with the nested memberships (board-reads T§5)."""
+        with self.lock:
+            return sum(1 for m, p, q in self.request_params if m == "GET" and
+                       (p.endswith("/memberships") or (p.startswith("/1/boards/") and q.get("memberships") == "all")))
 
     def card_comments(self, card_id: str) -> list:
         with self.lock:
@@ -394,6 +416,7 @@ class FakeTrello:
                 with fake.lock:
                     fake.request_count += 1
                     fake.requests.append((method, parsed.path))
+                    fake.request_params.append((method, parsed.path, dict(params)))
                     fake.auth_log.append((method, parsed.path, bool(auth)))
                     fault = None
                     for entry in fake.faults:
@@ -555,6 +578,10 @@ class FakeTrello:
                                     for c in st["cards"].values() if c["idBoard"] == board["id"] and not c["closed"]]
                 if p.get("checklists"):
                     out["checklists"] = [copy.deepcopy(c) for c in st["checklists"].values() if st["cards"].get(c["idCard"], {}).get("idBoard") == board["id"]]
+                if p.get("memberships") == "all" and self.board_memberships != "ignore":
+                    if self.board_memberships == "refuse":
+                        return 400, "invalid value for memberships"
+                    out["memberships"] = self._memberships_out(board)
                 if p.get("labels"):
                     limit = int(p.get("labels_limit", 50))
                     out["labels"] = [{k: l[k] for k in ("id", "name", "color")}
@@ -567,12 +594,7 @@ class FakeTrello:
             if len(parts) == 3 and parts[2] == "actions" and method == "GET" and p.get("filter") == "commentCard":
                 return self._comment_actions({c["id"] for c in st["cards"].values() if c["idBoard"] == board["id"]}, p)
             if len(parts) == 3 and parts[2] == "memberships" and method == "GET":
-                out = []
-                for m in board.get("memberships", []):
-                    member = self.members[m["idMember"]]
-                    out.append({"idMember": m["idMember"], "memberType": m["memberType"],
-                                "member": {"id": member["id"], "username": member["username"]}})
-                return 200, out
+                return 200, self._memberships_out(board)
             if len(parts) == 4 and parts[2:] == ["cards", "closed"] and method == "GET":
                 rows = sorted((c for c in st["cards"].values() if c["idBoard"] == board["id"] and c["closed"]),
                               key=lambda c: c["id"])
@@ -678,6 +700,7 @@ class FakeTrello:
                     if self.nested_comments == "refuse" or int(p.get("actions_limit", 50)) > 1000:
                         return 400, "invalid value for actions"
                     out["actions"] = self._comment_actions({card["id"]}, {"limit": p.get("actions_limit", "50")})[1]
+                    self.nested_reads += 1
                 return 200, out
             if len(parts) == 2 and method == "PUT":
                 if "idList" in p:

@@ -121,3 +121,43 @@ def test_card_read_attachment_pos(setup):
     fake.add_attachment(card["id"], "https://example.com/a", "a")
     data = client._ok("GET", f"/1/cards/{card['id']}", {"attachments": "true", "attachment_fields": "id,pos"})
     assert set(data["attachments"][0]) == {"id", "pos"}
+
+
+def test_board_read_nests_memberships_in_b6_shape(setup):
+    fake, client, board, card, _ = setup
+    read = client.read_board(board["id"], members=True)
+    assert not read.refused
+    assert read.payload["memberships"] == client._ok("GET", f"/1/boards/{board['id']}/memberships", {})
+    assert all(isinstance(c["idMembers"], list) for c in read.payload["cards"])
+    assert "memberships" not in client.read_board(board["id"]).payload  # the plain read is unchanged
+
+
+@pytest.mark.parametrize("mode", ["refuse", "ignore"])
+def test_board_memberships_modes(setup, mode):
+    fake, client, board, _, _ = setup
+    fake.board_memberships = mode
+    before = fake.request_count
+    read = client.read_board(board["id"], members=True)
+    assert read.refused and "memberships" not in read.payload
+    assert fake.request_count - before == (2 if mode == "refuse" else 1)
+
+
+def test_dated_comments_tie_and_before_is_exclusive(setup):
+    fake, client, _, card, _ = setup
+    same = [fake.user_comment(card["id"], f"t{i}", date="2026-12-01T10:00:00.500Z") for i in range(3)]
+    fake.user_comment(card["id"], "older", date="2026-12-01T10:00:00.100Z")
+    rows = client._ok("GET", f"/1/cards/{card['id']}/actions",
+                      {"filter": "commentCard", "before": "2026-12-01T10:00:00.500Z"})
+    assert [r["data"]["text"] for r in rows] == ["older"]
+    rows = client._ok("GET", f"/1/cards/{card['id']}/actions",
+                      {"filter": "commentCard", "before": "2026-12-01T10:00:00.501Z"})
+    assert {r["id"] for r in rows} >= {c["id"] for c in same}
+
+
+def test_card_read_nests_up_to_1000_comments_with_full_fields(setup):
+    fake, client, _, card, _ = setup
+    for i in range(3):
+        fake.user_comment(card["id"], f"m{i}")
+    read = client.read_card(card["id"], comments=True)
+    assert not read.refused and len(read.payload["actions"]) == 3
+    assert "checklists" in read.payload and "attachments" in read.payload and "idMembers" in read.payload

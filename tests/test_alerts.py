@@ -8,6 +8,7 @@ import pytest
 
 from kankan import clock
 from kankan import alerts, messages, settings_setup
+from kankan.errors import KankanError, Status
 from tests.helpers import bind_project, write_settings
 
 OBSERVER = {"id": "6b00000000000000000000aa", "username": "watcher", "fullName": "Watcher"}
@@ -331,20 +332,25 @@ def test_pruning_keeps_the_latest_30_alerts_and_the_users_comments(env):
 
 def test_admins_cached_and_read_again_at_a_first_occurrence(env):
     card = env.fake.add_card(env.list_id, "Alerts", desc=messages.ALERTS_DESC)
+    reads = []
+    original = env.project.board.members
+    env.project.board.members = lambda fresh: reads.append(fresh) or original(fresh)
     env.post()
-    memberships = [p for _, p in env.fake.requests if p.endswith("/memberships")]
+    first = len(reads)
     env.advance(minutes=1)
     env.post()  # a repeat: the cached list
-    assert len([p for _, p in env.fake.requests if p.endswith("/memberships")]) == len(memberships)
+    assert len(reads) == first
     env.post(text="a different problem")  # a first occurrence: read again
-    assert len([p for _, p in env.fake.requests if p.endswith("/memberships")]) == len(memberships) + 1
+    assert len(reads) == first + 1
     assert all("@boardowner" in t for t in env.comments(card["id"]))
 
 
 def test_stale_admins_used_when_the_read_fails(env):
     card = env.fake.add_card(env.list_id, "Alerts", desc=messages.ALERTS_DESC)
     env.post()
-    env.fake.inject("GET", r"/memberships$", "401", times=1)
+    def failing(fresh):
+        raise KankanError(Status.CONFIG_ERROR, "Trello refused the credentials (401)")
+    env.project.board.members = failing
     env.post(text="a different problem")
     assert all("@boardowner" in t for t in env.comments(card["id"]))
     assert env.log("mention_failed")

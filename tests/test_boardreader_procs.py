@@ -83,3 +83,30 @@ def test_cache_deleted_while_processes_poll(env):
     shutil.rmtree(tmp_path / "kankan" / "board-cache")
     assert second.snapshot(max_age(60)).cards and first.snapshot(max_age(60)).cards
     assert board_reads(fake) == 2
+
+
+def card_requests(fake):
+    return sum(1 for m, p in fake.requests if m == "GET" and p.startswith("/1/cards/"))
+
+
+def test_card_miss_and_thread_miss_one_request(env):
+    """board-reads T§2.4: a thread miss served by the card read waits on the cards fetch lock, so the card miss of
+    another process and it send one request."""
+    fake, reader, _ = env
+    card = next(iter(fake.state["cards"].values()))
+    fake.user_comment(card["id"], "hello")
+    fake.response_delay = 0.5
+    fake.inject("GET", r"^/1/cards/[^/]+$", "delay")
+    first, second = reader(), reader()
+    run_together(lambda: first.card(card["id"], max_age(60)), lambda: second.thread(card["id"], max_age(60)))
+    assert card_requests(fake) == 1
+    assert len(second.thread(card["id"], max_age(60))) == 1 and card_requests(fake) == 1
+
+
+def test_members_miss_and_board_refresh_one_request(env):
+    fake, reader, _ = env
+    fake.response_delay = 0.5
+    fake.inject("GET", r"^/1/boards/[^/]+$", "delay")
+    first, second = reader(), reader()
+    run_together(lambda: first.snapshot(max_age(60)), lambda: second.members(max_age(60)))
+    assert board_reads(fake) == 1 and fake.request_count == 1

@@ -370,10 +370,9 @@ def first_turn(project: Project, card: Card, comments: List[Comment]) -> Tuple[I
 def pending_inputs(project: Project, card_id: str, conversation: str, fresh: Optional[Freshness] = None) -> Inputs:
     """The inputs no completed answer covers yet (workflow T§11.3, T§11.7): the candidates against the turn file's
     coverage (before the first answer, every candidate the first turn's context does not cover)."""
-    card = project.board.card(card_id, fresh or LIVE)
+    card, comments = project.board.card_thread(card_id, fresh or LIVE)  # one read for both (board-reads T§3)
     if card is None:
         return Inputs()
-    comments = project.board.thread(card_id, fresh or LIVE)
     return uncovered(candidates(project, card, comments, fresh), effective_covered(read_turn(project.paths,
                                                                                              conversation)))
 
@@ -476,10 +475,10 @@ def start_turn(project: Project, lease: Lease, task: dict[str, Any], inputs: Inp
 def first(project: Project, lease: Lease, task: dict[str, Any]) -> str:
     """The first turn of a question card just activated (workflow T§11.3): its inputs and context from the thread
     (``first_turn``)."""
-    card = project.board.card(task["card"], LIVE)
+    card, comments = project.board.card_thread(task["card"], LIVE)  # one read for both (board-reads T§3)
     if card is None:
         raise ended(task)
-    inputs, context = first_turn(project, card, project.board.thread(task["card"], LIVE))
+    inputs, context = first_turn(project, card, comments)
     return start_turn(project, lease, task, inputs, context)
 
 
