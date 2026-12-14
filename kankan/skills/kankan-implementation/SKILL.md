@@ -17,7 +17,7 @@ You are the implementer. Follow the `kankan-workflow` skill for the protocol; `k
 
 ## Outcome comments
 
-Post the outcome of every review you judge, including a review with zero objections, using `kankan note --json` before `kankan done`. Start with `Review outcome: review_<n>.md by <type>: <total> objections, <invalid> not valid`. Take the agent type from `reviews[].type`, which is `unknown` when the report has no valid header. Count each numbered objection once, and follow the counts with one line per objection you judged invalid and its reason. Count an objection as invalid if it is wrong or unsound against the code and specification and you did not act on it. A correct objection is valid when a fix is too costly or a board member's answer settled the issue. The third report of a cycle goes to integration unjudged and has no outcome comment.
+Post the outcome of every review you judge, including a review with zero objections, using `kankan note --json` before `kankan done`. Start with `Review outcome: review_<n>.md by <type>: <total> objections, <invalid> not valid`. Take the agent type from `reviews[].type`, which is `unknown` when the report has no valid header. Count each numbered objection once, and follow the counts with one line per objection you judged invalid and its reason. Count an objection as invalid if it is wrong or unsound against the code and specification and you did not act on it. A correct objection is valid when a fix is too costly or a board member's answer settled the issue. The fourth report of a cycle goes to integration unjudged. If the user moves the card back to `Implementation`, judge that report like any other and post its outcome.
 
 ## Merge requests (`kind: merge_request`)
 

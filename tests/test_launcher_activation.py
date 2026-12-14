@@ -243,6 +243,26 @@ def test_review_activation_records_review_head_and_frees_a_dead_holders_worktree
     assert "started reviewing" in "".join(fake.card_comments(card["id"]))
 
 
+@pytest.mark.parametrize("phase, kind, stored, expected", [
+    ("review", "task", 0, 4),
+    ("review", "merge_request", 0, 4),
+    ("review", "task", 6, 6),
+    ("impl", "task", 2, 2),
+])
+def test_activation_seeds_review_sequence_from_kankan_uploads(project, fake, leases, phase, kind, stored, expected):
+    card = fake.add_card(project.cfg.lists[phase], "Earlier reviews")
+    card_id = card["id"]
+    for n in range(1, 5):
+        fake.upload(card_id, f"review_{n}.md", b"Report", member_id=fake.me["id"])
+    fake.upload(card_id, "review_9.md", b"Human report", member_id=fake.owner["id"])
+    fake.add_attachment(card_id, "https://example.com", "review_8.md", member_id=fake.me["id"])
+    lease = leases(f"{phase}-claude-1")
+    reserve(project, card, phase, lease.instance, "a" * 16, kind=kind, review_seq=stored)
+
+    assert activation.activate(project, lease, card_id, "a" * 16) is not None
+    assert record_of(project, card_id).review_seq == expected
+
+
 def test_release_active_detaches_a_clean_worktree_and_keeps_claim_order(project, fake, leases):
     """The lease-verified release after activation: holder fields cleared, ``claim_order`` and the list kept, the
     worktree detached; refused with uncommitted changes."""

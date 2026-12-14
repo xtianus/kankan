@@ -96,9 +96,9 @@ NAMES = frozenset(command.name.split()[0] for command in COMMANDS)  # the words 
 
 NOTE_LIMIT = 16000
 REPORT_LIMIT = 1024 * 1024
+REVIEW_CYCLE_LIMIT = 4
 TRUNCATED = "… (truncated)"
 HOLDER_FIELDS: dict[str, Any] = dict(activation.HOLDER_FIELDS)
-_REVIEW_NAME = re.compile(r"^review_(\d+)\.md$")
 _REVIEW_HEADER = re.compile(r"^# Review (\d+) by (\S+) \(")
 
 
@@ -890,8 +890,9 @@ def report_header(project: Project, n: int, agent_type: str) -> str:
 
 def changes(ctx: AgentContext, path: str, key: str) -> dict[str, Any]:
     """``kankan changes --file <report>`` (workflow T§9): the report attached as ``review_<n>.md`` behind its header,
-    then the card to the top of `Implementation`, or, at the third report of the cycle, the end-of-cycle comment and
-    the bottom of `Integration`. A repeat finds the attachment by name and uploads nothing twice."""
+    then the card to the top of `Implementation`, or, at the fourth report of the cycle, the end-of-cycle comment and
+    the bottom of `Integration`. Activation seeds the sequence from existing uploads. A repeat on the same
+    assignment finds the attachment by name and uploads nothing twice."""
     text = read_report(ctx, path)
     _check_review_head(ctx)
     project = ctx.project
@@ -905,11 +906,12 @@ def changes(ctx: AgentContext, path: str, key: str) -> dict[str, Any]:
             project.trello.upload_attachment(fresh.id, name, content, op_started=datetime.now(timezone.utc),
                                              member_id=notify.kankan_member_id(project))
         cycle = record.review_cycle + 1
-        stage = "integration" if cycle >= 3 else "impl"
+        limit_reached = cycle >= REVIEW_CYCLE_LIMIT
+        stage = "integration" if limit_reached else "impl"
+        comment = messages.REVIEW_CYCLE_MAX.format(limit=REVIEW_CYCLE_LIMIT) if limit_reached else None
         new = record.evolve(stage=stage, review_seq=n, review_cycle=cycle, **HOLDER_FIELDS)
         _remember(ctx, key, value)
-        cards.transition(project, ctx.lease.actor(), fresh, value, new,
-                         messages.REVIEW_CYCLE_MAX if stage == "integration" else None, "changes")
+        cards.transition(project, ctx.lease.actor(), fresh, value, new, comment, "changes")
     ctx.log("review_reported", n=n, stage=stage)
     signal(ctx, "done")
     return {"card": ctx.card_id, "report": name, "stage": stage}
@@ -1078,7 +1080,7 @@ def _reviews(project: Project, card: Card, inputs: list[dict[str, Any]], comment
     mine = {att.id for att in card.attachment_items if att.is_upload and att.member_id == me}
     found = []
     for entry in inputs:
-        matched = _REVIEW_NAME.match(str(entry.get("name") or ""))
+        matched = activation.REVIEW_NAME.fullmatch(str(entry.get("name") or ""))
         if not matched or entry["id"] not in mine:
             continue
         n = int(matched.group(1))
