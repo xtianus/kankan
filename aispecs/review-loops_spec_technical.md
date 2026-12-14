@@ -1,4 +1,4 @@
-# Three review loops — technical specification (not implemented)
+# Three review loops — technical specification
 
 ## 1. Review transition
 

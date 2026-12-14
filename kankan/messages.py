@@ -646,8 +646,8 @@ REVISED_PLAN_UNCHANGED = "left it unchanged"
 IMPLEMENTED = "kankan: {instance} finished implementing on `{branch}`; the card goes to {list}."
 REVIEW_PASSED = "kankan: {instance} found no problem; the card goes to integration."
 REVIEW_HEADER = "# Review {n} by {type} ({display})"
-REVIEW_CYCLE_MAX = ("kankan: the review cycle reached its maximum of 3 reports; the card goes to integration without "
-                    "further fixes.")
+REVIEW_CYCLE_MAX = ("kankan: the review cycle reached its maximum of {limit} reports; "
+                    "the card goes to integration without further fixes.")
 BLOCKED_PHASE = "kankan: {instance} blocked this card during {phase}: {reason}\n{overrule}"
 BLOCK_OVERRULE = ("To overrule: comment your decision on this card, then move it back to a phase list (for example "
                   "`{list}`).")

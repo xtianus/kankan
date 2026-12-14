@@ -1,10 +1,10 @@
-# Three review loops — functional specification (not implemented)
+# Three review loops — functional specification
 
 ## 1. Review routing
 
 The first three reports of a review cycle each send the card to the top of `Implementation` for fixes. Each report is attached to the card, and the implementer posts the usual review outcome after judging it.
 
-The fourth report of the cycle is attached and sends the card to the bottom of `Integration`. kankan posts “kankan: the review cycle reached its maximum of 4 reports; the card goes to integration without further fixes”. The fourth report has no implementer outcome comment.
+The fourth report of the cycle is attached and sends the card to the bottom of `Integration`. kankan posts “kankan: the review cycle reached its maximum of 4 reports; the card goes to integration without further fixes.” The fourth report has no implementer outcome comment.
 
 A review that finds no problems sends the card directly to `Integration` at any point in the cycle. The limit applies to reports within the current cycle. When a board member moves a card out of `Blocked`, the count for the cycle starts again and the attachment numbers continue from the previous reports.
 

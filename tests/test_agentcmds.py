@@ -6,12 +6,15 @@ import re
 import pytest
 
 from kankan import build, gitutil
+from kankan.cards import Record
 from kankan.errors import KankanError, Status
 from kankan import activation, agentcmds, blocks, checklists, instances, instancestate, worktrees
 from tests.agent_helpers import CODEX, Agents, configure, record_of, write_record
 from tests.helpers import bind_project, comments_with, write_settings
 
 STAGES = ("analysis", "impl", "review", "integration")
+REVIEW_LIMIT_COMMENT = ("kankan: the review cycle reached its maximum of 4 reports; "
+                        "the card goes to integration without further fixes.")
 
 
 @pytest.fixture
@@ -632,40 +635,61 @@ def test_merge_request_with_edits_goes_to_review_unless_skip_review_is_ticked(pr
             == ("complete" if ticked else "incomplete")
 
 
-def test_review_changes_header_and_third_report_to_integration(project, fake, agents, tmp_path):
-    """Workflow F§15 test 34, skills F§9 test 12: each report attached as ``review_<n>.md`` behind the header naming the
-    reviewer's type and model, whatever title the reviewer wrote; the first two send the card to the top of
-    `Implementation`, the third to the bottom of `Integration` with the end-of-cycle comment."""
+@pytest.mark.parametrize("previous_reports, clean_final_review", [(0, False), (3, False), (0, True)],
+                         ids=["four-reports", "reset-cycle", "clean-after-three"])
+def test_review_changes_header_and_fourth_report_to_integration(project, fake, agents, tmp_path,
+                                                               previous_reports, clean_final_review):
+    """Review loops F§3, workflow F§15 test 34, and skills F§9 test 12: report names count attachments, and routing
+    counts the current cycle.
+
+    The first three reports send the card to the top of `Implementation`. A fourth report or a clean review sends
+    it to the bottom of `Integration`. Only a fourth report posts the end-of-cycle comment.
+    """
     from kankan import boardsettings
     from kankan.model_catalog import parse_type
     display = parse_type(CODEX, boardsettings.adapters_for(project)).display
     card_in(project, fake, "integration", "Already in Integration")
+    card_in(project, fake, "impl", "Already in Implementation")
     card = card_in(project, fake, "review")
+    card_id = card["id"]
+    write_record(project, card_id, Record(card=card_id, short=card["shortLink"], stage="review",
+                                          review_seq=previous_reports))
     report = tmp_path / "report.md"
-    for n in (1, 2, 3):
+    for cycle in range(1, 5):
+        n = previous_reports + cycle
         reviewer = agents.activate(card, "review", name="review-codex-1", agent_type=CODEX)
+        if cycle == 4 and clean_final_review:
+            assert reviewer.ok("done")["stage"] == "integration" and reviewer.signal() == "done"
+            assert fake.card_list(card_id) == project.cfg.lists["integration"]
+            assert last_in(fake, project.cfg.lists["integration"]) == card_id
+            assert not kankan_attachments(fake, card_id, f"review_{n}.md")
+            assert not comments_with(fake, card_id, "the review cycle reached its maximum")
+            record = record_of(project, card_id)
+            assert (record.review_seq, record.review_cycle) == (n - 1, 3)
+            break
         report.write_text(f"# My own title\n\nObjection {n}.\n")
         data = reviewer.ok("changes", "--file", str(report))
         assert data["report"] == f"review_{n}.md" and reviewer.signal() == "done"
-        attached = kankan_attachments(fake, card["id"], f"review_{n}.md")
+        attached = kankan_attachments(fake, card_id, f"review_{n}.md")
         assert len(attached) == 1
         assert fake.contents[attached[0]["id"]][0].decode() == (f"# Review {n} by {CODEX} ({display})\n\n"
                                                                 f"# My own title\n\nObjection {n}.\n")
-        record = record_of(project, card["id"])
-        assert record.review_seq == n and record.review_cycle == n
-        if n < 3:
-            assert data["stage"] == "impl" and fake.card_list(card["id"]) == project.cfg.lists["impl"]
+        record = record_of(project, card_id)
+        assert (record.review_seq, record.review_cycle) == (n, cycle)
+        if cycle < 4:
+            assert data["stage"] == "impl" and fake.card_list(card_id) == project.cfg.lists["impl"]
             lists = fake.state["cards"]
             impl_cards = sorted((c for c in lists.values() if c["idList"] == project.cfg.lists["impl"]),
                                 key=lambda c: c["pos"])
-            assert impl_cards[0]["id"] == card["id"]  # top
+            assert impl_cards[0]["id"] == card_id  # top
+            assert not comments_with(fake, card_id, "the review cycle reached its maximum")
             # the implementer's turn, then the card back in `Review` (the test stands in for both)
-            fake.user_move(card["id"], project.cfg.lists["review"])
-            write_record(project, card["id"], record_of(project, card["id"]).evolve(stage="review"))
+            fake.user_move(card_id, project.cfg.lists["review"])
+            write_record(project, card_id, record.evolve(stage="review"))
         else:
-            assert data["stage"] == "integration" and fake.card_list(card["id"]) == project.cfg.lists["integration"]
-            assert last_in(fake, project.cfg.lists["integration"]) == card["id"]  # the bottom
-            assert len(comments_with(fake, card["id"], "maximum of 3 reports")) == 1
+            assert data["stage"] == "integration" and fake.card_list(card_id) == project.cfg.lists["integration"]
+            assert last_in(fake, project.cfg.lists["integration"]) == card_id  # the bottom
+            assert len(comments_with(fake, card_id, REVIEW_LIMIT_COMMENT)) == 1
 
 
 def test_review_head_moved_refused(project, fake, agents, tmp_path):
@@ -730,16 +754,23 @@ def test_task_comments_mark_answers_block(project, fake, agents):
     assert all(c["answers_block"] is None for c in comments if c["role"] == "kankan")
 
 
-@pytest.mark.parametrize("command", ["done-impl", "changes", "block", "question", "done-analysis", "done-plan",
-                                     "done-plan-waiting"])
+@pytest.mark.parametrize("command", ["done-impl", "changes", "changes-at-limit", "block", "question", "done-analysis",
+                                     "done-plan", "done-plan-waiting"])
 def test_rerun_after_crash_recognizes_its_transition(project, fake, agents, monkeypatch, tmp_path, command):
     """Review focus 3 (workflow T§3.3, ops F§10 test 16): a releasing command killed right after its record transaction
     is repeated: it recognizes its own record and completes the move and the comment once, with the op-id stored in
     the record; the upload is not repeated."""
     from kankan import faults
+    at_review_limit = command == "changes-at-limit"
+    if at_review_limit:
+        command = "changes"
     stage = {"done-impl": "impl", "changes": "review", "block": "impl", "question": "analysis",
              "done-analysis": "analysis", "done-plan": "analysis", "done-plan-waiting": "analysis"}[command]
     card = card_in(project, fake, stage)
+    if at_review_limit:
+        card_in(project, fake, "integration", "Already in Integration")
+        write_record(project, card["id"], Record(card=card["id"], short=card["shortLink"], stage="review",
+                                                 review_cycle=3, review_seq=3))
     if command == "done-analysis":
         tick_options(project, card["id"], "skip functional specification", "skip technical specification",
                      "skip implementation plan")
@@ -780,7 +811,13 @@ def test_rerun_after_crash_recognizes_its_transition(project, fake, agents, monk
         assert len(comments_with(fake, card["id"], "analysis complete")) == 1
     texts = kankan_comments(fake, card["id"])
     assert len(texts) == len(set(texts))
-    if command == "changes":
+    if at_review_limit:
+        assert data["stage"] == "integration" and record.stage == "integration"
+        assert len(kankan_attachments(fake, card["id"], "review_4.md")) == 1
+        assert len(comments_with(fake, card["id"], REVIEW_LIMIT_COMMENT)) == 1
+        assert last_in(fake, project.cfg.lists["integration"]) == card["id"]
+        assert (record.review_seq, record.review_cycle) == (4, 4)
+    elif command == "changes":
         assert len(kankan_attachments(fake, card["id"], "review_1.md")) == 1
         assert record.review_seq == 1
     if command == "block":
