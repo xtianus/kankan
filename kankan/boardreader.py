@@ -585,8 +585,32 @@ class BoardReader:
             if thread is None or not self._usable(thread, thread_key, not_before, self._marks()):
                 return None
             return {card_key: card, thread_key: thread}
-        units = self._read_units([card_key, thread_key], fresh, "cards",
-                                 lambda: self._card_fetch(card_id, whole_thread=True), cached)
+        not_before = fresh.not_before(time.time())
+
+        def fetch() -> _Fetched:
+            """The nested C1 for both units. When the board refuses it, a usable cached unit stands in for the one
+            the refused read did not bring (§3's fallback), so a first refusal costs one request more than the
+            separate reads: with the card kept, the comments are read as for ``thread`` (no plain retry, M2 under
+            this lock); with the thread kept, the plain retry brings the card (review 3)."""
+            kept_card = self._cached_card(card_id, not_before)
+            if kept_card is not None and kept_card.payload is not None:
+                try:
+                    fetched = self._card_fetch(card_id, whole_thread=True, thread_only=True)
+                except KankanError as err:
+                    if (err.data or {}).get("status") != 404:
+                        raise
+                    return self._card_fetch(card_id, whole_thread=True)  # M2 found the card gone: read it again
+                if card_key not in fetched.memory and all(key != card_key for key, _ in fetched.store):
+                    fetched.memory[card_key] = kept_card
+                return fetched
+            fetched = self._card_fetch(card_id, whole_thread=True)
+            if fetched.refuse is not None or not self._capable(NESTED_COMMENTS):
+                kept_thread = self._load(thread_key)
+                if all(key != thread_key for key, _ in fetched.store) \
+                        and self._usable(kept_thread, thread_key, not_before, self._marks()):
+                    fetched.memory[thread_key] = cast(Read, kept_thread)
+            return fetched
+        units = self._read_units([card_key, thread_key], fresh, "cards", fetch, cached)
         card_read = units.get(card_key)
         card = decode_card(card_read.payload) if card_read is not None else None
         if card is None:
@@ -728,6 +752,7 @@ class BoardReader:
                 return Read({"unsupported": True, "checked_at": sent_at, "cursor": "", "horizon": "", "entries": []},
                             sent_at)
             raise
+        log["read_done_at"] = time.time()  # the last answer is in: a thread read sent later covers the cursor (T§6.3)
         cutoff = datetime.fromtimestamp(time.time() - LOG_KEEP, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
         log["entries"].sort(key=lambda a: (a["date"], a["id"]))
         newest = {a["id"] for a in log["entries"][-LOG_PAGE:]}  # the newest page stays, however old (T§6.1)
@@ -755,8 +780,8 @@ class BoardReader:
         read = self._thread_after(card_id, after, fresh)
         comments = [decode_comment(raw) for raw in read.payload if raw["date"] > after]
         point = max([after] + [c.date for c in comments])
-        # the log's cursor counts only for comments read at or after the log read (T§6.3)
-        if not log.get("unsupported") and read.sent_at >= log_read.sent_at:
+        # the log's cursor counts only for comments read after the log's last answer arrived (T§6.3, review 3)
+        if not log.get("unsupported") and read.sent_at >= log.get("read_done_at", float("inf")):
             point = max(point, log["cursor"])
         return comments, point
 

@@ -240,6 +240,39 @@ def test_card_thread_refused_costs(env, kept, requests):
     assert got.id == card["id"] and len(thread) == 2 and requests_since(fake, before) == requests
 
 
+@pytest.mark.parametrize("mode,kept,requests", [("refuse", "card", 2), ("ignore", "card", 2),
+                                                 ("refuse", "thread", 2), ("ignore", "thread", 1)])
+def test_card_thread_first_refusal_with_one_unit_kept(env, mode, kept, requests):
+    """F§2.5, F§4 test 8 (review 3): with one unit kept, the first refused combined read costs at most one request
+    more than the separate read of the missing unit, and the kept unit stands in for the one the refused read did not
+    bring. The card is kept from the board view, as a snapshot leaves it."""
+    fake, _, reader, _, card = env
+    made = comments(fake, card, 2)
+    if kept == "card":
+        reader.snapshot(max_age(60))
+    else:
+        reader.thread(card["id"], max_age(60))
+        (reader._cache / "cards" / f"{card['id']}.json").unlink()
+    fake.nested_comments = mode
+    before = fake.request_count
+    got, thread = reader.card_thread(card["id"], max_age(60))
+    assert got.id == card["id"] and [c.id for c in thread] == [m["id"] for m in made]
+    assert requests_since(fake, before) == requests and not reader._capable(NESTED_COMMENTS)
+
+
+def test_card_thread_card_kept_deleted_during_the_refused_read(env):
+    """A kept card deleted before the first refused combined read: M2's 404 is not an error of ``card_thread``,
+    which reads the card again and finds it gone; the capability is unchanged."""
+    fake, _, reader, _, card = env
+    reader.card(card["id"], max_age(60))
+    (reader._cache / "threads" / f"{card['id']}.json").unlink()
+    fake.nested_comments = "refuse"
+    with fake.lock:
+        del fake.state["cards"][card["id"]]
+    assert reader.card_thread(card["id"], max_age(60)) == (None, [])
+    assert reader._capable(NESTED_COMMENTS)
+
+
 def test_unbound_reader_sends_no_combined_read(fake_trello):
     fake = fake_trello
     board = fake.add_board()
