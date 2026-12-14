@@ -599,9 +599,12 @@ class BoardReader:
                 except KankanError as err:
                     if (err.data or {}).get("status") != 404:
                         raise
-                    return self._card_fetch(card_id, whole_thread=True)  # M2 found the card gone: read it again
+                    return _Fetched([(card_key, self.client.read_card(card_id))])  # M2 found it gone: plain C1
                 if card_key not in fetched.memory and all(key != card_key for key, _ in fetched.store):
-                    fetched.memory[card_key] = kept_card
+                    # checked again with every mark it depends on (the board unit's too) once M2 is in
+                    again = self._cached_card(card_id, not_before)
+                    fetched.memory[card_key] = kept_card if again is not None and again.sent_at == kept_card.sent_at \
+                        else self.client.read_card(card_id)
                 return fetched
             fetched = self._card_fetch(card_id, whole_thread=True)
             if fetched.refuse is not None or not self._capable(NESTED_COMMENTS):

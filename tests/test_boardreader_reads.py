@@ -1,5 +1,6 @@
 """Threads, members, the token's member, card creators and the always-live reads (board reader technical §28.2)."""
 import json
+import time
 
 import pytest
 
@@ -260,17 +261,42 @@ def test_card_thread_first_refusal_with_one_unit_kept(env, mode, kept, requests)
     assert requests_since(fake, before) == requests and not reader._capable(NESTED_COMMENTS)
 
 
-def test_card_thread_card_kept_deleted_during_the_refused_read(env):
-    """A kept card deleted before the first refused combined read: M2's 404 is not an error of ``card_thread``,
-    which reads the card again and finds it gone; the capability is unchanged."""
-    fake, _, reader, _, card = env
+def test_card_thread_card_kept_deleted_during_the_refused_read(env, monkeypatch):
+    """A kept card deleted before the first refused combined read (400, then M2's 404): ``card_thread`` confirms with
+    one plain C1 that the card is gone; the capability is unchanged."""
+    from kankan.trello import Read
+    fake, client, reader, _, card = env
     reader.card(card["id"], max_age(60))
     (reader._cache / "threads" / f"{card['id']}.json").unlink()
-    fake.nested_comments = "refuse"
+    original = client.read_card
+    monkeypatch.setattr(client, "read_card", lambda card_id, comments=False, **kw:
+                        Read(None, time.time(), None, True) if comments else original(card_id, comments, **kw))
     with fake.lock:
         del fake.state["cards"][card["id"]]
+    before = fake.request_count
     assert reader.card_thread(card["id"], max_age(60)) == (None, [])
-    assert reader._capable(NESTED_COMMENTS)
+    assert reader._capable(NESTED_COMMENTS) and requests_since(fake, before) == 2  # M2, then the plain C1
+    assert fake.request_params[-1][2].get("actions") is None
+
+
+def test_card_thread_kept_board_card_overtaken_during_m2(env, monkeypatch):
+    """A card kept from the board view whose board unit is marked while M2 answers the first refusal is not
+    returned: the card is read again (review 3, team review)."""
+    from kankan.trello import WriteEffect
+    fake, client, reader, _, card = env
+    comments(fake, card, 1)
+    reader.snapshot(max_age(60))
+    fake.nested_comments = "refuse"
+    with fake.lock:
+        fake.state["cards"][card["id"]]["name"] = "renamed"
+    original = client.read_comments
+
+    def marked(*args, **kwargs):
+        reader.on_write(WriteEffect("board"))
+        return original(*args, **kwargs)
+    monkeypatch.setattr(client, "read_comments", marked)
+    got, thread = reader.card_thread(card["id"], max_age(60))
+    assert got.name == "renamed" and len(thread) == 1
 
 
 def test_unbound_reader_sends_no_combined_read(fake_trello):
