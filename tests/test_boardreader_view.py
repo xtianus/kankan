@@ -1,10 +1,11 @@
 """The board view and the card, list and settings reads of the board reader (board reader technical §28.2–§28.4)."""
+import json
 import time
 
 import pytest
 
 from kankan import boardreader
-from kankan.boardreader import LIVE, BoardReader, max_age
+from kankan.boardreader import BOARD_MEMBERSHIPS, LIVE, BoardReader, max_age
 from kankan.trello import TrelloClient
 from tests.fakes.fake_trello import KEY, TOKEN
 
@@ -48,17 +49,21 @@ def test_view_merges_fresher_card_unit(env):
     assert reader.snapshot(max_age(60)).cards[cards[0]["id"]].list_id == done["id"] and board_reads(fake) == 1
 
 
-def test_view_card_mark_forces_patch(env):
+@pytest.mark.parametrize("moved", [1, 2])
+def test_view_after_moves_reads_the_board_once(env, moved):
+    """board-reads F§4 test 4: after kankan moves cards of a fresh view, the next view costs one board request,
+    whether one card or two moved, and no card read."""
     fake, client, reader, _, _, done, cards = env
     reader.snapshot(max_age(60))
-    client.move_card(cards[0]["id"], done["id"])
-    before = card_reads(fake)
+    for card in cards[:moved]:
+        client.move_card(card["id"], done["id"])
+    before, card_before = fake.request_count, card_reads(fake)
     snap = reader.snapshot(max_age(60))
-    assert snap.cards[cards[0]["id"]].list_id == done["id"]
-    assert board_reads(fake) == 1 and card_reads(fake) == before + 1
+    assert all(snap.cards[c["id"]].list_id == done["id"] for c in cards[:moved])
+    assert fake.request_count - before == 1 and board_reads(fake) == 2 and card_reads(fake) == card_before
 
 
-def test_view_patches_at_most_three_then_board_read(env):
+def test_view_four_moved_cards_one_board_read(env):
     fake, client, reader, _, _, done, cards = env
     reader.snapshot(max_age(60))
     for card in cards[:4]:
@@ -194,3 +199,75 @@ def test_view_response_date_unknown_when_a_part_has_none(env, monkeypatch):
     fake.response_date = "auto"
     reader.card(cards[0]["id"], LIVE)
     assert reader.snapshot(max_age(60)).response_date is None
+
+
+# ---------------------------------------------------------------- board-reads T§5: members from the board read
+def test_board_read_fills_members_and_card_members(env):
+    fake, _, reader, *_ = env
+    snap = reader.snapshot(max_age(60))
+    assert all(card.member_ids == [] for card in snap.cards.values())
+    assert {m[0] for m in reader.members(max_age(60))} == {fake.owner["id"], fake.me["id"]}
+    assert fake.request_count == 1 and fake.member_reads() == 1
+
+
+def test_members_from_the_board_unit_without_a_members_unit(env):
+    """board-reads F§4 test 7: right after a fresh board view and with no members kept separately, no request."""
+    fake, _, reader, *_ = env
+    reader.snapshot(max_age(60))
+    (reader._cache / "members.json").unlink()
+    assert [a[0] for a in reader.admins(max_age(60))] == [fake.owner["id"]] and fake.request_count == 1
+
+
+def test_members_miss_reads_the_board(env):
+    fake, _, reader, *_ = env
+    reader.members(max_age(60))
+    assert board_reads(fake) == 1 and not any(p.endswith("/memberships") for _, p in fake.requests)
+    reader.snapshot(max_age(60))
+    assert fake.request_count == 1  # the members' read also refreshed the board view
+
+
+def test_members_with_a_board_unit_stored_before_this_change(env):
+    fake, _, reader, *_ = env
+    reader.snapshot(max_age(60))
+    path = reader._cache / "board.json"
+    document = json.loads(path.read_text())
+    document["payload"].pop("memberships")
+    path.write_text(json.dumps(document))
+    (reader._cache / "members.json").unlink()
+    assert reader.snapshot(max_age(60)).cards and fake.request_count == 1  # it still serves the view
+    reader.members(max_age(60))
+    assert fake.request_count == 2 and board_reads(fake) == 2
+
+
+@pytest.mark.parametrize("mode,first", [("refuse", 2), ("ignore", 1)])
+def test_members_capability_refused(env, mode, first):
+    fake, _, reader, *_ = env
+    fake.board_memberships = mode
+    reader.snapshot(LIVE)
+    assert fake.request_count == first and not reader._capable(BOARD_MEMBERSHIPS)
+    reader.snapshot(LIVE)
+    assert fake.request_count == first + 1
+    assert {m[0] for m in reader.members(max_age(60))} == {fake.owner["id"], fake.me["id"]}
+    assert sum(1 for _, p in fake.requests if p.endswith("/memberships")) == 1
+
+
+def test_members_refused_during_the_members_read_falls_back_to_b6(env):
+    fake, _, reader, *_ = env
+    fake.board_memberships = "refuse"
+    assert {m[0] for m in reader.members(max_age(60))} == {fake.owner["id"], fake.me["id"]}
+    assert [p for _, p in fake.requests][-1].endswith("/memberships")
+
+
+def test_board_unit_rejected_does_not_refetch_members(env, monkeypatch):
+    """board-reads T§5.3: the members read asks for the members unit only."""
+    fake, client, reader, board, _, done, _ = env
+    original = client.read_board
+
+    def read(board_id, members=False):
+        result = original(board_id, members)
+        client.set_board_desc(board_id, "changed during the read")  # marks the board unit, not the members
+        monkeypatch.setattr(client, "read_board", original)
+        return result
+    monkeypatch.setattr(client, "read_board", read)
+    reader.members(max_age(60))
+    assert board_reads(fake) == 1 and reader._load("board") is None and reader._load("members") is not None

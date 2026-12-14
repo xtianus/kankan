@@ -22,7 +22,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from collections import deque
 from dataclasses import dataclass, field
@@ -158,6 +158,7 @@ class Read:
     payload: Any
     sent_at: float
     response_date: Optional[datetime] = None
+    refused: bool = False  # the board refused the combined read asked for: the payload is the plain read's (board-reads T§7)
 
 
 @dataclass(frozen=True)
@@ -313,6 +314,30 @@ def comment_order(comment: Any) -> Tuple[str, str]:
     return (comment.date, comment.id) if isinstance(comment, Comment) else (comment.get("date", ""), comment["id"])
 
 
+def just_after(date: str) -> str:
+    """The date one millisecond after ``date``, in Trello's format: an exclusive ``before`` that still includes the
+    actions of ``date`` itself (board-reads T§4)."""
+    parsed = _iso_date(date)
+    if parsed is None:
+        raise KankanError(Status.TRELLO_ERROR, f"Trello comments: a malformed date {date!r}")
+    later = parsed + timedelta(milliseconds=1)
+    return later.strftime("%Y-%m-%dT%H:%M:%S.") + f"{later.microsecond // 1000:03d}Z"
+
+
+def _comment_actions_valid(actions: Any) -> bool:
+    """A nested ``actions`` list whose entries each have an ``id``, a ``date`` and ``data`` (board-reads T§2.2)."""
+    return isinstance(actions, list) and all(
+        isinstance(a, dict) and isinstance(a.get("id"), str) and isinstance(a.get("date"), str)
+        and isinstance(a.get("data"), dict) for a in actions)
+
+
+def _memberships_valid(memberships: Any) -> bool:
+    """A nested ``memberships`` list in B6's shape (board-reads T§5.1)."""
+    return isinstance(memberships, list) and all(
+        isinstance(m, dict) and isinstance(m.get("idMember"), str) and isinstance(m.get("memberType"), str)
+        and isinstance(m.get("member"), dict) and isinstance(m["member"].get("username"), str) for m in memberships)
+
+
 def _valid_closed_row(row: Any) -> bool:
     return (isinstance(row, dict) and isinstance(row.get("id"), str) and bool(row["id"])
             and isinstance(row.get("idList"), str) and bool(row["idList"]) and isinstance(row.get("idLabels"), list)
@@ -370,10 +395,18 @@ def _multipart(file_name: str, content: bytes, mime_type: str) -> Tuple[bytes, s
 
 _CARD_PARAMS = {"attachments": "true", "attachment_fields": CARD_ATTACHMENT_FIELDS, "checklists": "all",
                 "fields": "name,desc,idBoard,idList,pos,idLabels,url,shortLink,closed,dateLastActivity,idMembers"}
-# C1 with the card's comments nested (alerts T§30.2 step 4; checked on Trello 2026-12-04: newest first, M2's fields,
-# ``actions_limit`` at most 1000)
-_NESTED_COMMENT_PARAMS = {"fields": "name,closed,idList,idMembers,pos", "actions": "commentCard", "actions_limit": "1000",
-                          "action_fields": "idMemberCreator,data,date,type", "action_memberCreator_fields": "username"}
+NESTED_COMMENTS_MAX = 1000  # Trello's largest ``actions_limit``: a full nested page may hide older comments
+# C1 with the card's comments nested (board-reads T§2.1; newest first, M2's fields, ``actions_limit`` at most 1000)
+CARD_WITH_COMMENTS_PARAMS = dict(_CARD_PARAMS, actions="commentCard", actions_limit=str(NESTED_COMMENTS_MAX),
+                                 action_fields="idMemberCreator,data,date,type", action_memberCreator_fields="username")
+_BOARD_PARAMS = {"fields": "name,desc", "lists": "all", "list_fields": "name,closed,pos", "cards": "open",
+                 "card_fields": "name,desc,idBoard,idList,pos,idLabels,url,shortLink,closed,dateLastActivity",
+                 "card_attachments": "true", "card_attachment_fields": ATTACHMENT_FIELDS, "labels": "all",
+                 "labels_limit": "1000", "label_fields": "name,color", "checklists": "all"}
+# B3 with the board's memberships in B6's shape and each open card's members (board-reads T§5.1)
+BOARD_WITH_MEMBERS_PARAMS = dict(_BOARD_PARAMS, card_fields=_BOARD_PARAMS["card_fields"] + ",idMembers",
+                                 memberships="all", memberships_member="true", memberships_member_fields="username")
+COMMENT_PAGE = 1000  # M2's largest page
 _COMMENT_PARAMS = {"filter": "commentCard", "fields": "idMemberCreator,data,date,type", "memberCreator_fields": "username"}
 
 
@@ -444,7 +477,6 @@ class TrelloClient:
         self.budget: float = budget
         self.on_write: Optional[Callable[[WriteEffect], None]] = None  # installed by the board reader
         self._deadline: Optional[float] = None  # monotonic time no request may pass (``deadline``)
-        self._nested_comments: bool = True  # card_with_comments: False once the board refused the nested read
 
     def redact(self, text: str) -> str:
         """``text`` without the API key and the token (a hostile or faulty server can echo them in an error body)."""
@@ -606,19 +638,22 @@ class TrelloClient:
         return cast(dict[str, Any], self._ok("GET", f"/1/boards/{urllib.parse.quote(short_or_id)}",
                                              {"fields": "id,name,desc,shortLink,url"}))
 
-    def _board_read(self, board_id: str) -> Tuple[Any, Optional[datetime]]:
-        """The nested board read behind ``snapshot``, with every label when the first page is full."""
-        params = {"fields": "name,desc", "lists": "all", "list_fields": "name,closed,pos", "cards": "open",
-                  "card_fields": "name,desc,idBoard,idList,pos,idLabels,url,shortLink,closed,dateLastActivity",
-                  "card_attachments": "true", "card_attachment_fields": ATTACHMENT_FIELDS, "labels": "all",
-                  "labels_limit": "1000", "label_fields": "name,color", "checklists": "all"}
-        response = self._request("GET", f"/1/boards/{board_id}", params)
+    def _board_read(self, board_id: str, members: bool = False) -> Tuple[Any, Optional[datetime], bool]:
+        """The nested board read behind ``snapshot``, with every label when the first page is full: ``(payload,
+        response date, refused)``. ``members`` adds the memberships and the cards' members (board-reads T§5.1); a 400
+        is retried once without them, and that retry, or an answer without well-formed memberships, is a refusal."""
+        response = self._request("GET", f"/1/boards/{board_id}", BOARD_WITH_MEMBERS_PARAMS if members else _BOARD_PARAMS)
+        refused = False
+        if members and response.status == 400:
+            response, refused = self._request("GET", f"/1/boards/{board_id}", _BOARD_PARAMS), True
         if response.status != 200:
             raise KankanError(Status.TRELLO_ERROR, f"Trello board read: HTTP {response.status}")
         data = response.payload
+        if members and not refused and isinstance(data, dict) and not _memberships_valid(data.get("memberships")):
+            data, refused = {k: v for k, v in data.items() if k != "memberships"}, True
         if isinstance(data, dict) and isinstance(data.get("labels"), list) and len(data["labels"]) >= 1000:
             data = dict(data, labels=self._all_labels(board_id))
-        return data, response.response_date
+        return data, response.response_date, refused
 
     def board_payload(self, board_id: str) -> Any:
         """The raw payload of ``snapshot``'s read, undecoded and unvalidated, for callers that check each field."""
@@ -626,50 +661,43 @@ class TrelloClient:
 
     def snapshot(self, board_id: str) -> Snapshot:
         """One nested board read: description, all lists, open cards with attachments, labels."""
-        data, response_date = self._board_read(board_id)
+        data, response_date, _ = self._board_read(board_id)
         return decode_snapshot(data, response_date, board_id)
 
     # ------------------------------------------------------------------ raw reads for the board reader
-    def read_board(self, board_id: str) -> Read:
+    def read_board(self, board_id: str, members: bool = False) -> Read:
+        """B3; ``members`` asks for the memberships too (board-reads T§5.1), ``refused`` set when the board refused."""
         sent_at = time.time()
-        data, response_date = self._board_read(board_id)
-        return Read(data, sent_at, response_date)
+        data, response_date, refused = self._board_read(board_id, members)
+        return Read(data, sent_at, response_date, refused)
 
-    def read_card(self, id_or_short: str) -> Read:
+    def read_card(self, id_or_short: str, comments: bool = False) -> Read:
+        """C1; ``comments`` nests the card's comments, up to ``NESTED_COMMENTS_MAX`` and newest first, in ``actions``
+        (board-reads T§2.2): a 400 is retried once without them, and that retry, or an answer without a well-formed
+        ``actions`` list, is a refusal (``refused``, with the card read as one without comments)."""
         sent_at = time.time()
-        response = self._request("GET", f"/1/cards/{urllib.parse.quote(id_or_short)}", _CARD_PARAMS)
+        path = f"/1/cards/{urllib.parse.quote(id_or_short)}"
+        response = self._request("GET", path, CARD_WITH_COMMENTS_PARAMS if comments else _CARD_PARAMS)
+        retried = False
+        if comments and response.status == 400:
+            response, retried = self._request("GET", path, _CARD_PARAMS), True
         # A bad short link can return 400. A full ID needs a 404 to confirm absence (C4).
         if response.status == 404 or (response.status == 400 and not re.fullmatch(r"[0-9a-f]{24}", id_or_short)):
             return Read(None, sent_at, response.response_date)
         if response.status != 200:
             raise KankanError(Status.TRELLO_ERROR, f"Trello GET card: HTTP {response.status}")
-        if not isinstance(response.payload, dict):
+        payload = response.payload
+        if not isinstance(payload, dict):
             raise KankanError(Status.TRELLO_ERROR, "Trello GET card: invalid response")
-        return Read(response.payload, sent_at, response.response_date)
+        if comments and not retried and not _comment_actions_valid(payload.get("actions")):
+            return Read({k: v for k, v in payload.items() if k != "actions"}, sent_at, response.response_date, True)
+        return Read(payload, sent_at, response.response_date, retried)
 
-    def card_with_comments(self, card_id: str) -> Tuple[Optional[Card], List[Comment]]:
-        """The card (C1: state, list, members; None when gone) and every comment, oldest first by date (alerts
-        T§30.2 step 4). One request when the board nests the comments in the card read; otherwise, and for the rest
-        of the process once the board refused it or answered without ``actions``, the card and then its comments."""
-        if self._nested_comments:
-            response = self._request("GET", f"/1/cards/{urllib.parse.quote(card_id)}", _NESTED_COMMENT_PARAMS)
-            if response.status == 404:
-                return None, []
-            if response.status == 200 and isinstance(response.payload, dict) \
-                    and isinstance(response.payload.get("actions"), list):
-                comments = [_comment(a) for a in response.payload["actions"] if a.get("type", "commentCard") == "commentCard"]
-                return _card(response.payload), sorted(comments, key=lambda c: c.date)
-            if response.status not in (200, 400):
-                raise KankanError(Status.TRELLO_ERROR, f"Trello GET card: HTTP {response.status}")
-            self._nested_comments = False
-        card = self.card(card_id)
-        return (card, self.comments(card_id)) if card is not None else (None, [])
-
-    def read_comments(self, card_id: str, since: Optional[str] = None) -> Read:
-        """M2, every page: the raw comment actions of the card dated after ``since`` (a date or an action ID),
-        oldest first."""
+    def read_comments(self, card_id: str, since: Optional[str] = None, before: Optional[str] = None) -> Read:
+        """M2, every page: the raw comment actions of the card dated after ``since`` (a date or an action ID) and
+        before ``before`` (a date, exclusive), oldest first."""
         sent_at = time.time()
-        return Read(self._comment_pages(f"/1/cards/{card_id}/actions", since, 50), sent_at)
+        return Read(self._comment_pages(f"/1/cards/{card_id}/actions", since, COMMENT_PAGE, before), sent_at)
 
     def read_board_comments(self, board_id: str, since: Optional[str] = None, before: Optional[str] = None,
                             limit: int = 1000) -> Read:
@@ -695,8 +723,11 @@ class TrelloClient:
         sent_at = time.time()
         return Read(self.me(), sent_at)
 
-    def _comment_pages(self, path: str, since: Optional[str], page_size: int) -> list[Any]:
-        result, before = [], None
+    def _comment_pages(self, path: str, since: Optional[str], page_size: int, before: Optional[str] = None
+                       ) -> list[Any]:
+        """Every page, oldest first. A next page starts one millisecond after the oldest date of the last one, so the
+        comments sharing that millisecond are read again and deduplicated by ID, never lost (board-reads T§4)."""
+        found: dict[str, Any] = {}
         while True:
             params = dict(_COMMENT_PARAMS, limit=str(page_size))
             if since:
@@ -704,12 +735,16 @@ class TrelloClient:
             if before:
                 params["before"] = before
             page = self._ok("GET", path, params)
-            result.extend(page)
+            if not _comment_actions_valid(page):
+                raise KankanError(Status.TRELLO_ERROR, "Trello comments: a malformed page")
+            added = [a for a in page if a["id"] not in found]
+            found.update((a["id"], a) for a in added)
             if len(page) < page_size:
                 break
-            before = min(page, key=comment_order)["date"]
-        result.sort(key=comment_order)
-        return result
+            if not added:
+                raise KankanError(Status.TRELLO_ERROR, "the card's comments could not be paged")
+            before = just_after(min(a["date"] for a in page))
+        return sorted(found.values(), key=comment_order)
 
     def closed_cards(self, board_id: str, *, limit: int = 1000) -> List[Card]:
         """Every archived card of the board, from one request of ``limit`` cards.

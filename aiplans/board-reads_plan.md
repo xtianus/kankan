@@ -82,7 +82,7 @@ Tests in `tests/test_boardreader_view.py` and `tests/test_boardreader_core.py`:
 - the capability refused;
 - members and board misses from two processes.
 
-Then update `tests/test_notify.py` and `tests/test_trello_v02.py` where they count reads.
+`tests/test_notify.py` and `tests/test_trello_v02.py` count no read the change affects. The doubles of `TrelloClient.read_card` in `tests/test_eligibility.py` and `tests/test_migrate.py` take the new `comments` argument.
 
 ## 6. The comment log and `new_comments`
 
@@ -133,9 +133,9 @@ Run `.venv/bin/mypy` (exit 0). Then run the tests the card's workflow policy ask
 - tests/test_boardreader_procs.py
 - tests/test_boardreader_reads.py
 - tests/test_boardreader_view.py
+- tests/test_eligibility.py
 - tests/test_fake_trello_actions.py
-- tests/test_notify.py
+- tests/test_migrate.py
 - tests/test_question_cards.py
 - tests/test_static_reads.py
 - tests/test_trello.py
-- tests/test_trello_v02.py

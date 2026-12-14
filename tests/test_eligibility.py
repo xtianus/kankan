@@ -196,10 +196,10 @@ def test_dependency_problems_make_the_card_wait(project, fake, monkeypatch, case
         url = f"https://trello.com/c/{dep['shortLink']}"
         real = TrelloClient.read_card
 
-        def failing(client, ident):
+        def failing(client, ident, comments=False):
             if ident == dep["shortLink"]:
                 raise KankanError(Status.TRELLO_ERROR, "Trello GET card: HTTP 500")
-            return real(client, ident)
+            return real(client, ident, comments)
         monkeypatch.setattr(TrelloClient, "read_card", failing)
     elif case == "other_board":
         board = fake.add_board("other")

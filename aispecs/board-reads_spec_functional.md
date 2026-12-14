@@ -1,4 +1,4 @@
-# kankan board reads: fewer requests, more cached data — functional specification (not implemented)
+# kankan board reads: fewer requests, more cached data — functional specification
 
 This feature changes how kankan's board reader ([operations F§6](v0.2/workflowops_spec_functional.md#6-board-reader)) chooses its Trello reads. Everything operations F§6 promises stays true; what changes is how many requests kankan sends to Trello for the same work.
 

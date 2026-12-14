@@ -1,7 +1,9 @@
 """Threads, members, the token's member, card creators and the always-live reads (board reader technical §28.2)."""
+import json
+
 import pytest
 
-from kankan.boardreader import LIVE, BoardReader, max_age
+from kankan.boardreader import LIVE, NESTED_COMMENTS, BoardReader, max_age
 from kankan.errors import KankanError
 from kankan.trello import TrelloClient
 from tests.fakes.fake_trello import KEY, TOKEN
@@ -30,7 +32,7 @@ def test_thread_cached_and_ordered_by_date(env):
     made = [fake.user_comment(card["id"], f"m{i}") for i in range(5)]
     assert [c.id for c in reader.thread(card["id"], max_age(60))] == [m["id"] for m in made]
     reader.thread(card["id"], max_age(60))
-    assert gets(fake, "/actions") == 1
+    assert fake.request_count == 1  # one card read with the nested comments
 
 
 @pytest.mark.parametrize("write", ["post", "delete"])
@@ -50,7 +52,7 @@ def test_members_and_admins_cached(env):
     fake, _, reader, _, _ = env
     assert {m[0] for m in reader.members(max_age(60))} == {fake.owner["id"], fake.me["id"]}
     assert [a[0] for a in reader.admins(max_age(60))] == [fake.owner["id"]]
-    assert gets(fake, "/memberships") == 1
+    assert fake.member_reads() == 1
 
 
 def test_me_cached_per_token_and_live_replaces(env):
@@ -89,3 +91,207 @@ def test_always_live_reads_never_stored(env, tmp_path):
         reader.member("boardowner")
     assert gets(fake, "/cards/closed") == 2 and gets(fake, f"/cards/{card['id']}") == 2
     assert not (tmp_path / "kankan" / "board-cache" / "board.json").exists()
+
+
+# ---------------------------------------------------------------- board-reads T§2, T§3: the card and its comments
+def requests_since(fake, before):
+    return fake.request_count - before
+
+
+def comments(fake, card, n, **kwargs):
+    return [fake.user_comment(card["id"], f"m{i}", **kwargs) for i in range(n)]
+
+
+def test_card_thread_one_request_for_both(env):
+    """F§4 tests 1 and 2: neither kept, the card and 10 comments cost one request; both kept, none."""
+    fake, _, reader, _, card = env
+    made = comments(fake, card, 10)
+    got, thread = reader.card_thread(card["id"], max_age(60))
+    assert got.id == card["id"] and [c.id for c in thread] == [m["id"] for m in made]
+    assert fake.request_count == 1
+    assert reader.card_thread(card["id"], max_age(60))[1] == thread and fake.request_count == 1
+
+
+@pytest.mark.parametrize("kept", ["card", "thread"])
+def test_card_thread_one_unit_kept_costs_one_request(env, kept):
+    """F§4 test 2: with one unit kept, one request; a cached unit is never combined with a fetched one."""
+    fake, _, reader, _, card = env
+    comments(fake, card, 2)
+    reader.card_thread(card["id"], max_age(60))
+    (reader._cache / ("threads" if kept == "card" else "cards") / f"{card['id']}.json").unlink()
+    before = fake.request_count
+    got, thread = reader.card_thread(card["id"], max_age(60))
+    assert got.id == card["id"] and len(thread) == 2 and requests_since(fake, before) == 1
+
+
+def test_card_thread_live_always_requests(env):
+    fake, _, reader, _, card = env
+    reader.card_thread(card["id"], max_age(60))
+    reader.card_thread(card["id"], LIVE)
+    assert fake.request_count == 2
+
+
+def test_card_and_thread_fill_each_other(env):
+    """F§4 test 3: after a card read, the thread at that age needs no request, and the other way round; a live read
+    sends one."""
+    fake, _, reader, _, card = env
+    comments(fake, card, 3)
+    reader.card(card["id"], max_age(60))
+    assert len(reader.thread(card["id"], max_age(60))) == 3 and fake.request_count == 1
+    reader.thread(card["id"], LIVE)
+    assert fake.request_count == 2
+    other = fake.add_card(card["idList"], "other")
+    reader.thread(other["id"], max_age(60))
+    assert reader.card(other["id"], max_age(60)).id == other["id"] and fake.request_count == 3
+    reader.card(other["id"], LIVE)
+    assert fake.request_count == 4
+
+
+def test_stored_card_unit_has_no_actions(env):
+    fake, _, reader, _, card = env
+    comments(fake, card, 2)
+    reader.card(card["id"], LIVE)
+    assert "actions" not in reader._load(f"card:{card['id']}").payload
+    assert len(reader._load(f"thread:{card['id']}").payload) == 2
+
+
+def test_card_thread_deleted_card(env):
+    fake, _, reader, _, card = env
+    assert reader.card_thread("5f00000000000000000fffff", max_age(60)) == (None, [])
+    assert reader.thread("5f00000000000000000fffff", max_age(60)) == []
+    assert fake.request_count == 2 and reader._capable(NESTED_COMMENTS)
+
+
+def test_card_thread_short_link(env):
+    fake, _, reader, _, card = env
+    comments(fake, card, 2)
+    got, thread = reader.card_thread(card["shortLink"], max_age(60))
+    assert got.id == card["id"] and len(thread) == 2 and fake.request_count == 1
+    assert reader.card_thread("Zz99Zz99", max_age(60)) == (None, [])
+
+
+@pytest.mark.parametrize("count,requests", [(120, 1), (999, 1), (1000, 2), (1001, 2), (1500, 2)])
+def test_whole_thread_request_counts(env, count, requests):
+    """F§4 tests 5 and 6: up to 999 comments in one request, 1000 or more in two, every comment returned."""
+    fake, _, reader, _, card = env
+    made = [fake.user_comment(card["id"], f"m{i}", date=f"2026-12-01T{i // 3600:02d}:{(i // 60) % 60:02d}:{i % 60:02d}.000Z")
+            for i in range(count)]
+    _, thread = reader.card_thread(card["id"], max_age(60))
+    assert sorted(c.id for c in thread) == sorted(m["id"] for m in made) and len(thread) == count
+    assert fake.request_count == requests
+    reader.card(card["id"], LIVE)  # the card alone: never more than one request
+    assert fake.request_count == requests + 1
+
+
+def test_whole_thread_ties_at_the_nested_boundary(env):
+    fake, _, reader, _, card = env
+    made = [fake.user_comment(card["id"], f"m{i}", date=f"2026-12-01T10:00:{i // 30:02d}.000Z") for i in range(1200)]
+    thread = reader.thread(card["id"], max_age(60))
+    assert sorted(c.id for c in thread) == sorted(m["id"] for m in made) and len(thread) == 1200
+
+
+def test_card_read_alone_keeps_no_incomplete_thread(env):
+    fake, _, reader, _, card = env
+    for i in range(1000):
+        fake.user_comment(card["id"], f"m{i}", date=f"2026-12-01T10:{i // 60:02d}:{i % 60:02d}.000Z")
+    reader.card(card["id"], LIVE)
+    assert fake.request_count == 1 and reader._load(f"thread:{card['id']}") is None
+
+
+@pytest.mark.parametrize("mode,first", [("refuse", 3), ("ignore", 2)])
+def test_capability_refused_once_then_separate_reads(env, tmp_path, mode, first):
+    """F§4 test 8: a refused combined read costs one extra request the first time, none later, also for another
+    process; the separate reads then serve the card and its thread."""
+    fake, client, reader, board, card = env
+    made = comments(fake, card, 2)
+    fake.nested_comments = mode
+    got, thread = reader.card_thread(card["id"], LIVE)
+    assert got.id == card["id"] and [c.id for c in thread] == [m["id"] for m in made]
+    assert fake.request_count == first and not reader._capable(NESTED_COMMENTS)
+    other = BoardReader(tmp_path / "kankan", client, board["id"])
+    before = fake.request_count
+    assert len(other.card_thread(card["id"], LIVE)[1]) == 2 and requests_since(fake, before) == 2
+    assert all(q.get("actions") is None for _, _, q in fake.request_params[-2:])
+    data = json.loads((tmp_path / "kankan" / "board-capabilities.json").read_text())
+    assert data["board_id"] == board["id"] and "refused_at" in data[NESTED_COMMENTS]
+
+
+@pytest.mark.parametrize("kept,requests", [(None, 2), ("card", 1), ("thread", 1), ("both", 0)])
+def test_card_thread_refused_costs(env, kept, requests):
+    """board-reads T§3: with the capability refused, each missing unit costs its own read."""
+    fake, _, reader, _, card = env
+    reader._refuse(NESTED_COMMENTS)
+    comments(fake, card, 2)
+    if kept in ("card", "both"):
+        reader.card(card["id"], max_age(60))
+    if kept in ("thread", "both"):
+        reader.thread(card["id"], max_age(60))
+    before = fake.request_count
+    got, thread = reader.card_thread(card["id"], max_age(60))
+    assert got.id == card["id"] and len(thread) == 2 and requests_since(fake, before) == requests
+
+
+def test_unbound_reader_sends_no_combined_read(fake_trello):
+    fake = fake_trello
+    board = fake.add_board()
+    card = fake.add_card(fake.add_list(board["id"], "Backlog")["id"], "c")
+    client = TrelloClient(KEY, TOKEN, base_url=fake.url, timeout=2)
+    reader = BoardReader.unbound(client, board["id"])
+    reader.card(card["id"], LIVE)
+    reader.members(LIVE)
+    reader.board_payload()
+    assert all("actions" not in q and "memberships" not in q for _, _, q in fake.request_params)
+
+
+# ---------------------------------------------------------------- marks across the two units (T§2.4, F§4 test 9)
+def _during_card_read(client, monkeypatch, action):
+    original = client.read_card
+    pending = [action]
+
+    def read(id_or_short, comments=False):
+        result = original(id_or_short, comments)
+        if pending:
+            pending.pop()()
+        return result
+    monkeypatch.setattr(client, "read_card", read)
+
+
+@pytest.mark.parametrize("write", ["move", "comment", "edit"])
+def test_write_during_combined_read_refetches_asked_units(env, monkeypatch, write):
+    fake, client, reader, board, card = env
+    first = fake.user_comment(card["id"], "first")
+    done = fake.add_list(board["id"], "Done")
+    actions = {"move": lambda: client.move_card(card["id"], done["id"]),
+               "comment": lambda: client.add_comment(card["id"], "by kankan", "op-1"),
+               "edit": lambda: client.delete_comment(card["id"], first["id"])}
+    _during_card_read(client, monkeypatch, actions[write])
+    got, thread = reader.card_thread(card["id"], max_age(60))
+    texts = [c.text for c in thread]
+    if write == "move":
+        assert got.list_id == done["id"]
+    elif write == "comment":
+        assert any(t.startswith("by kankan") for t in texts)
+    else:
+        assert "first" not in texts
+
+
+def test_write_to_the_thread_during_a_card_read_leaves_the_thread_out(env, monkeypatch):
+    """A rejected unit the caller did not ask for is not stored, and the read goes on."""
+    fake, client, reader, _, card = env
+    fake.user_comment(card["id"], "first")
+    _during_card_read(client, monkeypatch, lambda: client.add_comment(card["id"], "by kankan", "op-1"))
+    assert reader.card(card["id"], max_age(60)).id == card["id"] and fake.nested_reads == 1
+    assert reader._load(f"thread:{card['id']}") is None
+    assert any(c.text.startswith("by kankan") for c in reader.thread(card["id"], max_age(60)))
+
+
+def test_slower_combined_fetch_never_replaces_newer_units(env):
+    from kankan.trello import Read
+    fake, client, reader, _, card = env
+    old = client.read_card(card["id"], comments=True)
+    reader.thread(card["id"], LIVE)
+    newer = reader._load(f"thread:{card['id']}").sent_at
+    stale = reader._card_fetch(card["id"])
+    stale.store = [(k, Read(r.payload, old.sent_at, r.response_date)) for k, r in stale.store]
+    assert reader._store_all(stale.store) == set()  # skipped, not rejected
+    assert reader._load(f"thread:{card['id']}").sent_at == newer

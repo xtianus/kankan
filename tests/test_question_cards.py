@@ -242,6 +242,26 @@ def test_task_marks_the_turn_inputs_new(project, fake, agents):
     assert [c["role"] for c in data["comments"] if "X is fine." in c["text"]] == ["agent"]
 
 
+
+def test_first_turn_and_pending_inputs_read_card_and_comments_once(project, fake, agents):
+    """board-reads T§9.2 and F§4 test 2: ``qa.first`` and the replies' collection read the card and its comments in
+    one request."""
+    card = question_card(project, fake)
+    fake.user_comment(card["id"], "and X?")
+    agent = agents.activate(card, "impl", kind="question")
+
+    def reads(since):
+        rows = fake.request_params[since:]
+        return [(p, q.get("actions")) for m, p, q in rows if m == "GET" and p.startswith(f"/1/cards/{card['id']}")]
+    since = len(fake.request_params)
+    token = qa.first(project, agent.lease, agent.state().task)
+    assert reads(since) == [(f"/1/cards/{card['id']}", "commentCard")]
+    agent.ok("answer", "--turn", token, "X is fine.")
+    later = fake.user_comment(card["id"], "and Y?")["id"]
+    since = len(fake.request_params)
+    inputs = qa.pending_inputs(project, card["id"], agent.state().task["conversation"])
+    assert inputs.comments == [later] and reads(since) == [(f"/1/cards/{card['id']}", "commentCard")]
+
 # ---------------------------------------------------------------------- the launcher (in-process, virtual time)
 
 @pytest.fixture

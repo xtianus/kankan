@@ -565,9 +565,9 @@ def test_migrate_checks_binding_in_implementer_label_snapshot(v1, fake_trello, m
     read_card = TrelloClient.read_card
     takeover_at = None
 
-    def take_over_after_card_read(client, id_or_short):
+    def take_over_after_card_read(client, id_or_short, comments=False):
         nonlocal takeover_at
-        read = read_card(client, id_or_short)
+        read = read_card(client, id_or_short, comments)
         if id_or_short == ident and takeover_at is None:
             board["desc"] = write_registry_block(board["desc"], {"registry-id": "foreign", "board-version": "2"})
             takeover_at = len(fake_trello.requests)

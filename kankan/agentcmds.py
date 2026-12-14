@@ -1138,7 +1138,7 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
     key ``_policy`` is the verification policy, for ``policy_seen``."""
     current = state.task or {}
     cfg = project.cfg
-    card = project.board.card(record.card, LIVE)
+    card, comments_raw = project.board.card_thread(record.card, LIVE)  # one read for both (board-reads T§3)
     if card is None or card.closed:
         raise KankanError(Status.INELIGIBLE, messages.AGENT_CARD_LEFT.format(
             short=record.short, list=LIST_NAMES.get(record.stage, record.stage)))
@@ -1184,7 +1184,6 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
             problems = None
         else:
             instructions, problems = None, cardsections.problems_text(parsed.problems)
-    comments_raw = project.board.thread(card.id, LIVE)
     comments = thread(project, comments_raw)
     inputs = attachments.for_task(project, card, still_held or (lambda: attachments.Hold.HELD))
     ilabel = record.integration_branch if record.integration_branch and record.integration_branch != \
