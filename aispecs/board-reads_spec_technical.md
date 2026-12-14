@@ -110,7 +110,7 @@ Implements F§2.2 and F§2.4.
 
 `members(fresh)` serves the members unit when it satisfies `fresh` and its mark. Otherwise:
 
-- **A bound reader with the capability allowed** uses the board unit when it satisfies `fresh` and its mark and its payload holds `memberships`. Otherwise it reads B3 under the board fetch lock, which fills both units.
+- **A bound reader with the capability allowed** asks for the members unit: a rejected board unit does not force a refetch here, only a rejected members unit does. It uses the board unit when it satisfies `fresh` and its mark and its payload holds `memberships`. Otherwise it reads B3 under the board fetch lock, which fills both units.
 - **A board unit stored before this change** (no `memberships`, even when fresh) counts as a miss for `members`. It still serves `snapshot`.
 - **The capability refused, or an unbound reader:** B6, under the members fetch lock, as today.
 
@@ -144,7 +144,11 @@ Implements F§2.3.
 
 With a full page, every comment dated after its oldest date is in the page, so `new_comments` serves `after >= horizon` correctly.
 
-### 6.2 Cards outside the log
+### 6.2 Comments kankan deleted or edited
+
+kankan deletes or edits only its own comments (`alerts`, `boardsettings`). The log's entries for them can outlive the change, because `comment_edit` marks only the thread unit, and the startup page of §6.1 keeps more such entries. Every consumer of `new_comments` discards kankan's own comments: `forward.poll` and `screenwatch` through `notify.answers`, and the `Login` card commands by author. So no stale entry reaches an agent or a command, and the log needs no reconciliation (accepted limitation). F§4 test 9 is checked on the card and thread units, which the marks cover.
+
+### 6.3 Cards outside the log
 
 `new_comments` for a card outside the log (`after < horizon`) or with the log unsupported:
 
@@ -162,7 +166,7 @@ Implements F§2.5.
 - A bound reader records each refused combined read in `<gcd>/kankan/board-capabilities.json`:
   - `{"format": 1, "board_id": ..., "nested_comments": {"refused_at": <time>}, "board_memberships": {"refused_at": <time>}}`;
   - written under the store lock, outside `board-cache/` like the marks.
-- A refusal holds for every process of the project for `LOG_KEEP` (a day). After that, the next read tries the combined request again, as the unsupported comment log does.
+- A refusal holds for every process of the project from then on, so after the first refused attempt no request is spent on it (F§2.5). Deleting the file makes kankan try the combined requests again, for example after Trello starts accepting them.
 - An unbound reader keeps no file and never sends the combined requests.
 - `BoardReader` reads the file before choosing the request and passes the opt-in arguments of §2.1 and §5.1. The client stays stateless about these capabilities.
 
@@ -172,7 +176,7 @@ Implements F§2.5.
   - B3: the members variant (`idMembers` among the card fields, the nested memberships) and its fallback, next to the plain read kept for destroy and unbound readers;
   - B6: also served from B3, and read directly for unbound readers and after a refusal;
   - C1: the nested-comments variant for the board reader, the plain read for recovery, destroy and refusals, and the removal of the alerts parameters;
-  - M2: `limit=1000`, the boundary rule of §4, and the continuations of §2.5 and §6.2;
+  - M2: `limit=1000`, the boundary rule of §4, and the continuations of §2.5 and §6.3;
   - M7: the log starts with a page of 1000.
 - **aiknowledge/trello.md:** record what the live checks of §9.4 observe.
 - **Version:** increment `kankan/VERSION`.
@@ -204,7 +208,7 @@ Request counts follow F§4. In `tests/test_boardreader_*.py` and `tests/test_tre
 | members with a board unit stored before this change | one B3 request |
 | members with the capability refused | B6 |
 | the answer table of §2.2 and its counterpart for §5.1 | a nested 400 followed by a plain 404 returns `None` with the capability unchanged; a 400 short link returns `None` |
-| the capability file | refuse and ignore modes cost one extra request the first time and none later, also from a second process (test 8); the combined read is tried again after a day |
+| the capability file | refuse and ignore modes cost one extra request the first time and none later, also from a second process (test 8) |
 | recovery and destroy reads | the parameters sent are unchanged (§1) |
 | marks: a write to the card, to its thread, or a comment edit while a nested read or its continuation is under way | refetch when an asked unit is rejected; an unasked unit not stored; a slower combined fetch never replaces a newer stored unit (test 9) |
 | log start on boards with 0, 10 and 1200 comments, and with comments on both sides of the one-day cutoff | horizon `ORIGIN` or the oldest page date; a waiting card inside the window served without a card request (test 10) |

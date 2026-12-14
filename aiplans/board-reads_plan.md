@@ -61,7 +61,7 @@ Switch the callers `agentcmds.task_data`, `qa.first`, `qa.pending_inputs` and `a
 Tests in `tests/test_boardreader_reads.py`, `tests/test_boardreader_core.py` and `tests/test_boardreader_procs.py`, covering the corresponding rows of T§9.2 and T§9.3:
 
 - F§4 tests 1, 2, 3, 5, 6, 8 and 9;
-- the capability file across processes and its expiry;
+- the capability file across processes;
 - the lock cases.
 
 Then update `tests/test_alerts.py`, `tests/test_agentcmds.py` and `tests/test_question_cards.py` where they count or fake reads, and add the command test with the capability refused.
@@ -89,7 +89,7 @@ Then update `tests/test_notify.py` and `tests/test_trello_v02.py` where they cou
 In `kankan/boardreader.py`:
 
 - `_refresh_log` starts with a full page, with the pruning rule (T§6.1);
-- `new_comments` outside the log or with the log unsupported, with the completeness point rule (T§6.2).
+- `new_comments` outside the log or with the log unsupported, with the completeness point rule (T§6.3).
 
 Tests in `tests/test_boardreader_log.py`:
 
@@ -103,6 +103,7 @@ Tests in `tests/test_boardreader_log.py`:
 
 - `aispecs/kanban_requirements.md`: B3, B6, C1, M2 and M7 as T§8 lists.
 - `aiknowledge/trello.md`: the live observations of step 1.
+- `aiknowledge/alerts.md`: the alerts read the card and its comments through `card_thread`.
 - `aiknowledge/architecture.md`: one line on the units each read fills, and on `board-capabilities.json`.
 - `kankan/VERSION`: increment it.
 - Specification markers: remove "(not implemented)" from both board-reads specifications.
@@ -111,6 +112,7 @@ Run `.venv/bin/mypy` (exit 0). Then run the tests the card's workflow policy ask
 
 ## Affected files
 
+- aiknowledge/alerts.md
 - aiknowledge/architecture.md
 - aiknowledge/trello.md
 - aispecs/board-reads_spec_functional.md
