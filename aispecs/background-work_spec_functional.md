@@ -42,7 +42,7 @@ The reminder:
 
 The comment of the `Error` when the agent stops again with background work shown:
 
-> kankan: agent stopped without a signal while a process it started is still running. Attach to its session to look (`tmux attach -t <the instance's session>`); `kankan instance recover --kill` also ends that process.
+> kankan: agent stopped without a signal while a process it started is still running. Attach to its session to look (`tmux attach -t <the instance's session>`); `kankan instance recover <instance> --kill` also ends that process.
 
 - **Writing the reminder.** It is an ordinary write: it follows the rules of [agents F§5.6](v0.2/workflowagents_spec_functional.md#56-the-agents-terminal) (a ready screen only, waiting while a user attached to the session types), and is recorded in the audit log. When the write is due, kankan checks again that the screen is ready, still shows background work, that no signal arrived and that no suspension is pending; otherwise it writes nothing. An agent that wakes up by itself before the inactivity time gets no reminder.
 - **Once per holding.** The reminder is written at most once while the instance holds the card: a restart of the agent, a new task on the same card or a wait for the user do not allow a second one. A card released and taken again (by this or another instance) can get one again.
