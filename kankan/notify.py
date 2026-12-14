@@ -109,13 +109,18 @@ def input_members(project: Project, fresh: Freshness | None = None) -> set[str]:
     return members - {kankan_member_id(project)}
 
 
-def answers(project: Project, comments: Iterable[Comment], fresh: Freshness | None = None) -> list[Comment]:
+def answers(project: Project, comments: Iterable[Comment], fresh: Freshness | None = None,
+            recheck: bool = False) -> list[Comment]:
     """Comments the agent should receive: written by a board member other than kankan's account, without kankan's
     marker. Comments by people outside the board are never forwarded (open commenting would let anyone type into
-    the agent's terminal)."""
+    the agent's terminal). With ``recheck`` (a caller whose cursor moves past the comments it drops), an author
+    missing from a kept roster is checked against the roster read live, so a member who joined after the kept read
+    is not skipped for good (board-reads F§3)."""
     from kankan.trello import MARKER_PREFIX
     candidates = [c for c in comments if c.member_id != kankan_member_id(project) and f"`{MARKER_PREFIX}" not in c.text]
     if not candidates:
         return []
     members = input_members(project, fresh)
+    if recheck and fresh is not None and not fresh.live and any(c.member_id not in members for c in candidates):
+        members = input_members(project, LIVE)
     return [c for c in candidates if c.member_id in members]

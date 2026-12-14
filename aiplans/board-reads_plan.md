@@ -122,7 +122,10 @@ Run `.venv/bin/mypy` (exit 0). Then run the tests the card's workflow policy ask
 - kankan/agentcmds.py
 - kankan/alerts.py
 - kankan/boardreader.py
+- kankan/forward.py
+- kankan/notify.py
 - kankan/qa.py
+- kankan/screenwatch.py
 - kankan/trello.py
 - tests/fakes/fake_trello.py
 - tests/live/test_trello_live.py
@@ -136,6 +139,7 @@ Run `.venv/bin/mypy` (exit 0). Then run the tests the card's workflow policy ask
 - tests/test_eligibility.py
 - tests/test_fake_trello_actions.py
 - tests/test_migrate.py
+- tests/test_notify.py
 - tests/test_question_cards.py
 - tests/test_static_reads.py
 - tests/test_trello.py

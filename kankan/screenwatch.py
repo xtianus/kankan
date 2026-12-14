@@ -161,7 +161,7 @@ def _keys_poll(launcher: Launcher, episode: Dict[str, Any]) -> None:
         if card is None or project.cfg.labels["error"] not in card.label_ids:
             return
         new, _ = project.board.new_comments(card_id, str(episode.get("cursor") or ""), fresh)
-        wanted = notify.answers(project, new, fresh) if new else []
+        wanted = notify.answers(project, new, fresh, recheck=True) if new else []
     except KankanError as err:
         launcher.log("comments_failed", error=err.message)
         return

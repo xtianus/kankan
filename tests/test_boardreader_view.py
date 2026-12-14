@@ -263,11 +263,32 @@ def test_board_unit_rejected_does_not_refetch_members(env, monkeypatch):
     fake, client, reader, board, _, done, _ = env
     original = client.read_board
 
-    def read(board_id, members=False):
-        result = original(board_id, members)
+    def read(board_id, members=False, **kw):
+        result = original(board_id, members, **kw)
         client.set_board_desc(board_id, "changed during the read")  # marks the board unit, not the members
         monkeypatch.setattr(client, "read_board", original)
         return result
     monkeypatch.setattr(client, "read_board", read)
     reader.members(max_age(60))
     assert board_reads(fake) == 1 and reader._load("board") is None and reader._load("members") is not None
+
+
+def test_members_alone_refused_costs_one_extra_request(env, tmp_path):
+    """F§2.5, F§4 test 8 (review 1): the refused board read is not read again plainly when only the members are
+    needed: B3 refused, then B6; later reads, by any process, B6 alone."""
+    fake, client, reader, board, *_ = env
+    fake.board_memberships = "refuse"
+    assert {m[0] for m in reader.members(max_age(60))} == {fake.owner["id"], fake.me["id"]}
+    assert fake.request_count == 2 and not reader._capable(BOARD_MEMBERSHIPS)
+    other = BoardReader(tmp_path / "kankan", client, board["id"])
+    other.members(LIVE)
+    assert fake.request_count == 3 and [p for _, p in fake.requests][-1].endswith("/memberships")
+
+
+def test_members_alone_after_a_refusal_recorded_while_waiting(env, monkeypatch):
+    fake, _, reader, *_ = env
+    reader._refuse(BOARD_MEMBERSHIPS)
+    real, calls = reader._capable, []
+    monkeypatch.setattr(reader, "_capable", lambda name: real(name) if calls or calls.append(name) else True)
+    assert {m[0] for m in reader.members(max_age(60))} == {fake.owner["id"], fake.me["id"]}
+    assert fake.request_count == 1 and [p for _, p in fake.requests][-1].endswith("/memberships")

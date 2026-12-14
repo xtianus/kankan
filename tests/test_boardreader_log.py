@@ -177,9 +177,9 @@ def test_fallback_comment_between_log_and_card_read_covered(env, monkeypatch, sm
     original = client.read_card
     late = {}
 
-    def card_read(card_id, comments=False):
+    def card_read(card_id, comments=False, **kw):
         late["c"] = fake.user_comment(card["id"], "arrived between the reads")
-        return original(card_id, comments)
+        return original(card_id, comments, **kw)
     monkeypatch.setattr(client, "read_card", card_read)
     comments, point = reader.new_comments(card["id"], "", LIVE)
     assert ids(comments) == [late["c"]["id"]] and point == late["c"]["date"]
@@ -327,8 +327,8 @@ def test_outside_the_log_full_nested_page_continues_from_after(env, small_page, 
     monkeypatch.setattr(boardreader, "NESTED_COMMENTS_MAX", 3)
     original = client.read_card
 
-    def limited(card_id, comments=False):  # a nested page of 3, as a card of 1000 comments has on Trello
-        read = original(card_id, comments)
+    def limited(card_id, comments=False, **kw):  # a nested page of 3, as a card of 1000 comments has on Trello
+        read = original(card_id, comments, **kw)
         if comments and isinstance(read.payload, dict):
             return type(read)(dict(read.payload, actions=read.payload["actions"][:3]), read.sent_at,
                               read.response_date, read.refused)
@@ -340,3 +340,30 @@ def test_outside_the_log_full_nested_page_continues_from_after(env, small_page, 
     comments, _ = reader.new_comments(card["id"], seen["date"], max_age(60))
     assert ids(comments) == [m["id"] for m in made]
     assert reader._load(f"thread:{card['id']}") is None  # the suffix answers this call only
+
+
+def test_outside_the_log_full_nested_page_reads_only_the_comments_below_it(env, small_page, monkeypatch):
+    """board-reads T§6.3 (review 1): the M2 continuation starts below the nested page, so a full M2 page never
+    repeats the nested comments: one card read and one comment read."""
+    from kankan import trello
+    fake, client, reader, card, other = env
+    monkeypatch.setattr(boardreader, "NESTED_COMMENTS_MAX", 3)
+    monkeypatch.setattr(trello, "COMMENT_PAGE", 4)  # the boundary comment is read again: 3 of a page of 4
+    original = client.read_card
+
+    def limited(card_id, comments=False, **kw):  # a nested page of 3, as a card of 1000 comments has on Trello
+        read = original(card_id, comments, **kw)
+        if comments and isinstance(read.payload, dict):
+            return type(read)(dict(read.payload, actions=read.payload["actions"][:3]), read.sent_at,
+                              read.response_date, read.refused)
+        return read
+    monkeypatch.setattr(client, "read_card", limited)
+    seen = fake.user_comment(card["id"], "seen")
+    made = [fake.user_comment(card["id"], f"m{i}") for i in range(5)]
+    fake.user_comment(other["id"], "newest")
+    before = card_comment_reads(fake)
+    comments, _ = reader.new_comments(card["id"], seen["date"], max_age(60))
+    assert ids(comments) == [m["id"] for m in made]
+    assert card_comment_reads(fake) - before == 2  # C1 with the newest 3, M2 with the 2 below them
+    m2 = [q for m, p, q in fake.request_params if p.endswith(f"/cards/{card['id']}/actions")]
+    assert len(m2) == 1 and m2[0].get("before") and m2[0].get("since")

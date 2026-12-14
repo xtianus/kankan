@@ -68,7 +68,7 @@ def poll(launcher: Launcher) -> None:
     fresh = max_age(launcher.setting("wait_poll_seconds"))
     try:
         new, newest = project.board.new_comments(card_id, cursor, fresh)
-        wanted = notify.answers(project, new, fresh) if new else []
+        wanted = notify.answers(project, new, fresh, recheck=True) if new else []
         attachment_cursor = state.attachment_cursor.get(card_id) or cursor
         added, attachment_newest = new_attachments(launcher, card_id, attachment_cursor, fresh)
     except KankanError as err:

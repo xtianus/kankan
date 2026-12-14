@@ -638,13 +638,17 @@ class TrelloClient:
         return cast(dict[str, Any], self._ok("GET", f"/1/boards/{urllib.parse.quote(short_or_id)}",
                                              {"fields": "id,name,desc,shortLink,url"}))
 
-    def _board_read(self, board_id: str, members: bool = False) -> Tuple[Any, Optional[datetime], bool]:
+    def _board_read(self, board_id: str, members: bool = False, retry: bool = True
+                    ) -> Tuple[Any, Optional[datetime], bool]:
         """The nested board read behind ``snapshot``, with every label when the first page is full: ``(payload,
         response date, refused)``. ``members`` adds the memberships and the cards' members (board-reads T§5.1); a 400
-        is retried once without them, and that retry, or an answer without well-formed memberships, is a refusal."""
+        is retried once without them, and that retry, or an answer without well-formed memberships, is a refusal.
+        Without ``retry`` (the caller needs only the memberships) a 400 is answered ``(None, date, True)`` at once."""
         response = self._request("GET", f"/1/boards/{board_id}", BOARD_WITH_MEMBERS_PARAMS if members else _BOARD_PARAMS)
         refused = False
         if members and response.status == 400:
+            if not retry:
+                return None, response.response_date, True
             response, refused = self._request("GET", f"/1/boards/{board_id}", _BOARD_PARAMS), True
         if response.status != 200:
             raise KankanError(Status.TRELLO_ERROR, f"Trello board read: HTTP {response.status}")
@@ -665,21 +669,25 @@ class TrelloClient:
         return decode_snapshot(data, response_date, board_id)
 
     # ------------------------------------------------------------------ raw reads for the board reader
-    def read_board(self, board_id: str, members: bool = False) -> Read:
-        """B3; ``members`` asks for the memberships too (board-reads T§5.1), ``refused`` set when the board refused."""
+    def read_board(self, board_id: str, members: bool = False, retry: bool = True) -> Read:
+        """B3; ``members`` asks for the memberships too (board-reads T§5.1), ``refused`` set when the board refused.
+        Without ``retry``, a refusal by 400 is not read again plainly: ``refused`` with no payload."""
         sent_at = time.time()
-        data, response_date, refused = self._board_read(board_id, members)
+        data, response_date, refused = self._board_read(board_id, members, retry)
         return Read(data, sent_at, response_date, refused)
 
-    def read_card(self, id_or_short: str, comments: bool = False) -> Read:
+    def read_card(self, id_or_short: str, comments: bool = False, retry: bool = True) -> Read:
         """C1; ``comments`` nests the card's comments, up to ``NESTED_COMMENTS_MAX`` and newest first, in ``actions``
         (board-reads T§2.2): a 400 is retried once without them, and that retry, or an answer without a well-formed
-        ``actions`` list, is a refusal (``refused``, with the card read as one without comments)."""
+        ``actions`` list, is a refusal (``refused``, with the card read as one without comments). Without ``retry``
+        (the caller needs only the comments) a 400 is answered at once as ``refused`` with no payload."""
         sent_at = time.time()
         path = f"/1/cards/{urllib.parse.quote(id_or_short)}"
         response = self._request("GET", path, CARD_WITH_COMMENTS_PARAMS if comments else _CARD_PARAMS)
         retried = False
         if comments and response.status == 400:
+            if not retry:
+                return Read(None, sent_at, response.response_date, True)
             response, retried = self._request("GET", path, _CARD_PARAMS), True
         # A bad short link can return 400. A full ID needs a 404 to confirm absence (C4).
         if response.status == 404 or (response.status == 400 and not re.fullmatch(r"[0-9a-f]{24}", id_or_short)):

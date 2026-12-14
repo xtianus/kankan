@@ -257,8 +257,8 @@ def _during_card_read(client, monkeypatch, action):
     original = client.read_card
     pending = [action]
 
-    def read(id_or_short, comments=False):
-        result = original(id_or_short, comments)
+    def read(id_or_short, comments=False, **kw):
+        result = original(id_or_short, comments, **kw)
         if pending:
             pending.pop()()
         return result
@@ -316,8 +316,8 @@ def test_comment_deleted_during_the_continuation_is_never_returned(env, monkeypa
     made = comments(fake, card, 5)
     original_card, original_comments = client.read_card, client.read_comments
 
-    def limited(card_id, comments=False):  # a full nested page of 3, as a card of 1000 comments has on Trello
-        read = original_card(card_id, comments)
+    def limited(card_id, comments=False, **kw):  # a full nested page of 3, as a card of 1000 comments has on Trello
+        read = original_card(card_id, comments, **kw)
         if comments and isinstance(read.payload, dict):
             return Read(dict(read.payload, actions=read.payload["actions"][:3]), read.sent_at, read.response_date)
         return read
@@ -333,3 +333,35 @@ def test_comment_deleted_during_the_continuation_is_never_returned(env, monkeypa
     thread = reader.thread(card["id"], max_age(60))
     assert [c.id for c in thread] == [m["id"] for m in made[1:]] and fake.nested_reads == 2
     assert reader._load(f"thread:{card['id']}").sent_at > reader._marks()[f"thread:{card['id']}"]
+
+
+# ---------------------------------------------------------------- a refusal on a read of the comments alone (review 1)
+def _comments_alone(reader, card_id, how, fresh=max_age(60)):
+    if how == "thread":
+        return len(reader.thread(card_id, fresh))
+    return len(reader._thread_after(card_id, "", fresh).payload)  # new_comments outside the log (T§6.3)
+
+
+@pytest.mark.parametrize("how", ["thread", "after"])
+def test_comments_alone_refused_costs_one_extra_request(env, tmp_path, how):
+    """F§2.5, F§4 test 8: the refused nested read is not read again plainly when only the comments are needed, so
+    the first refusal costs one request more than M2 alone, and later reads, by any process, none."""
+    fake, client, reader, board, card = env
+    comments(fake, card, 2)
+    fake.nested_comments = "refuse"
+    assert _comments_alone(reader, card["id"], how) == 2
+    assert fake.request_count == 2 and not reader._capable(NESTED_COMMENTS)
+    other = BoardReader(tmp_path / "kankan", client, board["id"])
+    before = fake.request_count
+    assert _comments_alone(other, card["id"], how, LIVE) == 2 and requests_since(fake, before) == 1
+
+
+@pytest.mark.parametrize("how", ["thread", "after"])
+def test_comments_alone_after_a_refusal_recorded_while_waiting(env, monkeypatch, how):
+    """A reader that chose the nested read and then finds the refusal recorded by another process sends M2 alone."""
+    fake, _, reader, _, card = env
+    comments(fake, card, 2)
+    reader._refuse(NESTED_COMMENTS)
+    real, calls = reader._capable, []
+    monkeypatch.setattr(reader, "_capable", lambda name: real(name) if calls or calls.append(name) else True)
+    assert _comments_alone(reader, card["id"], how) == 2 and fake.request_count == 1
