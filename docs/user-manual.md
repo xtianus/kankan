@@ -345,7 +345,7 @@ Set values as `key=value` in `kankan.tune/config.properties` or `kankan.tune/con
 | Agents | `project_name` | letters, digits, `_`, `-`; empty: the clone directory's name | Empty | `config.local.properties` | Name of the project in session and worktree names; empty: the name of the clone directory. |
 | Agents | `worktree_root` | absolute path or `~/...`, outside &lt;git common dir>/kankan | `~/coding/.kankan` | `config.local.properties` | Directory of the agents' worktrees: an absolute path or `~/...`, outside &lt;git common dir>/kankan. |
 | Agents | `session_prefix` | letters, digits or `_`, then `-` | `kk-` | `config.local.properties` | Prefix of kankan's tmux session names: letters, digits or `_`, then `-`. |
-| Agents | `idle_ready_minutes` | minutes, >= 1 | `10` | `config.properties` | Minutes an agent may show a ready screen without a signal before its card gets an Error label. An agent showing running background work gets one reminder first. |
+| Agents | `idle_ready_minutes` | minutes, >= 1 | `10` | `config.properties` | Minutes an agent may show a ready screen without a signal before its card gets an Error label. |
 | Agents | `idle_exit_minutes` | minutes, >= 1, or empty: never | Empty | `config.local.properties` | Minutes an idle agent instance lives before it is asked to exit; empty: never. |
 | Agents | `screen_blocked_minutes` | minutes, >= 1 | `3` | `config.local.properties` | Minutes an unrecognized screen may last before the agent counts as blocked and its card is reported. |
 | Agents | `ready_settle_seconds` | seconds, >= 0 | `10` | `config.local.properties` | Seconds a ready screen must last without interruption before kankan's first write to an agent without a status channel. |
