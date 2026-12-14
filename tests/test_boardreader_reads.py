@@ -368,8 +368,8 @@ def test_comments_alone_after_a_refusal_recorded_while_waiting(env, monkeypatch,
 
 
 def test_comments_alone_refused_leaves_the_thread_for_a_waiting_reader(env, tmp_path):
-    """The M2 fallback and the refusal happen under the fetch lock (team review): a reader that waited for it finds
-    the thread stored and the refusal recorded, and sends nothing."""
+    """The first refused read leaves the thread stored and the refusal recorded, which is what a reader that waited
+    for its fetch lock finds: a later reader sends nothing."""
     fake, client, reader, board, card = env
     comments(fake, card, 2)
     fake.nested_comments = "refuse"
