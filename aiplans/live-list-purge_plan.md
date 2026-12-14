@@ -1,6 +1,6 @@
 # Live test list purge implementation plan
 
-Implements the [functional specification](../aispecs/live-list-purge_spec_functional.md) and [technical specification](../aispecs/live-list-purge_spec_technical.md) on top of q4h57Kj8. Changes are confined to test tooling and documentation.
+Implements the [functional specification](../aispecs/live-list-purge_spec_functional.md) and [technical specification](../aispecs/live-list-purge_spec_technical.md) on top of q4h57Kj8, verified against integration branch `kankan-agents` at `84eeb5b`. Reuse the raw B3 read (`board_payload`) to validate inventories before making cleanup decisions, and handle the existing C10 full-page status via the per-list fallback. Changes are confined to test tooling and documentation.
 
 ## 1. Verify Trello reads on a disposable board
 
@@ -20,7 +20,7 @@ Extend `tests/fakes/fake_trello.py` and `tests/test_e2e_support.py` to cover ove
 
 ## 4. Verify and document
 
-Run the focused fake-backed tests and the repository's full parallel suite, including the live check from step 1 when test credentials are configured. Update [developer manual §3.4](../docs/developer-manual.md#34-run-and-clean-up), [§3.5](../docs/developer-manual.md#35-live-run-with-real-agents) and `aiknowledge/live-tests.md` with the normal teardown, maintenance window, retry and diagnostic behavior. Remove the proposal title marks from the functional and technical specifications once the behavior is implemented.
+After code changes, refresh the card's test policy. Run focused or full offline tests as authorized. Run the separate disposable-board probe when the test policy and credentials permit it. Update [developer manual §3.4](../docs/developer-manual.md#34-run-and-clean-up), [§3.5](../docs/developer-manual.md#35-live-run-with-real-agents) and `aiknowledge/live-tests.md` with the normal teardown, maintenance window, retry and diagnostic behavior. Remove the proposal title marks from the functional and technical specifications once the behavior is implemented.
 
 ## Affected files
 
