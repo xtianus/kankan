@@ -297,6 +297,34 @@ def test_card_thread_kept_board_card_overtaken_during_m2(env, monkeypatch):
     monkeypatch.setattr(client, "read_comments", marked)
     got, thread = reader.card_thread(card["id"], max_age(60))
     assert got.name == "renamed" and len(thread) == 1
+    before = fake.request_count
+    assert reader.card(card["id"], max_age(60)).name == "renamed"
+    assert requests_since(fake, before) == 0  # the replacement C1 is stored as the card unit (review 3 bis)
+
+
+def test_card_thread_kept_board_card_overtaken_before_acceptance(env, monkeypatch):
+    """A board-only write after the check that follows M2 and before the fallback's result is accepted (while the
+    refusal is recorded) rejects the card kept from the board view: the card is read again, never returned stale
+    (board-reads T§2.4, F§4 test 9; review 3 bis)."""
+    from kankan.trello import WriteEffect
+    fake, client, reader, _, card = env
+    comments(fake, card, 1)
+    reader.snapshot(max_age(60))
+    fake.nested_comments = "refuse"
+    original = reader._refuse
+    pending = [True]
+
+    def refuse(name):
+        if pending:
+            pending.pop()
+            with fake.lock:
+                fake.state["cards"][card["id"]]["name"] = "renamed"
+            reader.on_write(WriteEffect("board"))
+        original(name)
+    monkeypatch.setattr(reader, "_refuse", refuse)
+    got, thread = reader.card_thread(card["id"], max_age(60))
+    assert got.name == "renamed" and len(thread) == 1
+    assert reader.card(card["id"], max_age(60)).name == "renamed"
 
 
 def test_unbound_reader_sends_no_combined_read(fake_trello):

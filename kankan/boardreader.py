@@ -82,10 +82,12 @@ class _Fetched:
     """What one fetch brought: the units to store, and data used in memory without being stored (an incomplete
     thread, a thread's suffix), keyed by the unit it comes from and checked against that unit's mark (board-reads
     T§2.4), and a capability to record as refused once the units are stored, so a reader that sees the refusal
-    finds the unit read in its place (§2.2)."""
+    finds the unit read in its place (§2.2). ``depends`` names, for data kept in memory, the other units whose marks
+    it is checked against as well (a card kept from the board view: the board unit)."""
     store: List[Tuple[str, Read]]
     memory: Dict[str, Read] = field(default_factory=dict)
     refuse: Optional[str] = None
+    depends: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
 
 
 def _asked(key: str, asked: Collection[str]) -> bool:
@@ -296,7 +298,8 @@ class BoardReader:
 
     def _fetch_units(self, asked: Collection[str], fetch: Callable[[], _Fetched]) -> Dict[str, Read]:
         """Fetch until no asked unit is overtaken by a write; a unit not asked for that is overtaken is only left out
-        (board-reads T§2.4). Data kept in memory is checked against its unit's mark with its own send time."""
+        (board-reads T§2.4). Data kept in memory is checked against its unit's mark, and the marks of the units it
+        depends on, with its own send time."""
         for _ in range(REFETCH_LIMIT + 1):
             fetched = fetch()
             rejected = self._store_all(fetched.store)
@@ -304,7 +307,9 @@ class BoardReader:
                 self._refuse(fetched.refuse)
             if fetched.memory:
                 marks = self._marks()
-                rejected |= {k for k, read in fetched.memory.items() if read.sent_at <= marks.get(k, float("-inf"))}
+                rejected |= {k for k, read in fetched.memory.items()
+                             if any(read.sent_at <= marks.get(unit, float("-inf"))
+                                    for unit in (k, *fetched.depends.get(k, ())))}
             if not any(_asked(key, asked) for key in rejected):
                 units = dict(fetched.memory)
                 units.update(fetched.store)
@@ -489,6 +494,11 @@ class BoardReader:
         """The card from the fresher of the card unit and the board unit when they satisfy ``not_before`` and the
         card's mark (a payload of None: deleted), else None; a newer board read without an open cached card needs
         C1."""
+        kept = self._kept_card(card_id, not_before)
+        return kept[0] if kept is not None else None
+
+    def _kept_card(self, card_id: str, not_before: float) -> Optional[Tuple[Read, bool]]:
+        """``_cached_card`` with whether the card came from the board unit (then it depends on the board's mark)."""
         key = f"card:{card_id}"
         marks = self._marks()
         unit = self._load(key)
@@ -498,10 +508,10 @@ class BoardReader:
         board_newer = board is not None and (unit is None or board.sent_at > unit.sent_at)
         if board is not None and nested is not None and board_newer and self._usable(board, key, not_before, marks) \
                 and self._usable(board, "board", not_before, marks):
-            return Read(nested, board.sent_at, board.response_date)
+            return Read(nested, board.sent_at, board.response_date), True
         contradicted = board_newer and nested is None and unit is not None and _open_here(unit, self.board_id)
         if not contradicted and unit is not None and self._usable(unit, key, not_before, marks):
-            return unit
+            return unit, False
         return None
 
     def card(self, card_id: str, fresh: Freshness) -> Optional[Card]:
@@ -592,8 +602,8 @@ class BoardReader:
             the refused read did not bring (§3's fallback), so a first refusal costs one request more than the
             separate reads: with the card kept, the comments are read as for ``thread`` (no plain retry, M2 under
             this lock); with the thread kept, the plain retry brings the card (review 3)."""
-            kept_card = self._cached_card(card_id, not_before)
-            if kept_card is not None and kept_card.payload is not None:
+            kept = self._kept_card(card_id, not_before)
+            if kept is not None and kept[0].payload is not None:
                 try:
                     fetched = self._card_fetch(card_id, whole_thread=True, thread_only=True)
                 except KankanError as err:
@@ -601,10 +611,17 @@ class BoardReader:
                         raise
                     return _Fetched([(card_key, self.client.read_card(card_id))])  # M2 found it gone: plain C1
                 if card_key not in fetched.memory and all(key != card_key for key, _ in fetched.store):
-                    # checked again with every mark it depends on (the board unit's too) once M2 is in
+                    # checked again with every mark it depends on (the board unit's too) once M2 is in, and by
+                    # _fetch_units when the result is accepted (review 3); a write that overtook it: a plain C1,
+                    # stored as the card unit like any other read of it
+                    kept_card, from_board = kept
                     again = self._cached_card(card_id, not_before)
-                    fetched.memory[card_key] = kept_card if again is not None and again.sent_at == kept_card.sent_at \
-                        else self.client.read_card(card_id)
+                    if again is not None and again.sent_at == kept_card.sent_at:
+                        fetched.memory[card_key] = kept_card
+                        if from_board:
+                            fetched.depends[card_key] = ("board",)
+                    else:
+                        fetched.store.append((card_key, self.client.read_card(card_id)))
                 return fetched
             fetched = self._card_fetch(card_id, whole_thread=True)
             if fetched.refuse is not None or not self._capable(NESTED_COMMENTS):
