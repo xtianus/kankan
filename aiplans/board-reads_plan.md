@@ -56,7 +56,7 @@ Tests in `tests/test_boardreader_reads.py` and `tests/test_boardreader_procs.py`
 - the mark cases of test 9;
 - a stored card unit without `actions`.
 
-Then update `tests/test_alerts.py`, `tests/test_agentcmds.py` and `tests/test_qa.py` where they count or fake reads.
+Then update `tests/test_alerts.py`, `tests/test_agentcmds.py` and `tests/test_question_cards.py` where they count or fake reads.
 
 ## 5. The board read: memberships, card members and the board view
 
@@ -122,7 +122,7 @@ Run `.venv/bin/mypy` (exit 0). Then run the tests the card's workflow policy ask
 - tests/test_boardreader_view.py
 - tests/test_fake_trello_actions.py
 - tests/test_notify.py
-- tests/test_qa.py
+- tests/test_question_cards.py
 - tests/test_static_reads.py
 - tests/test_trello.py
 - tests/test_trello_v02.py
