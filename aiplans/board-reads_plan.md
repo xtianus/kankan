@@ -49,7 +49,7 @@ Tests in `tests/test_trello.py`:
 In `kankan/boardreader.py`:
 
 - the capability file of T§7;
-- `_store_all` with the mark check of in-memory data (T§2.4);
+- the new `_store_all`, beside the existing `_store`, with the mark check of in-memory data (T§2.4);
 - fetch locks chosen by the request sent (T§2.4);
 - the split of a card response into the card and thread units (T§2.3), used by `_card_read`, `card`, `_card_by_short` and `thread`;
 - the continuation for 1000 comments or more (T§2.5);
