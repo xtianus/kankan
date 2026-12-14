@@ -36,7 +36,7 @@ Implements F§2.1 and F§2.5.
 | 200 without an `actions` list, or with malformed entries | the card, read as one without comments | refused (§7) |
 | 404 | `None`, as today | unchanged |
 | 400, the card needed (`card`, `card_thread`, `snapshot`) | retried once without the nested parameters; see the next three rows | |
-| 400, the comments alone needed (`thread`, §6.3) | not retried: the reader reads M2 and, once M2 answers, records the refusal; M2's errors (a 404 for a deleted card) are reported as today and leave the capability unchanged | refused after M2 |
+| 400, the comments alone needed (`thread`, §6.3) | not retried: the reader reads M2 and, once M2 answers, records the refusal, both under the fetch lock it holds; M2's errors (a 404 for a deleted card) are reported as today and leave the capability unchanged | refused after M2 |
 | retry 200 | that card | refused (§7) |
 | retry 404 | `None` | unchanged |
 | retry 400 | the existing rule: `None` for a short link, `trello_error` for a full ID | unchanged |
@@ -57,7 +57,7 @@ Implements F§2.1 and F§2.5.
 - **A rejected unit the caller asked for:** the whole read is fetched again, as in operations T§6, up to `REFETCH_LIMIT`, then `trello_error`. `card_thread` (§3) asks for both units.
 - **A rejected unit the caller did not ask for:** that unit is not stored, and the read goes on.
 - **Data used in memory without being stored** (an incomplete thread, the comments of §6.3): checked against its unit's mark with the send time of the earliest request it came from, under the same rule. A result is never returned if its send time is not after the mark of a unit it covers.
-- **Fetch locks follow the request sent, not the key asked for:** C1 under the cards fetch lock, M2 under the threads fetch lock, B3 under the board fetch lock and B6 under the members fetch lock. A miss of the thread unit served by a nested card read therefore takes the cards lock. A process holds at most one fetch lock: it releases one before taking another, and after waiting for a lock it checks the asked unit in the cache again. `LIVE` reads still take no fetch lock.
+- **Fetch locks follow the request sent, not the key asked for:** C1 under the cards fetch lock, M2 under the threads fetch lock, B3 under the board fetch lock and B6 under the members fetch lock. A request that completes or replaces another within one fetch stays under that fetch's lock: the M2 continuation of §2.5, the M2 that answers a refused nested read of the comments alone (§2.2) and the B6 that answers a refused board read of the members alone (§5.1). A process waiting for that lock then finds the unit stored and the refusal recorded. A miss of the thread unit served by a nested card read therefore takes the cards lock. A process holds at most one fetch lock: it releases one before taking another, and after waiting for a lock it checks the asked unit in the cache again. `LIVE` reads still take no fetch lock.
 - A `card_thread` result always comes from one place. Either both units come from the cache, or both come from the same fetch: a hit on one unit is never combined with a fetch of the other, except in the fallback of §3.
 
 ### 2.5 Threads of 1000 comments or more
@@ -101,7 +101,7 @@ Implements F§2.2 and F§2.4.
 - With `members=True`, which `read_board` passes for a bound reader while the capability of §7 allows it, the read adds:
   - `idMembers` to `card_fields`;
   - `memberships=all`, `memberships_member=true` and `memberships_member_fields=username`, which return the board memberships in `memberships`, in B6's shape.
-- The answers follow §2.2's table: a 400 is retried once without these parameters when the board view is needed (`snapshot`). For `members` (§5.3), which needs the memberships alone, a 400 is not retried (`read_board(..., retry=False)`): the reader reads B6 and records the refusal once B6 answers, and a `members` read that finds the capability refused under the board fetch lock sends B6 alone. A retry answering 200, or a 200 without a well-formed `memberships` list, marks the capability refused. Each entry must have `idMember`, `memberType` and `member.username`.
+- The answers follow §2.2's table: a 400 is retried once without these parameters when the board view is needed (`snapshot`). For `members` (§5.3), which needs the memberships alone, a 400 is not retried (`read_board(..., retry=False)`): the reader reads B6 and records the refusal once B6 answers, both under the board fetch lock, and a `members` read that finds the capability refused under the board fetch lock sends B6 alone. A retry answering 200, or a 200 without a well-formed `memberships` list, marks the capability refused. Each entry must have `idMember`, `memberType` and `member.username`.
 - `idMembers` stays with the memberships: one capability covers both.
 
 ### 5.2 Units filled
@@ -119,7 +119,7 @@ Implements F§2.2 and F§2.4.
 
 `admins` follows `members`. The unbound `admins(LIVE)` of `kankan init` stays B6.
 
-**A roster older than a join.** Because every board read refreshes the members unit, a kept roster can predate a person who joins the board and replies within the poller's freshness. A poller whose cursor moves past the comments it drops (`forward.poll`, and the `keys:` poll of `screenwatch`) calls `notify.answers(..., recheck=True)`: when an author of its new comments is missing from the kept roster, the roster is read live once before the comments are filtered. These pollers pass only the comments after their cursor, so an outsider's comment costs that read once. The callers that pass whole threads (the dispatcher) or evaluate the comments again on later passes (`has_new_input`, the question cards) keep the kept roster.
+**A roster older than a join.** Because every board read refreshes the members unit, a kept roster can predate a person who joins the board and replies within the poller's freshness. The poller whose cursor moves past the comments it drops (`forward.poll`) calls `notify.answers(..., recheck=True)`: when an author of its new comments is missing from the kept roster, the roster is read live once before the comments are filtered. It passes only the comments after its cursor, so an outsider's comment costs that read once. The callers that pass whole threads (the dispatcher) or evaluate the same comments again on later passes (`has_new_input`, the `keys:` poll of `screenwatch`, whose cursor stays at the blocking comment, and the question cards) keep the kept roster: a joiner's comment reaches them once the roster is read again. Accepted limitation: when the kept roster was itself just read and an outsider's comment is new, `forward.poll` reads the roster twice in a row.
 
 ### 5.4 Board view after kankan's writes
 
@@ -160,7 +160,7 @@ kankan deletes or edits only its own comments (`alerts`, `boardsettings`). The l
 - **Read order:** the log is read first, as today.
 - **A thread unit at `fresh`:** served when it satisfies `fresh` and its mark, filtered by `date > after`.
 - **Otherwise:** it reads the nested `read_card` (§2), which stores both units, and filters its comments by `date > after`.
-- **A full nested page** whose oldest date is after `after`: it continues with M2 `since=after` and `before=<oldest nested date + 1 ms>` (paged as §4), so M2 never repeats the nested page, and merges the pages, deduplicated by ID. That merged suffix answers this call only: it is never stored as the whole thread.
+- **A full nested page** whose oldest date is after `after`: it continues with M2 `since=after` and `before=<oldest nested date + 1 ms>` (paged as §4), so M2 never repeats the nested page, and merges the pages, deduplicated by ID. The comments dated at the oldest nested date are read again; when they and the comments below the nested page fill an M2 page, M2 pages on as §4 says. That merged suffix answers this call only: it is never stored as the whole thread.
 - **The marks:** the comments returned are checked against the thread unit's mark as §2.4 says.
 - **The completeness point:** `max([after] + dates)`, plus the log's cursor only when the comments came from a read sent at or after the log read's send time. A thread older than the log could miss a reply the log's cursor covers; its point stops at its own newest comment, and the next poll reads again.
 
@@ -221,7 +221,7 @@ Request counts follow F§4. In `tests/test_boardreader_*.py` and `tests/test_tre
 | a stored card unit | has no `actions` |
 | `qa.first` | reads the card and its comments in one request |
 | a 400 on a read of the comments alone or of the members alone, also when the refusal is recorded while the reader waits | two requests the first time, one later (F§4 test 8) |
-| a full nested page outside the log | one C1 and one M2 |
+| a full nested page outside the log, the comments between `after` and the nested page fitting in one M2 page | one C1 and one M2 |
 | a snapshot, a join, a reply before the kept roster expires | the reply is forwarded; an outsider's comment costs one live roster read, once |
 
 ### 9.3 Processes, callers and checks

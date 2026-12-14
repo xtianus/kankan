@@ -316,14 +316,17 @@ class BoardReader:
         ``whole_thread``, after reading the rest with M2 (§2.5). With ``after`` (a date, ``""`` for the start), a
         thread that is not stored is kept in memory from ``after`` on, read on with M2 when the nested page does not
         reach back to it (§6.3). A refusal is recorded and leaves the thread out. With ``thread_only`` (the caller
-        needs the comments alone) nothing is fetched once the board refused, and a refusal by 400 is not read again
-        plainly: the caller reads M2 and records the refusal (§2.2)."""
+        needs the comments alone) a refusal by 400 is not read again plainly: M2 answers instead, and the refusal is
+        recorded once it did; once the board refused, M2 alone is sent. Both happen under the caller's fetch lock, so
+        a process waiting for it finds the thread or the refusal (§2.2)."""
         nested = self._capable(NESTED_COMMENTS)
         if thread_only and not nested:
-            return _Fetched([])  # refused meanwhile, by another process: M2 alone answers the caller
+            return self._comments_fetch(id_or_short, after)  # refused meanwhile, by another process
         read = self.client.read_card(id_or_short, comments=nested, retry=not thread_only)
         if read.refused and read.payload is None:
-            return _Fetched([])
+            fetched = self._comments_fetch(id_or_short, after)  # a deleted card raises M2's 404: nothing recorded
+            self._refuse(NESTED_COMMENTS)
+            return fetched
         if read.refused:
             self._refuse(NESTED_COMMENTS)
         payload = read.payload
@@ -352,17 +355,28 @@ class BoardReader:
                                               read.response_date)
         return fetched
 
+    def _comments_fetch(self, card_id: str, after: Optional[str]) -> _Fetched:
+        """M2 for a read of the comments alone: the whole thread, stored, or with ``after`` the comments from
+        ``after`` on, kept in memory (board-reads T§6.3)."""
+        key = f"thread:{card_id}"
+        if after is None:
+            return _Fetched([(key, self.client.read_comments(card_id))])
+        return _Fetched([], {key: self.client.read_comments(card_id, after or None)})
+
     # ------------------------------------------------------------------ board view (technical §28.3)
     def _fetch_board(self, members_only: bool = False) -> _Fetched:
         """B3, with the memberships and the cards' members while the board allows it: the board unit, and the members
-        unit from the same request (board-reads T§5.2). With ``members_only`` nothing is fetched once the board
-        refused, and a refusal by 400 is not read again plainly: the caller reads B6 and records the refusal."""
+        unit from the same request (board-reads T§5.2). With ``members_only`` a refusal by 400 is not read again
+        plainly: B6 answers instead, and the refusal is recorded once it did; once the board refused, B6 alone is
+        sent. Both happen under the caller's board fetch lock, so a process waiting for it finds the members."""
         members = self._capable(BOARD_MEMBERSHIPS)
-        if members_only and not members:
-            return _Fetched([])  # refused meanwhile, by another process: B6 alone answers the caller
+        if members_only and not members:  # refused meanwhile, by another process
+            return _Fetched([("members", self.client.read_members(self._bound_board_id))])
         read = self.client.read_board(self._bound_board_id, members=members, retry=not members_only)
         if read.refused and read.payload is None:
-            return _Fetched([])
+            fetched = _Fetched([("members", self.client.read_members(self._bound_board_id))])
+            self._refuse(BOARD_MEMBERSHIPS)
+            return fetched
         if read.refused:
             self._refuse(BOARD_MEMBERSHIPS)
         if self.state_dir is not None:
@@ -529,9 +543,7 @@ class BoardReader:
             card = units.get(f"card:{card_id}")
             if card is not None and card.payload is None:
                 raise _gone(card_id)
-            comments = self._m2_thread(card_id, LIVE)  # refused just now: read after the call
-            self._refuse_after(NESTED_COMMENTS, units)
-            return comments
+            fresh = LIVE  # refused just now by an answer without comments: read after the call
         return self._m2_thread(card_id, fresh)
 
     def card_thread(self, card_id: str, fresh: Freshness) -> Tuple[Optional[Card], List[Comment]]:
@@ -591,9 +603,7 @@ class BoardReader:
                 return None
             units = self._read_units(["members"], fresh, "board", lambda: self._fetch_board(members_only=True), cached)
             read = units.get("members")
-            if read is None:  # refused just now: read after the call
-                read = self._read("members", LIVE, lambda: self.client.read_members(self._bound_board_id))
-                self._refuse_after(BOARD_MEMBERSHIPS, units)
+            fresh = LIVE if read is None else fresh  # refused just now by an answer without memberships
         if read is None:
             read = self._read("members", fresh, lambda: self.client.read_members(self._bound_board_id))
         return [(m["idMember"], (m.get("member") or {}).get("username", ""), m.get("memberType", ""))
@@ -752,24 +762,12 @@ class BoardReader:
             card = units.get(f"card:{card_id}")
             if card is not None and card.payload is None:
                 raise _gone(card_id)
-            read = self._m2_after(card_id, after)  # refused just now: read after the call
-            self._refuse_after(NESTED_COMMENTS, units)
-            return read
+            fresh = LIVE  # refused just now by an answer without comments
         if self.state_dir is not None and not fresh.live:
             cached = self._cached_units([key], fresh.not_before(time.time()))
             if cached is not None:
                 return cached[key]
-        return self._m2_after(card_id, after)
-
-    def _m2_after(self, card_id: str, after: str) -> Read:
-        key = f"thread:{card_id}"
-        return self._fetch_units([key], lambda: _Fetched([], {key: self.client.read_comments(card_id, after or None)}))[key]
-
-    def _refuse_after(self, name: str, units: Dict[str, Read]) -> None:
-        """Record the refusal of ``name`` once the separate read succeeded after a combined read refused by 400 sent
-        no data (``units`` empty); a refusal recorded meanwhile, or by the combined read itself, needs nothing."""
-        if not units and self._capable(name):
-            self._refuse(name)
+        return self._fetch_units([key], lambda: self._comments_fetch(card_id, after))[key]
 
 
 def _write_cache_file(path: Path, document: Dict[str, Any]) -> None:

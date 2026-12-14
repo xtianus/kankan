@@ -365,3 +365,26 @@ def test_comments_alone_after_a_refusal_recorded_while_waiting(env, monkeypatch,
     real, calls = reader._capable, []
     monkeypatch.setattr(reader, "_capable", lambda name: real(name) if calls or calls.append(name) else True)
     assert _comments_alone(reader, card["id"], how) == 2 and fake.request_count == 1
+
+
+def test_comments_alone_refused_leaves_the_thread_for_a_waiting_reader(env, tmp_path):
+    """The M2 fallback and the refusal happen under the fetch lock (team review): a reader that waited for it finds
+    the thread stored and the refusal recorded, and sends nothing."""
+    fake, client, reader, board, card = env
+    comments(fake, card, 2)
+    fake.nested_comments = "refuse"
+    assert _comments_alone(reader, card["id"], "thread") == 2 and fake.request_count == 2
+    other = BoardReader(tmp_path / "kankan", client, board["id"])
+    assert _comments_alone(other, card["id"], "thread") == 2 and fake.request_count == 2
+
+
+@pytest.mark.parametrize("how", ["thread", "after"])
+def test_comments_alone_400_then_a_deleted_card_records_no_refusal(env, monkeypatch, how):
+    """A refused nested read whose M2 answers 404 raises M2's error and leaves the capability unchanged."""
+    from kankan.trello import Read
+    fake, client, reader, _, _ = env
+    gone = "5f00000000000000000fffff"
+    monkeypatch.setattr(client, "read_card", lambda card_id, comments=False, **kw: Read(None, 0.0, None, True))
+    with pytest.raises(KankanError) as err:
+        _comments_alone(reader, gone, how)
+    assert (err.value.data or {}).get("status") == 404 and reader._capable(NESTED_COMMENTS)

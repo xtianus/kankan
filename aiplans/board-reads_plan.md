@@ -125,7 +125,6 @@ Run `.venv/bin/mypy` (exit 0). Then run the tests the card's workflow policy ask
 - kankan/forward.py
 - kankan/notify.py
 - kankan/qa.py
-- kankan/screenwatch.py
 - kankan/trello.py
 - tests/fakes/fake_trello.py
 - tests/live/test_trello_live.py
