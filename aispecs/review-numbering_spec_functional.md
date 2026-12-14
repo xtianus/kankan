@@ -1,4 +1,4 @@
-# Review report numbers of a reopened card — functional specification (not implemented)
+# Review report numbers of a reopened card — functional specification
 
 A card the user takes back from `Done` or `Integration` for more fixes keeps numbering its review reports after the ones already attached, and gets a new review cycle of 4 reports.
 

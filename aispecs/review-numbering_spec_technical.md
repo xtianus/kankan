@@ -1,4 +1,4 @@
-# Review report numbers of a reopened card — technical specification (not implemented)
+# Review report numbers of a reopened card — technical specification
 
 Implements [review numbering F](review-numbering_spec_functional.md). It builds on the limit of 4 reports per cycle of card `HYmokkWB` ([review loops T§1](review-loops_spec_technical.md#1-review-transition), `agentcmds.REVIEW_CYCLE_LIMIT`), which is integrated first.
 
@@ -13,7 +13,8 @@ A user move from `Integration` to `Implementation` or `Review` reaches `cards._f
 Implements [review numbering F§2](review-numbering_spec_functional.md#2-report-numbers).
 
 - A helper `activation.highest_review(project, card) -> int` returns the highest `<n>` of the card's attachments that kankan uploaded (`is_upload` and `member_id` equal to `notify.kankan_member_id(project)`, as in `agentcmds._own_uploads`) whose `file_name` or `name` matches `^review_(\d+)\.md$`; 0 without any. The regex moves from `agentcmds._REVIEW_NAME` to `activation.REVIEW_NAME`, and `agentcmds._reviews` uses it from there (`agentcmds` already imports `activation`).
-- `activation.activate`, under the project lock and from the live read `fresh` it already makes, adds `review_seq = highest_review(project, fresh)` to the record's activation changes when the phase is `review` and that number is higher than `record.review_seq`, whatever the record's kind: a merge request whose `skip review phase` is unticked is reviewed too. The value is written in the same ref transaction that sets `held=active`, so no extra write and no extra Trello read are needed: the live card read (C1) already carries the attachments.
+- `activation.activate`, under the project lock, takes the maximum of the stored `review_seq` and `highest_review(project, fresh)` in the `review` phase for every card kind, including merge requests. It writes the sequence in the transaction that sets `held=active` and uses the attachments from the existing live card read (C1).
+- When the configuration lacks kankan's account ID, review activation resolves it before taking the project lock using the existing account lookup.
 - `agentcmds.changes` is unchanged: `n = review_seq + 1`. Its retry guarantee stays as it is. A reviewer interrupted after the upload and before the transition repeats `changes` on the same active record (activation runs once per assignment, from `held=assigned`, `activation._mine`), so it computes the same `n` and finds the attachment by name. A reviewer released in between leaves its attached report behind; the next reviewer's activation counts it, and the new report takes the next number.
 - A card whose record already has a stale `review_seq` (such as "BoardReader optimization") is corrected at its next review activation.
 
@@ -38,7 +39,7 @@ Implements [review numbering F§3](review-numbering_spec_functional.md#3-a-new-r
 
 ## 4. The last report of a reopened card
 
-Implements [review numbering F§4](review-numbering_spec_functional.md#4-the-last-report-of-a-reopened-card). No code change: the task's `reviews` list keeps the earlier reports ([skills T§6](v0.2/workflowskills_spec_technical.md#6-the-task)), and the implementer already judges the newest entry whose `outcome_posted` is false. The default `kankan-implementation` skill's sentence "The fourth report of a cycle goes to integration unjudged and has no outcome comment" gains "unless the user moves the card back to `Implementation`: then judge it like any other report". The skill is packaged, so `kankan/VERSION` is incremented.
+Implements [review numbering F§4](review-numbering_spec_functional.md#4-the-last-report-of-a-reopened-card). No code change: the task's `reviews` list keeps the earlier reports ([skills T§6](v0.2/workflowskills_spec_technical.md#6-the-task)), and the implementer already judges the newest entry whose `outcome_posted` is false. The default `kankan-implementation` skill tells the implementer to judge the fourth report and post its outcome if the user moves the card back to `Implementation`. The skill is packaged, so `kankan/VERSION` is incremented.
 
 ## 5. Board requirements
 

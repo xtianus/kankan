@@ -192,6 +192,20 @@ def test_leaving_blocked_resets_counters_and_analysis_in_analysis(project, fake,
         assert record.analysis == {"step": "complete"} and record.plan == {"path": "aiplans/x_plan.md"}
 
 
+@pytest.mark.parametrize("origin, destination, expected_cycle", [
+    ("integration", "impl", 0), ("integration", "review", 0), ("review", "impl", 3),
+])
+def test_review_cycle_follows_user_move(project, fake, origin, destination, expected_cycle):
+    card = add_card(project, fake, origin)
+    store(project, unheld(card, stage=origin, review_cycle=3, test_failures=2, review_seq=7))
+
+    fake.user_move(card.id, project.cfg.lists[destination])
+
+    assert converge_all(project) == [Event("followed", card.id, destination)]
+    record = record_of(project, card)
+    assert (record.review_cycle, record.test_failures, record.review_seq) == (expected_cycle, 2, 7)
+
+
 def test_moving_from_blocked_to_normalization_unblocks(project, fake):
     card = add_card(project, fake, "blocked")
     store(project, unheld(card, stage="blocked", review_cycle=2, test_failures=2,

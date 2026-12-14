@@ -5,12 +5,13 @@ import re
 
 import pytest
 
-from kankan import build, gitutil
+from kankan import build, cards, faults, gitutil
+from kankan.boardreader import LIVE
 from kankan.cards import Record
 from kankan.errors import KankanError, Status
 from kankan import activation, agentcmds, blocks, checklists, instances, instancestate, worktrees
 from tests.agent_helpers import CODEX, Agents, configure, record_of, write_record
-from tests.helpers import bind_project, comments_with, write_settings
+from tests.helpers import bind_project, comments_with, dispatcher_actor, write_settings
 
 STAGES = ("analysis", "impl", "review", "integration")
 REVIEW_LIMIT_COMMENT = ("kankan: the review cycle reached its maximum of 4 reports; "
@@ -690,6 +691,100 @@ def test_review_changes_header_and_fourth_report_to_integration(project, fake, a
             assert data["stage"] == "integration" and fake.card_list(card_id) == project.cfg.lists["integration"]
             assert last_in(fake, project.cfg.lists["integration"]) == card_id  # the bottom
             assert len(comments_with(fake, card_id, REVIEW_LIMIT_COMMENT)) == 1
+
+
+@pytest.mark.parametrize("reopen_from", ["done", "integration", "archive"])
+def test_reopened_review_starts_a_new_cycle_and_continues_numbering(project, fake, agents, tmp_path, reopen_from):
+    card_in(project, fake, "impl", "Already in Implementation")
+    card_in(project, fake, "integration", "Already in Integration")
+    card = card_in(project, fake, "integration")
+    card_id = card["id"]
+    write_record(project, card_id, Record(card=card_id, short=card["shortLink"], stage="integration",
+                                          review_seq=4, review_cycle=4))
+    for n in range(1, 5):
+        fake.upload(card_id, f"review_{n}.md", f"# Review {n} by {CODEX} (model)\n\nFinding\n".encode(),
+                    member_id=fake.me["id"])
+    actor = dispatcher_actor(project)
+    if reopen_from == "archive":
+        fake.user_archive(card_id)
+    elif reopen_from == "done":
+        fake.user_move(card_id, project.cfg.lists["done"])
+    if reopen_from != "integration":
+        cards.converge(project, actor, cards.parse_records(project), project.board.snapshot(LIVE),
+                       liveness=lambda _: "dead")
+        assert record_of(project, card_id) is None
+
+    if reopen_from == "archive":
+        fake.state["cards"][card_id]["closed"] = False
+        fake.user_move(card_id, project.cfg.lists["review"])
+    else:
+        fake.user_move(card_id, project.cfg.lists["impl"])
+        cards.converge(project, actor, cards.parse_records(project), project.board.snapshot(LIVE),
+                       liveness=lambda _: "dead")
+        implementer = agents.activate(card, "impl")
+        last_report = implementer.ok("task")["reviews"][-1]
+        assert (last_report["n"], last_report["outcome_posted"]) == (4, False)
+        implementer.ok("note", f"Review outcome: review_4.md by {CODEX}: 1 objections, 0 not valid")
+        implementer.commit("src/fix.py", "fix = 4\n")
+        assert implementer.ok("done")["stage"] == "review"
+
+    report = tmp_path / "review.md"
+    report.write_text("Another finding.\n")
+    end = 8 if reopen_from == "done" else 5
+    for n in range(5, end + 1):
+        reviewer = agents.activate(card, "review", agent_type=CODEX)
+        stage = "integration" if n == 8 else "impl"
+        assert reviewer.ok("changes", "--file", str(report)) == {
+            "card": card_id, "report": f"review_{n}.md", "stage": stage,
+        }
+        [attachment] = kankan_attachments(fake, card_id, f"review_{n}.md")
+        assert fake.contents[attachment["id"]][0].startswith(f"# Review {n} by {CODEX} (".encode())
+        record = record_of(project, card_id)
+        assert (record.review_seq, record.review_cycle) == (n, n - 4)
+        assert fake.card_list(card_id) == project.cfg.lists[stage]
+        if stage == "integration":
+            assert last_in(fake, project.cfg.lists["integration"]) == card_id
+            assert len(comments_with(fake, card_id, REVIEW_LIMIT_COMMENT)) == 1
+        else:
+            impl_cards = [c for c in fake.state["cards"].values() if c["idList"] == project.cfg.lists["impl"]]
+            assert min(impl_cards, key=lambda c: c["pos"])["id"] == card_id
+            implementer = agents.activate(card, "impl")
+            reviews = implementer.ok("task")["reviews"]
+            assert [entry["n"] for entry in reviews] == list(range(1, n + 1))
+            assert reviews[-1]["outcome_posted"] is False
+            if reopen_from == "done":
+                assert reviews[3]["outcome_posted"] is True
+                assert implementer.ok("done")["stage"] == "review"
+
+
+def test_review_changes_retries_upload_with_same_number(project, fake, agents, tmp_path, monkeypatch):
+    card = card_in(project, fake, "review")
+    card_id = card["id"]
+    fake.upload(card_id, "review_1.md", b"Previous report", member_id=fake.me["id"])
+    human = fake.upload(card_id, "review_2.md", b"Human report", member_id=fake.owner["id"])
+    reviewer = agents.activate(card, "review", agent_type=CODEX)
+    report = tmp_path / "review.md"
+    report.write_text("Another finding.\n")
+
+    def interrupt_transition(*args, **kwargs):
+        raise faults.SimulatedCrash("after review upload")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cards, "transition", interrupt_transition)
+        with pytest.raises(faults.SimulatedCrash):
+            reviewer.run("changes", "--file", str(report))
+
+    [original] = kankan_attachments(fake, card_id, "review_2.md")
+    assert reviewer.ok("changes", "--file", str(report))["stage"] == "impl"
+    assert kankan_attachments(fake, card_id, "review_2.md") == [original]
+    assert fake.contents[human["id"]][0] == b"Human report"
+    record = record_of(project, card_id)
+    assert (record.review_seq, record.review_cycle) == (2, 1)
+    implementer = agents.activate(card, "impl")
+    implementer.commit("src/fix.py", "fix = 2\n")
+    assert implementer.ok("done")["stage"] == "review"
+    reviewer = agents.activate(card, "review", agent_type=CODEX)
+    assert reviewer.ok("changes", "--file", str(report))["report"] == "review_3.md"
 
 
 def test_review_head_moved_refused(project, fake, agents, tmp_path):
