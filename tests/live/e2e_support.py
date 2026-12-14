@@ -21,6 +21,7 @@ from kankan.refstore import CARD_PREFIX
 from kankan.config import (LIST_NAMES, REGISTRY_END, REGISTRY_START, Config, Paths, load_config, project_lock, registry_block,
                            save_config)
 from kankan.init import init
+from kankan.errors import KankanError, Status
 from kankan.trello import Card, TrelloClient
 
 RUN_PREFIX = "ke-"
@@ -378,23 +379,72 @@ def teardown_board(client: TrelloClient, board_id: str, card_ids: List[str], reg
     return actions
 
 
+PURGE_BOARD_NAME = "kankan purge board"
+
+
+def purge_lists(client: TrelloClient, list_ids: List[str], pause: float = 0.0) -> int:
+    """Remove lists from the test board for good. Trello's REST API cannot delete a list, and an archived list still counts
+    toward the board's limit of lists (403 ``BOARD_TOO_MANY_LISTS`` once reached), so the lists move to a new board
+    named ``PURGE_BOARD_NAME``, which is then deleted with them. The purge board is created without a workspace, so
+    Trello puts it in the test account's own: the account need not be a member of the test board's workspace, and
+    that workspace's board limit is not touched. A list that cannot move, or all of them when the purge board cannot
+    be created, is archived instead. The creation is not retried: a retry after a lost answer would leave a second
+    board. Every list moves with its cards. Returns the number of lists moved."""
+    if not list_ids:
+        return 0
+    try:
+        purge = client._ok("POST", "/1/boards", body={"name": PURGE_BOARD_NAME, "defaultLists": False}, retry=False)
+    except KankanError:
+        purge = None
+    moved = 0
+    try:
+        for list_id in list_ids:
+            try:
+                if purge is None:
+                    raise KankanError(Status.TRELLO_ERROR, "no purge board")
+                client._ok("PUT", f"/1/lists/{list_id}/idBoard", body={"value": purge["id"]})
+                moved += 1
+            except KankanError:
+                try:
+                    client.archive_list(list_id)
+                except KankanError:
+                    pass
+            if pause:
+                time.sleep(pause)
+    finally:
+        if purge is not None:
+            client._ok("DELETE", f"/1/boards/{purge['id']}")
+    return moved
+
+
 def cleanup_board(client: TrelloClient, board_id: str) -> List[str]:
     """Maintenance (``python -m tests.live.cleanup``): every ke-/kt- leftover and any registry block."""
     actions = []
     snap = client.snapshot(board_id)
+    kept_cards = []
     for card in snap.cards.values():
         run_request = re.search(r"^kankan-merge-request-op: kankan-e2e-ke-[0-9]+-[0-9a-f]{6}$", card.desc, re.M)
         if prefix.plain_title(card.name).startswith(CLEANUP_PREFIXES) or run_request:
             client.delete_card(card.id)
             actions.append(f"deleted card {card.name}")
+        else:
+            kept_cards.append(card.list_id)
     for label in snap.labels.values():
         if label.name.startswith("kt-"):
             client.delete_label(label.id)
             actions.append(f"deleted label {label.name}")
-    for lst in snap.lists.values():
-        if lst.name.startswith("kt-") and not lst.closed:
-            client.archive_list(lst.id)
-            actions.append(f"archived list {lst.name}")
+    # A list leaves with its cards, which are deleted with the purge board: a kt- list holding any other card,
+    # open or archived, stays.
+    archived = client._ok("GET", f"/1/boards/{board_id}/cards/closed", {"fields": "idList", "limit": 1000})
+    occupied = set(kept_cards) | {card["idList"] for card in archived}
+    lists = [lst for lst in snap.lists.values() if lst.name.startswith("kt-")]
+    for lst in lists:
+        if lst.id in occupied:
+            actions.append(f"kept list {lst.name}: it holds cards")
+    lists = [lst for lst in lists if lst.id not in occupied]
+    if lists:
+        moved = purge_lists(client, [lst.id for lst in lists], pause=0.1)
+        actions.append(f"removed {moved} of {len(lists)} kt- lists through the purge board")
     if registry_block(snap.desc):
         client.set_board_desc(board_id, strip_registry_block(snap.desc))
         actions.append("removed the registry block")

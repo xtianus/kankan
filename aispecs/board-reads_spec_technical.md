@@ -36,7 +36,7 @@ Implements F§2.1 and F§2.5.
 | 200 without an `actions` list, or with malformed entries | the card, read as one without comments; when the comments alone are needed (`thread`, §6.3), followed by M2 and the refusal recorded once M2 answers, both under the fetch lock the reader holds, as for a 400 | refused (§7) |
 | 404 | `None`, as today | unchanged |
 | 400, the card needed (`card`, `card_thread`, `snapshot`) | retried once without the nested parameters; see the next three rows | |
-| 400, the comments alone needed (`thread`, §6.3) | not retried: the reader reads M2 and, once M2 answers, records the refusal, both under the fetch lock it holds; M2's errors (a 404 for a deleted card) are reported as today and leave the capability unchanged | refused after M2 |
+| 400, the comments alone needed (`thread`, §6.3, and `card_thread` with a usable kept card, §3) | not retried: the reader reads M2 and, once M2 answers, records the refusal, both under the fetch lock it holds; M2's errors (a 404 for a deleted card) are reported as today and leave the capability unchanged | refused after M2 |
 | retry 200 | that card | refused (§7) |
 | retry 404 | `None` | unchanged |
 | retry 400 | the existing rule: `None` for a short link, `trello_error` for a full ID | unchanged |
@@ -74,6 +74,7 @@ Implements F§2.1.
 - Otherwise it sends one nested `read_card`, stores both units (§2.4) and continues as in §2.5 when needed.
 - A deleted card returns `(None, [])` with no comment read, and stores the card unit as today.
 - A short link is read live, as `card` reads one.
+- **The first refusal with one unit kept:** the kept unit, checked against `fresh` and its mark, stands in for the one the refused read did not bring, so the first refusal costs at most one request more than the read of the missing unit. With a usable kept card the nested read is sent as for `thread` (§2.2: no plain retry, M2 under the cards fetch lock, the refusal recorded after M2's thread is stored). Once M2 has answered, the kept card is checked again with every mark it depends on (the board unit's too, when it came from the board view), and checked against the same marks again when the fetch's result is accepted, so a write in between makes the fetch run again. When a write overtook it, a plain C1 reads it and is stored as the card unit through the usual mark and newest-wins checks, so a later card read reuses it. When that M2 answers 404, one plain C1 confirms the deletion and `card_thread` returns `(None, [])`; the capability stays unchanged. With a usable kept thread the plain retry brings the card. Accepted limitation: when another process records the refusal while this reader waits for the cards fetch lock, the M2 is sent under that lock, so a reader that starts after the refusal and takes the threads lock can send the same M2 once more (once per board, as for `thread`).
 - **When the capability of §7 is refused:** a cached usable card with a thread miss costs one M2 read; a cached usable thread with a card miss costs one plain C1; a miss on both costs C1, then M2 for an existing card.
 - `card` and `thread` both fetch through the nested `read_card` while the capability allows it, so each fills the other's unit. `thread` reads M2 directly only when the capability is refused.
 - These callers switch from reading a card and then its comments to `card_thread`:
@@ -162,7 +163,7 @@ kankan deletes or edits only its own comments (`alerts`, `boardsettings`). The l
 - **Otherwise:** it reads the nested `read_card` (§2), which stores both units, and filters its comments by `date > after`.
 - **A full nested page** whose oldest date is after `after`: it continues with M2 `since=after` and `before=<oldest nested date + 1 ms>` (paged as §4), so M2 never repeats the nested page, and merges the pages, deduplicated by ID. The comments dated at the oldest nested date are read again; when they and the comments below the nested page fill an M2 page, M2 pages on as §4 says. That merged suffix answers this call only: it is never stored as the whole thread.
 - **The marks:** the comments returned are checked against the thread unit's mark as §2.4 says.
-- **The completeness point:** `max([after] + dates)`, plus the log's cursor only when the comments came from a read sent at or after the log read's send time. A thread older than the log could miss a reply the log's cursor covers; its point stops at its own newest comment, and the next poll reads again.
+- **The completeness point:** `max([after] + dates)`, plus the log's cursor only when the comments came from a read sent at or after the moment the log read's last answer arrived (`read_done_at` in the log, set by `_refresh_log`; a log without it never advances the point). A thread read before that moment, by this process or another one while the log's request was in flight, could miss a reply the log's cursor covers; its point stops at its own newest comment, and the next poll reads again.
 
 ## 7. Capabilities
 

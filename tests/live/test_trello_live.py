@@ -8,8 +8,9 @@ def test_live_snapshot_move_label_comment(live_board, run_prefix):
     me = client.me()
     assert me["id"]
     first = client.create_list(board["id"], f"{run_prefix} A")
+    created["lists"].append(first.id)
     second = client.create_list(board["id"], f"{run_prefix} B")
-    created["lists"] += [first.id, second.id]
+    created["lists"].append(second.id)
     card = client.create_card(first.id, f"{run_prefix} card")
     created["cards"].append(card.id)
     label = client.create_label(board["id"], f"{run_prefix} label", "green")
@@ -95,8 +96,9 @@ def test_live_qa_capabilities(live_board, run_prefix):
     from kankan.errors import KankanError
     client, board, created = live_board
     lst = client.create_list(board["id"], f"{run_prefix} qa")
+    created["lists"].append(lst.id)
     other = client.create_list(board["id"], f"{run_prefix} qa target")
-    created["lists"] += [lst.id, other.id]
+    created["lists"].append(other.id)
     card = client.create_card(lst.id, f"{run_prefix} qa card")
     created["cards"].append(card.id)
     resident = client.create_card(other.id, f"{run_prefix} resident")

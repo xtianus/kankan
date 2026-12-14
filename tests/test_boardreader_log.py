@@ -322,6 +322,31 @@ def test_outside_the_log_cached_thread_older_than_the_log_stops_at_its_newest(en
     assert seen == [first["id"], reply["id"]]
 
 
+def test_outside_the_log_thread_read_during_the_log_read_stops_at_its_newest(env, small_page, monkeypatch):
+    """Review 3: another process stores the card's thread after the log read started but before its request reached
+    Trello, and a reply then arrives with a newer comment elsewhere. The thread does not cover the log's cursor, so
+    the point stops at its newest comment and the next poll delivers the reply exactly once."""
+    fake, client, reader, card, other = env
+    first = fake.user_comment(card["id"], "first")
+    fake.user_comment(other["id"], "older elsewhere")
+    second = BoardReader(reader.state_dir, client, reader.board_id)
+    original = client.read_board_comments
+    replies = []
+
+    def overlapped(*args, **kwargs):
+        if not replies:
+            second.thread(card["id"], LIVE)  # stored with a send time after the log read's
+            replies.append(fake.user_comment(card["id"], "reply"))
+            fake.user_comment(other["id"], "newest")
+        return original(*args, **kwargs)
+    monkeypatch.setattr(client, "read_board_comments", overlapped)
+    seen, point = [], first["date"]
+    for fresh in (max_age(60), LIVE, LIVE):
+        comments, point = reader.new_comments(card["id"], point, fresh)
+        seen += ids(comments)
+    assert seen == [replies[0]["id"]]
+
+
 def test_outside_the_log_full_nested_page_continues_from_after(env, small_page, monkeypatch):
     fake, client, reader, card, other = env
     monkeypatch.setattr(boardreader, "NESTED_COMMENTS_MAX", 3)

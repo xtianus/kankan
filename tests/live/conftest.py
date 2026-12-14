@@ -17,6 +17,7 @@ import pytest
 from kankan.init import parse_board_url
 from kankan.properties import PropertiesFile
 from kankan.trello import TrelloClient
+from tests.live.e2e_support import purge_lists
 
 MARKER = "kankan-test-board"
 
@@ -113,8 +114,8 @@ def _live_board(board_ref, key, token):
             client.delete_label(label_id)
         except Exception:
             pass
-    for list_id in created["lists"]:
-        try:
-            client.archive_list(list_id)
-        except Exception:
-            pass
+    try:
+        purge_lists(client, created["lists"])
+    except Exception:
+        pass
+
