@@ -41,7 +41,7 @@ ACCEPTANCE = {
         7: (
             "choose_type:review_prefers_another_harness_unless_capped",
             "agentcmds:review_head_moved_refused",
-            "agentcmds:review_changes_header_and_third_report_to_integration",
+            "agentcmds:review_changes_header_and_fourth_report_to_integration",
         ),
         8: (
             "dispatcher_cycle:label_type_no_longer_serving_removed_when_unheld",
@@ -163,7 +163,7 @@ ACCEPTANCE = {
             "transitions:hold_after_integration_goes_to_done_with_revert_hint",
         ),
         34: (
-            "agentcmds:review_changes_header_and_third_report_to_integration",
+            "agentcmds:review_changes_header_and_fourth_report_to_integration",
             "skill_texts:teamreview_outcome_format",
         ),
         35: (
@@ -337,7 +337,7 @@ ACCEPTANCE = {
             "integration_branches:integration_branch_journeys",
         ),
         12: (
-            "agentcmds:review_changes_header_and_third_report_to_integration",
+            "agentcmds:review_changes_header_and_fourth_report_to_integration",
             "skill_texts:teamreview_outcome_format",
         ),
     },
