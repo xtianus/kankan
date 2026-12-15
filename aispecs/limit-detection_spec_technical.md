@@ -1,0 +1,29 @@
+# Usage limits recognized only from the harness's own message — technical specification (not implemented)
+
+Implements [limit-detection F](limit-detection_spec_functional.md). Changes [agents T§5.8](workflowagents_spec_technical.md#58-usage-limits).
+
+## 1. Cause
+
+`adapters.classify` searches each `limit` pattern anywhere in the last `tail_lines` non-blank lines. The Claude Code pattern `(session|weekly|usage|rate)[ -]?limit.{0,30}(reached|exceeded)` matched "its own usage limit was reached" in the agent's prose. `_classify_limit` then found only one `prompt_line` below the match (the composer), fewer than the two that end a stale limit, so the launcher set `limited` (`launcher.track_limit`), and `stalled` was derived from it. The screen was captured on 2026-12-15; the implementation saves it as `tests/fixtures/screens/ready__claude_prose_mentions_limit.txt` (the parametrized fixture test of `tests/test_adapters_v2.py` checks the file name's state, so it is added together with the fix).
+
+## 2. Anchored limit patterns
+
+**Implements F§2.** Each adapter gains `limit_line_prefix`, a regular expression matched at the start of a line; defaults in `adapters_default.json`:
+
+- Claude Code: `^\s*(?:⎿\s*)?(?:[^\s.:;!?]+\s+){0,3}?`
+- Codex: `^\s*(?:■\s*)?(?:[^\s.:;!?]+\s+){0,3}?`
+
+The prefix allows the harness marker and up to three words without sentence punctuation before the limit wording, so lead-ins such as "Claude usage limit reached" and "Your workspace is out of credits" still match. When the adapter is loaded, each `limit` pattern `p` is used as `limit_line_prefix + "(?:" + p + ")"`; `_FLAGS` already include `re.M`, so `^` anchors at each line and `classify`, `_classify_limit` and `_first` need no other change (the stale rule and `limit_reset` in the 8-line window stay). Checked with `classify` on 2026-12-15: every `limit__*` fixture stays `limit`, and the captured screen becomes `ready`. A user override of `limit` in the adapter override file keeps working, since the prefix wraps it; an override may also set `limit_line_prefix` (empty string meaning start of line with leading whitespace only, `^\s*`).
+
+`kankan adapter check` reports the matched pattern as today.
+
+## 3. Recovery of a false limit
+
+**Implements F§2 (last item).** No extra code: after the update, the next `classify` of the unchanged screen returns `ready`, and `track_limit` restores `prev_state` (or `working`, which the idle path then corrects as for any ready screen), clears the `Resume` label if one was set, and the dispatcher's harness check no longer sees a `limited` instance. The plan verifies this path for an instance with no card (`prev_state` `idle`).
+
+## 4. Tests
+
+- `tests/test_adapters_v2.py` (or the screen-fixture test that walks `tests/fixtures/screens/`): the new fixture classifies as `ready` for Claude Code; all `limit__*` fixtures stay `limit` with unchanged `resume_at`.
+- Unit cases of the line rule: `⎿  You've hit your session limit` and `■ You’ve hit your usage limit` match; `  Team review: … its own usage limit was reached` and `● Codex said its usage limit was reached` do not.
+- `tests/test_limits.py`: an idle launcher in `limited` from the old rule returns to `idle` on the fixture screen.
+- [agents T§5.8](workflowagents_spec_technical.md#58-usage-limits) and `docs/adapter-notes.md` are updated with the line rule on implementation; `kankan/VERSION` is raised.

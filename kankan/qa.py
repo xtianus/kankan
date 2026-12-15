@@ -1,8 +1,7 @@
-"""Question cards in implementation instances (workflow technical §11), the version 0.2 copy of ``kankan.qa``: the
+"""Question cards in implementation instances (workflow technical §11): the
 conversation of a question card (its directory ``<gcd>/kankan/conversations/<conversation>/`` with ``turn.json``,
-``pending.json`` and ``lock``), the checkout, the inputs and what is new, and the turns. Changed from ``kankan.qa``:
-conversations run in implementation instances on the card record's ``conversation``; the Q&A record, the claim and the
-Q&A pool are gone.
+``pending.json`` and ``lock``), the checkout, the inputs and what is new, and the turns.
+Conversations run in implementation instances on the card record's ``conversation``.
 
 Lock order (workflow T§3.4): the conversation lock (``lock``) before the project lock, before the instance-state
 lock. A deletion of a conversation directory only tries the conversation lock (``discard_conversation``), so it may

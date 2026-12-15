@@ -93,8 +93,7 @@ def pids_with_cwd_under(path: str) -> List[int]:
 
 
 def _signal_all(pids: Iterable[int], sig: int) -> None:
-    """Send ``sig``; a ``SIGTERM`` is followed by ``SIGCONT``, so a process stopped by the login pause receives it
-    (agentlogin T§13)."""
+    """Send ``sig``; a ``SIGTERM`` is followed by ``SIGCONT``, so a stopped process receives it."""
     for pid in pids:
         try:
             os.kill(pid, sig)
@@ -116,13 +115,23 @@ def _reap(pids: Iterable[int]) -> List[int]:
     return reaped
 
 
+_SUBREAPER = False  # set by ``set_child_subreaper``: only then does ``reap_adopted`` collect anything
+
+
 def set_child_subreaper() -> None:
+    global _SUBREAPER
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
         raise OSError(ctypes.get_errno(), 'prctl(PR_SET_CHILD_SUBREAPER) failed')
+    _SUBREAPER = True
 
 
 def reap_adopted(own: Set[int]) -> List[int]:
+    """Reap the exited children of a child subreaper that are not in ``own``: the orphans it adopted. A process that is
+    no subreaper has no adopted children, only its own, whose exit status their ``Popen`` must read: nothing is reaped
+    (an in-process launcher in a test, beside a model check running in another thread)."""
+    if not _SUBREAPER:
+        return []
     try:
         # Peek only (WNOWAIT collects nothing): without any exited child there is nothing to scan /proc for.
         if os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:

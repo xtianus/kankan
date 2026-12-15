@@ -1,6 +1,6 @@
 # kankan board reads: fewer requests, more cached data — technical specification
 
-Implements [board-reads F](board-reads_spec_functional.md). Changes [operations T§6](v0.2/workflowops_spec_technical.md#6-board-reader) (board view, comments, members) and the Trello rows B3, B6, C1, M2 and M7 of [kanban_requirements](kanban_requirements.md). The cache units, send times, write marks, newest-wins storage, fetch locks and `REFETCH_LIMIT` of operations T§6 are kept unless this file says otherwise. Modules: `kankan/trello.py` (requests), `kankan/boardreader.py` (units), and the callers named below.
+Implements [board-reads F](board-reads_spec_functional.md). Changes [operations T§6](workflowops_spec_technical.md#6-board-reader) (board view, comments, members) and the Trello rows B3, B6, C1, M2 and M7 of [kanban_requirements](kanban_requirements.md). The cache units, send times, write marks, newest-wins storage, fetch locks and `REFETCH_LIMIT` of operations T§6 are kept unless this file says otherwise. Modules: `kankan/trello.py` (requests), `kankan/boardreader.py` (units), and the callers named below.
 
 ## 1. Rule for every cached read
 

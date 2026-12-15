@@ -1,5 +1,5 @@
-"""Agent sections in a card's description (workflow technical §18). Copied from ``kankan/cardsections.py``; changed:
-the heading line of §18.1 (``agent`` followed by a colon, a space, a tab or the end) and phase-aware targets.
+"""Agent sections in a card's description (workflow technical §18): the heading line of §18.1 (``agent`` followed by a
+colon, a space, a tab or the end) and phase-aware targets.
 
 Targets are the notes synonyms, ``all``, a phase, a harness, a phase followed by a harness, and a type target: the
 harness and family, then optionally the version, the variant and the effort, matching every offered type whose given

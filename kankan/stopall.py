@@ -1,5 +1,4 @@
-"""``kankan stop`` and ``kankan start`` of version 0.2 (agents technical §7.3, §7.4), adapted from
-``kankan/stopall.py``: stop every instance of the clone and its dispatcher, immediately or gracefully, disable
+"""``kankan stop`` and ``kankan start`` (agents technical §7.3, §7.4): stop every instance of the clone and its dispatcher, immediately or gracefully, disable
 autostart, and record what ``kankan start`` restores.
 
 ``stop`` is exempt from the board-version refusal: in a clone still configured by version 1 it stops the version-1

@@ -1,6 +1,5 @@
-"""Logged-out harnesses and the `Login` card (agents functional §8, technical §8), the version 0.2 copy of
-``kankan.login``: a logged-out harness stops only its own agents; there is no project pause any more (version 1's
-``wait_while_paused`` is gone).
+"""Logged-out harnesses and the `Login` card (agents functional §8, technical §8): a logged-out harness stops
+only its own agents; the project is never paused.
 
 ``<gcd>/kankan/agent-login.json``, changed only under ``agent-login.lock`` (a leaf lock) through ``change``:
 

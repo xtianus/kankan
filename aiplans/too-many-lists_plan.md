@@ -26,7 +26,7 @@ If a test shows that a command catches the error and turns it into something els
 
 ## 4. Specifications, documentation, version
 
-- `aispecs/v0.2/workflowops_spec_functional.md` §8: the row of F§4; `aispecs/v0.2/workflowops_spec_technical.md` §8: the matching mechanism row (client `_request`/`create_list`, `NEEDS_ACTION`).
+- `aispecs/workflowops_spec_functional.md` §8: the row of F§4; `aispecs/workflowops_spec_technical.md` §8: the matching mechanism row (client `_request`/`create_list`, `NEEDS_ACTION`).
 - `aispecs/kanban_requirements.md` L1: the 403 `BOARD_TOO_MANY_LISTS` behaviour kankan relies on (T§5).
 - `docs/user-manual.md` §7: one bullet on `Too many lists in board` and how to free room.
 - `aiknowledge/live-tests.md` and `aiknowledge/trello.md`: the answer is reported as a board without room, not as refused credentials.
@@ -51,8 +51,8 @@ If a test shows that a command catches the error and turns it into something els
 - `tests/test_destroy_board.py`
 - `aispecs/too-many-lists_spec_functional.md`
 - `aispecs/too-many-lists_spec_technical.md`
-- `aispecs/v0.2/workflowops_spec_functional.md`
-- `aispecs/v0.2/workflowops_spec_technical.md`
+- `aispecs/workflowops_spec_functional.md`
+- `aispecs/workflowops_spec_technical.md`
 - `aispecs/kanban_requirements.md`
 - `docs/user-manual.md`
 - `aiknowledge/live-tests.md`

@@ -337,6 +337,28 @@ def test_old_limit_outside_tail_ignored():
     assert classify(claude, screen, 100).state == "limit"
 
 
+def test_tail_counts_non_blank_lines_only():
+    screen = "a\n\n\nb\n" + "\n" * 40 + "c\n   \nd\n\n\n"
+    assert tail(screen, 3) == "b\nc\nd"
+    assert tail(screen, 30) == "a\nb\nc\nd"
+    assert tail("\n\n", 30) == ""
+
+
+def test_codex_limit_above_padded_composer():
+    """Codex pins its composer to the bottom of the pane: a fresh conversation's limit message stays at the top, with
+    blank rows down to the composer (captured from a 48-row pane, 2026-12-13); blank rows are never counted."""
+    codex = load_adapter(None, "codex")
+    screen = (SCREENS / "limit__codex_limit_padded_composer.txt").read_text()
+    rome = ZoneInfo("Europe/Rome")
+    now = datetime(2026, 12, 13, 17, 32, tzinfo=rome)
+    result = classify(codex, screen, 30, now, rome)
+    assert result.state == "limit"
+    assert result.resume_at == datetime(2026, 12, 13, 19, 4, tzinfo=rome)
+    # resumed: a submitted prompt and the composer below the message make it stale, padding or not
+    resumed = screen.replace("again at 7:04 PM.\n", "again at 7:04 PM.\n\n› resume\n\n", 1)
+    assert classify(codex, resumed, 30, now, rome).state == "ready"
+
+
 def test_resume_past_time_rolls_to_tomorrow():
     result = parse_resume("resets 1pm", NOW, timezone.utc)
     assert result == datetime(2026, 11, 9, 13, 0, tzinfo=timezone.utc)

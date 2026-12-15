@@ -1,5 +1,4 @@
-"""Construction of the phase setting cards (agents technical §3.1, §3.4, §3.6), the version 0.2 copy of
-``kankan.settings_setup``: cards created with their seeds, checklists kept in step with the configuration and the
+"""Construction of the phase setting cards (agents technical §3.1, §3.4, §3.6): cards created with their seeds, checklists kept in step with the configuration and the
 adapters' catalogs, withdrawn ticks replaced, and the seeds of ``kankan up`` ticked.
 
 The construction runs under ``settings-construction.lock`` with short project-lock holds, and marks each card it

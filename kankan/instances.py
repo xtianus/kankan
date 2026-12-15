@@ -1,5 +1,5 @@
 """Agent instances: names, leases, liveness, recovery of a dead predecessor, process data, the worktree and the agent's
-environment (agents technical §4.1, §4.2, §4.4, §4.5). Copied from ``kankan/seats.py``.
+environment (agents technical §4.1, §4.2, §4.4, §4.5).
 
 An instance is named ``<phase>-<harness>-<n>``. Its ref ``refs/agent-instances/<instance>`` exists for as long as the
 instance does: the dispatcher creates it with ``session: null`` (``new_blob``, ``create``) and removes it with the

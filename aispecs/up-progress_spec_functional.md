@@ -4,7 +4,7 @@ While `kankan up` works, it says what it is doing, so the user can tell that it 
 
 ## 1. Problem
 
-`kankan up` ([agents §7.1](v0.2/workflowagents_spec_functional.md#71-kankan-up)) checks the harnesses, saves the agent configuration, creates or updates the phase setting cards on the board, starts the dispatcher and waits for its next cycle and for the agents it starts. This can take several minutes. Until now it prints a line only when it creates or changes a setting card and when it waits for agents, and its report at the end. The user who sees nothing for a minute cannot tell whether `up` is working or hung.
+`kankan up` ([agents §7.1](workflowagents_spec_functional.md#71-kankan-up)) checks the harnesses, saves the agent configuration, creates or updates the phase setting cards on the board, starts the dispatcher and waits for its next cycle and for the agents it starts. This can take several minutes. Until now it prints a line only when it creates or changes a setting card and when it waits for agents, and its report at the end. The user who sees nothing for a minute cannot tell whether `up` is working or hung.
 
 ## 2. The messages
 
@@ -16,8 +16,8 @@ While `kankan up` works, it says what it is doing, so the user can tell that it 
 4. Before saving: "saving the agent configuration"
 5. Before `up` reads and updates the phase setting cards and the `Team Review Agents` card on the board: "updating the setting cards on the board..." This line covers the whole board step, including the reads and updates that follow the cards' lines below.
 6. For each setting card `up` creates, before creating it: "creating card Implementation Agents in the kankan list..." (with the card's title). The line `up` already prints once the card is made stays after it, for example "Implementation Agents: created with claude-opus55-medium, codex-gpt61sol-high".
-7. For each harness `up` adds to an existing card (a harness newly assigned to the phase, [agents §4.4](v0.2/workflowagents_spec_functional.md#44-seeds-and-kankan-up)), before adding its checklist: "adding checklist codex to Implementation Agents...".
-8. For each item `up` ticks on an existing card because the user named another type for a harness ([agents §4.4](v0.2/workflowagents_spec_functional.md#44-seeds-and-kankan-up)), before ticking it: "ticking codex-gpt61sol-high on Implementation Agents...". The line is shown exactly when the line `up` already prints afterwards ("Implementation Agents: ticked codex-gpt61sol-high") is, and that line stays. When the user clears the teammates of team review, the line for each harness whose tick is removed is "unticking codex on Team Review Agents...".
+7. For each harness `up` adds to an existing card (a harness newly assigned to the phase, [agents §4.4](workflowagents_spec_functional.md#44-seeds-and-kankan-up)), before adding its checklist: "adding checklist codex to Implementation Agents...".
+8. For each item `up` ticks on an existing card because the user named another type for a harness ([agents §4.4](workflowagents_spec_functional.md#44-seeds-and-kankan-up)), before ticking it: "ticking codex-gpt61sol-high on Implementation Agents...". The line is shown exactly when the line `up` already prints afterwards ("Implementation Agents: ticked codex-gpt61sol-high") is, and that line stays. When the user clears the teammates of team review, the line for each harness whose tick is removed is "unticking codex on Team Review Agents...".
 9. Before starting the dispatcher: "starting the dispatcher..."; when one is already running: "dispatcher already running".
 10. Before waiting for the dispatcher's next cycle: "waiting for the dispatcher's next cycle (up to 110 s)...", with the longest time `up` waits for it: the board polling interval plus 90 seconds (110 seconds with the default board polling interval of 20 seconds).
 11. When the cycle started agents, the line `up` already prints: "Waiting for the agents of impl-claude-1, review-codex-1 to start..."
@@ -32,12 +32,12 @@ When a step fails, its line is the last progress line: no later step is announce
 
 - The progress lines go to the error output, as the setting card lines and the "Waiting for the agents" line already do. The report printed at the end and the output asked as JSON stay as they are, so scripts that read them see no change; the report's own line "dispatcher started" or "dispatcher already running" stays, even when the same words were shown as progress.
 - `kankan start`, when it restores what `kankan stop` stopped, runs `up` and shows the same lines from "kankan up: checking the agent configuration..." on; what `start` does before and after `up` (such as enabling autostart again) prints nothing new.
-- When autostart runs `up` at boot, the lines go to the service's log, where the user reads them with the system's journal. The alert posted when `up` fails at boot (A6, [agents §10](v0.2/workflowagents_spec_functional.md#10-alerts)) keeps its text.
+- When autostart runs `up` at boot, the lines go to the service's log, where the user reads them with the system's journal. The alert posted when `up` fails at boot (A6, [agents §10](workflowagents_spec_functional.md#10-alerts)) keeps its text.
 - `kankan doctor`, which also creates missing setting cards, does not print the new lines: its output stays as it is.
 
 ## 4. Changes to the current specification
 
-- [agents F§7.1](v0.2/workflowagents_spec_functional.md#71-kankan-up) gains a bullet: while it works, `up` prints a line before each step and, while it waits for the dispatcher or for agents, a line every 15 seconds ([§2](#2-the-messages), [§3](#3-where-the-messages-appear)).
+- [agents F§7.1](workflowagents_spec_functional.md#71-kankan-up) gains a bullet: while it works, `up` prints a line before each step and, while it waits for the dispatcher or for agents, a line every 15 seconds ([§2](#2-the-messages), [§3](#3-where-the-messages-appear)).
 
 ## 5. Acceptance tests
 

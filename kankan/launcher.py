@@ -1,4 +1,4 @@
-"""The launcher of one agent instance (agents technical §5), the version 0.2 copy of ``kankan.launcher``.
+"""The launcher of one agent instance (agents technical §5).
 
 ``kankan launcher --instance <instance>`` runs under the instance's supervisor in its tmux pane: it occupies the
 instance's lease, renames the session, starts the agent with the instance type's model and effort, and then runs one
@@ -9,8 +9,8 @@ launcher state. An idle instance activates the assignment the dispatcher reserve
 harness prompts and inactivity; a ``waitinguser`` one forwards the card's new comments and approval ticks
 (``forward``).
 
-Removed from version 1: seats, the Q&A pool, model checks and pair restarts, the project-wide login pause, the
-launcher's own claims (``workflow.tick``) and its idle self-exit (the dispatcher manages idle instances)."""
+The launcher claims no card itself and never exits when idle: the dispatcher assigns cards and manages idle
+instances."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ from kankan.refstore import card_ref
 from kankan.tmux import Tmux
 from kankan.trello import Card
 from kankan import (activation, alerts, boardsettings, cards, dirtyworktree, dispatcher, instances, labels, login,
-                       messages, prefix, promptcache, screenwatch, teamreview, tmux_names)
+                       messages, modelcheck, prefix, promptcache, screenwatch, teamreview, tmux_names)
 from kankan.adapters import Adapter, Classification, classify, clean, expiring, harness_excerpt, \
     load_adapter, parse_resume, start_command, tail
 from kankan.instancestate import (DeliveryState, InstanceState, StatusLast, Store, count_start_failure, load_state,
@@ -106,6 +106,7 @@ class Launcher:
         self.lease: Optional[instances.Lease] = None
         self.store = Store(project.paths, instance)
         self.agent: Optional[subprocess.Popen[bytes]] = None
+        self.coordinator: Optional[login.Coordinator] = None
         self.pane: Optional[str] = os.environ.get("TMUX_PANE")
         self.session: Optional[str] = None
         self.state = "starting"
@@ -690,6 +691,21 @@ class Launcher:
         finally:
             self.shutdown()
 
+    def own_children(self) -> Set[int]:
+        """The children this process polls across steps, which ``procutil.reap_adopted`` must leave to their ``Popen``
+        (agents T§4.2): the agent, its login check, the login coordinator's checks and the retired model checks. The
+        launcher is a child subreaper, so every orphan of the agent's tree (a daemonized test tmux
+        server, a background shell) becomes its child, and a zombie it never reaps counts against the user's task
+        limit. Every other child of the launcher is waited for within the step that starts it, and the launcher's only
+        other thread (the status reader) starts no process: a thread added later that starts one must register it
+        here, or the scan could take its exit status."""
+        own = {self.agent.pid} if self.agent is not None else set()
+        if self.login_check is not None and self.login_check.process is not None:
+            own.add(self.login_check.process.pid)
+        if self.coordinator is not None:
+            own |= self.coordinator.children()
+        return own | modelcheck.poll_retired()
+
     def shutdown(self) -> None:
         if self.status_channel is not None:
             try:
@@ -705,6 +721,7 @@ class Launcher:
                                                   keep=self.adapter.restart_keep, own=set())
         if self.agent is not None:
             self.agent.poll()
+        procutil.reap_adopted(self.own_children())
         sid = os.getsid(0)
         if sid == instances.pane_sid():
             survivors += procutil.terminate_session(sid, {os.getpid(), os.getppid()}, grace=instances.KILL_GRACE)
@@ -729,6 +746,7 @@ class Launcher:
         self.screen_stale = False
         if self.lease_revoked():
             return True
+        procutil.reap_adopted(self.own_children())
         cls = self.screen() if self.agent is not None or self.state != "starting" else Classification("unknown")
         if not self.board_ready(cls):
             return False
@@ -878,7 +896,7 @@ class Launcher:
             except KankanError as err:
                 self.log("settings_fallback_failed", status=err.status.value, error=err.message)
         if self.pane is not None and isinstance(self.tmux, Tmux):  # the coordinator drives real tmux sessions
-            login.coordinate(self.project, is_dispatcher=False, tmux=self.tmux)
+            self.coordinator = login.coordinate(self.project, is_dispatcher=False, tmux=self.tmux)
 
     # ------------------------------------------------------------------ logged-out harness (agents T§8)
     def login_step(self, cls: Classification) -> Classification:

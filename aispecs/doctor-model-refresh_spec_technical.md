@@ -1,6 +1,6 @@
 # Doctor model catalog refresh
 
-This extends [operations T§4](v0.2/workflowops_spec_technical.md#4-kankan-doctor), [agents T§2.2](v0.2/workflowagents_spec_technical.md#22-keys), [agents T§2.3](v0.2/workflowagents_spec_technical.md#23-types) and [agents T§3.1](v0.2/workflowagents_spec_technical.md#31-cards). It implements the [functional specification](doctor-model-refresh_spec_functional.md), cited below as F§n.
+This extends [operations T§4](workflowops_spec_technical.md#4-kankan-doctor), [agents T§2.2](workflowagents_spec_technical.md#22-keys), [agents T§2.3](workflowagents_spec_technical.md#23-types) and [agents T§3.1](workflowagents_spec_technical.md#31-cards). It implements the [functional specification](doctor-model-refresh_spec_functional.md), cited below as F§n.
 
 ## 1. Doctor integration (F§1, F§2, F§3)
 
@@ -8,7 +8,7 @@ In `doctor.online_checks`, when `fix` is true, call `_refresh_model_catalogs(pro
 
 `_refresh_model_catalogs` iterates `adapter_types(project.main_checkout)` and calls `model_catalog.refresh_for_doctor(project.main_checkout, harness)` for each. Every harness with an adapter is refreshed, so harnesses offered only on Team Review Agents are covered. A `None` result adds no check. Otherwise it adds one check named `catalog:<harness>`: `OK` with `DOCTOR_CATALOG_REFRESHED` for source `command`, `WARN` with `DOCTOR_CATALOG_FALLBACK` for any other source. A `KankanError` or `ValueError` from loading the adapter, or an `OSError` from the cache writer, gives a `WARN` check for that harness with `DOCTOR_CATALOG_ERROR` and the loop continues. An invalid adapter is already reported as `MANUAL` by the machine checks (`adapter:<harness>`). `WARN` does not affect the exit status, which only `MANUAL` checks change.
 
-`load_adapter` reads the override files and the cache on every call, and the setting card code gets its adapters through `boardsettings.adapters_for`, which calls it each time, so `_setting_cards` sees the refreshed cache. The existing withdrawal and retick rules of [agents T§3.1](v0.2/workflowagents_spec_technical.md#31-cards) then apply unchanged.
+`load_adapter` reads the override files and the cache on every call, and the setting card code gets its adapters through `boardsettings.adapters_for`, which calls it each time, so `_setting_cards` sees the refreshed cache. The existing withdrawal and retick rules of [agents T§3.1](workflowagents_spec_technical.md#31-cards) then apply unchanged.
 
 Add `models_override_source(main_checkout: Path | None, harness: str) -> Path | None` in `adapters.py`. It walks the same layers as `_models_overridden` (`sources(main_checkout)` in order) and returns the file of the last layer that sets a list, or `None` when the effective entry is not explicit (no layer sets `models`, or a later layer sets `"models": null` or deletes the harness). `models_overridden` becomes `models_override_source(...) is not None`.
 
@@ -50,7 +50,7 @@ Add `parse_claude_catalog(stdout: str) -> dict[str, ModelDefinition]`. It reads 
 
 - the ID: `resolvedModel` when present, else `value`. It must fully match `claude-(?P<family>[a-z]+)-(?P<major>\d+)(?:-(?P<minor>\d{1,2}))?(?:-(?P<date>\d{8}))?`; other IDs (such as bare aliases) are skipped. The minor part has at most two digits, so a date is never read as a minor version.
 - the model: family, version `major[.minor]`, empty variant and the derived display name. The launch slug is the ID.
-- the efforts: `supportedEffortLevels`, lowercased, deduplicated and reversed from Claude Code's low-to-high order. An entry with `supportsEffort: false`, or with missing or empty levels, takes the `efforts` of the same ID in the shipped Claude list (`_shipped_models('claude')`), else `CLAUDE_DEFAULT_EFFORTS = ['max', 'xhigh', 'high', 'medium', 'low']`. An entry with levels that are present but invalid (not strings, blank, or not lowercase letters once lowercased) is skipped. A rejected effort shows up through the existing model checks of [agents T§3.6](v0.2/workflowagents_spec_technical.md#36-model-checks).
+- the efforts: `supportedEffortLevels`, lowercased, deduplicated and reversed from Claude Code's low-to-high order. An entry with `supportsEffort: false`, or with missing or empty levels, takes the `efforts` of the same ID in the shipped Claude list (`_shipped_models('claude')`), else `CLAUDE_DEFAULT_EFFORTS = ['max', 'xhigh', 'high', 'medium', 'low']`. An entry with levels that are present but invalid (not strings, blank, or not lowercase letters once lowercased) is skipped. A rejected effort shows up through the existing model checks of [agents T§3.6](workflowagents_spec_technical.md#36-model-checks).
 
 When several entries give the same family and version, one is kept: an undated ID over a dated one, else the latest date; for the same ID, an entry whose `value` is the ID itself over an alias, and a named alias over `default`. The result keeps the order of each version's first usable entry. An empty result raises `ValueError`. The result passes through `normalize_models`, which rejects duplicate compact names.
 

@@ -1,5 +1,4 @@
-"""The administration commands of version 0.2 (operations technical §5.2; agents technical §7.5), adapted from
-``kankan/diag.py``: ``kankan instance recover``, ``kankan release --force``, ``kankan claims`` and
+"""The administration commands (operations technical §5.2; agents technical §7.5): ``kankan instance recover``, ``kankan release --force``, ``kankan claims`` and
 ``kankan purge-remote``. Each runs its ref changes under the project lock and is recorded in the audit log; kills
 and Trello calls happen outside the lock."""
 

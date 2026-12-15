@@ -31,7 +31,7 @@ In `kankan/doctor.py`:
 - `.venv/bin/mypy` exits 0.
 - `.venv/bin/python -m pytest -q tests/test_doctor.py` passes.
 - Check by hand: `kankan doctor --no-fix --offline` shows the `kankan-path` row with the path alone on a machine whose `.profile` prints a banner.
-- Drop "(not implemented)" from the title of `aispecs/doctor-profile_spec_technical.md`. Do not edit `aispecs/v0.2/` (consolidation only on request).
+- Drop "(not implemented)" from the title of `aispecs/doctor-profile_spec_technical.md`. Do not edit `aispecs/` (consolidation only on request).
 
 ## Affected files
 

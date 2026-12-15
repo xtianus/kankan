@@ -2,7 +2,7 @@
 
 **Status:** proposal, not planned. It is not to be implemented until a real need for it is found ([functional §1](harnessapproval_spec_functional.md#1-scope)), and not before the unknowns of [§1](#1-evidence-and-unknowns) are settled.
 **Date:** 2026-12-06
-**Base:** the v0.2 phase workflow, [`workflowagents_spec_technical.md`](../v0.2/workflowagents_spec_technical.md) in particular.
+**Base:** the v0.2 phase workflow, [`workflowagents_spec_technical.md`](../workflowagents_spec_technical.md) in particular.
 **Companion:** [`harnessapproval_spec_functional.md`](harnessapproval_spec_functional.md) — the behaviour this file implements; read it first.
 **Related documents:** [`kanban_requirements.md`](../kanban_requirements.md) (unchanged, [§8](#8-trello-usage)).
 
@@ -28,7 +28,7 @@ Transcripts (`~/.claude/projects/…/*.jsonl`) also hold the exact tool input an
 
 ## 2. Installing the hook
 
-The adapter gets an optional `approval_hook` entry: the settings fragment that registers kankan's hook, merged into the `--settings` JSON the adapter already passes at start (as for the probe's `autoMemoryEnabled` and the Q&A launcher's `statusLine`). The hook command is `kankan approval-request --instance <name>`, an internal command ([technical §16.3](../spec_technical.md#163-internal-commands)). It is installed only when `approvers` is not empty; changing `approvers` from empty to not empty, or back, takes effect when each instance next starts.
+The adapter gets an optional `approval_hook` entry: the settings fragment that registers kankan's hook, merged into the `--settings` JSON the adapter already passes at start (as for the probe's `autoMemoryEnabled` and the Q&A launcher's `statusLine`). The hook command is `kankan approval-request --instance <name>`, an internal command ([technical §16.3](https://github.com/xtianus/kankan/blob/fe91c0aaec239996f7a49a49daecb589f7180e29/aispecs/spec_technical.md#163-internal-commands)). It is installed only when `approvers` is not empty; changing `approvers` from empty to not empty, or back, takes effect when each instance next starts.
 
 ## 3. The request
 
@@ -46,7 +46,7 @@ Comments arriving on the card while a request waits go through the reader as usu
 
 Other comments are not delivered while a request waits; they are delivered after the decision, as today.
 
-When the instance loses the card (stop, `HOLD`, move, archive), the launcher writes `deny` before releasing it. When the screen shows the harness prompt itself (the user answered in the session, or the hook did not fire), the classification of [workflowagents §9](../v0.2/workflowagents_spec_functional.md#9-harness-prompts) applies unchanged.
+When the instance loses the card (stop, `HOLD`, move, archive), the launcher writes `deny` before releasing it. When the screen shows the harness prompt itself (the user answered in the session, or the hook did not fire), the classification of [workflowagents §9](../workflowagents_spec_functional.md#9-harness-prompts) applies unchanged.
 
 ## 5. What it would affect
 
