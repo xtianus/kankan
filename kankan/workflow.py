@@ -1,5 +1,5 @@
 """Eligibility of the cards of the phase lists (workflow technical §5.4), and the facts the dispatcher gathers once per
-cycle to decide it: the ``Context``. Changed from ``workflow.choose``: the dispatcher alone chooses (agents T§6).
+cycle to decide it: the ``Context``. The dispatcher alone chooses (agents T§6).
 
 ``eligibility`` is a pure decision over the ``Context``: the rules in the order of §5.4, each with the reason name of
 ``kankan status``. The type rules (§5.4 rule 11) are the dispatcher's (``dispatcher.choose_type``), which evaluates

@@ -1,6 +1,6 @@
 # Waiting Cache Prefix Fix Implementation Plan
 
-Implement the [technical specification](../aispecs/waiting-cache-prefix_spec_technical.md). The card’s behavior is already covered by the [v0.2 title-prefix specification](../aispecs/v0.2/workflow_spec_functional.md#46-card-title-prefix).
+Implement the [technical specification](../aispecs/waiting-cache-prefix_spec_technical.md). The card’s behavior is already covered by the [v0.2 title-prefix specification](../aispecs/workflow_spec_functional.md#46-card-title-prefix).
 
 Plan check against `kankan-agents` at `d9fae9a`: the integration branch gained `kankan up` progress and short syntax (`agents_up.py`, `cli.py`, `settings_setup.py`, `messages.py`). It does not change `kankan/launcher.py`, the tests below, `aiknowledge/architecture.md` or the prompt-cache sections, so the steps stand. Its `kankan/VERSION` is `0.2.13`: synchronize with the integration branch before implementing, and increment from that value.
 

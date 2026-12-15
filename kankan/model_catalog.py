@@ -1,8 +1,6 @@
-"""Agent types and the ordered, versioned CLI model catalogs (agents technical §2.3, §3.1, §3.6): the version 0.2 copy of
-``kankan.model_catalog`` until the swap. Preparation is explicit and outside project locks; the catalog cache lives in the
-versioned directory ``~/.cache/kankan/v2/``, which isolates this version from older or newer installations sharing the
-machine. v1's polled refresh (``PendingCatalog``, which reads the model check cache) comes with the version 0.2 model
-checks."""
+"""Agent types and the ordered, versioned CLI model catalogs (agents technical §2.3, §3.1, §3.6). Preparation is
+explicit and outside project locks; the catalog cache lives in the versioned directory ``~/.cache/kankan/v2/``, which
+isolates this version from older or newer installations sharing the machine."""
 from __future__ import annotations
 
 import json

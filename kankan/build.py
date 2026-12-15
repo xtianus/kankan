@@ -47,7 +47,7 @@ def code_id(package: Optional[Path] = None) -> str:
 
 def disk_code_id() -> str:
     """``code_id`` of the package as it is on disk now, outside the cache: what an upgrade or an edit installed since
-    this process loaded its code (stuckseat T§1.1). ``identity()`` keeps describing the running code."""
+    this process loaded its code (agents T§11). ``identity()`` keeps describing the running code."""
     return _hash(PACKAGE)
 
 

@@ -1,5 +1,5 @@
 """An instance's launcher running a different kankan than the installed one, reported on the instance's card (agents
-technical §11), the version 0.2 copy of ``kankan.codecheck``. Two detectors share ``report``: an agent command
+technical §11). Two detectors share ``report``: an agent command
 refused for running different code than its launcher, and a launcher finding that the package on disk changed since
 it started (``step``, every poll interval)."""
 

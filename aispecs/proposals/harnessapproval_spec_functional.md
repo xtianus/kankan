@@ -1,8 +1,8 @@
 # kankan approval of harness prompts from the board — functional specification
 
-**Status:** proposal, not planned. It is not to be implemented until a real need for it is found; until then a harness prompt is handled as in [workflowagents §9](../v0.2/workflowagents_spec_functional.md#9-harness-prompts): the operation is blocked, the user replies with instructions, and only someone in the agent's session can confirm a retry ([§1](#1-scope)).
+**Status:** proposal, not planned. It is not to be implemented until a real need for it is found; until then a harness prompt is handled as in [workflowagents §9](../workflowagents_spec_functional.md#9-harness-prompts): the operation is blocked, the user replies with instructions, and only someone in the agent's session can confirm a retry ([§1](#1-scope)).
 **Date:** 2026-12-06
-**Base:** the v0.2 phase workflow, [`workflowagents_spec_functional.md`](../v0.2/workflowagents_spec_functional.md) §9 in particular; this feature changes it as listed in [§7](#7-changes-to-the-v02-specification).
+**Base:** the v0.2 phase workflow, [`workflowagents_spec_functional.md`](../workflowagents_spec_functional.md) §9 in particular; this feature changes it as listed in [§7](#7-changes-to-the-v02-specification).
 **Companion:** [`harnessapproval_spec_technical.md`](harnessapproval_spec_technical.md) — how kankan would implement this feature, and what must be confirmed first.
 **Related documents:** [`kanban_requirements.md`](../kanban_requirements.md) (no new endpoint, [technical §8](harnessapproval_spec_technical.md#8-trello-usage)).
 
@@ -10,7 +10,7 @@
 
 ## 1. Scope
 
-A harness prompt ([workflowagents §9](../v0.2/workflowagents_spec_functional.md#9-harness-prompts)) is a confirmation the harness shows even in full-access mode, such as Claude Code's "Dangerous rm operation on '\*' … will automatically block this request in 0:27 … Do you want to proceed?". Today the user cannot answer it from the board, for three reasons:
+A harness prompt ([workflowagents §9](../workflowagents_spec_functional.md#9-harness-prompts)) is a confirmation the harness shows even in full-access mode, such as Claude Code's "Dangerous rm operation on '\*' … will automatically block this request in 0:27 … Do you want to proceed?". Today the user cannot answer it from the board, for three reasons:
 
 - **Time.** The countdown runs out, and the operation is blocked, before the board could show anything.
 - **Context.** The prompt does not show what would be affected: the example names only `*`, not the folder or the files.
@@ -18,17 +18,17 @@ A harness prompt ([workflowagents §9](../v0.2/workflowagents_spec_functional.md
 
 This feature lets named users **approve or deny an operation from the board**, with the context they would otherwise get only by attaching to the agent's session: the exact command, the folder it starts in, and what it would affect. The request waits for the answer instead of being blocked by the countdown.
 
-**When this is worth implementing.** When harness prompts stop agents often enough that attaching to the session is a burden, for example when the user is away from the machine for long periods and agents keep stopping on the same kind of operation. As long as harness prompts are rare, the instructions of [workflowagents §9](../v0.2/workflowagents_spec_functional.md#9-harness-prompts) ("use another command", "skip that step") cover them.
+**When this is worth implementing.** When harness prompts stop agents often enough that attaching to the session is a burden, for example when the user is away from the machine for long periods and agents keep stopping on the same kind of operation. As long as harness prompts are rare, the instructions of [workflowagents §9](../workflowagents_spec_functional.md#9-harness-prompts) ("use another command", "skip that step") cover them.
 
-**Harnesses.** Only a harness that lets kankan take part in its approval decision, with the request's exact details, gets this feature ([technical §1](harnessapproval_spec_technical.md#1-evidence-and-unknowns)). For any other harness, and when the feature is off, harness prompts are handled exactly as in [workflowagents §9](../v0.2/workflowagents_spec_functional.md#9-harness-prompts).
+**Harnesses.** Only a harness that lets kankan take part in its approval decision, with the request's exact details, gets this feature ([technical §1](harnessapproval_spec_technical.md#1-evidence-and-unknowns)). For any other harness, and when the feature is off, harness prompts are handled exactly as in [workflowagents §9](../workflowagents_spec_functional.md#9-harness-prompts).
 
 ## 2. Approvers
 
-The project configuration ([ops §2.4](../v0.2/workflowops_spec_functional.md#24-project-configuration)) gets the list `approvers`: the Trello usernames of the board members whose approval counts. It lives in the configuration, not on the board, because it grants the power to run commands. An empty list, the default, turns the feature off.
+The project configuration ([ops §2.4](../workflowops_spec_functional.md#24-project-configuration)) gets the list `approvers`: the Trello usernames of the board members whose approval counts. It lives in the configuration, not on the board, because it grants the power to run commands. An empty list, the default, turns the feature off.
 
 ## 3. The approval request
 
-When the harness would show a harness prompt, kankan holds the operation instead and posts on the card a comment **`Approval needed`**, adding the `Answer needed` label (none on a question card) and notifying the approvers ([workflow §14.1](../v0.2/workflow_spec_functional.md#141-kankans-account-and-notifications)). The comment shows:
+When the harness would show a harness prompt, kankan holds the operation instead and posts on the card a comment **`Approval needed`**, adding the `Answer needed` label (none on a question card) and notifying the approvers ([workflow §14.1](../workflow_spec_functional.md#141-kankans-account-and-notifications)). The comment shows:
 
 - a short request code, for example `A7K2`;
 - the harness's own reason, for example "Dangerous rm operation";
@@ -39,7 +39,7 @@ When the harness would show a harness prompt, kankan holds the operation instead
 
 Secrets are masked in the command and the folder (values that look like tokens or passwords), and the comment says so when something was masked.
 
-While the request waits, the agent waits too: it is neither working nor stopped, and the inactivity time ([workflowagents §5.6](../v0.2/workflowagents_spec_functional.md#56-the-agents-terminal)) does not run. `kankan status` shows the instance with the reason `approval` and the request code.
+While the request waits, the agent waits too: it is neither working nor stopped, and the inactivity time ([workflowagents §5.6](../workflowagents_spec_functional.md#56-the-agents-terminal)) does not run. `kankan status` shows the instance with the reason `approval` and the request code.
 
 ## 4. Answering
 
@@ -52,7 +52,7 @@ The answer counts only when it names the code of the request waiting on that car
 
 After the answer kankan removes `Answer needed`, posts which operation was approved or denied and by whom, and records it in the audit log. The agent goes on with the harness's decision.
 
-**No answer.** A request waits at most `approval_wait_minutes` (project configuration, default 60). When that time passes, or when the card leaves the instance (stop, `HOLD`, a move by the user), the operation is denied, as the harness would have done, and from then on the agent is handled as in [workflowagents §9](../v0.2/workflowagents_spec_functional.md#9-harness-prompts).
+**No answer.** A request waits at most `approval_wait_minutes` (project configuration, default 60). When that time passes, or when the card leaves the instance (stop, `HOLD`, a move by the user), the operation is denied, as the harness would have done, and from then on the agent is handled as in [workflowagents §9](../workflowagents_spec_functional.md#9-harness-prompts).
 
 ## 5. Several requests
 
@@ -66,11 +66,11 @@ An instance has at most one request waiting, since the agent waits for it. A new
 
 ## 7. Changes to the v0.2 specification
 
-- **[workflowagents §9](../v0.2/workflowagents_spec_functional.md#9-harness-prompts):** with approvers configured and a harness that supports it, a harness prompt becomes an approval request ([§3](#3-the-approval-request)); the text about the user being unable to answer from the board applies only otherwise.
-- **[workflowagents §5.2](../v0.2/workflowagents_spec_functional.md#52-states):** an instance waiting for an approval keeps its card; the inactivity time does not run.
-- **[ops §2.4](../v0.2/workflowops_spec_functional.md#24-project-configuration):** new keys `approvers` and `approval_wait_minutes`.
-- **[ops §8](../v0.2/workflowops_spec_functional.md#8-errors-and-recovery):** new row "Approval request without answer": denied after `approval_wait_minutes`, then as a harness prompt.
-- **[workflow §14.3](../v0.2/workflow_spec_functional.md#143-answers-through-comments):** `approve <code>` and `deny <code>` are answers to kankan, not turns delivered to the agent (the text after `deny <code>` is delivered).
+- **[workflowagents §9](../workflowagents_spec_functional.md#9-harness-prompts):** with approvers configured and a harness that supports it, a harness prompt becomes an approval request ([§3](#3-the-approval-request)); the text about the user being unable to answer from the board applies only otherwise.
+- **[workflowagents §5.2](../workflowagents_spec_functional.md#52-states):** an instance waiting for an approval keeps its card; the inactivity time does not run.
+- **[ops §2.4](../workflowops_spec_functional.md#24-project-configuration):** new keys `approvers` and `approval_wait_minutes`.
+- **[ops §8](../workflowops_spec_functional.md#8-errors-and-recovery):** new row "Approval request without answer": denied after `approval_wait_minutes`, then as a harness prompt.
+- **[workflow §14.3](../workflow_spec_functional.md#143-answers-through-comments):** `approve <code>` and `deny <code>` are answers to kankan, not turns delivered to the agent (the text after `deny <code>` is delivered).
 
 ## 8. Out of scope
 

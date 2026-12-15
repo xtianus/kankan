@@ -24,7 +24,7 @@ Checked at implementation start against `kankan-agents` at `84eeb5b` (2026-12-14
 
 - `kankan/agentcmds.py` `note`: `locked_card(ctx, check=False)`, with a comment citing the exemption.
 - Tests in `tests/test_agentcmds.py`: note on a held card with `HOLD` and on a moved card succeeds; after release `not_owner`.
-- `aispecs/v0.2/workflowskills_spec_technical.md` §5.1 is not edited (feature files are consolidated on request); the technical file of this feature records the exemption.
+- `aispecs/workflowskills_spec_technical.md` §5.1 is not edited (feature files are consolidated on request); the technical file of this feature records the exemption.
 
 ## 4. `kankan adapter check` (T§4)
 

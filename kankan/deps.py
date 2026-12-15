@@ -1,5 +1,5 @@
-"""Card dependencies through Trello card links (workflow functional §5, technical §5.4 rule 6, §7.5). Copied from
-``kankan/deps.py``; changed: only the card links that board members other than kankan's account attached count
+"""Card dependencies through Trello card links (workflow functional §5, technical §5.4 rule 6, §7.5). Only the
+card links that board members other than kankan's account attached count
 (``notify.input_members``), so a link kankan or an outsider attached never holds a card back."""
 
 from __future__ import annotations

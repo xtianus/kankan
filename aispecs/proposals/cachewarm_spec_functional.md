@@ -1,8 +1,8 @@
 # kankan keeping the prompt cache warm while waiting for the user — functional specification
 
-**Status:** proposal, not planned. It is not to be implemented until a real need for it is found ([§1](#1-scope)); until then a cache simply expires while the agent waits, as in [workflowagents §5.3](../v0.2/workflowagents_spec_functional.md#53-prompt-cache), and keeping a cache warm on purpose stays out of scope ([workflowagents §13](../v0.2/workflowagents_spec_functional.md#13-out-of-scope)).
+**Status:** proposal, not planned. It is not to be implemented until a real need for it is found ([§1](#1-scope)); until then a cache simply expires while the agent waits, as in [workflowagents §5.3](../workflowagents_spec_functional.md#53-prompt-cache), and keeping a cache warm on purpose stays out of scope ([workflowagents §13](../workflowagents_spec_functional.md#13-out-of-scope)).
 **Date:** 2026-12-06
-**Base:** the v0.2 phase workflow, [`workflowagents_spec_functional.md`](../v0.2/workflowagents_spec_functional.md) §5.3 and [`workflow_spec_functional.md`](../v0.2/workflow_spec_functional.md) §14.4 in particular; this feature changes them as listed in [§8](#8-changes-to-the-v02-specification).
+**Base:** the v0.2 phase workflow, [`workflowagents_spec_functional.md`](../workflowagents_spec_functional.md) §5.3 and [`workflow_spec_functional.md`](../workflow_spec_functional.md) §14.4 in particular; this feature changes them as listed in [§8](#8-changes-to-the-v02-specification).
 **Companion:** [`cachewarm_spec_technical.md`](cachewarm_spec_technical.md) — how kankan would implement this feature, and what must be confirmed first.
 **Related documents:** [`kanban_requirements.md`](../kanban_requirements.md) (no new endpoint, [technical §9](cachewarm_spec_technical.md#9-trello-usage)).
 
@@ -10,7 +10,7 @@
 
 ## 1. Scope
 
-While an instance is `waitinguser` ([workflowagents §5.2](../v0.2/workflowagents_spec_functional.md#52-states)), its agent's prompt cache expires some time after the agent's last turn ([workflowagents §5.3](../v0.2/workflowagents_spec_functional.md#53-prompt-cache)). A user who answers after the expiry gets an answer from the same agent, but its next turn reads the whole conversation again at full price and more slowly ([workflow §14.4](../v0.2/workflow_spec_functional.md#144-cards-waiting-for-the-user)).
+While an instance is `waitinguser` ([workflowagents §5.2](../workflowagents_spec_functional.md#52-states)), its agent's prompt cache expires some time after the agent's last turn ([workflowagents §5.3](../workflowagents_spec_functional.md#53-prompt-cache)). A user who answers after the expiry gets an answer from the same agent, but its next turn reads the whole conversation again at full price and more slowly ([workflow §14.4](../workflow_spec_functional.md#144-cards-waiting-for-the-user)).
 
 This feature lets kankan **keep the cache warm** for a limited time: shortly before the cache would expire, kankan sends the waiting agent a tiny **keep-alive turn**, which the agent answers with one word. Each keep-alive turn rereads the conversation from the cache and so restarts the cache's lifetime. The user's later answer then finds the cache warm.
 
@@ -20,7 +20,7 @@ This feature lets kankan **keep the cache warm** for a limited time: shortly bef
 
 ## 2. Settings
 
-The project configuration ([ops §2.4](../v0.2/workflowops_spec_functional.md#24-project-configuration)) gets three keys:
+The project configuration ([ops §2.4](../workflowops_spec_functional.md#24-project-configuration)) gets three keys:
 
 - `cache_warm_hours`: per harness, how long after an instance starts waiting kankan keeps its cache warm; for example `claude: 8`. A harness not listed, or `0`, the default for every harness, is never kept warm: the feature is off.
 - `cache_warm_min_tokens`: conversations smaller than this (default 30,000 tokens) are not kept warm, since rereading them cold costs little. It applies only when the harness tells kankan the conversation's size; otherwise every conversation is kept warm.
@@ -30,17 +30,17 @@ A change applies to instances that start waiting after it.
 
 ## 3. The keep-alive turn
 
-**What is sent.** A fixed one-line text, the same every time, starting with `kankan keep-alive:` and asking the agent to reply with one word and do nothing else. It is typed in the instance's session like any kankan write ([workflowagents §5.6](../v0.2/workflowagents_spec_functional.md#56-the-agents-terminal)): only on a ready screen, and never while a user attached to the session is typing.
+**What is sent.** A fixed one-line text, the same every time, starting with `kankan keep-alive:` and asking the agent to reply with one word and do nothing else. It is typed in the instance's session like any kankan write ([workflowagents §5.6](../workflowagents_spec_functional.md#56-the-agents-terminal)): only on a ready screen, and never while a user attached to the session is typing.
 
 **What the agent does.** It replies `ok` and keeps waiting. It does not run commands, change files or comment on the card. If it does more, kankan stops keeping that wait warm ([§5](#5-when-kankan-stops-keeping-warm)), and nothing the agent tries to do on the board during the turn (a comment, a handover, a move) takes effect.
 
-**What it changes.** Nothing the user sees on the board: the keep-alive turn is not a comment and does not move the card. The instance stays `waitinguser`, its card keeps its title prefix and labels, the inactivity time ([workflowagents §5.6](../v0.2/workflowagents_spec_functional.md#56-the-agents-terminal)) does not run, and kankan does not take the turn for an answer typed in the session ([workflow §14.3](../v0.2/workflow_spec_functional.md#143-answers-through-comments)). Each keep-alive turn adds two short lines to the agent's conversation, which a user attached to the session sees.
+**What it changes.** Nothing the user sees on the board: the keep-alive turn is not a comment and does not move the card. The instance stays `waitinguser`, its card keeps its title prefix and labels, the inactivity time ([workflowagents §5.6](../workflowagents_spec_functional.md#56-the-agents-terminal)) does not run, and kankan does not take the turn for an answer typed in the session ([workflow §14.3](../workflow_spec_functional.md#143-answers-through-comments)). Each keep-alive turn adds two short lines to the agent's conversation, which a user attached to the session sees.
 
 **Answers come first.** A comment arriving during a keep-alive turn is delivered as soon as that turn ends, as usual. A comment that is waiting to be delivered is never held back by a keep-alive turn: kankan does not start one then.
 
 ## 4. What the user sees
 
-**On the card.** The comment that makes the instance wait ([workflow §14.4](../v0.2/workflow_spec_functional.md#144-cards-waiting-for-the-user)) ends, for a wait that will be kept warm, with `Prompt cache kept warm until 22:30 (Europe/Rome).`, the start of the wait plus `cache_warm_hours`; for an estimated harness, `Prompt cache kept warm, if possible, until 22:30 (Europe/Rome).` Otherwise it keeps the note of [workflow §14.4](../v0.2/workflow_spec_functional.md#144-cards-waiting-for-the-user). The title prefix ([workflow §4.6](../v0.2/workflow_spec_functional.md#46-card-title-prefix)) stays `🟢 ` while the cache is warm, and becomes `⚪ ` once it is presumed expired, also when kankan stopped keeping it warm before the time in the note ([§5](#5-when-kankan-stops-keeping-warm)). kankan posts no comment when keeping warm stops: the prefix tells.
+**On the card.** The comment that makes the instance wait ([workflow §14.4](../workflow_spec_functional.md#144-cards-waiting-for-the-user)) ends, for a wait that will be kept warm, with `Prompt cache kept warm until 22:30 (Europe/Rome).`, the start of the wait plus `cache_warm_hours`; for an estimated harness, `Prompt cache kept warm, if possible, until 22:30 (Europe/Rome).` Otherwise it keeps the note of [workflow §14.4](../workflow_spec_functional.md#144-cards-waiting-for-the-user). The title prefix ([workflow §4.6](../workflow_spec_functional.md#46-card-title-prefix)) stays `🟢 ` while the cache is warm, and becomes `⚪ ` once it is presumed expired, also when kankan stopped keeping it warm before the time in the note ([§5](#5-when-kankan-stops-keeping-warm)). kankan posts no comment when keeping warm stops: the prefix tells.
 
 **In `kankan status`.** The cache of a `waitinguser` instance is shown as `warm until 14:32, kept until 22:30 (3 keep-alive turns)`, or, after keeping warm stopped, `cold since 15:01, keep-alive stopped: <reason>`.
 
@@ -67,7 +67,7 @@ A failed keep-alive turn is not repeated in that wait.
 
 ## 7. Acceptance tests
 
-1. Off by default: with no `cache_warm_hours`, no keep-alive turn is ever sent and the notes are those of [workflow §14.4](../v0.2/workflow_spec_functional.md#144-cards-waiting-for-the-user).
+1. Off by default: with no `cache_warm_hours`, no keep-alive turn is ever sent and the notes are those of [workflow §14.4](../workflow_spec_functional.md#144-cards-waiting-for-the-user).
 2. With `claude: 2`, a waiting Claude instance gets a keep-alive turn `cache_warm_lead_minutes` before each reported expiry; after each one the reported expiry moves forward; no turn is sent whose effect would only begin after the time in the note; the card stays `🟢 ` until the cache expires after that time, then `⚪ `.
 3. During a keep-alive turn the instance stays `waitinguser`, the card's prefix, labels and comments do not change, the inactivity time does not run and `Answer needed` is not removed.
 4. A comment during a keep-alive turn is delivered once, right after it; with a comment awaiting delivery, no keep-alive turn starts.
@@ -80,15 +80,15 @@ A failed keep-alive turn is not repeated in that wait.
 
 ## 8. Changes to the v0.2 specification
 
-- **[workflowagents §5.3](../v0.2/workflowagents_spec_functional.md#53-prompt-cache):** a waiting instance's cache can be kept warm ([§3](#3-the-keep-alive-turn)); its expiry then moves forward after each keep-alive turn.
-- **[workflowagents §5.2](../v0.2/workflowagents_spec_functional.md#52-states):** a keep-alive turn leaves the instance `waitinguser`; `kankan status` shows the cache as in [§4](#4-what-the-user-sees).
-- **[workflowagents §5.6](../v0.2/workflowagents_spec_functional.md#56-the-agents-terminal):** the keep-alive turn is a kankan write; it does not start the inactivity time.
-- **[workflowagents §13](../v0.2/workflowagents_spec_functional.md#13-out-of-scope):** "keeping a cache warm on purpose" is removed from the out-of-scope list; "closing waiting instances to make room" stays.
-- **[workflow §4.6](../v0.2/workflow_spec_functional.md#46-card-title-prefix) and [§14.4](../v0.2/workflow_spec_functional.md#144-cards-waiting-for-the-user):** the note for a wait kept warm ([§4](#4-what-the-user-sees)); `🟢 ` lasts while the cache is warm, including the time it is kept warm.
-- **[workflow §14.3](../v0.2/workflow_spec_functional.md#143-answers-through-comments):** a keep-alive turn is not an answer typed in the session.
-- **[skills §3.1](../v0.2/workflowskills_spec_functional.md#31-kankan-workflow):** every agent answers a keep-alive turn as in [§3](#3-the-keep-alive-turn).
-- **[ops §2.4](../v0.2/workflowops_spec_functional.md#24-project-configuration):** new keys `cache_warm_hours`, `cache_warm_min_tokens`, `cache_warm_lead_minutes`.
-- **[ops §9.1](../v0.2/workflowops_spec_functional.md#91-user-commands):** `kankan status` shows the keep-warm time, the number of keep-alive turns and the reason keeping warm stopped.
+- **[workflowagents §5.3](../workflowagents_spec_functional.md#53-prompt-cache):** a waiting instance's cache can be kept warm ([§3](#3-the-keep-alive-turn)); its expiry then moves forward after each keep-alive turn.
+- **[workflowagents §5.2](../workflowagents_spec_functional.md#52-states):** a keep-alive turn leaves the instance `waitinguser`; `kankan status` shows the cache as in [§4](#4-what-the-user-sees).
+- **[workflowagents §5.6](../workflowagents_spec_functional.md#56-the-agents-terminal):** the keep-alive turn is a kankan write; it does not start the inactivity time.
+- **[workflowagents §13](../workflowagents_spec_functional.md#13-out-of-scope):** "keeping a cache warm on purpose" is removed from the out-of-scope list; "closing waiting instances to make room" stays.
+- **[workflow §4.6](../workflow_spec_functional.md#46-card-title-prefix) and [§14.4](../workflow_spec_functional.md#144-cards-waiting-for-the-user):** the note for a wait kept warm ([§4](#4-what-the-user-sees)); `🟢 ` lasts while the cache is warm, including the time it is kept warm.
+- **[workflow §14.3](../workflow_spec_functional.md#143-answers-through-comments):** a keep-alive turn is not an answer typed in the session.
+- **[skills §3.1](../workflowskills_spec_functional.md#31-kankan-workflow):** every agent answers a keep-alive turn as in [§3](#3-the-keep-alive-turn).
+- **[ops §2.4](../workflowops_spec_functional.md#24-project-configuration):** new keys `cache_warm_hours`, `cache_warm_min_tokens`, `cache_warm_lead_minutes`.
+- **[ops §9.1](../workflowops_spec_functional.md#91-user-commands):** `kankan status` shows the keep-warm time, the number of keep-alive turns and the reason keeping warm stopped.
 
 ## 9. Out of scope
 

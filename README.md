@@ -19,7 +19,7 @@ Add the lowercase `question` label to a card and an implementer answers it from 
 
 - [User manual](docs/user-manual.md) for installing, starting and using kankan.
 - [Developer manual](docs/developer-manual.md) for testing and releases.
-- [Phase workflow specifications](aispecs/v0.2/workflow_spec_functional.md) for the full behaviour, with links to the agents, skills and operations specifications.
+- [Phase workflow specifications](aispecs/workflow_spec_functional.md) for the full behaviour, with links to the agents, skills and operations specifications.
 
 ## License
 

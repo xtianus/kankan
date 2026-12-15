@@ -1,10 +1,10 @@
 # Position of the `User Commands` checklist — functional specification
 
-kankan places the `User Commands` checklist directly above the `Workflow` checklist of a card, although it adds `User Commands` later. It changes where kankan adds `User Commands` ([workflow F§4.3](v0.2/workflow_spec_functional.md#43-card-checklists)).
+kankan places the `User Commands` checklist directly above the `Workflow` checklist of a card, although it adds `User Commands` later. It changes where kankan adds `User Commands` ([workflow F§4.3](workflow_spec_functional.md#43-card-checklists)).
 
 ## 1. Problem
 
-kankan adds `Workflow` when it normalizes a card ([workflow F§5.1](v0.2/workflow_spec_functional.md#51-normalization)) and `User Commands` later, when a phase first needs one of its items, such as an analysis approval, `Revised plan accepted` in implementation, or `Question done` on a question card. Trello's default placement put these items at the end of the card, below the options set at normalization.
+kankan adds `Workflow` when it normalizes a card ([workflow F§5.1](workflow_spec_functional.md#51-normalization)) and `User Commands` later, when a phase first needs one of its items, such as an analysis approval, `Revised plan accepted` in implementation, or `Question done` on a question card. Trello's default placement put these items at the end of the card, below the options set at normalization.
 
 ## 2. Where kankan adds `User Commands`
 

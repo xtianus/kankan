@@ -1,5 +1,5 @@
 """Pure judgement of the phase setting cards and the other cards of the ``kankan`` list (agents technical §3.1–§3.3,
-workflow technical §4.4), the version 0.2 copy of ``kankan.boardconfig``: it evaluates immutable Trello reads without
+workflow technical §4.4): it evaluates immutable Trello reads without
 I/O or local time and returns the new state with the feedback to post.
 
 A setting card has one checklist per harness: a phase card one per harness configured for the phase, ``Team Review
@@ -81,7 +81,7 @@ class SettingsState:
     last_fast_read: Optional[float] = None
     construction: dict[str, dict[str, Any]] = field(default_factory=dict)
     list_available: bool = True
-    members_done: list[str] = field(default_factory=list)  # notifications T§3: kankan-list cards handled
+    members_done: list[str] = field(default_factory=list)  # workflow T§20.1: kankan-list cards given members
     retiring: dict[str, list[str]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:

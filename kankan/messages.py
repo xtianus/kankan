@@ -140,7 +140,7 @@ TUNE_DESCRIPTIONS = {
     "start_failure_threshold": "Failed starts in a row after which an instance's card goes to another agent type and its type takes no card until it starts.",
     "harness_ready_seconds": "Seconds a ready screen held without a signal after a harness prompt turns into a question for the user.",
     "write_quiet_seconds": "Seconds of typing pause in an attached pane before kankan writes to it.",
-    "tail_lines": "Number of screen lines read to tell an agent's state.",
+    "tail_lines": "Number of non-blank screen lines read to tell an agent's state.",
     "teamreview_timeout_minutes": "Minutes a team review round may take before it is stopped.",
     "login_poll_minutes": "Minutes between the checks of the harnesses' logins.",
     "login_attempt_minutes": "Minutes a sign-in attempt started from the Login card waits for the user.",

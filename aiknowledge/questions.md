@@ -1,6 +1,6 @@
 # Question cards
 
-See [workflow functional §7](../aispecs/v0.2/workflow_spec_functional.md#7-question-cards) and [technical §11](../aispecs/v0.2/workflow_spec_technical.md#11-question-cards).
+See [workflow functional §7](../aispecs/workflow_spec_functional.md#7-question-cards) and [technical §11](../aispecs/workflow_spec_technical.md#11-question-cards).
 
 - A question card is an implementation task of kind `question`. An analyst can classify it, or the dispatcher can route an already labelled card from `Analysis`. `User Commands` gets `Question done`. Activation uses a detached worktree at the target integration branch tip.
 - `qa` owns conversations and their turns. Each conversation uses `<gcd>/kankan/conversations/<conversation>/` with `turn.json`, `pending.json` and a conversation lock taken before the project lock. Turn coverage, the expected checkout and the reflog baseline live in `turn.json`. New member comments and attachments start a turn when the instance waits. A removed `question` label marks the task and starts one new turn asking for handoff once the agent waits.

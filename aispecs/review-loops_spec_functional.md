@@ -12,7 +12,7 @@ A review that finds no problems sends the card directly to `Integration` at any 
 
 This change applies to the card's `Review` phase. Team review and the integration test-failure limit are out of scope.
 
-This revises [workflow F§5](v0.2/workflow_spec_functional.md#5-phases), [workflow F§6.6](v0.2/workflow_spec_functional.md#66-review), [workflow F§15](v0.2/workflow_spec_functional.md#15-acceptance-tests), [skills F§4.1](v0.2/workflowskills_spec_functional.md#41-review-outcomes), [skills F§5](v0.2/workflowskills_spec_functional.md#5-what-agents-do) and [operations F§8](v0.2/workflowops_spec_functional.md#8-errors-and-recovery).
+This revises [workflow F§5](workflow_spec_functional.md#5-phases), [workflow F§6.6](workflow_spec_functional.md#66-review), [workflow F§15](workflow_spec_functional.md#15-acceptance-tests), [skills F§4.1](workflowskills_spec_functional.md#41-review-outcomes), [skills F§5](workflowskills_spec_functional.md#5-what-agents-do) and [operations F§8](workflowops_spec_functional.md#8-errors-and-recovery).
 
 ## 3. Acceptance tests
 

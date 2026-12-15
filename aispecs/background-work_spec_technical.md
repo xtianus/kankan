@@ -1,6 +1,6 @@
 # Agents' background work — technical specification
 
-How kankan and its agents implement [background work F§1–F§6](background-work_spec_functional.md). It changes the adapter keys ([agents T§2.2](v0.2/workflowagents_spec_technical.md#22-keys)), screen classification ([agents T§5.4](v0.2/workflowagents_spec_technical.md#54-screen-classification)), inactivity ([agents T§5.10](v0.2/workflowagents_spec_technical.md#510-inactivity)), the instance state ([agents T§4.6](v0.2/workflowagents_spec_technical.md#46-instance-state)), `kankan adapter check`, the checks of `kankan note` ([skills T§5.1](v0.2/workflowskills_spec_technical.md#51-identification-and-checks-common-to-all)) and the `kankan-workflow` skill ([skills T§4.1](v0.2/workflowskills_spec_technical.md#41-kankan-workflow)).
+How kankan and its agents implement [background work F§1–F§6](background-work_spec_functional.md). It changes the adapter keys ([agents T§2.2](workflowagents_spec_technical.md#22-keys)), screen classification ([agents T§5.4](workflowagents_spec_technical.md#54-screen-classification)), inactivity ([agents T§5.10](workflowagents_spec_technical.md#510-inactivity)), the instance state ([agents T§4.6](workflowagents_spec_technical.md#46-instance-state)), `kankan adapter check`, the checks of `kankan note` ([skills T§5.1](workflowskills_spec_technical.md#51-identification-and-checks-common-to-all)) and the `kankan-workflow` skill ([skills T§4.1](workflowskills_spec_technical.md#41-kankan-workflow)).
 
 ## 1. Evidence
 
@@ -17,7 +17,7 @@ The footer is the current indication: it is redrawn with the screen, and it is b
 
 ## 2. Adapter key `background`
 
-**Implements F§3 (recognition).** A new optional adapter key, a list of case-insensitive regular expressions like the other screen keys ([agents T§2.2](v0.2/workflowagents_spec_technical.md#22-keys)), default `[]`.
+**Implements F§3 (recognition).** A new optional adapter key, a list of case-insensitive regular expressions like the other screen keys ([agents T§2.2](workflowagents_spec_technical.md#22-keys)), default `[]`.
 
 - `Adapter.background: List[str]`, validated explicitly in `adapters.py`: a JSON list (a bare string is refused, not iterated), of non-empty strings, each compiling; otherwise a `config_error` naming the key, alert A1, as for any invalid adapter.
 - Shipped value for `claude`: `["(^|·)\\s*[1-9]\\d*\\s+shells?\\s*(·|$)"]` (a positive count only; at the start of the footer or after a `·`). For `codex`: `[]`.
@@ -26,7 +26,7 @@ The footer is the current indication: it is redrawn with the screen, and it is b
 
 ## 3. The launcher
 
-**Implements F§3 (what kankan does).** Changes `Launcher.check_inactivity` ([agents T§5.10](v0.2/workflowagents_spec_technical.md#510-inactivity)). It still runs only from `working()`, after the signal, the pending suspension and the harness prompt step, so a signal, a pending suspension request and a harness prompt keep their precedence. When the ready time reaches the limit (`idle_ready_minutes`, ×3 while `suspending`):
+**Implements F§3 (what kankan does).** Changes `Launcher.check_inactivity` ([agents T§5.10](workflowagents_spec_technical.md#510-inactivity)). It still runs only from `working()`, after the signal, the pending suspension and the harness prompt step, so a signal, a pending suspension request and a harness prompt keep their precedence. When the ready time reaches the limit (`idle_ready_minutes`, ×3 while `suspending`):
 
 1. **Reminder.** When all hold: the launcher state is `working` (not `suspending`); the task's kind is not `question`; the current classification has `background`; and `InstanceState.background_reminder` differs from the task's `assignment`, then:
    - if `can_write(cls)` (ready screen, settled, no recent typing; never queued) is false, return without reporting: the check repeats at the next step, still past the limit;
@@ -41,7 +41,7 @@ The footer is the current indication: it is redrawn with the screen, and it is b
 
 ## 3a. `kankan note` while suspended
 
-**Implements F§2.5 (the progress note before giving the card back).** `agentcmds.note` reads the card with `locked_card(ctx, check=False)`: like `yield`, it is exempt from the list and `HOLD` checks ([skills T§5.1](v0.2/workflowskills_spec_technical.md#51-identification-and-checks-common-to-all)), so the holder can comment on a card on `HOLD` or moved by the user until it yields. The ownership checks (instance session, holder, assignment) are unchanged, so a released card refuses it with `not_owner`.
+**Implements F§2.5 (the progress note before giving the card back).** `agentcmds.note` reads the card with `locked_card(ctx, check=False)`: like `yield`, it is exempt from the list and `HOLD` checks ([skills T§5.1](workflowskills_spec_technical.md#51-identification-and-checks-common-to-all)), so the holder can comment on a card on `HOLD` or moved by the user until it yields. The ownership checks (instance session, holder, assignment) are unchanged, so a released card refuses it with `not_owner`.
 
 ## 4. `kankan adapter check`
 
@@ -58,7 +58,7 @@ The footer is the current indication: it is redrawn with the screen, and it is b
 
 `## Suspension` gains one sentence: stop the processes you started instead of waiting for them, and when stopping one leaves something half done, say so with `kankan note` before `kankan yield` (accepted while suspended, [§3a](#3a-kankan-note-while-suspended)).
 
-[Skills T§4.1](v0.2/workflowskills_spec_technical.md#41-kankan-workflow) gains a corresponding item 12 when the specification is consolidated.
+[Skills T§4.1](workflowskills_spec_technical.md#41-kankan-workflow) gains a corresponding item 12 when the specification is consolidated.
 
 ## 6. Documentation
 

@@ -25,9 +25,9 @@ Every other refusal of the credentials or of access to the board (401, or 403 fo
 
 kankan creates lists only in these commands, which therefore are the ones that can report the error:
 
-- `kankan init`, when it creates a missing workflow list ([operations F§2.1](v0.2/workflowops_spec_functional.md#21-kankan-init));
-- `kankan doctor`, only when it repairs (not with `--no-fix` or `--offline`) and recreates a deleted workflow list; the repair stops with the error ([operations F§4](v0.2/workflowops_spec_functional.md#4-kankan-doctor));
-- `kankan migrate`, when it creates the lists of the new layout ([operations F§3](v0.2/workflowops_spec_functional.md#3-board-version-and-kankan-migrate)).
+- `kankan init`, when it creates a missing workflow list ([operations F§2.1](workflowops_spec_functional.md#21-kankan-init));
+- `kankan doctor`, only when it repairs (not with `--no-fix` or `--offline`) and recreates a deleted workflow list; the repair stops with the error ([operations F§4](workflowops_spec_functional.md#4-kankan-doctor));
+- `kankan migrate`, when it creates the lists of the new layout ([operations F§3](workflowops_spec_functional.md#3-board-version-and-kankan-migrate)).
 
 The lists created before the refusal stay on the board. After the user frees room and runs the same command again, it continues as it does today after any interruption: `doctor` and `migrate` reuse the lists already created and create only the missing ones; `init` on a board it was already bound to does the same, while a first `init` takes the board URL again, uses the normalization and prefix choices from the interrupted setup as defaults and offers to adopt the lists it created by their names. Nothing else about these commands changes.
 
@@ -35,7 +35,7 @@ Agents and running instances never create lists, so they are not affected.
 
 ## 4. Changes to the current specification
 
-- [Operations F§8](v0.2/workflowops_spec_functional.md#8-errors-and-recovery) gains the row: "Board at Trello's limit of lists when kankan creates one | The command stops with `needs_action` and `Too many lists in board …`; credentials are not questioned; running it again after deleting archived lists completes it."
+- [Operations F§8](workflowops_spec_functional.md#8-errors-and-recovery) gains the row: "Board at Trello's limit of lists when kankan creates one | The command stops with `needs_action` and `Too many lists in board …`; credentials are not questioned; running it again after deleting archived lists completes it."
 
 ## 5. Acceptance tests
 

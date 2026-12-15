@@ -2,7 +2,7 @@
 
 **Status:** proposal, not planned. It is not to be implemented until a real need for it is found ([functional §1](cachewarm_spec_functional.md#1-scope)), and not before the unknowns of [§1](#1-evidence-and-unknowns) are settled.
 **Date:** 2026-12-06
-**Base:** the v0.2 phase workflow, [`workflowagents_spec_technical.md`](../v0.2/workflowagents_spec_technical.md) (from functional §5.3 and §5.6) in particular.
+**Base:** the v0.2 phase workflow, [`workflowagents_spec_technical.md`](../workflowagents_spec_technical.md) (from functional §5.3 and §5.6) in particular.
 **Companion:** [`cachewarm_spec_functional.md`](cachewarm_spec_functional.md) — the behaviour this file implements; read it first.
 **Related documents:** [`kanban_requirements.md`](../kanban_requirements.md) (unchanged, [§9](#9-trello-usage)).
 
@@ -10,7 +10,7 @@
 
 ## 1. Evidence and unknowns
 
-**Why a keep-alive turn works.** Anthropic's prompt cache is a prefix cache whose lifetime (5 minutes or 1 hour) restarts each time the cached prefix is read. A turn appended to a waiting conversation sends the same prefix plus a few new tokens, so it reads the whole conversation from the cache (billed at the cache-read price), writes only the new tokens, and restarts the lifetime. Claude Code already reports the resulting expiry to its status line, which kankan records ([workflowagents technical, from functional §5.3](../v0.2/workflowagents_spec_technical.md#from-functional-53)), so the effect of each turn can be checked.
+**Why a keep-alive turn works.** Anthropic's prompt cache is a prefix cache whose lifetime (5 minutes or 1 hour) restarts each time the cached prefix is read. A turn appended to a waiting conversation sends the same prefix plus a few new tokens, so it reads the whole conversation from the cache (billed at the cache-read price), writes only the new tokens, and restarts the lifetime. Claude Code already reports the resulting expiry to its status line, which kankan records ([workflowagents technical, from functional §5.3](../workflowagents_spec_technical.md#from-functional-53)), so the effect of each turn can be checked.
 
 To confirm against Claude Code and a real session before planning:
 
@@ -30,7 +30,7 @@ Each adapter gains:
 
 ## 3. Scheduling
 
-The **launcher** of the instance ([workflowagents technical, from functional §5.5](../v0.2/workflowagents_spec_technical.md#from-functional-55)) owns keeping warm, since it owns the screen and the writes:
+The **launcher** of the instance ([workflowagents technical, from functional §5.5](../workflowagents_spec_technical.md#from-functional-55)) owns keeping warm, since it owns the screen and the writes:
 
 - When the instance enters `waitinguser`, the launcher computes `keep_until = wait_start + cache_warm_hours[harness]`, unless the harness has `0`, or its size is known and below `cache_warm_min_tokens`; it stores `keep_until` in the instance record before the waiting comment is posted, so the comment's note ([functional §4](cachewarm_spec_functional.md#4-what-the-user-sees)) and the record agree.
 - The next keep-alive is due at `expiry − lead`, where `lead` is `cache_warm_lead_minutes` for an exact expiry, and the larger of it and `keepalive_lead_estimated × lifetime` for an estimated one.
@@ -41,14 +41,14 @@ The **launcher** of the instance ([workflowagents technical, from functional §5
 
 `kankan keep-alive: reply with the single word ok, then wait. Run nothing and change nothing.`
 
-The `kankan-workflow` skill, which every agent loads in every phase ([skills §3.1](../v0.2/workflowskills_spec_functional.md#31-kankan-workflow)), gains one rule: a message starting with `kankan keep-alive:` comes from kankan, not the user; the agent replies `ok`, runs no tool and no `kankan` command, and keeps waiting for the user. [§6](#6-an-agent-that-does-more) guards against an agent that ignores it, for example under a `kankan.tune` override.
+The `kankan-workflow` skill, which every agent loads in every phase ([skills §3.1](../workflowskills_spec_functional.md#31-kankan-workflow)), gains one rule: a message starting with `kankan keep-alive:` comes from kankan, not the user; the agent replies `ok`, runs no tool and no `kankan` command, and keeps waiting for the user. [§6](#6-an-agent-that-does-more) guards against an agent that ignores it, for example under a `kankan.tune` override.
 
 ## 5. Writes and their order
 
-- **Lock.** The keep-alive is one more write kind under the launcher's per-instance write discipline ([workflowagents technical, from functional §5.6](../v0.2/workflowagents_spec_technical.md#from-functional-56)): ready screen, keyboard quiet for the settle time, no unrecognized screen.
+- **Lock.** The keep-alive is one more write kind under the launcher's per-instance write discipline ([workflowagents technical, from functional §5.6](../workflowagents_spec_technical.md#from-functional-56)): ready screen, keyboard quiet for the settle time, no unrecognized screen.
 - **Comments first.** Before writing, the launcher checks for comments awaiting delivery (from the board reader, data no older than `wait_poll_seconds`); with one pending it delivers the comment instead and the wait ends ([functional §5](cachewarm_spec_functional.md#5-when-kankan-stops-keeping-warm)). A comment that arrives while the keep-alive turn runs is queued and delivered on the next ready screen, through the existing delivery path; no new mechanism is needed, only that a keep-alive in flight counts as "the agent's turn" for that queue.
 - **Confirmation.** The turn counts as taken by the existing confirmed-delivery rules (status channel `busy`, or the screen showing the agent working within the 15-second window). It counts as **successful** when the agent is ready again within `keepalive_turn_seconds` (default 120) and, for an exact harness, the recorded expiry moved forward. No retry: a failure ends keeping warm with reason `not_taken`, `too_long` or `expiry_unchanged`.
-- **State.** The instance record gets `keepalive_in_flight` for the duration of the turn. The instance's state stays `waitinguser`; the title prefix and labels are not recomputed from the working screen; the inactivity timer, which applies only to `working` instances, is not started; and the check "the agent went back to work, so the user answered in the session" ([workflow §14.3](../v0.2/workflow_spec_functional.md#143-answers-through-comments)) ignores a working screen while `keepalive_in_flight` is set.
+- **State.** The instance record gets `keepalive_in_flight` for the duration of the turn. The instance's state stays `waitinguser`; the title prefix and labels are not recomputed from the working screen; the inactivity timer, which applies only to `working` instances, is not started; and the check "the agent went back to work, so the user answered in the session" ([workflow §14.3](../workflow_spec_functional.md#143-answers-through-comments)) ignores a working screen while `keepalive_in_flight` is set.
 
 ## 6. An agent that does more
 
@@ -60,7 +60,7 @@ Instance record, per wait: `keep_until`, `keepalive_count`, `keepalive_last` (ti
 
 ## 8. Configuration
 
-Project configuration keys ([ops §2.4](../v0.2/workflowops_spec_functional.md#24-project-configuration)): `cache_warm_hours` (mapping harness → hours, default empty), `cache_warm_min_tokens` (default 30000), `cache_warm_lead_minutes` (default 3), and the internal `keepalive_turn_seconds` (default 120). A value that is not a non-negative number, or a harness that kankan has no adapter for, is reported by `kankan doctor` and treated as `0`.
+Project configuration keys ([ops §2.4](../workflowops_spec_functional.md#24-project-configuration)): `cache_warm_hours` (mapping harness → hours, default empty), `cache_warm_min_tokens` (default 30000), `cache_warm_lead_minutes` (default 3), and the internal `keepalive_turn_seconds` (default 120). A value that is not a non-negative number, or a harness that kankan has no adapter for, is reported by `kankan doctor` and treated as `0`.
 
 ## 9. Trello usage
 
