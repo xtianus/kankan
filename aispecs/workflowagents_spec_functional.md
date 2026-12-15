@@ -62,6 +62,8 @@ kankan prints, whenever it creates or ticks a card, the values ticked and where 
 
 ### 4.5 Model checks
 
+See the [Claude model-check amendment](claude-model-checks_spec_functional.md) for the proposed usage-limit handling.
+
 The harnesses are updated independently of kankan, so any combination can stop working. Before a combination is first used, after each new version of a harness, right after a change is applied, and in `doctor`, kankan checks it with a tiny one-shot request to that harness (about 2,300–2,800 tokens), which reads no skills, neither the user's nor those bundled with the harness, and none of the user's instruction files, memory, tools, plugins or settings. A rejected combination gets `Error` on the setting card with the harness's message, and that harness takes no new card in that phase until the user ticks another item or the harness changes; the other harnesses and phases go on and `kankan status` says why cards wait. A check that does not finish is repeated after 10 minutes; until a check passes, the combination is shown as not verified and not used. Checks never delay `HOLD`, user moves or stop requests.
 
 ### 4.6 Withdrawn combinations

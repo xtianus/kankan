@@ -69,6 +69,8 @@ A setting card deleted, archived or moved out of `kankan` keeps its value in for
 
 ### 3.6 Model checks
 
+See the [Claude model-check amendment](claude-model-checks_spec_technical.md) for the proposed usage-limit handling.
+
 **Implements F§4.5, F§4.6.** Reused: `modelcheck.py`. A check runs the adapter's `model_check` template in an empty temporary directory, with `model_check_home` preparing a private home (for Codex, `CODEX_HOME` pointing to a temporary directory with only a symlink to `auth.json`), under the adapter's `model_check_timeout_seconds` (90). The shipped templates:
 - Claude Code: `claude -p --no-session-persistence --model <model> --effort <effort> --setting-sources "" --settings '{"autoMemoryEnabled":false}' --tools "" --strict-mcp-config --disable-slash-commands --exclude-dynamic-system-prompt-sections "Reply OK"` (`--disable-slash-commands` keeps skills out; about 2,800 tokens);
 - Codex: `codex exec --ephemeral --skip-git-repo-check -c skills.bundled.enabled=false --model <model> -c model_reasoning_effort="<effort>" "Reply OK"` (without the `skills.bundled.enabled=false` option Codex copies its bundled skills into `CODEX_HOME/skills/.system/` and the request grows from about 2,300 to 2,900 tokens; measured with codex-cli 0.174.0).

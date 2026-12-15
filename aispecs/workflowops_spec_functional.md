@@ -127,6 +127,8 @@ Without a terminal, every needed phrase must be given on the command line, each 
 
 ## 8. Errors and recovery
 
+See the [Claude model-check amendment](claude-model-checks_spec_functional.md) for the proposed usage-limit handling.
+
 | Situation | Behaviour |
 |---|---|
 | Another instance takes the card first | Next card. |
