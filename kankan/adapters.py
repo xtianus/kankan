@@ -111,6 +111,8 @@ class Adapter:
     status: StatusConfig | None = None
     # stuckseat T§2.1: a prompt line, submitted message or composer; two below a limit message make it stale
     prompt_line: List[str] = field(default_factory=list)
+    # background work (background-work T§2): matched only below the last ``prompt_line`` match of a ready screen
+    background: List[str] = field(default_factory=list)
     # v0.2 (agents T§2.2): the colour of the agent type labels, the harness's user skill folder and the team review
     # command template with ``{model}`` and ``{effort}`` (skills T§9.1; empty: the harness is not a teammate)
     label_color: str = ""
@@ -129,6 +131,7 @@ class Classification:
     answer: Optional[List[str]] = None
     resume_at: Optional[datetime] = None
     resume_window: str | None = None
+    background: Optional[str] = None  # the matching ``background`` pattern of a ready screen (background-work T§2)
 
 
 # ``all`` names every agent type in card agent headings (card instructions T§23.2).
@@ -364,6 +367,7 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         if not isinstance(adapter.skills_dir, str):
             raise ValueError("skills_dir must be a string")
         _check_known(adapter)
+        _check_background(adapter)
         for group in (adapter.ready, adapter.working, adapter.limit, adapter.limit_reset, adapter.trust, adapter.restart_keep,
                       adapter.logged_out, adapter.logged_out_layout, adapter.login_expiring, adapter.harness_prompt,
                       adapter.prompt_line):
@@ -390,6 +394,15 @@ def _check_known(adapter: Adapter) -> None:
                 raise ValueError(f"known dialog {dialog.get('name', '')!r}: {key} must be a list of non-empty strings")
         for pattern in dialog.get("patterns", []):
             _compile(pattern)
+
+
+def _check_background(adapter: Adapter) -> None:
+    """``background`` (background-work T§2): a list (a bare string is refused, not iterated) of non-empty strings,
+    each compiling."""
+    if not isinstance(adapter.background, list) or not all(isinstance(item, str) and item for item in adapter.background):
+        raise ValueError("background must be a list of non-empty strings")
+    for pattern in adapter.background:
+        _compile(pattern)
 
 
 def _status_config(raw: object) -> StatusConfig | None:
@@ -531,8 +544,22 @@ def classify(adapter: Adapter, screen: str, tail_lines: int = 30, now: Optional[
         return Classification("logged_out", pattern)
     pattern = _first(adapter.ready, text)
     if pattern:
-        return Classification("ready", pattern)
+        return Classification("ready", pattern, background=background(adapter, text))
     return Classification("unknown")
+
+
+def background(adapter: Adapter, text: str) -> Optional[str]:
+    """The first ``background`` pattern matching the lines of ``text`` below its last ``prompt_line`` match (the
+    composer and its footer), or None (background-work T§2). Lines of the conversation above the composer, such as a
+    turn's closing line that still says a shell is running, never count; without a ``prompt_line`` match there is no
+    background work."""
+    if not adapter.background:
+        return None
+    lines = text.split("\n")
+    last = next((index for index in range(len(lines) - 1, -1, -1) if _first(adapter.prompt_line, lines[index])), None)
+    if last is None:
+        return None
+    return _first(adapter.background, "\n".join(lines[last + 1:]))
 
 
 def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[datetime],

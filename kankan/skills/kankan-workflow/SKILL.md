@@ -75,9 +75,16 @@ When the user explicitly asks you, in the live conversation or in a request forw
 
 `workflow.tests` is `full` (the project's whole test suite), `focused` (the tests of what you changed and what depends on it) or `none`. It is `none` when `docs_only` is true: a branch that changes only documentation runs no tests.
 
+## Processes you start
+
+- While a process you started is running, keep your turn: wait for it and read its outcome before you go on. Never end your turn to wait for it, and do not rely on your harness to wake you when background work ends, even when it offers to.
+- Run commands in the foreground. Start one in the background only to run several at once (such as team review teammates), to work while it runs, or when it may last longer than your harness lets one command run. Then wait for it in the same turn with repeated bounded waits, each shorter than that limit, and read its exit status, for example: start it with `nohup sh -c '<command>; echo "exit $?"' > <log> 2>&1 &`, keep its PID, wait with `timeout 540 tail --pid=<pid> -f /dev/null` until it has exited, then read the log's last line.
+- Between two waits, run `kankan task --json`: on `hold: true` or `kind: hold_wip`, follow Suspension.
+- Before any agent command other than `task`, `note`, `teamreview` and `card add` (they end your work for now, give the card back, or let kankan synchronize, verify or integrate your branch), wait for every process you started or stop the ones you no longer need. If a process must outlive your turn, ask the user (`kankan ask`; `kankan fail` in a phase without `ask`) instead.
+
 ## Suspension
 
-On a kankan suspension request, on `hold: true` (the card has `HOLD`), on `kind: hold_wip` and on the status `on_hold`, commit the work in progress and run `kankan yield --json`. A question agent has nothing to commit: it yields without committing.
+On a kankan suspension request, on `hold: true` (the card has `HOLD`), on `kind: hold_wip` and on the status `on_hold`, commit the work in progress and run `kankan yield --json`. A question agent has nothing to commit: it yields without committing. Stop the processes you started instead of waiting for them, and when stopping one leaves something half done (a board half purged, a file half written), say so with `kankan note` before `kankan yield`.
 
 ## Never
 
