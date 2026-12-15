@@ -77,9 +77,8 @@ def _archive(client: TrelloClient, card_id: str) -> None:
 @pytest.mark.trello_live
 def test_destroy_then_init_live(live_client, git_repo, tmp_path, monkeypatch, capsys):
     client = live_client
-    # the autouse isolated_home fixture tunes these for the fake server; real Trello needs the real ones
+    # Give real Trello time to settle after init.
     monkeypatch.setattr(init_mod, "SETTLE_SECONDS", 3)
-    monkeypatch.setattr(trello_mod._BUCKET, "limit", 90)
     monkeypatch.delenv("KANKAN_TRELLO_URL", raising=False)
     name = f"ke-destroy-{int(time.time())}-{secrets.token_hex(3)}"
     facts = {"date": datetime.now(timezone.utc).isoformat(timespec="seconds"), "board": name}
@@ -244,7 +243,6 @@ def test_live_purge_inventory_and_lifecycle(live_client, monkeypatch):
     from tests.live import e2e_support as es
 
     client = live_client
-    monkeypatch.setattr(trello_mod._BUCKET, "limit", 90)
     monkeypatch.delenv("KANKAN_TRELLO_URL", raising=False)
     suffix = f"{int(time.time())}-{secrets.token_hex(3)}"
     source_name = f"ke-purge-probe-{suffix}"

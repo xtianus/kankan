@@ -11,6 +11,7 @@ Implement the approved [functional specification](../aispecs/test-list-purge_spe
 
 - In `tests/live/e2e_support.py`, open the request scope for the entire purge. Replace the serial move loop with a bounded worker queue, remove the fixed pause, merge worker-local results on the caller thread and join workers before verifying and deleting the purge board. Keep the existing source and destination inventory checks, move confirmation and maintenance recovery.
 - Extend `tests/test_e2e_support.py` with lifecycle, failure and cancellation checks from [test-list purge T§4](../aispecs/test-list-purge_spec_technical.md#4-verification). Run `.venv/bin/python -m pytest -q tests/test_e2e_support.py`. Add the opt-in check `test_purge_lists_throughput` to the same file and run it with `KANKAN_TEST_PURGE_THROUGHPUT=1 .venv/bin/python -m pytest -q -s tests/test_e2e_support.py::test_purge_lists_throughput`. Record the observed move count and measurement interval in the handoff.
+- Give offline tests a separate request bucket in `tests/conftest.py` and remove redundant overrides from the live probes. Report the destination ID and any unresolved list IDs before propagating an interruption with unconfirmed deletion. Verify the live fixture and maintenance command against fake Trello.
 
 ## 3. Update the documentation and run verification
 
@@ -29,6 +30,9 @@ Implement the approved [functional specification](../aispecs/test-list-purge_spe
 - docs/developer-manual.md
 - kankan/VERSION
 - kankan/trello.py
+- tests/conftest.py
+- tests/live/conftest.py
 - tests/live/e2e_support.py
+- tests/live/test_destroy_live.py
 - tests/test_e2e_support.py
 - tests/test_trello.py

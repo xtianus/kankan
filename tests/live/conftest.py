@@ -97,10 +97,17 @@ def _live_board(board_ref: str, key: str, token: str, run_prefix: str):
     try:
         yield client, board, created
     finally:
-        result = teardown_lists(client, board, run_prefix, created)
+        result = teardown_lists(client, board, run_prefix, created, report_interruption=_report_interruption)
         for item in result.preserved:
             warnings.warn(pytest.PytestWarning(item), stacklevel=2)
         if result.errors:
             details = "\n".join(result.preserved + result.errors)
             pytest.fail(f"cleanup incomplete on board {board['id']}. Stop live operations on all hosts and run "
                         f"`python -m tests.live.cleanup`.\n{details}", pytrace=False)
+
+
+def _report_interruption(message: str) -> None:
+    # Pytest discards captured stderr on KeyboardInterrupt but renders its warnings summary.
+    with warnings.catch_warnings():
+        warnings.simplefilter("always", pytest.PytestWarning)
+        warnings.warn(pytest.PytestWarning(message), stacklevel=2)

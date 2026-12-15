@@ -120,7 +120,7 @@ Each test names its lists, cards and labels with a unique prefix `kt-<timestamp>
 
 Archived lists count toward Trello's 3000-list limit. Teardown moves eligible lists to a fresh `kankan purge board` in the test account's default workspace. The purge board description identifies the test board. Moves run concurrently under the client's shared limit of 90 requests per 10 seconds per process. A Trello HTTP 429 pauses new purge requests until the shared backoff expires. Leave deletion to kankan, which verifies that the board contains exactly the moved lists and no cards before deleting it.
 
-For leftovers from an interrupted run or a teardown error, stop all live tests, live agents and cleanup operations for the affected board on every machine. Keep them stopped until the maintenance command finishes.
+If an interrupted purge cannot confirm deletion, it reports the purge board ID and any unresolved list IDs. For leftovers from an interrupted run or a teardown error, stop all live tests, live agents and cleanup operations for the affected board on every machine. Keep them stopped until the maintenance command finishes.
 
 ```bash
 .venv/bin/python -m tests.live.cleanup

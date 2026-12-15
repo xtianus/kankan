@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import subprocess
+import sys
 import tempfile
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
@@ -560,16 +561,17 @@ def _move_list(client: TrelloClient, list_id: str, destination: str, result: Cle
     return None
 
 
-def purge_lists(client: TrelloClient, board: dict[str, Any], list_ids: Sequence[str], result: CleanupResult) -> None:
+def purge_lists(client: TrelloClient, board: dict[str, Any], list_ids: Sequence[str], result: CleanupResult,
+                *, report_interruption: Callable[[str], None] | None = None) -> None:
     """Move eligible lists to a fresh destination owned by this invocation."""
     if not list_ids:
         return
     with client.purge_requests() as scope:
-        _purge_lists(client, board, list_ids, result, scope)
+        _purge_lists(client, board, list_ids, result, scope, report_interruption)
 
 
 def _purge_lists(client: TrelloClient, board: dict[str, Any], list_ids: Sequence[str], result: CleanupResult,
-                 scope: PurgeRequests) -> None:
+                 scope: PurgeRequests, report_interruption: Callable[[str], None] | None) -> None:
     board_id = board["id"]
     source_url = board.get("url") or f"https://trello.com/b/{board.get('shortLink') or board_id}"
     desc = (f"Temporarily holds live test lists removed from {source_url}. "
@@ -633,28 +635,45 @@ def _purge_lists(client: TrelloClient, board: dict[str, Any], list_ids: Sequence
                 collect(future, list_id)
             except BaseException:
                 uncertain.add(list_id)
-        if uncertain:
-            result.preserved.append(f"kept purge board {destination} for maintenance after interruption")
+        deleted = False
         try:
-            _finish_purge(client, destination, moved, uncertain, result)
+            deleted = _finish_purge(client, destination, moved, uncertain, result)
         except BaseException:
             pass  # Preserve the exception that interrupted the purge.
+        if not deleted:
+            try:
+                details = (f"kept purge board {destination}; could not confirm moves for lists: "
+                           f"{', '.join(sorted(uncertain))}." if uncertain else
+                           f"could not confirm deletion of purge board {destination}.")
+                diagnostic = (f"Purge interrupted: {details} "
+                              "Stop live operations on all hosts and run `python -m tests.live.cleanup`.")
+                result.preserved.append(diagnostic)
+                # Interrupted entry points cannot render their cleanup result.
+                if report_interruption is None:
+                    print(diagnostic, file=sys.stderr, flush=True)
+                else:
+                    report_interruption(diagnostic)
+            except BaseException:
+                pass  # Preserve the exception that interrupted the purge.
         raise
     _finish_purge(client, destination, moved, uncertain, result)
 
 
 def _finish_purge(client: TrelloClient, destination: str, moved: set[str], uncertain: set[str],
-                  result: CleanupResult) -> None:
+                  result: CleanupResult) -> bool:
     if uncertain:
-        return
+        return False
     try:
         if set(_purge_inventory(client, destination)) != moved:
             raise _invalid_inventory("moved list")
     except KankanError as err:
         result.failure(f"verify purge board {destination} before deletion", err)
-        return
-    if _delete_purge_board(client, destination, result) and moved:
+        return False
+    if not _delete_purge_board(client, destination, result):
+        return False
+    if moved:
         result.completed.append(f"permanently removed {len(moved)} lists: {', '.join(sorted(moved))}")
+    return True
 
 
 def _purge_markers(desc: Any) -> list[str] | None:
@@ -753,7 +772,8 @@ def _fixture_open_cards(payload: dict[str, Any], board_id: str, candidates: Coll
 
 
 def teardown_lists(client: TrelloClient, board: dict[str, Any], run_prefix: str,
-                   created: dict[str, list[str]]) -> CleanupResult:
+                   created: dict[str, list[str]], *,
+                   report_interruption: Callable[[str], None] | None = None) -> CleanupResult:
     """Remove recorded cards and labels and inspect each list belonging to the finishing fixture."""
     result = CleanupResult()
     if not marked_test_board(board):
@@ -807,7 +827,7 @@ def teardown_lists(client: TrelloClient, board: dict[str, Any], run_prefix: str,
         # A blocked move must not stop us from inspecting or cleaning other cards on the same list.
         incomplete.add(list_id)
     purge_lists(client, board, [list_id for list_id in on_source if list_id in readable and list_id not in incomplete],
-                result)
+                result, report_interruption=report_interruption)
     return result
 
 
