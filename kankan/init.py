@@ -239,19 +239,24 @@ def stranded(paths: Paths, cfg: Config, snap: Snapshot) -> List[str]:
 
 
 def bind(paths: Paths, cfg: Config, client: TrelloClient, board: dict[str, Any], takeover: bool, ask: _Asker,
-         say: Say) -> None:
+         say: Say) -> dict[str, Any]:
     """Step 2: write the registry block (a new ``registry-id``, or the clone's own when the block has it) with
     ``board-version: 2``, wait, read it back live; refuse a board of another version and a board bound to another
-    clone (unless ``takeover``, after listing what would be stranded and asking)."""
+    clone (unless ``takeover``, after listing what would be stranded and asking). Return the pending setup record
+    when it matches the live binding."""
     desc = board.get("desc", "") or ""
     block = registry_block(desc)
     registry_id = block.get("registry-id") if block is not None else None
     binding_path = paths.kankan_dir / PENDING_BINDING
+    pending_setup: dict[str, Any] = {}
     if block is not None and registry_id:
         _check_version(block)
         if registry_id != cfg.registry_id:
-            if read_json(binding_path, None) == {"board_id": cfg.board_id, "registry_id": registry_id}:
+            pending = read_json(binding_path, None)
+            if (isinstance(pending, dict) and pending.get("board_id") == cfg.board_id
+                    and pending.get("registry_id") == registry_id):
                 cfg.registry_id = registry_id
+                pending_setup = pending
         if registry_id != cfg.registry_id:
             if not takeover:
                 raise KankanError(Status.CONFIG_ERROR, messages.INIT_BOUND_ELSEWHERE.format(
@@ -269,7 +274,7 @@ def bind(paths: Paths, cfg: Config, client: TrelloClient, board: dict[str, Any],
     fields = {"registry-id": cfg.registry_id, "host": socket.gethostname(), "clone": str(paths.repo),
               "board-version": str(BOARD_VERSION)}
     if block is not None and all(block.get(key) == value for key, value in fields.items()):
-        return
+        return pending_setup
     client.set_board_desc(cfg.board_id, write_registry_block(desc, fields))
     if SETTLE_SECONDS:
         clock.sleep(SETTLE_SECONDS)
@@ -277,6 +282,7 @@ def bind(paths: Paths, cfg: Config, client: TrelloClient, board: dict[str, Any],
     if not reread or reread.get("registry-id") != cfg.registry_id:
         raise KankanError(Status.NEEDS_RECONCILIATION, messages.INIT_REGISTRY_RACE)
     say(messages.INIT_BOUND.format(registry=cfg.registry_id))
+    return pending_setup
 
 
 # ---------------------------------------------------------------------- lists (§2.1 step 3, workflow T§4.1)
@@ -392,13 +398,14 @@ def ask_settings(paths: Paths, ask: _Asker) -> None:
         tune.write_value(_committed(paths), "doc_globs", ", ".join(wanted))
 
 
-def ask_list_prefix(paths: Paths, ask: _Asker) -> Tuple[str, str]:
+def ask_list_prefix(paths: Paths, ask: _Asker, pending_prefix: Optional[str]) -> Tuple[str, str]:
     """The prefix of kankan's lists before and after the question, both without surrounding spaces; `-` answers no
-    prefix. Without a terminal nothing is asked and the prefix stays."""
+    prefix. The pending prefix, when set, becomes the default for a retry. Without a terminal, use the default."""
     old = listnames.current(paths.repo)
+    default = old if pending_prefix is None else pending_prefix
     if not ask.interactive:
-        return old, old
-    answer = ask.text(messages.INIT_ASK_LIST_PREFIX.format(current=old or "-"), old or "-").strip()
+        return old, default
+    answer = ask.text(messages.INIT_ASK_LIST_PREFIX.format(current=default or "-"), default or "-").strip()
     return old, "" if answer == "-" else answer
 
 
@@ -575,10 +582,22 @@ def init(cwd: Union[str, Path], url: Optional[str], credentials: Optional[Path] 
         if old is not None and old.board_id and old.board_id != board["id"]:
             raise KankanError(Status.CONFIG_ERROR, messages.INIT_OTHER_BOARD)
         cfg.board_id, cfg.board_short = board["id"], board.get("shortLink", short)
-        bind(paths, cfg, client, board, takeover, ask, say)
+        pending_setup = bind(paths, cfg, client, board, takeover, ask, say)
+        saved_prefix = None
+        if old is None:
+            normalization = pending_setup.get("normalization")
+            if isinstance(normalization, bool):
+                cfg.normalization = normalization
+            prefix_answer = pending_setup.get("list_prefix")
+            if isinstance(prefix_answer, str):
+                saved_prefix = prefix_answer
         cfg.normalization = ask.yes(messages.INIT_ASK_NORMALIZATION, cfg.normalization)
         tune.ensure_structure(paths.repo)
-        old_prefix, list_prefix = ask_list_prefix(paths, ask)
+        old_prefix, list_prefix = ask_list_prefix(paths, ask, saved_prefix)
+        binding_path = paths.kankan_dir / PENDING_BINDING
+        if old is None:
+            atomic_write_json(binding_path, {"board_id": cfg.board_id, "registry_id": cfg.registry_id,
+                                             "list_prefix": list_prefix, "normalization": cfg.normalization})
         reader = BoardReader.unbound(client, cfg.board_id)
         snap = reader.snapshot(LIVE)
         ensure_lists(cfg, client, snap, ask, list_prefix=list_prefix, old_list_prefix=old_prefix)
@@ -593,7 +612,7 @@ def init(cwd: Union[str, Path], url: Optional[str], credentials: Optional[Path] 
         ask_settings(paths, ask)
         warnings += ensure_integration_branch(paths, cfg, old, ask, say)
         save_config(paths, cfg)
-        (paths.kankan_dir / PENDING_BINDING).unlink(missing_ok=True)
+        binding_path.unlink(missing_ok=True)
         gitutil.run(paths.repo, ["config", "kankan.integrationBranch", cfg.integration_branch])
         hook = install_hook(paths)
         if hook:

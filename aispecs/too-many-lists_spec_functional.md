@@ -29,7 +29,7 @@ kankan creates lists only in these commands, which therefore are the ones that c
 - `kankan doctor`, only when it repairs (not with `--no-fix` or `--offline`) and recreates a deleted workflow list; the repair stops with the error ([operations F§4](v0.2/workflowops_spec_functional.md#4-kankan-doctor));
 - `kankan migrate`, when it creates the lists of the new layout ([operations F§3](v0.2/workflowops_spec_functional.md#3-board-version-and-kankan-migrate)).
 
-The lists created before the refusal stay on the board. After the user frees room and runs the same command again, it continues as it does today after any interruption: `doctor` and `migrate` reuse the lists already created and create only the missing ones; `init` on a board it was already bound to does the same, while a first `init` asks again for what it asked before (board, prefix) and offers to adopt the lists it created, by their names. Nothing else about these commands changes.
+The lists created before the refusal stay on the board. After the user frees room and runs the same command again, it continues as it does today after any interruption: `doctor` and `migrate` reuse the lists already created and create only the missing ones; `init` on a board it was already bound to does the same, while a first `init` takes the board URL again, uses the normalization and prefix choices from the interrupted setup as defaults and offers to adopt the lists it created by their names. Nothing else about these commands changes.
 
 Agents and running instances never create lists, so they are not affected.
 

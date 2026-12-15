@@ -17,7 +17,7 @@ Implements [too-many-lists F](../aispecs/too-many-lists_spec_functional.md) and 
 
 The CLI tests showed that a first `init` needs a pending binding record for a rerun and that `doctor` needs to propagate the list-limit error through its report handler. Implement both as described in T§4.
 
-- `tests/test_init.py`: the fault on the second `POST /1/lists` → status 14 and `Too many lists in board`; rerun without the fault → each workflow list exists once, the first created one reused.
+- `tests/test_init.py`: the fault on the second `POST /1/lists` → status 14 and `Too many lists in board`; rerun without the fault → each workflow list exists once, the first created one reused. Repeat interactively with a custom prefix and with no prefix, accepting the pending prefix and checking that the adopted list keeps its ID. Check that a retry without a terminal also reuses the saved prefix and preserves the choice to skip normalization.
 - `tests/test_doctor.py`: a deleted workflow list and the fault → `NEEDS_ACTION` from the repair; `--no-fix` → the usual manual check.
 - `tests/test_migrate.py`: the fault on the second list creation → `NEEDS_ACTION`, no card moved, board version still 1; rerun → migration completes, the list created first reused.
 - `tests/test_destroy_board.py`: add the `NEEDS_ACTION` error carrying `reason: BOARD_TOO_MANY_LISTS` to the `_unreadable_status` cases, expecting `None`.

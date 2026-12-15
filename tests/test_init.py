@@ -227,6 +227,40 @@ def names_of(fake, cfg):
 PREFIX_Q = "Prefix of kankan's lists"
 
 
+@pytest.mark.parametrize(("answer", "prefix"), [("ai:", "ai: "), ("-", "")])
+def test_init_board_list_limit_retry_defaults_to_pending_prefix(git_repo, env, answer, prefix):
+    fake, board = env
+    fake.inject("POST", "^/1/lists$", "too_many_lists", skip=1)
+    with pytest.raises(KankanError) as err:
+        run(git_repo, board, {PREFIX_Q: answer})
+    assert err.value.status == Status.NEEDS_ACTION
+    [first] = open_lists(fake, board)
+    assert first["name"] == prefix + "Normalization"
+
+    cfg, _, asked = run(git_repo, board)
+    assert any(q.endswith(f"[{answer}]: ") for q in asked.asked if PREFIX_Q in q)
+    assert any(f'Adopt the existing list "{first["name"]}"?' in q for q in asked.asked)
+    assert cfg.lists["normalization"] == first["id"]
+    assert [lst["name"] for lst in open_lists(fake, board)] == [prefix + name for name in BARE]
+    assert tune.file_value(git_repo / tune.TUNE_DIR / tune.COMMITTED_FILE, "list_prefix") == prefix.strip()
+
+
+def test_init_board_list_limit_retry_without_terminal_reuses_pending_choices(git_repo, env):
+    fake, board = env
+    fake.inject("POST", "^/1/lists$", "too_many_lists", skip=1)
+    with pytest.raises(KankanError) as err:
+        run(git_repo, board, {PREFIX_Q: "ai:", "Use the Normalization list?": "n"})
+    assert err.value.status == Status.NEEDS_ACTION
+    [first] = open_lists(fake, board)
+    assert first["name"] == "ai: Analysis"
+
+    cfg, _, asked = run(git_repo, board, interactive=False)
+    assert asked.asked == []
+    assert not cfg.normalization
+    assert cfg.lists["analysis"] == first["id"]
+    assert [lst["name"] for lst in open_lists(fake, board)] == ["ai: " + name for name in BARE[1:]]
+
+
 def test_init_asks_list_prefix_with_default(git_repo, env):
     fake, board = env
     cfg, _, asked = run(git_repo, board)
