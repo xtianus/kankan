@@ -238,10 +238,74 @@ def _redirect_auth(base_url: str, new_url: str) -> Optional[bool]:
 
 
 class _Transient(Exception):
-    def __init__(self, reason: str, retry_after: Optional[float] = None) -> None:
+    def __init__(self, reason: str, retry_after: Optional[float] = None, *, rate_limited: bool = False,
+                 deadline_reached: bool = False) -> None:
         super().__init__(reason)
         self.reason: str = reason
         self.retry_after: Optional[float] = retry_after
+        self.rate_limited = rate_limited
+        self.deadline_reached = deadline_reached
+
+
+class RequestCancelled(Exception):
+    """A purge worker was cancelled before it could send another request."""
+
+    def __init__(self, *, admitted: bool) -> None:
+        super().__init__("purge worker cancelled")
+        self.admitted = admitted
+
+
+class PurgeRequests:
+    """Shared cooldown and worker cancellation for one caller-owned purge."""
+
+    def __init__(self) -> None:
+        self._owner = threading.get_ident()
+        self._cancelled = threading.Event()
+        self._cooldown = 0.0
+        self._consecutive = 0
+        self._generation = 0
+
+    def cancel_workers(self) -> None:
+        with _BUCKET.lock:
+            self._cancelled.set()
+
+    def check_cancelled(self, *, admitted: bool) -> None:
+        if self._cancelled.is_set() and threading.get_ident() != self._owner:
+            raise RequestCancelled(admitted=admitted)
+
+    def wait(self, delay: float, *, admitted: bool) -> None:
+        if threading.get_ident() == self._owner:
+            clock.sleep(delay)
+        elif self._cancelled.wait(delay):
+            raise RequestCancelled(admitted=admitted)
+
+    def rate_limited(self, hint: float | None) -> None:
+        with _BUCKET.lock:
+            delay = min(0.5 * 2 ** min(self._consecutive, 3), 4.0) if hint is None else hint
+            self._consecutive += 1
+            self._generation += 1
+            self._cooldown = max(self._cooldown, clock.monotonic() + delay)
+
+    def succeeded(self, generation: int) -> None:
+        with _BUCKET.lock:
+            if generation == self._generation:
+                self._consecutive = 0
+
+
+@dataclass
+class _PurgeAttempt:
+    scope: PurgeRequests
+    deadline: float | None
+    budget: float
+    admitted: bool = False
+    generation: int = 0
+
+    def admit(self, now: float) -> None:
+        self.generation = self.scope._generation
+        if not self.admitted:
+            end = now + self.budget
+            self.deadline = end if self.deadline is None else min(self.deadline, end)
+            self.admitted = True
 
 
 class _RateBucket:
@@ -253,23 +317,46 @@ class _RateBucket:
         self.times: deque[float] = deque()
         self.lock: threading.Lock = threading.Lock()
 
-    def take(self, deadline: Optional[float] = None) -> None:
+    def take(self, deadline: Optional[float] = None, *, purge: _PurgeAttempt | None = None) -> None:
         """Wait for a slot; with ``deadline`` (monotonic), give up as a transient failure instead of waiting past it."""
         while True:
             with self.lock:
                 now = clock.monotonic()
                 while self.times and now - self.times[0] >= self.window:
                     self.times.popleft()
-                if len(self.times) < self.limit:
+                wait = 0.0 if len(self.times) < self.limit else self.window - (now - self.times[0])
+                if purge is not None:
+                    purge.scope.check_cancelled(admitted=purge.admitted)
+                    wait = max(wait, purge.scope._cooldown - now)
+                    if deadline is not None and now + wait >= deadline:
+                        raise _Transient("deadline reached waiting for purge request admission", deadline_reached=True)
+                if wait <= 0:
                     self.times.append(now)
+                    if purge is not None:
+                        purge.admit(now)
                     return
-                wait = self.window - (now - self.times[0])
             if deadline is not None and now + wait >= deadline:
                 raise _Transient("deadline reached waiting for the request rate limit")
-            clock.sleep(max(wait, 0.01))
+            if purge is None:
+                clock.sleep(max(wait, 0.01))
+            else:
+                # Bound each wait so even a very large Retry-After fits the platform timer.
+                purge.scope.wait(min(wait, 60.0), admitted=purge.admitted)
 
 
 _BUCKET = _RateBucket()
+
+
+def _retry_after(value: str | None, *, allow_date: bool) -> float | None:
+    if not value:
+        return None
+    if not allow_date:
+        return float(value) if value.isdigit() else None
+    value = value.strip()
+    if value.isascii() and value.isdecimal():
+        return float(value)
+    date = _date(value)
+    return None if date is None else max(0.0, (date - clock.now()).total_seconds())
 
 
 def _card(data: dict[str, Any]) -> Card:
@@ -477,6 +564,18 @@ class TrelloClient:
         self.budget: float = budget
         self.on_write: Optional[Callable[[WriteEffect], None]] = None  # installed by the board reader
         self._deadline: Optional[float] = None  # monotonic time no request may pass (``deadline``)
+        self._purge: PurgeRequests | None = None
+
+    @contextlib.contextmanager
+    def purge_requests(self) -> Iterator[PurgeRequests]:
+        """Enable a shared 429 cooldown while the caller owns this client."""
+        if self._purge is not None:
+            raise RuntimeError("client already has a purge request scope")
+        scope = self._purge = PurgeRequests()
+        try:
+            yield scope
+        finally:
+            self._purge = None
 
     def redact(self, text: str) -> str:
         """``text`` without the API key and the token (a hostile or faulty server can echo them in an error body)."""
@@ -503,7 +602,7 @@ class TrelloClient:
 
     # ------------------------------------------------------------------ transport
     def _once(self, method: str, path: str, params: Optional[Dict[str, Any]], body: Optional[Dict[str, Any]],
-              raw: Optional[Tuple[bytes, str]] = None) -> Response:
+              raw: Optional[Tuple[bytes, str]] = None, *, purge: _PurgeAttempt | None = None) -> Response:
         url = self.base_url + path
         if params:
             url += "?" + urllib.parse.urlencode(params)
@@ -516,12 +615,17 @@ class TrelloClient:
         request.add_header("Accept", "application/json")
         if data is not None:
             request.add_header("Content-Type", content_type)
-        _BUCKET.take(self._deadline)
+        if purge is None:
+            _BUCKET.take(self._deadline)
+            deadline = self._deadline
+        else:
+            _BUCKET.take(purge.deadline, purge=purge)
+            deadline = purge.deadline
         timeout = self.timeout
-        if self._deadline is not None:
-            left = self._deadline - clock.monotonic()
+        if deadline is not None:
+            left = deadline - clock.monotonic()
             if left <= 0:
-                raise _Transient("deadline reached")
+                raise _Transient("deadline reached", deadline_reached=purge is not None)
             timeout = min(timeout, left)
         try:
             with _OPENER.open(request, timeout=timeout) as response:
@@ -529,8 +633,9 @@ class TrelloClient:
                 return Response(response.status, json.loads(payload) if payload else None, _date(response.headers.get("Date")))
         except urllib.error.HTTPError as err:
             if err.code == 429:
-                retry = err.headers.get("Retry-After")
-                raise _Transient("rate limited (429)", float(retry) if retry and retry.isdigit() else None)
+                retry_after = _retry_after(err.headers.get("Retry-After"), allow_date=purge is not None)
+                err.close()
+                raise _Transient("rate limited (429)", retry_after, rate_limited=True)
             if err.code >= 500:
                 raise _Transient(f"server error {err.code}")
             try:  # the error body is only a reason: a truncated one keeps the definite status; redacted before it
@@ -555,18 +660,34 @@ class TrelloClient:
         rest to KankanError.
         """
         deadline = self._until(self.budget)
+        purge = None if self._purge is None else _PurgeAttempt(self._purge, self._deadline, self.budget)
         attempt = 0
         while True:
             try:
-                response = self._once(method, path, params, body, raw)
+                if purge is None:
+                    response = self._once(method, path, params, body, raw)
+                else:
+                    response = self._once(method, path, params, body, raw, purge=purge)
+                    if 200 <= response.status < 300:
+                        purge.scope.succeeded(purge.generation)
                 status, payload = response
             except _Transient as err:
                 attempt += 1
                 delay = err.retry_after if err.retry_after is not None else min(0.5 * 2 ** (attempt - 1), 4.0)
-                if not retry or attempt > self.max_retries or clock.monotonic() + delay >= deadline:
+                if purge is not None:
+                    if err.rate_limited:
+                        purge.scope.rate_limited(err.retry_after)
+                        delay = 0.0  # Admission waits for the latest shared deadline.
+                    if purge.deadline is not None:
+                        deadline = purge.deadline
+                if (err.deadline_reached or not retry or attempt > self.max_retries
+                        or clock.monotonic() + delay >= deadline):
                     raise KankanError(Status.NETWORK_ERROR, f"Trello {method} {path.split('?')[0]}: {err.reason}",
                                       {"method": method, "path": path})
-                clock.sleep(delay)
+                if purge is None:
+                    clock.sleep(delay)
+                elif delay > 0:
+                    purge.scope.wait(delay, admitted=purge.admitted)
                 continue
             if status in ok_codes:
                 return response

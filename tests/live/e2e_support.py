@@ -11,8 +11,10 @@ import os
 import re
 import secrets
 import subprocess
+import sys
 import tempfile
 import time
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,7 +27,7 @@ from kankan.config import (LIST_NAMES, REGISTRY_END, REGISTRY_START, Config, Pat
                            save_config)
 from kankan.init import init
 from kankan.errors import KankanError, Status
-from kankan.trello import MALFORMED_RESPONSE, Card, TrelloClient
+from kankan.trello import MALFORMED_RESPONSE, Card, PurgeRequests, RequestCancelled, TrelloClient
 
 RUN_PREFIX = "ke-"
 CLEANUP_PREFIXES = ("ke-", "kt-")
@@ -385,6 +387,7 @@ def teardown_board(client: TrelloClient, board_id: str, card_ids: List[str], reg
 TEST_BOARD_MARKER = "kankan-test-board"
 PURGE_BOARD_NAME = "kankan purge board"
 PURGE_SOURCE_MARKER = "kankan-live-list-purge-v1:"
+PURGE_WORKERS = 24
 PURGE_BOARD_FIELDS = "id,name,desc,idMemberCreator,shortUrl"
 CARD_PAGE_LIMIT = 1000
 _LOCK_DIR = Path(tempfile.gettempdir())
@@ -539,6 +542,10 @@ def _move_list(client: TrelloClient, list_id: str, destination: str, result: Cle
         response = client._ok("PUT", f"/1/lists/{list_id}/idBoard", body={"value": destination})
         if isinstance(response, dict) and response.get("idBoard") == destination:
             return True
+    except RequestCancelled as err:
+        if err.admitted:
+            raise
+        return False
     except KankanError as err:
         if err.status != Status.NETWORK_ERROR and not (err.data or {}).get(MALFORMED_RESPONSE):
             result.failure(operation, err)
@@ -555,10 +562,16 @@ def _move_list(client: TrelloClient, list_id: str, destination: str, result: Cle
 
 
 def purge_lists(client: TrelloClient, board: dict[str, Any], list_ids: Sequence[str], result: CleanupResult,
-                *, pause: float = 0.0) -> None:
+                *, report_interruption: Callable[[str], None] | None = None) -> None:
     """Move eligible lists to a fresh destination owned by this invocation."""
     if not list_ids:
         return
+    with client.purge_requests() as scope:
+        _purge_lists(client, board, list_ids, result, scope, report_interruption)
+
+
+def _purge_lists(client: TrelloClient, board: dict[str, Any], list_ids: Sequence[str], result: CleanupResult,
+                 scope: PurgeRequests, report_interruption: Callable[[str], None] | None) -> None:
     board_id = board["id"]
     source_url = board.get("url") or f"https://trello.com/b/{board.get('shortLink') or board_id}"
     desc = (f"Temporarily holds live test lists removed from {source_url}. "
@@ -573,25 +586,97 @@ def purge_lists(client: TrelloClient, board: dict[str, Any], list_ids: Sequence[
         result.errors.append(f"could not confirm creation of a purge board for {board_id}")
         return
     destination = purge["id"]
-    moved = set()
-    uncertain = False
-    for list_id in list_ids:
-        outcome = _move_list(client, list_id, destination, result)
+    moved: set[str] = set()
+    uncertain: set[str] = set()
+
+    def move(list_id: str) -> tuple[bool | None, CleanupResult]:
+        local = CleanupResult()
+        return _move_list(client, list_id, destination, local), local
+
+    def collect(future: Future[tuple[bool | None, CleanupResult]], list_id: str) -> None:
+        if future.cancelled():
+            return
+        outcome, local = future.result()
+        result.errors.extend(local.errors)
         if outcome is True:
             moved.add(list_id)
-        uncertain |= outcome is None
-        if pause:
-            time.sleep(pause)
+        elif outcome is None:
+            uncertain.add(list_id)
+
+    pending: dict[Future[tuple[bool | None, CleanupResult]], str] = {}
+    candidates = iter(dict.fromkeys(list_ids))
+    moves_finished = False
+    try:
+        with ThreadPoolExecutor(max_workers=PURGE_WORKERS) as pool:
+            try:
+                while True:
+                    while len(pending) < PURGE_WORKERS:
+                        list_id = next(candidates, None)
+                        if list_id is None:
+                            break
+                        # The executor may accept a move even if submission is interrupted.
+                        uncertain.add(list_id)
+                        pending[pool.submit(move, list_id)] = list_id
+                        uncertain.remove(list_id)
+                    if not pending:
+                        break
+                    done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        collect(future, pending[future])
+                        del pending[future]
+            except BaseException:
+                scope.cancel_workers()
+                for future in pending:
+                    future.cancel()
+                raise
+        moves_finished = True
+        _finish_purge(client, destination, moved, uncertain, result)
+    except BaseException:
+        deleted = False
+        if not moves_finished:
+            # Exiting the executor joins admitted moves before inventory verification.
+            for future, list_id in pending.items():
+                try:
+                    collect(future, list_id)
+                except BaseException:
+                    uncertain.add(list_id)
+            try:
+                deleted = _finish_purge(client, destination, moved, uncertain, result)
+            except BaseException:
+                pass  # Preserve the exception that interrupted the purge.
+        if not deleted:
+            try:
+                details = (f"kept purge board {destination}; could not confirm moves for lists: "
+                           f"{', '.join(sorted(uncertain))}." if uncertain else
+                           f"could not confirm deletion of purge board {destination}.")
+                diagnostic = (f"Purge interrupted: {details} "
+                              "Stop live operations on all hosts and run `python -m tests.live.cleanup`.")
+                result.preserved.append(diagnostic)
+                # Interrupted entry points cannot render their cleanup result.
+                if report_interruption is None:
+                    print(diagnostic, file=sys.stderr, flush=True)
+                else:
+                    report_interruption(diagnostic)
+            except BaseException:
+                pass  # Preserve the exception that interrupted the purge.
+        raise
+
+
+def _finish_purge(client: TrelloClient, destination: str, moved: set[str], uncertain: set[str],
+                  result: CleanupResult) -> bool:
     if uncertain:
-        return
+        return False
     try:
         if set(_purge_inventory(client, destination)) != moved:
             raise _invalid_inventory("moved list")
     except KankanError as err:
         result.failure(f"verify purge board {destination} before deletion", err)
-        return
-    if _delete_purge_board(client, destination, result) and moved:
+        return False
+    if not _delete_purge_board(client, destination, result):
+        return False
+    if moved:
         result.completed.append(f"permanently removed {len(moved)} lists: {', '.join(sorted(moved))}")
+    return True
 
 
 def _purge_markers(desc: Any) -> list[str] | None:
@@ -690,7 +775,8 @@ def _fixture_open_cards(payload: dict[str, Any], board_id: str, candidates: Coll
 
 
 def teardown_lists(client: TrelloClient, board: dict[str, Any], run_prefix: str,
-                   created: dict[str, list[str]]) -> CleanupResult:
+                   created: dict[str, list[str]], *,
+                   report_interruption: Callable[[str], None] | None = None) -> CleanupResult:
     """Remove recorded cards and labels and inspect each list belonging to the finishing fixture."""
     result = CleanupResult()
     if not marked_test_board(board):
@@ -744,7 +830,7 @@ def teardown_lists(client: TrelloClient, board: dict[str, Any], run_prefix: str,
         # A blocked move must not stop us from inspecting or cleaning other cards on the same list.
         incomplete.add(list_id)
     purge_lists(client, board, [list_id for list_id in on_source if list_id in readable and list_id not in incomplete],
-                result)
+                result, report_interruption=report_interruption)
     return result
 
 
@@ -846,7 +932,7 @@ def cleanup_board(client: TrelloClient, board: dict[str, Any]) -> CleanupResult:
             if list_id in occupied:
                 result.preserved.append(f"kept list {list_id}: it holds cards or its inventory is incomplete")
         if can_create:
-            purge_lists(client, board, [list_id for list_id in candidates if list_id not in occupied], result, pause=0.1)
+            purge_lists(client, board, [list_id for list_id in candidates if list_id not in occupied], result)
     try:
         labels = _inventory(payload.get("labels"), {"name": str}, "source label")
     except KankanError as err:

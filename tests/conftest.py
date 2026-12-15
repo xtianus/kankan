@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+pytest_plugins = ("pytester",)
+
 
 def git(repo, *args, check=True):
     return subprocess.run(["git", "-C", str(repo), *args], check=check, capture_output=True, text=True).stdout.strip()
@@ -42,7 +44,7 @@ def board_reader_test_hooks(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def isolated_home(tmp_path, monkeypatch):
+def isolated_home(tmp_path, monkeypatch, request):
     """Keep every test away from the real ~/.config, ~/coding/.kankan and skills."""
     monkeypatch.setenv("KANKAN_REAL_HOME", os.environ.get("KANKAN_REAL_HOME") or os.path.expanduser("~"))
     home = tmp_path / "home"
@@ -61,8 +63,9 @@ def isolated_home(tmp_path, monkeypatch):
     # launchers started by tests (real processes in private tmux servers) step every 0.5 s instead of 1 s;
     # tests/test_e2e.py::test_card_goes_from_backlog_to_done keeps the real pace
     monkeypatch.setenv("KANKAN_SCREEN_POLL", "0.5")
-    from kankan import trello
-    monkeypatch.setattr(trello._BUCKET, "limit", 10 ** 9)
+    if request.node.get_closest_marker("trello_live") is None:
+        from kankan import trello
+        monkeypatch.setattr(trello, "_BUCKET", trello._RateBucket(limit=10 ** 9))
     # `kankan init` waits settle_seconds (3 s) before reading the registry back from the real Trello; the fake
     # server is consistent at once, so tests skip that wait (it is the only clock call in kankan.init)
     from kankan import init

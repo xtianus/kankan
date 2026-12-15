@@ -9,8 +9,8 @@ from kankan import tune
 from kankan.config import registry_block, write_registry_block
 from kankan.project import Project
 from kankan.trello import TrelloClient
-from tests.conftest import git
-from tests.fakes.fake_trello import KEY, TOKEN
+from tests.conftest import ROOT, git
+from tests.fakes.fake_trello import KEY, TOKEN, FakeTrello
 from tests.live import e2e_support as es
 
 MARKER = "kankan-test-board"
@@ -686,6 +686,348 @@ def test_overlapping_purges_use_separate_destinations(board, monkeypatch):
     assert not one.errors and not two.errors
     assert list(fake.state["boards"]) == [source["id"]]
     assert not fake.state["lists"]
+
+
+def test_purge_bounds_work_and_joins_moves_before_deleting(board, monkeypatch):
+    from threading import Barrier, Lock
+
+    fake, source, _ = board
+    ids = [fake.add_list(source["id"], f"kt-{i}")["id"] for i in range(5)]
+    pair = Barrier(2, timeout=5)
+    lock = Lock()
+    started = set()
+    finished = set()
+    move = es._move_list
+    delete = es._delete_purge_board
+    wait = es.wait
+
+    def synchronized_move(api, list_id, destination, result):
+        with lock:
+            started.add(list_id)
+        if list_id in ids[:2]:
+            pair.wait()
+        outcome = move(api, list_id, destination, result)
+        with lock:
+            finished.add(list_id)
+        return outcome
+
+    def wait_for_moves(pending, *, return_when):
+        assert len(pending) <= 2
+        return wait(pending, return_when=return_when)
+
+    def delete_after_workers(api, destination, result):
+        assert started == finished == set(ids)
+        return delete(api, destination, result)
+
+    monkeypatch.setattr(es, "PURGE_WORKERS", 2)
+    monkeypatch.setattr(es, "_move_list", synchronized_move)
+    monkeypatch.setattr(es, "wait", wait_for_moves)
+    monkeypatch.setattr(es, "_delete_purge_board", delete_after_workers)
+    api = client(fake)
+    result = es.CleanupResult()
+    before = fake.request_count
+    es.purge_lists(api, source, [], result)
+    assert fake.request_count == before
+    es.purge_lists(api, source, ids, result)
+    assert not result.errors
+    assert set(fake.state["boards"]) == {source["id"]}
+    assert not fake.state["lists"]
+
+
+@pytest.mark.parametrize(("ambiguous", "entry_point"),
+                         [(False, "purge"), (True, "purge"), (True, "maintenance"), (False, "verification_failure")])
+def test_purge_interrupt_distinguishes_unsent_and_unconfirmed_moves(
+    board, monkeypatch, capsys, ambiguous, entry_point
+):
+    from queue import Queue
+    from threading import get_ident
+
+    from kankan import clock, trello
+    from tests.live import cleanup
+
+    fake, source, _ = board
+    ids = [fake.add_list(source["id"], f"kt-{i}")["id"] for i in range(3)]
+    if ambiguous:
+        fake.inject("PUT", r"/1/lists/[^/]+/idBoard", "late_success")
+    waiting = Queue()
+    caller = get_ident()
+    scope_wait = trello.PurgeRequests.wait
+    now = [0.0]
+    monkeypatch.setattr(clock, "monotonic", lambda: now[0])
+    monkeypatch.setattr(clock, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+    monkeypatch.setattr(trello, "_BUCKET", trello._RateBucket(limit=2))
+    monkeypatch.setattr(es, "PURGE_WORKERS", 2)
+    interruption = KeyboardInterrupt()
+
+    def signal_wait(scope, delay, *, admitted):
+        if get_ident() != caller:
+            waiting.put(admitted)
+        scope_wait(scope, delay, admitted=admitted)
+
+    def interrupt_with_pending_workers(pending, *, return_when):
+        # Creation and one move fill the bucket. A second move and, after an
+        # ambiguous result, the confirming read are waiting for admission.
+        assert waiting.get(timeout=5) is False
+        if ambiguous:
+            assert waiting.get(timeout=5) is False
+        raise interruption
+
+    monkeypatch.setattr(trello.PurgeRequests, "wait", signal_wait)
+    monkeypatch.setattr(es, "wait", interrupt_with_pending_workers)
+    api = client(fake)
+    api.max_retries = 0
+    result = es.CleanupResult()
+    if entry_point == "maintenance":
+        original_ok = api._ok
+
+        def start_with_empty_bucket(method, path, *args, **kwargs):
+            if (method, path) == ("POST", "/1/boards"):
+                trello._BUCKET.times.clear()
+            return original_ok(method, path, *args, **kwargs)
+
+        monkeypatch.setattr(api, "_ok", start_with_empty_bucket)
+        monkeypatch.setattr(cleanup, "live_config", lambda: (source["url"], KEY, TOKEN))
+        monkeypatch.setattr(cleanup, "TrelloClient", lambda *args: api)
+    if entry_point == "verification_failure":
+        fake.inject("GET", r"/1/boards/[^/]+", "403")
+    with pytest.raises(KeyboardInterrupt) as raised:
+        if entry_point == "maintenance":
+            cleanup.main()
+        else:
+            es.purge_lists(api, source, ids, result)
+    assert raised.value is interruption
+    assert sum(row["idBoard"] == source["id"] for row in fake.state["lists"].values()) == 2
+    stderr = capsys.readouterr().err
+    if ambiguous:
+        destination, = set(fake.state["boards"]) - {source["id"]}
+        moved, = [row["id"] for row in fake.state["lists"].values() if row["idBoard"] == destination]
+        assert destination in stderr and moved in stderr and "python -m tests.live.cleanup" in stderr
+        if entry_point == "purge":
+            assert not result.errors
+            assert result.preserved == [stderr.strip()]
+    elif entry_point == "verification_failure":
+        destination, = set(fake.state["boards"]) - {source["id"]}
+        assert any(f"verify purge board {destination}" in error for error in result.errors)
+        assert f"could not confirm deletion of purge board {destination}" in stderr
+    else:
+        assert not result.errors and not stderr
+        assert set(fake.state["boards"]) == {source["id"]}
+        assert any(line.startswith("permanently removed 1 lists") for line in result.completed)
+
+
+@pytest.mark.parametrize(("method", "suffix", "deleted"), [
+    ("GET", "/cards/closed", False),
+    ("DELETE", "", False),
+    ("DELETE", "", True),
+])
+def test_maintenance_reports_interruption_during_purge_finalization(
+    board, monkeypatch, capsys, method, suffix, deleted
+):
+    from tests.live import cleanup
+
+    fake, source, _ = board
+    list_id = fake.add_list(source["id"], "kt-finalization")["id"]
+    api = client(fake)
+    request = api._request
+    interruption = KeyboardInterrupt()
+    interrupted_destinations = []
+    requests_after_interruption = []
+
+    def interrupt_finalization(verb, path, *args, **kwargs):
+        if interrupted_destinations:
+            requests_after_interruption.append((verb, path))
+        destination = fake.state["lists"].get(list_id, {}).get("idBoard")
+        if destination and destination != source["id"] and (verb, path) == (
+            method, f"/1/boards/{destination}{suffix}"
+        ):
+            interrupted_destinations.append(destination)
+            if deleted:
+                assert request(verb, path, *args, **kwargs).status == 200
+            raise interruption
+        return request(verb, path, *args, **kwargs)
+
+    monkeypatch.setattr(api, "_request", interrupt_finalization)
+    monkeypatch.setattr(cleanup, "live_config", lambda: (source["url"], KEY, TOKEN))
+    monkeypatch.setattr(cleanup, "TrelloClient", lambda *args: api)
+    with pytest.raises(KeyboardInterrupt) as raised:
+        cleanup.main()
+
+    assert raised.value is interruption
+    destination, = interrupted_destinations
+    assert not requests_after_interruption
+    assert (destination not in fake.state["boards"]) == deleted
+    if not deleted:
+        assert fake.state["lists"][list_id]["idBoard"] == destination
+    stderr = capsys.readouterr().err
+    assert f"could not confirm deletion of purge board {destination}" in stderr
+    assert "python -m tests.live.cleanup" in stderr
+
+
+@pytest.fixture
+def live_fixture_pytester(pytester, monkeypatch):
+    # Collect a marked test with the real autouse fixture without opting the offline suite into live Trello.
+    monkeypatch.setenv("PYTHONPATH", str(ROOT))
+    pytester.makeini("[pytest]\nmarkers = trello_live: live Trello requests\n")
+    pytester.makeconftest("from tests.conftest import isolated_home, fake_trello")
+    return pytester
+
+
+def test_live_fixture_teardown_uses_request_window(live_fixture_pytester):
+    pytester = live_fixture_pytester
+    pytester.makepyfile("""
+        import pytest
+        from kankan import clock, trello
+        from tests.test_e2e_support import board, _check_live_fixture_request_window
+
+        @pytest.fixture
+        def fake_live_board(board, monkeypatch):
+            yield from _check_live_fixture_request_window(board, monkeypatch)
+
+        def test_offline_uses_its_own_bucket(monkeypatch):
+            monkeypatch.setattr(clock, "monotonic", lambda: 0.0)
+            trello._BUCKET.take()
+
+        @pytest.mark.trello_live
+        def test_live_fixture(fake_live_board):
+            pass
+    """)
+    pytester.runpytest_subprocess("-q", timeout=30).assert_outcomes(passed=2)
+
+
+def _check_live_fixture_request_window(board, monkeypatch):
+    from kankan import clock, trello
+    from tests.live import conftest
+
+    fake, source, _ = board
+    run = "kt-123-abcdef"
+    for i in range(50):
+        fake.add_list(source["id"], f"{run} list {i}")
+    now = [0.0]
+    sent = []
+    opener = trello._OPENER.open
+
+    def advance(delay):
+        now[0] += delay
+
+    def record(*args, **kwargs):
+        sent.append(now[0])
+        return opener(*args, **kwargs)
+
+    monkeypatch.setattr(clock, "monotonic", lambda: now[0])
+    monkeypatch.setattr(clock, "sleep", advance)
+    monkeypatch.setattr(trello.PurgeRequests, "wait", lambda scope, delay, *, admitted: advance(delay))
+    monkeypatch.setattr(trello._OPENER, "open", record)
+    monkeypatch.setattr(conftest, "TrelloClient", lambda *args: client(fake))
+    # Serial stub traffic keeps the test clock deterministic across admission and transport.
+    monkeypatch.setattr(es, "PURGE_WORKERS", 1)
+    yield from conftest._live_board(source["shortLink"], KEY, TOKEN, run)
+    assert not fake.state["lists"]
+    assert len(sent) > 90
+    assert sent[:90] == [0] * 90
+    assert all(later - earlier >= 10 for earlier, later in zip(sent, sent[90:]))
+
+
+def test_live_fixture_renders_interruption_under_default_capture(live_fixture_pytester):
+    pytester = live_fixture_pytester
+    pytester.makepyfile("""
+        import pytest
+        from pathlib import Path
+        from tests.test_e2e_support import _interrupt_live_fixture
+
+        @pytest.fixture
+        def fake_live_board(monkeypatch):
+            yield from _interrupt_live_fixture(monkeypatch, Path("purge-ids"))
+
+        @pytest.mark.trello_live
+        def test_live_fixture(fake_live_board):
+            pass
+    """)
+    result = pytester.runpytest_subprocess("-q", timeout=30)
+    assert result.ret == pytest.ExitCode.INTERRUPTED
+    list_id, destination = (pytester.path / "purge-ids").read_text().splitlines()
+    result.stdout.fnmatch_lines([
+        f"*kept purge board {destination}; could not confirm moves for lists: {list_id}.*python -m tests.live.cleanup*",
+        "*KeyboardInterrupt*",
+    ])
+
+
+def _interrupt_live_fixture(monkeypatch, ids_file):
+    from tests.live import conftest
+
+    with FakeTrello() as fake:
+        source = fake.add_board("kankan test", f"Test board {MARKER}.")
+        run = "kt-123-abcdef"
+        list_id = fake.add_list(source["id"], f"{run} list")["id"]
+        api = client(fake)
+        api.max_retries = 0
+        fake.inject("PUT", f"/1/lists/{list_id}/idBoard", "late_success")
+        original_ok = api._ok
+
+        def interrupt_confirmation(method, path, *args, **kwargs):
+            if (method, path) == ("GET", f"/1/lists/{list_id}"):
+                destination = fake.state["lists"][list_id]["idBoard"]
+                assert destination != source["id"]
+                ids_file.write_text(f"{list_id}\n{destination}\n")
+                raise KeyboardInterrupt
+            return original_ok(method, path, *args, **kwargs)
+
+        monkeypatch.setattr(api, "_ok", interrupt_confirmation)
+        monkeypatch.setattr(conftest, "TrelloClient", lambda *args: api)
+        yield from conftest._live_board(source["shortLink"], KEY, TOKEN, run)
+
+
+@pytest.mark.skipif(os.environ.get("KANKAN_TEST_PURGE_THROUGHPUT") != "1", reason="opt-in 80-second throughput check")
+def test_purge_lists_throughput(monkeypatch):
+    import io
+    import json
+    import time
+    from threading import Lock
+    from urllib.parse import urlparse
+
+    from kankan import trello
+
+    source = "a" * 24
+    destination = "b" * 24
+    ids = [f"{i:024x}" for i in range(720)]
+    completed = []
+    lock = Lock()
+    first_move = []
+
+    def open_request(request, timeout):
+        path = urlparse(request.full_url).path
+        if request.method == "PUT":
+            list_id = path.split("/")[3]
+            with lock:
+                if not first_move:
+                    first_move.append(time.monotonic())
+            time.sleep(1.5)
+            with lock:
+                completed.append((list_id, time.monotonic()))
+            payload = {"idBoard": destination}
+        elif request.method == "POST":
+            assert path == "/1/boards"
+            payload = {"id": destination}
+        elif path.endswith("/cards/closed"):
+            payload = []
+        else:
+            assert path == f"/1/boards/{destination}"
+            payload = {"id": destination, "cards": [],
+                       "lists": [{"id": list_id, "name": "kt-list", "closed": True} for list_id, _ in completed]}
+        response = io.BytesIO(json.dumps(payload).encode())
+        response.status = 200
+        response.headers = {}
+        return response
+
+    monkeypatch.setattr(trello, "_BUCKET", trello._RateBucket())
+    monkeypatch.setattr(trello._OPENER, "open", open_request)
+    result = es.CleanupResult()
+    es.purge_lists(TrelloClient(KEY, TOKEN), {"id": source}, ids, result)
+    assert not result.errors
+    assert any(line.startswith("permanently removed 720 lists") for line in result.completed)
+    start = first_move[0] + 10
+    steady = sum(start <= at < start + 60 for _, at in completed)
+    print(f"{steady} moves in 60 seconds after a 10-second warm-up")
+    assert steady >= 480
 
 
 def test_fixture_unreadable_or_full_list_is_kept(board, monkeypatch):

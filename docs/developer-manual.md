@@ -118,15 +118,15 @@ The plain `pytest` run includes them too whenever a test board is configured; ad
 
 Each test names its lists, cards and labels with a unique prefix `kt-<timestamp>-<random>`. Teardown deletes its cards and labels and examines the open and archived cards on its lists. It reports preserved lists that hold unrelated cards. A cleanup error appears as a pytest teardown failure even if the test body passed.
 
-Archived lists count toward Trello's 3000-list limit. Teardown moves eligible lists to a fresh `kankan purge board` in the test account's default workspace. Its description identifies the test board. Leave deletion to kankan, which verifies that the board contains exactly the moved lists and no cards before deleting it.
+Archived lists count toward Trello's 3000-list limit. Teardown moves eligible lists to a fresh `kankan purge board` in the test account's default workspace. The purge board description identifies the test board. Moves run concurrently under the client's shared limit of 90 requests per 10 seconds per process. A Trello HTTP 429 pauses new purge requests until the shared backoff expires. Leave deletion to kankan, which verifies that the board contains exactly the moved lists and no cards before deleting it.
 
-For leftovers from an interrupted run or a teardown error, stop all live tests, live agents and cleanup operations for the affected board on every machine. Keep them stopped until the maintenance command finishes.
+If an interrupted purge cannot confirm deletion, it reports the purge board ID and any unresolved list IDs. For leftovers from an interrupted run or a teardown error, stop all live tests, live agents and cleanup operations for the affected board on every machine. Keep them stopped until the maintenance command finishes.
 
 ```bash
 .venv/bin/python -m tests.live.cleanup
 ```
 
-The command requires the test-board marker and takes the same local lock as pytest. It first removes verified abandoned purge boards to free workspace capacity, then deletes recognizable open or archived test cards and `kt-` labels, purges eligible open or archived `kt-` lists and removes the registry block. Lists with unrelated cards and purge boards with unverifiable ownership or unexpected contents stay in place and are reported. An incomplete cleanup exits with a nonzero status. Use the affected IDs and operation or HTTP status in the output to resolve the problem, then retry during the maintenance window.
+The command requires the test-board marker and takes the same local lock as pytest. It first removes verified abandoned purge boards to free workspace capacity, then deletes recognizable open or archived test cards and `kt-` labels, purges eligible open or archived `kt-` lists and removes the registry block. Lists with unrelated cards and purge boards with unverifiable ownership or unexpected contents stay in place and are reported. A failed list move leaves the list eligible for recovery, and an unconfirmed move leaves the marked destination for recovery. An incomplete cleanup exits with a nonzero status. Use the affected IDs and operation or HTTP status in the output to resolve the problem, then retry during the maintenance window.
 
 ### 3.5 Live run with real agents
 
