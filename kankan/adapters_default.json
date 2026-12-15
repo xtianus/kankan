@@ -43,6 +43,7 @@
       "out of.{0,30}usage",
       "stop and wait for limit to reset"
     ],
+    "limit_line_prefix": "^\\s*(?:\u23bf\\s*)?(?:[^\\s.:;!?]+\\s+){0,3}?",
     "prompt_line": ["^\\s*[\u276f>](\\s|$)"],
     "background": ["(^|\u00b7)\\s*[1-9]\\d*\\s+shells?\\s*(\u00b7|$)"],
     "limit_reset": [
@@ -208,6 +209,7 @@
       "workspace is out of credits",
       "out of.{0,30}usage"
     ],
+    "limit_line_prefix": "^\\s*(?:\u25a0\\s*)?(?:[^\\s.:;!?]+\\s+){0,3}?",
     "prompt_line": ["^\\s*\u203a(\\s|$)"],
     "background": [],
     "limit_reset": [

@@ -1,4 +1,4 @@
-# Usage limits recognized only from the harness's own message — technical specification (not implemented)
+# Usage limits recognized only from the harness's own message — technical specification
 
 Implements [limit-detection F](limit-detection_spec_functional.md). Changes [agents T§5.8](workflowagents_spec_technical.md#58-usage-limits).
 

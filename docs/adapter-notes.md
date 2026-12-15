@@ -42,7 +42,7 @@ Checked on 2026-11-08 with `kankan up` against a fake Trello board, a scratch re
 
 ## Not verified
 
-- Real usage-limit screens of either agent (no limit was reached); the limit fixtures are synthetic, built from the airesumer patterns. Check them with `kankan adapter check <seat>` the first time a limit happens and add an override if needed.
+- Real Claude Code usage-limit screens: none has been captured, so its limit fixtures (`limit__claude_*.txt`) are synthetic, built from the airesumer patterns. Codex has one real capture (`limit__codex_limit_padded_composer.txt`, see [below](#codex-usage-limit-under-a-padded-composer-2026-12-13)); its other limit fixtures are synthetic. Check a new limit screen with `kankan adapter check <seat>` the first time it happens and add an override if needed, keeping in mind that the limit wording must start its line (see [Limit sentences in the agent's reply](#limit-sentences-in-the-agents-reply-2026-12-15)).
 - The screens after a resumed limit (`ready__*_limit_resumed.txt`, `working__*_limit_resumed_working.txt`, `limit__*_limit_after_resume.txt`) are synthetic too: they assume that both agents echo a submitted message with the same marker as their input line (`❯` for Claude Code, as in the working fixture; `›` for Codex, as in the limit fixture), which is what the `prompt_line` patterns match. On 2026-12-04 `codex-1` stayed `limited` after `airesumer.sh` resumed it because its old limit message was still in the last 30 lines; the pane was not captured.
 - The Codex model-switch dialog (fixture built from the airesumer patterns).
 
@@ -149,3 +149,9 @@ After the block the agent may end its turn without a kankan signal. The default 
 ## Codex usage limit under a padded composer (2026-12-13)
 
 A real Codex 0.177.4 usage-limit screen, captured from `review-codex-1` and saved as `tests/fixtures/screens/limit__codex_limit_padded_composer.txt` (the pane was 158x48 at capture, 200x50 when the limit appeared). The limit came as the answer to the first prompt of a new conversation: `■ You’ve hit your usage limit. Upgrade to Pro (…), visit … to purchase more credits or try` / `again at 7:04 PM.`, wrapped over two lines. Codex keeps its composer and footer at the bottom of the pane, so the limit message stayed at the top with about 40 blank rows below it. A window of the last 30 rows *including blank rows* missed it, and the screen read `ready`, which led to the inactivity `Error`. Since then the classifier reads the last `tail_lines` non-blank lines. The same turn sent the OSC 7501 status value `error`, which the status channel does not map.
+
+## Limit sentences in the agent's reply (2026-12-15)
+
+`impl-claude-1` ended a turn with a summary saying "Codex stopped at once because its own usage limit was reached", in the middle of a wrapped line. The Claude Code pattern `(session|weekly|usage|rate)[ -]?limit.{0,30}(reached|exceeded)` matched it anywhere in the tail, only the composer was below it, and the idle instance stayed `stalled`, blocking every new Claude Code instance. The screen is saved as `tests/fixtures/screens/ready__claude_prose_mentions_limit.txt` (the status line's user, host and path replaced).
+
+Since then every `limit` pattern is anchored at the start of a line after the adapter's `limit_line_prefix`: leading whitespace, the harness's message marker (`⎿` for Claude Code, `■` for Codex) and at most three words without sentence punctuation (`.:;!?`), so that "Claude usage limit reached" and "Your workspace is out of credits" still match. An override of `limit` is anchored the same way; an override may also set `limit_line_prefix` (an empty string means leading whitespace only). A reply line that itself starts with a limit sentence is still taken for a limit.
