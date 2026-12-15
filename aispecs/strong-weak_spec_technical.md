@@ -13,7 +13,7 @@ The lead starts, waits for and stops partners only through a new agent command, 
 **Observed (2026-12-15).** Claude Code runs each Bash tool call in a **new Unix session** (the tool's shell had its own session id, not the agent's). Processes the lead starts are therefore neither in the tmux pane's session nor, once the command that started them has exited, among the agent's descendants. The existing ways of ending an instance (`procutil.terminate_agent_tree`, `terminate_session` on the pane's session) cannot be relied on to reach partners: each attempt gets **its own session**, recorded and ended explicitly ([§6.4](#64-ending-attempts)).
 
 To confirm on the real harnesses at the start of implementation, each with its fallback:
-1. **Session identifiers.** Claude Code exports `CLAUDE_CODE_SESSION_ID` to its tools' processes (observed); Codex exports `CODEX_THREAD_ID` (seen among the strings of its binary). A missing or empty value: the attempt uses the brief mode and records why ([§6.2](#62-modes)).
+1. **Session identifiers.** Claude Code exports `CLAUDE_CODE_SESSION_ID` to its tools' processes (observed: it named the current conversation in a session that began with `/clear`); confirm that it changes with every new-conversation command (`/clear`, `/new`), since a stale value would fork the previous task's conversation. Codex exports `CODEX_THREAD_ID` (seen among the strings of its binary). A missing or empty value: the attempt uses the brief mode and records why ([§6.2](#62-modes)).
 2. **Forking mid-turn.** The lead's conversation ends with the tool call running `kankan partner start`, which has no result yet. Check that `claude -p --resume <id> --fork-session` and `codex exec fork <id>` accept such a conversation with another model and effort, and leave the lead's own session unchanged. A fork the harness refuses at start falls back to brief mode ([§6.3](#63-the-runner)).
 3. **Codex fork options.** That `codex exec fork` takes the options of `codex exec` used in [§10](#10-adapters). A template that does not work is corrected in the adapter; brief mode stays available.
 4. **Cache reuse.** That the request the lead's harness sends after a `partner wait` returns reads the cache (Claude Code's cache-read tokens, reported expiry moving forward), over several waits spanning the original expiry. Without it the waits remain correct but save nothing; if it fails for Claude Code, stop and ask before going on, since F§6 depends on it.
@@ -50,7 +50,7 @@ The choice is **frozen per task**: the first agent command of an implementation 
 |---|---|---|
 | `partner list` | — | `available`: the usable partner types (type, harness, model, effort, whether fork is possible); `left_out`: the others with their reason (`not installed`, `model rejected`, `model not verified`, `no command`, `usage limit`, `logged out`); `skipped`: null or the reason; `max_parallel`, `timeout_seconds`; `attempts`: every attempt of the task ([§8](#8-records-and-audit)) |
 | `partner start` | `--type <type> --brief <file>` | starts one attempt; returns its `id` (`<n>`, from 1 within the task), `mode`, `report` (the report path) and `deadline` |
-| `partner wait` | `[--id <n>…]` | waits as in [§7](#7-waits-and-the-leads-cache); returns `attempts` (all of the task, with status, final `mode` and `failure`), `ended` (the ids that ended during this call) and `wait_seconds` |
+| `partner wait` | `[--id <n>…]` | waits as in [§7](#7-waits-and-the-leads-cache); returns `attempts` (all of the task, with status, final `mode` and `failure`), `ended` (the ids that ended during this call), `wait_seconds` and `attention` (null, `hold` or `suspend`) |
 | `partner stop` | `--id <n>… \| --all` | ends the attempts named ([§6.4](#64-ending-attempts)); returns their final statuses |
 
 **Availability.** A type is available when it is in force on `Partner Agents`, its harness's `partner` template is valid and its command on the agents' `PATH`, its model check has **passed** (a check still needed or timed out is `model not verified`, F§2), and no attempt of this task with that type ended with failure `usage_limit` or `logged_out` ([§6.3](#63-the-runner)).
@@ -111,12 +111,12 @@ A descendant that creates its own session leaves the attempt's session and is no
 
 ## 7. Waits and the lead's cache
 
-**Implements F§6.** `partner wait` returns as soon as one of the attempts it watches (those named, or all active attempts of the task) ends, or after `wait_seconds`, polling the records and liveness every second and the instance's ownership at each poll (`not_owner` once the lead's lease ended). `wait_seconds` is computed from the lead's cache expiry:
+**Implements F§6.** `partner wait` returns as soon as one of the attempts it watches (those named, or all active attempts of the task) ends, or after `wait_seconds`, polling the records and liveness every second and the instance's ownership at each poll (`not_owner` once the lead's lease ended). It also returns at once with `attention` set when the instance's task state has a suspension request (`suspend`) or the card has `HOLD` in the board reader's shared view (`hold`), so the lead learns of a suspension in the middle of its turn and stops its partners ([§12](#12-skills) step 5). `wait_seconds` is computed from the lead's cache expiry:
 - `expiry` is `promptcache.expiry` of the lead's instance; for an estimated harness the estimate's base is the later of `turn_ended_at` and the instance's `partner_command_at`, the time the last `partner` command of the instance returned, which every `partner` subcommand records in the instance state as it returns. A returned command is followed by a request of the lead's harness, so this keeps the estimate moving during a long turn; with Claude Code the exact expiry reported through `kankan statusline` ([agents T§5.7](workflowagents_spec_technical.md#57-prompt-cache)) is used instead;
 - with an expiry: `expiry − now − PARTNER_WAIT_MARGIN` (60 seconds), at most `PARTNER_WAIT_MAX` (480) and at least 0: a wait that would end after the expiry returns at once, and the lead's next request refreshes the cache;
 - with no expiry (no turn ended since the agent started): `PARTNER_WAIT_MAX`.
 
-`PARTNER_WAIT_MAX` stays below the 540-second bounded wait of the workflow skill, so the command returns within every harness's command limit. kankan types nothing into the lead's session.
+`PARTNER_WAIT_MAX` stays below the 540-second bounded wait of the workflow skill; the lead runs `partner wait` with its harness's longest command time limit, as for any bounded wait. kankan types nothing into the lead's session. While the lead is blocked in `partner wait` its screen shows it working, so the inactivity time ([agents T§5.10](workflowagents_spec_technical.md#510-inactivity)), which counts only a ready screen, does not run (F§7).
 
 `kankan statusline` records nothing when `KANKAN_PARTNER` is set, so a partner of Claude Code can never overwrite the lead's cache reading.
 
@@ -156,9 +156,9 @@ Shipped values (checked against `--help` when implemented, [§1](#1-overview-evi
    - after a test failure, once the lead has found the cause;
    - for a merge request, after `kankan sync` when conflicts or edits remain;
    - never in a plain merge.
-   With `skipped` set, or no `available` type, the lead works alone and posts the matching note of F§8 before `done`.
+   With `skipped` set (the `Workflow` item), the lead works alone and posts no partner note. With no `available` type, it works alone and posts `Partner outcome: no partner available` with the reasons before `done` (F§8).
 2. Split the work as it unfolds and delegate most of it (F§4). For each subtask, write a brief outside the worktree and run `partner start`. The brief gives the goal, the files the partner may change, the decisions and user answers that matter, the card instructions that apply, the tests to run and the report wanted.
-3. While attempts run, call `partner wait` repeatedly, never a long `sleep`. Touch none of the files given to running attempts.
+3. While attempts run, call `partner wait` repeatedly with the harness's longest command time limit, never a long `sleep`. When it returns `attention`, follow step 5. Touch none of the files given to running attempts.
 4. Read each report and check the changes (`git diff`). On a failed attempt, keep or discard its changes, retry once with a corrected brief, then take the subtask over. A type with failure `usage_limit` or `logged_out` is no longer available in the task.
 5. On `HOLD`, a suspension or a move, run `partner stop --all` before committing and `yield`; note what was left half done.
 6. Before team review and `done`: no active attempt, then the `Partner outcome:` note with the counts of F§8, or `no subtask delegated` with the reason.

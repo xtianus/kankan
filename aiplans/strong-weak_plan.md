@@ -7,7 +7,7 @@ Work in this order. Each step keeps the test suite green and mypy at exit 0. Use
 ## 1. Confirm the unknowns on the real harnesses (T§1)
 
 Check by hand, in a scratch directory outside the repository:
-1. `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID` are set in a tool's environment.
+1. `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID` are set in a tool's environment, and change with every `/clear` or `/new`.
 2. A fork works mid-tool-call, with another model and effort, and leaves the lead's session unchanged.
 3. `codex exec fork` accepts the options in T§10.
 4. The session and process group that each harness gives a tool's process.
@@ -138,7 +138,7 @@ Tests in the new `tests/test_partner_runner.py`:
   - availability: model check passed, and types that failed with a usage limit or a logout excluded;
   - `list`;
   - `start`, which checks the live card, `partners_enabled`, the type, the brief and the limit on active attempts under the lock, launches through `build.command` and waits for the handshake;
-  - `wait`, with `wait_seconds` from `promptcache.expiry`, the estimated base advanced by `partner_command_at`, a poll every second, and an ownership check;
+  - `wait`, with `wait_seconds` from `promptcache.expiry`, the estimated base advanced by `partner_command_at`, a poll every second, an ownership check, and an early return with `attention` on `HOLD` or a suspension request;
   - `stop`.
 - `kankan/cli.py`: the parser and dispatch of the `partner` subcommands.
 - `kankan/messages.py`: help, results and refusals.
@@ -150,6 +150,7 @@ Tests:
   - the limit with two concurrent `start` calls and attempts still `starting`;
   - the handshake timing out;
   - `wait` returning on the first attempt to end, and its bounds from an exact expiry, an advanced estimate, a missing expiry and an expiry near;
+  - `wait` returning `attention` for `HOLD` and for a suspension request;
   - every releasing and turn-ending command refused while an attempt is active and accepted after `stop`;
   - `partner` refused in other phases and on question cards (`usage_error`).
 - `tests/test_board_version.py`: add `partner` argument vectors.
