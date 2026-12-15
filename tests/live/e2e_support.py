@@ -489,7 +489,8 @@ def _list_cards(client: TrelloClient, board_id: str, list_id: str) -> dict[str, 
     return cards
 
 
-def _closed_cards(client: TrelloClient, board_id: str, lists: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def _closed_cards(client: TrelloClient, board_id: str,
+                  lists: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], bool]:
     rows = client._ok("GET", f"/1/boards/{board_id}/cards/closed", {
         "filter": "closed", "limit": str(CARD_PAGE_LIMIT), "fields": "name,idBoard,idList,idLabels,closed",
     })
@@ -497,9 +498,7 @@ def _closed_cards(client: TrelloClient, board_id: str, lists: dict[str, Any]) ->
     if any(not row["name"] or row["idBoard"] != board_id or row["idList"] not in lists or not row["closed"] or
            any(not isinstance(label, str) for label in row["idLabels"]) for row in cards.values()):
         raise _invalid_inventory("archived card")
-    if len(rows) >= CARD_PAGE_LIMIT:
-        raise KankanError(Status.NEEDS_ACTION, messages.TOO_MANY_ARCHIVED_CARDS.format(limit=CARD_PAGE_LIMIT))
-    return cards
+    return cards, len(rows) >= CARD_PAGE_LIMIT
 
 
 def _delete_item(delete: Callable[[str], None], kind: str, item_id: str, result: CleanupResult) -> bool:
@@ -528,7 +527,7 @@ def _delete_purge_board(client: TrelloClient, board_id: str, result: CleanupResu
 def _purge_inventory(client: TrelloClient, board_id: str) -> dict[str, dict[str, Any]]:
     payload = _board_inventory(client, board_id)
     lists = _inventory(payload.get("lists"), _LIST_FIELDS, "destination list")
-    if _open_cards(payload, board_id, lists) or _closed_cards(client, board_id, lists):
+    if _open_cards(payload, board_id, lists) or _closed_cards(client, board_id, lists)[0]:
         raise _invalid_inventory("nonempty purge board")
     return lists
 
@@ -655,6 +654,18 @@ def _recover_purge_boards(client: TrelloClient, source_id: str, result: CleanupR
     return True
 
 
+def _recorded_list_on_source(client: TrelloClient, board_id: str, list_id: str) -> bool:
+    try:
+        row = client._ok("GET", f"/1/lists/{list_id}", {"fields": "id,idBoard"})
+    except KankanError as err:
+        if (err.data or {}).get("status") == 404:
+            return False
+        raise
+    if not isinstance(row, dict) or row.get("id") != list_id or not _trello_id(row.get("idBoard")):
+        raise _invalid_inventory("recorded list location")
+    return row["idBoard"] == board_id
+
+
 def teardown_lists(client: TrelloClient, board: dict[str, Any], run_prefix: str,
                    created: dict[str, list[str]]) -> CleanupResult:
     """Remove recorded cards and labels and inspect each list belonging to the finishing fixture."""
@@ -672,11 +683,19 @@ def teardown_lists(client: TrelloClient, board: dict[str, Any], run_prefix: str,
         result.failure(f"read list inventory for {board_id}", err)
         return result
     eligible = []
-    recorded_lists = set(created["lists"])
+    candidates = dict.fromkeys(created["lists"])
+    candidates.update(dict.fromkeys(list_id for list_id, row in lists.items()
+                                    if row["name"].startswith(run_prefix + " ")))
     recorded_cards = set(created["cards"])
-    for list_id, row in lists.items():
-        if list_id not in recorded_lists and not row["name"].startswith(run_prefix + " "):
-            continue
+    for list_id in candidates:
+        if list_id not in lists:
+            try:
+                if not _recorded_list_on_source(client, board_id, list_id):
+                    result.completed.append(f"recorded list {list_id} is off the source board {board_id}")
+                    continue
+            except KankanError as err:
+                result.failure(f"confirm recorded list {list_id} on {board_id}", err)
+                continue
         try:
             cards = _list_cards(client, board_id, list_id)
         except KankanError as err:
@@ -701,29 +720,41 @@ def teardown_lists(client: TrelloClient, board: dict[str, Any], run_prefix: str,
 def _maintenance_cards(client: TrelloClient, board_id: str, payload: dict[str, Any], lists: dict[str, Any],
                        candidates: list[str], result: CleanupResult) -> tuple[dict[str, dict[str, Any]], set[str]]:
     cards = _open_cards(payload, board_id, lists)
-    unreadable = set()
-    try:
-        archived = _closed_cards(client, board_id, lists)
-    except KankanError as err:
-        if err.status != Status.NEEDS_ACTION:
-            raise
-        archived = {}
-        for list_id in dict.fromkeys([*candidates, *lists]):
-            try:
-                rows = _list_cards(client, board_id, list_id)
-            except KankanError as list_err:
-                result.failure(f"read cards on list {list_id}", list_err)
-                unreadable.add(list_id)
-                continue
-            for card_id, row in rows.items():
-                if row["closed"]:
-                    if archived.setdefault(card_id, row) != row:
-                        raise _invalid_inventory("contradictory archived card")
-                elif card_id not in cards or any(cards[card_id][key] != row[key] for key in _CARD_FIELDS):
-                    raise _invalid_inventory("contradictory open card")
+    archived, full = _closed_cards(client, board_id, lists)
     if cards.keys() & archived.keys():
         raise _invalid_inventory("contradictory card status")
-    return {**cards, **archived}, unreadable
+    if not full:
+        return {**cards, **archived}, set()
+
+    known = {**cards, **archived}
+    expected: dict[str, set[str]] = {}
+    for card_id, row in known.items():
+        expected.setdefault(row["idList"], set()).add(card_id)
+
+    unreadable: set[str] = set()
+    disagreements: set[str] = set()
+    discovered: dict[str, dict[str, Any]] = {}
+    for list_id in dict.fromkeys([*candidates, *lists]):
+        try:
+            rows = _list_cards(client, board_id, list_id)
+        except KankanError as err:
+            result.failure(f"read cards on list {list_id}", err)
+            unreadable.add(list_id)
+            continue
+        if expected.get(list_id, set()) - rows.keys():
+            disagreements.add(list_id)
+        for card_id, row in rows.items():
+            previous = known.get(card_id) or discovered.get(card_id)
+            if previous is not None and any(previous[key] != row[key] for key in _CARD_FIELDS):
+                disagreements.update((list_id, previous["idList"]))
+            elif previous is None:
+                discovered[card_id] = row
+                if not row["closed"]:
+                    disagreements.add(list_id)
+    for list_id in sorted(disagreements):
+        result.errors.append(f"card inventories disagree on list {list_id}")
+    return {card_id: row for card_id, row in {**known, **discovered}.items()
+            if row["idList"] not in disagreements}, unreadable | disagreements
 
 
 def _test_card(card: dict[str, Any]) -> bool:

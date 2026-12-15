@@ -260,13 +260,15 @@ def test_live_purge_inventory_and_lifecycle(live_client, monkeypatch):
         closed_card = client.create_card(archived.id, f"kt-{suffix} closed")
         _archive(client, closed_card.id)
         client.archive_list(archived.id)
+        assert es._recorded_list_on_source(client, board_id, archived.id)
         cards = es._list_cards(client, board_id, archived.id)
         assert set(cards) == {open_card.id, closed_card.id}
         assert not cards[open_card.id]["closed"] and cards[closed_card.id]["closed"]
         inventory = es._board_inventory(client, board_id)
         lists = es._inventory(inventory["lists"], es._LIST_FIELDS, "probe list")
         assert set(es._open_cards(inventory, board_id, lists)) == {open_card.id}
-        assert set(es._closed_cards(client, board_id, lists)) == {closed_card.id}
+        closed_cards, full = es._closed_cards(client, board_id, lists)
+        assert not full and set(closed_cards) == {closed_card.id}
         client.delete_card(open_card.id)
         client.delete_card(closed_card.id)
 
@@ -299,6 +301,7 @@ def test_live_purge_inventory_and_lifecycle(live_client, monkeypatch):
         assert not result.errors, result.lines()
         assert _status(client, f"/1/boards/{destination['id']}") == 404
         destination = None
+        assert not es._recorded_list_on_source(client, board_id, archived.id)
         assert _status(client, f"/1/lists/{archived.id}") == 404
         assert _status(client, f"/1/lists/{opened.id}") == 404
 
