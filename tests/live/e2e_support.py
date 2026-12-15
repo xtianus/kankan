@@ -490,12 +490,16 @@ def _list_cards(client: TrelloClient, board_id: str, list_id: str) -> dict[str, 
 
 
 def _closed_cards(client: TrelloClient, board_id: str, lists: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    cards = client.closed_cards(board_id, limit=CARD_PAGE_LIMIT)
-    if any(not _trello_id(card.id) or not isinstance(card.name, str) or not card.name or
-           card.board_id != board_id or card.list_id not in lists or card.closed is not True for card in cards):
+    rows = client._ok("GET", f"/1/boards/{board_id}/cards/closed", {
+        "filter": "closed", "limit": str(CARD_PAGE_LIMIT), "fields": "name,idBoard,idList,idLabels,closed",
+    })
+    cards = _inventory(rows, {**_CARD_FIELDS, "idLabels": list}, "archived card")
+    if any(not row["name"] or row["idBoard"] != board_id or row["idList"] not in lists or not row["closed"] or
+           any(not isinstance(label, str) for label in row["idLabels"]) for row in cards.values()):
         raise _invalid_inventory("archived card")
-    return {card.id: {"id": card.id, "name": card.name, "idBoard": board_id, "idList": card.list_id,
-                      "closed": True} for card in cards}
+    if len(rows) >= CARD_PAGE_LIMIT:
+        raise KankanError(Status.NEEDS_ACTION, messages.TOO_MANY_ARCHIVED_CARDS.format(limit=CARD_PAGE_LIMIT))
+    return cards
 
 
 def _delete_item(delete: Callable[[str], None], kind: str, item_id: str, result: CleanupResult) -> bool:
@@ -591,6 +595,12 @@ def purge_lists(client: TrelloClient, board: dict[str, Any], list_ids: Sequence[
         result.completed.append(f"permanently removed {len(moved)} lists: {', '.join(sorted(moved))}")
 
 
+def _purge_markers(desc: Any) -> list[str] | None:
+    if not isinstance(desc, str):
+        return None
+    return [line for line in desc.splitlines() if line.strip().startswith(PURGE_SOURCE_MARKER)]
+
+
 def _recover_purge_boards(client: TrelloClient, source_id: str, result: CleanupResult) -> bool:
     try:
         member = client.me()
@@ -605,24 +615,33 @@ def _recover_purge_boards(client: TrelloClient, source_id: str, result: CleanupR
     for board_id, row in boards.items():
         if row["name"] != PURGE_BOARD_NAME or board_id == source_id:
             continue
-        if not _trello_id(row.get("idMemberCreator")) or not isinstance(row.get("desc"), str):
+        creator = row.get("idMemberCreator")
+        desc = row.get("desc")
+        if creator is None or desc is None:
             try:
-                row = client._ok("GET", f"/1/boards/{board_id}", {"fields": PURGE_BOARD_FIELDS})
-                if not isinstance(row, dict) or row.get("id") != board_id or row.get("name") != PURGE_BOARD_NAME:
+                details = client._ok("GET", f"/1/boards/{board_id}", {"fields": PURGE_BOARD_FIELDS})
+                if (not isinstance(details, dict) or details.get("id") != board_id or
+                        details.get("name") != PURGE_BOARD_NAME):
                     raise _invalid_inventory("purge board metadata")
+                direct_creator = details.get("idMemberCreator")
+                direct_desc = details.get("desc")
+                if ((creator is not None and direct_creator is not None and creator != direct_creator) or
+                        (desc is not None and direct_desc is not None and _purge_markers(desc) != _purge_markers(direct_desc))):
+                    raise _invalid_inventory("conflicting purge board identity")
+                if creator is None:
+                    creator = direct_creator
+                if desc is None:
+                    desc = direct_desc
             except KankanError as err:
                 result.failure(f"verify metadata for purge board {board_id}", err)
                 result.preserved.append(f"kept purge board {board_id} for manual inspection")
                 continue
-        desc = row.get("desc")
-        lines = desc.splitlines() if isinstance(desc, str) else ()
-        markers = [line for line in lines if line.strip().startswith(PURGE_SOURCE_MARKER)]
-        if markers != [f"{PURGE_SOURCE_MARKER} {source_id}"]:
+        if _purge_markers(desc) != [f"{PURGE_SOURCE_MARKER} {source_id}"]:
             result.preserved.append(f"kept purge board {board_id} for manual inspection: missing or different source marker")
             continue
-        if row.get("idMemberCreator") != member_id:
+        if creator != member_id:
             result.preserved.append(f"kept purge board {board_id} for manual inspection: creator does not match")
-            if not _trello_id(row.get("idMemberCreator")):
+            if not _trello_id(creator):
                 result.errors.append(f"could not verify creator of purge board {board_id}")
             continue
         try:

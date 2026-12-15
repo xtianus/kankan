@@ -659,6 +659,48 @@ def test_maintenance_arc_page_falls_back_to_list_reads(board, monkeypatch):
     assert set(fake.state["lists"]) == {other["id"]}
 
 
+@pytest.mark.parametrize("target", ["source", "destination"])
+@pytest.mark.parametrize("damage", [
+    "non_boolean_closed", "full_non_boolean_closed", "invalid_label",
+    "duplicate_name", "duplicate_board", "duplicate_closed", "duplicate_labels",
+])
+def test_invalid_archived_inventory_preserves_cards_and_lists(board, monkeypatch, target, damage):
+    fake, source, _ = board
+    api = client(fake)
+    owner = source if target == "source" else make_abandoned(api, source["id"])
+    owned = fake.add_list(owner["id"], "kt-old")
+    card = fake.add_card(owned["id"], "kt-old archived")
+    card["closed"] = True
+    route = fake.route
+    if damage == "full_non_boolean_closed":
+        monkeypatch.setattr(es, "CARD_PAGE_LIMIT", 1)
+
+    def malformed(method, path, params):
+        status, rows = route(method, path, params)
+        if method == "GET" and path == f"/1/boards/{owner['id']}/cards/closed":
+            row, = rows
+            if damage in ("non_boolean_closed", "full_non_boolean_closed"):
+                rows = [dict(row, closed="true")]
+            elif damage == "invalid_label":
+                rows = [dict(row, idLabels=[1])]
+            else:
+                change = {
+                    "duplicate_name": {"name": "Unrelated work"},
+                    "duplicate_board": {"idBoard": "f" * 24},
+                    "duplicate_closed": {"closed": False},
+                    "duplicate_labels": {"idLabels": ["f" * 24]},
+                }[damage]
+                rows = [dict(row, **change), row]
+        return status, rows
+
+    monkeypatch.setattr(fake, "route", malformed)
+    result = es.cleanup_board(api, source)
+    assert any("invalid archived card inventory" in error for error in result.errors)
+    assert owner["id"] in fake.state["boards"]
+    assert owned["id"] in fake.state["lists"] and card["id"] in fake.state["cards"]
+    assert all(method != "DELETE" for method, _ in fake.requests)
+
+
 def test_purge_maintenance_refuses_an_unmarked_source_and_active_lock(board, monkeypatch, tmp_path, capsys):
     from tests.live import cleanup
 
@@ -826,6 +868,33 @@ def test_recovery_checks_single_board_when_member_row_lacks_creator(board, monke
     assert ("GET", path) in fake.requests
     assert bool(result.errors) == (not verifiable)
     assert (abandoned["id"] in fake.state["boards"]) == (not verifiable)
+
+
+@pytest.mark.parametrize("conflict", ["creator", "source_marker"])
+def test_recovery_preserves_board_when_metadata_reads_disagree(board, monkeypatch, conflict):
+    fake, source, _ = board
+    api = client(fake)
+    abandoned = make_abandoned(api, source["id"])
+    route = fake.route
+
+    def conflicting_listing(method, path, params):
+        status, payload = route(method, path, params)
+        if method == "GET" and path == "/1/members/me/boards":
+            entry = next(row for row in payload if row["id"] == abandoned["id"])
+            if conflict == "creator":
+                entry.pop("desc")
+                entry["idMemberCreator"] = "f" * 24
+            else:
+                entry.pop("idMemberCreator")
+                entry["desc"] = f"{es.PURGE_SOURCE_MARKER} {'f' * 24}"
+        return status, payload
+
+    monkeypatch.setattr(fake, "route", conflicting_listing)
+    result = es.cleanup_board(api, source)
+    assert any("conflicting purge board identity" in error for error in result.errors)
+    assert any(abandoned["id"] in line and "manual inspection" in line for line in result.preserved)
+    assert abandoned["id"] in fake.state["boards"]
+    assert ("DELETE", f"/1/boards/{abandoned['id']}") not in fake.requests
 
 
 def test_purge_delete_with_lost_reply_is_confirmed_by_retry(board, virtual_time):
