@@ -572,11 +572,11 @@ class FakeTrello:
             fields = p.get("fields", "").split(",")
             return 200, [{k: v for k, v in board.items() if k == "id" or k in fields}
                          for board in st["boards"].values()
-                         if any(m["idMember"] == self.me["id"] for m in board["memberships"])
+                         if any(m["idMember"] == self.me["id"] for m in board.get("memberships", []))
                          and (p.get("filter") == "all" or not board["closed"])]
         if parts == ["boards"] and method == "POST":
             if (self.workspace_board_limit is not None and
-                    sum(b["idMemberCreator"] == self.me["id"] for b in st["boards"].values()) >= self.workspace_board_limit):
+                    sum(b.get("idMemberCreator") == self.me["id"] for b in st["boards"].values()) >= self.workspace_board_limit):
                 return 403, "WORKSPACE_TOO_MANY_BOARDS"
             board = self.add_board(p["name"], p.get("desc", ""))
             board["idMemberCreator"] = self.me["id"]
@@ -588,9 +588,11 @@ class FakeTrello:
                 return 404, "board not found"
             if len(parts) == 2 and method == "GET":
                 out = {"id": board["id"], "name": board["name"], "desc": board["desc"],
-                       "shortLink": board["shortLink"], "url": board["url"], "shortUrl": board["shortUrl"]}
-                if "idMemberCreator" in p.get("fields", "").split(","):
-                    out["idMemberCreator"] = board["idMemberCreator"]
+                       "shortLink": board["shortLink"], "url": board["url"]}
+                fields = p.get("fields", "").split(",")
+                for field in ("shortUrl", "idMemberCreator"):
+                    if field in fields and field in board:
+                        out[field] = board[field]
                 if p.get("lists"):
                     out["lists"] = [{k: l[k] for k in ("id", "name", "closed", "pos")}
                                     for l in st["lists"].values() if l["idBoard"] == board["id"]
