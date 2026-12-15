@@ -74,10 +74,11 @@ def phase_tests(phase: str, policy: Policy, verify: bool) -> Literal["full", "fo
 
 
 def revision_diff(repo: Path, revisions: str) -> Optional[list[str]]:
-    """``git diff --name-only --ignore-submodules=none <revisions>``: the changed paths, a changed gitlink included
-    whatever the configuration, or ``None`` when Git fails."""
-    proc = gitutil.run(repo, ["diff", "--name-only", "--ignore-submodules=none", revisions], check=False)
-    return [line for line in proc.stdout.splitlines() if line.strip()] if proc.returncode == 0 else None
+    """``git diff --name-only -z --ignore-submodules=none <revisions>``: the changed paths, each verbatim (NUL-separated,
+    so a name made of spaces or quoted by ``core.quotePath`` is kept as stored), a changed gitlink included whatever
+    the configuration, or ``None`` when Git fails."""
+    proc = gitutil.run(repo, ["diff", "--name-only", "-z", "--ignore-submodules=none", revisions], check=False)
+    return [path for path in proc.stdout.split("\0") if path] if proc.returncode == 0 else None
 
 
 def diff_paths(repo: Path, integration_branch: str, branch: Optional[str]) -> Optional[list[str]]:

@@ -28,7 +28,7 @@ Checked against `kankan-agents` at 892a58f (overlap waits and usage-limit detect
    No tests (documents only).
 2. **Policy.** In `kankan/integrate.py`:
    - Add `"no_changes"` to `Policy` and `"no_changes": "no-changes"` to `TESTED_VALUES`.
-   - `diff_paths` returns `Optional[list[str]]`. It counts the commits ahead itself, unchecked and with fully qualified refs (`git rev-list --count refs/heads/<integration>..refs/heads/<branch>`), instead of the raising `worktrees.commits_ahead`; `None` without a branch, when either Git command fails, or when no commit is ahead; otherwise the paths of `git diff --name-only --ignore-submodules=none`, possibly empty. Factor the diff of two revisions into a helper shared with the repair below. `agentcmds._instructions` keeps its own no-commit check.
+   - `diff_paths` returns `Optional[list[str]]`. It counts the commits ahead itself, unchecked and with fully qualified refs (`git rev-list --count refs/heads/<integration>..refs/heads/<branch>`), instead of the raising `worktrees.commits_ahead`; `None` without a branch, when either Git command fails, or when no commit is ahead; otherwise the paths of `git diff --name-only -z --ignore-submodules=none`, possibly empty. Factor the diff of two revisions into a helper shared with the repair below. `agentcmds._instructions` keeps its own no-commit check.
    - `policy(diff_paths: Optional[Sequence[str]], ...)`: an empty list gives `no_changes` before every other rule; `None` and a non-empty list behave as today.
    - `phase_tests` returns `none` for `no_changes`; `verify_required` is already false for it.
    - `merges_on` also returns each merge's first parent (`first`), which the repair below needs.
