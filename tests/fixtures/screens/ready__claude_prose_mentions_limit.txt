@@ -1,0 +1,48 @@
+  skipped) and mypy is clean.
+
+  What changed:
+  - Agents' instructions: the kankan-workflow skill has a new section, "Processes you start". An agent keeps its turn while a process it
+    started is running. It runs commands in the foreground, or waits for a background one in repeated time-limited waits. It checks for HOLD
+    between waits, and nothing may still be running before it signals kankan. On suspension it stops its processes instead of waiting for them.
+  - What kankan does: for Claude Code, kankan now recognizes running shells from the count in the footer below the input line (· 1 shell ·, · 2
+    shells ·). The "1 shell still running" line left in the conversation is ignored. Codex has no such pattern, so nothing changes for it.
+  - Reminder, then Error: an agent that sits idle past the inactivity time with a shell running gets one reminder per holding of the card. If
+    it stops again, the card gets Error with a comment saying a process it started is still running.
+  - Smaller changes:
+    - kankan note now works on a card with HOLD or one the user moved, so an agent can report half-done work before it yields.
+    - kankan adapter check shows a background work: line.
+    - VERSION is now 0.2.32.
+
+  Live check: on Claude Code 2.1.347, the footer showed the shell count in every permission mode, and the count went away when the shells
+  ended. Two of those screens are saved as test fixtures. A footer with no mode indicator never appeared.
+
+  Team review: it got no answer. Codex stopped at once because its own usage limit was reached, so nobody else reviewed the code; the outcome
+  is posted on the card. I started it in the background and waited for it in time-limited waits within the turn, as the new skill section says.
+
+  ★ Insight ─────────────────────────────────────
+  - The 900-second team review is longer than one shell command may run here, which is exactly the case the new skill section covers. Starting
+    it with nohup … & and waiting with timeout 540 tail --pid=… -f /dev/null kept the turn open without polling.
+  - Two tests failed only because they pin lists: the instance-state fields and the configuration-reference table, which is generated from the
+    settings. Adding a state field or editing a settings description has to update those tests, not just the code.
+    ─────────────────────────────────────────────────
+
+  Files: 29 files changed against kankan-agents. That covers code in kankan/, tests and 7 new screen fixtures, docs, aiknowledge, and the specs
+  and plan. All of them are listed in the card's final note.
+
+  Finished 2026-12-15 (local time, seconds not captured).
+
+✻ Crunched for 3m 31s · done 1:55 AM
+  ⎿  Referenced file tests/test_skill_texts.py
+  ⎿  Referenced file tests/test_agentcmds.py
+  ⎿  Referenced file kankan/messages.py
+  ⎿  Referenced file kankan/agentcmds.py
+  ⎿  Referenced file docs/user-manual.md
+  ⎿  Skills restored (kankan-implementation, kankan-workflow)
+
+∷ Compacted while idle, before the prompt cache expired · turn off with "idleCompaction": false in settings.json
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Run the current kankan task (kankan-implementation skill).
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  user@host:/work/kankan/impl-claude-1 [Opus 5.5] ctx:0% ❄️  cache:98%
+  ⏵⏵ bypass permissions on (shift+tab to cycle)
