@@ -34,7 +34,7 @@ The lead delegates in every implementation task that edits the branch: the first
 
 **Taking over.** When an attempt fails (it does not finish in time, the partner reports that it could not do the subtask, or its result is wrong), the lead decides which of the partner's changes to keep, discards the others, and hands the subtask once more with a corrected brief, to the same or another partner. When that second attempt fails too, the lead takes the subtask over and does it itself.
 
-**Several partners at once.** The lead may run several attempts in parallel, of the same partner type or different ones, when their subtasks touch different files; while they run, the lead itself changes none of those files. Commands with effects across the worktree (formatting everything, regenerating files) go to one attempt at a time. When more partners are available than the work needs, the lead chooses among them.
+**Several partners at once.** The lead may run several attempts in parallel, of the same partner type or different ones, when their subtasks touch different files; while they run, the lead itself changes none of those files. Commands with effects across the worktree (formatting everything, regenerating files) go to one attempt at a time. At most `partner_max_parallel` attempts (4 by default, [ops F§2.5](workflowops_spec_functional.md#25-workflow-customization)) run at once in a task, whatever their types; an attempt beyond the limit waits until a running one ends. When more partners are available than the work needs, the lead chooses among them.
 
 ## 5. The hand-off
 
@@ -100,7 +100,8 @@ Team review in implementation ([skills F§4](workflowskills_spec_functional.md#4
 8. With a Claude Code lead whose partner runs longer than the lead's cache lifetime, each of the lead's waits ends before the reported expiry and the lead's first request after the partner finishes reads its conversation from the cache (cache-read tokens reported by Claude Code); with Codex the waits follow the estimate.
 9. `HOLD` or a suspension while partners run: no partner process survives the lead's `yield`, and the work in progress is committed. An immediate `kankan stop` or `instance recover --kill` leaves no partner process running, and the resumed lead finds the partners' changes in its worktree.
 10. A partner hitting a usage limit fails its attempt without stalling the lead's instance or changing the `Login` card; the lead sends no further attempt to that type in the task.
-11. The `Partner outcome:` note precedes `done` in every implementation task with delegation enabled; plain merges and question cards delegate nothing and get no note.
+11. With `partner_max_parallel` set to 2, a lead with three independent subtasks never has more than two attempts running at once; kankan refuses to start a third while two run.
+12. The `Partner outcome:` note precedes `done` in every implementation task with delegation enabled; plain merges and question cards delegate nothing and get no note.
 
 ## 11. Changes to the current specification
 
@@ -112,7 +113,7 @@ Team review in implementation ([skills F§4](workflowskills_spec_functional.md#4
 - **[agents F§5.3](workflowagents_spec_functional.md#53-prompt-cache) and [§13](workflowagents_spec_functional.md#13-out-of-scope):** a working lead's cache is kept warm while its partners work ([§6](#6-keeping-the-leads-cache-warm)); keeping a **waiting** instance's cache warm stays out of scope ([`cachewarm`](proposals/cachewarm_spec_functional.md) remains a proposal).
 - **[skills F§2](workflowskills_spec_functional.md#2-skills), [§3.3](workflowskills_spec_functional.md#33-kankan-implementation) and [§5](workflowskills_spec_functional.md#5-what-agents-do):** a new skill `kankan-partners`, given to implementers, covers delegation; the implementation skill tells the implementer to follow it; the `Partner outcome` note is a new row of the table. [§7](workflowskills_spec_functional.md#7-kankantune-overriding-and-extending-skills): `kankan.tune` gains its override and extension folders.
 - **[skills F§10](workflowskills_spec_functional.md#10-out-of-scope):** "teammates changing files" stays out of scope for team review; partners are not teammates.
-- **[ops F§2.5](workflowops_spec_functional.md#25-workflow-customization):** new setting `partner_timeout_minutes` (default 20) and the workflow default of the new item.
+- **[ops F§2.5](workflowops_spec_functional.md#25-workflow-customization):** new settings `partner_timeout_minutes` (default 20) and `partner_max_parallel` (default 4), and the workflow default of the new item.
 
 ## 12. Out of scope
 
