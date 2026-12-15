@@ -2,6 +2,11 @@
 
 Use the approved [functional specification](../aispecs/limit-reassign_spec_functional.md) and the [technical specification](../aispecs/limit-reassign_spec_technical.md). Implement in the order below and commit after the complete feature passes validation.
 
+Checked against `kankan-agents` at 463591c (usage-limit detection at the start of a line, and the `no_changes` policy for merges that change no file). Two points change how this plan is carried out, not its steps:
+
+- The limit evidence of step 1 locates limit lines with the anchored matcher (`adapters._limit_match` over `Adapter.limit_lines`), never with the raw `limit` patterns, so a limit sentence in the agent's own reply neither starts nor continues an episode.
+- The already-merged check of steps 2 and 3 reuses the merge adoption of `integrate._integrate_locked` (`merges_on` with `first`/`second` parents and the policy of `revision_diff` from the merge's first parent), rather than a separate detection. A Review or Integration WIP followed by its restoration leaves the branch tree unchanged, so the card's `diff_paths`, its policy (including `no_changes`) and its `Kankan-Tested` trailer stay what they were before the reassignment.
+
 ## 1. Track and offer a usage-limit reassignment
 
 Add the typed operation state and optional record fields in `kankan/limit_reassign.py`, `kankan/cards.py` and `kankan/instancestate.py`. Extend usage-limit classification and held-card polling in `kankan/adapters.py`, its bundled screen patterns in `kankan/adapters_default.json` where needed, and `kankan/launcher.py`. Reuse `kankan/checklists.py`, `kankan/labels.py` and the existing board-client operations. Give the offer a stable identity and exact item ID, and make add and withdrawal recoverable. Extract the static type-choice logic in `kankan/dispatcher.py` so this check can ignore the implementer label without altering normal assignment. Add comments and waiting reasons to `kankan/messages.py`.
