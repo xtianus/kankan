@@ -58,20 +58,29 @@ def test_diff_paths_known_unknown_and_gitlinks(git_repo):
     assert integrate.diff_paths(repo, main, "card-link") == ["sub"]
 
 
-def test_diff_paths_keeps_names_verbatim(git_repo):
-    """Review 1: a root file named by three spaces, and a name Git would quote, are changes, never an empty diff."""
+@pytest.mark.parametrize("name,expected", [
+    (b"   ", "full"),
+    ("\u00e9.md".encode(), "docs_only"),
+    (b"notes\r.md", "docs_only"),
+    (b"notes-\xff.md", "docs_only"),
+    (b"notes-\xff.py", "full"),
+])
+def test_diff_paths_keeps_names_verbatim(git_repo, name, expected):
+    """Review 1: a root file named by spaces, a name Git would quote, one holding ``\\r`` and one not UTF-8 are
+    changes read as stored, never an empty diff, and documentation globs match them."""
     repo = git_repo
     main = git(repo, "symbolic-ref", "--short", "HEAD")
     base = git(repo, "rev-parse", main)
     blob = subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input="x\n", check=True,
                           capture_output=True, text=True).stdout.strip()
-    listing = git(repo, "ls-tree", base) + f"\n100644 blob {blob}\t   \n100644 blob {blob}\t\u00e9.md\n"
-    tree = subprocess.run(["git", "-C", str(repo), "mktree"], input=listing, check=True, capture_output=True,
-                          text=True).stdout.strip()
-    git(repo, "update-ref", "refs/heads/card-odd", git(repo, "commit-tree", tree, "-p", base, "-m", "odd names"))
+    listing = subprocess.run(["git", "-C", str(repo), "ls-tree", "-z", base], check=True, capture_output=True).stdout
+    listing += f"100644 blob {blob}\t".encode() + name + b"\0"
+    tree = subprocess.run(["git", "-C", str(repo), "mktree", "-z"], input=listing, check=True,
+                          capture_output=True).stdout.decode().strip()
+    git(repo, "update-ref", "refs/heads/card-odd", git(repo, "commit-tree", tree, "-p", base, "-m", "odd name"))
     paths = integrate.diff_paths(repo, main, "card-odd")
-    assert paths is not None and sorted(paths) == ["   ", "\u00e9.md"]
-    assert integrate.policy(paths, ["*.md"], {}) == "full"
+    assert paths == [name.decode("utf-8", "surrogateescape")]
+    assert integrate.policy(paths, ["*.md"], {}) == expected
 
 
 def test_diff_paths_unknown_with_several_merge_bases(git_repo):
