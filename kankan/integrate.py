@@ -56,6 +56,20 @@ def policy(diff_paths: Sequence[str], doc_globs: Sequence[str], options: Mapping
     return "full"
 
 
+def verify_required(policy: Policy, test_command: Optional[str]) -> bool:
+    """Test runs T§1: kankan verifies full-policy cards when the project has a test command."""
+    return policy == "full" and bool((test_command or "").strip())
+
+
+def phase_tests(phase: str, policy: Policy, verify: bool) -> Literal["full", "focused", "none"]:
+    """Test runs T§1: the tests the agent in this phase runs itself."""
+    if policy == "docs_only" or (phase == "integration" and verify):
+        return "none"
+    if phase == "review" and policy == "full":
+        return "focused"
+    return policy
+
+
 def diff_paths(repo: Path, integration_branch: str, branch: Optional[str]) -> list[str]:
     """``git diff --name-only <integration_branch>...<branch>``: the files the card branch changes (none without a
     branch, or when Git cannot tell)."""
@@ -189,13 +203,18 @@ def _for_task(ctx: AgentContext, fn: Any) -> None:
     instancestate.update_state(ctx.project.paths, ctx.instance, put)
 
 
-def _policy_changed(ctx: AgentContext, found: str) -> None:
-    """Workflow T§10.2: ``needs_action`` when the policy differs from the one the task last returned."""
-    seen = ctx.state().policy_seen
-    if seen != found:
-        raise KankanError(Status.NEEDS_ACTION, messages.INTEGRATE_POLICY_CHANGED.format(seen=seen or "none read",
-                                                                                      found=found),
-                          {"policy": found, "policy_seen": seen})
+def _requirement_changed(ctx: AgentContext, found: Policy, verify: bool) -> None:
+    """Test runs T§2: request a task read when the recorded policy or verification requirement differs."""
+    state = ctx.state()
+    data = {"policy": found, "policy_seen": state.policy_seen, "verify": verify, "verify_seen": state.verify_seen}
+    if state.policy_seen != found:
+        raise KankanError(Status.NEEDS_ACTION, messages.INTEGRATE_POLICY_CHANGED.format(
+            seen=state.policy_seen or "none read", found=found), data)
+    if state.verify_seen is None:
+        raise KankanError(Status.NEEDS_ACTION, messages.INTEGRATE_VERIFY_UNREAD, data)
+    if state.verify_seen != verify:
+        raise KankanError(Status.NEEDS_ACTION, messages.INTEGRATE_VERIFY_CHANGED.format(
+            requirement="now required" if verify else "no longer required"), data)
 
 
 def _live_card(ctx: AgentContext) -> Card:
@@ -305,22 +324,22 @@ def _run_tests(command: str, worktree: Path, timeout: float) -> tuple[bool, bool
 
 
 def verify(ctx: AgentContext, tested: str) -> dict[str, Any]:
-    """``kankan verify --tested <hash>``: the checks (ownership, ``<hash>`` the branch tip, clean, no merge, the
-    integration branch tip contained, the policy the task returned); a policy other than ``full`` or no
-    ``test_command`` succeeds with ``skipped`` without running anything. Otherwise the test command runs without any
-    lock, the checks are repeated (a changed worktree discards the result) and the outcome is recorded
+    """``kankan verify --tested <hash>`` checks ownership, the clean and synchronized branch tip, and the task's
+    policy and verification requirement. When verification is required, the test command runs without any lock.
+    The worktree checks are repeated (a changed worktree discards the result) and the outcome is recorded
     (``verifications[<hash>]``). A failure is a test failure: the card goes back as with ``tests-failed``."""
     project = ctx.project
     tested = _commit(ctx, tested)
     found = card_policy(project, _live_card(ctx), ctx.record.branch, integration_branch(ctx))
-    _policy_changed(ctx, found)
+    command = str(project.settings.get("test_command") or "").strip()
+    required = verify_required(found, command)
+    _requirement_changed(ctx, found, required)
     problems = _preconditions(ctx, tested)
     if problems:
         raise KankanError(Status.NEEDS_ACTION, messages.VERIFY_CANNOT.format(problems="; ".join(problems)),
                           {"problems": problems})
     agentcmds.record_activity(ctx)
-    command = str(project.settings.get("test_command") or "").strip()
-    if found != "full" or not command:
+    if not required:
         return {"tested": tested, "ok": True, "skipped": True, "policy": found}
     timeout = float(project.settings.get("test_timeout"))
     ok, timed_out, code, tail = _run_tests(command, ctx.worktree, timeout)
@@ -462,7 +481,8 @@ def _integrate_locked(ctx: AgentContext, tested: str, board_labels: Mapping[str,
         if earlier["card"] == record.short and earlier["tested"] == value_tested and earlier["second"] == tested:
             return _record_integrated(ctx, value, _integrated(project, ctx, record, fresh, earlier["merge"],
                                                               value_tested), repaired=True)
-    _policy_changed(ctx, found)
+    required = verify_required(found, project.settings.get("test_command"))
+    _requirement_changed(ctx, found, required)
     problems = []
     if gitutil.rev(repo, f"refs/heads/{record.branch}") != tested:
         problems.append(messages.VERIFY_NOT_TIP.format(tested=tested))
@@ -471,7 +491,7 @@ def _integrate_locked(ctx: AgentContext, tested: str, board_labels: Mapping[str,
     dirty = worktrees.dirty_files(ctx.worktree)
     if dirty:
         problems.append(messages.AGENT_NOT_CLEAN.format(files=", ".join(dirty)))
-    if found == "full" and str(project.settings.get("test_command") or "").strip():
+    if required:
         verified = ctx.state().verifications.get(tested)
         if not verified or not verified.get("ok"):
             problems.append(messages.INTEGRATE_NOT_VERIFIED.format(tested=tested))

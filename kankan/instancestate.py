@@ -70,6 +70,7 @@ class InstanceState:
     main_moved_count: int = 0
     block_journal: dict[str, Any] | None = None
     policy_seen: Optional[str] = None  # the verification policy the task last returned (workflow T§10.2)
+    verify_seen: Optional[bool] = None  # whether the task last required kankan verification (test-runs T§2)
     synced_with: Optional[str] = None  # the integration branch tip `kankan sync` merged (workflow T§10.1)
     stop_requested: bool = False
     suspend_requested: dict[str, Any] | None = None

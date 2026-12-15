@@ -681,6 +681,10 @@ BLOCK_NOT_HELD = "card {short} is no longer held by this instance: its block can
 INTEGRATE_NOT_A_COMMIT = "--tested must name a commit, got {tested!r}"
 INTEGRATE_POLICY_CHANGED = ("the verification policy is now `{found}`, not `{seen}` as the task said: run `kankan task "
                             "--json` again and repeat the steps it asks for")
+INTEGRATE_VERIFY_UNREAD = ("the task has no recorded verification requirement: run `kankan task --json` again "
+                           "and repeat the steps it asks for")
+INTEGRATE_VERIFY_CHANGED = ("the project's test command was set or cleared, so kankan verification is {requirement}: "
+                            "run `kankan task --json` again and repeat the steps it asks for")
 SYNC_MERGE_OPEN = ("a merge is in progress: resolve the conflicts, `git add` and `git commit` (or `kankan block` when "
                    "you cannot resolve them safely)")
 SYNC_CONFLICTS = ("merge conflicts in {files}: resolve them on the card branch, `git add` and `git commit` (or "
@@ -708,7 +712,8 @@ INTEGRATE_LABELS_CHANGED = ("the card's `integration:` labels changed since its 
 INTEGRATE_NOT_VERIFIED = "no successful `kankan verify --tested {tested}`"
 INTEGRATE_CANNOT = "cannot integrate: {problems}"
 INTEGRATED = "kankan: integrated into `{branch}` as `{merge}`."
-MAIN_MOVED = ("`{branch}` moved: run `kankan sync`, the tests, `kankan verify` and `kankan integrate` again")
+MAIN_MOVED = ("`{branch}` moved: run `kankan sync` and `kankan task --json` again, follow the task's test and "
+              "verification instructions, then run `kankan integrate` again")
 MAIN_MOVED_LIMIT = ("kankan: `{branch}` kept moving during the integration ({count} attempts); the card needs a "
                     "look.")
 PUSH_FAILED = "kankan: the integration is done locally but `git push origin {branch}` failed: {error}"
@@ -782,8 +787,8 @@ TASK_INSTRUCTIONS = {
     "impl": ("Implement the card on the card branch in your worktree (check the plan first when the step is "
              "`check_plan`), commit, run the tests the workflow allows, then `kankan done`."),
     "question": "Answer the newest user input on the card; never commit.",
-    "review": ("Review the card branch against the integration branch without changing it: `kankan done` when there is "
-               "no problem, otherwise `kankan changes --file <report>`."),
+    "review": ("Review the card branch against the integration branch without changing it and run only the tests the "
+               "workflow allows. Use `kankan done` when there is no problem, otherwise `kankan changes --file <report>`."),
     "integration": ("Synchronize with `kankan sync`, run the tests the workflow allows, verify and integrate, then "
                     "`kankan done`."),
     "hold_wip": "The card was suspended: commit your work in progress (WIP commit) and run `kankan yield`.",

@@ -1,16 +1,37 @@
 """The integration phase (workflow technical §10): ``kankan sync``, ``verify``, ``integrate``, ``tests-failed`` and
 ``done`` in integration, through the version 0.2 command line as an integrator runs them."""
+import json
+
 import pytest
 
 from kankan import faults, gitutil
 from kankan.boardreader import LIVE
 from kankan.refstore import card_ref
-from kankan import cards, checklists, instances, integrate
+from kankan import cards, checklists, instances, instancestate, integrate, tune
 from tests.conftest import git
 from tests.agent_helpers import CLAUDE, CODEX, Agents, configure, record_of, write_record
 from tests.helpers import bind_project, comments_with, dispatcher_actor
 
 FAILING = "test ! -e fail.txt"
+
+
+@pytest.mark.parametrize("policy", ["docs_only", "none", "focused", "full"])
+@pytest.mark.parametrize("command", [None, "", " \t", " make test "])
+def test_verify_required(policy, command):
+    assert integrate.verify_required(policy, command) is (policy == "full" and command == " make test ")
+
+
+@pytest.mark.parametrize("policy,expected", [
+    ("docs_only", ("none", "none", "none", "none", "none")),
+    ("none", ("none", "none", "none", "none", "none")),
+    ("focused", ("focused", "focused", "focused", "focused", "none")),
+    ("full", ("full", "full", "focused", "full", "none")),
+])
+def test_phase_tests(policy, expected):
+    for verify in (False, True):
+        phases = ("analysis", "impl", "review", "integration")
+        assert tuple(integrate.phase_tests(phase, policy, verify) for phase in phases) == (
+            *expected[:3], expected[4 if verify else 3])
 
 
 def make_project(git_repo, fake_trello, monkeypatch, **settings):
@@ -68,6 +89,13 @@ def top_of(fake, list_id):
 def tick(project, card_id, item):
     checklist = project.trello.create_checklist(card_id, checklists.WORKFLOW)
     project.trello.create_check_item(checklist.id, item, True, card_id=card_id)
+
+
+def remove_verify_seen(agent):
+    state_path = instancestate.instances_dir(agent.project.paths) / f"{agent.instance}.state.json"
+    state = json.loads(state_path.read_text())
+    del state["verify_seen"]
+    state_path.write_text(json.dumps(state))
 
 
 def test_integration_journey_and_failed_verify_returns_card(project, fake, agents):
@@ -215,6 +243,7 @@ def test_integrate_crash_after_tx_repaired_by_merges_on_main(project, fake, agen
     monkeypatch.delenv("KANKAN_FAULT")
     merge = tip(project)
     write_record(project, card["id"], cards.Record.from_blob(before.meta))  # as if only the branch had moved
+    remove_verify_seen(agent)  # a merge to repair after upgrading kankan
     data = agent.ok("integrate", "--tested", head(agent))
     assert data["merge"] == merge and data["repaired"] is True and tip(project) == merge
     assert record_of(project, card["id"]).merge == merge
@@ -300,6 +329,83 @@ def test_policy_seen_staleness_refused_in_verify_and_integrate(project, fake, ag
     assert agent.ok("verify", "--tested", head(agent))["skipped"] is True
     merge = agent.ok("integrate", "--tested", head(agent))["merge"]
     assert "Kankan-Tested: skipped-all" in trailers(project, merge)
+
+
+@pytest.mark.parametrize("before,after", [(FAILING, ""), ("", FAILING)])
+def test_verification_requirement_changed_since_task(project, fake, agents, before, after):
+    settings_path = project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE
+    tune.write_value(settings_path, "test_command", before)
+    card, agent = integrator(project, fake, agents, {"src/a.py": "a\n"})
+    agent.ok("sync")
+    tested = head(agent)
+    old_tip = tip(project)
+    tune.write_value(settings_path, "test_command", after)
+
+    for command in ("verify", "integrate"):
+        code, envelope = agent.run(command, "--tested", tested)
+        assert code == 14 and envelope["status"] == "needs_action"
+        assert "the project's test command was set or cleared" in envelope["message"]
+        assert "run `kankan task --json` again" in envelope["message"]
+        assert envelope["data"] == {"policy": "full", "policy_seen": "full",
+                                    "verify": bool(after), "verify_seen": bool(before)}
+    assert tip(project) == old_tip and record_of(project, card["id"]).merge is None
+    assert agent.state().verifications == {}
+
+    task = agent.ok("task")
+    assert task["workflow"]["tests"] == ("none" if after else "full")
+    assert task["workflow"]["verify"] is bool(after)
+    assert agent.ok("verify", "--tested", tested)["skipped"] is (not after)
+    merge = agent.ok("integrate", "--tested", tested)["merge"]
+    assert f"Kankan-Tested: {tested}" in trailers(project, merge)
+
+
+def test_integration_state_written_before_verify_seen(project, fake, agents):
+    _, agent = integrator(project, fake, agents, {"src/a.py": "a\n"})
+    agent.ok("sync")
+    tested = head(agent)
+    remove_verify_seen(agent)
+
+    for command in ("verify", "integrate"):
+        code, envelope = agent.run(command, "--tested", tested)
+        assert code == 14 and envelope["data"]["verify_seen"] is None
+        assert "run `kankan task --json` again" in envelope["message"]
+    assert agent.ok("task")["workflow"]["verify"] is True
+    agent.ok("verify", "--tested", tested)
+    merge = agent.ok("integrate", "--tested", tested)["merge"]
+
+    remove_verify_seen(agent)
+    assert agent.ok("integrate", "--tested", tested)["merge"] == merge
+
+
+def test_branch_move_during_verification_requires_sync(project, fake, agents, monkeypatch):
+    _, agent = integrator(project, fake, agents, {"src/a.py": "a\n"})
+    agent.ok("sync")
+    tested = head(agent)
+    base = tip(project)
+    repo = project.paths.repo
+    tree = git(repo, "rev-parse", f"{base}^{{tree}}")
+    moved = git(repo, "commit-tree", tree, "-p", base, "-m", "Advance integration during verification")
+    run_tests = integrate._run_tests
+
+    def run_then_move(command, worktree, timeout):
+        result = run_tests(command, worktree, timeout)
+        git(repo, "update-ref", "refs/heads/kankan-agents", moved, base)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(integrate, "_run_tests", run_then_move)
+        code, envelope = agent.run("verify", "--tested", tested)
+    assert code == 14 and envelope["status"] == "needs_action"
+    assert "run `kankan sync` first" in envelope["message"]
+    assert tested not in agent.state().verifications
+
+    agent.ok("sync")
+    assert agent.ok("task")["workflow"]["verify"] is True
+    new_tip = head(agent)
+    assert new_tip != tested
+    assert agent.ok("verify", "--tested", new_tip)["skipped"] is False
+    merge = agent.ok("integrate", "--tested", new_tip)["merge"]
+    assert f"Kankan-Tested: {new_tip}" in trailers(project, merge)
 
 
 def test_integrate_refuses_unverified_and_unsynced(project, fake, agents):

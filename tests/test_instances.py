@@ -793,7 +793,8 @@ def test_agent_file_is_private_to_its_worktree(project):
 # ---------------------------------------------------------------- instance state (§4.6)
 
 STATE_FIELDS = {"task", "assignment_hint", "launcher_state", "state", "signal", "label_causes", "comment_cursor",
-                "verifications", "main_moved_count", "block_journal", "policy_seen", "synced_with", "stop_requested",
+                "verifications", "main_moved_count", "block_journal", "policy_seen", "verify_seen", "synced_with",
+                "stop_requested",
                 "suspend_requested", "delivery", "task_activity", "turn_ended_at", "status_last", "status_silent",
                 "status_period", "screen_blocked", "prompt_cache", "prefix_written", "harness_prompt", "notes",
                 "pending_forward", "worktree_blocked", "question_checkout"}

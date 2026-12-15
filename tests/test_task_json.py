@@ -7,7 +7,7 @@ import io
 import pytest
 
 from kankan import gitutil
-from kankan import analysis, checklists, cli, ibranches, instancestate
+from kankan import analysis, checklists, cli, ibranches, instancestate, tune
 from tests.agent_helpers import CODEX, Agents, configure, record_of
 from tests.helpers import bind_project
 
@@ -62,6 +62,7 @@ def test_task_fields_of_implementation_review_and_question(project, fake, agents
     agent = agents.activate(card, "impl", analysis=plan)
     data = agent.ok("task")
     assert data["step"] == "check_plan" and data["workflow"]["revised_plan_approval"] is True
+    assert data["workflow"]["tests"] == "full"
     assert data["files"] == [{"artifact": "plan", "path": "aiplans/x_plan.md", "commit": "c" * 40, "approved": True}]
     assert data["card_instructions"] == "## agent: all\nRun the full suite.\n\n## agent: impl claude\nUse the advisor."
     instancestate.update_state(project.paths, agent.instance,
@@ -72,6 +73,8 @@ def test_task_fields_of_implementation_review_and_question(project, fake, agents
     reviewer = agents.activate(review, "review", name="review-codex-1", agent_type=CODEX)
     data = reviewer.ok("task")
     assert "step" not in data and data["workflow"]["teamreview"] is False
+    assert data["workflow"]["tests"] == "focused"
+    assert reviewer.state().policy_seen == "full"
     assert data["card_instructions"] == "## agent: all\nRun the full suite.\n\n## agent: review\nCheck the docs."
 
     question = fake.add_card(project.cfg.lists["impl"], "Why?", desc="## agent: cluade\nnot parsed")
@@ -80,6 +83,21 @@ def test_task_fields_of_implementation_review_and_question(project, fake, agents
     assert data["kind"] == "question" and data["branch"] is None and data["desc"] == "## agent: cluade\nnot parsed"
     assert data["card_instructions"] is None and data["card_instructions_error"] is None
     assert data["question_label_removed"] is False and "turn" in data
+    assert data["workflow"]["tests"] == "full" and data["workflow"]["verify"] is False
+
+
+@pytest.mark.parametrize("command,tests,verify", [("", "full", False), ("make test", "none", True)])
+def test_full_policy_integration_task(project, fake, agents, command, tests, verify):
+    tune.write_value(project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE, "test_command", command)
+    card = fake.add_card(project.cfg.lists["integration"], "Integrate me")
+    agent = agents.activate(card, "integration")
+    agent.commit("src/code.py", "print(1)")
+
+    data = agent.ok("task")
+    assert data["workflow"]["tests"] == tests and data["workflow"]["verify"] is verify
+    assert "_policy" not in data and "_verify" not in data
+    state = agent.state()
+    assert state.policy_seen == "full" and state.verify_seen is verify
 
 
 def test_task_with_invalid_headings_still_answers(project, fake, agents):
