@@ -1,0 +1,11 @@
+
+ Shell details
+
+ Status: running
+ Runtime: 27m 8s
+ Command: .venv/bin/python -m tests.live_purge
+
+ Output:
+  purged 412 cards
+
+ ← to go back · x to stop · enter/space to close · esc to close

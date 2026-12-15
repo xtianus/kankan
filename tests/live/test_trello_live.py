@@ -8,8 +8,9 @@ def test_live_snapshot_move_label_comment(live_board, run_prefix):
     me = client.me()
     assert me["id"]
     first = client.create_list(board["id"], f"{run_prefix} A")
+    created["lists"].append(first.id)
     second = client.create_list(board["id"], f"{run_prefix} B")
-    created["lists"] += [first.id, second.id]
+    created["lists"].append(second.id)
     card = client.create_card(first.id, f"{run_prefix} card")
     created["cards"].append(card.id)
     label = client.create_label(board["id"], f"{run_prefix} label", "green")
@@ -89,14 +90,37 @@ def test_live_settings_checklist_and_comment_deletion(live_board, run_prefix):
     assert client.settings_cards(lst.id).list_available
 
 
+def test_live_create_checklist_at_numeric_position(live_board, run_prefix):
+    from kankan import checklists
+
+    client, board, created = live_board
+    lst = client.create_list(board["id"], f"{run_prefix} checklist position")
+    created["lists"].append(lst.id)
+    card = client.create_card(lst.id, f"{run_prefix} checklist position")
+    created["cards"].append(card.id)
+    created["cards"].append(card.id)
+    workflow = client.create_checklist(card.id, checklists.WORKFLOW)
+    current = client.card(card.id)
+    assert current is not None
+    pos = checklists.position_above(current, checklists.WORKFLOW)
+    assert pos is not None
+    commands = client.create_checklist(card.id, checklists.USER_COMMANDS, pos=pos)
+
+    saved = client.card(card.id)
+    assert saved is not None
+    positions = {c.id: c.pos for c in saved.checklists}
+    assert positions[commands.id] < positions[workflow.id]
+
+
 def test_live_qa_capabilities(live_board, run_prefix):
     """The comment length limit, `pos=bottom` moves and the C1 attachment fields (with `date`) on real Trello."""
     from kankan import trello as trello_mod
     from kankan.errors import KankanError
     client, board, created = live_board
     lst = client.create_list(board["id"], f"{run_prefix} qa")
+    created["lists"].append(lst.id)
     other = client.create_list(board["id"], f"{run_prefix} qa target")
-    created["lists"] += [lst.id, other.id]
+    created["lists"].append(other.id)
     card = client.create_card(lst.id, f"{run_prefix} qa card")
     created["cards"].append(card.id)
     resident = client.create_card(other.id, f"{run_prefix} resident")
@@ -226,3 +250,66 @@ def test_live_board_reader_comments_and_attachment_order(live_board, run_prefix,
     b = client.attach_link(card.id, "https://example.com/b", "b")
     order = [x.id for x in reader.card(card.id, LIVE).attachment_items]
     assert order == [a.id, b.id] == [x.id for x in reader.snapshot(LIVE).cards[card.id].attachment_items]
+
+
+def test_live_card_read_with_nested_comments(live_board, run_prefix):
+    """board-reads T§9.4: C1 with the full fields and the nested comments, as the board reader sends it."""
+    client, board, created = live_board
+    lst = client.create_list(board["id"], f"{run_prefix} nested")
+    created["lists"].append(lst.id)
+    card = client.create_card(lst.id, f"{run_prefix} nested")
+    created["cards"].append(card.id)
+    client.attach_link(card.id, "https://example.com/nested.html", "nested link")
+    checklist = client.create_checklist(card.id, "Workflow")
+    client.create_check_item(checklist.id, "item", False, card_id=card.id)
+    posted = [client.add_comment(card.id, f"nested {i}", f"{run_prefix}-n{i}") for i in range(3)]
+    read = client.read_card(card.id, comments=True)
+    assert not read.refused
+    payload = read.payload
+    for field in ("name", "desc", "idBoard", "idList", "pos", "idLabels", "url", "shortLink", "closed",
+                  "dateLastActivity", "idMembers"):
+        assert field in payload, field
+    assert [a["url"] for a in payload["attachments"]] == ["https://example.com/nested.html"]
+    assert [c["name"] for c in payload["checklists"]] == ["Workflow"]
+    actions = payload["actions"]
+    assert [a["id"] for a in actions] == [c.id for c in reversed(posted)]  # newest first
+    for action in actions:
+        assert action["type"] == "commentCard" and action["data"]["card"]["id"] == card.id
+        assert action["idMemberCreator"] and action["memberCreator"]["username"] and action["date"]
+
+
+def test_live_board_read_with_memberships(live_board, run_prefix):
+    """board-reads T§9.4: B3's members variant returns B6's memberships and each open card's members."""
+    client, board, created = live_board
+    lst = client.create_list(board["id"], f"{run_prefix} members")
+    created["lists"].append(lst.id)
+    card = client.create_card(lst.id, f"{run_prefix} members")
+    created["cards"].append(card.id)
+    read = client.read_board(board["id"], members=True)
+    assert not read.refused
+    nested = {(m["idMember"], m["member"]["username"], m["memberType"]) for m in read.payload["memberships"]}
+    assert nested == set(client.board_members(board["id"]))
+    assert all(isinstance(c.get("idMembers"), list) for c in read.payload["cards"])
+    assert any(c["id"] == card.id for c in read.payload["cards"])
+
+
+def test_live_comment_page_of_1000_and_before(live_board, run_prefix):
+    """board-reads T§9.4: M2 with ``limit=1000`` returns 60 comments in one page, newest first; ``before`` is
+    exclusive and returns only older comments."""
+    from kankan.trello import _COMMENT_PARAMS, COMMENT_PAGE, just_after
+    client, board, created = live_board
+    lst = client.create_list(board["id"], f"{run_prefix} page")
+    created["lists"].append(lst.id)
+    card = client.create_card(lst.id, f"{run_prefix} page")
+    created["cards"].append(card.id)
+    posted = [client.add_comment(card.id, f"page {i}", f"{run_prefix}-p{i}") for i in range(60)]
+    page = client._ok("GET", f"/1/cards/{card.id}/actions", dict(_COMMENT_PARAMS, limit=str(COMMENT_PAGE)))
+    assert len(page) == 60 and [a["id"] for a in page] == [c.id for c in reversed(posted)]
+    middle = page[30]["date"]
+    older = client._ok("GET", f"/1/cards/{card.id}/actions",
+                       dict(_COMMENT_PARAMS, limit=str(COMMENT_PAGE), before=middle))
+    assert older and all(a["date"] < middle for a in older)
+    including = client._ok("GET", f"/1/cards/{card.id}/actions",
+                           dict(_COMMENT_PARAMS, limit=str(COMMENT_PAGE), before=just_after(middle)))
+    assert page[30]["id"] in {a["id"] for a in including}
+    assert [c["id"] for c in client.read_comments(card.id).payload] == [c.id for c in posted]

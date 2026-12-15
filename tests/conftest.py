@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+pytest_plugins = ("pytester",)
+
 
 def git(repo, *args, check=True):
     return subprocess.run(["git", "-C", str(repo), *args], check=check, capture_output=True, text=True).stdout.strip()
@@ -35,20 +37,19 @@ def _git_repo_template(tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def board_reader_test_hooks(monkeypatch):
-    """Board reader test switches (plan Task 9): polling reads behave as live ones, since tests change the fake
-    board directly, which sets no write mark (the reader's own tests unset it); launchers log ``poll_done``."""
+    """Board reader test switch: polling reads behave as live ones, since tests change the fake board directly, which
+    sets no write mark (the reader's own tests unset it)."""
     monkeypatch.setenv("KANKAN_TEST_NO_CACHE", "1")
-    monkeypatch.setenv("KANKAN_TEST_READS", "1")
 
 
 @pytest.fixture(autouse=True)
-def isolated_home(tmp_path, monkeypatch):
+def isolated_home(tmp_path, monkeypatch, request):
     """Keep every test away from the real ~/.config, ~/coding/.kankan and skills."""
     monkeypatch.setenv("KANKAN_REAL_HOME", os.environ.get("KANKAN_REAL_HOME") or os.path.expanduser("~"))
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    for var in ("KANKAN_FAULT", "KANKAN_TRELLO_KEY", "KANKAN_TRELLO_TOKEN", "KANKAN_SEAT",
+    for var in ("KANKAN_FAULT", "KANKAN_TRELLO_KEY", "KANKAN_TRELLO_TOKEN", "KANKAN_SEAT", "KANKAN_INSTANCE",
                 "KANKAN_SESSION", "KANKAN_PROJECT", "KANKAN_SEAT_EXISTING_ONLY",
                 "CODEX_HOME", "CLAUDE_CONFIG_DIR"):
         monkeypatch.delenv(var, raising=False)
@@ -61,14 +62,15 @@ def isolated_home(tmp_path, monkeypatch):
     # launchers started by tests (real processes in private tmux servers) step every 0.5 s instead of 1 s;
     # tests/test_e2e.py::test_card_goes_from_backlog_to_done keeps the real pace
     monkeypatch.setenv("KANKAN_SCREEN_POLL", "0.5")
-    from kankan import trello
-    monkeypatch.setattr(trello._BUCKET, "limit", 10 ** 9)
+    if request.node.get_closest_marker("trello_live") is None:
+        from kankan import trello
+        monkeypatch.setattr(trello, "_BUCKET", trello._RateBucket(limit=10 ** 9))
     # `kankan init` waits settle_seconds (3 s) before reading the registry back from the real Trello; the fake
     # server is consistent at once, so tests skip that wait (it is the only clock call in kankan.init)
-    import types
-    from kankan import init as init_mod
-    monkeypatch.setattr(init_mod, "clock", types.SimpleNamespace(sleep=lambda seconds: None))
+    from kankan import init
+    monkeypatch.setattr(init, "SETTLE_SECONDS", 0.0)
     # Explicit offline choices; runtime never supplies implicit seeds.
+    # No test reaches the real Claude Code catalog; discovery tests opt in with stub commands.
     import json
     import sys
     overrides = home / ".config/kankan/agents.json"
@@ -77,7 +79,7 @@ def isolated_home(tmp_path, monkeypatch):
         "version_command": [sys.executable, "-c", "print('fake-v1')"],
         "model_check": [sys.executable, "-c", "import sys; sys.exit(0)", "{model}", "{effort}"],
         **({"models_from": {"command": [sys.executable, "-c", "print(chr(123)+chr(125))"], "file": str(home / 'absent-models.json')},
-            "status": {"silent_seconds": 0.1}} if agent_type == 'codex' else {}),
+            "status": {"silent_seconds": 0.1}} if agent_type == 'codex' else {"models_from": None}),
         "seed": {
         role: {"model": model, "effort": "high"} for role in ("implementation", "review")}}
         for agent_type, model in (("claude", "sonnet"), ("codex", "gpt-6.1-sol"))}))
@@ -114,9 +116,7 @@ def fake_trello():
 @pytest.fixture
 def kproject(git_repo, fake_trello, monkeypatch):
     """A project bound to a fake board, with fast process kills."""
-    from kankan import seats
     from tests.helpers import bind_project
-    monkeypatch.setattr(seats, "KILL_GRACE", 0.5)
     return bind_project(git_repo, fake_trello, monkeypatch)
 
 

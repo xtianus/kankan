@@ -44,8 +44,27 @@ owned=subprocess.Popen([sys.executable,'-c','import time; time.sleep(.1); raise 
 parent=subprocess.Popen([sys.executable,'-c',"import subprocess; subprocess.Popen(['sleep','.05'])"])
 parent.wait()
 time.sleep(.2)
-procutil.reap_adopted({owned.pid})
+reaped=procutil.reap_adopted({owned.pid})
+assert len(reaped) == 1 and reaped[0] not in (owned.pid, parent.pid), reaped
 assert owned.wait() == 7
+zombies=[pid for pid in procutil.all_pids() if procutil.parent_pid(pid) == __import__('os').getpid()
+         and open(f'/proc/{pid}/stat').read().rsplit(')', 1)[1].split()[0] == 'Z']
+assert zombies == [], zombies
+'''
+    result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+
+
+def test_reap_adopted_does_nothing_outside_a_subreaper():
+    """A process that never called ``set_child_subreaper`` (an xdist worker running an in-process launcher) adopts no
+    orphan: its exited children are its own, and their ``Popen`` keeps their exit status."""
+    code = '''
+import subprocess,sys,time
+from kankan import procutil
+child=subprocess.Popen([sys.executable,'-c','raise SystemExit(5)'])
+time.sleep(.3)
+assert procutil.reap_adopted(set()) == []
+assert child.wait() == 5
 '''
     result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=5)
     assert result.returncode == 0, result.stderr

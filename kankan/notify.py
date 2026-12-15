@@ -1,4 +1,5 @@
-"""Who kankan notifies and whose comments it forwards (spec §14.2, §14.3; notifications F§3, F§4, T§2).
+"""Who kankan notifies and whose comments it forwards (workflow F§14.1, F§14.3, T§20.1), for the
+version 0.2 project: its polling interval is the ``poll_seconds`` setting.
 
 kankan acts through its own Trello account (the token owner). Trello notifies a card's members about its comments;
 kankan gives the cards it works on members when they have none and never had any. Only a card that never had members
@@ -20,10 +21,9 @@ if TYPE_CHECKING:
 
 
 def kankan_member_id(project: Project) -> str:
-    """The id of kankan's own Trello account (recorded by init; read from Trello for older configurations)."""
+    """The id of kankan's own Trello account (recorded by init; read from Trello when the configuration has none)."""
     if not project.cfg.kankan_member_id:
-        me = project.board.me(max_age(86400))  # the token's member, kept per credentials
-        project.cfg.kankan_member_id, project.cfg.kankan_username = me["id"], me["username"]
+        project.cfg.kankan_member_id = project.board.me(max_age(86400))["id"]  # the token's member, kept per credentials
     return project.cfg.kankan_member_id
 
 
@@ -33,7 +33,7 @@ def recipients(project: Project, card_id: str) -> list[tuple[str, str]]:
     creator = project.board.card_creator(card_id)
     if creator and creator[0] != me:
         return [creator]
-    return [a for a in project.board.admins(max_age(project.cfg.poll_seconds)) if a[0] != me]
+    return [a for a in project.board.admins(max_age(project.settings.get("poll_seconds"))) if a[0] != me]
 
 
 def members(project: Project, card_id: str) -> list[str] | None:
@@ -55,7 +55,7 @@ def had_members(project: Project, card_id: str) -> bool:
 
 
 def ensure_members(project: Project, card_id: str) -> bool:
-    """Notifications F§3: a card without members that never had any gets the board's admins and normal members
+    """Workflow F§14.1: a card without members that never had any gets the board's admins and normal members
     other than kankan's account. Returns True when nothing more is due; False after a Trello failure (logged: the
     caller goes on and the comment that follows falls back to a mention)."""
     try:
@@ -64,7 +64,7 @@ def ensure_members(project: Project, card_id: str) -> bool:
             return True
         me = kankan_member_id(project)
         people = [(member_id, username) for member_id, username, kind
-                  in project.board.members(max_age(project.cfg.poll_seconds))
+                  in project.board.members(max_age(project.settings.get("poll_seconds")))
                   if kind in ("admin", "normal") and member_id != me]
         failed: list[str] = []
         for member_id, username in people:  # each one tried: one refusal does not stop the others
@@ -82,7 +82,7 @@ def ensure_members(project: Project, card_id: str) -> bool:
 
 
 def mention(project: Project, card_id: str) -> str:
-    """``@user`` mentions for a comment on a card (notifications F§4): '' when the card has members (Trello notifies
+    """``@user`` mentions for a comment on a card (workflow F§14.1): '' when the card has members (Trello notifies
     them) or had members that were all removed (the user chose silence); otherwise the recipients ('' if nobody can
     be found: the comment is still written). A failing read never silences: it falls back to the recipients."""
     try:
@@ -104,18 +104,23 @@ def mention(project: Project, card_id: str) -> str:
 
 def input_members(project: Project, fresh: Freshness | None = None) -> set[str]:
     """Ids of the board members whose comments and card attachments reach the agent: every member but kankan's
-    own account (spec §13.3, §14.3)."""
+    own account (workflow F§14.3)."""
     members = {member_id for member_id, _, _ in project.board.members(fresh or LIVE)}  # pollers pass their interval
     return members - {kankan_member_id(project)}
 
 
-def answers(project: Project, comments: Iterable[Comment], fresh: Freshness | None = None) -> list[Comment]:
+def answers(project: Project, comments: Iterable[Comment], fresh: Freshness | None = None,
+            recheck: bool = False) -> list[Comment]:
     """Comments the agent should receive: written by a board member other than kankan's account, without kankan's
     marker. Comments by people outside the board are never forwarded (open commenting would let anyone type into
-    the agent's terminal)."""
+    the agent's terminal). With ``recheck`` (a caller whose cursor moves past the comments it drops), an author
+    missing from a kept roster is checked against the roster read live, so a member who joined after the kept read
+    is not skipped for good (board-reads F§3)."""
     from kankan.trello import MARKER_PREFIX
     candidates = [c for c in comments if c.member_id != kankan_member_id(project) and f"`{MARKER_PREFIX}" not in c.text]
     if not candidates:
         return []
     members = input_members(project, fresh)
+    if recheck and fresh is not None and not fresh.live and any(c.member_id not in members for c in candidates):
+        members = input_members(project, LIVE)
     return [c for c in candidates if c.member_id in members]

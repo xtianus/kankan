@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from kankan import __version__, agents_cmd, build, stopall, supervisor
+from kankan import __version__, agents_up, build, instances, supervisor
 
 
 @pytest.fixture
@@ -33,30 +33,15 @@ def test_command_ignores_the_working_directory(decoy):
     assert output(build.command("--version"), decoy) == f"kankan {__version__}"
 
 
-def test_supervisor_and_launcher_use_the_bootstrap():
-    assert agents_cmd.supervisor_argv("claude", "claude-1")[:3] == build.command()
-    assert supervisor.launcher_argv("codex", None) == build.command("launcher", "--type=codex")
-
-
-def test_agent_wrapper_ignores_the_working_directory(decoy, kproject):
-    bin_dir = agents_cmd.agent_path("/usr/bin:/bin", kproject.paths).split(":")[0]
+def test_supervisor_and_instance_wrapper_use_the_bootstrap(decoy, kproject):
+    assert supervisor.child_argv(None) == build.command("dispatcher")
+    assert supervisor.child_argv("impl-claude-1") == build.command("launcher", "--instance=impl-claude-1")
+    bin_dir = instances.agent_path(kproject.paths, "/usr/bin:/bin").split(":")[0]
     assert output([f"{bin_dir}/kankan", "--version"], decoy) == f"kankan {__version__}"
 
 
 def test_autostart_unit_ignores_the_working_directory(decoy, kproject):
-    text = agents_cmd.unit_content(kproject, {"claude": 2}, qa="codex")
-    line = next(line for line in text.splitlines() if line.startswith("ExecStart="))
-    argv = shlex.split(line[len("ExecStart="):])
-    assert argv[-3:] == ["up", "claude=2", "qa=codex"]
-    assert output(argv[:-3] + ["--version"], decoy) == f"kankan {__version__}"
-    assert not agents_cmd.unit_legacy(text)
-
-
-def test_unit_pattern_reads_both_forms(kproject):
-    unit = agents_cmd.unit_path(kproject)
-    unit.parent.mkdir(parents=True, exist_ok=True)
-    unit.write_text(agents_cmd.unit_content(kproject, {"claude": 2}, qa="codex"))
-    assert stopall._unit_args(kproject) == "claude=2 qa=codex"
-    legacy = f"[Service]\nExecStart={sys.executable} -m kankan up codex=1\n"
-    unit.write_text(legacy)
-    assert stopall._unit_args(kproject) == "codex=1" and agents_cmd.unit_legacy(legacy)
+    line = next(line for line in agents_up.unit_content(kproject).splitlines() if line.startswith("ExecStart="))
+    argv = shlex.split(line.removeprefix("ExecStart="))
+    assert argv == build.command("up")
+    assert output(argv[:-1] + ["--version"], decoy) == f"kankan {__version__}"

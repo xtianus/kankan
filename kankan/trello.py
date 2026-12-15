@@ -22,7 +22,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from collections import deque
 from dataclasses import dataclass, field
@@ -32,6 +32,11 @@ from kankan import clock, messages
 from kankan.errors import KankanError, Status
 
 MARKER_PREFIX = "kankan:"
+BOARD_TOO_MANY_LISTS = "BOARD_TOO_MANY_LISTS"
+
+
+def _too_many_lists(status: int, payload: Any) -> bool:
+    return status == 403 and BOARD_TOO_MANY_LISTS in str(payload)
 
 
 def marker(op_id: str) -> str:
@@ -141,17 +146,29 @@ class Comment:
 
 
 @dataclass(frozen=True)
+class Action:
+    """A card's action as ``check_item_actions`` and ``list_move_actions`` return it: ``member_id`` is whoever did it
+    (a person, or kankan's own account) and ``data`` is Trello's action data, unchanged (workflow technical §2)."""
+    id: str
+    type: str
+    date: str
+    member_id: str
+    data: dict[str, Any]
+
+
+@dataclass(frozen=True)
 class Read:
     """A raw read for the board reader: the undecoded payload (None when the object is gone), the local time taken
-    just before the request was first sent, and Trello's ``Date`` header (board reader technical §28.3)."""
+    just before the request was first sent, and Trello's ``Date`` header (operations technical §6)."""
     payload: Any
     sent_at: float
     response_date: Optional[datetime] = None
+    refused: bool = False  # the board refused the combined read asked for: the payload is the plain read's (board-reads T§7)
 
 
 @dataclass(frozen=True)
 class WriteEffect:
-    """What a write changed, reported to ``TrelloClient.on_write`` (board reader technical §28.4): ``card`` (one card's
+    """What a write changed, reported to ``TrelloClient.on_write`` (operations technical §6): ``card`` (one card's
     fields, labels, attachments or checklists), ``comment`` (a new comment of ``card_id``), ``comment_edit`` (a comment of
     ``card_id`` edited or deleted), ``card_set`` (a card created, deleted, archived or restored), ``board`` (lists,
     board description, labels, or a checklist write whose card is not known)."""
@@ -226,10 +243,74 @@ def _redirect_auth(base_url: str, new_url: str) -> Optional[bool]:
 
 
 class _Transient(Exception):
-    def __init__(self, reason: str, retry_after: Optional[float] = None) -> None:
+    def __init__(self, reason: str, retry_after: Optional[float] = None, *, rate_limited: bool = False,
+                 deadline_reached: bool = False) -> None:
         super().__init__(reason)
         self.reason: str = reason
         self.retry_after: Optional[float] = retry_after
+        self.rate_limited = rate_limited
+        self.deadline_reached = deadline_reached
+
+
+class RequestCancelled(Exception):
+    """A purge worker was cancelled before it could send another request."""
+
+    def __init__(self, *, admitted: bool) -> None:
+        super().__init__("purge worker cancelled")
+        self.admitted = admitted
+
+
+class PurgeRequests:
+    """Shared cooldown and worker cancellation for one caller-owned purge."""
+
+    def __init__(self) -> None:
+        self._owner = threading.get_ident()
+        self._cancelled = threading.Event()
+        self._cooldown = 0.0
+        self._consecutive = 0
+        self._generation = 0
+
+    def cancel_workers(self) -> None:
+        with _BUCKET.lock:
+            self._cancelled.set()
+
+    def check_cancelled(self, *, admitted: bool) -> None:
+        if self._cancelled.is_set() and threading.get_ident() != self._owner:
+            raise RequestCancelled(admitted=admitted)
+
+    def wait(self, delay: float, *, admitted: bool) -> None:
+        if threading.get_ident() == self._owner:
+            clock.sleep(delay)
+        elif self._cancelled.wait(delay):
+            raise RequestCancelled(admitted=admitted)
+
+    def rate_limited(self, hint: float | None) -> None:
+        with _BUCKET.lock:
+            delay = min(0.5 * 2 ** min(self._consecutive, 3), 4.0) if hint is None else hint
+            self._consecutive += 1
+            self._generation += 1
+            self._cooldown = max(self._cooldown, clock.monotonic() + delay)
+
+    def succeeded(self, generation: int) -> None:
+        with _BUCKET.lock:
+            if generation == self._generation:
+                self._consecutive = 0
+
+
+@dataclass
+class _PurgeAttempt:
+    scope: PurgeRequests
+    deadline: float | None
+    budget: float
+    admitted: bool = False
+    generation: int = 0
+
+    def admit(self, now: float) -> None:
+        self.generation = self.scope._generation
+        if not self.admitted:
+            end = now + self.budget
+            self.deadline = end if self.deadline is None else min(self.deadline, end)
+            self.admitted = True
 
 
 class _RateBucket:
@@ -241,23 +322,46 @@ class _RateBucket:
         self.times: deque[float] = deque()
         self.lock: threading.Lock = threading.Lock()
 
-    def take(self, deadline: Optional[float] = None) -> None:
+    def take(self, deadline: Optional[float] = None, *, purge: _PurgeAttempt | None = None) -> None:
         """Wait for a slot; with ``deadline`` (monotonic), give up as a transient failure instead of waiting past it."""
         while True:
             with self.lock:
                 now = clock.monotonic()
                 while self.times and now - self.times[0] >= self.window:
                     self.times.popleft()
-                if len(self.times) < self.limit:
+                wait = 0.0 if len(self.times) < self.limit else self.window - (now - self.times[0])
+                if purge is not None:
+                    purge.scope.check_cancelled(admitted=purge.admitted)
+                    wait = max(wait, purge.scope._cooldown - now)
+                    if deadline is not None and now + wait >= deadline:
+                        raise _Transient("deadline reached waiting for purge request admission", deadline_reached=True)
+                if wait <= 0:
                     self.times.append(now)
+                    if purge is not None:
+                        purge.admit(now)
                     return
-                wait = self.window - (now - self.times[0])
             if deadline is not None and now + wait >= deadline:
                 raise _Transient("deadline reached waiting for the request rate limit")
-            clock.sleep(max(wait, 0.01))
+            if purge is None:
+                clock.sleep(max(wait, 0.01))
+            else:
+                # Bound each wait so even a very large Retry-After fits the platform timer.
+                purge.scope.wait(min(wait, 60.0), admitted=purge.admitted)
 
 
 _BUCKET = _RateBucket()
+
+
+def _retry_after(value: str | None, *, allow_date: bool) -> float | None:
+    if not value:
+        return None
+    if not allow_date:
+        return float(value) if value.isdigit() else None
+    value = value.strip()
+    if value.isascii() and value.isdecimal():
+        return float(value)
+    date = _date(value)
+    return None if date is None else max(0.0, (date - clock.now()).total_seconds())
 
 
 def _card(data: dict[str, Any]) -> Card:
@@ -298,8 +402,32 @@ def decode_comment(data: dict[str, Any]) -> "Comment":
 
 def comment_order(comment: Any) -> Tuple[str, str]:
     """Comments are ordered by their action date (milliseconds), never by ID: Trello's IDs of one second are not in
-    creation order (board reader technical §28.3). The ID only breaks a tie of equal dates."""
+    creation order (operations technical §6). The ID only breaks a tie of equal dates."""
     return (comment.date, comment.id) if isinstance(comment, Comment) else (comment.get("date", ""), comment["id"])
+
+
+def just_after(date: str) -> str:
+    """The date one millisecond after ``date``, in Trello's format: an exclusive ``before`` that still includes the
+    actions of ``date`` itself (board-reads T§4)."""
+    parsed = _iso_date(date)
+    if parsed is None:
+        raise KankanError(Status.TRELLO_ERROR, f"Trello comments: a malformed date {date!r}")
+    later = parsed + timedelta(milliseconds=1)
+    return later.strftime("%Y-%m-%dT%H:%M:%S.") + f"{later.microsecond // 1000:03d}Z"
+
+
+def _comment_actions_valid(actions: Any) -> bool:
+    """A nested ``actions`` list whose entries each have an ``id``, a ``date`` and ``data`` (board-reads T§2.2)."""
+    return isinstance(actions, list) and all(
+        isinstance(a, dict) and isinstance(a.get("id"), str) and isinstance(a.get("date"), str)
+        and isinstance(a.get("data"), dict) for a in actions)
+
+
+def _memberships_valid(memberships: Any) -> bool:
+    """A nested ``memberships`` list in B6's shape (board-reads T§5.1)."""
+    return isinstance(memberships, list) and all(
+        isinstance(m, dict) and isinstance(m.get("idMember"), str) and isinstance(m.get("memberType"), str)
+        and isinstance(m.get("member"), dict) and isinstance(m["member"].get("username"), str) for m in memberships)
 
 
 def _valid_closed_row(row: Any) -> bool:
@@ -359,10 +487,18 @@ def _multipart(file_name: str, content: bytes, mime_type: str) -> Tuple[bytes, s
 
 _CARD_PARAMS = {"attachments": "true", "attachment_fields": CARD_ATTACHMENT_FIELDS, "checklists": "all",
                 "fields": "name,desc,idBoard,idList,pos,idLabels,url,shortLink,closed,dateLastActivity,idMembers"}
-# C1 with the card's comments nested (alerts T§30.2 step 4; checked on Trello 2026-12-04: newest first, M2's fields,
-# ``actions_limit`` at most 1000)
-_NESTED_COMMENT_PARAMS = {"fields": "name,closed,idList,idMembers,pos", "actions": "commentCard", "actions_limit": "1000",
-                          "action_fields": "idMemberCreator,data,date,type", "action_memberCreator_fields": "username"}
+NESTED_COMMENTS_MAX = 1000  # Trello's largest ``actions_limit``: a full nested page may hide older comments
+# C1 with the card's comments nested (board-reads T§2.1; newest first, M2's fields, ``actions_limit`` at most 1000)
+CARD_WITH_COMMENTS_PARAMS = dict(_CARD_PARAMS, actions="commentCard", actions_limit=str(NESTED_COMMENTS_MAX),
+                                 action_fields="idMemberCreator,data,date,type", action_memberCreator_fields="username")
+_BOARD_PARAMS = {"fields": "name,desc", "lists": "all", "list_fields": "name,closed,pos", "cards": "open",
+                 "card_fields": "name,desc,idBoard,idList,pos,idLabels,url,shortLink,closed,dateLastActivity",
+                 "card_attachments": "true", "card_attachment_fields": ATTACHMENT_FIELDS, "labels": "all",
+                 "labels_limit": "1000", "label_fields": "name,color", "checklists": "all"}
+# B3 with the board's memberships in B6's shape and each open card's members (board-reads T§5.1)
+BOARD_WITH_MEMBERS_PARAMS = dict(_BOARD_PARAMS, card_fields=_BOARD_PARAMS["card_fields"] + ",idMembers",
+                                 memberships="all", memberships_member="true", memberships_member_fields="username")
+COMMENT_PAGE = 1000  # M2's largest page
 _COMMENT_PARAMS = {"filter": "commentCard", "fields": "idMemberCreator,data,date,type", "memberCreator_fields": "username"}
 
 
@@ -372,6 +508,29 @@ def _comment(data: dict[str, Any]) -> Comment:
     return Comment(id=data["id"], member_id=data.get("idMemberCreator", ""), username=member.get("username", ""),
                    date=data.get("date", ""), text=inner.get("text", ""), card_id=(inner.get("card") or {}).get("id"))
 
+
+def _action(data: Any) -> Action:
+    if not isinstance(data, dict) or not isinstance(data.get("id"), str) or not data["id"]:
+        raise KankanError(Status.TRELLO_ERROR, "Trello card actions: a malformed answer")
+    member = data.get("memberCreator") or {}
+    inner = data.get("data")
+    return Action(id=data["id"], type=str(data.get("type") or ""), date=str(data.get("date") or ""),
+                  member_id=str(data.get("idMemberCreator") or member.get("id") or ""),
+                  data=inner if isinstance(inner, dict) else {})
+
+
+def _iso_date(value: Any) -> Optional[datetime]:
+    """An ISO 8601 date as Trello writes it (``2026-12-07T10:00:00.123Z``) in UTC; None when it is not one."""
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.astimezone(timezone.utc) if parsed.tzinfo is not None else None
+
+
+# The data key of a ``TRELLO_ERROR`` raised for a truncated or unreadable answer of a successful status: the request
+# may have been applied (card creation T§3).
+MALFORMED_RESPONSE = "malformed_response"
 
 _WriteMethod = TypeVar("_WriteMethod", bound=Callable[..., object])
 _WriteResult = TypeVar("_WriteResult")
@@ -410,7 +569,18 @@ class TrelloClient:
         self.budget: float = budget
         self.on_write: Optional[Callable[[WriteEffect], None]] = None  # installed by the board reader
         self._deadline: Optional[float] = None  # monotonic time no request may pass (``deadline``)
-        self._nested_comments: bool = True  # card_with_comments: False once the board refused the nested read
+        self._purge: PurgeRequests | None = None
+
+    @contextlib.contextmanager
+    def purge_requests(self) -> Iterator[PurgeRequests]:
+        """Enable a shared 429 cooldown while the caller owns this client."""
+        if self._purge is not None:
+            raise RuntimeError("client already has a purge request scope")
+        scope = self._purge = PurgeRequests()
+        try:
+            yield scope
+        finally:
+            self._purge = None
 
     def redact(self, text: str) -> str:
         """``text`` without the API key and the token (a hostile or faulty server can echo them in an error body)."""
@@ -422,7 +592,7 @@ class TrelloClient:
     def deadline(self, at: float) -> Iterator[None]:
         """Within the block, every request, its retries, the reread of ``_write_once`` and the rate-limit wait stop
         at the monotonic time ``at`` (``network_error``), and each attempt's socket timeout is at most the time left
-        (alerts T§30.2: a failure path is delayed by a bounded time). Nested blocks keep the earlier deadline."""
+        (an alert delays a failure path by a bounded time, agents T§10). Nested blocks keep the earlier deadline."""
         previous = self._deadline
         self._deadline = at if previous is None else min(previous, at)
         try:
@@ -437,7 +607,7 @@ class TrelloClient:
 
     # ------------------------------------------------------------------ transport
     def _once(self, method: str, path: str, params: Optional[Dict[str, Any]], body: Optional[Dict[str, Any]],
-              raw: Optional[Tuple[bytes, str]] = None) -> Response:
+              raw: Optional[Tuple[bytes, str]] = None, *, purge: _PurgeAttempt | None = None) -> Response:
         url = self.base_url + path
         if params:
             url += "?" + urllib.parse.urlencode(params)
@@ -450,30 +620,42 @@ class TrelloClient:
         request.add_header("Accept", "application/json")
         if data is not None:
             request.add_header("Content-Type", content_type)
-        _BUCKET.take(self._deadline)
+        if purge is None:
+            _BUCKET.take(self._deadline)
+            deadline = self._deadline
+        else:
+            _BUCKET.take(purge.deadline, purge=purge)
+            deadline = purge.deadline
         timeout = self.timeout
-        if self._deadline is not None:
-            left = self._deadline - clock.monotonic()
+        if deadline is not None:
+            left = deadline - clock.monotonic()
             if left <= 0:
-                raise _Transient("deadline reached")
+                raise _Transient("deadline reached", deadline_reached=purge is not None)
             timeout = min(timeout, left)
         try:
             with _OPENER.open(request, timeout=timeout) as response:
                 payload = response.read()
                 return Response(response.status, json.loads(payload) if payload else None, _date(response.headers.get("Date")))
         except urllib.error.HTTPError as err:
-            text = err.read().decode("utf-8", "replace")[:200]
             if err.code == 429:
-                retry = err.headers.get("Retry-After")
-                raise _Transient("rate limited (429)", float(retry) if retry and retry.isdigit() else None)
+                retry_after = _retry_after(err.headers.get("Retry-After"), allow_date=purge is not None)
+                err.close()
+                raise _Transient("rate limited (429)", retry_after, rate_limited=True)
             if err.code >= 500:
                 raise _Transient(f"server error {err.code}")
+            try:  # the error body is only a reason: a truncated one keeps the definite status; redacted before it
+                # is shortened, so a cut credential leaves no fragment
+                text = self.redact(err.read().decode("utf-8", "replace"))[:200]
+            except (OSError, http.client.HTTPException):
+                text = ""
             return Response(err.code, text)
         except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, OSError) as err:
             reason = getattr(err, "reason", err)
             raise _Transient(f"connection failed: {type(reason).__name__}")
+        except http.client.HTTPException:  # a truncated answer: the request may have been applied
+            raise KankanError(Status.TRELLO_ERROR, f"{method} {path}: truncated response", {MALFORMED_RESPONSE: True})
         except ValueError:
-            raise KankanError(Status.TRELLO_ERROR, f"{method} {path}: response is not JSON")
+            raise KankanError(Status.TRELLO_ERROR, f"{method} {path}: response is not JSON", {MALFORMED_RESPONSE: True})
 
     def _request(self, method: str, path: str, params: Optional[Dict[str, Any]] = None, body: Optional[Dict[str, Any]] = None,
                  retry: bool = True, ok_codes: Tuple[int, ...] = (200,), raw: Optional[Tuple[bytes, str]] = None) -> Response:
@@ -483,21 +665,40 @@ class TrelloClient:
         rest to KankanError.
         """
         deadline = self._until(self.budget)
+        purge = None if self._purge is None else _PurgeAttempt(self._purge, self._deadline, self.budget)
         attempt = 0
         while True:
             try:
-                response = self._once(method, path, params, body, raw)
+                if purge is None:
+                    response = self._once(method, path, params, body, raw)
+                else:
+                    response = self._once(method, path, params, body, raw, purge=purge)
+                    if 200 <= response.status < 300:
+                        purge.scope.succeeded(purge.generation)
                 status, payload = response
             except _Transient as err:
                 attempt += 1
                 delay = err.retry_after if err.retry_after is not None else min(0.5 * 2 ** (attempt - 1), 4.0)
-                if not retry or attempt > self.max_retries or clock.monotonic() + delay >= deadline:
+                if purge is not None:
+                    if err.rate_limited:
+                        purge.scope.rate_limited(err.retry_after)
+                        delay = 0.0  # Admission waits for the latest shared deadline.
+                    if purge.deadline is not None:
+                        deadline = purge.deadline
+                if (err.deadline_reached or not retry or attempt > self.max_retries
+                        or clock.monotonic() + delay >= deadline):
                     raise KankanError(Status.NETWORK_ERROR, f"Trello {method} {path.split('?')[0]}: {err.reason}",
                                       {"method": method, "path": path})
-                clock.sleep(delay)
+                if purge is None:
+                    clock.sleep(delay)
+                elif delay > 0:
+                    purge.scope.wait(delay, admitted=purge.admitted)
                 continue
             if status in ok_codes:
                 return response
+            if _too_many_lists(status, payload):
+                raise KankanError(Status.NEEDS_ACTION, messages.TRELLO_TOO_MANY_LISTS.format(method=method, path=path),
+                                  {"status": status, "reason": BOARD_TOO_MANY_LISTS})
             if status in (401, 403):
                 raise KankanError(Status.CONFIG_ERROR, f"Trello refused the credentials ({status}) on {method} {path}")
             return response
@@ -566,19 +767,26 @@ class TrelloClient:
         return cast(dict[str, Any], self._ok("GET", f"/1/boards/{urllib.parse.quote(short_or_id)}",
                                              {"fields": "id,name,desc,shortLink,url"}))
 
-    def _board_read(self, board_id: str) -> Tuple[Any, Optional[datetime]]:
-        """The nested board read behind ``snapshot``, with every label when the first page is full."""
-        params = {"fields": "name,desc", "lists": "all", "list_fields": "name,closed,pos", "cards": "open",
-                  "card_fields": "name,desc,idBoard,idList,pos,idLabels,url,shortLink,closed,dateLastActivity",
-                  "card_attachments": "true", "card_attachment_fields": ATTACHMENT_FIELDS, "labels": "all",
-                  "labels_limit": "1000", "label_fields": "name,color", "checklists": "all"}
-        response = self._request("GET", f"/1/boards/{board_id}", params)
+    def _board_read(self, board_id: str, members: bool = False, retry: bool = True
+                    ) -> Tuple[Any, Optional[datetime], bool]:
+        """The nested board read behind ``snapshot``, with every label when the first page is full: ``(payload,
+        response date, refused)``. ``members`` adds the memberships and the cards' members (board-reads T§5.1); a 400
+        is retried once without them, and that retry, or an answer without well-formed memberships, is a refusal.
+        Without ``retry`` (the caller needs only the memberships) a 400 is answered ``(None, date, True)`` at once."""
+        response = self._request("GET", f"/1/boards/{board_id}", BOARD_WITH_MEMBERS_PARAMS if members else _BOARD_PARAMS)
+        refused = False
+        if members and response.status == 400:
+            if not retry:
+                return None, response.response_date, True
+            response, refused = self._request("GET", f"/1/boards/{board_id}", _BOARD_PARAMS), True
         if response.status != 200:
             raise KankanError(Status.TRELLO_ERROR, f"Trello board read: HTTP {response.status}")
         data = response.payload
+        if members and not refused and isinstance(data, dict) and not _memberships_valid(data.get("memberships")):
+            data, refused = {k: v for k, v in data.items() if k != "memberships"}, True
         if isinstance(data, dict) and isinstance(data.get("labels"), list) and len(data["labels"]) >= 1000:
             data = dict(data, labels=self._all_labels(board_id))
-        return data, response.response_date
+        return data, response.response_date, refused
 
     def board_payload(self, board_id: str) -> Any:
         """The raw payload of ``snapshot``'s read, undecoded and unvalidated, for callers that check each field."""
@@ -586,50 +794,47 @@ class TrelloClient:
 
     def snapshot(self, board_id: str) -> Snapshot:
         """One nested board read: description, all lists, open cards with attachments, labels."""
-        data, response_date = self._board_read(board_id)
+        data, response_date, _ = self._board_read(board_id)
         return decode_snapshot(data, response_date, board_id)
 
     # ------------------------------------------------------------------ raw reads for the board reader
-    def read_board(self, board_id: str) -> Read:
+    def read_board(self, board_id: str, members: bool = False, retry: bool = True) -> Read:
+        """B3; ``members`` asks for the memberships too (board-reads T§5.1), ``refused`` set when the board refused.
+        Without ``retry``, a refusal by 400 is not read again plainly: ``refused`` with no payload."""
         sent_at = time.time()
-        data, response_date = self._board_read(board_id)
-        return Read(data, sent_at, response_date)
+        data, response_date, refused = self._board_read(board_id, members, retry)
+        return Read(data, sent_at, response_date, refused)
 
-    def read_card(self, id_or_short: str) -> Read:
+    def read_card(self, id_or_short: str, comments: bool = False, retry: bool = True) -> Read:
+        """C1; ``comments`` nests the card's comments, up to ``NESTED_COMMENTS_MAX`` and newest first, in ``actions``
+        (board-reads T§2.2): a 400 is retried once without them, and that retry, or an answer without a well-formed
+        ``actions`` list, is a refusal (``refused``, with the card read as one without comments). Without ``retry``
+        (the caller needs only the comments) a 400 is answered at once as ``refused`` with no payload."""
         sent_at = time.time()
-        response = self._request("GET", f"/1/cards/{urllib.parse.quote(id_or_short)}", _CARD_PARAMS)
+        path = f"/1/cards/{urllib.parse.quote(id_or_short)}"
+        response = self._request("GET", path, CARD_WITH_COMMENTS_PARAMS if comments else _CARD_PARAMS)
+        retried = False
+        if comments and response.status == 400:
+            if not retry:
+                return Read(None, sent_at, response.response_date, True)
+            response, retried = self._request("GET", path, _CARD_PARAMS), True
         # A bad short link can return 400. A full ID needs a 404 to confirm absence (C4).
         if response.status == 404 or (response.status == 400 and not re.fullmatch(r"[0-9a-f]{24}", id_or_short)):
             return Read(None, sent_at, response.response_date)
         if response.status != 200:
             raise KankanError(Status.TRELLO_ERROR, f"Trello GET card: HTTP {response.status}")
-        if not isinstance(response.payload, dict):
+        payload = response.payload
+        if not isinstance(payload, dict):
             raise KankanError(Status.TRELLO_ERROR, "Trello GET card: invalid response")
-        return Read(response.payload, sent_at, response.response_date)
+        if comments and not retried and not _comment_actions_valid(payload.get("actions")):
+            return Read({k: v for k, v in payload.items() if k != "actions"}, sent_at, response.response_date, True)
+        return Read(payload, sent_at, response.response_date, retried)
 
-    def card_with_comments(self, card_id: str) -> Tuple[Optional[Card], List[Comment]]:
-        """The card (C1: state, list, members; None when gone) and every comment, oldest first by date (alerts
-        T§30.2 step 4). One request when the board nests the comments in the card read; otherwise, and for the rest
-        of the process once the board refused it or answered without ``actions``, the card and then its comments."""
-        if self._nested_comments:
-            response = self._request("GET", f"/1/cards/{urllib.parse.quote(card_id)}", _NESTED_COMMENT_PARAMS)
-            if response.status == 404:
-                return None, []
-            if response.status == 200 and isinstance(response.payload, dict) \
-                    and isinstance(response.payload.get("actions"), list):
-                comments = [_comment(a) for a in response.payload["actions"] if a.get("type", "commentCard") == "commentCard"]
-                return _card(response.payload), sorted(comments, key=lambda c: c.date)
-            if response.status not in (200, 400):
-                raise KankanError(Status.TRELLO_ERROR, f"Trello GET card: HTTP {response.status}")
-            self._nested_comments = False
-        card = self.card(card_id)
-        return (card, self.comments(card_id)) if card is not None else (None, [])
-
-    def read_comments(self, card_id: str, since: Optional[str] = None) -> Read:
-        """M2, every page: the raw comment actions of the card dated after ``since`` (a date or an action ID),
-        oldest first."""
+    def read_comments(self, card_id: str, since: Optional[str] = None, before: Optional[str] = None) -> Read:
+        """M2, every page: the raw comment actions of the card dated after ``since`` (a date or an action ID) and
+        before ``before`` (a date, exclusive), oldest first."""
         sent_at = time.time()
-        return Read(self._comment_pages(f"/1/cards/{card_id}/actions", since, 50), sent_at)
+        return Read(self._comment_pages(f"/1/cards/{card_id}/actions", since, COMMENT_PAGE, before), sent_at)
 
     def read_board_comments(self, board_id: str, since: Optional[str] = None, before: Optional[str] = None,
                             limit: int = 1000) -> Read:
@@ -655,8 +860,11 @@ class TrelloClient:
         sent_at = time.time()
         return Read(self.me(), sent_at)
 
-    def _comment_pages(self, path: str, since: Optional[str], page_size: int) -> list[Any]:
-        result, before = [], None
+    def _comment_pages(self, path: str, since: Optional[str], page_size: int, before: Optional[str] = None
+                       ) -> list[Any]:
+        """Every page, oldest first. A next page starts one millisecond after the oldest date of the last one, so the
+        comments sharing that millisecond are read again and deduplicated by ID, never lost (board-reads T§4)."""
+        found: dict[str, Any] = {}
         while True:
             params = dict(_COMMENT_PARAMS, limit=str(page_size))
             if since:
@@ -664,12 +872,16 @@ class TrelloClient:
             if before:
                 params["before"] = before
             page = self._ok("GET", path, params)
-            result.extend(page)
+            if not _comment_actions_valid(page):
+                raise KankanError(Status.TRELLO_ERROR, "Trello comments: a malformed page")
+            added = [a for a in page if a["id"] not in found]
+            found.update((a["id"], a) for a in added)
             if len(page) < page_size:
                 break
-            before = min(page, key=comment_order)["date"]
-        result.sort(key=comment_order)
-        return result
+            if not added:
+                raise KankanError(Status.TRELLO_ERROR, "the card's comments could not be paged")
+            before = just_after(min(a["date"] for a in page))
+        return sorted(found.values(), key=comment_order)
 
     def closed_cards(self, board_id: str, *, limit: int = 1000) -> List[Card]:
         """Every archived card of the board, from one request of ``limit`` cards.
@@ -735,21 +947,29 @@ class TrelloClient:
         return SettingsRead([_card(c) for c in response.payload], response.response_date, True)
 
     @_reports("card", card="card_id")
-    def create_checklist(self, card_id: str, name: str) -> Checklist:
+    def create_checklist(self, card_id: str, name: str, pos: Optional[float] = None) -> Checklist:
         def find() -> Optional[Checklist]:
             card = self.card(card_id)
             return next((c for c in card.checklists if c.name == name), None) if card else None
+        body: dict[str, Any] = {"name": name}
+        if pos is not None:
+            body["pos"] = pos
         return self._write_once(lambda: _checklist(self._ok("POST", f"/1/cards/{card_id}/checklists",
-                                                            body={"name": name}, retry=False), card_id), find)
+                                                            body=body, retry=False), card_id), find)
 
     @_reports("card_or_board", card="card_id")
-    def create_check_item(self, checklist_id: str, name: str, checked: bool, pos: float, *,
+    def create_check_item(self, checklist_id: str, name: str, checked: bool, pos: Optional[float] = None, *,
                           card_id: Optional[str] = None) -> CheckItem:
+        """``pos`` None: the item goes last. After an ambiguous failure the item of that name is found, not created
+        again."""
         def find() -> Optional[CheckItem]:
             data = self._ok("GET", f"/1/checklists/{checklist_id}", {"checkItems": "all"})
             return next((_checkitem(item) for item in data.get("checkItems", []) if item["name"] == name), None)
+        body: dict[str, Any] = {"name": name, "checked": checked}
+        if pos is not None:
+            body["pos"] = pos
         return self._write_once(lambda: _checkitem(self._ok("POST", f"/1/checklists/{checklist_id}/checkItems",
-                    body={"name": name, "checked": checked, "pos": pos}, retry=False)), find)
+                                                            body=body, retry=False)), find)
 
     @_reports("card", card="card_id")
     def move_check_item(self, card_id: str, item_id: str, pos: float) -> None:
@@ -759,11 +979,24 @@ class TrelloClient:
     def tick_check_item(self, card_id: str, item_id: str) -> None:
         self._ok("PUT", f"/1/cards/{card_id}/checkItem/{item_id}", body={"state": "complete"})
 
+    @_reports("card", card="card_id")
+    def set_check_item(self, card_id: str, item_id: str, ticked: bool) -> None:
+        """C8: tick (``state=complete``) or untick (``state=incomplete``) a check item (workflow technical §2)."""
+        self._ok("PUT", f"/1/cards/{card_id}/checkItem/{item_id}",
+                 body={"state": "complete" if ticked else "incomplete"})
+
     @_reports("card_or_board", card="card_id")
     def delete_check_item(self, checklist_id: str, item_id: str, *, card_id: Optional[str] = None) -> None:
         status, _ = self._request("DELETE", f"/1/checklists/{checklist_id}/checkItems/{item_id}")
         if status not in (200, 404):
             raise KankanError(Status.TRELLO_ERROR, f"Trello delete checklist item: HTTP {status}")
+
+    @_reports("card_or_board", card="card_id")
+    def delete_checklist(self, checklist_id: str, *, card_id: Optional[str] = None) -> None:
+        """C13: delete a checklist with its items; one already gone (404) counts as deleted."""
+        status, _ = self._request("DELETE", f"/1/checklists/{checklist_id}")
+        if status not in (200, 404):
+            raise KankanError(Status.TRELLO_ERROR, f"Trello delete checklist: HTTP {status}")
 
     @_reports("comment_edit", card="card_id")
     def delete_comment(self, card_id: str, comment_id: str) -> None:
@@ -890,8 +1123,13 @@ class TrelloClient:
             board = self._ok("GET", f"/1/boards/{board_id}", {"lists": "open", "list_fields": "name,closed,pos", "fields": "id"})
             matches = [l for l in board.get("lists", []) if l["name"] == name and not l.get("closed") and l["id"] not in exclude]
             return _tlist(matches[-1]) if matches else None
-        return self._write_once(lambda: _tlist(self._ok("POST", "/1/lists", body={"name": name, "idBoard": board_id, "pos": pos},
-                                                         retry=False)), find)
+        body = {"name": name, "idBoard": board_id, "pos": pos}
+        try:
+            return self._write_once(lambda: _tlist(self._ok("POST", "/1/lists", body=body, retry=False)), find)
+        except KankanError as err:
+            if err.data and err.data.get("reason") == BOARD_TOO_MANY_LISTS:
+                raise KankanError(Status.NEEDS_ACTION, messages.TOO_MANY_LISTS.format(name=name), err.data) from err
+            raise
 
     @_reports("board")
     def rename_list(self, list_id: str, name: str) -> None:
@@ -901,10 +1139,18 @@ class TrelloClient:
     def archive_list(self, list_id: str) -> None:
         self._ok("PUT", f"/1/lists/{list_id}/closed", body={"value": True})
 
+    @_reports("board")
+    def set_list_pos(self, list_id: str, pos: float) -> None:
+        """L8: move a list to the numeric position ``pos`` (``migrate``, workflow technical §2)."""
+        self._ok("PUT", f"/1/lists/{list_id}/pos", body={"value": pos})
+
     @_reports("card", card="card_id")
-    def move_card(self, card_id: str, list_id: str, pos: str = "top") -> Card:
-        """Move to the top (or ``pos="bottom"``) of ``list_id`` and verify with a reread."""
-        self._ok("PUT", f"/1/cards/{card_id}", body={"idList": list_id, "pos": pos})
+    def move_card(self, card_id: str, list_id: str, pos: str = "top", *, retry: bool = True) -> Card:
+        """Move to the top (or ``pos="bottom"``) of ``list_id`` and verify with a reread.
+
+        A caller with its own recovery journal can opt out of retrying an ambiguous write.
+        """
+        self._ok("PUT", f"/1/cards/{card_id}", body={"idList": list_id, "pos": pos}, retry=retry)
         card = self.card(card_id)
         if card is None or card.list_id != list_id:
             raise KankanError(Status.TRELLO_ERROR, f"card {card_id} not in the expected list after the move",
@@ -921,7 +1167,7 @@ class TrelloClient:
 
     @_reports("card", card="card_id")
     def add_card_member(self, card_id: str, member_id: str) -> None:
-        """Make a board member a member of the card (notifications T§4); already a member is success."""
+        """Make a board member a member of the card (workflow T§20.1); already a member is success."""
         status, payload = self._request("POST", f"/1/cards/{card_id}/idMembers", body={"value": member_id})
         if status == 400 and "already" in str(payload):
             return
@@ -949,6 +1195,25 @@ class TrelloClient:
                 raise KankanError(Status.TRELLO_ERROR, "Trello card member actions: invalid page cursor")
             params["before"] = cursor
 
+    def _actions(self, card_id: str, action_filter: str, action_type: str, limit: int) -> List[Action]:
+        rows = self._ok("GET", f"/1/cards/{card_id}/actions", {"filter": action_filter, "limit": str(limit),
+                                                               "fields": "type,idMemberCreator,date,data"})
+        if not isinstance(rows, list):
+            raise KankanError(Status.TRELLO_ERROR, "Trello card actions: a malformed answer")
+        found = [action for action in (_action(row) for row in rows) if action.type == action_type]
+        # newest first by date; the ID only breaks a tie (action IDs of one second are not in creation order)
+        return sorted(found, key=lambda action: (action.date, action.id), reverse=True)
+
+    def check_item_actions(self, card_id: str, limit: int = 50) -> List[Action]:
+        """M11: the card's check-item state changes (``updateCheckItemStateOnCard``: ``data.checkItem`` has the item's
+        ``id`` and new ``state``), newest first by date, at most ``limit`` (at most 1000)."""
+        return self._actions(card_id, "updateCheckItemStateOnCard", "updateCheckItemStateOnCard", limit)
+
+    def list_move_actions(self, card_id: str, limit: int = 50) -> List[Action]:
+        """M12: the card's moves between lists (``updateCard:idList``: ``data.listBefore`` and ``data.listAfter``),
+        newest first by date, at most ``limit`` (at most 1000)."""
+        return self._actions(card_id, "updateCard:idList", "updateCard", limit)
+
     @_reports("card", card="card_id")
     def remove_label(self, card_id: str, label_id: str) -> None:
         status, payload = self._request("DELETE", f"/1/cards/{card_id}/idLabels/{label_id}")
@@ -964,6 +1229,11 @@ class TrelloClient:
             return _label(matches[0]) if matches else None
         return self._write_once(lambda: _label(self._ok("POST", "/1/labels", body={"idBoard": board_id, "name": name, "color": color},
                                                          retry=False)), find)
+
+    @_reports("board")
+    def rename_label(self, label_id: str, name: str) -> None:
+        """T6: rename a board label, keeping its ID and colour (``migrate``, workflow technical §2)."""
+        self._ok("PUT", f"/1/labels/{label_id}", body={"name": name})
 
     @_reports("board")
     def delete_label(self, label_id: str) -> None:
@@ -1000,26 +1270,42 @@ class TrelloClient:
 
     @_reports("card", card="card_id")
     def set_card_desc(self, card_id: str, desc: str) -> Card:
-        """C9: update a card's description (the `Instructions` card, card instructions T§23.6)."""
+        """C9: update a card's description (the `Instructions` card, workflow T§18.5)."""
         return _card(self._ok("PUT", f"/1/cards/{card_id}", body={"desc": desc}))
 
     @_reports("card_set", card="card_id")
     def archive_card(self, card_id: str) -> Card:
-        """C10: archive a card (``closed=true``): the `Login` card once the login pause is over (agentlogin T§6)."""
+        """C10: archive a card (``closed=true``): the `Login` card once nothing keeps it (agents T§8)."""
         return _card(self._ok("PUT", f"/1/cards/{card_id}", body={"closed": "true"}))
 
     @_reports("card", card="card_id")
     def set_card_name(self, card_id: str, name: str) -> Card:
-        """C11: update a card's title (the Q&A title prefix, qapool T§29.8). Not conditional: a concurrent user edit
+        """C11: update a card's title (its title prefix, workflow T§4.6). Not conditional: a concurrent user edit
         can be overwritten, or overwrite it (G8)."""
         return _card(self._ok("PUT", f"/1/cards/{card_id}", body={"name": name}))
 
     @_reports("card_set", list_="list_id")
-    def create_card(self, list_id: str, name: str, desc: str = "", pos: str = "bottom") -> Card:
-        body = {"idList": list_id, "name": name, "pos": pos}
+    def create_card(self, list_id: str, name: str, desc: str = "", pos: str | int | float = "bottom") -> Card:
+        """C6: create a card in a single attempt. ``pos`` is ``top``, ``bottom`` or a number, sent as a JSON number.
+        A 4xx answer (but 429) is a definite rejection: ``TRELLO_ERROR`` with the status in its data, or the
+        client's ``CONFIG_ERROR`` for 401 and 403. Any other answer that is not a card, a redirect included, raises
+        ``TRELLO_ERROR`` with ``MALFORMED_RESPONSE`` in its data: the card may exist (card creation T§3)."""
+        body: Dict[str, Any] = {"idList": list_id, "name": name, "pos": pos}
         if desc:
             body["desc"] = desc
-        return _card(self._ok("POST", "/1/cards", body=body, retry=False))
+        status, payload = self._request("POST", "/1/cards", body=body, retry=False)
+        if 400 <= status < 500:
+            raise KankanError(Status.TRELLO_ERROR, f"Trello POST /1/cards: HTTP {status}: {str(payload)[:120]}",
+                              {"status": status})
+        malformed = KankanError(Status.TRELLO_ERROR, f"Trello POST /1/cards: an answer that does not confirm a card (HTTP {status})",
+                                {MALFORMED_RESPONSE: True})
+        if status != 200 or not isinstance(payload, dict) or not isinstance(payload.get("id"), str) or \
+                not payload["id"] or not all(isinstance(payload.get(key, ""), str) for key in ("shortLink", "url")):
+            raise malformed
+        try:
+            return _card(payload)
+        except (KeyError, TypeError, AttributeError, ValueError) as err:
+            raise malformed from err
 
     @_reports("card_set", card="card_id")
     def delete_card(self, card_id: str) -> None:
@@ -1036,7 +1322,37 @@ class TrelloClient:
                                     retry=False))
 
     @_reports("card", card="card_id")
-    def upload_attachment(self, card_id: str, file_name: str, content: bytes, mime_type: str) -> Attachment:
-        """Upload a file to a card (used only by the live test suite)."""
-        return _attachment(self._ok("POST", f"/1/cards/{card_id}/attachments",
-                                    raw=_multipart(file_name, content, mime_type), retry=False))
+    def upload_attachment(self, card_id: str, file_name: str, content: bytes, mime_type: str = "text/markdown", *,
+                          op_started: Optional[datetime] = None, member_id: Optional[str] = None) -> Attachment:
+        """F4: upload a file to a card. Without ``op_started`` this is a single attempt (a failure is raised, whether
+        the upload happened or not). With it, after an ambiguous failure the card's attachments are read for an upload
+        of that file name and size made by ``member_id`` (kankan's own account) at or after ``op_started`` (an aware
+        time, compared to the millisecond like Trello's dates): that one is the result, and the upload is retried
+        only when there is none (workflow technical §7.4). Uploads of other members and older ones never count."""
+        def upload() -> Attachment:
+            return _attachment(self._ok("POST", f"/1/cards/{card_id}/attachments",
+                                        raw=_multipart(file_name, content, mime_type), retry=False))
+        if op_started is None:
+            return upload()
+        if member_id is None or op_started.tzinfo is None:
+            raise KankanError(Status.INTERNAL_ERROR, "upload_attachment: op_started needs an aware time and member_id")
+        started = op_started.astimezone(timezone.utc).replace(microsecond=op_started.microsecond // 1000 * 1000)
+
+        def find() -> Optional[Attachment]:
+            found: Optional[Tuple[datetime, Attachment]] = None
+            for item in self.attachments(card_id):
+                date = _iso_date(item.date)
+                if date is None or date < started or not item.is_upload or item.member_id != member_id \
+                        or item.file_name != file_name or item.bytes != len(content):
+                    continue
+                if found is None or date >= found[0]:
+                    found = (date, item)
+            return found[1] if found else None
+        return self._write_once(upload, find)
+
+    @_reports("card", card="card_id")
+    def delete_attachment(self, card_id: str, attachment_id: str) -> None:
+        """F5: delete an attachment of a card; one already gone (404) counts as deleted."""
+        status, _ = self._request("DELETE", f"/1/cards/{card_id}/attachments/{attachment_id}")
+        if status not in (200, 404):
+            raise KankanError(Status.TRELLO_ERROR, f"Trello delete attachment: HTTP {status}")

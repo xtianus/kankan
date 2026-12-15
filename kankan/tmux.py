@@ -1,4 +1,4 @@
-"""tmux sessions, screen capture and buffered pastes (spec §8.6)."""
+"""tmux sessions, screen capture and buffered pastes (agents technical §4.3, §5.5)."""
 
 from __future__ import annotations
 
@@ -74,6 +74,21 @@ class Tmux:
         if proc.returncode != 0:
             return {}
         return dict((line.split("\t", 1) + [""])[:2] for line in proc.stdout.splitlines() if line)
+
+    def session_targets_with_option(self, option: str) -> Dict[str, tuple[str, str]]:
+        """Read each session name, stable session ID and option together."""
+        proc = self.run(["list-sessions", "-F", "#{session_name}\t#{session_id}\t#{" + option + "}"], check=False)
+        if proc.returncode != 0:
+            return {}
+        found = {}
+        for line in proc.stdout.splitlines():
+            name, target, owner = (line.split("\t", 2) + ["", ""])[:3]
+            if target.startswith("$") and target[1:].isdigit():
+                found[name] = (target, owner)
+        return found
+
+    def kill_session_id(self, target: str) -> None:
+        self.run(["kill-session", "-t", target], check=False)
 
     def pane_of_session(self, name: str) -> str:
         proc = self.run(["list-panes", "-t", f"={name}", "-F", "#{pane_id}"], check=False)

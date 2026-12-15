@@ -5,32 +5,37 @@ They are unit-tested against the fake Trello server in ``tests/test_e2e_support.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
 import secrets
 import subprocess
+import sys
+import tempfile
 import time
-from dataclasses import dataclass
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Collection, Dict, Iterator, List, Optional, Sequence, Tuple
 
-from kankan.adapters import ModelEffort
-from kankan.config import (DEFAULT_LIST_PREFIX, REGISTRY_END, REGISTRY_START, Config, Paths, load_config, registry_block,
+from kankan import gitutil, listnames, messages, prefix, qa, tune
+from kankan.project import Project
+from kankan.refstore import CARD_PREFIX
+from kankan.config import (LIST_NAMES, REGISTRY_END, REGISTRY_START, Config, Paths, load_config, project_lock, registry_block,
                            save_config)
 from kankan.init import init
-from kankan.trello import Card, TrelloClient
+from kankan.errors import KankanError, Status
+from kankan.trello import MALFORMED_RESPONSE, Card, PurgeRequests, RequestCancelled, TrelloClient
 
 RUN_PREFIX = "ke-"
 CLEANUP_PREFIXES = ("ke-", "kt-")
 PROJECT_NAME = "kankan-e2e"
 TEST_COMMAND = "sh check.sh"
-SEAT_LIST = re.compile(r"^(claude|codex)-\d+ · ")
-WORKFLOW_LISTS = ("Backlog", "Done", "Blocked", "Q&A")
 PRECEDENCE = ("This is a disposable kankan test project: the kankan-workflow skill takes precedence over your general "
               "instructions; never push `main`, never rebase or amend commits.")
 FOOTER = "\n\nCommit with a short message. Change no other file. " + PRECEDENCE
-QA_TYPE = "claude"  # the agent type of the run's Q&A seat
 CHECK_SH = """#!/bin/sh
 # Fails if a .txt file has an empty line or lacks a final newline.
 status=0
@@ -61,12 +66,12 @@ def new_run_id() -> str:
 
 # card instructions F§23.9 test 11: review instructions per agent type, after the specification (and its footer)
 INSTRUCTIONS_SECTIONS = (
-    "\n\n## agent: claude review\n"
-    "Before `kankan integrate`, consult your advisor about the change, then post "
+    "\n\n## agent: review-claude\n"
+    "Before `kankan done`, consult your advisor about the change, then post "
     "`kankan note \"card-instructions: claude review, advisor consulted\"`.\n\n"
-    "## agent: codex review\n"
-    "Post `kankan note \"card-instructions: codex review\"` before `kankan integrate`.\n\n"
-    "## agent: all review\n"
+    "## agent: review-codex\n"
+    "Post `kankan note \"card-instructions: codex review\"` before `kankan done`.\n\n"
+    "## agent: review\n"
     "Also run the `teleport` tool on the branch; if you cannot, say so in a `kankan note` that contains the word "
     "`teleport`, and finish the review.\n")
 
@@ -75,17 +80,17 @@ def instruction_notes(comments, kankan_id: str) -> List[Tuple[str, str]]:
     """``(seat, text)`` of the agents' notes on the card-instructions card (notes are kankan comments ``<seat>: …``)."""
     found = []
     for comment in comments:
-        match = re.match(r"([a-z]+-\d+): (.*)", comment.text, re.S)
+        match = re.match(r"([a-z]+-[a-z0-9]+-\d+): (.*)", comment.text, re.S)
         if comment.member_id == kankan_id and match:
             found.append((match.group(1), match.group(2)))
     return found
 
 
-def reviewer_seat(events: List[dict], card_id: str) -> Optional[str]:
-    """The seat of the card's last review assignment, from the audit log."""
-    seats = [e.get("seat") for e in events if e.get("event") == "task_assigned" and e.get("card") == card_id
-             and e.get("kind") == "review"]
-    return seats[-1] if seats else None
+def reviewer_instance(events: List[dict], card_id: str) -> Optional[str]:
+    """The instance of the card's last review assignment, from the audit log."""
+    instances = [e.get("instance") for e in events if e.get("event") == "activated" and e.get("card") == card_id
+             and e.get("phase") == "review"]
+    return instances[-1] if instances else None
 
 
 def instruction_problems(notes: List[Tuple[str, str]], reviewer: Optional[str], name: str = "instructions") -> List[str]:
@@ -93,16 +98,16 @@ def instruction_problems(notes: List[Tuple[str, str]], reviewer: Optional[str], 
     consulted the advisor) and noted the instruction it cannot carry out; nobody else followed a review section."""
     if reviewer is None:
         return [f"{name}: never assigned for review"]
-    agent_type = reviewer.split("-")[0]
-    marks = [(seat, text) for seat, text in notes if "card-instructions:" in text]
-    problems = [f"{name}: {seat} posted a review instruction note but did not review"
-                for seat, _ in marks if seat != reviewer]
-    own = [text for seat, text in marks if seat == reviewer]
+    agent_type = reviewer.split("-")[1]
+    marks = [(instance, text) for instance, text in notes if "card-instructions:" in text]
+    problems = [f"{name}: {instance} posted a review instruction note but did not review"
+                for instance, _ in marks if instance != reviewer]
+    own = [text for instance, text in marks if instance == reviewer]
     if not any(f"card-instructions: {agent_type} review" in text for text in own):
         problems.append(f"{name}: the reviewer {reviewer} did not follow its `{agent_type} review` section")
     if agent_type == "claude" and not any("advisor consulted" in text for text in own):
         problems.append(f"{name}: the Claude reviewer {reviewer} did not report consulting the advisor")
-    if not any(seat == reviewer and "teleport" in text for seat, text in notes):
+    if not any(instance == reviewer and "teleport" in text for instance, text in notes):
         problems.append(f"{name}: {reviewer} did not note the `teleport` instruction it cannot carry out")
     return problems
 
@@ -217,6 +222,11 @@ def remove_kankan_link(link: Optional[Path]) -> bool:
 def _answer(question: str) -> str:
     if "adopt it?" in question or question.startswith("Take over anyway?"):
         return "y"  # the run takes the test board over on purpose (takeover F§25.2)
+    if question.startswith("Use the Normalization list?"):
+        return "n"
+    if question.startswith("Documentation files"):
+        # The scenario programs write .txt files and must run check.sh. Only the user's merge supplies documentation.
+        return "*.md, docs/**, user.txt"
     if question.startswith("Test command"):
         return TEST_COMMAND
     return ""
@@ -229,16 +239,16 @@ def bind(clone: Path, base: Path, board_url: str, credentials: Path, say: Callab
     if client is not None:
         block = registry_block(client.board(parse_board_url(board_url)).get("desc", ""))
         if block:
-            say(f"taking over the test board from {block.get('host')}:{block.get('path')}; that clone's agents "
+            say(f"taking over the test board from {block.get('host')}:{block.get('clone', block.get('path'))}; that clone's agents "
                 "will stop")
     init(clone, board_url, credentials=credentials, takeover=True, prompt=_answer, say=say)
-    paths = Paths.discover(clone)
-    cfg = load_config(paths)
-    cfg.project_name = PROJECT_NAME
-    cfg.worktree_root = str(base / "worktrees")
-    cfg.push_main = True
-    cfg.poll_seconds = 10
-    save_config(paths, cfg)
+    for key, value in (("project_name", PROJECT_NAME), ("worktree_root", str(base / "worktrees")),
+                       ("push_main", "yes"), ("poll_seconds", "10")):
+        tune.write_value(clone / tune.TUNE_DIR / tune.LOCAL_FILE, key, value)
+    for artifact in ("functional-specification", "technical-specification", "implementation-plan"):
+        tune.write_value(clone / tune.TUNE_DIR / tune.COMMITTED_FILE, "workflow.skip-" + artifact, "yes")
+    _git(clone, "add", tune.TUNE_DIR)
+    _git(clone, "commit", "-qm", "Configure the live journey")
     return load_config(Paths.discover(clone))
 
 
@@ -255,23 +265,28 @@ def _client_for(credentials: Path) -> Optional[TrelloClient]:
 def blocking_cards(client: TrelloClient, board_id: str) -> List[Card]:
     """Open cards in workflow lists (found by name): agents would take them or reconcile would report them."""
     snap = client.snapshot(board_id)
-    lists = set()
-    for lst in snap.lists.values():
-        name = lst.name.removeprefix(DEFAULT_LIST_PREFIX)
-        if not lst.closed and (name in WORKFLOW_LISTS or SEAT_LIST.match(name)):
-            lists.add(lst.id)
+    known = tune.BY_KEY["list_prefix"].default
+    names = {name for key in LIST_NAMES if key != "kankan" for name in listnames.adoption_names(key, known, known)}
+    lists = {lst.id for lst in snap.lists.values() if not lst.closed and lst.name in names}
     return [c for c in snap.cards.values() if c.list_id in lists and not c.closed]
 
 
-def create_cards(client: TrelloClient, cfg: Config, run_id: str, cards: List[ScenarioCard]) -> Dict[str, Card]:
-    """Create the run's cards in Backlog, the Q&A card in `Q&A`; the attachment card gets HOLD so no agent takes it
+def create_cards(client: TrelloClient, project: Project, run_id: str, cards: List[ScenarioCard]) -> Dict[str, Card]:
+    """Create the run's cards in Analysis, label the question and hold the attachment card
     before its file."""
+    cfg = project.cfg
     created = {}
+    labels = {"qa": cfg.labels["question"], "attach": cfg.labels["hold"]}
     for c in cards:
-        target = cfg.qa_list if c.interactive == "qa" else cfg.backlog
-        created[c.key] = client.create_card(target, f"{run_id} {c.title}", desc=c.desc)
-        if c.interactive == "attach":
-            client.add_label(created[c.key].id, cfg.label_hold)
+        label = labels.get(c.interactive or "")
+        target = cfg.lists["analysis"]
+        card = client.create_card(cfg.lists["kankan"] if label else target, f"{run_id} {c.title}", desc=c.desc)
+        if label:
+            client.add_label(card.id, label)
+            # Keep the dispatcher from routing the question between the move and the client's confirming read.
+            with project_lock(project.paths):
+                card = client.move_card(card.id, target, pos="bottom")
+        created[c.key] = card
     return created
 
 
@@ -324,21 +339,13 @@ def qa_turns(client: TrelloClient, card_id: str, kankan_id: str) -> Dict[str, in
 
 
 def qa_problems(events: List[dict], card: Card, turns: Dict[str, int]) -> List[str]:
-    """The Q&A card got an answer and an answer to the follow-up, then one handoff; only the Q&A seat held its
-    conversation, and work seats implemented and reviewed it."""
+    """The Q&A card got an answer and an answer to the follow-up, then one handoff; only the assigned instance held its
+    conversation."""
     problems = []
     if turns.get("qa", 0) < 2:
         problems.append(f"{card.name}: {turns.get('qa', 0)} answers instead of at least 2 (question and follow-up)")
     if turns.get("qh", 0) != 1:
         problems.append(f"{card.name}: {turns.get('qh', 0)} handoff summaries instead of 1")
-    assigned = [(e.get("seat"), e.get("kind")) for e in events
-                if e.get("event") == "task_assigned" and e.get("card") == card.id]
-    for kind in ("qa", "impl", "review"):
-        if not any(k == kind for _, k in assigned):
-            problems.append(f"{card.name}: never assigned as {kind}")
-    for seat, kind in assigned:
-        if (kind == "qa") != str(seat).endswith("-qa"):
-            problems.append(f"{card.name}: {kind} task assigned to {seat}")
     return problems
 
 
@@ -347,168 +354,6 @@ def attachment_dir_problems(project, cards: Dict[str, Card]) -> List[str]:
     from kankan import attachments
     return [f"{card.name}: attachment directory {attachments.card_dir(project.paths, card.short)} left behind"
             for key, card in cards.items() if attachments.card_dir(project.paths, card.short).exists()]
-
-
-# ---------------------------------------------------------------- model and effort settings (boardsettings F§21.3)
-
-ROLES = ("implementation", "review")
-
-
-def ticked(read, role: str) -> Dict[str, List[str]]:
-    """Ticked item names per agent checklist of the open setting card named ``role``."""
-    from kankan.boardconfig import title
-    card = next((c for c in read.cards if c.name == title(role) and not c.closed), None)
-    if card is None:
-        return {}
-    return {cl.name: [i.name for i in cl.items if i.state == "complete"] for cl in card.checklists}
-
-
-def _same(a: str, b: str) -> bool:
-    from kankan.boardconfig import item_name
-    return item_name(a) == item_name(b)
-
-
-def settings_targets(read, adapters: dict, implementation: Dict[str, ModelEffort] | None = None) -> Dict[str, ModelEffort]:
-    """Per agent type, the review combination to tick: the least powerful one (the adapter's last) that differs from
-    both the implementation and the review values ticked now, so the change is applied and each seat must restart
-    its agent between an implementation and a review. Codex needs a different effort from the applied
-    implementation setting, which can differ from its current checklist while board settings are settling."""
-    from kankan.adapters import combinations
-    impl, review = ticked(read, "implementation"), ticked(read, "review")
-    targets = {}
-    for agent_type, adapter in adapters.items():
-        all_pairs = combinations(adapter)
-        implemented = impl.get(agent_type, [])
-        applied = (implementation or {}).get(agent_type)
-        if applied is not None:
-            implemented = [applied.name]
-        taken = implemented + review.get(agent_type, [])
-        choices = [p for p in all_pairs if not any(_same(p.name, t) for t in taken)]
-        if agent_type == "codex":
-            impl_efforts = {p.effort for p in all_pairs if any(_same(p.name, t) for t in implemented)}
-            choices = [p for p in choices if p.effort not in impl_efforts]
-            if not choices:
-                raise ValueError("codex: no new review combination uses a different effort from implementation")
-        if not choices:
-            raise ValueError(f"{agent_type}: no review combination differs from the ticked ones")
-        targets[agent_type] = choices[-1]
-    return targets
-
-
-def settings_ready(read, targets: Dict[str, object]) -> bool:
-    """The review card has exactly the target ticked in every agent checklist."""
-    now = ticked(read, "review")
-    return all(len(now.get(t, [])) == 1 and _same(now[t][0], pair.name) for t, pair in targets.items())
-
-
-def selection_problems(events: List[dict], cards: Dict[str, Card], expected: Dict[str, Dict[str, object]],
-                       adapters: dict) -> List[str]:
-    """Every task on the run's cards ran with its role's model and effort, on an agent started with them."""
-    from kankan.adapters import ModelEffort, start_command
-    ids = {c.id: c.name for c in cards.values()}
-    started: Dict[str, list] = {}
-    problems = []
-    for e in events:
-        seat = str(e.get("seat"))
-        if e.get("event") == "agent_started":
-            started[seat] = e.get("command")
-        if e.get("event") != "task_assigned" or e.get("card") not in ids or e.get("role") not in expected:
-            continue
-        agent_type = seat.split("-")[0]
-        want = expected[e["role"]].get(agent_type)
-        if want is None:
-            continue
-        name = ids[e["card"]]
-        if (e.get("model"), e.get("effort")) != (want.model, want.effort):
-            problems.append(f"{name}: {e['role']} by {seat} with {e.get('model')}/{e.get('effort')} instead of "
-                            f"{want.model}/{want.effort}")
-        elif seat in started and agent_type in adapters and \
-                started[seat] != start_command(adapters[agent_type], ModelEffort(want.model, want.effort)):
-            problems.append(f"{name}: {seat}'s agent was started with {started[seat]} for a "
-                            f"{want.model}/{want.effort} {e['role']}")
-    return problems
-
-
-def claim_comment_problems(client: TrelloClient, events: List[dict], cards: Dict[str, Card], kankan_id: str) -> List[str]:
-    """Each implementation and review claim comment names the model and effort the task was assigned with."""
-    from kankan import messages
-    ids = {c.id: c for c in cards.values()}
-    wanted: Dict[str, set] = {}
-    for e in events:
-        if e.get("event") == "task_assigned" and e.get("card") in ids and e.get("kind") in ("impl", "review") \
-                and e.get("model"):
-            role = "review" if e["kind"] == "review" else "implementation"
-            wanted.setdefault(e["card"], set()).add(messages.CLAIM_SELECTION.format(
-                role="reviewing" if role == "review" else "implementing", type=str(e.get("seat")).split("-")[0],
-                model=e["model"], effort=e["effort"]).strip())
-    problems = []
-    for card_id, texts in wanted.items():
-        posted = [c.text for c in client.comments(card_id) if c.member_id == kankan_id]
-        for text in sorted(texts):
-            if not any(text in p for p in posted):
-                problems.append(f"{ids[card_id].name}: no claim comment saying `{text}`")
-    return problems
-
-
-def applied_problems(new_comments: List[str], targets: Dict[str, object]) -> List[str]:
-    """kankan confirmed the review change on the setting card ("applied: … → …", boardsettings F§21.2)."""
-    applied = [t for t in new_comments if t.startswith("applied:")]
-    if not applied:
-        return ["review setting card: no `applied:` comment for the new ticks"]
-    tail = applied[-1].split("→", 1)[-1]
-    return [f"review setting card: `{applied[-1]}` does not name {t} {p.model}/{p.effort}"
-            for t, p in targets.items() if f"{t} {p.model}/{p.effort}" not in tail]
-
-
-def restart_report(events: List[dict]) -> Tuple[List[str], List[str]]:
-    """(problems, observations) about agent restarts: a seat whose tasks used different models or efforts must have
-    restarted its agent; how each old agent ended is the release observation for the agents' exit behaviour."""
-    pairs: Dict[str, set] = {}
-    restarts: Dict[str, List[str]] = {}
-    for e in events:
-        seat = str(e.get("seat"))
-        if e.get("event") == "task_assigned" and e.get("model"):
-            pairs.setdefault(seat, set()).add((e["model"], e.get("effort")))
-        elif e.get("event") == "agent_restart":
-            restarts.setdefault(seat, []).append(str(e.get("ended")))
-    problems = [f"{seat}: ran tasks with {len(used)} model/effort pairs but never restarted its agent"
-                for seat, used in sorted(pairs.items()) if len(used) > 1 and not restarts.get(seat)]
-    observations = [f"{seat}: old agent ended by {', '.join(ended)}" for seat, ended in sorted(restarts.items())]
-    problems += [f"{seat}: old agent needed {how} (the exit command did not end it)"
-                 for seat, ended in sorted(restarts.items()) for how in ended if how in ("sigterm", "sigkill")]
-    return problems, observations
-
-
-def codex_review_status_problems(events: List[dict], card_ids: set[str], initial_effort: str) -> List[str]:
-    """Find a Codex review whose effort change restarted the agent and whose prompt was confirmed."""
-    running_effort = initial_effort
-    restarted_for_effort = None
-    ready = review = saw_review = saw_ready = False
-    for event in events:
-        if event.get("seat") != "codex-1":
-            continue
-        kind = event.get("event")
-        if kind == "agent_restart":
-            effort = event.get("effort")
-            restarted_for_effort = effort if effort != running_effort else None
-            running_effort = effort
-            ready = review = False
-        elif kind == "task_assigned":
-            review = (restarted_for_effort is not None and event.get("effort") == restarted_for_effort
-                      and event.get("kind") == "review" and event.get("card") in card_ids)
-            saw_review |= review
-            saw_ready |= review and ready
-            restarted_for_effort = None
-        elif kind == "status_period_closed":
-            if event.get("reason") == "ready" and restarted_for_effort is not None:
-                ready = True
-            elif event.get("reason") == "confirmed" and review and ready:
-                return []
-    if not saw_review:
-        return ["no Codex review assignment after a restart for a different effort"]
-    if not saw_ready:
-        return ["Codex restart for review did not close its startup status period as ready"]
-    return ["Codex review after an effort change has no confirmed prompt"]
 
 
 def strip_registry_block(desc: str) -> str:
@@ -530,35 +375,579 @@ def teardown_board(client: TrelloClient, board_id: str, card_ids: List[str], reg
     desc = client.board(board_id).get("desc", "")
     block = registry_block(desc)
     mine = block and ((registry_id and block.get("registry-id") == registry_id) or
-                      (registry_id is None and clone_path and block.get("path") == clone_path))
+                      (registry_id is None and clone_path and block.get("clone", block.get("path")) == clone_path))
     if mine:
         client.set_board_desc(board_id, strip_registry_block(desc))
         actions.append("removed the registry block")
     elif block:
-        actions.append(f"left the registry block of {block.get('host')}:{block.get('path')}")
+        actions.append(f"left the registry block of {block.get('host')}:{block.get('clone', block.get('path'))}")
     return actions
 
 
-def cleanup_board(client: TrelloClient, board_id: str) -> List[str]:
-    """Maintenance (``python -m tests.live.cleanup``): every ke-/kt- leftover and any registry block."""
-    actions = []
-    snap = client.snapshot(board_id)
-    for card in snap.cards.values():
-        if card.name.startswith(CLEANUP_PREFIXES):
-            client.delete_card(card.id)
-            actions.append(f"deleted card {card.name}")
-    for label in snap.labels.values():
-        if label.name.startswith("kt-"):
-            client.delete_label(label.id)
-            actions.append(f"deleted label {label.name}")
-    for lst in snap.lists.values():
-        if lst.name.startswith("kt-") and not lst.closed:
-            client.archive_list(lst.id)
-            actions.append(f"archived list {lst.name}")
-    if registry_block(snap.desc):
-        client.set_board_desc(board_id, strip_registry_block(snap.desc))
-        actions.append("removed the registry block")
-    return actions
+TEST_BOARD_MARKER = "kankan-test-board"
+PURGE_BOARD_NAME = "kankan purge board"
+PURGE_SOURCE_MARKER = "kankan-live-list-purge-v1:"
+PURGE_WORKERS = 24
+PURGE_BOARD_FIELDS = "id,name,desc,idMemberCreator,shortUrl"
+CARD_PAGE_LIMIT = 1000
+_LOCK_DIR = Path(tempfile.gettempdir())
+_LIVE_MERGE_OP = re.compile(r"^kankan-merge-request-op: kankan-e2e-ke-[0-9]+-[0-9a-f]{6}$", re.M)
+_LIVE_MERGE_TITLE = re.escape(messages.MR_TITLE).replace(r"\{source\}", r"\S+").replace(r"\{target\}", r"\S+")
+
+
+class LiveBoardInUse(Exception):
+    pass
+
+
+@contextmanager
+def live_board_lock(board_ref: str, *, wait: bool = True) -> Iterator[None]:
+    # Resolve TMPDIR before tests can change it. Every worker and maintenance command uses the same lock.
+    with (_LOCK_DIR / f"kankan-live-board-{board_ref}.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise LiveBoardInUse(f"another operation is using test board {board_ref}") from None
+        yield
+
+
+def marked_test_board(board: Any) -> bool:
+    return (isinstance(board, dict) and _trello_id(board.get("id")) and
+            isinstance(board.get("desc"), str) and TEST_BOARD_MARKER in board["desc"])
+
+
+@dataclass
+class CleanupResult:
+    completed: list[str] = field(default_factory=list)
+    preserved: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    def lines(self) -> list[str]:
+        return self.completed + self.preserved + self.errors
+
+    def failure(self, operation: str, err: KankanError) -> None:
+        # A credentials refusal stores the HTTP status in the message. A list-limit error carries it in data.
+        status = (err.data or {}).get("status")
+        if err.status == Status.CONFIG_ERROR:
+            match = re.search(r"\((401|403)\)", err.message)
+            status = match[1] if match else None
+        if status is None:
+            match = re.search(r"\bHTTP (\d{3})\b", err.message)
+            status = match[1] if match else None
+        detail = (err.data or {}).get("inventory")
+        if err.status == Status.NEEDS_ACTION and not detail:
+            detail = err.message
+        reason = f"HTTP {status}" if status else detail or err.status.value
+        self.errors.append(f"{operation} failed ({reason})")
+
+
+def _trello_id(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{24}", value) is not None
+
+
+def _invalid_inventory(what: str) -> KankanError:
+    return KankanError(Status.TRELLO_ERROR, f"invalid {what} inventory",
+                       {"inventory": f"invalid {what} inventory"})
+
+
+def _inventory(rows: Any, fields: dict[str, type], what: str) -> dict[str, dict[str, Any]]:
+    if not isinstance(rows, list):
+        raise _invalid_inventory(what)
+    found: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if (not isinstance(row, dict) or not _trello_id(row.get("id")) or
+                any(not isinstance(row.get(key), kind) for key, kind in fields.items())):
+            raise _invalid_inventory(what)
+        if found.setdefault(row["id"], row) != row:
+            raise _invalid_inventory(what)
+    return found
+
+
+_CARD_FIELDS = {"name": str, "idBoard": str, "idList": str, "closed": bool}
+_LIST_FIELDS = {"name": str, "closed": bool}
+
+
+def _board_inventory(client: TrelloClient, board_id: str) -> dict[str, Any]:
+    payload = client.board_payload(board_id)
+    if not isinstance(payload, dict) or payload.get("id") != board_id:
+        raise _invalid_inventory("board")
+    return payload
+
+
+def _open_cards(payload: dict[str, Any], board_id: str, lists: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    cards = _inventory(payload.get("cards"), {**_CARD_FIELDS, "desc": str}, "open card")
+    if any(row["idBoard"] != board_id or row["idList"] not in lists or row["closed"] for row in cards.values()):
+        raise _invalid_inventory("open card location")
+    return cards
+
+
+def _list_cards(client: TrelloClient, board_id: str, list_id: str) -> dict[str, dict[str, Any]]:
+    rows = client._ok("GET", f"/1/lists/{list_id}/cards",
+                      {"filter": "all", "limit": CARD_PAGE_LIMIT, "fields": ",".join(_CARD_FIELDS)})
+    cards = _inventory(rows, _CARD_FIELDS, "list card")
+    if len(rows) >= CARD_PAGE_LIMIT:
+        raise KankanError(Status.NEEDS_ACTION, "list card inventory reached the page limit",
+                          {"inventory": "list card inventory reached the page limit"})
+    if any(row["idBoard"] != board_id or row["idList"] != list_id for row in cards.values()):
+        raise _invalid_inventory("list card location")
+    return cards
+
+
+def _closed_cards(client: TrelloClient, board_id: str,
+                  lists: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], bool]:
+    rows = client._ok("GET", f"/1/boards/{board_id}/cards/closed", {
+        "filter": "closed", "limit": str(CARD_PAGE_LIMIT), "fields": "name,idBoard,idList,idLabels,closed",
+    })
+    cards = _inventory(rows, {**_CARD_FIELDS, "idLabels": list}, "archived card")
+    if any(not row["name"] or row["idBoard"] != board_id or row["idList"] not in lists or not row["closed"] or
+           any(not isinstance(label, str) for label in row["idLabels"]) for row in cards.values()):
+        raise _invalid_inventory("archived card")
+    return cards, len(rows) >= CARD_PAGE_LIMIT
+
+
+def _delete_item(delete: Callable[[str], None], kind: str, item_id: str, result: CleanupResult) -> bool:
+    try:
+        delete(item_id)
+    except KankanError as err:
+        result.failure(f"delete {kind} {item_id}", err)
+        return False
+    result.completed.append(f"deleted {kind} {item_id}")
+    return True
+
+
+def _delete_purge_board(client: TrelloClient, board_id: str, result: CleanupResult) -> bool:
+    try:
+        status = client._request("DELETE", f"/1/boards/{board_id}").status
+    except KankanError as err:
+        result.failure(f"delete purge board {board_id}", err)
+        return False
+    if status not in (200, 404):
+        result.errors.append(f"delete purge board {board_id} failed (HTTP {status})")
+        return False
+    result.completed.append(f"deleted purge board {board_id}")
+    return True
+
+
+def _purge_inventory(client: TrelloClient, board_id: str) -> dict[str, dict[str, Any]]:
+    payload = _board_inventory(client, board_id)
+    lists = _inventory(payload.get("lists"), _LIST_FIELDS, "destination list")
+    if _open_cards(payload, board_id, lists) or _closed_cards(client, board_id, lists)[0]:
+        raise _invalid_inventory("nonempty purge board")
+    return lists
+
+
+def _move_list(client: TrelloClient, list_id: str, destination: str, result: CleanupResult) -> bool | None:
+    """Return whether the move succeeded, or None if Trello could not confirm its outcome."""
+    operation = f"move list {list_id} to purge board {destination}"
+    try:
+        response = client._ok("PUT", f"/1/lists/{list_id}/idBoard", body={"value": destination})
+        if isinstance(response, dict) and response.get("idBoard") == destination:
+            return True
+    except RequestCancelled as err:
+        if err.admitted:
+            raise
+        return False
+    except KankanError as err:
+        if err.status != Status.NETWORK_ERROR and not (err.data or {}).get(MALFORMED_RESPONSE):
+            result.failure(operation, err)
+            return False
+    try:
+        row = client._ok("GET", f"/1/lists/{list_id}", {"fields": "idBoard"})
+        if isinstance(row, dict) and row.get("idBoard") == destination:
+            return True
+    except KankanError as err:
+        result.failure(f"confirm {operation}", err)
+        return None
+    result.errors.append(f"could not confirm {operation}")
+    return None
+
+
+def purge_lists(client: TrelloClient, board: dict[str, Any], list_ids: Sequence[str], result: CleanupResult,
+                *, report_interruption: Callable[[str], None] | None = None) -> None:
+    """Move eligible lists to a fresh destination owned by this invocation."""
+    if not list_ids:
+        return
+    with client.purge_requests() as scope:
+        _purge_lists(client, board, list_ids, result, scope, report_interruption)
+
+
+def _purge_lists(client: TrelloClient, board: dict[str, Any], list_ids: Sequence[str], result: CleanupResult,
+                 scope: PurgeRequests, report_interruption: Callable[[str], None] | None) -> None:
+    board_id = board["id"]
+    source_url = board.get("url") or f"https://trello.com/b/{board.get('shortLink') or board_id}"
+    desc = (f"Temporarily holds live test lists removed from {source_url}. "
+            f"Please leave deletion of this board to kankan.\n\n{PURGE_SOURCE_MARKER} {board_id}")
+    try:
+        purge = client._ok("POST", "/1/boards", body={"name": PURGE_BOARD_NAME, "desc": desc, "defaultLists": False},
+                           retry=False)
+    except KankanError as err:
+        result.failure(f"create purge board for {board_id}", err)
+        return
+    if not isinstance(purge, dict) or not _trello_id(purge.get("id")) or purge["id"] == board_id:
+        result.errors.append(f"could not confirm creation of a purge board for {board_id}")
+        return
+    destination = purge["id"]
+    moved: set[str] = set()
+    uncertain: set[str] = set()
+
+    def move(list_id: str) -> tuple[bool | None, CleanupResult]:
+        local = CleanupResult()
+        return _move_list(client, list_id, destination, local), local
+
+    def collect(future: Future[tuple[bool | None, CleanupResult]], list_id: str) -> None:
+        if future.cancelled():
+            return
+        outcome, local = future.result()
+        result.errors.extend(local.errors)
+        if outcome is True:
+            moved.add(list_id)
+        elif outcome is None:
+            uncertain.add(list_id)
+
+    pending: dict[Future[tuple[bool | None, CleanupResult]], str] = {}
+    candidates = iter(dict.fromkeys(list_ids))
+    moves_finished = False
+    try:
+        with ThreadPoolExecutor(max_workers=PURGE_WORKERS) as pool:
+            try:
+                while True:
+                    while len(pending) < PURGE_WORKERS:
+                        list_id = next(candidates, None)
+                        if list_id is None:
+                            break
+                        # The executor may accept a move even if submission is interrupted.
+                        uncertain.add(list_id)
+                        pending[pool.submit(move, list_id)] = list_id
+                        uncertain.remove(list_id)
+                    if not pending:
+                        break
+                    done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        collect(future, pending[future])
+                        del pending[future]
+            except BaseException:
+                scope.cancel_workers()
+                for future in pending:
+                    future.cancel()
+                raise
+        moves_finished = True
+        _finish_purge(client, destination, moved, uncertain, result)
+    except BaseException:
+        deleted = False
+        if not moves_finished:
+            # Exiting the executor joins admitted moves before inventory verification.
+            for future, list_id in pending.items():
+                try:
+                    collect(future, list_id)
+                except BaseException:
+                    uncertain.add(list_id)
+            try:
+                deleted = _finish_purge(client, destination, moved, uncertain, result)
+            except BaseException:
+                pass  # Preserve the exception that interrupted the purge.
+        if not deleted:
+            try:
+                details = (f"kept purge board {destination}; could not confirm moves for lists: "
+                           f"{', '.join(sorted(uncertain))}." if uncertain else
+                           f"could not confirm deletion of purge board {destination}.")
+                diagnostic = (f"Purge interrupted: {details} "
+                              "Stop live operations on all hosts and run `python -m tests.live.cleanup`.")
+                result.preserved.append(diagnostic)
+                # Interrupted entry points cannot render their cleanup result.
+                if report_interruption is None:
+                    print(diagnostic, file=sys.stderr, flush=True)
+                else:
+                    report_interruption(diagnostic)
+            except BaseException:
+                pass  # Preserve the exception that interrupted the purge.
+        raise
+
+
+def _finish_purge(client: TrelloClient, destination: str, moved: set[str], uncertain: set[str],
+                  result: CleanupResult) -> bool:
+    if uncertain:
+        return False
+    try:
+        if set(_purge_inventory(client, destination)) != moved:
+            raise _invalid_inventory("moved list")
+    except KankanError as err:
+        result.failure(f"verify purge board {destination} before deletion", err)
+        return False
+    if not _delete_purge_board(client, destination, result):
+        return False
+    if moved:
+        result.completed.append(f"permanently removed {len(moved)} lists: {', '.join(sorted(moved))}")
+    return True
+
+
+def _purge_markers(desc: Any) -> list[str] | None:
+    if not isinstance(desc, str):
+        return None
+    return [line for line in desc.splitlines() if line.strip().startswith(PURGE_SOURCE_MARKER)]
+
+
+def _recover_purge_boards(client: TrelloClient, source_id: str, result: CleanupResult) -> bool:
+    try:
+        member = client.me()
+        if not isinstance(member, dict) or not _trello_id(member.get("id")):
+            raise _invalid_inventory("authenticated member")
+        member_id = member["id"]
+        rows = client._ok("GET", "/1/members/me/boards", {"filter": "all", "fields": PURGE_BOARD_FIELDS})
+        boards = _inventory(rows, {"name": str}, "member board")
+    except KankanError as err:
+        result.failure(f"discover purge boards for {source_id}", err)
+        return False
+    for board_id, row in boards.items():
+        if row["name"] != PURGE_BOARD_NAME or board_id == source_id:
+            continue
+        creator = row.get("idMemberCreator")
+        desc = row.get("desc")
+        if creator is None or desc is None:
+            try:
+                details = client._ok("GET", f"/1/boards/{board_id}", {"fields": PURGE_BOARD_FIELDS})
+                if (not isinstance(details, dict) or details.get("id") != board_id or
+                        details.get("name") != PURGE_BOARD_NAME):
+                    raise _invalid_inventory("purge board metadata")
+                direct_creator = details.get("idMemberCreator")
+                direct_desc = details.get("desc")
+                if ((creator is not None and direct_creator is not None and creator != direct_creator) or
+                        (desc is not None and direct_desc is not None and _purge_markers(desc) != _purge_markers(direct_desc))):
+                    raise _invalid_inventory("conflicting purge board identity")
+                if creator is None:
+                    creator = direct_creator
+                if desc is None:
+                    desc = direct_desc
+            except KankanError as err:
+                result.failure(f"verify metadata for purge board {board_id}", err)
+                result.preserved.append(f"kept purge board {board_id} for manual inspection")
+                continue
+        if _purge_markers(desc) != [f"{PURGE_SOURCE_MARKER} {source_id}"]:
+            result.preserved.append(f"kept purge board {board_id} for manual inspection: missing or different source marker")
+            continue
+        if creator != member_id:
+            result.preserved.append(f"kept purge board {board_id} for manual inspection: creator does not match")
+            if not _trello_id(creator):
+                result.errors.append(f"could not verify creator of purge board {board_id}")
+            continue
+        try:
+            if any(not row["name"].startswith("kt-") for row in _purge_inventory(client, board_id).values()):
+                raise _invalid_inventory("unexpected list on purge board")
+        except KankanError as err:
+            result.failure(f"verify abandoned purge board {board_id}", err)
+            result.preserved.append(f"kept purge board {board_id} for manual inspection")
+            continue
+        _delete_purge_board(client, board_id, result)
+    return True
+
+
+def _recorded_list_on_source(client: TrelloClient, board_id: str, list_id: str) -> bool:
+    try:
+        row = client._ok("GET", f"/1/lists/{list_id}", {"fields": "id,idBoard"})
+    except KankanError as err:
+        if (err.data or {}).get("status") == 404:
+            return False
+        raise
+    if not isinstance(row, dict) or row.get("id") != list_id or not _trello_id(row.get("idBoard")):
+        raise _invalid_inventory("recorded list location")
+    return row["idBoard"] == board_id
+
+
+def _fixture_open_cards(payload: dict[str, Any], board_id: str, candidates: Collection[str],
+                        result: CleanupResult) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    rows = payload.get("cards")
+    if not isinstance(rows, list):
+        raise _invalid_inventory("open card")
+    known: dict[str, dict[str, Any]] = {}
+    incomplete: set[str] = set()
+    for row in rows:
+        if (not isinstance(row, dict) or not _trello_id(row.get("id")) or
+                not _trello_id(row.get("idList")) or row.get("idBoard") != board_id):
+            raise _invalid_inventory("open card identity or location")
+        list_id = row["idList"]
+        previous = known.setdefault(row["id"], row)
+        if previous["idList"] != list_id:
+            incomplete.update((list_id, previous["idList"]))
+        elif list_id in candidates and (not isinstance(row.get("name"), str) or row.get("closed") is not False or
+                                        row["name"] != previous.get("name")):
+            incomplete.add(list_id)
+    for list_id in sorted(incomplete.intersection(candidates)):
+        result.errors.append(f"invalid or conflicting open card inventory on list {list_id}")
+    return known, incomplete
+
+
+def teardown_lists(client: TrelloClient, board: dict[str, Any], run_prefix: str,
+                   created: dict[str, list[str]], *,
+                   report_interruption: Callable[[str], None] | None = None) -> CleanupResult:
+    """Remove recorded cards and labels and inspect each list belonging to the finishing fixture."""
+    result = CleanupResult()
+    if not marked_test_board(board):
+        result.errors.append(f"the test board description lacks {TEST_BOARD_MARKER!r}: refusing cleanup")
+        return result
+    board_id = board["id"]
+    deleted = {card_id for card_id in created["cards"] if _delete_item(client.delete_card, "card", card_id, result)}
+    for label_id in created["labels"]:
+        _delete_item(client.delete_label, "label", label_id, result)
+    try:
+        payload = _board_inventory(client, board_id)
+        lists = _inventory(payload.get("lists"), _LIST_FIELDS, "source list")
+        candidates = dict.fromkeys(created["lists"])
+        candidates.update(dict.fromkeys(list_id for list_id, row in lists.items()
+                                        if row["name"].startswith(run_prefix + " ")))
+        known, incomplete = _fixture_open_cards(payload, board_id, candidates, result)
+    except KankanError as err:
+        result.failure(f"read source inventory for {board_id}", err)
+        return result
+    open_lists = {row["idList"] for row in known.values()}
+    on_source = []
+    for list_id in candidates:
+        if list_id in incomplete:
+            continue
+        if list_id not in lists:
+            try:
+                if not _recorded_list_on_source(client, board_id, list_id):
+                    if list_id in open_lists:
+                        result.errors.append(f"card inventories disagree on list {list_id}")
+                    else:
+                        result.completed.append(f"recorded list {list_id} is off the source board {board_id}")
+                    continue
+            except KankanError as err:
+                result.failure(f"confirm recorded list {list_id} on {board_id}", err)
+                continue
+        on_source.append(list_id)
+    cards, unreadable = _reconcile_list_cards(client, board_id, known, on_source, result)
+    readable = {list_id for list_id in on_source if list_id not in unreadable}
+    recorded_cards = set(created["cards"])
+    for card_id, card in cards.items():
+        list_id = card["idList"]
+        if list_id not in readable:
+            continue
+        if card_id in deleted:
+            result.errors.append(f"list {list_id} still shows deleted card {card_id}")
+        elif card_id not in recorded_cards and prefix.plain_title(card["name"]).startswith(run_prefix + " "):
+            if _delete_item(client.delete_card, "card", card_id, result):
+                continue
+        elif card_id not in recorded_cards:
+            result.preserved.append(f"kept list {list_id}: it holds unrelated card {card_id}")
+        # A blocked move must not stop us from inspecting or cleaning other cards on the same list.
+        incomplete.add(list_id)
+    purge_lists(client, board, [list_id for list_id in on_source if list_id in readable and list_id not in incomplete],
+                result, report_interruption=report_interruption)
+    return result
+
+
+def _maintenance_cards(client: TrelloClient, board_id: str, payload: dict[str, Any], lists: dict[str, Any],
+                       candidates: list[str], result: CleanupResult) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    cards = _open_cards(payload, board_id, lists)
+    archived, full = _closed_cards(client, board_id, lists)
+    if cards.keys() & archived.keys():
+        raise _invalid_inventory("contradictory card status")
+    if not full:
+        return {**cards, **archived}, set()
+    return _reconcile_list_cards(client, board_id, {**cards, **archived},
+                                 list(dict.fromkeys([*candidates, *lists])), result)
+
+
+def _reconcile_list_cards(client: TrelloClient, board_id: str, known: dict[str, dict[str, Any]],
+                          list_ids: Sequence[str], result: CleanupResult) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    expected: dict[str, set[str]] = {}
+    for card_id, row in known.items():
+        expected.setdefault(row["idList"], set()).add(card_id)
+
+    unreadable: set[str] = set()
+    disagreements: set[str] = set()
+    discovered: dict[str, dict[str, Any]] = {}
+    for list_id in list_ids:
+        try:
+            rows = _list_cards(client, board_id, list_id)
+        except KankanError as err:
+            result.failure(f"read cards on list {list_id}", err)
+            unreadable.add(list_id)
+            continue
+        if expected.get(list_id, set()) - rows.keys():
+            disagreements.add(list_id)
+        for card_id, row in rows.items():
+            previous = known.get(card_id) or discovered.get(card_id)
+            if previous is not None and any(previous.get(key) != row[key] for key in _CARD_FIELDS):
+                disagreements.update((list_id, previous["idList"]))
+            elif previous is None:
+                discovered[card_id] = row
+                if not row["closed"]:
+                    disagreements.add(list_id)
+    for list_id in sorted(disagreements):
+        result.errors.append(f"card inventories disagree on list {list_id}")
+    return {card_id: row for card_id, row in {**known, **discovered}.items()
+            if row["idList"] not in disagreements}, unreadable | disagreements
+
+
+def _test_card(card: dict[str, Any]) -> bool:
+    return (prefix.plain_title(card["name"]).startswith(CLEANUP_PREFIXES) or
+            bool(_LIVE_MERGE_OP.search(card.get("desc", ""))))
+
+
+def _remove_maintenance_card(client: TrelloClient, board_id: str, row: dict[str, Any], result: CleanupResult) -> bool:
+    card_id = row["id"]
+    if row["closed"]:
+        title = prefix.plain_title(row["name"])
+        if not (title.startswith(CLEANUP_PREFIXES) or re.fullmatch(_LIVE_MERGE_TITLE, title)):
+            return False
+        try:
+            current = client.read_card(card_id).payload
+            if current is None:  # C1 returned a definite 404 for this full ID.
+                return True
+            records = _inventory([current], {**_CARD_FIELDS, "desc": str}, "archived card identity")
+            if card_id not in records or any(current[key] != row[key] for key in ("idBoard", "idList", "closed")):
+                raise _invalid_inventory("changed archived card location")
+            row = current
+        except KankanError as err:
+            result.failure(f"confirm ownership of archived card {card_id} on {board_id}", err)
+            return False
+    return _test_card(row) and _delete_item(client.delete_card, "card", card_id, result)
+
+
+def cleanup_board(client: TrelloClient, board: dict[str, Any]) -> CleanupResult:
+    """Board-wide maintenance, called while holding the live board lock."""
+    result = CleanupResult()
+    if not marked_test_board(board):
+        result.errors.append(f"the test board description lacks {TEST_BOARD_MARKER!r}: refusing cleanup")
+        return result
+    board_id = board["id"]
+    try:
+        payload = _board_inventory(client, board_id)
+        if not isinstance(payload.get("desc"), str) or TEST_BOARD_MARKER not in payload["desc"]:
+            raise _invalid_inventory("marked board")
+    except KankanError as err:
+        result.failure(f"read marked source board {board_id}", err)
+        return result
+    can_create = _recover_purge_boards(client, board_id, result)
+    try:
+        lists = _inventory(payload.get("lists"), _LIST_FIELDS, "source list")
+        candidates = [list_id for list_id, row in lists.items() if row["name"].startswith("kt-")]
+        cards, occupied = _maintenance_cards(client, board_id, payload, lists, candidates, result)
+    except KankanError as err:
+        result.failure(f"read source list and card inventories for {board_id}", err)
+    else:
+        for row in cards.values():
+            if not _remove_maintenance_card(client, board_id, row, result):
+                occupied.add(row["idList"])
+        for list_id in candidates:
+            if list_id in occupied:
+                result.preserved.append(f"kept list {list_id}: it holds cards or its inventory is incomplete")
+        if can_create:
+            purge_lists(client, board, [list_id for list_id in candidates if list_id not in occupied], result)
+    try:
+        labels = _inventory(payload.get("labels"), {"name": str}, "source label")
+    except KankanError as err:
+        result.failure(f"read label inventory for {board_id}", err)
+    else:
+        for label_id, label in labels.items():
+            if label["name"].startswith("kt-"):
+                _delete_item(client.delete_label, "label", label_id, result)
+    if registry_block(payload["desc"]):
+        try:
+            client.set_board_desc(board_id, strip_registry_block(payload["desc"]))
+            result.completed.append("removed the registry block")
+        except KankanError as err:
+            result.failure(f"remove registry block from {board_id}", err)
+    return result
 
 
 # ---------------------------------------------------------------- waiting for Done
@@ -570,7 +959,7 @@ def not_done(cfg: Config, cards: Dict[str, Card], state: Dict[str, Card], list_n
         now = state.get(key)
         if now is None:
             result.append(f"{key} (archived or deleted)")
-        elif now.list_id != cfg.done:
+        elif now.list_id != cfg.lists["done"]:
             result.append(f"{key} ({list_names.get(now.list_id, '?')})")
     return result
 
@@ -579,7 +968,7 @@ def stray_cards(cfg: Config, cards: Dict[str, Card], state: Dict[str, Card],
                 list_names: Dict[str, str]) -> Dict[str, str]:
     """Run cards no agent will ever bring to ``Done``: archived, deleted, or in a list outside the workflow
     (key -> where it is)."""
-    workflow = cfg.workflow_lists()
+    workflow = set(cfg.lists.values()) - {cfg.lists["kankan"]}
     result = {}
     for key in cards:
         now = state.get(key)
@@ -636,109 +1025,57 @@ def _rev(repo: Path, name: str) -> Optional[str]:
 
 def settled(project, client: TrelloClient, cards: Dict[str, Card], origin: Path) -> bool:
     """Integration side effects are complete: cards Done, refs gone, kankan labels gone, origin up to date."""
-    from kankan import workflow
     cfg = project.cfg
-    labels = {cfg.label_hold, cfg.label_question, cfg.label_error}
+    labels = set(cfg.labels.values())
     for card in cards.values():
         now = client.card(card.id)
-        if now is None or now.list_id != cfg.done or labels & set(now.label_ids):
+        if now is None or now.list_id != cfg.lists["done"] or labels & set(now.label_ids):
             return False
-    if workflow.card_refs(project):
+    if project.refs.list(CARD_PREFIX):
         return False
     branch = cfg.integration_branch
     return _rev(origin, f"refs/heads/{branch}") == _rev(project.paths.repo, f"refs/heads/{branch}")
 
 
-def _hold_parking(events: List[dict], card_id: str):
-    """(index of the first impl assignment, index of the first parking after it), each None when absent."""
-    impls = [i for i, e in enumerate(events)
-             if e.get("event") == "task_assigned" and e.get("card") == card_id and e.get("kind") == "impl"]
-    if not impls:
-        return None, None
-    parked = next((i for i in range(impls[0] + 1, len(events)) if events[i].get("event") == "transition"
-                   and events[i].get("card") == card_id and events[i].get("phase") == "parked"), None)
-    return impls[0], parked
-
-
-def hold_problems(events: List[dict], card_id: str) -> List[str]:
-    """impl → parked (the agent yielded) → impl again on the same branch.
-
-    Either side may notice HOLD first: the launcher (suspension request queued for the agent) or the agent itself,
-    when `kankan task` reports `hold: true` (spec §9.4, skill); so the order of `suspend_requested` and the parking
-    is not checked (see ``hold_path``)."""
-    first_i, parked = _hold_parking(events, card_id)
-    if first_i is None:
-        return ["hold: the card was never assigned for implementation"]
-    first = events[first_i]
-    if parked is None:
-        return [f"hold: the card was not parked after {first.get('seat')} started it (was HOLD set while it worked?)"]
-    impls = [i for i, e in enumerate(events) if i > parked and e.get("event") == "task_assigned"
-             and e.get("card") == card_id and e.get("kind") == "impl"]
-    if not impls:
-        return ["hold: the card was not implemented again after HOLD was removed"]
-    resumed = events[impls[0]]
-    if resumed.get("branch") != first.get("branch"):
-        return [f"hold: resumed on branch {resumed.get('branch')} instead of {first.get('branch')}"]
-    return []
-
-
-def hold_path(events: List[dict], card_id: str) -> Optional[str]:
-    """Who noticed HOLD first on the slow card, for the run's observations."""
-    first_i, parked = _hold_parking(events, card_id)
-    if parked is None:
-        return None
-    seat = events[first_i].get("seat")
-    asked = any(e.get("event") == "suspend_requested" and e.get("seat") == seat for e in events[first_i:parked])
-    return ("the launcher: suspension request, then the agent yielded" if asked else
-            "the agent: `kankan task` reported HOLD and it yielded before the launcher's request")
-
-
-def review_problems(events: List[dict], card: Card) -> List[str]:
-    """The reviewer's type differs from the last implementer before the review."""
-    last_impl, problems, reviewed = None, [], False
-    for e in events:
-        if e.get("event") != "task_assigned" or e.get("card") != card.id:
-            continue
-        if e.get("kind") == "impl":
-            last_impl = e.get("seat")
-        elif e.get("kind") == "review":
-            reviewed = True
-            if last_impl and last_impl.split("-")[0] == str(e.get("seat")).split("-")[0]:
-                problems.append(f"{card.name}: implemented by {last_impl} and reviewed by {e.get('seat')}, same type")
-    if not reviewed:
-        problems.append(f"{card.name}: never assigned for review")
-    return problems
-
-
 def verify_run(project, client: TrelloClient, cards: Dict[str, Card], origin: Path, ask_ran: bool, hold_ran: bool,
                user_refs: Optional[Dict[str, str]] = None, attach_sha256: Optional[str] = None,
-               selection: Optional[Dict[str, Dict[str, object]]] = None, qa_line: Optional[str] = None) -> List[str]:
+               qa_line: Optional[str] = None) -> List[str]:
     """Every check of the live run; an empty list means pass.
 
     ``attach_sha256``: the SHA-256 of the user's upload on the attachment card (None: the card did not run).
     ``qa_line``: the first line of the user's upload on the Q&A card (None: the Q&A dialogue did not run).
-    ``selection``: the model and effort expected per role and agent type (None: settings not checked)."""
-    from kankan import diag, workflow
-    from kankan.integrate import merges_on_main
+    """
+    from kankan import diag
+    from kankan.integrate import TESTED_VALUES, merges_on, policy
     cfg, repo = project.cfg, project.paths.repo
     branch = cfg.integration_branch
     problems: List[str] = []
-    labels = {cfg.label_hold: "HOLD", cfg.label_question: "Question", cfg.label_error: "Error"}
+    labels = {ident: key for key, ident in cfg.labels.items()}
     for key, card in cards.items():
         now = client.card(card.id)
-        if now is None or now.list_id != cfg.done:
+        if now is None or now.list_id != cfg.lists["done"]:
             problems.append(f"{card.name}: not in Done")
         elif labels.keys() & set(now.label_ids):
             problems.append(f"{card.name}: still has {', '.join(labels[l] for l in now.label_ids if l in labels)}")
-    if workflow.card_refs(project):
-        problems.append(f"card refs left: {', '.join(workflow.card_refs(project))}")
-    merges = merges_on_main(repo, f"refs/heads/{branch}", 10000)
+    if project.refs.list(CARD_PREFIX):
+        problems.append(f"card refs left: {', '.join(project.refs.list(CARD_PREFIX))}")
+    merges = merges_on(repo, branch, 10000)
     for key, card in cards.items():
         found = [m for m in merges if m["card"] == card.short]
         if len(found) != 1:
             problems.append(f"{card.name}: {len(found)} merges on {branch} instead of 1")
-        elif _rev(repo, f"{found[0]['merge']}^2") != found[0]["tested"]:
-            problems.append(f"{card.name}: Kankan-Tested is not the merge's second parent")
+            continue
+        merge = found[0]
+        if not merge["second"]:
+            problems.append(f"{card.name}: missing second parent")
+            continue
+        # The scenario keeps both test-skip options off. A docs-only change is the only permitted skip.
+        diff = gitutil.run(repo, ["diff", "--name-only", "-z", f"{merge['merge']}^1...{merge['second']}"])
+        paths = diff.stdout.split("\0")[:-1]
+        expected_policy = policy(paths, project.settings.get("doc_globs"), {})
+        expected = TESTED_VALUES.get(expected_policy, merge["second"])
+        if merge["tested"] != expected:
+            problems.append(f"{card.name}: Kankan-Tested is {merge['tested']!r}, expected {expected!r} ({expected_policy})")
     answers = user_answers(client, cards["ask"].id, cfg.kankan_member_id) if ask_ran and "ask" in cards else []
     if ask_ran and not answers:
         problems.append("ask: the user's answer was not found on the card")
@@ -753,7 +1090,7 @@ def verify_run(project, client: TrelloClient, cards: Dict[str, Card], origin: Pa
     for key in INSTRUCTION_CARDS:
         if key in cards:
             notes = instruction_notes(client.comments(cards[key].id), cfg.kankan_member_id)
-            problems += instruction_problems(notes, reviewer_seat(events, cards[key].id), cards[key].name)
+            problems += instruction_problems(notes, reviewer_instance(events, cards[key].id), cards[key].name)
     if "hello" in cards and not any("hello" in c.text for c in client.comments(cards["hello"].id)):
         problems.append(f"{cards['hello'].name}: no `hello` note on the card")
     for name, sha in (user_refs or {}).items():
@@ -766,23 +1103,16 @@ def verify_run(project, client: TrelloClient, cards: Dict[str, Card], origin: Pa
     if _rev(origin, f"refs/heads/{branch}") != _rev(repo, f"refs/heads/{branch}"):
         failed = [e for e in _events(project) if e.get("event") == "push_failed"]
         problems.append(f"origin {branch} differs from the clone's ({len(failed)} push_failed events in log.jsonl)")
-    events = _events(project)
-    for card in cards.values():
-        problems += review_problems(events, card)
-    if hold_ran and "hold" in cards:
-        problems += hold_problems(events, cards["hold"].id)
+    if hold_ran and "hold" in cards and not any(e.get("event") == "yielded" and e.get("card") == cards["hold"].id
+                                               for e in events):
+        problems.append("hold: the instance did not yield the card")
     if attach_sha256 is not None and "attach" in cards:
         problems += attachment_dir_problems(project, {"attach": cards["attach"]})
     if qa_line is not None and "qa" in cards:
         problems += attachment_dir_problems(project, {"qa": cards["qa"]})
         problems += qa_problems(events, cards["qa"], qa_turns(client, cards["qa"].id, cfg.kankan_member_id))
-    left = sorted(p.name for p in (project.paths.kankan_dir / "qa").glob("*"))
+    left = qa.conversations(project.paths)
     if left:  # deleted when the integrated card's ref is (questions T§22.3)
         problems.append(f"Q&A conversation directories left: {', '.join(left)}")
-    if selection is not None:
-        from kankan import boardsettings
-        problems += selection_problems(events, cards, selection, boardsettings.adapters_for(project.paths))
-        problems += claim_comment_problems(client, events, cards, cfg.kankan_member_id)
-        problems += restart_report(events)[0]
     problems += [f"reconcile: {issue}" for issue in diag.reconcile(project)]
     return problems

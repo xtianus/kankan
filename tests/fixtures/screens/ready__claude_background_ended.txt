@@ -1,0 +1,19 @@
+❯ Run sleep 240 in the background, then end your turn.
+
+● Bash(sleep 240)
+  ⎿  Running in the background (↓ to manage)
+
+● The command runs in the background.
+
+✻ Sautéed for 2s · done 11:22 PM
+
+● Background command "sleep 240" completed (exit code 0)
+
+● Done.
+
+✻ Brewed for 1s · done 11:26 PM
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on · ← for agents

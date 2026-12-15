@@ -1,0 +1,48 @@
+
+  >_ OpenAI Codex (v0.177.4)
+     ~/coding/.kankan/kankan/review-codex-1
+  permissions: YOLO mode
+
+
+› Run the current kankan task (kankan-review skill).
+
+
+■ You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try
+again at 7:04 PM.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  GPT-6.2-Sol medium · ~/coding/.kankan/kankan/review-codex-1 · Ready · Context 0% used · 5h 100% left · weekly 82% left · Standard
+  ← for agents · ? for shortcuts

@@ -1,4 +1,6 @@
-"""Per-agent-type adapters and screen classification (spec §8.6, §8.7)."""
+"""Per-harness adapters and screen classification (agents technical §2, §5.4): the adapter of a harness is the shipped ``adapters_default.json`` deep-merged with
+``~/.config/kankan/agents.json`` and ``kankan.tune/agents.json`` of the main checkout (a ``null`` deletes a key), and
+every model carries the family, version and variant that make agent types."""
 
 from __future__ import annotations
 
@@ -15,8 +17,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Collection, Iterable, List, Optional, TypedDict, cast
 
 from kankan.agentstatus import STATUSES, Status as AgentStatus, StatusConfig
-from kankan.config import Paths
 from kankan.errors import KankanError, Status
+from kankan.tune import TUNE_DIR
 
 _CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _OSC = re.compile(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)")
@@ -24,32 +26,35 @@ _URL = re.compile(r"https?://\S*")
 _FLAGS = re.I | re.M
 
 
-WORK_ROLES = ("implementation", "review")
-CACHE_REPORTERS = ("claude_status_line",)  # the mechanisms kankan knows for an exact cache expiry (qapool T§29.3)
+CACHE_REPORTERS = ("claude_status_line",)  # the mechanisms kankan knows for an exact cache expiry (agents T§5.7)
 DEFAULT_PROMPT_CACHE = {"expiry": "estimated", "lifetime_minutes": 30, "reporter": None}
-ROLES = WORK_ROLES + ("questions",)
-
-
-@dataclass(frozen=True)
-class ModelEffort:
-    model: str
-    effort: str
-
-    def to_dict(self) -> dict[str, str]:
-        return {"model": self.model, "effort": self.effort}
-
-    @property
-    def name(self) -> str:
-        return f"{self.model} · {self.effort}"
+MAX_COMBINATIONS = 200  # one check item per combination on a setting card checklist; Trello caps a checklist at 200 items
+# The parts of an agent type ``<harness>-<family><version>-<effort>`` (agents T§2.3): every name must parse back.
+_HARNESS = re.compile(r"[a-z][a-z0-9]*")
+_FAMILY = re.compile(r"[a-z]+")
+_VARIANT = re.compile(r"[a-z]*")
+_VERSION = re.compile(r"[0-9]+(\.[0-9]+)*")
+_EFFORT = re.compile(r"[a-z]+")
+_COLOR = re.compile(r"([a-z]+(_[a-z]+)?)?")
 
 
 class ModelDefinition(TypedDict):
+    """One model of an adapter, keyed by the slug of the harness's ``--model`` argument. The ``version`` keeps its dots
+    (``5.5``); ``efforts`` are the supported efforts, highest first."""
+    family: str
+    version: str
+    variant: str
+    display: str
     efforts: list[str]
 
 
 class _CatalogSource(TypedDict, total=False):
     command: list[str]
     file: str
+    protocol: str  # how the command answers (CATALOG_PROTOCOLS); ``json`` when absent
+
+
+CATALOG_PROTOCOLS = ("json", "claude-stream-json")
 
 
 class _ModelCheckHome(TypedDict, total=False):
@@ -72,9 +77,8 @@ class Adapter:
     trust_answer: List[str]
     known: list[dict[str, Any]] = field(default_factory=list)
     login_check: List[str] = field(default_factory=list)
-    full_access: List[str] = field(default_factory=list)  # arguments that must be in `command` (spec §8.7)
+    full_access: List[str] = field(default_factory=list)  # arguments that must be in `command` (agents T§2.2)
     models: dict[str, ModelDefinition] = field(default_factory=dict)
-    seed: dict[str, dict[str, str]] = field(default_factory=dict)
     model_args: List[str] = field(default_factory=list)
     effort_args: List[str] = field(default_factory=list)
     exit_command: str = "/exit"
@@ -87,12 +91,9 @@ class Adapter:
     model_check_timeout_seconds: float = 90
     model_check_retry_seconds: float = 600
     restart_keep: List[str] = field(default_factory=list)
-    seed_sources: dict[str, str] = field(default_factory=dict)
-    # Seeds the agent's catalog no longer lists count as missing.
-    stale_seeds: dict[str, dict[str, str]] = field(default_factory=dict)
-    # how the prompt cache's expiry is known (qapool T§29.2): exact with a reporter, or estimated from the last turn's end
+    # how the prompt cache's expiry is known (agents T§5.7): exact with a reporter, or estimated from the last turn's end
     prompt_cache: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_PROMPT_CACHE))
-    # Logged-out agents (T§31.11) and the login pause (agentlogin T§4, T§13)
+    # Logged-out agents and their login (agents T§8)
     logged_out: List[str] = field(default_factory=list)
     logged_out_layout: List[str] = field(default_factory=list)  # all must match too, unless the login check confirms
     login_expiring: List[str] = field(default_factory=list)
@@ -103,12 +104,19 @@ class Adapter:
     login_code_prompt: str = ""
     login_files: List[str] = field(default_factory=list)
     login_restart: bool = True
-    # Harness prompts (agentlogin T§7): every pattern must match; ``harness_operation`` extracts the group ``op``
+    # Harness prompts (agents T§9): every pattern must match; ``harness_operation`` extracts the group ``op``
     harness_prompt: List[str] = field(default_factory=list)
     harness_operation: str = ""
     status: StatusConfig | None = None
-    # stuckseat T§2.1: a prompt line, submitted message or composer; two below a limit message make it stale
+    # agents T§5.4: a prompt line, submitted message or composer; two below a limit message make it stale
     prompt_line: List[str] = field(default_factory=list)
+    # background work (background-work T§2): matched only below the last ``prompt_line`` match of a ready screen
+    background: List[str] = field(default_factory=list)
+    # agents T§2.2: the colour of the agent type labels, the harness's user skill folder and the team review
+    # command template with ``{model}`` and ``{effort}`` (skills T§9.1; empty: the harness is not a teammate)
+    label_color: str = ""
+    skills_dir: str = ""
+    teamreview: List[str] = field(default_factory=list)
 
     if TYPE_CHECKING:
         # A model version probe attaches this observation only after it has finished.
@@ -122,20 +130,25 @@ class Classification:
     answer: Optional[List[str]] = None
     resume_at: Optional[datetime] = None
     resume_window: str | None = None
+    background: Optional[str] = None  # the matching ``background`` pattern of a ready screen (background-work T§2)
 
 
-# ``all`` names every agent type in card agent headings (card instructions T§23.2).
+# ``all`` names every agent type in card agent headings (workflow T§18.2).
 RESERVED_TYPE = "all"
 RESERVED_MESSAGE = "the adapter type `all` is reserved"
 
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """Objects merge key by key, every other value replaces, a ``null`` deletes the key (agents T§2.1). ``models`` is the
+    exception that keeps v1's rule: an override replaces the whole list, so the user can remove and reorder models."""
     result = copy.deepcopy(base)
     for key, value in (override or {}).items():
-        if key != "models" and isinstance(value, dict) and isinstance(result.get(key), dict):
+        if value is None:
+            result.pop(key, None)
+        elif key != "models" and isinstance(value, dict) and isinstance(result.get(key), dict):
             result[key] = _deep_merge(result[key], value)
         else:
-            result[key] = copy.deepcopy(value)
+            result[key] = _deep_merge({}, value) if isinstance(value, dict) else copy.deepcopy(value)  # no null survives
     return result
 
 
@@ -146,39 +159,144 @@ def _read(path: Path) -> dict[str, Any]:
         data = json.loads(path.read_text())
         if not isinstance(data, dict):
             raise ValueError("expected an object")
+        for key, value in data.items():
+            if not key.startswith("_") and value is not None and not isinstance(value, dict):
+                raise ValueError(f"adapter `{key}` must be an object or null")
         return data
     except ValueError as err:
         raise KankanError(Status.CONFIG_ERROR, f"invalid adapter overrides in {path}: {err}")
 
 
-def _sources(paths: Paths | None) -> list[Path]:
-    return [Path(os.path.expanduser("~")) / ".config" / "kankan" / "agents.json"] + (
-        [paths.kankan_dir / "agents.json"] if paths is not None else [])
+def sources(main_checkout: Path | None) -> list[Path]:
+    """The override files, in the order they apply: the user's, then the project's ``kankan.tune/agents.json`` in the
+    main checkout (the repository's own clone, never a worktree)."""
+    user = Path(os.path.expanduser("~")) / ".config" / "kankan" / "agents.json"
+    return [user] + ([main_checkout / TUNE_DIR / "agents.json"] if main_checkout is not None else [])
 
 
-def adapter_types(paths: Paths | None = None) -> list[str]:
+def _shipped() -> dict[str, Any]:
     data: dict[str, Any] = json.loads(resources.files("kankan").joinpath("adapters_default.json").read_text())
-    for path in _sources(paths):
-        data.update(_read(path))
+    return data
+
+
+def _overrides(main_checkout: Path | None) -> list[dict[str, Any]]:
+    return [_read(path) for path in sources(main_checkout)]
+
+
+def _merged(overrides: list[dict[str, Any]]) -> dict[str, Any]:
+    data = _shipped()
+    for override in overrides:
+        data = _deep_merge(data, override)
+    return data
+
+
+def _override_layer(overrides: list[dict[str, Any]], harness: str) -> int | None:
+    """The index of the layer whose ``models`` list for ``harness`` is in force: the last layer that says anything about
+    them, when it gives a list (not a ``null``, and not a ``null`` for the whole harness)."""
+    layer: int | None = None
+    for index, override in enumerate(overrides):
+        entry = override.get(harness)
+        if isinstance(entry, dict) and "models" in entry:
+            layer = index if entry["models"] is not None else None
+        elif harness in override and entry is None:
+            layer = None
+    return layer
+
+
+def _models_overridden(overrides: list[dict[str, Any]], harness: str) -> bool:
+    return _override_layer(overrides, harness) is not None
+
+
+def models_override_source(main_checkout: Path | None, harness: str) -> Path | None:
+    """The user or project file whose model list for ``harness`` is in force, standing in for the harness's catalog
+    (doctor-model-refresh T§1); ``None`` when no file sets one."""
+    layer = _override_layer(_overrides(main_checkout), harness)
+    return None if layer is None else sources(main_checkout)[layer]
+
+
+def models_overridden(main_checkout: Path | None, harness: str) -> bool:
+    """Whether a user or project file gives ``harness`` its own model list, which stands in for the harness's catalog."""
+    return models_override_source(main_checkout, harness) is not None
+
+
+def adapter_types(main_checkout: Path | None = None) -> list[str]:
+    """The harnesses that have an adapter (the keys of the merged files, ``null`` entries deleted)."""
+    data = _merged(_overrides(main_checkout))
     if any(key.lower() == RESERVED_TYPE for key in data):  # headings ignore case
         raise KankanError(Status.CONFIG_ERROR, RESERVED_MESSAGE)
     return [key for key in data if not key.startswith("_")]
-
-
-def combinations(adapter: Adapter) -> list[ModelEffort]:
-    return [ModelEffort(model, effort) for model, value in adapter.models.items() for effort in value["efforts"]]
 
 
 def expand(template: list[str], **values: str) -> list[str]:
     return [arg.format_map(values) for arg in template]
 
 
-def start_command(adapter: Adapter, pair: ModelEffort) -> list[str]:
-    return list(adapter.command) + expand(adapter.model_args, model=pair.model) + expand(adapter.effort_args, effort=pair.effort)
+def start_command(adapter: Adapter, model: str, effort: str) -> list[str]:
+    """The command that starts the harness with ``model`` (its ``--model`` slug) and ``effort``."""
+    return list(adapter.command) + expand(adapter.model_args, model=model) + expand(adapter.effort_args, effort=effort)
+
+
+def version_key(version: str) -> tuple[int, ...]:
+    """``5.5`` → ``(5, 5)``: versions compare numerically, part by part (``6.10`` is newer than ``6.9``)."""
+    return tuple(int(part) for part in version.split("."))
+
+
+def compact(model: ModelDefinition) -> str:
+    """The compact name of a model in agent types: family, version without dots and variant (``opus55``, ``gpt61sol``)."""
+    return model["family"] + model["version"].replace(".", "") + model["variant"]
+
+
+def display(model: ModelDefinition) -> str:
+    """The display name of a model (claim comments, ``status``, review headers): the catalog's, else ``<family>
+    <version>`` with the variant appended."""
+    return model["display"] or _derived_display(model["family"], model["version"], model["variant"])
+
+
+def _derived_display(family: str, version: str, variant: str) -> str:
+    return f"{family} {version}" + (f" {variant}" if variant else "")
 
 
 def _name(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip()) and not any(char in value for char in "\r\n\x00")
+
+
+def normalize_models(raw: object) -> dict[str, ModelDefinition]:
+    """Validate a model list and fill the optional keys (``variant``: empty, ``display``: derived), keeping its order.
+    Raises ValueError. Every offered type must parse back from its name (agents T§2.3), so the parts are restricted and
+    two models may not share a compact name."""
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError("models must be a nonempty object")
+    result: dict[str, ModelDefinition] = {}
+    compacts: dict[str, str] = {}
+    combinations = 0
+    for slug, value in raw.items():
+        if not _name(slug) or not isinstance(value, dict):
+            raise ValueError(f"invalid model {slug!r}")
+        family, version, variant = value.get("family"), value.get("version"), value.get("variant", "")
+        if not isinstance(family, str) or not _FAMILY.fullmatch(family):
+            raise ValueError(f"{slug}: family must be lowercase letters, such as opus")
+        if not isinstance(version, str) or not _VERSION.fullmatch(version):
+            raise ValueError(f"{slug}: version must be digits with optional dots, such as 5.5")
+        if not isinstance(variant, str) or not _VARIANT.fullmatch(variant):
+            raise ValueError(f"{slug}: variant must be lowercase letters or empty")
+        efforts = value.get("efforts")
+        if not isinstance(efforts, list) or not efforts or len(efforts) != len(set(map(str, efforts))) \
+                or not all(isinstance(effort, str) and _EFFORT.fullmatch(effort) for effort in efforts):
+            raise ValueError(f"{slug}: efforts must be a nonempty unique list of lowercase words")
+        shown = value.get("display") or _derived_display(family, version, variant)
+        if not _name(shown):
+            raise ValueError(f"{slug}: display must be one line of text")
+        model: ModelDefinition = {"family": family, "version": version, "variant": variant, "display": shown,
+                                  "efforts": list(efforts)}
+        name = compact(model)
+        if name in compacts:
+            raise ValueError(f"{compacts[name]} and {slug} have the same compact name {name}")
+        compacts[name] = slug
+        combinations += len(efforts)
+        result[slug] = model
+    if combinations > MAX_COMBINATIONS:
+        raise ValueError(f"at most {MAX_COMBINATIONS} model/effort combinations are supported")
+    return result
 
 
 def _template(argv: object, allowed: Collection[str], required: Iterable[str] = ()) -> None:
@@ -195,63 +313,40 @@ def _template(argv: object, allowed: Collection[str], required: Iterable[str] = 
         raise ValueError(f"template must contain each of {required} exactly once")
 
 
-def load_adapter(paths: Paths | None, agent_type: str, *, read_only: bool = False) -> Adapter:
-    """Load local configuration and an already prepared catalog; never run discovery here."""
-    if agent_type.lower() == RESERVED_TYPE:
+def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
+    """Load the merged configuration and an already prepared catalog; never run discovery here."""
+    if harness.lower() == RESERVED_TYPE:
         raise KankanError(Status.CONFIG_ERROR, RESERVED_MESSAGE)
-    data = json.loads(resources.files("kankan").joinpath("adapters_default.json").read_text())
-    merged = data.get(agent_type, {})
-    explicit_models = False
-    sources = {}
+    overrides = _overrides(main_checkout)
+    merged = _merged(overrides).get(harness)
     try:
-        for path in _sources(paths):
-            override = _read(path).get(agent_type, {})
-            if not isinstance(override, dict):
-                raise ValueError(f"{path}: adapter must be an object")
-            explicit_models |= "models" in override
-            sources.update({role: str(path) for role in override.get("seed", {})})
-            merged = _deep_merge(merged, override)
-        if not merged:
+        if not isinstance(merged, dict) or not merged:
             raise ValueError("no adapter defined")
+        if not _HARNESS.fullmatch(harness):
+            raise ValueError("a harness name is lowercase letters and digits and starts with a letter: it begins agent types")
+        merged = dict(merged)
+        merged.pop("seed", None)  # v1 seeds in the user file they share with this version: types come from the board
         # Models from the agent's catalog (or the shipped list standing in for a missing one) follow the account.
-        from_catalog = not explicit_models and bool(merged.get("models_from"))
-        if from_catalog:
+        if not _models_overridden(overrides, harness) and merged.get("models_from"):
             from kankan.model_catalog import cached
-            catalog = cached(agent_type)
+            catalog = cached(harness)
             if catalog:
                 merged["models"] = catalog["models"]
         merged["status"] = _status_config(merged.get("status"))
-        adapter = Adapter(type=agent_type, **{k: v for k, v in merged.items() if not k.startswith("_")})
-        adapter.seed_sources = sources
-        if not isinstance(adapter.models, dict) or not adapter.models:
-            raise ValueError("models must be a nonempty object")
-        for model, value in adapter.models.items():
-            if not _name(model) or not isinstance(value, dict):
-                raise ValueError("invalid model")
-            efforts = value.get("efforts")
-            if not isinstance(efforts, list) or not efforts or not all(_name(effort) for effort in efforts) or len(efforts) != len(set(efforts)):
-                raise ValueError(f"{model}: efforts must be a nonempty unique list")
-        pairs = combinations(adapter)
-        if len(pairs) > 61:
-            raise ValueError("at most 61 model/effort combinations are supported")
-        if not isinstance(adapter.seed, dict):
-            raise ValueError("seeds must be an object")
-        adapter.stale_seeds = {}
-        if from_catalog:
-            # The account or CLI can drop a seeded pair: it then counts as a missing seed, never a config error.
-            for role, seed in list(adapter.seed.items()):
-                if role in ROLES and isinstance(seed, dict) and set(seed) == {"model", "effort"} \
-                        and all(isinstance(v, str) for v in seed.values()) and ModelEffort(**seed) not in pairs:
-                    adapter.stale_seeds[role] = adapter.seed.pop(role)
-        for role, seed in adapter.seed.items():
-            if role not in ROLES or not isinstance(seed, dict) or ModelEffort(**seed) not in pairs:
-                raise ValueError(f"invalid seed for {role}; allowed: {', '.join(p.name for p in pairs)}")
+        merged["models"] = normalize_models(merged.get("models"))
+        adapter = Adapter(type=harness, **{k: v for k, v in merged.items() if not k.startswith("_")})
+        missing = [arg for arg in adapter.full_access if arg not in adapter.command]
+        if missing:
+            raise ValueError(f"command must contain the full-access arguments {' '.join(missing)}")
         _template(adapter.model_args, {"model"}, ["model"])
         _template(adapter.effort_args, {"effort"}, ["effort"])
         _template(adapter.model_check, {"model", "effort"}, ["model", "effort"])
+        _template(adapter.teamreview, {"model", "effort"}, ["model", "effort"] if adapter.teamreview else [])
         _template(adapter.version_command, set())
         _template(adapter.models_from.get("command", []), set())
         _template([adapter.models_from.get("file", "")], {"CODEX_HOME", "HOME"})
+        if adapter.models_from.get("protocol", "json") not in CATALOG_PROTOCOLS:
+            raise ValueError(f"models_from protocol must be one of {', '.join(CATALOG_PROTOCOLS)}")
         if adapter.model_check_home:
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", adapter.model_check_home["env"]):
                 raise ValueError("invalid model_check_home variable")
@@ -266,6 +361,12 @@ def load_adapter(paths: Paths | None, agent_type: str, *, read_only: bool = Fals
         if not _name(adapter.exit_command):
             raise ValueError("invalid exit command")
         _check_login(adapter)
+        if not isinstance(adapter.label_color, str) or not _COLOR.fullmatch(adapter.label_color):
+            raise ValueError("label_color must be a Trello label colour such as orange or blue_dark")
+        if not isinstance(adapter.skills_dir, str):
+            raise ValueError("skills_dir must be a string")
+        _check_known(adapter)
+        _check_background(adapter)
         for group in (adapter.ready, adapter.working, adapter.limit, adapter.limit_reset, adapter.trust, adapter.restart_keep,
                       adapter.logged_out, adapter.logged_out_layout, adapter.login_expiring, adapter.harness_prompt,
                       adapter.prompt_line):
@@ -276,11 +377,35 @@ def load_adapter(paths: Paths | None, agent_type: str, *, read_only: bool = Fals
                 _compile(pattern)
         return adapter
     except (TypeError, ValueError, KeyError) as err:
-        raise KankanError(Status.CONFIG_ERROR, f"invalid adapter for {agent_type}: {err}")
+        raise KankanError(Status.CONFIG_ERROR, f"invalid adapter for {harness}: {err}")
+
+
+def _check_known(adapter: Adapter) -> None:
+    """Known dialogs (agents T§5.9): objects with a ``patterns`` list, an ``answer`` list of keys, an optional ``all``."""
+    if not isinstance(adapter.known, list):
+        raise ValueError("known must be a list of dialogs")
+    for dialog in adapter.known:
+        if not isinstance(dialog, dict):
+            raise ValueError("every known dialog must be an object")
+        for key in ("patterns", "answer"):
+            value = dialog.get(key, [])
+            if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+                raise ValueError(f"known dialog {dialog.get('name', '')!r}: {key} must be a list of non-empty strings")
+        for pattern in dialog.get("patterns", []):
+            _compile(pattern)
+
+
+def _check_background(adapter: Adapter) -> None:
+    """``background`` (background-work T§2): a list (a bare string is refused, not iterated) of non-empty strings,
+    each compiling."""
+    if not isinstance(adapter.background, list) or not all(isinstance(item, str) and item for item in adapter.background):
+        raise ValueError("background must be a list of non-empty strings")
+    for pattern in adapter.background:
+        _compile(pattern)
 
 
 def _status_config(raw: object) -> StatusConfig | None:
-    """Validate the adapter's status channel (agentstatus T§2.3)."""
+    """Validate the adapter's status channel (agents T§5.5)."""
     if raw is None:
         return None
     if not isinstance(raw, dict):
@@ -328,7 +453,7 @@ def _status_config(raw: object) -> StatusConfig | None:
 
 
 def _check_login(adapter: Adapter) -> None:
-    """The login and harness keys (agentlogin T§4, T§7): string lists, strings and booleans of the right shape."""
+    """The login and harness keys (agents T§8, T§9): string lists, strings and booleans of the right shape."""
     for key in ("logged_out", "logged_out_layout", "login_expiring", "login_command", "login_files", "harness_prompt"):
         value = getattr(adapter, key)
         if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
@@ -347,7 +472,7 @@ def _check_login(adapter: Adapter) -> None:
 
 
 def _check_prompt_cache(adapter: Adapter) -> None:
-    """``prompt_cache`` (qapool T§29.2): ``expiry`` exact (with a known reporter) or estimated, a positive lifetime."""
+    """``prompt_cache`` (agents T§5.7): ``expiry`` exact (with a known reporter) or estimated, a positive lifetime."""
     cache = adapter.prompt_cache
     if not isinstance(cache, dict):
         raise ValueError("prompt_cache must be an object")
@@ -377,12 +502,11 @@ def clean(screen: str) -> str:
 
 
 def tail(screen: str, lines: int) -> str:
-    """The last ``lines`` lines ending at the last non-blank line."""
-    rows = clean(screen).split("\n")
-    end = len(rows)
-    while end > 0 and not rows[end - 1].strip():
-        end -= 1
-    return "\n".join(rows[max(0, end - lines):end])
+    """The last ``lines`` non-blank lines (agents T§5.4). Blank rows are dropped, never counted: a full-screen harness
+    such as Codex pins its composer to the bottom of the pane, and the blank rows between the transcript and the
+    composer, as many as the pane is tall, would otherwise push a recent message (a usage limit) out of the window."""
+    rows = [row for row in clean(screen).split("\n") if row.strip()]
+    return "\n".join(rows[-lines:]) if lines > 0 else ""
 
 
 def _first(patterns: List[str], text: str) -> Optional[str]:
@@ -401,7 +525,7 @@ def classify(adapter: Adapter, screen: str, tail_lines: int = 30, now: Optional[
         if patterns and ((dialog.get("all") and len(hits) == len(patterns)) or (not dialog.get("all") and hits)):
             return Classification("known", dialog.get("name") or hits[0], list(dialog.get("answer") or []))
     if adapter.harness_prompt and all(_compile(p).search(text) for p in adapter.harness_prompt):
-        return Classification("harness_prompt", adapter.harness_prompt[0])  # agentlogin T§7: before limits
+        return Classification("harness_prompt", adapter.harness_prompt[0])  # agents T§9: before limits
     pattern = _first(adapter.trust, text)
     if pattern:
         return Classification("trust", pattern, list(adapter.trust_answer))
@@ -418,13 +542,27 @@ def classify(adapter: Adapter, screen: str, tail_lines: int = 30, now: Optional[
         return Classification("logged_out", pattern)
     pattern = _first(adapter.ready, text)
     if pattern:
-        return Classification("ready", pattern)
+        return Classification("ready", pattern, background=background(adapter, text))
     return Classification("unknown")
+
+
+def background(adapter: Adapter, text: str) -> Optional[str]:
+    """The first ``background`` pattern matching the lines of ``text`` below its last ``prompt_line`` match (the
+    composer and its footer), or None (background-work T§2). Lines of the conversation above the composer, such as a
+    turn's closing line that still says a shell is running, never count; without a ``prompt_line`` match there is no
+    background work."""
+    if not adapter.background:
+        return None
+    lines = text.split("\n")
+    last = next((index for index in range(len(lines) - 1, -1, -1) if _first(adapter.prompt_line, lines[index])), None)
+    if last is None:
+        return None
+    return _first(adapter.background, "\n".join(lines[last + 1:]))
 
 
 def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[datetime],
                     tz: Optional[tzinfo]) -> Optional[Classification]:
-    """Use the latest limit line for both freshness and resume time (stuckseat T§2.2)."""
+    """Use the latest limit line for both freshness and resume time (agents T§5.8)."""
     lines = text.split("\n")
     for index in range(len(lines) - 1, -1, -1):
         if not _first(adapter.limit, lines[index]):
@@ -442,7 +580,7 @@ def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[dat
 
 
 def _logged_out(adapter: Adapter, text: str) -> Optional[str]:
-    """A ``logged_out`` pattern (T§31.11). For a type whose login check cannot confirm a logout, the match counts only on
+    """A ``logged_out`` pattern (agents T§8). For a type whose login check cannot confirm a logout, the match counts only on
     its standalone authentication dialog: every ``logged_out_layout`` pattern matches and the normal prompt does not."""
     pattern = _first(adapter.logged_out, text)
     if pattern is None or adapter.login_check_confirms:
@@ -453,7 +591,7 @@ def _logged_out(adapter: Adapter, text: str) -> Optional[str]:
 
 
 def expiring(adapter: Adapter, screen: str, tail_lines: int = 30) -> Optional[str]:
-    """The time left of an advance login warning (T§31.11 "Advance warning"), never part of the classification."""
+    """The time left of an advance login warning (agents T§8), never part of the classification."""
     text = tail(screen, tail_lines)
     for pattern in adapter.login_expiring:
         match = _compile(pattern).search(text)
@@ -463,7 +601,7 @@ def expiring(adapter: Adapter, screen: str, tail_lines: int = 30) -> Optional[st
 
 
 def harness_excerpt(adapter: Adapter, screen: str, lines: int = 15) -> tuple[str, str]:
-    """A harness prompt's operation line and excerpt (agentlogin T§7): at most ``lines`` lines, the countdown removed
+    """A harness prompt's operation line and excerpt (agents T§9): at most ``lines`` lines, the countdown removed
     so two captures of one prompt compare equal."""
     rows = [row for row in tail(screen, 30).split("\n") if not re.search(r"automatically block this request", row, re.I)]
     excerpt = "\n".join(rows[-lines:]).strip("\n")

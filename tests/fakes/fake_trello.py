@@ -46,6 +46,7 @@ class FakeTrello:
         self._ids = itertools.count(1)
         self.request_count = 0
         self.requests = []  # (method, path)
+        self.request_params = []  # (method, path, query parameters)
         self.faults = []  # [method, regex, fault, remaining]
         self.redirects = []  # [method, regex, location]: 302 to any matching request
         self.auth_log = []  # (method, path, has_auth)
@@ -61,6 +62,11 @@ class FakeTrello:
         # C1 with nested comment actions (alerts T§30.2 step 4): "serve" as Trello does, "refuse" (400) or "ignore"
         # (answered without ``actions``), for the client's fallback
         self.nested_comments = "serve"
+        # B3 with nested memberships (board-reads T§5.1): "serve", "refuse" (400) or "ignore" (answered without them)
+        self.board_memberships = "serve"
+        self.workspace_board_limit = None
+        self.board_list_limit = None
+        self.nested_reads = 0  # card reads answered with nested comments
         self.me = {"id": self.new_id(), "username": "kankanbot", "fullName": "Kankan Bot"}  # the token owner
         self.owner = {"id": self.new_id(), "username": "boardowner", "fullName": "Board Owner"}  # the human
         self.members = {self.me["id"]: self.me, self.owner["id"]: self.owner}
@@ -90,9 +96,13 @@ class FakeTrello:
     def new_id(self) -> str:
         return f"{0x5f000000 + next(self._ids):024x}"
 
-    def inject(self, method: str, path_regex: str, fault: str, times: int = 1) -> None:
+    def inject(self, method: str, path_regex: str, fault: str, times: int = 1, *, skip: int = 0) -> None:
+        """Inject a fault after allowing the first ``skip`` matching requests through."""
         with self.lock:
-            self.faults.append([method.upper(), re.compile(path_regex), fault, times])
+            pattern = re.compile(path_regex)
+            if skip:
+                self.faults.append([method.upper(), pattern, None, skip])
+            self.faults.append([method.upper(), pattern, fault, times])
 
     def _now(self) -> str:
         """Trello's dates have milliseconds; here they also strictly increase, so no two actions tie."""
@@ -118,12 +128,13 @@ class FakeTrello:
             return datetime.fromtimestamp(int(value[:8], 16), timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
         return value
 
-    def _comment_actions(self, card_ids, p: dict):
+    def _action_page(self, actions, p: dict):
+        """A page of actions as Trello serves them: newest first by date, ``since``/``before`` exclusive, ``limit`` at
+        most 1000."""
         limit = int(p.get("limit", 50))
         if limit > 1000:
             return 400, "invalid value for limit"
-        rows = sorted((c for c in self.state["comments"].values() if c["data"]["card"]["id"] in card_ids),
-                      key=lambda c: (c["date"], c["id"]), reverse=True)
+        rows = sorted(actions, key=lambda c: (c["date"], c["id"]), reverse=True)
         if p.get("since"):
             since = self._point(p["since"])
             rows = [c for c in rows if c["date"] > since]
@@ -131,6 +142,55 @@ class FakeTrello:
             before = self._point(p["before"])
             rows = [c for c in rows if c["date"] < before]
         return 200, [copy.deepcopy(c) for c in rows[:limit]]
+
+    def _memberships_out(self, board: dict) -> list:
+        out = []
+        for m in board.get("memberships", []):
+            member = self.members[m["idMember"]]
+            out.append({"idMember": m["idMember"], "memberType": m["memberType"],
+                        "member": {"id": member["id"], "username": member["username"]}})
+        return out
+
+    def _comment_actions(self, card_ids, p: dict):
+        return self._action_page((c for c in self.state["comments"].values() if c["data"]["card"]["id"] in card_ids), p)
+
+    # Card actions other than comments (v0.2 control cards and user-closed cards): ``updateCheckItemStateOnCard`` and the
+    # ``updateCard`` that moves a card between lists (``data.old.idList``, ``listBefore``, ``listAfter``), recorded
+    # whoever acts: the API (kankan's account, ``me``) or a person (``user_*``, ``owner``).
+    ACTION_FILTERS = ("updateCheckItemStateOnCard", "updateCard:idList")
+
+    def _record_action(self, card: dict, kind: str, by: str, data: dict) -> None:
+        board = self.state["boards"].get(card["idBoard"], {})
+        action = {"id": self.new_id(), "type": kind, "idMemberCreator": by, "date": self._now(),
+                  "data": {"card": {"id": card["id"], "name": card["name"]},
+                           "board": {"id": card["idBoard"], "name": board.get("name", "")}, **data},
+                  "memberCreator": {"id": by, "username": self.members[by]["username"]}}
+        self.state.setdefault("card_actions", {}).setdefault(card["id"], []).append(action)
+
+    def _record_list_move(self, card: dict, before_id: str, by: str) -> None:
+        if before_id == card["idList"]:
+            return
+        lists = self.state["lists"]
+        self._record_action(card, "updateCard", by, {
+            "listBefore": {"id": before_id, "name": lists.get(before_id, {}).get("name", "")},
+            "listAfter": {"id": card["idList"], "name": lists.get(card["idList"], {}).get("name", "")},
+            "old": {"idList": before_id}})
+
+    def _set_item_state(self, card: dict, checklist: dict, item: dict, state: str, by: str) -> None:
+        if item["state"] == state:
+            return
+        item["state"] = state
+        card["dateLastActivity"] = self._now()
+        self._record_action(card, "updateCheckItemStateOnCard", by, {
+            "checkItem": {"id": item["id"], "name": item["name"], "state": state},
+            "checklist": {"id": checklist["id"], "name": checklist["name"]}})
+
+    def _card_actions(self, card_id: str, p: dict):
+        kinds = set(p["filter"].split(","))
+        rows = [a for a in self.state.get("card_actions", {}).get(card_id, [])
+                if a["type"] in kinds or (a["type"] == "updateCard" and "updateCard:idList" in kinds
+                                          and "idList" in a["data"].get("old", {}))]
+        return self._action_page(rows, p)
 
     def user_edit_comment(self, comment_id: str, text: str) -> None:
         """An edit in the Trello UI: the action's text changes, its date stays, no new action."""
@@ -144,9 +204,10 @@ class FakeTrello:
     def add_board(self, name: str = "board", desc: str = "", url_slug: str = None) -> dict:
         with self.lock:
             board = {"id": self.new_id(), "name": name, "desc": desc, "shortLink": _short(), "closed": False,
-                     "memberships": [{"idMember": self.owner["id"], "memberType": "admin"},
+                     "idMemberCreator": self.owner["id"], "memberships": [{"idMember": self.owner["id"], "memberType": "admin"},
                                      {"idMember": self.me["id"], "memberType": "normal"}]}
             board["url"] = f"https://trello.com/b/{board['shortLink']}/{url_slug if url_slug is not None else name}"
+            board["shortUrl"] = f"https://trello.com/b/{board['shortLink']}"
             self.state["boards"][board["id"]] = board
             return board
 
@@ -257,9 +318,23 @@ class FakeTrello:
             board = self.state["boards"][board_id]
             board["memberships"] = [m for m in board["memberships"] if m["idMember"] != member_id]
 
-    def user_move(self, card_id: str, list_id: str) -> None:
+    def user_move(self, card_id: str, list_id: str, member_id: str = None) -> None:
         with self.lock:
-            self.state["cards"][card_id]["idList"] = list_id
+            card = self.state["cards"][card_id]
+            before, card["idList"] = card["idList"], list_id
+            self._record_list_move(card, before, member_id or self.owner["id"])
+
+    def user_tick_check_item(self, card_id: str, item_id: str, ticked: bool = True, member_id: str = None) -> None:
+        """A person ticking (or unticking) a check item in the Trello UI: the state changes and the action is recorded."""
+        with self.lock:
+            card = self.state["cards"][card_id]
+            for checklist in self.state["checklists"].values():
+                for item in checklist["checkItems"]:
+                    if checklist["idCard"] == card_id and item["id"] == item_id:
+                        self._set_item_state(card, checklist, item, "complete" if ticked else "incomplete",
+                                             member_id or self.owner["id"])
+                        return
+            raise KeyError(item_id)
 
     def user_label(self, card_id: str, label_id: str, add: bool = True) -> None:
         with self.lock:
@@ -282,9 +357,13 @@ class FakeTrello:
         self.members[member["id"]] = member
         return member
 
-    def user_comment(self, card_id: str, text: str, member_id: str = None) -> dict:
+    def user_comment(self, card_id: str, text: str, member_id: str = None, date: str = None) -> dict:
+        """A person's comment; ``date`` sets its date (several comments can then share a millisecond)."""
         with self.lock:
-            return self._comment(card_id, text, member_id or self.owner["id"])
+            comment = self._comment(card_id, text, member_id or self.owner["id"])
+            if date is not None:
+                comment["date"] = date
+            return comment
 
     def _comment(self, card_id: str, text: str, member_id: str) -> dict:
         member = self.members[member_id]
@@ -292,6 +371,12 @@ class FakeTrello:
                    "data": {"text": text, "card": {"id": card_id}}, "memberCreator": {"id": member_id, "username": member["username"]}}
         self.state["comments"][comment["id"]] = comment
         return comment
+
+    def member_reads(self) -> int:
+        """Reads of the board's members: B6, or B3 with the nested memberships (board-reads T§5)."""
+        with self.lock:
+            return sum(1 for m, p, q in self.request_params if m == "GET" and
+                       (p.endswith("/memberships") or (p.startswith("/1/boards/") and q.get("memberships") == "all")))
 
     def card_comments(self, card_id: str) -> list:
         with self.lock:
@@ -338,6 +423,7 @@ class FakeTrello:
                 with fake.lock:
                     fake.request_count += 1
                     fake.requests.append((method, parsed.path))
+                    fake.request_params.append((method, parsed.path, dict(params)))
                     fake.auth_log.append((method, parsed.path, bool(auth)))
                     fault = None
                     for entry in fake.faults:
@@ -357,6 +443,10 @@ class FakeTrello:
                     return
                 if fault in ("400", "401", "403"):
                     return self._send(int(fault), "injected")
+                if fault == "too_many_lists":
+                    return self._send(403, "BOARD_TOO_MANY_LISTS")
+                if fault == "too_many_lists_json":
+                    return self._send(403, {"message": "Board has too many lists", "error": "BOARD_TOO_MANY_LISTS"})
                 if fault in ("500", "503", "429"):
                     headers = {"Retry-After": "1"} if fault == "429" else {}
                     return self._send(int(fault), {"message": "injected"}, headers)
@@ -469,6 +559,10 @@ class FakeTrello:
             out["checklists"] = [copy.deepcopy(c) for c in self.state["checklists"].values() if c["idCard"] == card["id"]]
         return out
 
+    def _at_list_limit(self, board_id: str) -> bool:
+        return (self.board_list_limit is not None and
+                sum(lst["idBoard"] == board_id for lst in self.state["lists"].values()) >= self.board_list_limit)
+
     def route(self, method: str, path: str, p: dict):
         parts = path.strip("/").split("/")
         if parts[0] != "1":
@@ -482,6 +576,20 @@ class FakeTrello:
                 if member["username"] == parts[1] or member["id"] == parts[1]:
                     return 200, member
             return 404, "member not found"
+        if parts == ["members", "me", "boards"] and method == "GET":
+            fields = p.get("fields", "").split(",")
+            return 200, [{k: v for k, v in board.items() if k == "id" or k in fields}
+                         for board in st["boards"].values()
+                         if any(m["idMember"] == self.me["id"] for m in board.get("memberships", []))
+                         and (p.get("filter") == "all" or not board["closed"])]
+        if parts == ["boards"] and method == "POST":
+            if (self.workspace_board_limit is not None and
+                    sum(b.get("idMemberCreator") == self.me["id"] for b in st["boards"].values()) >= self.workspace_board_limit):
+                return 403, "WORKSPACE_TOO_MANY_BOARDS"
+            board = self.add_board(p["name"], p.get("desc", ""))
+            board["idMemberCreator"] = self.me["id"]
+            board["memberships"] = [{"idMember": self.me["id"], "memberType": "admin"}]
+            return 200, board
         if parts[0] == "boards":
             board = self._find("boards", parts[1])
             if board is None:
@@ -489,6 +597,10 @@ class FakeTrello:
             if len(parts) == 2 and method == "GET":
                 out = {"id": board["id"], "name": board["name"], "desc": board["desc"],
                        "shortLink": board["shortLink"], "url": board["url"]}
+                fields = p.get("fields", "").split(",")
+                for field in ("shortUrl", "idMemberCreator"):
+                    if field in fields and field in board:
+                        out[field] = board[field]
                 if p.get("lists"):
                     out["lists"] = [{k: l[k] for k in ("id", "name", "closed", "pos")}
                                     for l in st["lists"].values() if l["idBoard"] == board["id"]
@@ -499,11 +611,22 @@ class FakeTrello:
                                     for c in st["cards"].values() if c["idBoard"] == board["id"] and not c["closed"]]
                 if p.get("checklists"):
                     out["checklists"] = [copy.deepcopy(c) for c in st["checklists"].values() if st["cards"].get(c["idCard"], {}).get("idBoard") == board["id"]]
+                if p.get("memberships") == "all" and self.board_memberships != "ignore":
+                    if self.board_memberships == "refuse":
+                        return 400, "invalid value for memberships"
+                    out["memberships"] = self._memberships_out(board)
                 if p.get("labels"):
                     limit = int(p.get("labels_limit", 50))
                     out["labels"] = [{k: l[k] for k in ("id", "name", "color")}
                                      for l in st["labels"].values() if l["idBoard"] == board["id"]][:limit]
                 return 200, out
+            if len(parts) == 2 and method == "DELETE":
+                with self.lock:
+                    del st["boards"][board["id"]]
+                    for kind in ("lists", "cards", "labels"):
+                        for key in [k for k, v in st[kind].items() if v.get("idBoard") == board["id"]]:
+                            del st[kind][key]
+                return 200, {}
             if len(parts) == 2 and method == "PUT":
                 if "desc" in p:
                     board["desc"] = p["desc"]
@@ -511,12 +634,7 @@ class FakeTrello:
             if len(parts) == 3 and parts[2] == "actions" and method == "GET" and p.get("filter") == "commentCard":
                 return self._comment_actions({c["id"] for c in st["cards"].values() if c["idBoard"] == board["id"]}, p)
             if len(parts) == 3 and parts[2] == "memberships" and method == "GET":
-                out = []
-                for m in board.get("memberships", []):
-                    member = self.members[m["idMember"]]
-                    out.append({"idMember": m["idMember"], "memberType": m["memberType"],
-                                "member": {"id": member["id"], "username": member["username"]}})
-                return 200, out
+                return 200, self._memberships_out(board)
             if len(parts) == 4 and parts[2:] == ["cards", "closed"] and method == "GET":
                 rows = sorted((c for c in st["cards"].values() if c["idBoard"] == board["id"] and c["closed"]),
                               key=lambda c: c["id"])
@@ -536,6 +654,8 @@ class FakeTrello:
                 return 200, [l for l in st["lists"].values() if l["idBoard"] == board["id"]]
         if parts[0] == "lists":
             if len(parts) == 1 and method == "POST":
+                if self._at_list_limit(p["idBoard"]):
+                    return 403, "BOARD_TOO_MANY_LISTS"
                 lst = self.add_list(p["idBoard"], p["name"])
                 if p.get("pos") == "top":
                     lst["pos"] = 0.5
@@ -548,17 +668,43 @@ class FakeTrello:
             if len(parts) == 2 and method == "GET":
                 return 200, lst
             if len(parts) == 3 and parts[2] == "cards" and method == "GET":
-                return 200, [self._card_out(c, False) for c in sorted(st["cards"].values(), key=lambda c: c["pos"])
-                             if c["idList"] == lst["id"] and not c["closed"]]
+                rows = [c for c in sorted(st["cards"].values(), key=lambda c: c["pos"])
+                        if c["idList"] == lst["id"] and
+                        (p.get("filter") == "all" or c["closed"] == (p.get("filter") == "closed"))]
+                if "limit" in p:
+                    rows = rows[:int(p["limit"])]
+                return 200, [self._card_out(c, False, fields=p.get("fields", "")) for c in rows]
             if len(parts) == 3 and parts[2] == "closed" and method == "PUT":
                 lst["closed"] = str(p.get("value")).lower() == "true"
+                return 200, lst
+            if len(parts) == 3 and parts[2] == "idBoard" and method == "PUT":
+                if p.get("value") not in st["boards"]:
+                    return 400, "invalid value for idBoard"
+                if lst["idBoard"] != p["value"] and self._at_list_limit(p["value"]):
+                    return 403, "BOARD_TOO_MANY_LISTS"
+                lst["idBoard"] = p["value"]
+                for card in st["cards"].values():
+                    if card["idList"] == lst["id"]:
+                        card["idBoard"] = p["value"]
                 return 200, lst
             if len(parts) == 3 and parts[2] == "name" and method == "PUT":
                 lst["name"] = p["value"]
                 return 200, lst
+            if len(parts) == 3 and parts[2] == "pos" and method == "PUT":
+                try:
+                    lst["pos"] = float(p["value"])
+                except (KeyError, TypeError, ValueError):
+                    return 400, "invalid value for pos"
+                return 200, lst
         if parts[0] == "labels":
             if len(parts) == 1 and method == "POST":
                 return 200, self.add_label(p["idBoard"], p["name"], p.get("color"))
+            if len(parts) == 2 and method == "PUT":
+                label = st["labels"].get(parts[1])
+                if label is None:
+                    return 404, "label not found"
+                label.update({k: p[k] for k in ("name", "color") if k in p})
+                return 200, label
             if method == "DELETE":
                 if st["labels"].pop(parts[1], None) is None:
                     return 404, "label not found"
@@ -572,8 +718,12 @@ class FakeTrello:
                 return 404, "checklist not found"
             if len(parts) == 2 and method == "GET":
                 return 200, checklist
+            if len(parts) == 2 and method == "DELETE":
+                del st["checklists"][checklist["id"]]
+                return 200, {}
             if len(parts) == 3 and parts[2] == "checkItems" and method == "POST":
-                item = {"id": self.new_id(), "name": p["name"], "state": "complete" if str(p.get("checked")).lower() == "true" else "incomplete", "pos": float(p["pos"])}
+                pos = float(p["pos"]) if "pos" in p else 16384 + max([i["pos"] for i in checklist["checkItems"]] or [0])
+                item = {"id": self.new_id(), "name": p["name"], "state": "complete" if str(p.get("checked")).lower() == "true" else "incomplete", "pos": pos}
                 checklist["checkItems"].append(item)
                 st["cards"][checklist["idCard"]]["dateLastActivity"] = self._now()
                 return 200, item
@@ -586,6 +736,15 @@ class FakeTrello:
                     others = [c["pos"] for c in st["cards"].values() if c["idList"] == p["idList"]]
                     return 200, self.add_card(p["idList"], p.get("name", ""), p.get("desc", ""), pos=min(others or [1024]) / 2,
                                               creator=self.me["id"])
+                if p.get("pos") not in (None, "bottom"):  # a number (Trello refuses a negative one)
+                    try:
+                        pos = float(p["pos"])
+                    except (TypeError, ValueError):
+                        return 400, "invalid value for pos"
+                    if pos < 0:
+                        return 400, "invalid value for pos"
+                    return 200, self.add_card(p["idList"], p.get("name", ""), p.get("desc", ""), pos=pos,
+                                              creator=self.me["id"])
                 return 200, self.add_card(p["idList"], p.get("name", ""), p.get("desc", ""), creator=self.me["id"])
             card = self._find("cards", parts[1])
             if card is None:
@@ -597,10 +756,12 @@ class FakeTrello:
                     if self.nested_comments == "refuse" or int(p.get("actions_limit", 50)) > 1000:
                         return 400, "invalid value for actions"
                     out["actions"] = self._comment_actions({card["id"]}, {"limit": p.get("actions_limit", "50")})[1]
+                    self.nested_reads += 1
                 return 200, out
             if len(parts) == 2 and method == "PUT":
                 if "idList" in p:
-                    card["idList"] = p["idList"]
+                    before, card["idList"] = card["idList"], p["idList"]
+                    self._record_list_move(card, before, self.me["id"])
                     others = [c["pos"] for c in st["cards"].values() if c["idList"] == p["idList"] and c is not card]
                     if p.get("pos") == "top":
                         card["pos"] = min(others or [1024]) / 2
@@ -618,7 +779,15 @@ class FakeTrello:
                 del st["cards"][card["id"]]
                 return 200, {}
             if parts[2:] == ["checklists"] and method == "POST":
-                checklist = {"id": self.new_id(), "idCard": card["id"], "name": p["name"], "pos": 1024*(len(st["checklists"])+1), "checkItems": []}
+                others = [c["pos"] for c in st["checklists"].values() if c["idCard"] == card["id"]]
+                if p.get("pos") == "top":
+                    pos = min(others or [1024]) / 2
+                elif p.get("pos") in (None, "bottom"):
+                    pos = max(max(others, default=0), 1024 * len(st["checklists"])) + 1024
+                else:
+                    pos = float(p["pos"])
+                checklist = {"id": self.new_id(), "idCard": card["id"], "name": p["name"], "pos": pos,
+                             "checkItems": []}
                 st["checklists"][checklist["id"]] = checklist
                 return 200, checklist
             if len(parts) == 4 and parts[2] == "checkItem" and method == "PUT":
@@ -627,7 +796,10 @@ class FakeTrello:
                         continue
                     for item in checklist["checkItems"]:
                         if item["id"] == parts[3]:
-                            item.update(p)
+                            if p.get("state", item["state"]) not in ("complete", "incomplete"):
+                                return 400, "invalid value for state"
+                            item.update({k: v for k, v in p.items() if k != "state"})
+                            self._set_item_state(card, checklist, item, p.get("state", item["state"]), self.me["id"])
                             card["dateLastActivity"] = self._now()
                             return 200, item
                 return 404, "item not found"
@@ -675,6 +847,8 @@ class FakeTrello:
                 if len(p["text"]) > 16384:
                     return 400, "invalid value for text"
                 return 200, self._comment(card["id"], p["text"], self.me["id"])
+            if parts[2:] == ["actions"] and method == "GET" and set(p.get("filter", "").split(",")) & set(self.ACTION_FILTERS):
+                return self._card_actions(card["id"], p)
             if parts[2:] == ["actions"] and method == "GET" and "createCard" in p.get("filter", ""):
                 creator = self.members[card["idMemberCreator"]]
                 return 200, [{"id": card["id"], "type": "createCard", "idMemberCreator": creator["id"],
@@ -687,6 +861,11 @@ class FakeTrello:
                     return 200, self.upload(card["id"], file_name, content, mime_type, member_id=self.me["id"],
                                             name=p.get("name"))
                 return 200, self.add_attachment(card["id"], p["url"], p.get("name"), member_id=self.me["id"])
+            if len(parts) == 4 and parts[2] == "attachments" and method == "DELETE":
+                if all(a["id"] != parts[3] for a in card["attachments"]):
+                    return 404, "attachment not found"
+                self.remove_attachment(card["id"], parts[3])
+                return 200, {}
             if parts[2:] == ["attachments"] and method == "GET":
                 fields = [f for f in p.get("fields", "").split(",") if f]
                 return 200, [{k: v for k, v in a.items() if not fields or k == "id" or k in fields}

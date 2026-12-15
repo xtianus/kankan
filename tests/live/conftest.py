@@ -5,11 +5,10 @@ Configuration, outside the repository: ``KANKAN_TEST_BOARD_URL`` + ``KANKAN_TEST
 ``~/.config/kankan/test.properties`` with ``kankan.test.board.url`` and the same keys.
 """
 
-import fcntl
 import os
 import secrets
-import tempfile
 import time
+import warnings
 from pathlib import Path
 
 import pytest
@@ -17,8 +16,7 @@ import pytest
 from kankan.init import parse_board_url
 from kankan.properties import PropertiesFile
 from kankan.trello import TrelloClient
-
-MARKER = "kankan-test-board"
+from tests.live.e2e_support import TEST_BOARD_MARKER, live_board_lock, marked_test_board, teardown_lists
 
 
 def _live_properties():
@@ -75,11 +73,6 @@ def live_client(isolated_home, monkeypatch):
     return TrelloClient(key, token)
 
 
-# Captured at import, before a test can change TMPDIR: every xdist worker and every pytest run on this machine
-# must find the same lock file.
-_LOCK_DIR = tempfile.gettempdir()
-
-
 @pytest.fixture
 def live_board(run_prefix):
     """The shared test board, held exclusively for the whole test and its cleanup. The tests read the board as a
@@ -91,30 +84,30 @@ def live_board(run_prefix):
                     "~/.config/kankan/test.properties)")
     url, key, token = _CONFIG
     board_ref = parse_board_url(url)
-    with open(Path(_LOCK_DIR) / f"kankan-live-board-{board_ref}.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield from _live_board(board_ref, key, token)
+    with live_board_lock(board_ref):
+        yield from _live_board(board_ref, key, token, run_prefix)
 
 
-def _live_board(board_ref, key, token):
+def _live_board(board_ref: str, key: str, token: str, run_prefix: str):
     client = TrelloClient(key, token)
     board = client.board(board_ref)
-    if MARKER not in (board.get("desc") or ""):
-        pytest.exit(f"the test board description lacks the marker {MARKER!r}: refusing to write", returncode=3)
-    created = {"cards": [], "labels": [], "lists": []}
-    yield client, board, created
-    for card_id in created["cards"]:
-        try:
-            client.delete_card(card_id)
-        except Exception:
-            pass
-    for label_id in created["labels"]:
-        try:
-            client.delete_label(label_id)
-        except Exception:
-            pass
-    for list_id in created["lists"]:
-        try:
-            client.archive_list(list_id)
-        except Exception:
-            pass
+    if not marked_test_board(board):
+        pytest.exit(f"the test board description lacks the marker {TEST_BOARD_MARKER!r}: refusing to write", returncode=3)
+    created: dict[str, list[str]] = {"cards": [], "labels": [], "lists": []}
+    try:
+        yield client, board, created
+    finally:
+        result = teardown_lists(client, board, run_prefix, created, report_interruption=_report_interruption)
+        for item in result.preserved:
+            warnings.warn(pytest.PytestWarning(item), stacklevel=2)
+        if result.errors:
+            details = "\n".join(result.preserved + result.errors)
+            pytest.fail(f"cleanup incomplete on board {board['id']}. Stop live operations on all hosts and run "
+                        f"`python -m tests.live.cleanup`.\n{details}", pytrace=False)
+
+
+def _report_interruption(message: str) -> None:
+    # Pytest discards captured stderr on KeyboardInterrupt but renders its warnings summary.
+    with warnings.catch_warnings():
+        warnings.simplefilter("always", pytest.PytestWarning)
+        warnings.warn(pytest.PytestWarning(message), stacklevel=2)

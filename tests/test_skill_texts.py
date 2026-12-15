@@ -1,0 +1,95 @@
+"""Check the shipped instructions against the agent CLI and workflow protocol."""
+
+import re
+from pathlib import Path
+
+from kankan.errors import Status
+from kankan import activation, agentcmds, cli
+from tests.test_skill_files import SKILLS, skill_text
+
+
+def test_every_command_named_in_skills_exists_with_options():
+    named = set()
+    parser = cli.build_parser()
+    subcommands = next(action.choices for action in parser._actions if action.dest == "command")
+    for skill in SKILLS:
+        for command, arguments in re.findall(r"`kankan ([a-z-]+)([^`\n]*)`", skill_text(skill)):
+            named.add(command)
+            assert command in subcommands and command in cli.COMMANDS, (skill, command)
+            target = subcommands[command]
+            actions = next((action.choices for action in target._actions if action.dest == "action"), None)
+            if actions is not None:  # a command with actions (`card add`): the options are the action's
+                words = arguments.split()
+                assert words and words[0] in actions, (skill, command, arguments)
+                target = actions[words[0]]
+            options = {option for action in target._actions for option in action.option_strings}
+            assert set(re.findall(r"--[a-z][a-z-]*", arguments)) <= options, (skill, command, arguments)
+    # the agent commands, and `card add`, which any agent runs on a user's request (card creation F§1)
+    assert named == agentcmds.NAMES | {"card"}
+    assert parser.parse_args(["teamreview", "--file", "prompt.md", "--json"]).file == Path("prompt.md")
+    assert parser.parse_args(["teamreview", "--json"]).file is None
+
+
+def test_workflow_skill_covers_every_status():
+    statuses = skill_text("kankan-workflow").split("## Statuses\n", 1)[1]
+    actual = {name: int(code) for code, name, action in re.findall(r"^\| (\d+) \| `([^`]+)` \| (.+) \|$",
+                                                                 statuses, re.MULTILINE) if action.strip()}
+    assert actual == {status.value: status.exit_code for status in Status}
+
+
+def test_each_phase_prompt_names_its_skill():
+    expected = {"analysis": "kankan-analysis", "impl": "kankan-implementation",
+                "review": "kankan-review", "integration": "kankan-integration"}
+    for phase, skill in expected.items():
+        assert f"({skill} skill)" in activation.task_prompt(phase)
+
+
+def test_implementation_skill_requires_a_file_bullet_per_change():
+    text = skill_text("kankan-implementation")
+    assert "post the final comment with `kankan note`" in text
+    assert "one Markdown bullet per file created or modified, each a repository-relative path" in text
+
+
+def test_implementation_skill_judges_last_review_when_reopened():
+    text = skill_text("kankan-implementation")
+    assert "If the user moves the card back to `Implementation`, judge that report like any other" in text
+
+
+def test_reviewer_skill_requires_following_the_users_block_answer():
+    text = skill_text("kankan-review")
+    assert "answers_block" in text
+    assert "do not report it again" in text
+    assert "never `block`, `fail` or `ask` again for it" in skill_text("kankan-workflow")
+
+
+def test_reviewer_skill_limits_testing():
+    text = skill_text("kankan-review")
+    assert "Run only the tests `workflow.tests` allows" in text
+    assert "Run the full suite only if a card instruction asks for it" in text
+
+
+def test_teamreview_outcome_format():
+    implementation = skill_text("kankan-implementation")
+    assert "`Review outcome: review_<n>.md by <type>: <total> objections, <invalid> not valid`" in implementation
+    assert "`reviews[].type`" in implementation and "`unknown`" in implementation
+    team = skill_text("kankan-teamreview")
+    assert "`Team review outcome:`" in team
+    assert "`<type>: <total> objections, <invalid> not valid`" in team
+    assert "`<type>: no answer`" in team
+    assert team.index("Team review outcome:") < team.index("findings applied, rejected")
+
+
+def test_workflow_skill_keeps_the_turn_while_processes_run():
+    """Background work F§5 test 12: the rules of F§2 are in the general skill, before Suspension."""
+    text = skill_text("kankan-workflow")
+    section = text.split("## Processes you start\n", 1)[1].split("\n## ", 1)[0]
+    assert text.index("## Processes you start") < text.index("## Suspension")
+    assert "keep your turn" in section and "Never end your turn to wait for it" in section
+    assert "do not rely on your harness to wake you" in section
+    assert "Run commands in the foreground" in section and "repeated bounded waits" in section
+    assert 'echo "exit $?"' in section and "tail --pid=<pid>" in section
+    assert "Between two waits, run `kankan task --json`" in section
+    assert "other than `task`, `note`, `teamreview` and `card add`" in section
+    suspension = text.split("## Suspension\n", 1)[1].split("\n## ", 1)[0]
+    assert "Stop the processes you started instead of waiting for them" in suspension
+    assert "say so with `kankan note` before `kankan yield`" in suspension

@@ -1,4 +1,4 @@
-"""Status codes, the kankan exception and the JSON envelope (spec §16.4)."""
+"""Status codes, the kankan exception and the JSON envelope (skills technical §7)."""
 
 from __future__ import annotations
 

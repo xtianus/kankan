@@ -203,3 +203,56 @@ def test_test_switch_makes_polling_reads_live(reader, monkeypatch, fake_trello):
     live.snapshot(max_age(60))
     live.snapshot(max_age(60))
     assert sum(1 for m, p in fake_trello.requests if p == f"/1/boards/{board['id']}") == 2
+
+
+# ---------------------------------------------------------------- board-reads T§2.4: several units from one read
+def test_store_all_rejects_by_mark_and_skips_older(reader):
+    reader._store("thread:" + CARD, Read(["newer"], time.time() + 5, None))
+    sent_at = time.time()
+    reader.on_write(WriteEffect("card", CARD))
+    rejected = reader._store_all([("card:" + CARD, Read({"id": CARD}, sent_at, None)),
+                                  ("thread:" + CARD, Read(["older"], sent_at, None))])
+    assert rejected == {"card:" + CARD}
+    assert reader._load("card:" + CARD) is None and reader._load("thread:" + CARD).payload == ["newer"]
+
+
+def test_fetch_units_refetches_only_for_asked_units(reader):
+    calls = []
+
+    def fetch():
+        sent_at = time.time()
+        calls.append(sent_at)
+        if len(calls) == 1:
+            reader.on_write(WriteEffect("comment", CARD))  # overtakes the thread unit of this first read
+        return boardreader._Fetched([("card:" + CARD, Read({"id": CARD}, sent_at, None)),
+                                     ("thread:" + CARD, Read([], sent_at, None))])
+    units = reader._read_units(["card:" + CARD], max_age(60), "cards", fetch)
+    assert len(calls) == 1 and "thread:" + CARD not in units and reader._load("thread:" + CARD) is None
+    calls.clear()
+    units = reader._read_units(["thread:" + CARD], LIVE, "cards", fetch)
+    assert len(calls) == 2 and "thread:" + CARD in units
+
+
+def test_memory_data_checked_against_its_mark(reader):
+    sends = []
+
+    def fetch():
+        sent_at = time.time()
+        sends.append(sent_at)
+        if len(sends) == 1:
+            reader.on_write(WriteEffect("comment_edit", CARD))
+        return boardreader._Fetched([], {"thread:" + CARD: Read(["suffix"], sent_at, None)})
+    units = reader._read_units(["thread:" + CARD], LIVE, "cards", fetch)
+    assert len(sends) == 2 and units["thread:" + CARD].payload == ["suffix"]
+    assert reader._load("thread:" + CARD) is None  # never stored
+
+
+def test_capability_file_per_board(reader, tmp_path):
+    assert reader._capable(boardreader.NESTED_COMMENTS)
+    reader._refuse(boardreader.NESTED_COMMENTS)
+    assert not reader._capable(boardreader.NESTED_COMMENTS) and reader._capable(boardreader.BOARD_MEMBERSHIPS)
+    other = BoardReader(tmp_path / "kankan", None, "d" * 24)
+    assert other._capable(boardreader.NESTED_COMMENTS)  # another board's file is not this board's
+    (tmp_path / "kankan" / boardreader.CAPABILITIES).unlink()
+    assert reader._capable(boardreader.NESTED_COMMENTS)  # deleting the file tries the combined reads again
+    assert not BoardReader(None, None, BOARD)._capable(boardreader.NESTED_COMMENTS)
