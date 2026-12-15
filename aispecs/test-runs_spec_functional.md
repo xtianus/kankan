@@ -1,4 +1,4 @@
-# Fewer full test suite runs per card (not implemented) — functional specification
+# Fewer full test suite runs per card — functional specification
 
 ## 1. Purpose
 

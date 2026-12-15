@@ -73,7 +73,7 @@ When the user explicitly asks you, in the live conversation or in a request forw
 ## Tests
 
 
-`workflow.tests` is `full` (the project's whole test suite), `focused` (the tests of what you changed and what depends on it) or `none`. It is `none` when `docs_only` is true: a branch that changes only documentation runs no tests.
+`workflow.tests` tells you which tests to run yourself in your phase. It is `full` (the project's whole test suite), `focused` (tests of the changes and what depends on them) or `none`. The full policy gives reviewers `focused` and gives integrators `none` when `workflow.verify` is true, since `kankan verify` runs the full suite in that case. Documentation-only changes have `workflow.tests` set to `none`.
 
 ## Processes you start
 

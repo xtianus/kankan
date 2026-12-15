@@ -62,6 +62,12 @@ def test_reviewer_skill_requires_following_the_users_block_answer():
     assert "never `block`, `fail` or `ask` again for it" in skill_text("kankan-workflow")
 
 
+def test_reviewer_skill_limits_testing():
+    text = skill_text("kankan-review")
+    assert "Run only the tests `workflow.tests` allows" in text
+    assert "Run the full suite only if a card instruction asks for it" in text
+
+
 def test_teamreview_outcome_format():
     implementation = skill_text("kankan-implementation")
     assert "`Review outcome: review_<n>.md by <type>: <total> objections, <invalid> not valid`" in implementation

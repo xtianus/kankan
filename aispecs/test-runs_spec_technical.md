@@ -1,4 +1,4 @@
-# Fewer full test suite runs per card (not implemented) — technical specification
+# Fewer full test suite runs per card — technical specification
 
 Implements [test-runs F§2–F§4](test-runs_spec_functional.md). Changes [workflow T§10.2](v0.2/workflow_spec_technical.md#102-verification-policy), [workflow T§10.3](v0.2/workflow_spec_technical.md#103-verify), [workflow T§10.4](v0.2/workflow_spec_technical.md#104-integrate), [skills T§4.1](v0.2/workflowskills_spec_technical.md#41-kankan-workflow), [skills T§4.4](v0.2/workflowskills_spec_technical.md#44-kankan-review), [skills T§4.5](v0.2/workflowskills_spec_technical.md#45-kankan-integration) and [skills T§6](v0.2/workflowskills_spec_technical.md#6-the-task).
 

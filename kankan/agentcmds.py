@@ -985,17 +985,19 @@ def make_task(ctx: AgentContext, turn: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------- the task (skills technical §6)
 
 def task(ctx: AgentContext) -> dict[str, Any]:
-    """``kankan task``: the task's fields; records the verification policy returned (``policy_seen``)."""
+    """``kankan task``: the task's fields, with its policy and verification requirement recorded for integration."""
     record_activity(ctx)
     state = ctx.state()
     data = task_data(ctx.project, state, ctx.record, instance=ctx.instance,
                      still_held=lambda: _hold(ctx))
     policy_value = data.pop("_policy")
+    verify_value = data.pop("_verify")
     task_id = ctx.task["id"]
 
     def put(st: InstanceState) -> None:
         if st.task and st.task.get("id") == task_id:
             st.policy_seen = policy_value
+            st.verify_seen = verify_value
     instancestate.update_state(ctx.project.paths, ctx.instance, put)
     return data
 
@@ -1139,7 +1141,7 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
               still_held: Optional[Callable[[], attachments.Hold]] = None) -> dict[str, Any]:
     """The fields of ``kankan task`` (skills technical §6) for the task of ``state`` on the card of ``record``; the
     attachments are downloaded (outside the project lock) while ``still_held`` says the card is the instance's. The
-    key ``_policy`` is the verification policy, for ``policy_seen``."""
+    private keys ``_policy`` and ``_verify`` supply ``policy_seen`` and ``verify_seen``."""
     current = state.task or {}
     cfg = project.cfg
     card, comments_raw = project.board.card_thread(record.card, LIVE)  # one read for both (board-reads T§3)
@@ -1157,9 +1159,10 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
     options = {item: checklists.option(card, item, settings) for item in checklists.WORKFLOW_ITEMS}
     doc_globs = list(settings.get("doc_globs"))
     found_policy = integrate.card_policy(project, card, branch, integration_branch)
+    verify = integrate.verify_required(found_policy, settings.get("test_command"))
     workflow: dict[str, Any] = {
-        "tests": "none" if found_policy == "docs_only" else found_policy,
-        "verify": found_policy == "full" and bool(str(settings.get("test_command") or "").strip()),
+        "tests": integrate.phase_tests(phase, found_policy, verify),
+        "verify": verify,
         "teamreview": phase in ("analysis", "impl") and not is_question and not options.get(
             messages.TEAMREVIEW_SKIP_OPTION.format(phase=messages.PHASE_NAMES[phase]), False),
     }
@@ -1222,6 +1225,7 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
         "comments": comments,
         "instructions": _instructions(phase, kind, branch, integration_branch, project.paths.repo),
         "_policy": found_policy,
+        "_verify": verify,
     }
     if is_question:
         from kankan import qa
