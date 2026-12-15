@@ -1,4 +1,5 @@
-"""The verification policy (workflow technical §10.2): documentation-only changes, then the test skips."""
+"""The verification policy (workflow technical §10.2): merges that change no file, documentation-only changes, then the
+test skips."""
 import pytest
 
 from kankan import checklists, integrate as policy, overlap
@@ -25,11 +26,16 @@ POLICY_TABLE = [
     (["README.md"], [SKIP_ALL, SKIP_FULL], "docs_only"),
     (["README.md", "notes.txt", "docs/guide/a.md", "aispecs/v0.2/x_spec_functional.md", "aiplans/x_plan.md"], [],
      "docs_only"),
-    # an empty diff is not documentation-only (the card changes nothing), so the skips decide
-    ([], [], "full"),
-    ([], [SKIP_ALL], "none"),
-    ([], [SKIP_FULL], "focused"),
-    ([], [SKIP_ALL, SKIP_FULL], "none"),
+    # a known, empty diff (commits that change no file): no tests whatever the skips say
+    ([], [], "no_changes"),
+    ([], [SKIP_ALL], "no_changes"),
+    ([], [SKIP_FULL], "no_changes"),
+    ([], [SKIP_ALL, SKIP_FULL], "no_changes"),
+    # an unknown diff (no branch, no commit yet, a Git failure) is neither empty nor documentation-only: the skips decide
+    (None, [], "full"),
+    (None, [SKIP_ALL], "none"),
+    (None, [SKIP_FULL], "focused"),
+    (None, [SKIP_ALL, SKIP_FULL], "none"),
     # `*` does not cross `/`: a nested document does not match `*.md`
     (["sub/README.md"], [], "full"),
     (["docs/a/b/c.png"], [], "docs_only"),  # `docs/**` crosses folders, whatever the file
@@ -38,14 +44,16 @@ POLICY_TABLE = [
 
 
 @pytest.mark.parametrize("paths, on, expected", POLICY_TABLE,
-                         ids=[f"{'+'.join(row[0]) or 'empty'}-{'+'.join(row[1]) or 'plain'}" for row in POLICY_TABLE])
+                         ids=[f"{'unknown' if row[0] is None else '+'.join(row[0]) or 'empty'}-"
+                              f"{'+'.join(row[1]) or 'plain'}" for row in POLICY_TABLE])
 def test_policy_table(paths, on, expected):
     assert policy.policy(paths, DOC_GLOBS, {name: True for name in on}) == expected
 
 
 def test_policy_without_documentation_globs_is_never_docs_only():
     assert policy.policy(["README.md"], [], {}) == "full"
-    assert policy.policy([], [], {SKIP_ALL: True}) == "none"
+    assert policy.policy(None, [], {SKIP_ALL: True}) == "none"
+    assert policy.policy([], [], {SKIP_ALL: True}) == "no_changes"
 
 
 def test_policy_reads_unticked_options_as_off():

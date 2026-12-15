@@ -1069,8 +1069,10 @@ def verify_run(project, client: TrelloClient, cards: Dict[str, Card], origin: Pa
         if not merge["second"]:
             problems.append(f"{card.name}: missing second parent")
             continue
-        # The scenario keeps both test-skip options off. A docs-only change is the only permitted skip.
-        diff = gitutil.run(repo, ["diff", "--name-only", "-z", f"{merge['merge']}^1...{merge['second']}"])
+        # The scenario keeps both test-skip options off. A docs-only change and a merge that changes no file are the
+        # only permitted skips.
+        diff = gitutil.run(repo, ["diff", "--name-only", "--ignore-submodules=none", "-z",
+                                  f"{merge['merge']}^1...{merge['second']}"])
         paths = diff.stdout.split("\0")[:-1]
         expected_policy = policy(paths, project.settings.get("doc_globs"), {})
         expected = TESTED_VALUES.get(expected_policy, merge["second"])

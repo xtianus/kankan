@@ -12,8 +12,9 @@ You are the implementer. Follow the `kankan-workflow` skill for the protocol; `k
 1. With a plan, `step` tells where you are. At `check_plan`, revise the plan against the current integration branch to check it is still sound, commit the revision and run `kankan done --plan <path> --json`; unless its approval is automatic (`workflow.revised_plan_approval`), the plan then waits for the user. At `approve_revised_plan`, answer the comments and, when the user asked for changes, revise the plan and hand it over again with the same path. At `implement`, implement from the plan. Without a plan, implement from `files`, `desc` and `handoff`.
 2. When the newest entry of `reviews` was not judged yet (`outcome_posted` is false), read the report and judge each numbered point against the code and the specification: fix what is right, and reject with a reason what is wrong or unsound. Then post the outcome (see Outcome comments). When `test_failures` increased, find and fix the cause of the failure.
 3. Keep the plan's `## Affected files` list true whenever the implementation touches other files.
-4. Run team review on your changes unless `workflow.teamreview` is false or the card is a plain merge (see the `kankan-teamreview` skill), and post its outcome.
-5. Commit, run the tests `workflow.tests` allows, post the final comment with `kankan note`: one Markdown bullet per file created or modified, each a repository-relative path. Then run `kankan done --json`: it needs a clean worktree and commits of your own beyond the integration branch.
+4. Commit, then run `kankan task --json` again before team review and tests: the test policy follows the committed diff, so `workflow.tests` read before your commits can be out of date. Give teammates the refreshed `workflow.tests`.
+5. Run team review on your changes unless `workflow.teamreview` is false or the card is a plain merge (see the `kankan-teamreview` skill), and post its outcome.
+6. Commit any further changes, run the tests `workflow.tests` allows, post the final comment with `kankan note`: one Markdown bullet per file created or modified, each a repository-relative path. Then run `kankan done --json`: it needs a clean worktree and commits of your own beyond the integration branch.
 
 ## Outcome comments
 
@@ -21,7 +22,7 @@ Post the outcome of every review you judge, including a review with zero objecti
 
 ## Merge requests (`kind: merge_request`)
 
-Follow the card's description and merge exactly `merge_request.commit` with `git merge --no-ff`. If there is nothing new to merge, use `git commit --allow-empty` to commit `Nothing new to merge from <branch> (<commit>)`. Resolve any conflicts keeping the intent of both sides. A merge without conflicts or additional edits is plain and skips team review. If you resolved conflicts or made additional edits, follow `kankan-teamreview` and post its outcome when `workflow.teamreview` is true. Commit, run the allowed tests and use `kankan note --json` to list any files you created or modified. Finish with `kankan done --skip-review --json` for a plain merge and `kankan done --json` otherwise.
+Follow the card's description and merge exactly `merge_request.commit` with `git merge --no-ff`. If there is nothing new to merge, use `git commit --allow-empty` to commit `Nothing new to merge from <branch> (<commit>)`. Resolve any conflicts keeping the intent of both sides. Then run `kankan task --json` again: a merge that changes no file needs no tests, and the first read predates the merge. A merge without conflicts or additional edits is plain and skips team review. If you resolved conflicts or made additional edits, follow `kankan-teamreview` and post its outcome when `workflow.teamreview` is true. Commit, run the allowed tests and use `kankan note --json` to list any files you created or modified. Finish with `kankan done --skip-review --json` for a plain merge and `kankan done --json` otherwise.
 
 ## Question cards (`kind: question`)
 

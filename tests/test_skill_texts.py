@@ -50,6 +50,16 @@ def test_implementation_skill_requires_a_file_bullet_per_change():
     assert "one Markdown bullet per file created or modified, each a repository-relative path" in text
 
 
+def test_skills_read_the_task_again_for_merges_that_change_no_file():
+    """Workflow T§10.2: the test policy follows the committed diff, so the implementer reads the task after committing
+    (also after a merge request's merge), and the protocol names `no_changes`."""
+    text = skill_text("kankan-implementation")
+    assert "Commit, then run `kankan task --json` again before team review and tests" in text
+    assert "Then run `kankan task --json` again: a merge that changes no file needs no tests" in text
+    workflow = skill_text("kankan-workflow")
+    assert "`no_changes`" in workflow and "merges that change no file" in workflow
+
+
 def test_implementation_skill_judges_last_review_when_reopened():
     text = skill_text("kankan-implementation")
     assert "If the user moves the card back to `Implementation`, judge that report like any other" in text

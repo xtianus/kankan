@@ -129,6 +129,23 @@ def test_task_policy_docs_only_and_skips(project, fake, agents):
         in data["checklist"]
 
 
+@pytest.mark.parametrize("stage", ["impl", "review", "integration"])
+def test_task_policy_no_changes_in_every_phase(project, fake, agents, stage):
+    """Workflow T§10.2: a merge request whose branch has only an empty commit runs no tests in any phase, also with a
+    test command and no test option; before its first commit it keeps the card's options."""
+    tune.write_value(project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE, "test_command", "make test")
+    card = fake.add_card(project.cfg.lists[stage], "Merge branch feature into kankan-agents")
+    agent = agents.activate(card, stage, kind="merge_request")
+    if stage == "impl":
+        data = agent.ok("task")
+        assert data["no_changes"] is False and data["workflow"]["tests"] == "full"
+    gitutil.out(agent.worktree, ["commit", "-q", "--allow-empty", "-m", "Nothing new to merge from feature (0123456)"])
+    data = agent.ok("task")
+    assert data["no_changes"] is True and data["docs_only"] is False
+    assert data["workflow"]["tests"] == "none" and data["workflow"]["verify"] is False
+    assert agent.state().policy_seen == "no_changes"
+
+
 def test_integration_task_without_own_commits_says_to_block(project, fake, agents):
     """Workflow F§6.7: a card that reaches `Integration` with no commit beyond its integration branch (moved there by
     the user) is blocked by the integrator: its task's instructions say so; once the branch has a commit, they are the

@@ -225,6 +225,7 @@ def test_verify_run_reports_missing_merge(run):
     ("*.md", "second", True),
     ("*.txt", "docs-only", True),
     ("*.txt", "skipped-full-suite", False),
+    ("*.txt", "no-changes", False),  # the merge changes a file
 ])
 def test_verify_run_checks_tested_trailer_against_policy(run, doc_globs, trailer, valid):
     project, fake, c, cards, origin, refs = run
@@ -234,6 +235,26 @@ def test_verify_run_checks_tested_trailer_against_policy(run, doc_globs, trailer
     tested = second if trailer == "second" else trailer
     message = f"Merge word\n\nKankan-Card: {cards['word'].short}\nKankan-Tested: {tested}"
     merge = git(repo, "commit-tree", f"{branch}^{{tree}}", "-p", f"{branch}^1", "-p", second, "-m", message)
+    git(repo, "update-ref", f"refs/heads/{branch}", merge)
+    git(repo, "push", "--force", "origin", branch)
+    problems = es.verify_run(project, c, cards, origin, ask_ran=False, hold_ran=False, user_refs=refs)
+    if valid:
+        assert problems == []
+    else:
+        assert any("Kankan-Tested" in problem for problem in problems), problems
+
+
+@pytest.mark.parametrize("trailer,valid", [("no-changes", True), ("second", False), ("skipped-all", False)])
+def test_verify_run_accepts_no_changes_on_a_merge_that_changes_no_file(run, trailer, valid):
+    project, fake, c, cards, origin, refs = run
+    repo, branch = project.paths.repo, project.cfg.integration_branch
+    tree = f"{branch}^{{tree}}"
+    # the card's merge loses its trailer, and a second merge of the card brings only an empty commit
+    plain = git(repo, "commit-tree", tree, "-p", f"{branch}^1", "-p", f"{branch}^2", "-m", "Merge word")
+    empty = git(repo, "commit-tree", tree, "-p", plain, "-m", "Nothing new to merge")
+    tested = empty if trailer == "second" else trailer
+    message = f"Merge word\n\nKankan-Card: {cards['word'].short}\nKankan-Tested: {tested}"
+    merge = git(repo, "commit-tree", tree, "-p", plain, "-p", empty, "-m", message)
     git(repo, "update-ref", f"refs/heads/{branch}", merge)
     git(repo, "push", "--force", "origin", branch)
     problems = es.verify_run(project, c, cards, origin, ask_ran=False, hold_ran=False, user_refs=refs)
