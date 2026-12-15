@@ -395,6 +395,13 @@ def test_limit_overrides_are_anchored_with_the_prefix(tmp_path):
     assert classify(adapter, "Claude usage limit reached\n").state != "limit"
 
 
+def test_a_copied_adapter_keeps_its_anchored_limits():
+    """The launcher classifies with ``dataclasses.replace(adapter, logged_out=[])`` after a login check."""
+    import dataclasses
+    copied = dataclasses.replace(load_adapter(None, "claude"), logged_out=[])
+    assert classify(copied, (SCREENS / "limit__claude_session_limit.txt").read_text(), 30, NOW, timezone.utc).state == "limit"
+
+
 def test_limit_overrides_keep_their_own_flags_and_the_line_start(tmp_path):
     adapter = load_adapter(project(tmp_path, {"claude": {"limit": ["quota exhausted"], "limit_line_prefix": "\\s*"}}),
                            "claude")

@@ -111,8 +111,9 @@ class Adapter:
     # agents T§5.8: what may precede the limit wording on its line (the harness marker and a few words); empty means
     # leading whitespace only
     limit_line_prefix: str = ""
-    # the ``limit`` patterns anchored with ``limit_line_prefix``, in the same order, built by ``load_adapter``
-    limit_lines: List[str] = field(default_factory=list, init=False, repr=False)
+    # the ``limit`` patterns anchored with ``limit_line_prefix``, in the same order, always rebuilt by ``load_adapter``
+    # (an ordinary field so that ``dataclasses.replace`` copies it)
+    limit_lines: List[str] = field(default_factory=list, repr=False)
     # agents T§5.4: a prompt line, submitted message or composer; two below a limit message make it stale
     prompt_line: List[str] = field(default_factory=list)
     # background work (background-work T§2): matched only below the last ``prompt_line`` match of a ready screen
