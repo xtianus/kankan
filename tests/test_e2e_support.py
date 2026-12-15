@@ -815,6 +815,54 @@ def test_purge_interrupt_distinguishes_unsent_and_unconfirmed_moves(
         assert any(line.startswith("permanently removed 1 lists") for line in result.completed)
 
 
+@pytest.mark.parametrize(("method", "suffix", "deleted"), [
+    ("GET", "/cards/closed", False),
+    ("DELETE", "", False),
+    ("DELETE", "", True),
+])
+def test_maintenance_reports_interruption_during_purge_finalization(
+    board, monkeypatch, capsys, method, suffix, deleted
+):
+    from tests.live import cleanup
+
+    fake, source, _ = board
+    list_id = fake.add_list(source["id"], "kt-finalization")["id"]
+    api = client(fake)
+    request = api._request
+    interruption = KeyboardInterrupt()
+    interrupted_destinations = []
+    requests_after_interruption = []
+
+    def interrupt_finalization(verb, path, *args, **kwargs):
+        if interrupted_destinations:
+            requests_after_interruption.append((verb, path))
+        destination = fake.state["lists"].get(list_id, {}).get("idBoard")
+        if destination and destination != source["id"] and (verb, path) == (
+            method, f"/1/boards/{destination}{suffix}"
+        ):
+            interrupted_destinations.append(destination)
+            if deleted:
+                assert request(verb, path, *args, **kwargs).status == 200
+            raise interruption
+        return request(verb, path, *args, **kwargs)
+
+    monkeypatch.setattr(api, "_request", interrupt_finalization)
+    monkeypatch.setattr(cleanup, "live_config", lambda: (source["url"], KEY, TOKEN))
+    monkeypatch.setattr(cleanup, "TrelloClient", lambda *args: api)
+    with pytest.raises(KeyboardInterrupt) as raised:
+        cleanup.main()
+
+    assert raised.value is interruption
+    destination, = interrupted_destinations
+    assert not requests_after_interruption
+    assert (destination not in fake.state["boards"]) == deleted
+    if not deleted:
+        assert fake.state["lists"][list_id]["idBoard"] == destination
+    stderr = capsys.readouterr().err
+    assert f"could not confirm deletion of purge board {destination}" in stderr
+    assert "python -m tests.live.cleanup" in stderr
+
+
 @pytest.fixture
 def live_fixture_pytester(pytester, monkeypatch):
     # Collect a marked test with the real autouse fixture without opting the offline suite into live Trello.

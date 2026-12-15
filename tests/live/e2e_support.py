@@ -605,6 +605,7 @@ def _purge_lists(client: TrelloClient, board: dict[str, Any], list_ids: Sequence
 
     pending: dict[Future[tuple[bool | None, CleanupResult]], str] = {}
     candidates = iter(dict.fromkeys(list_ids))
+    moves_finished = False
     try:
         with ThreadPoolExecutor(max_workers=PURGE_WORKERS) as pool:
             try:
@@ -628,18 +629,21 @@ def _purge_lists(client: TrelloClient, board: dict[str, Any], list_ids: Sequence
                 for future in pending:
                     future.cancel()
                 raise
+        moves_finished = True
+        _finish_purge(client, destination, moved, uncertain, result)
     except BaseException:
-        # Exiting the executor joins admitted moves before inventory verification.
-        for future, list_id in pending.items():
-            try:
-                collect(future, list_id)
-            except BaseException:
-                uncertain.add(list_id)
         deleted = False
-        try:
-            deleted = _finish_purge(client, destination, moved, uncertain, result)
-        except BaseException:
-            pass  # Preserve the exception that interrupted the purge.
+        if not moves_finished:
+            # Exiting the executor joins admitted moves before inventory verification.
+            for future, list_id in pending.items():
+                try:
+                    collect(future, list_id)
+                except BaseException:
+                    uncertain.add(list_id)
+            try:
+                deleted = _finish_purge(client, destination, moved, uncertain, result)
+            except BaseException:
+                pass  # Preserve the exception that interrupted the purge.
         if not deleted:
             try:
                 details = (f"kept purge board {destination}; could not confirm moves for lists: "
@@ -656,7 +660,6 @@ def _purge_lists(client: TrelloClient, board: dict[str, Any], list_ids: Sequence
             except BaseException:
                 pass  # Preserve the exception that interrupted the purge.
         raise
-    _finish_purge(client, destination, moved, uncertain, result)
 
 
 def _finish_purge(client: TrelloClient, destination: str, moved: set[str], uncertain: set[str],
