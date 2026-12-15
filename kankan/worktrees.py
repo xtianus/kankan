@@ -5,7 +5,10 @@ branch, the user branch) and the paths come from the caller."""
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
 
@@ -172,3 +175,158 @@ def reset_detached(worktree: PathLike, commit: str) -> Tuple[str, int]:
     gitutil.run(worktree, ["clean", "-q", "-ffdx"])  # -ff: also nested repositories
     gitutil.run(worktree, ["checkout", "-q", "--detach", commit])
     return gitutil.out(worktree, ["rev-parse", "HEAD"]), reflog_length(worktree)
+
+
+# ---------------------------------------------------------------------- the handover of a reassigned card (limit-reassign T§3)
+
+HANDOFF_TIMEOUT = 120.0  # seconds for one Git command of the handover
+REASSIGN_TRAILER = "Kankan-Reassign"
+RESTORE_TRAILER = "Kankan-Reassign-Restore"
+KANKAN_IDENT = {"GIT_AUTHOR_NAME": "kankan", "GIT_AUTHOR_EMAIL": "kankan@localhost",
+                "GIT_COMMITTER_NAME": "kankan", "GIT_COMMITTER_EMAIL": "kankan@localhost"}
+# Git operations a handover cannot take over: their state files in the worktree's private git directory
+_UNSUPPORTED = (("rebase-merge", "rebase"), ("rebase-apply", "rebase"), ("CHERRY_PICK_HEAD", "cherry-pick"),
+                ("REVERT_HEAD", "revert"), ("BISECT_LOG", "bisect"), ("sequencer", "sequencer"))
+
+
+def git_dir(worktree: PathLike) -> Path:
+    """The worktree's private git directory."""
+    return Path(gitutil.out(worktree, ["rev-parse", "--absolute-git-dir"], timeout=HANDOFF_TIMEOUT))
+
+
+def _common_dir(worktree: PathLike) -> Path:
+    return Path(gitutil.out(worktree, ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            timeout=HANDOFF_TIMEOUT))
+
+
+def handoff_obstacle(repo: PathLike, worktree: Path, branch: Optional[str], tip: Optional[str]) -> Optional[str]:
+    """Why kankan cannot hand over ``worktree`` now, or None: it must be a registered linked worktree with ``branch``
+    checked out at ``tip`` (detached when ``branch`` is None), without a Git operation other than a merge in progress
+    and without a Git lock file (an index, ``HEAD`` or branch lock: another writer is at work)."""
+    if not registered_linked(repo, worktree):
+        return f"{worktree} is not a registered worktree"
+    if branch is not None and current_branch(worktree) != branch:
+        return f"{worktree} does not have {branch} checked out"
+    if branch is None and not detached(worktree):
+        return f"{worktree} is not detached"
+    if tip is not None and gitutil.rev(worktree, "HEAD") != tip:
+        return f"{worktree} is not at {tip[:12]}"
+    private = git_dir(worktree)
+    for name, what in _UNSUPPORTED:
+        if (private / name).exists():
+            return f"a {what} is in progress in {worktree}"
+    locks = [private / "index.lock", private / "HEAD.lock"]
+    if branch is not None:
+        locks.append(_common_dir(worktree) / "refs" / "heads" / f"{branch}.lock")
+    for lock in locks:
+        if lock.exists():
+            return f"{lock} exists: another Git command is writing"
+    return None
+
+
+def _commit(worktree: PathLike, tree: str, parents: List[str], message: str) -> str:
+    """A commit made by kankan: ``commit-tree`` runs no hook, and signing is off."""
+    env = {**os.environ, **KANKAN_IDENT}
+    args = ["commit-tree", "--no-gpg-sign", tree]
+    for parent in parents:
+        args += ["-p", parent]
+    return gitutil.out(worktree, [*args, "-F", "-"], input=message, env=env, timeout=HANDOFF_TIMEOUT)
+
+
+def _trailers(worktree: PathLike, commit: str) -> dict[str, str]:
+    body = gitutil.out(worktree, ["log", "-1", "--format=%B", commit], timeout=HANDOFF_TIMEOUT)
+    found: dict[str, str] = {}
+    for line in body.splitlines():
+        key, sep, value = line.partition(": ")
+        if sep and key in (REASSIGN_TRAILER, RESTORE_TRAILER):
+            found[key] = value.strip()
+    return found
+
+
+def _parents(worktree: PathLike, commit: str) -> List[str]:
+    return gitutil.out(worktree, ["rev-list", "--parents", "-n1", commit], timeout=HANDOFF_TIMEOUT).split()[1:]
+
+
+def _cas_branch(worktree: PathLike, branch: str, new: str, old: str) -> None:
+    gitutil.run(worktree, ["update-ref", "-m", "kankan: reassign", f"refs/heads/{branch}", new, old],
+                timeout=HANDOFF_TIMEOUT)
+
+
+def applied_wip(worktree: PathLike, branch: str, tip: str, op_id: str) -> Optional[str]:
+    """The WIP commit of operation ``op_id`` when the branch already points at it (a save whose journal write did not
+    happen): first parent ``tip`` and the operation's trailer, no restoration marker."""
+    head = gitutil.rev(worktree, f"refs/heads/{branch}")
+    if head is None or head == tip:
+        return None
+    parents = _parents(worktree, head)
+    trailers = _trailers(worktree, head)
+    if parents and parents[0] == tip and trailers.get(REASSIGN_TRAILER) == op_id and RESTORE_TRAILER not in trailers:
+        return head
+    return None
+
+
+def save_wip(worktree: Path, branch: str, tip: str, subject: str, op_id: str) -> Optional[str]:
+    """Commit everything uncommitted on ``branch`` (at ``tip``) as one WIP commit by kankan, the way ``git stash`` keeps
+    it: the tree of the worktree with its staged, unstaged and untracked non-ignored files, first parent ``tip``, and
+    a second parent holding the staged tree when it differs from both ``tip`` and the worktree. The branch moves by
+    compare-and-swap from ``tip``, then the index follows it, so the worktree is clean and unchanged on disk. None when
+    there is nothing to save. A branch already at this operation's WIP returns it (a replay)."""
+    again = applied_wip(worktree, branch, tip, op_id)
+    if again is not None:
+        gitutil.run(worktree, ["reset", "-q"], timeout=HANDOFF_TIMEOUT)
+        return again
+    with tempfile.TemporaryDirectory(prefix="kankan-reassign-") as scratch:
+        index = Path(scratch) / "index"
+        real = git_dir(worktree) / "index"
+        if real.exists():
+            shutil.copyfile(real, index)
+        env = {**os.environ, "GIT_INDEX_FILE": str(index)}
+        gitutil.run(worktree, ["add", "-A", "--", ":/"], env=env, timeout=HANDOFF_TIMEOUT)
+        combined = gitutil.out(worktree, ["write-tree"], env=env, timeout=HANDOFF_TIMEOUT)
+    staged = gitutil.out(worktree, ["write-tree"], timeout=HANDOFF_TIMEOUT)
+    original = gitutil.out(worktree, ["rev-parse", f"{tip}^{{tree}}"], timeout=HANDOFF_TIMEOUT)
+    if combined == original and staged == original:
+        return None
+    parents = [tip]
+    if staged not in (original, combined):
+        parents.append(_commit(worktree, staged, [tip], f"index on {subject}\n\n{REASSIGN_TRAILER}: {op_id}-index\n"))
+    wip = _commit(worktree, combined, parents, f"{subject}\n\n{REASSIGN_TRAILER}: {op_id}\n")
+    _cas_branch(worktree, branch, wip, tip)
+    gitutil.run(worktree, ["reset", "-q"], timeout=HANDOFF_TIMEOUT)
+    return wip
+
+
+def restore_before_wip(worktree: Path, branch: str, tip: str, wip: str, subject: str, op_id: str) -> str:
+    """After a WIP commit in Review or Integration: a follow-up commit with the tree of ``tip`` (the branch before the
+    WIP) and the WIP as its parent, by compare-and-swap from ``wip``; the index and worktree follow it, so the scratch
+    files leave the worktree and stay in the WIP's history. A branch already at this operation's restoration returns
+    it."""
+    head = gitutil.rev(worktree, f"refs/heads/{branch}")
+    if head is not None and head != wip and _parents(worktree, head)[:1] == [wip] \
+            and _trailers(worktree, head).get(RESTORE_TRAILER) == wip:
+        restored = head
+    else:
+        tree = gitutil.out(worktree, ["rev-parse", f"{tip}^{{tree}}"], timeout=HANDOFF_TIMEOUT)
+        restored = _commit(worktree, tree, [wip],
+                           f"{subject}\n\n{REASSIGN_TRAILER}: {op_id}\n{RESTORE_TRAILER}: {wip}\n")
+        _cas_branch(worktree, branch, restored, wip)
+    gitutil.run(worktree, ["reset", "-q", "--hard"], timeout=HANDOFF_TIMEOUT)
+    return restored
+
+
+def discard_merge(worktree: Path, tip: str) -> None:
+    """Abandon an unfinished merge: reset to the pre-merge ``tip`` and remove untracked non-ignored leftovers (ignored
+    files and nested repositories stay). The merge metadata must be gone afterwards."""
+    gitutil.run(worktree, ["reset", "-q", "--hard", tip], timeout=HANDOFF_TIMEOUT)
+    gitutil.run(worktree, ["clean", "-q", "-fd"], timeout=HANDOFF_TIMEOUT)
+    if merge_in_progress(worktree):
+        raise KankanError(Status.NEEDS_RECONCILIATION, f"the merge in {worktree} could not be discarded")
+
+
+def clean_detached(worktree: Path) -> None:
+    """The changes left in a detached worktree after its card was handed over: tracked changes reset and untracked
+    non-ignored files removed (ignored files and nested repositories stay)."""
+    if not detached(worktree):
+        raise KankanError(Status.NEEDS_RECONCILIATION, f"{worktree} is not detached")
+    gitutil.run(worktree, ["reset", "-q", "--hard"], timeout=HANDOFF_TIMEOUT)
+    gitutil.run(worktree, ["clean", "-q", "-fd"], timeout=HANDOFF_TIMEOUT)

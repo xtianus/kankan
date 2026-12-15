@@ -185,6 +185,10 @@ The question-card tests use the same fake Trello and fake harness as the other p
 
 Fault points such as `qa_after_chunk`, `qa_before_covered` and `qa_after_covered` let the tests interrupt comment posting or its record transaction. The next cycle completes the operation using its stored identifiers. The fake Trello server can also delay or fail individual operations for retry tests. Run tests that start processes in the private tmux fixture so their sessions and global environment stay isolated.
 
+### 6.1 Usage-limit reassignment tests
+
+[`tests/test_limit_reassign.py`](../tests/test_limit_reassign.py) drives in-process launchers with the fake tmux and real Git worktrees through a usage-limit stall, a tick of `Reassign to another agent` and the dispatcher's cleanup. The operation lives in the card record (`limit_reassign`) and is replayed from it: the fault points `limit_reassign_after_accept`, `limit_reassign_after_wip`, `limit_reassign_before_detached_journal`, `limit_reassign_after_release` and `limit_reassign_before_comment` interrupt it, and a new launcher's `limit_reassign.recover` (or the dispatcher's `limit_reassign` step for the board cleanup) completes it with one WIP commit and one comment. The Git operations (`worktrees.save_wip`, `restore_before_wip`, `discard_merge`, `handoff_obstacle`) and the stop barrier (`procutil.freeze_tree`) have their own tests in `test_worktrees.py` and `test_procutil.py`. A card whose operation is accepted or released waits with the reason `reassigning`, and `kankan diag` reports an operation left pending.
+
 ## 7. Type annotations
 
 Conventions for annotating kankan's Python code. They prevail over any skill or general guide about Python typing.

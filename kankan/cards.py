@@ -75,6 +75,10 @@ class Record:
     block: dict[str, Any] | None = None
     pos: float | None = None
     normalization_stay: int | None = None  # workflow T§6: the Normalization stay that normalized the card
+    # limit-reassign T§1: the reassignment offer of a holder stalled by a usage limit, and its handover journal
+    limit_reassign: dict[str, Any] | None = None
+    # limit-reassign T§5: a question reassigned with every input answered waits for a member input newer than ``at``
+    qa_reassigned: dict[str, Any] | None = None
     created: str = field(default_factory=_now)
     updated: str = field(default_factory=_now)
     schema: int = SCHEMA
@@ -100,6 +104,13 @@ class Record:
         """A copy with ``changes`` applied (a name that is not a field is a ``TypeError``), no ``nonce`` (the new blob
         gets its own) and ``updated`` now."""
         return replace(deepcopy(self), **{"nonce": None, "updated": _now(), **changes})
+
+
+def reassigning(record: Optional[Record]) -> bool:
+    """A reassignment of a usage-limited holder accepted or released and not yet cleaned up (limit-reassign T§1, T§5):
+    the card is out of assignments, stage changes and convergence until its gate clears."""
+    data = record.limit_reassign if record is not None else None
+    return isinstance(data, dict) and data.get("state") in ("accepted", "released")
 
 
 def new_transition_id() -> str:
@@ -500,6 +511,8 @@ def converge(project: Project, actor: Actor, records: Mapping[str, RefValue | Ka
 def _converges(actor: Actor, record: Record, liveness: Liveness) -> bool:
     """Who converges (workflow T§19.2): the holder's launcher its held record; the dispatcher the others, so it never
     races an agent command finishing its own transition."""
+    if reassigning(record):
+        return False  # limit-reassign T§5: the handover's own pass converges it first
     if isinstance(actor, InstanceActor):
         return record.holder == actor.name
     return record.holder is None or liveness(record.holder) != "alive"

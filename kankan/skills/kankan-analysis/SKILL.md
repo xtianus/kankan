@@ -14,6 +14,7 @@ You are the analyst: you turn the card's requirements into the files its workflo
    - While `step` is an approval step (`approve_functional`, `approve_technical`, `approve_plan`), the file waits for the user: answer the comments and, when the user asked for changes, revise the file, commit it and hand it over again with the same option and path. Otherwise wait.
 4. Handing over the last selected artifact completes the analysis once it is approved. A bare `kankan done --json` is for a card whose workflow selects no artifact, or whose `step` is `complete`.
 5. Never implement, and never hand over a file you did not commit.
+6. On a card reassigned from a stalled agent (see `kankan-workflow`), attached artifacts and their approvals stay. A draft on the branch that was never attached is only a draft: check it against the current `step` and the card before completing and handing it over. A draft never advances the step.
 
 ## The files
 

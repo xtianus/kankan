@@ -1,0 +1,472 @@
+"""Reassigning a card whose holder is stalled by a usage limit (limit-reassign F§5), in-process with a fake tmux, the
+fake board, real Git worktrees and virtual time."""
+import subprocess
+
+import pytest
+
+from kankan import boardsettings, checklists, dispatcher, faults, gitutil, instancestate, limit_reassign, worktrees
+from kankan.cards import Record
+from kankan.config import save_config
+from kankan.errors import KankanError
+from kankan.refstore import card_ref
+from tests.helpers import bind_project
+from tests.launcher_fakes import make_launcher, release, run_steps
+
+CLAUDE = "claude-opus55-medium"
+CODEX = "codex-gpt61sol-high"
+ITEM = limit_reassign.ITEM
+RESUMED = "  ⎿  You've hit your session limit · resets 11pm\n❯ go on\n✶ Working… (3s · esc to interrupt)"
+
+
+@pytest.fixture
+def project(git_repo, fake_trello, monkeypatch, virtual_time):
+    project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False, ready_settle_seconds=2,
+                           wait_poll_seconds=5, poll_seconds=5, idle_ready_minutes=1, harness_ready_seconds=3)
+    project.cfg.agents = {"phases": {phase: [{"type": CLAUDE, "max": 3}, {"type": CODEX, "max": 3}]
+                                     for phase in ("analysis", "impl", "review", "integration")}}
+    save_config(project.paths, project.cfg)
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    return project
+
+
+@pytest.fixture
+def fake(fake_trello):
+    return fake_trello
+
+
+@pytest.fixture
+def launchers(project):
+    made = []
+
+    def make(name="impl-claude-1", **kwargs):
+        launcher = make_launcher(project, name, **kwargs)
+        made.append(launcher)
+        return launcher
+    yield make
+    for launcher in made:
+        release(project, launcher)
+
+
+def held(project, fake, launcher, stage="impl", title="Task", kind="task"):
+    """A card ``launcher`` holds and works on (its card branch checked out by the activation)."""
+    card = fake.add_card(project.cfg.lists[stage], title)
+    record = Record(card=card["id"], short=card["shortLink"], stage=stage, kind=kind, holder=launcher.instance,
+                    holder_type=CLAUDE, assignment=card["id"][-16:].rjust(16, "0"), held="assigned")
+    project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
+    launcher.tmux.on_paste = lambda text: launcher.tmux.show("working") \
+        if text.startswith("Run the current kankan task") else None
+    launcher.fresh_agent = True
+    run_steps(launcher, 4)
+    assert launcher.state == "working"
+    return card
+
+
+def record_of(project, card_id):
+    value = project.refs.read(card_ref(card_id))
+    return None if value is None else Record.from_blob(value.meta)
+
+
+def label_names(fake, card_id):
+    return [fake.state["labels"][l]["name"] for l in fake.state["cards"][card_id]["idLabels"]
+            if l in fake.state["labels"]]
+
+
+def offer_items(fake, card_id):
+    return [item for checklist in fake.state["checklists"].values() if checklist["idCard"] == card_id
+            for item in checklist["checkItems"] if item["name"] == ITEM]
+
+
+def stall(launcher, steps=8):
+    launcher.tmux.show("limit")
+    run_steps(launcher, steps)
+    assert launcher.state == "limited"
+
+
+def tick(fake, card_id):
+    [item] = offer_items(fake, card_id)
+    fake.user_tick_check_item(card_id, item["id"])
+    return item
+
+
+def worktree(project, launcher):
+    return project.paths.worktree_root / launcher.instance
+
+
+def git(path, *args):
+    return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_offer_follows_the_stall_and_is_withdrawn_on_resume(project, fake, launchers):
+    """F§5 test 1: a usage-limit stall with a held card adds the label and one unticked item; a later estimate keeps
+    the same item; resuming removes the label and the unticked item. A login stall offers nothing."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    stall(launcher)
+    [item] = offer_items(fake, card["id"])
+    assert item["state"] == "incomplete"
+    assert [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")]
+    data = record_of(project, card["id"]).limit_reassign
+    assert data["state"] == "offered" and data["item"] == item["id"]
+    launcher.tmux.show("  ⎿  You've hit your session limit · resets 10pm")  # a new estimate, the same episode
+    run_steps(launcher, 8)
+    assert [i["id"] for i in offer_items(fake, card["id"])] == [item["id"]]
+    launcher.tmux.show(RESUMED)
+    run_steps(launcher, 2)
+    assert launcher.state == "working"
+    assert offer_items(fake, card["id"]) == []
+    assert not [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")]
+    assert record_of(project, card["id"]).limit_reassign is None
+    assert instancestate.load_state(project.paths, launcher.instance).limit_episode is None
+
+
+def test_tick_saves_work_releases_and_redispatches(project, fake, launchers):
+    """F§5 test 2: tracked edits and an untracked file are saved in one kankan WIP commit; the old worktree is clean and
+    detached; the card stays where it is, loses its holder, prefix and implementer type; one comment names the
+    commit; the old agent's session is fenced; the instance stays stalled without a card. On resumption the old
+    conversation is retired and the instance becomes idle."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    path = worktree(project, launcher)
+    branch = record_of(project, card["id"]).branch
+    tip = git(path, "rev-parse", "HEAD")
+    (path / "README.md").write_text("changed\n")
+    (path / "notes.txt").write_text("draft\n")
+    old_session = launcher.held_lease.session
+    position = fake.state["cards"][card["id"]]["pos"]
+    stall(launcher)
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    wip = git(project.paths.repo, "rev-parse", f"refs/heads/{branch}")
+    assert wip != tip
+    assert git(project.paths.repo, "log", "-1", "--format=%an <%ae>|%s|%P", wip) == \
+        f"kankan <kankan@localhost>|WIP: reassign {card['shortLink']}|{tip}"
+    assert set(git(project.paths.repo, "show", "--name-only", "--format=", wip).split()) == {"README.md", "notes.txt"}
+    assert worktrees.detached(path) and worktrees.dirty_files(path) == []
+    record = record_of(project, card["id"])
+    assert record.holder is None and record.session is None and record.implementer_type is None
+    assert record.limit_reassign is None  # the board cleanup ran and cleared the gate
+    assert fake.state["cards"][card["id"]]["idList"] == project.cfg.lists["impl"]
+    assert fake.state["cards"][card["id"]]["pos"] == position
+    assert fake.state["cards"][card["id"]]["name"] == "Task"
+    assert offer_items(fake, card["id"]) == []
+    assert not [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")]
+    comments = [c for c in fake.card_comments(card["id"]) if "given back for another agent" in c]
+    assert len(comments) == 1 and wip in comments[0]
+    assert launcher.task is None and launcher.state == "limited"
+    assert launcher.held_lease.session != old_session
+    assert instancestate.load_state(project.paths, launcher.instance).state == "stalled"
+    with pytest.raises(KankanError):
+        from kankan import instances
+        instances.verify_owner(project, launcher.instance, old_session)
+    # the dispatcher may give the card to another type: the holder's harness is limited
+    eligible = dispatcher.context(project, project.board.snapshot(limit_reassign.LIVE))
+    assert dispatcher.workflow.eligibility(project.board.card(card["id"], limit_reassign.LIVE), record, "impl",
+                                           eligible.snapshot, eligible) == "eligible"
+    # resumption: the old conversation is retired and the instance becomes idle with a clean worktree
+    (path / "late.txt").write_text("written by the old conversation\n")
+    launcher.tmux.show(RESUMED)
+    run_steps(launcher, 2)
+    assert launcher.state == "idle"
+    assert worktrees.dirty_files(path) == [] and worktrees.detached(path)
+    assert instancestate.load_state(project.paths, launcher.instance).limit_episode is None
+
+
+def set_record(project, card_id, **changes):
+    value = project.refs.read(card_ref(card_id))
+    record = Record.from_blob(value.meta).evolve(**changes)
+    assert project.refs.transaction([limit_reassign.Update(card_ref(card_id), project.refs.write_blob(record.to_dict()),
+                                                           value.oid)])
+
+
+def only_use(project, card_id, name):
+    target = project.trello.create_checklist(card_id, checklists.WORKFLOW)
+    return project.trello.create_check_item(target.id, name, True, card_id=card_id)
+
+
+def comments_with(fake, card_id, text):
+    return [c for c in fake.card_comments(card_id) if text in c]
+
+
+def test_no_other_permitted_type_unticks_and_explains(project, fake, launchers):
+    """F§5 test 4: only the holder's type is permitted: the item is unticked with one explanation and the holder stays.
+    Permitting another type and ticking again reassigns, removing the implementer label in Implementation."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    restriction = only_use(project, card["id"], f"only use {CLAUDE} for implementation")
+    stall(launcher)
+    item = tick(fake, card["id"])
+    run_steps(launcher, 12)
+    [current] = offer_items(fake, card["id"])
+    assert current["state"] == "incomplete"
+    assert len(comments_with(fake, card["id"], "reassigning it needs an agent type other than")) == 1
+    assert record_of(project, card["id"]).holder == launcher.instance
+    project.trello.set_check_item(card["id"], restriction.id, False)
+    assert CLAUDE in label_names(fake, card["id"])  # the implementer label of the activation
+    fake.user_tick_check_item(card["id"], item["id"])
+    run_steps(launcher, 8)
+    record = record_of(project, card["id"])
+    assert record.holder is None and record.limit_reassign is None
+    assert CLAUDE not in label_names(fake, card["id"])
+    assert len(comments_with(fake, card["id"], "reassigning it needs an agent type other than")) == 1
+
+
+def test_conflicting_restrictions_permit_no_type(project, fake, launchers):
+    """F§5 test 4: restrictions that permit no type at all keep the holder, like a single permitted type."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    only_use(project, card["id"], f"only use {CLAUDE} for implementation")
+    only_use(project, card["id"], f"only use {CODEX} for implementation")
+    stall(launcher)
+    tick(fake, card["id"])
+    run_steps(launcher, 12)
+    assert record_of(project, card["id"]).holder == launcher.instance
+    assert [i["state"] for i in offer_items(fake, card["id"])] == ["incomplete"]
+
+
+def test_stale_ticks_never_force_a_release(project, fake, launchers):
+    """F§5 test 5: a tick read after the agent resumed is removed with the offer and the agent keeps its card; `HOLD`
+    retires the offer, and removing it during the same stall offers a fresh unticked item."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    stall(launcher)
+    tick(fake, card["id"])
+    launcher.tmux.show(RESUMED)
+    run_steps(launcher, 6)
+    assert launcher.state == "working" and record_of(project, card["id"]).holder == launcher.instance
+    assert offer_items(fake, card["id"]) == []
+    stall(launcher)
+    tick(fake, card["id"])
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    run_steps(launcher, 8)
+    assert offer_items(fake, card["id"]) == [] and record_of(project, card["id"]).holder == launcher.instance
+    fake.user_label(card["id"], project.cfg.labels["hold"], add=False)
+    run_steps(launcher, 8)
+    assert [i["state"] for i in offer_items(fake, card["id"])] == ["incomplete"]
+
+
+def test_deleted_offer_declines_for_the_episode(project, fake, launchers):
+    """limit-reassign T§1: an offered item the user deletes is a decline for the rest of the episode."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    stall(launcher)
+    [item] = offer_items(fake, card["id"])
+    checklist = next(c for c in fake.state["checklists"].values() if item in c["checkItems"])
+    project.trello.delete_check_item(checklist["id"], item["id"], card_id=card["id"])
+    run_steps(launcher, 12)
+    assert offer_items(fake, card["id"]) == [] and record_of(project, card["id"]).limit_reassign is None
+
+
+def merge_in_progress(path):
+    """A merge without commit of a side commit adding ``side.txt``."""
+    env = {"GIT_INDEX_FILE": str(path / ".." / "side-index")}
+    import os
+    env = {**os.environ, **env}
+    subprocess.run(["git", "-C", str(path), "read-tree", "HEAD"], env=env, check=True)
+    blob = subprocess.run(["git", "-C", str(path), "hash-object", "-w", "--stdin"], input="side\n", text=True,
+                          capture_output=True, check=True).stdout.strip()
+    subprocess.run(["git", "-C", str(path), "update-index", "--add", "--cacheinfo", f"100644,{blob},side.txt"],
+                   env=env, check=True)
+    tree = subprocess.run(["git", "-C", str(path), "write-tree"], env=env, capture_output=True, text=True,
+                          check=True).stdout.strip()
+    side = git(path, "commit-tree", tree, "-p", "HEAD", "-m", "side")
+    subprocess.run(["git", "-C", str(path), "merge", "--no-ff", "--no-commit", side], capture_output=True, check=True)
+    assert worktrees.merge_in_progress(path)
+
+
+def test_unfinished_merge_is_discarded_and_clean_worktree_needs_no_commit(project, fake, launchers):
+    """F§5 test 3: an unfinished merge and its worktree changes are discarded, earlier commits survive and the
+    comment reports the discard; a clean worktree is released without an empty WIP commit."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    path = worktree(project, launcher)
+    (path / "kept.txt").write_text("kept\n")
+    git(path, "add", "kept.txt")
+    git(path, "commit", "-q", "-m", "earlier work")
+    tip = git(path, "rev-parse", "HEAD")
+    merge_in_progress(path)
+    stall(launcher)
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    branch = record_of(project, card["id"]).branch
+    assert git(project.paths.repo, "rev-parse", f"refs/heads/{branch}") == tip
+    assert not worktrees.merge_in_progress(path) and worktrees.dirty_files(path) == [] and worktrees.detached(path)
+    assert len(comments_with(fake, card["id"], "unfinished merge was discarded")) == 1
+    other = launchers("impl-claude-2")
+    clean = held(project, fake, other, title="Clean")
+    clean_tip = git(worktree(project, other), "rev-parse", "HEAD")
+    stall(other)
+    tick(fake, clean["id"])
+    run_steps(other, 8)
+    clean_branch = record_of(project, clean["id"]).branch
+    assert git(project.paths.repo, "rev-parse", f"refs/heads/{clean_branch}") == clean_tip
+    assert len(comments_with(fake, clean["id"], "had no uncommitted work")) == 1
+
+
+@pytest.mark.parametrize("stage", ["review", "integration"])
+def test_review_and_integration_keep_the_change_unchanged(project, fake, launchers, stage):
+    """F§5 test 3: scratch edits in Review or Integration stay in a WIP commit, and a follow-up commit restores the
+    branch contents from before it. In Integration two configured types suffice without restrictions."""
+    launcher = launchers(f"{stage}-claude-1")
+    card = held(project, fake, launcher, stage=stage)
+    path = worktree(project, launcher)
+    tip = git(path, "rev-parse", "HEAD")
+    (path / "scratch.md").write_text("draft findings\n")
+    stall(launcher)
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    branch = record_of(project, card["id"]).branch
+    restored = git(project.paths.repo, "rev-parse", f"refs/heads/{branch}")
+    wip = git(project.paths.repo, "rev-parse", f"{restored}^")
+    assert git(project.paths.repo, "rev-parse", f"{wip}^") == tip
+    assert git(project.paths.repo, "rev-parse", f"{restored}^{{tree}}") == git(project.paths.repo, "rev-parse",
+                                                                                f"{tip}^{{tree}}")
+    assert "scratch.md" in git(project.paths.repo, "show", "--name-only", "--format=", wip)
+    [comment] = comments_with(fake, card["id"], "restores the branch contents")
+    assert wip in comment and restored in comment
+    assert not (path / "scratch.md").exists()
+
+
+def test_already_merged_card_is_never_reassigned(project, fake, launchers):
+    """F§2: a card already merged into its integration branch retires the offer; the normal closeout applies."""
+    launcher = launchers("integration-claude-1")
+    card = held(project, fake, launcher, stage="integration")
+    stall(launcher)
+    set_record(project, card["id"], merge="0" * 40)
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    assert record_of(project, card["id"]).holder == launcher.instance
+    assert offer_items(fake, card["id"]) == []
+
+
+def test_revised_plan_wait_survives_the_reassignment(project, fake, launchers):
+    """F§4: a revised plan awaiting approval keeps its request; the released card waits without an agent."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    plan = {"revised": True, "approval_requested_at": "2026-12-15T10:00:00.000Z", "path": "aiplans/x.md"}
+    set_record(project, card["id"], plan=plan)
+    stall(launcher)
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    record = record_of(project, card["id"])
+    assert record.holder is None and record.plan == plan
+    ctx = dispatcher.context(project, project.board.snapshot(limit_reassign.LIVE))
+    live = project.board.card(card["id"], limit_reassign.LIVE)
+    assert dispatcher.workflow.eligibility(live, record, "impl", ctx.snapshot, ctx) == "awaiting approval"
+
+
+@pytest.mark.parametrize("point", ["limit_reassign_after_accept", "limit_reassign_after_wip",
+                                   "limit_reassign_before_detached_journal", "limit_reassign_after_release"])
+def test_interrupted_handover_completes_after_a_restart(project, fake, launchers, monkeypatch, point):
+    """F§5 test 7: a crash during the handover is completed by the restarted launcher before anything else: the saved
+    work survives, with one WIP commit and one comment, and the card is dispatched only once its gate is clear."""
+    from kankan import instances
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    path = worktree(project, launcher)
+    tip = git(path, "rev-parse", "HEAD")
+    (path / "README.md").write_text("changed\n")
+    stall(launcher)
+    tick(fake, card["id"])
+    monkeypatch.setenv("KANKAN_FAULT", point)
+    with pytest.raises(faults.SimulatedCrash):
+        run_steps(launcher, 8)
+    monkeypatch.delenv("KANKAN_FAULT")
+    record = record_of(project, card["id"])
+    if point != "limit_reassign_after_release":
+        assert record.limit_reassign["state"] == "accepted"
+        ctx = dispatcher.context(project, project.board.snapshot(limit_reassign.LIVE))
+        live = project.board.card(card["id"], limit_reassign.LIVE)
+        assert dispatcher.workflow.eligibility(live, record, "impl", ctx.snapshot, ctx) in ("held", "reassigning")
+    instances.release(project, launcher.lease)
+    launcher.lease = None
+    again = make_launcher(project, launcher.instance)
+    try:
+        limit_reassign.recover(again)
+        dispatcher.cycle(project, start=lambda project, name: True)
+    finally:
+        release(project, again)
+    record = record_of(project, card["id"])
+    assert record.limit_reassign is None and record.holder != launcher.instance  # released, then dispatched afresh
+    branch = record.branch
+    wip = git(project.paths.repo, "rev-parse", f"refs/heads/{branch}")
+    assert git(project.paths.repo, "rev-parse", f"{wip}^") == tip
+    assert git(project.paths.repo, "rev-list", "--count", f"{tip}..{wip}") == "1"
+    assert len(comments_with(fake, card["id"], "given back for another agent")) == 1
+    assert worktrees.detached(path) and worktrees.dirty_files(path) == []
+
+
+def test_board_cleanup_interrupted_is_retried_by_the_dispatcher(project, fake, launchers, monkeypatch):
+    """F§5 test 7: a crash before the comment leaves the gate set (no dispatch); the dispatcher's pass posts one
+    comment and clears it."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    stall(launcher)
+    tick(fake, card["id"])
+    monkeypatch.setenv("KANKAN_FAULT", "limit_reassign_before_comment")
+    with pytest.raises(faults.SimulatedCrash):
+        run_steps(launcher, 8)
+    monkeypatch.delenv("KANKAN_FAULT")
+    record = record_of(project, card["id"])
+    assert record.limit_reassign["state"] == "released"
+    ctx = dispatcher.context(project, project.board.snapshot(limit_reassign.LIVE))
+    live = project.board.card(card["id"], limit_reassign.LIVE)
+    assert dispatcher.workflow.eligibility(live, record, "impl", ctx.snapshot, ctx) == "reassigning"
+    report = dispatcher.cycle(project, start=lambda project, name: True)
+    assert "limit_reassign" not in report.errors
+    assert record_of(project, card["id"]).limit_reassign is None
+    dispatcher.cycle(project, start=lambda project, name: True)
+    assert len(comments_with(fake, card["id"], "given back for another agent")) == 1
+
+
+def test_accepted_operation_fences_old_commands_and_admin_release(project, fake, launchers):
+    """limit-reassign T§4, T§5: an accepted operation refuses the old agent's binding and `release --force`."""
+    from kankan import admin, agentcmds
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    record = record_of(project, card["id"])
+    task = launcher.task
+    assert agentcmds._bound(record, launcher.instance, launcher.held_lease.session, task)
+    set_record(project, card["id"], limit_reassign={"op": "0" * 16, "state": "accepted"})
+    record = record_of(project, card["id"])
+    assert not agentcmds._bound(record, launcher.instance, launcher.held_lease.session, task)
+    with pytest.raises(KankanError) as err:
+        admin.release_force(project, card["shortLink"], True)
+    assert "reassignment" in err.value.message
+
+
+def test_answered_question_waits_for_new_input_after_reassignment(project, fake, launchers, monkeypatch):
+    """F§4, F§5 test 6: a question whose answer covers every input is released without a checkout change on a branch
+    (no WIP, no card branch); its conversation goes and it waits unheld until a member comments again."""
+    from tests.test_question_cards import answered_and_waiting, held_question
+    launcher = launchers()
+    card, agent = held_question(project, fake, launcher, monkeypatch)
+    conversation = launcher.task["conversation"]
+    answered_and_waiting(launcher, agent)
+    stall(launcher)
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    record = record_of(project, card["id"])
+    assert record.holder is None and record.branch is None and record.conversation is None
+    assert record.qa_reassigned is not None and record.limit_reassign is None
+    assert len(comments_with(fake, card["id"], "question checkout was discarded")) == 1
+    from kankan import qa
+    assert conversation not in qa.conversations(project.paths)
+    path = worktree(project, launcher)
+    assert worktrees.detached(path) and worktrees.dirty_files(path) == []
+
+    def reason():
+        ctx = dispatcher.context(project, project.board.snapshot(limit_reassign.LIVE))
+        live = project.board.card(card["id"], limit_reassign.LIVE)
+        return dispatcher.workflow.eligibility(live, record_of(project, card["id"]), "impl", ctx.snapshot, ctx)
+    assert reason() == "awaiting question input"
+    fake.user_comment(card["id"], "And what about the other case?")
+    assert reason() == "eligible"
+
+
+def test_login_stall_offers_nothing(project, fake, launchers):
+    """F§1, F§5 test 1: a login stall is no usage limit: no offer."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    launcher.tmux.show("logged_out")
+    run_steps(launcher, 8)
+    assert offer_items(fake, card["id"]) == [] and record_of(project, card["id"]).limit_reassign is None

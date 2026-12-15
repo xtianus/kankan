@@ -68,3 +68,36 @@ assert child.wait() == 5
 '''
     result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=5)
     assert result.returncode == 0, result.stderr
+
+
+def test_freeze_tree_stops_and_thaws_the_agent_tree():
+    """limit-reassign T§2: the agent and its descendants are stopped, then continued."""
+    agent = subprocess.Popen([sys.executable, "-c", "import subprocess,time;subprocess.Popen(['sleep','1000']);"
+                              "time.sleep(1000)"])
+    try:
+        time.sleep(0.5)
+        frozen, reason = procutil.freeze_tree(agent.pid, procutil.start_time(agent.pid), keep=[], own={agent.pid},
+                                              deadline=time.monotonic() + 5)
+        assert reason is None and len(frozen) == 2
+        assert all(procutil.stopped(pid) for pid, _ in frozen)
+        procutil.thaw(frozen)
+        time.sleep(0.1)
+        assert not any(procutil.stopped(pid) for pid, _ in frozen)
+    finally:
+        procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=1, keep=[], own=set())
+        agent.wait(5)
+
+
+def test_freeze_tree_defers_on_a_busy_git_command():
+    """A Git (or kankan) command in the tree may hold a lock: nothing stays stopped and the reason is given."""
+    agent = subprocess.Popen(["bash", "-c", "exec -a git sleep 1000"])
+    try:
+        time.sleep(0.3)
+        frozen, reason = procutil.freeze_tree(agent.pid, procutil.start_time(agent.pid), keep=[], own={agent.pid},
+                                              deadline=time.monotonic() + 5)
+        assert frozen == [] and "running a command" in reason
+        time.sleep(0.1)
+        assert not procutil.stopped(agent.pid)
+    finally:
+        agent.kill()
+        agent.wait(5)

@@ -117,3 +117,95 @@ def test_reset_detached_discards_everything_and_reports_the_reflog(git_repo, tmp
     (wt / "build" / "out.o").write_text("x")
     worktrees.reset_detached(wt, tip)
     assert not (wt / "build").exists()
+
+
+# ---------------------------------------------------------------------- the handover of a reassigned card (limit-reassign T§3)
+
+def _card_worktree(git_repo, tmp_path):
+    branch = worktrees.prepare_branch(git_repo, "Ab12Cd34", "main", year=2026)
+    wt = tmp_path / "wt"
+    git(git_repo, "worktree", "add", "-q", str(wt), branch)
+    (wt / ".gitignore").write_text("ignored.log\n")
+    (wt / "tracked.txt").write_text("one\n")
+    (wt / "gone.txt").write_text("bye\n")
+    git(wt, "add", ".")
+    git(wt, "commit", "-qm", "base")
+    return wt, branch, gitutil.rev(wt, "HEAD")
+
+
+def test_save_wip_keeps_every_change_like_a_stash(git_repo, tmp_path):
+    """Staged, unstaged, deleted and untracked non-ignored files go into one kankan commit on the branch (first parent
+    the old tip, a second parent with the distinct staged tree); ignored files stay untouched; a replay returns it."""
+    wt, branch, tip = _card_worktree(git_repo, tmp_path)
+    (wt / "tracked.txt").write_text("staged\n")
+    git(wt, "add", "tracked.txt")
+    (wt / "tracked.txt").write_text("unstaged on top\n")
+    (wt / "gone.txt").unlink()
+    (wt / "new.txt").write_text("untracked\n")
+    (wt / "ignored.log").write_text("ignored\n")
+    assert worktrees.handoff_obstacle(git_repo, wt, branch, tip) is None
+    wip = worktrees.save_wip(wt, branch, tip, "WIP: reassign Ab12Cd34", "0123456789abcdef")
+    assert gitutil.rev(git_repo, f"refs/heads/{branch}") == wip
+    first, second = git(wt, "rev-list", "--parents", "-n1", wip).split()[1:]
+    assert first == tip
+    assert git(wt, "show", f"{second}:tracked.txt") == "staged"
+    assert git(wt, "show", f"{wip}:tracked.txt") == "unstaged on top"
+    assert git(wt, "show", f"{wip}:new.txt") == "untracked"
+    assert "gone.txt" not in git(wt, "ls-tree", "--name-only", wip).split()
+    assert "ignored.log" not in git(wt, "ls-tree", "--name-only", wip).split() and (wt / "ignored.log").exists()
+    assert git(wt, "log", "-1", "--format=%an <%ae> %cn|%s|%(trailers:key=Kankan-Reassign,valueonly)", wip) \
+        == "kankan <kankan@localhost> kankan|WIP: reassign Ab12Cd34|0123456789abcdef"
+    assert worktrees.dirty_files(wt) == []
+    assert worktrees.save_wip(wt, branch, tip, "WIP: reassign Ab12Cd34", "0123456789abcdef") == wip
+
+
+def test_save_wip_of_staged_content_the_worktree_reverses(git_repo, tmp_path):
+    wt, branch, tip = _card_worktree(git_repo, tmp_path)
+    (wt / "tracked.txt").write_text("staged\n")
+    git(wt, "add", "tracked.txt")
+    (wt / "tracked.txt").write_text("one\n")
+    wip = worktrees.save_wip(wt, branch, tip, "WIP: reassign Ab12Cd34", "0123456789abcdef")
+    assert wip is not None and git(wt, "rev-parse", f"{wip}^{{tree}}") == git(wt, "rev-parse", f"{tip}^{{tree}}")
+    assert git(wt, "show", f"{wip}^2:tracked.txt") == "staged"
+
+
+def test_save_wip_of_a_clean_worktree_makes_no_commit(git_repo, tmp_path):
+    wt, branch, tip = _card_worktree(git_repo, tmp_path)
+    (wt / "ignored.log").write_text("ignored\n")
+    assert worktrees.save_wip(wt, branch, tip, "WIP: reassign Ab12Cd34", "0123456789abcdef") is None
+    assert gitutil.rev(git_repo, f"refs/heads/{branch}") == tip
+
+
+def test_restore_before_wip_and_discard_merge(git_repo, tmp_path):
+    wt, branch, tip = _card_worktree(git_repo, tmp_path)
+    (wt / "scratch.md").write_text("draft\n")
+    wip = worktrees.save_wip(wt, branch, tip, "WIP: reassign Ab12Cd34", "0123456789abcdef")
+    restored = worktrees.restore_before_wip(wt, branch, tip, wip, "Restore", "0123456789abcdef")
+    assert git(wt, "rev-parse", f"{restored}^") == wip
+    assert git(wt, "rev-parse", f"{restored}^{{tree}}") == git(wt, "rev-parse", f"{tip}^{{tree}}")
+    assert not (wt / "scratch.md").exists() and worktrees.dirty_files(wt) == []
+    assert worktrees.restore_before_wip(wt, branch, tip, wip, "Restore", "0123456789abcdef") == restored
+    side = git(wt, "commit-tree", f"{tip}^{{tree}}", "-p", tip, "-m", "side")
+    git(wt, "merge", "-q", "--no-ff", "--no-commit", side)
+    (wt / "leftover.txt").write_text("x\n")
+    assert worktrees.merge_in_progress(wt)
+    worktrees.discard_merge(wt, restored)
+    assert not worktrees.merge_in_progress(wt) and worktrees.dirty_files(wt) == []
+    assert gitutil.rev(wt, "HEAD") == restored
+
+
+def test_handoff_obstacles(git_repo, tmp_path):
+    """Another branch, a detached checkout expected on a branch, a Git lock, an unsupported operation, a moved tip."""
+    wt, branch, tip = _card_worktree(git_repo, tmp_path)
+    assert "does not have" in worktrees.handoff_obstacle(git_repo, wt, "other", None)
+    assert "is not at" in worktrees.handoff_obstacle(git_repo, wt, branch, "0" * 40)
+    private = worktrees.git_dir(wt)
+    (private / "index.lock").write_text("")
+    assert "another Git command" in worktrees.handoff_obstacle(git_repo, wt, branch, tip)
+    (private / "index.lock").unlink()
+    (private / "rebase-merge").mkdir()
+    assert "rebase" in worktrees.handoff_obstacle(git_repo, wt, branch, tip)
+    (private / "rebase-merge").rmdir()
+    assert "not a registered" in worktrees.handoff_obstacle(git_repo, tmp_path / "nowhere", branch, tip)
+    worktrees.detach(wt)
+    assert worktrees.handoff_obstacle(git_repo, wt, None, tip) is None

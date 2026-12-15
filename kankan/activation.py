@@ -199,7 +199,8 @@ def prepare(project: Project, lease: Lease, card: Card, record: Record, worktree
         _integration_branch(project, lease, label)
         base = label or cfg.integration_branch
         commit = qa.checkout(project, lease.instance, record, base)
-        return {"conversation": qa.new_conversation(project, record),
+        # limit-reassign T§5: the new turn takes over from a reassigned question's marker
+        return {"conversation": qa.new_conversation(project, record), "qa_reassigned": None,
                 TASK_FIELDS: {"integration": commit, "reflog": worktrees.reflog_length(worktree),
                               "integration_branch": base}}
     changes: dict[str, Any] = {}

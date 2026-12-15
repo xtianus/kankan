@@ -137,6 +137,9 @@ class Classification:
     resume_at: Optional[datetime] = None
     resume_window: str | None = None
     background: Optional[str] = None  # the matching ``background`` pattern of a ready screen (background-work T§2)
+    # limit-reassign T§1: a limit screen whose latest limit line lies below an earlier limit the agent resumed from (a
+    # submission or working below that earlier limit), so the stall is a new one even if no poll saw the resume
+    limit_after_resume: bool = False
 
 
 # ``all`` names every agent type in card agent headings (workflow T§18.2).
@@ -624,12 +627,26 @@ def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[dat
         prompts = sum(1 for line in below if _first(adapter.prompt_line, line))
         if prompts >= 2 or _first(adapter.working, "\n".join(below)) is not None:
             return None
+        after_resume = _resumed_above(adapter, lines[:index])
         window = " ".join(lines[index:index + 8])
         if _first(adapter.limit_reset, window):
             resume_at = parse_resume(window, now or datetime.now(timezone.utc), tz)
-            return Classification("limit", pattern, resume_at=resume_at, resume_window=window)
-        break
+            return Classification("limit", pattern, resume_at=resume_at, resume_window=window,
+                                  limit_after_resume=after_resume)
+        return Classification("limit", pattern, limit_after_resume=after_resume)
     return Classification("limit", pattern)
+
+
+def _resumed_above(adapter: Adapter, lines: List[str]) -> bool:
+    """Whether an earlier limit line of ``lines`` (the capture above the latest limit line) is stale by the rule of
+    ``_classify_limit``: two prompt lines or a working screen below it, before the latest limit (limit-reassign T§1)."""
+    for index in range(len(lines) - 1, -1, -1):
+        if not _limit_match(adapter, lines[index]):
+            continue
+        between = lines[index + 1:]
+        prompts = sum(1 for line in between if _first(adapter.prompt_line, line))
+        return prompts >= 2 or _first(adapter.working, "\n".join(between)) is not None
+    return False
 
 
 def _logged_out(adapter: Adapter, text: str) -> Optional[str]:

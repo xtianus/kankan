@@ -592,6 +592,27 @@ LIMIT_STOP_PENDING = ("kankan: {instance} has had a stop request pending for {mi
                       "waiting for its usage limit to reset, so the current task does not end. To stop it now without "
                       "losing work: `kankan instance recover {instance} --kill`. The card resumes from the work left in "
                       "the worktree.")  # agents technical §5.8
+
+# limit-reassign F§1–§3: reassigning a card whose holder is stalled by a usage limit
+LIMIT_REASSIGN_ITEM = "Reassign to another agent"
+LIMIT_REASSIGN_DONE = ("kankan: {instance} is stalled by a usage limit, so this card was given back for another agent, "
+                       "at its place in the list. {work} The next agent starts a fresh conversation from the card "
+                       "branch, the workflow step, the attachments and these comments.")
+LIMIT_REASSIGN_WIP = "Its uncommitted work is saved in commit `{wip}` on `{branch}` (subject `WIP: reassign {short}`)."
+LIMIT_REASSIGN_RESTORED = ("Its uncommitted work is saved in commit `{wip}` on `{branch}`, and commit `{restored}` "
+                           "restores the branch contents from before it, so the change to {phase} is unchanged; "
+                           "inspect the WIP with `git show {wip}`.")
+LIMIT_REASSIGN_MERGE = ("Its unfinished merge was discarded, with the worktree changes it had made; earlier commits "
+                        "stay, and the next agent starts the merge again.")
+LIMIT_REASSIGN_QUESTION = ("Its question checkout was discarded; the next agent answers what is outstanding from the "
+                           "card's thread.")
+LIMIT_REASSIGN_NOTHING = "Its worktree had no uncommitted work."
+LIMIT_REASSIGN_NO_OTHER_TYPE = ("kankan: the card stays with {instance}: reassigning it needs an agent type other than "
+                                "`{type}` permitted in {phase}, and there is none. Change the agents of the phase or the "
+                                "card's `only use` items, then tick `{item}` again.")
+LIMIT_REASSIGN_OBSTACLE = ("kankan: the card cannot be reassigned yet: {reason}. kankan keeps the request and tries "
+                           "again while {instance} stays stalled.")
+LIMIT_REASSIGN_PENDING = "{short}: a reassignment of a usage-limited holder is in progress (`{state}`); try again later"
 HARNESS_QUESTION = ("kankan: {instance}'s agent stopped after {cli} blocked an operation that it asks to confirm, "
                     "answering by itself after a countdown:\n```\n{excerpt}\n```\nReply with instructions for "
                     "continuing, or inspect and answer a new prompt in the live terminal (`tmux attach -t "
@@ -1131,6 +1152,8 @@ RECONCILE_MALFORMED = "the record cannot be read"
 RECONCILE_GONE = "{short}: the record's card is {why}"
 RECONCILE_LIST_MISMATCH = "{short}: recorded in {stage}, the card is in {list}"
 RECONCILE_HOLDER_NOT_ALIVE = "{short}: held by {holder}, which is {state}"
+RECONCILE_REASSIGN_PENDING = ("{short}: the reassignment from the usage-limited {instance} is pending ({state}); "
+                              "its launcher or the dispatcher completes it")
 RECONCILE_STALE_PREFIX = "{short}: the title carries an instance prefix and no live instance holds it"
 RECONCILE_STRANDED = "{short}: stranded in {list} ({why})"
 RECONCILE_DONE_WITHOUT_MERGE = "{short}: in Done without a Kankan-Card merge in {branch}"

@@ -1,4 +1,4 @@
-# Reassign a card stalled by a usage limit — functional specification (not implemented)
+# Reassign a card stalled by a usage limit — functional specification
 
 A board member can give a card back to dispatch while its holder is stalled by a usage limit. A different agent can then continue the work.
 

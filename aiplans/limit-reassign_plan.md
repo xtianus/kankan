@@ -31,8 +31,11 @@ Update C1/C7/C8, C11, T3 and M1/M2/M11 usage as applicable in `aispecs/kanban_re
 
 Run focused tests first, then `.venv/bin/mypy`, `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal` and `git diff --check`. The real-board release check remains the project's existing release procedure.
 
+The implementation reuses `checklists`, `labels`, `instances`, `qa`, `qa_answer`, `integrate`, `forward`, `teamreview`, `dirtyworktree`, `stopall` and `destroy` without changing them: the launcher's own task drop clears the forwarding state, retirement removes the team review snapshot, instance recovery and immediate stops reach the operation through the restarted launcher's `limit_reassign.recover`, and `kankan diag` reports an operation left pending.
+
 ## Affected files
 
+- aiknowledge/workflow.md
 - aispecs/kanban_requirements.md
 - aispecs/limit-reassign_spec_functional.md
 - aispecs/limit-reassign_spec_technical.md
@@ -41,52 +44,29 @@ Run focused tests first, then `.venv/bin/mypy`, `setsid -w .venv/bin/python -m p
 - kankan/VERSION
 - kankan/activation.py
 - kankan/adapters.py
-- kankan/adapters_default.json
 - kankan/admin.py
 - kankan/agentcmds.py
 - kankan/cards.py
-- kankan/checklists.py
-- kankan/destroy.py
 - kankan/diag.py
-- kankan/dirtyworktree.py
 - kankan/dispatcher.py
-- kankan/forward.py
-- kankan/instances.py
 - kankan/instancestate.py
-- kankan/integrate.py
-- kankan/labels.py
 - kankan/launcher.py
 - kankan/limit_reassign.py
 - kankan/messages.py
 - kankan/procutil.py
-- kankan/qa.py
-- kankan/qa_answer.py
 - kankan/skills/kankan-analysis/SKILL.md
 - kankan/skills/kankan-implementation/SKILL.md
 - kankan/skills/kankan-integration/SKILL.md
 - kankan/skills/kankan-review/SKILL.md
 - kankan/skills/kankan-workflow/SKILL.md
-- kankan/stopall.py
-- kankan/teamreview.py
 - kankan/unheld.py
 - kankan/workflow.py
 - kankan/worktrees.py
 - tests/test_adapters_v2.py
-- tests/test_admin.py
-- tests/test_analysis_steps.py
-- tests/test_dirty_worktree.py
-- tests/test_dispatcher_crash.py
-- tests/test_fencing.py
-- tests/test_integrate.py
-- tests/test_launcher_process.py
-- tests/test_launcher_resume.py
-- tests/test_launcher_stop.py
+- tests/test_dispatcher_cycle.py
+- tests/test_instances.py
 - tests/test_limit_reassign.py
-- tests/test_limits.py
-- tests/test_merge_request.py
 - tests/test_procutil.py
-- tests/test_qa_answer.py
-- tests/test_question_cards.py
+- tests/test_records.py
 - tests/test_skill_texts.py
-- tests/test_status.py
 - tests/test_worktrees.py

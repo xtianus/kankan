@@ -1,4 +1,4 @@
-# Reassign a card stalled by a usage limit — technical specification (not implemented)
+# Reassign a card stalled by a usage limit — technical specification
 
 Implements the [functional specification](limit-reassign_spec_functional.md). The launcher owns the screen and worktree in the handoff. The dispatcher converges board cleanup and makes the released card available. Both use a durable operation in the card record.
 

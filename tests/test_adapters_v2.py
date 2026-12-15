@@ -781,3 +781,16 @@ def test_background_without_a_prompt_line_is_none(shipped):
     adapter = load_adapter(None, "claude")
     assert adapters.background(adapter, "· 1 shell ·") is None
     assert adapters.background(adapter, f"❯ \n{RULE}\n  · 1 shell ·") is not None
+
+
+@pytest.mark.parametrize("screen, after_resume", [
+    ((SCREENS / "limit__claude_limit_after_resume.txt").read_text(), False),  # a submission hit the same limit again
+    ((SCREENS / "limit__claude_session_limit.txt").read_text(), False),
+    ("  ⎿  You've hit your session limit · resets 4pm\n❯ go on\n✶ Working… (3s · esc to "
+     "interrupt)\nmore output\n  ⎿  You've hit your session limit · resets 9pm\n\n❯ \n", True),
+])
+def test_a_limit_below_a_resume_is_a_new_stall(screen, after_resume):
+    """limit-reassign T§1: a limit line below an earlier limit the agent resumed from (working, or two prompt lines,
+    between them) is reported, so the reassignment offer of the earlier stall ends even if no poll saw the resume."""
+    result = classify(load_adapter(None, "claude"), screen, 30, NOW, timezone.utc)
+    assert (result.state, result.limit_after_resume) == ("limit", after_resume)

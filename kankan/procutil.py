@@ -232,3 +232,92 @@ def set_pdeathsig(sig: int = signal.SIGKILL) -> None:
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(PR_SET_PDEATHSIG, sig, 0, 0, 0) != 0:
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_PDEATHSIG) failed")
+
+
+# ---------------------------------------------------------------------- the stop barrier (limit-reassign T§2)
+
+# command lines that must not be frozen mid-way: a kankan command (it may hold a kankan lock) or a Git command (it may
+# hold a Git lock or be writing the worktree)
+BUSY_COMMANDS = (r"(^|/)kankan( |$)", r"-m kankan( |$)", r"(^|/)git( |$)")
+
+
+def command_line(pid: int) -> str:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as handle:
+            return handle.read().replace(b"\x00", b" ").decode("utf-8", "replace").strip()
+    except OSError:
+        return ""
+
+
+def stopped(pid: int) -> bool:
+    fields = _stat_fields(pid)
+    return fields is not None and fields[0] in ("T", "t")
+
+
+def _signal_pinned(pid: int, started: Optional[int], sig: int) -> bool:
+    """Send ``sig`` to ``pid`` only while it is still the process started at ``started``: through a pidfd opened and
+    checked first, so a reused PID never receives it. False when the process is gone or another one."""
+    try:
+        fd = os.pidfd_open(pid)
+    except OSError:
+        return False
+    try:
+        if not alive(pid, started):
+            return False
+        signal.pidfd_send_signal(fd, sig)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def freeze_tree(agent_pid: int, started: Optional[int], *, keep: List[str], own: Set[int], deadline: float
+                ) -> tuple[list[tuple[int, int | None]], Optional[str]]:
+    """Stop the agent's process tree (agent T§2's writers) with ``SIGSTOP``: the root first, then its descendants and
+    adopted processes, rescanning until no new one appears; each identity is pinned while it is signalled. Returns
+    ``(stopped, reason)``: the processes stopped, and why the barrier failed (a busy kankan or Git command in the tree,
+    a process that does not stop, the deadline), in which case every process stopped here is continued again and
+    the list is empty."""
+    frozen: list[tuple[int, int | None]] = []
+    seen: Set[int] = set()
+    reason: Optional[str] = None
+    try:
+        while True:
+            fresh = [(pid, start) for pid, start in agent_tree(agent_pid, started, keep=keep, own=own)
+                     if pid not in seen]
+            fresh.sort(key=lambda item: item[0] != agent_pid)  # the root first
+            if not fresh:
+                break
+            for pid, start in fresh:
+                seen.add(pid)
+                if _signal_pinned(pid, start, signal.SIGSTOP):
+                    frozen.append((pid, start))
+            if time.monotonic() > deadline:
+                reason = "the agent's processes did not stop in time"
+                break
+        for pid, start in frozen:
+            while alive(pid, start) and not stopped(pid):
+                if time.monotonic() > deadline:
+                    reason = f"process {pid} did not stop"
+                    break
+                time.sleep(0.01)
+            if reason:
+                break
+            command = command_line(pid)
+            if alive(pid, start) and any(re.search(pattern, command) for pattern in BUSY_COMMANDS):
+                reason = f"process {pid} is running a command: {command[:80]}"
+                break
+    except BaseException:
+        thaw(frozen)
+        raise
+    if reason is not None:
+        thaw(frozen)
+        return [], reason
+    return frozen, None
+
+
+def thaw(frozen: Iterable[tuple[int, int | None]]) -> None:
+    """Continue the processes ``freeze_tree`` stopped (those still the same process)."""
+    for pid, start in frozen:
+        _signal_pinned(pid, start, signal.SIGCONT)

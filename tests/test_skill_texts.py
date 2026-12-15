@@ -104,3 +104,13 @@ def test_workflow_skill_keeps_the_turn_while_processes_run():
     suspension = text.split("## Suspension\n", 1)[1].split("\n## ", 1)[0]
     assert "Stop the processes you started instead of waiting for them" in suspension
     assert "say so with `kankan note` before `kankan yield`" in suspension
+
+
+def test_phase_skills_say_how_to_continue_a_reassigned_card():
+    """limit-reassign T§5: the workflow skill explains the reassignment comment and WIP commit; each phase skill says
+    what to continue."""
+    workflow = skill_text("kankan-workflow")
+    assert "## A card reassigned from a stalled agent" in workflow and "WIP: reassign <short>" in workflow
+    for skill in ("kankan-analysis", "kankan-implementation", "kankan-review", "kankan-integration"):
+        assert "reassigned from a stalled agent" in skill_text(skill), skill
+    assert "answered afresh" in skill_text("kankan-implementation")
