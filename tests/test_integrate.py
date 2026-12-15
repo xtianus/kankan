@@ -105,6 +105,29 @@ def test_diff_paths_unknown_with_several_merge_bases(git_repo):
     assert integrate.diff_paths(repo, "target", "card") is None
 
 
+def empty_subtree_tree(repo, base):
+    """The tree of ``base`` with an empty subtree ``empty`` added: Git lists no changed path for it."""
+    empty = subprocess.run(["git", "-C", str(repo), "mktree"], input="", check=True, capture_output=True,
+                           text=True).stdout.strip()
+    listing = git(repo, "ls-tree", base) + f"\n040000 tree {empty}\tempty\n"
+    return subprocess.run(["git", "-C", str(repo), "mktree"], input=listing, check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def test_diff_paths_unknown_when_only_an_empty_subtree_differs(git_repo):
+    """Review 2: a commit adding an empty subtree has no changed path but another tree: unknown, so the card's options
+    decide (``full`` here), never ``no_changes``."""
+    repo = git_repo
+    main = git(repo, "symbolic-ref", "--short", "HEAD")
+    base = git(repo, "rev-parse", main)
+    tree = empty_subtree_tree(repo, base)
+    git(repo, "update-ref", "refs/heads/card-subtree", git(repo, "commit-tree", tree, "-p", base, "-m", "subtree"))
+    assert git(repo, "diff", "--name-only", main, "card-subtree") == ""
+    assert integrate.diff_paths(repo, main, "card-subtree") is None
+    assert integrate.revision_diff(repo, base, "card-subtree") is None
+    assert integrate.policy(None, ["*.md"], {}) == "full"
+
+
 def make_project(git_repo, fake_trello, monkeypatch, **settings):
     project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False,
                               **{"test_command": FAILING, **settings})
@@ -314,6 +337,24 @@ def test_no_changes_tree_guard(project, fake, agents, monkeypatch):
     code, envelope = agent.run("integrate", "--tested", head(agent))
     assert code == 14 and envelope["message"].endswith(messages.INTEGRATE_NO_CHANGES_STALE), envelope
     assert tip(project) == before and record_of(project, card["id"]).merge is None
+
+
+def test_empty_subtree_card_integrates_with_its_options(project, fake, agents):
+    """Review 2: a card branch whose only difference is an empty subtree reads `full`, is verified and integrates,
+    instead of being refused by the `no_changes` tree guard."""
+    card, agent = integrator(project, fake, agents, {})
+    base = head(agent)
+    commit = git(agent.worktree, "commit-tree", empty_subtree_tree(project.paths.repo, base), "-p", base, "-m",
+                 "add an empty subtree")
+    git(agent.worktree, "reset", "-q", "--hard", commit)
+    task = agent.ok("task")
+    assert task["no_changes"] is False and agent.state().policy_seen == "full"
+    agent.ok("sync")
+    assert agent.ok("verify", "--tested", commit)["ok"] is True
+    merge = agent.ok("integrate", "--tested", commit)["merge"]
+    assert f"Kankan-Tested: {commit}" in trailers(project, merge)
+    agent.ok("done")
+    assert record_of(project, card["id"]) is None
 
 
 def test_third_test_failure_blocks(project, fake, agents, tmp_path):

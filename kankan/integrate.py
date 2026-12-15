@@ -73,22 +73,30 @@ def phase_tests(phase: str, policy: Policy, verify: bool) -> Literal["full", "fo
     return policy
 
 
-def revision_diff(repo: Path, revisions: str) -> Optional[list[str]]:
-    """``git diff --name-only -z --ignore-submodules=none <revisions>``: the changed paths, each verbatim (raw
+def revision_diff(repo: Path, old: str, new: str) -> Optional[list[str]]:
+    """``git diff --name-only -z --ignore-submodules=none <old> <new>``: the changed paths, each verbatim (raw
     NUL-separated bytes decoded with ``surrogateescape``, so a name made of spaces, holding ``\\r``, quoted by
     ``core.quotePath`` or not UTF-8 is kept as stored), a changed gitlink included whatever the configuration, or
-    ``None`` when Git fails."""
-    proc = gitutil.run_bytes(repo, ["diff", "--name-only", "-z", "--ignore-submodules=none", revisions], check=False)
+    ``None`` when Git fails. An empty diff counts only when the two trees are equal: a tree differing by an empty
+    subtree alone, which Git lists no path for, is ``None`` (unknown), never a change of no file."""
+    proc = gitutil.run_bytes(repo, ["diff", "--name-only", "-z", "--ignore-submodules=none", old, new], check=False)
     if proc.returncode != 0:
         return None
-    return [path.decode("utf-8", "surrogateescape") for path in proc.stdout.split(b"\0") if path]
+    paths = [path.decode("utf-8", "surrogateescape") for path in proc.stdout.split(b"\0") if path]
+    if not paths:
+        trees = gitutil.run(repo, ["rev-parse", f"{old}^{{tree}}", f"{new}^{{tree}}"], check=False)
+        found = trees.stdout.split()
+        if trees.returncode != 0 or len(found) != 2 or found[0] != found[1]:
+            return None
+    return paths
 
 
 def diff_paths(repo: Path, integration_branch: str, branch: Optional[str]) -> Optional[list[str]]:
-    """``git diff --name-only <integration_branch>...<branch>``: the files the card branch changes, possibly none; ``None``
-    (unknown, never empty) without a branch, without a commit beyond the integration branch, with several merge bases
-    (the diff from one of them can be empty while the merge changes files), or when Git fails. The commits are counted
-    here, unchecked, rather than by the raising ``worktrees.commits_ahead``."""
+    """``revision_diff`` from the merge base of ``<integration_branch>`` and ``<branch>`` to ``<branch>``: the files the
+    card branch changes, possibly none; ``None`` (unknown, never empty) without a branch, without a commit beyond the
+    integration branch, with several merge bases (the diff from one of them can be empty while the merge changes
+    files), when the trees differ without a changed path, or when Git fails. The commits are counted here, unchecked,
+    rather than by the raising ``worktrees.commits_ahead``."""
     if not branch:
         return None
     base, head = f"refs/heads/{integration_branch}", f"refs/heads/{branch}"
@@ -96,9 +104,10 @@ def diff_paths(repo: Path, integration_branch: str, branch: Optional[str]) -> Op
     if count.returncode != 0 or not count.stdout.strip().isdigit() or int(count.stdout.strip()) < 1:
         return None
     bases = gitutil.run(repo, ["merge-base", "--all", base, head], check=False)
-    if bases.returncode != 0 or len(bases.stdout.split()) != 1:
+    found = bases.stdout.split()
+    if bases.returncode != 0 or len(found) != 1:
         return None
-    return revision_diff(repo, f"{base}...{head}")
+    return revision_diff(repo, found[0], head)
 
 
 def card_policy(project: Project, card: Card, branch: Optional[str], integration_branch: str) -> Policy:
@@ -505,10 +514,11 @@ def _integrate_locked(ctx: AgentContext, tested: str, board_labels: Mapping[str,
     for earlier in merges_on(repo, base):
         # this very commit merged (its second parent): a test value alone is constant for a card whose policy
         # is not `full`, and would adopt the merge of an earlier integration of the card. After that merge the card
-        # branch is in the integration branch, so the merge's own diff (first parent to `tested`) gives its policy.
+        # branch is in the integration branch, so the merge's own diff (first parent, an ancestor of `tested` when
+        # kankan merged it, to `tested`) gives its policy.
         if earlier["card"] != record.short or earlier["second"] != tested or not earlier["first"]:
             continue
-        merged = policy(revision_diff(repo, f"{earlier['first']}...{tested}"), doc_globs, options)
+        merged = policy(revision_diff(repo, earlier["first"], tested), doc_globs, options)
         if earlier["tested"] == TESTED_VALUES.get(merged, tested):
             return _record_integrated(ctx, value, _integrated(project, ctx, record, fresh, earlier["merge"],
                                                               earlier["tested"]), repaired=True)
