@@ -45,6 +45,16 @@ def _checklists(card: Card, name: str) -> list[Checklist]:
                   key=lambda checklist: checklist.pos)
 
 
+def position_above(card: Card, name: str) -> float | None:
+    """Return a position immediately above the first checklist of this name, or None if absent."""
+    matching = _checklists(card, name)
+    if not matching:
+        return None
+    target_pos = matching[0].pos
+    above_pos = max((checklist.pos for checklist in card.checklists if checklist.pos < target_pos), default=0.0)
+    return (above_pos + target_pos) / 2
+
+
 def items(card: Card, checklist_name: str) -> list[CheckItem]:
     """The items of the checklists named ``checklist_name``, merged in board order: the checklists by position, the
     items of each by position. A checklist is recognized by its exact name (case-sensitive, no trimming: the names are
@@ -110,5 +120,9 @@ def ensure_items(board: BoardReader, card: Card, checklist: str, wanted: list[tu
         if find(card, checklist, name) is not None:
             continue
         existing = _checklists(card, checklist)
-        target = existing[0] if existing else client.create_checklist(card.id, checklist)
+        if existing:
+            target = existing[0]
+        else:
+            pos = position_above(card, WORKFLOW) if checklist == USER_COMMANDS else None
+            target = client.create_checklist(card.id, checklist, pos=pos)
         client.create_check_item(target.id, name, ticked, card_id=card.id)
