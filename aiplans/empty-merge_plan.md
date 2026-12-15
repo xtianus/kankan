@@ -16,6 +16,8 @@ Rules that keep the skip safe:
 
 The card's workflow skips the functional and technical specifications, while [AGENTS.md](../AGENTS.md) asks to update the specification first: the card's checklist prevails, and step 1 revises the implemented specification sections the change makes false.
 
+Checked against `kankan-agents` at 892a58f (overlap waits and usage-limit detection): they change other paragraphs of the same specification, manual, knowledge and message files, and none of the code this plan changes.
+
 ## Steps
 
 1. **Specification.** Revise, in the implemented specification, the statements the new policy changes:
@@ -29,6 +31,7 @@ The card's workflow skips the functional and technical specifications, while [AG
    - `diff_paths` returns `Optional[list[str]]`. It counts the commits ahead itself, unchecked and with fully qualified refs (`git rev-list --count refs/heads/<integration>..refs/heads/<branch>`), instead of the raising `worktrees.commits_ahead`; `None` without a branch, when either Git command fails, or when no commit is ahead; otherwise the paths of `git diff --name-only --ignore-submodules=none`, possibly empty. Factor the diff of two revisions into a helper shared with the repair below. `agentcmds._instructions` keeps its own no-commit check.
    - `policy(diff_paths: Optional[Sequence[str]], ...)`: an empty list gives `no_changes` before every other rule; `None` and a non-empty list behave as today.
    - `phase_tests` returns `none` for `no_changes`; `verify_required` is already false for it.
+   - `merges_on` also returns each merge's first parent (`first`), which the repair below needs.
    - Repair in `_integrate_locked`: after a crash that followed the merge, the card branch is an ancestor of the integration branch, so the recomputed policy no longer gives the trailer the merge carries (today this already affects `docs_only`). For each candidate merge with this card and `<hash>` as second parent, compute the expected trailer from the policy of the diff between the merge's first parent and `<hash>` (with the card's live options), and adopt the merge when its trailer equals it. Keep the second-parent condition.
    - New-merge path: when the policy is `no_changes`, require `<hash>^{tree}` to equal `T^{tree}` before `commit-tree`; otherwise `needs_action` with a new message `INTEGRATE_NO_CHANGES_STALE` in `kankan/messages.py` asking to read the task again.
    - Check the other consumers of `Policy`, `TESTED_VALUES` and `Kankan-Tested` with `rg`: `merges_on`, and `verify_run` in `tests/live/e2e_support.py` (it calls `policy(paths, …)` with the merge's real diff, so an empty merge now expects `no-changes`; update its comment that a docs-only change is the only permitted skip).
