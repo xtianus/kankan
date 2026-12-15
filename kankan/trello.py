@@ -818,12 +818,15 @@ class TrelloClient:
         return SettingsRead([_card(c) for c in response.payload], response.response_date, True)
 
     @_reports("card", card="card_id")
-    def create_checklist(self, card_id: str, name: str) -> Checklist:
+    def create_checklist(self, card_id: str, name: str, pos: Optional[float] = None) -> Checklist:
         def find() -> Optional[Checklist]:
             card = self.card(card_id)
             return next((c for c in card.checklists if c.name == name), None) if card else None
+        body: dict[str, Any] = {"name": name}
+        if pos is not None:
+            body["pos"] = pos
         return self._write_once(lambda: _checklist(self._ok("POST", f"/1/cards/{card_id}/checklists",
-                                                            body={"name": name}, retry=False), card_id), find)
+                                                            body=body, retry=False), card_id), find)
 
     @_reports("card_or_board", card="card_id")
     def create_check_item(self, checklist_id: str, name: str, checked: bool, pos: Optional[float] = None, *,

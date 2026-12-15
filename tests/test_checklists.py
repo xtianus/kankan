@@ -42,6 +42,18 @@ def test_items_merge_same_name_checklists_in_board_order_and_match_items_after_t
     assert checklists.items(card_with(), "Workflow") == []
 
 
+@pytest.mark.parametrize(("checklist_positions", "expected"), [
+    ([("workflow", 10)], None),
+    ([("Workflow", 20)], 10),
+    ([("Other", 10), ("Workflow", 20)], 15),
+    ([("Other", 30), ("Workflow", 20)], 10),
+    ([("Workflow", 40), ("Other", 10), ("Workflow", 20)], 15),
+])
+def test_position_above_the_first_workflow(checklist_positions, expected):
+    card = card_with(*[(name, pos, []) for name, pos in checklist_positions])
+    assert checklists.position_above(card, "Workflow") == expected
+
+
 def test_option_tick_wins_over_the_default():
     settings = tune.Settings.load(Path("/nonexistent-main-checkout"))
     card = card_with(("Workflow", 1, [("skip review phase", "complete", 1), (" skip all tests ", "incomplete", 2)]))
@@ -142,6 +154,33 @@ def test_ensure_items_preserves_existing_ticks(fake, trello, reader, card_id):
     checklists.ensure_items(reader, trello.card(card_id), "Workflow", [("skip review phase", True),
                                                                       ("skip analysis phase", False)])
     assert not [r for r in fake.requests[before:] if r[0] in ("POST", "PUT", "DELETE")]
+
+
+@pytest.mark.parametrize(("initial", "expected"), [
+    (["Workflow"], ["User Commands", "Workflow"]),
+    (["Above", "Workflow", "Below"], ["Above", "User Commands", "Workflow", "Below"]),
+    (["Other"], ["Other", "User Commands"]),
+    (["Workflow", "User Commands"], ["Workflow", "User Commands"]),
+])
+def test_ensure_items_positions_user_commands_only_on_creation(fake, trello, reader, card_id, initial, expected):
+    stale = trello.card(card_id)
+    existing = [trello.create_checklist(card_id, name) for name in initial]
+    before = len(fake.requests)
+
+    checklists.ensure_items(reader, stale, "User Commands", [("Functional spec accepted", False)])
+
+    saved = trello.card(card_id)
+    assert [c.name for c in sorted(saved.checklists, key=lambda checklist: checklist.pos)] == expected
+    assert {c.id: c.pos for c in saved.checklists if c.name in initial} == {c.id: c.pos for c in existing}
+    assert item_states(fake, card_id, "User Commands") == {"Functional spec accepted": "incomplete"}
+    assert all(method != "PUT" for method, _ in fake.requests[before:])
+
+
+def test_ensure_items_creates_workflow_without_position(fake, trello, reader, card_id):
+    checklists.ensure_items(reader, trello.card(card_id), "Workflow", [("skip all tests", False)])
+    path = f"/1/cards/{card_id}/checklists"
+    assert [params for method, route, params in fake.request_params if (method, route) == ("POST", path)] == [
+        {"name": "Workflow"}]
 
 
 def test_ensure_items_creates_the_checklist_once_with_items_in_order(fake, trello, reader, card_id):

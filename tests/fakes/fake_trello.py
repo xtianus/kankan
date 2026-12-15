@@ -771,7 +771,15 @@ class FakeTrello:
                 del st["cards"][card["id"]]
                 return 200, {}
             if parts[2:] == ["checklists"] and method == "POST":
-                checklist = {"id": self.new_id(), "idCard": card["id"], "name": p["name"], "pos": 1024*(len(st["checklists"])+1), "checkItems": []}
+                others = [c["pos"] for c in st["checklists"].values() if c["idCard"] == card["id"]]
+                if p.get("pos") == "top":
+                    pos = min(others or [1024]) / 2
+                elif p.get("pos") in (None, "bottom"):
+                    pos = max(max(others, default=0), 1024 * len(st["checklists"])) + 1024
+                else:
+                    pos = float(p["pos"])
+                checklist = {"id": self.new_id(), "idCard": card["id"], "name": p["name"], "pos": pos,
+                             "checkItems": []}
                 st["checklists"][checklist["id"]] = checklist
                 return 200, checklist
             if len(parts) == 4 and parts[2] == "checkItem" and method == "PUT":

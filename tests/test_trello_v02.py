@@ -60,6 +60,33 @@ def parse(date):
     return datetime.fromisoformat(date.replace("Z", "+00:00"))
 
 
+def test_create_checklist_sends_position_only_when_given(fake, board):
+    card_id = board[3]["id"]
+    trello = client(fake)
+    workflow = trello.create_checklist(card_id, "Workflow")
+    commands = trello.create_checklist(card_id, "User Commands", pos=workflow.pos / 2)
+
+    path = f"/1/cards/{card_id}/checklists"
+    assert [params for method, route, params in fake.request_params if (method, route) == ("POST", path)] == [
+        {"name": "Workflow"}, {"name": "User Commands", "pos": workflow.pos / 2}]
+    saved = trello.card(card_id)
+    assert [c.id for c in sorted(saved.checklists, key=lambda checklist: checklist.pos)] == [
+        commands.id, workflow.id]
+
+
+def test_create_positioned_checklist_recovers_after_lost_response(fake, board, virtual_time):
+    card_id = board[3]["id"]
+    trello = client(fake)
+    workflow = trello.create_checklist(card_id, "Workflow")
+    fake.inject("POST", r"/checklists$", "late_success")
+    before = len(fake.requests)
+
+    commands = trello.create_checklist(card_id, "User Commands", pos=workflow.pos / 2)
+
+    assert commands.pos == workflow.pos / 2
+    assert fake.requests[before:] == [("POST", f"/1/cards/{card_id}/checklists"), ("GET", f"/1/cards/{card_id}")]
+
+
 # ---------------------------------------------------------------- check items
 def test_untick_sends_state_incomplete(fake, board):
     card = board[3]
