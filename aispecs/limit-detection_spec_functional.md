@@ -1,4 +1,4 @@
-# Usage limits recognized only from the harness's own message — functional specification (not implemented)
+# Usage limits recognized only from the harness's own message — functional specification
 
 An agent that writes about a usage limit in its own reply is no longer taken for an agent that has hit one.
 

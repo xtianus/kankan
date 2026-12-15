@@ -4,13 +4,13 @@ Implements [test-runs F§2–F§4](test-runs_spec_functional.md). Changes [workf
 
 ## 1. The policy and the phase's tests
 
-`integrate.policy` and `integrate.card_policy` are unchanged: the card's policy stays `docs_only`, `none`, `focused` or `full`, and stays the value of the `Kankan-Tested` decision in `integrate`.
+`integrate.policy` and `integrate.card_policy` give the card's policy, `no_changes`, `docs_only`, `none`, `focused` or `full` ([workflow T§10.2](workflow_spec_technical.md#102-verification-policy)), which stays the value of the `Kankan-Tested` decision in `integrate`.
 
 Two pure functions are added next to `policy` in `kankan/integrate.py`:
 
 - `verify_required(policy, test_command) -> bool`: `policy == "full"` and `test_command` not blank after `strip()`. It replaces the three inline copies of this condition: in `agentcmds.task_data` (`workflow.verify`), in `integrate.verify` (the `skipped` branch) and in `integrate.integrate` (the `verifications[<hash>]` check).
 - `phase_tests(phase, policy, verify) -> Literal["full", "focused", "none"]`, the table of F§2:
-  - `docs_only` → `none`;
+  - `no_changes` or `docs_only` → `none`;
   - `phase == "review"` and `policy == "full"` → `focused`;
   - `phase == "integration"` and `verify` → `none`;
   - otherwise the policy itself (`none`, `focused` or `full`).

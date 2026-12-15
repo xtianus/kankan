@@ -689,6 +689,8 @@ BLOCK_NOT_HELD = "card {short} is no longer held by this instance: its block can
 INTEGRATE_NOT_A_COMMIT = "--tested must name a commit, got {tested!r}"
 INTEGRATE_POLICY_CHANGED = ("the verification policy is now `{found}`, not `{seen}` as the task said: run `kankan task "
                             "--json` again and repeat the steps it asks for")
+INTEGRATE_NO_CHANGES_STALE = ("the card branch changes no file by the task's policy, but its tree differs from the "
+                              "integration branch's: run `kankan task --json` again and repeat the steps it asks for")
 INTEGRATE_VERIFY_UNREAD = ("the task has no recorded verification requirement: run `kankan task --json` again "
                            "and repeat the steps it asks for")
 INTEGRATE_VERIFY_CHANGED = ("the project's test command was set or cleared, so kankan verification is {requirement}: "
@@ -793,7 +795,7 @@ TASK_INSTRUCTIONS = {
     "analysis": ("Classify the card: `kankan question` for a question, otherwise hand over the selected files with "
                  "`kankan done --spec|--technical|--plan <path>` (committed on the card branch), then `kankan done`."),
     "impl": ("Implement the card on the card branch in your worktree (check the plan first when the step is "
-             "`check_plan`), commit, run the tests the workflow allows, then `kankan done`."),
+             "`check_plan`), commit, read the task again, run the tests the workflow allows, then `kankan done`."),
     "question": "Answer the newest user input on the card; never commit.",
     "review": ("Review the card branch against the integration branch without changing it and run only the tests the "
                "workflow allows. Use `kankan done` when there is no problem, otherwise `kankan changes --file <report>`."),

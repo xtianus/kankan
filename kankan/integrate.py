@@ -34,19 +34,22 @@ if TYPE_CHECKING:
 
 # ---------------------------------------------------------------------- the verification policy (workflow T§10.2)
 
-Policy = Literal["docs_only", "none", "focused", "full"]
+Policy = Literal["no_changes", "docs_only", "none", "focused", "full"]
 
 SKIP_ALL = "skip all tests"
 SKIP_FULL = "skip full test suite and kankan verify"
 OPTION_ITEMS: tuple[str, ...] = (SKIP_ALL, SKIP_FULL)
 
 
-def policy(diff_paths: Sequence[str], doc_globs: Sequence[str], options: Mapping[str, bool]) -> Policy:
-    """``docs_only`` when every changed path matches a documentation glob (an empty diff is not documentation-only, and
-    documentation beats the test skips); else ``none`` when ``skip all tests`` is on (it beats the other skip),
+def policy(diff_paths: Optional[Sequence[str]], doc_globs: Sequence[str], options: Mapping[str, bool]) -> Policy:
+    """``no_changes`` when the diff is known and empty (a branch with commits that changes no file: it beats every other
+    rule); ``docs_only`` when every changed path matches a documentation glob (an unknown diff, ``None``, is neither,
+    and documentation beats the test skips); else ``none`` when ``skip all tests`` is on (it beats the other skip),
     ``focused`` when ``skip full test suite and kankan verify`` is, and ``full``. ``options`` says by item name whether
     each of ``OPTION_ITEMS`` is on (a missing name is off). The path matcher is the one of ``overlap`` (segment globs,
     ``*`` not crossing ``/``, ``**`` crossing), so affected files and documentation globs mean the same thing."""
+    if diff_paths is not None and not diff_paths:
+        return "no_changes"
     if diff_paths and all(any(overlap.path_matches(glob, path) for glob in doc_globs) for path in diff_paths):
         return "docs_only"
     if options.get(SKIP_ALL, False):
@@ -63,21 +66,48 @@ def verify_required(policy: Policy, test_command: Optional[str]) -> bool:
 
 def phase_tests(phase: str, policy: Policy, verify: bool) -> Literal["full", "focused", "none"]:
     """Test runs T§1: the tests the agent in this phase runs itself."""
-    if policy == "docs_only" or (phase == "integration" and verify):
+    if policy == "no_changes" or policy == "docs_only" or (phase == "integration" and verify):
         return "none"
     if phase == "review" and policy == "full":
         return "focused"
     return policy
 
 
-def diff_paths(repo: Path, integration_branch: str, branch: Optional[str]) -> list[str]:
-    """``git diff --name-only <integration_branch>...<branch>``: the files the card branch changes (none without a
-    branch, or when Git cannot tell)."""
+def revision_diff(repo: Path, old: str, new: str) -> Optional[list[str]]:
+    """``git diff --name-only -z --ignore-submodules=none <old> <new>``: the changed paths, each verbatim (raw
+    NUL-separated bytes decoded with ``surrogateescape``, so a name made of spaces, holding ``\\r``, quoted by
+    ``core.quotePath`` or not UTF-8 is kept as stored), a changed gitlink included whatever the configuration, or
+    ``None`` when Git fails. An empty diff counts only when the two trees are equal: a tree differing by an empty
+    subtree alone, which Git lists no path for, is ``None`` (unknown), never a change of no file."""
+    proc = gitutil.run_bytes(repo, ["diff", "--name-only", "-z", "--ignore-submodules=none", old, new], check=False)
+    if proc.returncode != 0:
+        return None
+    paths = [path.decode("utf-8", "surrogateescape") for path in proc.stdout.split(b"\0") if path]
+    if not paths:
+        trees = gitutil.run(repo, ["rev-parse", f"{old}^{{tree}}", f"{new}^{{tree}}"], check=False)
+        found = trees.stdout.split()
+        if trees.returncode != 0 or len(found) != 2 or found[0] != found[1]:
+            return None
+    return paths
+
+
+def diff_paths(repo: Path, integration_branch: str, branch: Optional[str]) -> Optional[list[str]]:
+    """``revision_diff`` from the merge base of ``<integration_branch>`` and ``<branch>`` to ``<branch>``: the files the
+    card branch changes, possibly none; ``None`` (unknown, never empty) without a branch, without a commit beyond the
+    integration branch, with several merge bases (the diff from one of them can be empty while the merge changes
+    files), when the trees differ without a changed path, or when Git fails. The commits are counted here, unchecked,
+    rather than by the raising ``worktrees.commits_ahead``."""
     if not branch:
-        return []
-    proc = gitutil.run(repo, ["diff", "--name-only", f"refs/heads/{integration_branch}...refs/heads/{branch}"],
-                       check=False)
-    return [line for line in proc.stdout.splitlines() if line.strip()] if proc.returncode == 0 else []
+        return None
+    base, head = f"refs/heads/{integration_branch}", f"refs/heads/{branch}"
+    count = gitutil.run(repo, ["rev-list", "--count", f"{base}..{head}"], check=False)
+    if count.returncode != 0 or not count.stdout.strip().isdigit() or int(count.stdout.strip()) < 1:
+        return None
+    bases = gitutil.run(repo, ["merge-base", "--all", base, head], check=False)
+    found = bases.stdout.split()
+    if bases.returncode != 0 or len(found) != 1:
+        return None
+    return revision_diff(repo, found[0], head)
 
 
 def card_policy(project: Project, card: Card, branch: Optional[str], integration_branch: str) -> Policy:
@@ -177,7 +207,7 @@ def _resolved(project: Project, short: str) -> tuple[dict[str, Any], str]:
 OUTPUT_TAIL = 4000
 _HASH = re.compile(r"^[0-9a-f]{40}$")
 # workflow T§10.2: the `Kankan-Tested` trailer of a policy other than `full`
-TESTED_VALUES: dict[str, str] = {"docs_only": "docs-only", "none": "skipped-all", "focused": "skipped-full-suite"}
+TESTED_VALUES: dict[str, str] = {"no_changes": "no-changes", "docs_only": "docs-only", "none": "skipped-all", "focused": "skipped-full-suite"}
 
 
 def integration_branch(ctx: AgentContext, record: Optional[Record] = None) -> str:
@@ -400,7 +430,8 @@ def _return_card(ctx: AgentContext, summary: str, key: Optional[str]) -> dict[st
 # ---------------------------------------------------------------------- integrate (workflow T§10.4, §10.5)
 
 def merges_on(repo: Path, branch: str, limit: int = 200) -> list[dict[str, str]]:
-    """The first-parent merges of ``branch`` with their kankan trailers and parents, newest first."""
+    """The first-parent merges of ``branch`` with their kankan trailers and parents (``first``, ``second``), newest
+    first."""
     fmt = ("%H%x1f%(trailers:key=Kankan-Card,valueonly,separator=%x2c)%x1f"
            "%(trailers:key=Kankan-Tested,valueonly,separator=%x2c)%x1f%P%x1e")
     proc = gitutil.run(repo, ["log", "--first-parent", f"-n{limit}", f"refs/heads/{branch}", f"--format={fmt}"],
@@ -411,8 +442,11 @@ def merges_on(repo: Path, branch: str, limit: int = 200) -> list[dict[str, str]]
         if not entry:
             continue
         sha, card, tested, parents = (entry.split("\x1f") + ["", "", ""])[:4]
-        second = parents.split()[1] if len(parents.split()) > 1 else ""
-        result.append({"merge": sha.strip(), "card": card.strip(), "tested": tested.strip(), "second": second})
+        split = parents.split()
+        first = split[0] if split else ""
+        second = split[1] if len(split) > 1 else ""
+        result.append({"merge": sha.strip(), "card": card.strip(), "tested": tested.strip(), "first": first,
+                       "second": second})
     return result
 
 
@@ -475,12 +509,19 @@ def _integrate_locked(ctx: AgentContext, tested: str, board_labels: Mapping[str,
                 before=", ".join(record.label_snapshot) or "none", after=", ".join(now) or "none"))
     found = card_policy(project, fresh, record.branch, base)
     value_tested = TESTED_VALUES.get(found, tested)
+    options = {item: checklists.option(fresh, item, project.settings) for item in OPTION_ITEMS}
+    doc_globs = list(project.settings.get("doc_globs"))
     for earlier in merges_on(repo, base):
         # this very commit merged (its second parent): a test value alone is constant for a card whose policy
-        # is not `full`, and would adopt the merge of an earlier integration of the card
-        if earlier["card"] == record.short and earlier["tested"] == value_tested and earlier["second"] == tested:
+        # is not `full`, and would adopt the merge of an earlier integration of the card. After that merge the card
+        # branch is in the integration branch, so the merge's own diff (first parent, an ancestor of `tested` when
+        # kankan merged it, to `tested`) gives its policy.
+        if earlier["card"] != record.short or earlier["second"] != tested or not earlier["first"]:
+            continue
+        merged = policy(revision_diff(repo, earlier["first"], tested), doc_globs, options)
+        if earlier["tested"] == TESTED_VALUES.get(merged, tested):
             return _record_integrated(ctx, value, _integrated(project, ctx, record, fresh, earlier["merge"],
-                                                              value_tested), repaired=True)
+                                                              earlier["tested"]), repaired=True)
     required = verify_required(found, project.settings.get("test_command"))
     _requirement_changed(ctx, found, required)
     problems = []
@@ -504,6 +545,8 @@ def _integrate_locked(ctx: AgentContext, tested: str, board_labels: Mapping[str,
     if not gitutil.is_ancestor(repo, tip, tested):
         _main_moved(ctx, base)
     tree = gitutil.out(repo, ["rev-parse", f"{tested}^{{tree}}"])
+    if found == "no_changes" and tree != gitutil.out(repo, ["rev-parse", f"{tip}^{{tree}}"]):
+        raise KankanError(Status.NEEDS_ACTION, messages.INTEGRATE_NO_CHANGES_STALE)
     merge = gitutil.out(repo, ["commit-tree", tree, "-p", tip, "-p", tested, "-F", "-"],
                         input=merge_message(fresh, record, value_tested))
     new = _integrated(project, ctx, record, fresh, merge, value_tested)
