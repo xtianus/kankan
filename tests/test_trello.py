@@ -184,6 +184,132 @@ def test_rate_bucket_waits(monkeypatch, virtual_time):
     assert virtual_time[0] >= 9.0
 
 
+@pytest.fixture
+def purge_transport(monkeypatch):
+    from email.message import Message
+    from urllib.error import HTTPError
+
+    replies = {}
+    sent = []
+
+    def open_request(request, timeout):
+        path = urlparse(request.full_url).path
+        sent.append((path, clock.monotonic(), timeout))
+        reply = replies[path].pop(0) if replies.get(path) else (200, None)
+        code, hint = reply() if callable(reply) else reply
+        headers = Message()
+        if hint is not None:
+            headers["Retry-After"] = hint
+        if code != 200:
+            raise HTTPError(request.full_url, code, "test response", headers, io.BytesIO())
+        response = io.BytesIO(b"{}")
+        response.status = code
+        response.headers = headers
+        return response
+
+    monkeypatch.setattr(trello_mod._OPENER, "open", open_request)
+    monkeypatch.setattr(trello_mod, "_BUCKET", trello_mod._RateBucket())
+    return replies, sent
+
+
+def test_purge_final_429_publishes_cooldown_and_scope_exit_clears_it(monkeypatch, purge_transport):
+    from datetime import datetime, timezone
+
+    replies, sent = purge_transport
+    now = [0.0]
+    monkeypatch.setattr(clock, "monotonic", lambda: now[0])
+    monkeypatch.setattr(clock, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+    monkeypatch.setattr(clock, "now", lambda: datetime(2026, 12, 15, tzinfo=timezone.utc))
+    replies.update({"/create": [(429, "Tue, 15 Dec 2026 00:00:20 GMT")],
+                    "/move": [(429, "invalid"), (429, None)], "/last": [(429, "30")]})
+    api = TrelloClient(KEY, TOKEN, max_retries=1, budget=3)
+    with api.purge_requests():
+        with pytest.raises(KankanError, match="rate limited"):
+            api._ok("POST", "/create", retry=False)
+        with pytest.raises(KankanError, match="rate limited"):
+            api._ok("PUT", "/move")
+        # The retry budget starts at admission after the 20-second pause.
+        assert sent == [("/create", 0.0, 3.0), ("/move", 20.0, 3.0), ("/move", 21.0, 2.0)]
+        api._ok("GET", "/confirm")
+        assert sent[-1] == ("/confirm", 23.0, 3.0)
+        with pytest.raises(KankanError, match="deadline reached waiting"):
+            api._ok("GET", "/last")
+        with api.deadline(24.0), pytest.raises(KankanError, match="deadline reached waiting"):
+            api._ok("DELETE", "/blocked")
+        assert [path for path, _, _ in sent].count("/last") == 1
+        assert not any(path == "/blocked" for path, _, _ in sent)
+    api._ok("GET", "/ordinary")
+    assert sent[-1] == ("/ordinary", 23.0, 5.0)
+    assert len(trello_mod._BUCKET.times) == 5
+
+
+def test_purge_worker_rechecks_cooldown_after_window_and_can_be_cancelled(monkeypatch, purge_transport):
+    from concurrent.futures import ThreadPoolExecutor
+    from queue import Queue
+    from threading import Condition, Event
+
+    replies, sent = purge_transport
+    now = [0.0]
+    changed = Condition()
+    waiting = Queue()
+    monkeypatch.setattr(clock, "monotonic", lambda: now[0])
+    monkeypatch.setattr(trello_mod, "_BUCKET", trello_mod._RateBucket(limit=1))
+    real_wait = trello_mod.PurgeRequests.wait
+    cancel_wait = Event()
+
+    def wait_for_time(scope, delay, *, admitted):
+        if cancel_wait.is_set():
+            waiting.put(delay)
+            real_wait(scope, delay, admitted=admitted)
+            return
+        with changed:
+            until = now[0] + delay
+            waiting.put(delay)
+            assert changed.wait_for(lambda: now[0] >= until, timeout=5)
+
+    def advance(at):
+        with changed:
+            now[0] = at
+            changed.notify_all()
+
+    monkeypatch.setattr(trello_mod.PurgeRequests, "wait", wait_for_time)
+    in_flight = Event()
+    release = Event()
+
+    def limited():
+        in_flight.set()
+        assert release.wait(timeout=5)
+        return 429, "25"
+
+    replies["/limited"] = [limited]
+    api = TrelloClient(KEY, TOKEN)
+    with api.purge_requests() as scope, ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(api._ok, "POST", "/limited", retry=False)
+        assert in_flight.wait(timeout=5)
+        worker = pool.submit(api._ok, "PUT", "/worker")
+        try:
+            assert waiting.get(timeout=5) == 10.0
+        finally:
+            release.set()
+        with pytest.raises(KankanError, match="rate limited"):
+            first.result(timeout=5)
+        scope.rate_limited(1.0)
+        advance(10.0)
+        assert waiting.get(timeout=5) == 15.0
+        advance(25.0)
+        worker.result(timeout=5)
+        assert sent[-1] == ("/worker", 25.0, 5.0)
+        cancel_wait.set()
+        blocked = pool.submit(api._ok, "PUT", "/cancelled")
+        assert waiting.get(timeout=5) == 10.0
+        scope.cancel_workers()
+        with pytest.raises(trello_mod.RequestCancelled):
+            blocked.result(timeout=5)
+        advance(35.0)
+        api._ok("DELETE", "/destination")
+        assert sent[-1] == ("/destination", 35.0, 5.0)
+
+
 def test_create_card_with_description(fake, board):
     _, backlog, _ = board
     c = client(fake)

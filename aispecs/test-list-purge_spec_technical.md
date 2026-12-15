@@ -1,4 +1,4 @@
-# Fast purge of live-test lists (not implemented)
+# Fast purge of live-test lists
 
 ## 1. Baseline
 
