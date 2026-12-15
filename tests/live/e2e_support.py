@@ -425,7 +425,7 @@ class CleanupResult:
         return self.completed + self.preserved + self.errors
 
     def failure(self, operation: str, err: KankanError) -> None:
-        # Do not echo server payloads. The client maps 401 and 403 to CONFIG_ERROR without status data.
+        # A credentials refusal stores the HTTP status in the message. A list-limit error carries it in data.
         status = (err.data or {}).get("status")
         if err.status == Status.CONFIG_ERROR:
             match = re.search(r"\((401|403)\)", err.message)

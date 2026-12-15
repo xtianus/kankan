@@ -5,6 +5,16 @@
 V2_DESCRIPTION = "kankan v0.2, the phase workflow."
 V2_NO_COMMAND = "no command given; run `kankan --help`"
 
+# Trello board limits.
+_FREE_LIST_ROOM = ("To free room, use lists outside kankan's workflow. Open the Trello board menu and use "
+                   "Archived items → Switch to lists → Delete on archived lists whose cards you can discard. "
+                   "Deleting a list permanently deletes all its cards, including archived cards. To keep the cards, "
+                   "move the list to another board. Once there is room, run the command again.")
+TOO_MANY_LISTS = ("Too many lists in board: Trello refused to create `{name}` because the board reached its limit "
+                  "of lists, including archived lists. " + _FREE_LIST_ROOM)
+TRELLO_TOO_MANY_LISTS = ("Too many lists in board: the board reached Trello's limit of lists, including archived "
+                         "lists. " + _FREE_LIST_ROOM + " Trello returned the error on {method} {path}")
+
 # The help of the commands (operations technical §9).
 INIT_HELP = "bind this clone to a Trello board"
 INIT_CREDENTIALS_HELP = ".properties file holding the Trello key and token"

@@ -25,6 +25,7 @@ from kankan.boardreader import LIVE
 from kankan.config import Paths, project_lock
 from kankan.errors import KankanError, Status
 from kankan import adapters, config, listnames, messages, tune
+from kankan.trello import BOARD_TOO_MANY_LISTS
 
 if TYPE_CHECKING:
     from kankan.project import Project
@@ -764,6 +765,8 @@ def project_checks(cwd: Path, fix: bool, online: bool) -> List[Check]:
     try:
         return checks + online_checks(project, fix)
     except KankanError as err:
+        if err.status == Status.NEEDS_ACTION and err.data and err.data.get("reason") == BOARD_TOO_MANY_LISTS:
+            raise
         return checks + [Check("board", MANUAL, err.message, messages.DOCTOR_BOARD_STEP)]
 
 

@@ -96,9 +96,13 @@ class FakeTrello:
     def new_id(self) -> str:
         return f"{0x5f000000 + next(self._ids):024x}"
 
-    def inject(self, method: str, path_regex: str, fault: str, times: int = 1) -> None:
+    def inject(self, method: str, path_regex: str, fault: str, times: int = 1, *, skip: int = 0) -> None:
+        """Inject a fault after allowing the first ``skip`` matching requests through."""
         with self.lock:
-            self.faults.append([method.upper(), re.compile(path_regex), fault, times])
+            pattern = re.compile(path_regex)
+            if skip:
+                self.faults.append([method.upper(), pattern, None, skip])
+            self.faults.append([method.upper(), pattern, fault, times])
 
     def _now(self) -> str:
         """Trello's dates have milliseconds; here they also strictly increase, so no two actions tie."""
@@ -439,6 +443,10 @@ class FakeTrello:
                     return
                 if fault in ("400", "401", "403"):
                     return self._send(int(fault), "injected")
+                if fault == "too_many_lists":
+                    return self._send(403, "BOARD_TOO_MANY_LISTS")
+                if fault == "too_many_lists_json":
+                    return self._send(403, {"message": "Board has too many lists", "error": "BOARD_TOO_MANY_LISTS"})
                 if fault in ("500", "503", "429"):
                     headers = {"Retry-After": "1"} if fault == "429" else {}
                     return self._send(int(fault), {"message": "injected"}, headers)

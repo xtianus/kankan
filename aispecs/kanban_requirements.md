@@ -45,7 +45,7 @@ Requirement levels:
 
 | ID | Level | Capability | Trello endpoint |
 |---|---|---|---|
-| L1 | MUST | Create missing phase lists by name at a specified position next to an existing list. The default order is Normalization (optional), Analysis, Blocked, kankan, Implementation, Review, Integration, Done. Setup can adopt existing lists and checks for an earlier successful creation before retrying. [Workflow §4.1](v0.2/workflow_spec_technical.md#41-lists-and-their-order) | `POST /1/lists` (`name`, `idBoard`, `pos`) |
+| L1 | MUST | Create missing phase lists by name at a specified position next to an existing list. The default order is Normalization (optional), Analysis, Blocked, kankan, Implementation, Review, Integration, Done. Setup can adopt existing lists and checks for an earlier successful creation before retrying. At the board's list limit, Trello responds with HTTP 403 and `BOARD_TOO_MANY_LISTS` in the body. kankan reports that the board is out of room. [Workflow §4.1](v0.2/workflow_spec_technical.md#41-lists-and-their-order) | `POST /1/lists` (`name`, `idBoard`, `pos`) |
 | L2 | MUST | Archive and reopen lists by ID. Setup can archive an empty Normalization list when the user turns normalization off. Migration archives the emptied schema-1 Backlog, Q&A and seat lists and reopens reused lists. Destroying a schema-1 project also archives its seat lists. [Operations §2–3](v0.2/workflowops_spec_technical.md) | `PUT /1/lists/{id}/closed` |
 | L3 | MUST | Detect that a configured list was archived or deleted. | B3 includes all lists. A list with `closed=true` is archived. An absent list was deleted. |
 | L4 | MUST | Support the shared phase lists and additional user-managed lists on the same board. | — |
