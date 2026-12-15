@@ -1,4 +1,4 @@
-# Overlap waits: a comment on the card and files left out of the check — functional specification (not implemented)
+# Overlap waits: a comment on the card and files left out of the check — functional specification
 
 A card held back in `Implementation` because it overlaps an earlier card says so on the card, and files that almost every card changes, such as a version file, no longer make cards wait for each other.
 
@@ -59,4 +59,4 @@ The user may change both settings at any time, also while agents run; the next i
 |---|---|
 | A card held back by an overlap gets a comment, one per card it waits for, naming the shared files | the user, 2026-12-15, after card `22pbAckq` |
 | Both a size rule and a list of patterns leave files out of the overlap check | the user, 2026-12-15 |
-| The size rule counts bytes, 100 by default, and measures only plain paths that exist on the integration branch | proposed by Claude: a 10-line file is about 100 to 300 bytes, and bytes are read without opening the file; to be confirmed by the user |
+| The size rule counts bytes, 100 by default, and measures only plain paths that exist on the integration branch | the 100-byte proposal adopted by the approved implementation plan |

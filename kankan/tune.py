@@ -87,6 +87,8 @@ SETTINGS: list[Setting] = [
     _setting("Integration", "push_main", "yes, no", "no", True, kind="bool"),
     _setting("Integration", "main_moved_retries", "count, >= 1", "5", kind="int", minimum=1),
     _setting("Integration", "delete_card_branches", "yes, no", "no", kind="bool"),
+    _setting("Overlap", "overlap_ignore", "comma-separated paths or globs", "", kind="list"),
+    _setting("Overlap", "overlap_small_bytes", "bytes, >= 0 (0 turns this off)", "100", kind="int"),
     _setting("Agents", "project_name", "letters, digits, `_`, `-`; empty: the clone directory's name", "", True,
              kind="name"),
     _setting("Agents", "worktree_root", "absolute path or `~/...`, outside <git common dir>/kankan",
@@ -139,6 +141,8 @@ def _parse(setting: Setting, raw: str, main_checkout: Path) -> Any:
         if _DECIMAL.fullmatch(raw) and float(raw) > 0:
             return float(raw)
     elif kind == "list":
+        if not raw.strip() and not setting.default:
+            return []
         items = [item.strip() for item in raw.split(",")]
         if raw.strip() and all(items):
             return items
@@ -259,8 +263,8 @@ class Settings:
     def get(self, key: str) -> Any:
         """The value in force: a ``bool`` for ``yes``/``no`` keys, an ``int`` for counts, seconds, minutes and bytes
         (``None`` for an empty ``idle_exit_minutes``), a ``float`` for ``trello_timeout``, a ``list[str]`` for
-        ``doc_globs``, otherwise a ``str``. KeyError for a key that is not a setting; ``config_error`` for an invalid
-        ``session_prefix``, ``project_name`` or ``worktree_root``."""
+        ``doc_globs`` and ``overlap_ignore``, otherwise a ``str``. KeyError for a key that is not a setting.
+        ``config_error`` for an invalid ``session_prefix``, ``project_name`` or ``worktree_root``."""
         if key in self._refused:
             raise KankanError(Status.CONFIG_ERROR, self._refused[key])
         return self._values[key]

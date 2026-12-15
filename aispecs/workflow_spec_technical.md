@@ -85,7 +85,7 @@ Git refs hold everything that must change atomically with a branch (a merge, a b
 | `instance-start-<instance>.lock` | instance-start lock | [agents T§6.5](workflowagents_spec_technical.md#65-starting-an-instance) |
 | `settings-construction.lock`, `settings-feedback.lock` | setting-card construction and feedback locks | [agents T§3.4](workflowagents_spec_technical.md#34-seeds) |
 | `sequence.json` | the next claim order | [§12.1](#121-claim-order) |
-| `affected-files.json` | parsed affected-files lists by plan blob | [§12.2](#122-affected-files) |
+| `affected-files.json` | parsed affected-files lists by plan blob and small paths by integration branch | [§12.2](#122-affected-files) |
 | `card-sections.json` | reported invalid agent headings | [§18.4](#184-errors) |
 | `board-settings.json` | phase setting card state | [agents T§3](workflowagents_spec_technical.md#3-phase-setting-cards) |
 | `agent-login.json`, `agent-login.lock` | logged-out harnesses, login attempts, the `Login` card | [agents T§8](workflowagents_spec_technical.md#8-logged-out-harnesses) |
@@ -485,6 +485,8 @@ In the dispatcher's assignment transaction ([agents T§6.4](workflowagents_spec_
 ### 12.3 Dispatch rule
 
 For the cards of `Implementation`, in list order, the dispatcher computes for each task card *C* (not question, not merge request) its order `o(C)` = `claim_order`, or +∞ ("claimed now") when unstarted. *C* waits with `overlaps <short of D>` when some started card *D* ≠ *C* with `o(D) < o(C)`, the same `integration_branch` (recorded, or the one the card's label gives when not yet recorded), and a non-empty affected-files list overlaps *C*'s. Started cards are all records with a `claim_order` (whatever their list, `Normalization` included). Two unstarted cards never hold each other back. A card whose files cannot be read (missing branch, unreadable plan) is treated as having no files and logged.
+
+`workflow.overlaps` filters affected files before comparison. Each `Wait` carries the earliest blocker and the shared entries in plan order. After dispatch, `_overlap_reports` posts for cards whose recorded reason is the overlap. [Overlap-wait T§1–3](overlap-wait_spec_technical.md#1-the-dispatch-rule-returns-the-shared-entries)
 
 ### 12.4 Glob intersection
 
