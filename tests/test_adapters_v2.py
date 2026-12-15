@@ -617,3 +617,62 @@ def test_an_invalid_claude_effort_skips_only_that_entry():
                                                               entry("claude-sonnet-5", levels=["low"])))
     assert models["claude-opus-5-5"]["efforts"] == ["high", "low"] and "claude-sonnet-5" in models
 
+
+
+# ---------------------------------------------------------------------- background work (background-work T§2)
+
+RULE = "─" * 40
+
+
+def claude_ready(conversation: str, footer: str) -> str:
+    return f"{conversation}\n\n{RULE}\n❯ \n{RULE}\n{footer}\n"
+
+
+def test_background_is_validated(tmp_path):
+    for change in ({"background": "1 shell"}, {"background": [""]}, {"background": [5]}):  # a bare string is refused
+        assert "background must be a list" in refused(checkout=project(tmp_path, {"claude": change}))
+    assert "invalid adapter pattern '('" in refused(checkout=project(tmp_path, {"claude": {"background": ["("]}}))
+    assert load_adapter(project(tmp_path, {"claude": {"background": ["x"]}}), "claude").background == ["x"]
+
+
+def test_shipped_background_patterns(shipped):
+    assert load_adapter(None, "codex").background == []
+    assert load_adapter(None, "claude").background
+
+
+@pytest.mark.parametrize("name, shown", [
+    ("ready__claude_background_shell", True),  # the observed ready screen with `· 1 shell`
+    ("ready__claude_background_two_shells", True),  # live, Claude Code 2.1.347: `· 2 shells ·`, bypass mode
+    ("ready__claude_background_manual_mode", True),  # live: `⏸ manual mode on · 2 shells · ↓ to manage`
+    ("ready__claude_background_ended", False),  # the shell ended: the footer drops it
+    ("ready__claude_background_stale_line", False),  # F§5 test 4: the closing line still says so, the footer not
+    ("ready__claude_ready", False),
+    ("ready__codex_ready", False),
+    ("working__claude_background_working", False),  # only a ready screen carries background work
+    ("unknown__claude_running_command_panel", False),  # the panel is no ready screen (F§5 test 11)
+])
+def test_background_on_saved_screens(shipped, name, shown):
+    harness = "codex" if "codex" in name else "claude"
+    result = classify(load_adapter(None, harness), (SCREENS / f"{name}.txt").read_text(), 30, NOW, timezone.utc)
+    assert result.state == name.split("__")[0]
+    assert (result.background is not None) is shown, result
+
+
+@pytest.mark.parametrize("conversation, footer, shown", [
+    ("● Done.", "  ⏵⏵ bypass permissions on · 2 shells · ← for agents · ↓ to manage", True),  # plural
+    ("● Done.", "  ⏵⏵ bypass permissions on · 0 shells · ← for agents", False),
+    ("● Done.", "  1 shell · ? for shortcuts · ↓ to manage", True),  # a footer starting with the count
+    ("● Done.", "  ? for shortcuts · 12 shells", True),  # at the end of the footer
+    ("● Done. · 1 shell ·", "  ⏵⏵ bypass permissions on · ← for agents", False),  # above the composer only
+    ("❯ say · 1 shell ·\n● Done.", "  ? for shortcuts", False),  # an earlier submitted prompt
+])
+def test_background_only_below_the_composer(shipped, conversation, footer, shown):
+    result = classify(load_adapter(None, "claude"), claude_ready(conversation, footer), 30, NOW, timezone.utc)
+    assert result.state == "ready"
+    assert (result.background is not None) is shown, result
+
+
+def test_background_without_a_prompt_line_is_none(shipped):
+    adapter = load_adapter(None, "claude")
+    assert adapters.background(adapter, "· 1 shell ·") is None
+    assert adapters.background(adapter, f"❯ \n{RULE}\n  · 1 shell ·") is not None

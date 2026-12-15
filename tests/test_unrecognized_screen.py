@@ -114,6 +114,27 @@ def test_last_write_line_only_within_a_minute_and_user_removed_error_not_set_aga
     assert len(comments(fake, card["id"], "shows a screen kankan does not recognize")) == 1
 
 
+def test_running_command_panel_is_an_unrecognized_screen(project, fake, launchers):
+    """Background work F§5 test 11: Claude Code's panel of a running command, opened from the ready screen with a
+    background shell, is reported as an unrecognized screen as today; kankan writes nothing to it."""
+    from pathlib import Path
+    screens = Path(__file__).parent / "fixtures" / "screens"
+    launcher = launchers()
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    reserve(project, card, launcher.instance, "b" * 16)
+    launcher.tmux.on_paste = lambda text: launcher.tmux.show("working") if text == PROMPT else None
+    run_steps(launcher, 6)
+    assert launcher.state == "working"
+    launcher.tmux.show((screens / "ready__claude_background_shell.txt").read_text())
+    run_steps(launcher, 5)
+    launcher.tmux.show((screens / "unknown__claude_running_command_panel.txt").read_text())
+    run_steps(launcher, 65)
+    blocked = comments(fake, card["id"], "shows a screen kankan does not recognize")
+    assert len(blocked) == 1 and "Status: running" in blocked[0]
+    assert project.cfg.labels["error"] in labels_of(fake, card["id"])
+    assert launcher.tmux.pastes == ["/clear", PROMPT]
+
+
 def test_keys_answer_sends_only_on_same_fingerprint(project, fake, launchers):
     """A member's `keys:` comment is sent as keys while the reported screen still shows (each comment once, `Esc`
     allowed); invalid names and more than 10 keys are refused; a changed screen gets nothing and a comment; other

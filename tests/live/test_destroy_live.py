@@ -237,3 +237,86 @@ def test_ambiguous_creation_without_a_match_reraises_and_deletes_none():
         _create_board(client, NAME)
     _delete_board(client, NAME, None)
     assert [c[0] for c in client.calls] == ["POST", "GET"]
+
+
+@pytest.mark.trello_live
+def test_live_purge_inventory_and_lifecycle(live_client, monkeypatch):
+    from tests.live import e2e_support as es
+
+    client = live_client
+    monkeypatch.setattr(trello_mod._BUCKET, "limit", 90)
+    monkeypatch.delenv("KANKAN_TRELLO_URL", raising=False)
+    suffix = f"{int(time.time())}-{secrets.token_hex(3)}"
+    source_name = f"ke-purge-probe-{suffix}"
+    source = _create_board(client, source_name)
+    destination = None
+    try:
+        board_id = source["id"]
+        client.set_board_desc(board_id, es.TEST_BOARD_MARKER)
+        board = client.board(board_id)
+        archived = client.create_list(board_id, f"kt-{suffix} archived")
+        opened = client.create_list(board_id, f"kt-{suffix} open")
+        open_card = client.create_card(archived.id, f"kt-{suffix} open")
+        closed_card = client.create_card(archived.id, f"kt-{suffix} closed")
+        _archive(client, closed_card.id)
+        client.archive_list(archived.id)
+        assert es._recorded_list_on_source(client, board_id, archived.id)
+        cards = es._list_cards(client, board_id, archived.id)
+        assert set(cards) == {open_card.id, closed_card.id}
+        assert not cards[open_card.id]["closed"] and cards[closed_card.id]["closed"]
+        inventory = es._board_inventory(client, board_id)
+        lists = es._inventory(inventory["lists"], es._LIST_FIELDS, "probe list")
+        assert set(es._open_cards(inventory, board_id, lists)) == {open_card.id}
+        closed_cards, full = es._closed_cards(client, board_id, lists)
+        assert not full and set(closed_cards) == {closed_card.id}
+        client.delete_card(open_card.id)
+        client.delete_card(closed_card.id)
+
+        # Read the destination while it exists and retain its ID for failure cleanup.
+        request = client._ok
+        workspace_fields = f"{es.PURGE_BOARD_FIELDS},idOrganization"
+        source_workspace = request("GET", f"/1/boards/{board_id}", {"fields": workspace_fields})["idOrganization"]
+        member_id = client.me()["id"]
+
+        def capture(method, path, *args, **kwargs):
+            nonlocal destination
+            response = request(method, path, *args, **kwargs)
+            if method == "POST" and path == "/1/boards":
+                destination = response
+                meta = request("GET", f"/1/boards/{response['id']}", {"fields": workspace_fields})
+                assert "idOrganization" not in kwargs["body"]
+                assert meta["idOrganization"] == source_workspace
+                assert meta["idMemberCreator"] == member_id
+                assert meta["name"] == es.PURGE_BOARD_NAME
+                assert board["url"] in meta["desc"]
+                assert "leave deletion of this board to kankan" in meta["desc"]
+                assert f"{es.PURGE_SOURCE_MARKER} {board_id}" in meta["desc"].splitlines()
+            return response
+
+        with monkeypatch.context() as patch:
+            patch.setattr(client, "_ok", capture)
+            result = es.CleanupResult()
+            es.purge_lists(client, board, [archived.id, opened.id], result)
+        assert destination is not None
+        assert not result.errors, result.lines()
+        assert _status(client, f"/1/boards/{destination['id']}") == 404
+        destination = None
+        assert not es._recorded_list_on_source(client, board_id, archived.id)
+        assert _status(client, f"/1/lists/{archived.id}") == 404
+        assert _status(client, f"/1/lists/{opened.id}") == 404
+
+        # Create a marked, empty destination to exercise creator discovery and recovery.
+        destination = client._ok("POST", "/1/boards", body={
+            "name": es.PURGE_BOARD_NAME, "defaultLists": False,
+            "desc": f"Disposable purge probe.\n\n{es.PURGE_SOURCE_MARKER} {board_id}",
+        }, retry=False)
+        recovered = es.cleanup_board(client, board)
+        assert not recovered.errors, recovered.lines()
+        assert _status(client, f"/1/boards/{destination['id']}") == 404, recovered.lines()
+        destination = None
+    finally:
+        try:
+            if destination is not None and _status(client, f"/1/boards/{destination['id']}") != 404:
+                _delete_board(client, es.PURGE_BOARD_NAME, destination)
+        finally:
+            _delete_board(client, source_name, source)
