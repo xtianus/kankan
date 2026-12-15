@@ -227,68 +227,135 @@ def card(card_id, *files, order=None, branch=None, label=DEFAULT, impl=True, tas
                         integration_branch=branch, in_implementation=impl, task=task)
 
 
+def short_links(cards):
+    return {card_id: wait.short_link for card_id, wait in overlap.waits_for(cards).items()}
+
+
 def test_unstarted_cards_never_wait_for_each_other():
     cards = [card("a", "src/**"), card("b", "src/x.py"), card("c", "src/*.py")]
-    assert overlap.waits_for(cards) == {}
+    assert short_links(cards) == {}
 
 
 def test_an_unstarted_card_waits_for_a_started_card_it_overlaps():
     started = card("s", "src/auth/*.py", order=4, impl=False)  # in review, say
-    assert overlap.waits_for([card("u", "src/*/api.py"), card("v", "docs/**"), started]) == {"u": "sls"}
+    assert short_links([card("u", "src/*/api.py"), card("v", "docs/**"), started]) == {"u": "sls"}
 
 
 def test_started_card_on_other_integration_branch_does_not_block():
     started = card("s", "src/**", order=1, branch="feature-x", label="feature-x")
-    assert overlap.waits_for([card("u", "src/a.py"), started]) == {}
+    assert short_links([card("u", "src/a.py"), started]) == {}
     unrecorded = card("s", "src/**", order=1, label="feature-x")  # no recorded branch: the label's branch counts
-    assert overlap.waits_for([card("u", "src/a.py"), unrecorded]) == {}
+    assert short_links([card("u", "src/a.py"), unrecorded]) == {}
     same_label = card("u", "src/a.py", label="feature-x")
-    assert overlap.waits_for([same_label, unrecorded]) == {"u": "sls"}
+    assert short_links([same_label, unrecorded]) == {"u": "sls"}
     recorded_wins = card("s", "src/**", order=1, branch=DEFAULT, label="feature-x")  # the record, not a changed label
-    assert overlap.waits_for([card("u", "src/a.py"), recorded_wins]) == {"u": "sls"}
+    assert short_links([card("u", "src/a.py"), recorded_wins]) == {"u": "sls"}
 
 
 def test_started_card_in_normalization_still_blocks_overlapping_card():
     in_normalization = card("n", "src/a.py", order=2, impl=False)
-    assert overlap.waits_for([card("u", "src/*.py"), in_normalization]) == {"u": "sln"}
+    assert short_links([card("u", "src/*.py"), in_normalization]) == {"u": "sln"}
 
 
 def test_only_cards_of_implementation_wait_but_every_started_card_blocks():
     later = card("d", "src/a.py", order=9, impl=False)  # started, in another phase: it waits for nothing
     earlier = card("e", "src/a.py", order=1, impl=False)
-    assert overlap.waits_for([later, earlier]) == {}
-    assert overlap.waits_for([later, earlier, card("u", "src/a.py")]) == {"u": "sle"}
+    assert short_links([later, earlier]) == {}
+    assert short_links([later, earlier, card("u", "src/a.py")]) == {"u": "sle"}
 
 
 def test_earlier_claim_wins_between_started_cards():
     first = card("first", "src/a.py", order=3)
     second = card("second", "src/a.py", order=7)
-    assert overlap.waits_for([first, second]) == {"second": "slfirst"}
-    assert overlap.waits_for([second, first]) == {"second": "slfirst"}  # whatever the list order
+    assert short_links([first, second]) == {"second": "slfirst"}
+    assert short_links([second, first]) == {"second": "slfirst"}  # whatever the list order
 
 
 def test_a_started_card_waits_only_for_earlier_claims():
     cards = [card("a", "src/a.py", order=5), card("b", "src/a.py", order=2), card("c", "src/a.py", order=8)]
-    assert overlap.waits_for(cards) == {"a": "slb", "c": "slb"}
+    assert short_links(cards) == {"a": "slb", "c": "slb"}
 
 
 def test_the_earliest_of_several_blockers_is_named():
     cards = [card("u", "src/**"), card("x", "src/a.py", order=6, impl=False), card("y", "src/b.py", order=2, impl=False),
              card("z", "docs/x.md", order=1, impl=False)]
-    assert overlap.waits_for(cards) == {"u": "sly"}
+    assert short_links(cards) == {"u": "sly"}
 
 
 def test_cards_without_files_and_cards_that_are_not_tasks_overlap_nothing():
     no_files = card("n", order=1, impl=False)
     question = card("q", "src/a.py", order=2, impl=False, task=False)
     merge_request = card("m", "src/a.py", task=False)
-    assert overlap.waits_for([no_files, question, merge_request, card("u", "src/a.py"), card("v")]) == {}
+    assert short_links([no_files, question, merge_request, card("u", "src/a.py"), card("v")]) == {}
 
 
 def test_a_card_never_waits_for_itself():
-    assert overlap.waits_for([card("a", "src/a.py", order=1)]) == {}
+    assert short_links([card("a", "src/a.py", order=1)]) == {}
 
 
 def test_waits_for_uses_the_matcher_of_the_glob_cases():
-    assert overlap.waits_for([card("u", "**/*.md"), card("s", "docs/*.txt", order=1, impl=False)]) == {}
-    assert overlap.waits_for([card("u", "**/*.md"), card("s", "docs/a/*.md", order=1, impl=False)]) == {"u": "sls"}
+    assert short_links([card("u", "**/*.md"), card("s", "docs/*.txt", order=1, impl=False)]) == {}
+    assert short_links([card("u", "**/*.md"), card("s", "docs/a/*.md", order=1, impl=False)]) == {"u": "sls"}
+
+
+def test_wait_records_shared_entries_in_plan_order_without_duplicates():
+    started = card("s", "src/**", order=1, impl=False)
+    waiting = card("u", "src/z.py", "docs/**", "src/*.py", "src/z.py")
+    assert overlap.waits_for([waiting, started]) == {"u": overlap.Wait("sls", "s", ("src/z.py", "src/*.py"))}
+
+
+@pytest.mark.parametrize("pattern, entry, expected", [
+    ("docs/**", "docs/user-manual.md", True),
+    ("docs/**", "docs/*.md", True),
+    ("docs/**", "docs/a/**", True),
+    ("docs/**", "docs/**/x.md", True),
+    ("docs/**", "**/*.md", False),
+    ("docs/**", "doc/a.md", False),
+    ("docs/**", "*.md", False),
+    ("*.md", "README.md", True),
+    ("*.md", "docs/a.md", False),
+    ("kankan/VERSION", "kankan/VERSION", True),
+    ("src/a.py", "src/[ab].py", False),
+    ("src/*.py", "src/[ab].py", True),
+    ("src/[ab].py", "src/[ab].py", True),
+    ("src/?.py", "src/[ab].py", True),
+    ("**/a", "**/a/**", False),
+])
+def test_pattern_covers(pattern, entry, expected):
+    assert overlap.covers(pattern, entry) is expected
+
+
+def test_exclude_applies_small_files_to_literal_paths_and_keeps_plan_order():
+    entries = ["first", "VERSION", "docs/api.md", "V*", "**/*.md", "last"]
+    assert overlap.exclude(entries, ["docs/**"], frozenset({"VERSION", "V*"})) == ["first", "V*", "**/*.md", "last"]
+
+
+def test_small_files_use_the_branch_tip_and_limit(git_repo, tmp_path, monkeypatch):
+    cache = tmp_path / "affected-files.json"
+    branch = git(git_repo, "branch", "--show-current")
+    for path, content in {"VERSION": "0.2.39\n", "docs tab\t.md": "small", "large": "a" * 101}.items():
+        (git_repo / path).write_text(content)
+    git(git_repo, "add", ".")
+    git(git_repo, "commit", "-m", "Add files at both sizes")
+    expected = frozenset({"VERSION", "docs tab\t.md"})
+    assert overlap.small_files(git_repo, branch, 100, cache) & (expected | {"large"}) == expected
+    assert overlap.small_files(git_repo, branch, 0, cache) == frozenset()
+    assert overlap.small_files(git_repo, "missing", 100, cache) == frozenset()
+
+    real_run_bytes = overlap.gitutil.run_bytes
+
+    def reject_tree(repo, args, **kwargs):
+        assert args[0] != "ls-tree"
+        return real_run_bytes(repo, args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(overlap.gitutil, "run_bytes", reject_tree)
+        assert expected <= overlap.small_files(git_repo, branch, 100, cache)
+
+    assert "VERSION" not in overlap.small_files(git_repo, branch, 6, cache)
+    (git_repo / "VERSION").write_text("a" * 101)
+    git(git_repo, "commit", "-am", "Grow version file")
+    assert "VERSION" not in overlap.small_files(git_repo, branch, 100, cache)
+    cached, = json.loads(cache.read_text()).values()
+    assert cached["tip"] == git(git_repo, "rev-parse", "HEAD")
+    assert cached["limit"] == 100

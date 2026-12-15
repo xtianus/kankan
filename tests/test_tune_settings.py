@@ -50,14 +50,14 @@ def test_table_has_the_sections_in_order_and_one_workflow_key_per_fixed_item():
     for setting in tune.SETTINGS:
         if setting.section not in sections:
             sections.append(setting.section)
-    assert sections == ["Workflow", "Tests", "Documents", "Board", "Integration", "Agents", "Login", "Board polling",
-                        "Alerts", "Attachments"]
+    assert sections == ["Workflow", "Tests", "Documents", "Board", "Integration", "Overlap", "Agents", "Login",
+                        "Board polling", "Alerts", "Attachments"]
     keys = [setting.key for setting in tune.SETTINGS]
     assert len(keys) == len(set(keys))
     workflow = [s for s in tune.SETTINGS if s.section == "Workflow"]
     assert [s.key for s in workflow] == ["workflow." + item.replace(" ", "-") for item in checklists.WORKFLOW_ITEMS]
     assert all(s.default == "no" and not s.local for s in workflow)
-    assert len(keys) == 13 + 30  # the 13 workflow defaults and the 30 other rows of the table
+    assert len(keys) == 13 + 32  # the 13 workflow defaults and the 32 other rows of the table
 
 
 def test_table_defaults_and_local_markers_are_those_of_the_specification():
@@ -70,7 +70,8 @@ def test_table_defaults_and_local_markers_are_those_of_the_specification():
                 "teamreview_timeout_minutes": "15", "login_poll_minutes": "2", "login_attempt_minutes": "15",
                 "login_probe_seconds": "20", "poll_seconds": "60", "wait_poll_seconds": "20",
                 "settings_poll_seconds": "20", "trello_timeout": "5.0", "alert_min_interval_minutes": "5",
-                "attachment_max_bytes": "26214400", "list_prefix": "kk:"}
+                "attachment_max_bytes": "26214400", "list_prefix": "kk:",
+                "overlap_ignore": "", "overlap_small_bytes": "100"}
     assert {key: table[key].default for key in expected} == expected
     assert table["doc_globs"].default == "*.md, *.txt, *.doc, *.docx, *.pdf, docs/**, aispecs/**, aiplans/**, aiknowledge/**"
     local = {s.key for s in tune.SETTINGS if s.local}
@@ -88,6 +89,7 @@ def test_defaults_resolve_to_typed_values_without_files(tmp_path):
     assert settings.get("test_command") == "" and settings.get("test_timeout") == 1800
     assert settings.get("doc_globs") == ["*.md", "*.txt", "*.doc", "*.docx", "*.pdf", "docs/**", "aispecs/**",
                                          "aiplans/**", "aiknowledge/**"]
+    assert settings.get("overlap_ignore") == [] and settings.get("overlap_small_bytes") == 100
     assert settings.get("push_main") is False and settings.get("trello_timeout") == 5.0
     assert settings.get("idle_exit_minutes") is None and settings.get("session_prefix") == "kk-"
     assert settings.get("list_prefix") == "kk:"
@@ -258,8 +260,8 @@ def test_maintain_creates_a_complete_commented_out_file(main):
     added = tune.maintain_file(path, local=False)
     text = path.read_text()
     assert sections_of(text) == [f"# === {name} ===" for name in [
-        "Workflow", "Tests", "Documents", "Board", "Integration", "Agents", "Login", "Board polling", "Alerts",
-        "Attachments"]]
+        "Workflow", "Tests", "Documents", "Board", "Integration", "Overlap", "Agents", "Login", "Board polling",
+        "Alerts", "Attachments"]]
     assert text.endswith("\n") and "\r" not in text
     for setting in tune.SETTINGS:
         default_line = f"#{setting.key}={setting.default}"
@@ -474,3 +476,23 @@ def test_readme_texts_name_their_skill_the_file_to_create_and_what_it_covers():
         tune.readme_text("other")
     with pytest.raises(ValueError):
         tune.readme_text("skills-override", "kankan-unknown")
+
+
+@pytest.mark.parametrize("invalid", ["-1", "abc"])
+def test_overlap_tune_values(tmp_path, invalid):
+    directory = tmp_path / "kankan.tune"
+    directory.mkdir()
+    (directory / "config.properties").write_text(f"overlap_small_bytes={invalid}\noverlap_ignore=docs/**, *.lock\n")
+    settings = tune.Settings.load(tmp_path)
+    assert settings.get("overlap_small_bytes") == 100
+    assert settings.get("overlap_ignore") == ["docs/**", "*.lock"]
+    assert any("overlap_small_bytes" in problem and invalid in problem for problem in settings.problems())
+
+
+def test_empty_overlap_ignore_is_valid(tmp_path):
+    main = tmp_path / "kankan.tune"
+    tune.write_value(main / COMMITTED, "overlap_ignore", "docs/**")
+    tune.write_value(main / LOCAL, "overlap_ignore", "")
+    settings = tune.Settings.load(tmp_path)
+    assert settings.get("overlap_ignore") == []
+    assert settings.problems() == []
