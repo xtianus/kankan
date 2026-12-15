@@ -1,6 +1,6 @@
 # Position of the `User Commands` checklist — implementation plan
 
-Implements [checklist position F](../aispecs/checklist-position_spec_functional.md) as specified in [checklist position T](../aispecs/checklist-position_spec_technical.md). Run the focused tests serially per file (`.venv/bin/python -m pytest -q tests/<file>`) and `.venv/bin/mypy`; set up the worktree's `.venv` first if needed.
+Implements [checklist position F](../aispecs/checklist-position_spec_functional.md) as specified in [checklist position T](../aispecs/checklist-position_spec_technical.md). Checked against integration commit `c49b3d7`, which retains the relevant client and checklist flow and updates the live fixture cleanup. Run the card's permitted focused tests after the code is committed and run mypy across `kankan/`. Use the project virtualenv from the card worktree.
 
 ## 1. Trello client and fake (T§2, T§4)
 
@@ -16,7 +16,7 @@ Implements [checklist position F](../aispecs/checklist-position_spec_functional.
 
 ## 3. Live check, requirements, version
 
-- `tests/live/test_trello_live.py`: the live check of T§5 (run only in the live release check).
+- `tests/live/test_trello_live.py`: the live check of T§5 uses a tracked fixture list so the live-run cleanup can purge it. Run it in the live release check.
 - `aispecs/kanban_requirements.md` C7: the optional `pos` (T§3), in the same commit.
 - Increment `kankan/VERSION`. Drop "(not implemented)" from the two `checklist-position` titles.
 
