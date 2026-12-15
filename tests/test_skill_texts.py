@@ -55,7 +55,8 @@ def test_skills_read_the_task_again_for_merges_that_change_no_file():
     (also after a merge request's merge), and the protocol names `no_changes`."""
     text = skill_text("kankan-implementation")
     assert "Commit, then run `kankan task --json` again before team review and tests" in text
-    assert "Then run `kankan task --json` again: a merge that changes no file needs no tests" in text
+    assert "Once the merge or the empty commit is committed, run `kankan task --json` again" in text
+    assert "Commit any further changes and, when you did, run `kankan task --json` again" in text
     workflow = skill_text("kankan-workflow")
     assert "`no_changes`" in workflow and "merges that change no file" in workflow
 

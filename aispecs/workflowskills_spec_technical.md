@@ -63,7 +63,7 @@ The prompt names the phase skill, and the agent reads `kankan-workflow` and its 
 ### 4.3 `kankan-implementation`
 
 1. Task cards: at `step: check_plan`, revise the plan against the current integration branch, commit, `kankan done --plan <path>`; at `approve_revised_plan`, answer comments and resubmit; at `implement`, implement from the plan, or from `files`, `desc` and `handoff`; with a newest `reviews` entry not yet judged, judge each point, fix, and comment `Review outcome: …` ([§9.3](#93-outcome-comments)); with `test_failures` increased, fix the cause; keep `## Affected files` true.
-2. Commit, then `kankan task --json` again before team review and tests: the test policy follows the committed diff, and the first read predates the commits (on a merge request, the merge or the empty commit). Teammates get the refreshed `workflow.tests`.
+2. Commit, then `kankan task --json` again before team review and tests: the test policy follows the committed diff, and the first read predates the commits (on a merge request, the merge or the empty commit). Teammates get the refreshed `workflow.tests`; a later commit (a team review fix) needs another read before the tests.
 3. Run team review unless skipped or a plain merge; comment its outcome.
 4. Run the tests of `workflow.tests`, post the final comment with `kankan note` (one bullet per repository-relative path created or modified), then `kankan done`.
 5. Merge requests (`kind: merge_request`): merge `merge_request.commit` with `git merge --no-ff`, or commit the empty "Nothing new to merge…" commit, then read the task again as in 2; a plain merge ends with `kankan done --skip-review`.

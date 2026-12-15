@@ -82,13 +82,17 @@ def revision_diff(repo: Path, revisions: str) -> Optional[list[str]]:
 
 def diff_paths(repo: Path, integration_branch: str, branch: Optional[str]) -> Optional[list[str]]:
     """``git diff --name-only <integration_branch>...<branch>``: the files the card branch changes, possibly none; ``None``
-    (unknown, never empty) without a branch, without a commit beyond the integration branch, or when Git fails. The
-    commits are counted here, unchecked, rather than by the raising ``worktrees.commits_ahead``."""
+    (unknown, never empty) without a branch, without a commit beyond the integration branch, with several merge bases
+    (the diff from one of them can be empty while the merge changes files), or when Git fails. The commits are counted
+    here, unchecked, rather than by the raising ``worktrees.commits_ahead``."""
     if not branch:
         return None
     base, head = f"refs/heads/{integration_branch}", f"refs/heads/{branch}"
     count = gitutil.run(repo, ["rev-list", "--count", f"{base}..{head}"], check=False)
     if count.returncode != 0 or not count.stdout.strip().isdigit() or int(count.stdout.strip()) < 1:
+        return None
+    bases = gitutil.run(repo, ["merge-base", "--all", base, head], check=False)
+    if bases.returncode != 0 or len(bases.stdout.split()) != 1:
         return None
     return revision_diff(repo, f"{base}...{head}")
 
@@ -503,7 +507,7 @@ def _integrate_locked(ctx: AgentContext, tested: str, board_labels: Mapping[str,
         merged = policy(revision_diff(repo, f"{earlier['first']}...{tested}"), doc_globs, options)
         if earlier["tested"] == TESTED_VALUES.get(merged, tested):
             return _record_integrated(ctx, value, _integrated(project, ctx, record, fresh, earlier["merge"],
-                                                              value_tested), repaired=True)
+                                                              earlier["tested"]), repaired=True)
     required = verify_required(found, project.settings.get("test_command"))
     _requirement_changed(ctx, found, required)
     problems = []

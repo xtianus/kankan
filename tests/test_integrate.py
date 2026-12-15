@@ -58,6 +58,28 @@ def test_diff_paths_known_unknown_and_gitlinks(git_repo):
     assert integrate.diff_paths(repo, main, "card-link") == ["sub"]
 
 
+def test_diff_paths_unknown_with_several_merge_bases(git_repo):
+    """Criss-cross: the diff from one merge base is empty although merging the card deletes ``y``; unknown, not empty."""
+    repo = git_repo
+
+    def run(args, text=None):
+        return subprocess.run(["git", "-C", str(repo), *args], input=text, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    base = git(repo, "rev-parse", "HEAD")
+    listing = git(repo, "ls-tree", base)
+    blob_x, blob_y = run(["hash-object", "-w", "--stdin"], "x\n"), run(["hash-object", "-w", "--stdin"], "y\n")
+    with_x = run(["mktree"], f"{listing}\n100644 blob {blob_x}\tx\n")
+    with_y = run(["mktree"], f"{listing}\n100644 blob {blob_y}\ty\n")
+    both = run(["mktree"], f"{listing}\n100644 blob {blob_x}\tx\n100644 blob {blob_y}\ty\n")
+    a = git(repo, "commit-tree", with_x, "-p", base, "-m", "x")
+    b = git(repo, "commit-tree", with_y, "-p", base, "-m", "y")
+    git(repo, "update-ref", "refs/heads/target", git(repo, "commit-tree", both, "-p", a, "-p", b, "-m", "both"))
+    git(repo, "update-ref", "refs/heads/card", git(repo, "commit-tree", with_x, "-p", b, "-p", a, "-m", "drop y"))
+    assert len(git(repo, "merge-base", "--all", "target", "card").split()) == 2
+    assert integrate.diff_paths(repo, "target", "card") is None
+
+
 def make_project(git_repo, fake_trello, monkeypatch, **settings):
     project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False,
                               **{"test_command": FAILING, **settings})
@@ -366,7 +388,8 @@ def test_integrate_crash_repair_without_full_policy(project, fake, agents, monke
     write_record(project, card["id"], cards.Record.from_blob(before.meta))
     data = agent.ok("integrate", "--tested", head(agent))
     assert data["merge"] == merge and data["repaired"] is True and tip(project) == merge
-    assert record_of(project, card["id"]).merge == merge
+    assert data["tested"] == value
+    assert record_of(project, card["id"]).merge == merge and record_of(project, card["id"]).tested == value
 
 
 def test_done_recognizes_converged_card_after_record_deleted(project, fake, agents):
