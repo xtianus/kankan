@@ -7,10 +7,11 @@ The workflow lists and labels of the live agents run stay.
 
 import sys
 
+from kankan.errors import KankanError
 from kankan.init import parse_board_url
 from kankan.trello import TrelloClient
-from tests.live.conftest import MARKER, live_config
-from tests.live.e2e_support import cleanup_board
+from tests.live.conftest import live_config
+from tests.live import e2e_support as es
 
 
 def main() -> int:
@@ -20,12 +21,25 @@ def main() -> int:
         return 1
     url, key, token = config
     client = TrelloClient(key, token)
-    board = client.board(parse_board_url(url))
-    if MARKER not in (board.get("desc") or ""):
-        print(f"board description lacks {MARKER!r}: refusing")
-        return 3
-    for action in cleanup_board(client, board["id"]):
+    try:
+        board_ref = parse_board_url(url)
+        with es.live_board_lock(board_ref, wait=False):
+            board = client.board(board_ref)
+            if not es.marked_test_board(board):
+                print(f"board description lacks {es.TEST_BOARD_MARKER!r}: refusing")
+                return 3
+            result = es.cleanup_board(client, board)
+    except es.LiveBoardInUse as err:
+        print(err)
+        return 1
+    except KankanError as err:
+        result = es.CleanupResult()
+        result.failure("read test board for cleanup", err)
+    for action in result.lines():
         print(action)
+    if result.errors:
+        print("cleanup incomplete")
+        return 1
     print("cleanup done")
     return 0
 
