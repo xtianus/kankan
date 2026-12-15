@@ -5,24 +5,27 @@ They are unit-tested against the fake Trello server in ``tests/test_e2e_support.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
 import secrets
 import subprocess
+import tempfile
 import time
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
-from kankan import gitutil, listnames, prefix, qa, tune
+from kankan import gitutil, listnames, messages, prefix, qa, tune
 from kankan.project import Project
 from kankan.refstore import CARD_PREFIX
 from kankan.config import (LIST_NAMES, REGISTRY_END, REGISTRY_START, Config, Paths, load_config, project_lock, registry_block,
                            save_config)
 from kankan.init import init
 from kankan.errors import KankanError, Status
-from kankan.trello import Card, TrelloClient
+from kankan.trello import MALFORMED_RESPONSE, Card, TrelloClient
 
 RUN_PREFIX = "ke-"
 CLEANUP_PREFIXES = ("ke-", "kt-")
@@ -379,76 +382,401 @@ def teardown_board(client: TrelloClient, board_id: str, card_ids: List[str], reg
     return actions
 
 
+TEST_BOARD_MARKER = "kankan-test-board"
 PURGE_BOARD_NAME = "kankan purge board"
+PURGE_SOURCE_MARKER = "kankan-live-list-purge-v1:"
+PURGE_BOARD_FIELDS = "id,name,desc,idMemberCreator,shortUrl"
+CARD_PAGE_LIMIT = 1000
+_LOCK_DIR = Path(tempfile.gettempdir())
+_LIVE_MERGE_OP = re.compile(r"^kankan-merge-request-op: kankan-e2e-ke-[0-9]+-[0-9a-f]{6}$", re.M)
+_LIVE_MERGE_TITLE = re.escape(messages.MR_TITLE).replace(r"\{source\}", r"\S+").replace(r"\{target\}", r"\S+")
 
 
-def purge_lists(client: TrelloClient, list_ids: List[str], pause: float = 0.0) -> int:
-    """Remove lists from the test board for good. Trello's REST API cannot delete a list, and an archived list still counts
-    toward the board's limit of lists (403 ``BOARD_TOO_MANY_LISTS`` once reached), so the lists move to a new board
-    named ``PURGE_BOARD_NAME``, which is then deleted with them. The purge board is created without a workspace, so
-    Trello puts it in the test account's own: the account need not be a member of the test board's workspace, and
-    that workspace's board limit is not touched. A list that cannot move, or all of them when the purge board cannot
-    be created, is archived instead. The creation is not retried: a retry after a lost answer would leave a second
-    board. Every list moves with its cards. Returns the number of lists moved."""
+class LiveBoardInUse(Exception):
+    pass
+
+
+@contextmanager
+def live_board_lock(board_ref: str, *, wait: bool = True) -> Iterator[None]:
+    # Resolve TMPDIR before tests can change it. Every worker and maintenance command uses the same lock.
+    with (_LOCK_DIR / f"kankan-live-board-{board_ref}.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise LiveBoardInUse(f"another operation is using test board {board_ref}") from None
+        yield
+
+
+def marked_test_board(board: Any) -> bool:
+    return (isinstance(board, dict) and _trello_id(board.get("id")) and
+            isinstance(board.get("desc"), str) and TEST_BOARD_MARKER in board["desc"])
+
+
+@dataclass
+class CleanupResult:
+    completed: list[str] = field(default_factory=list)
+    preserved: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    def lines(self) -> list[str]:
+        return self.completed + self.preserved + self.errors
+
+    def failure(self, operation: str, err: KankanError) -> None:
+        # Do not echo server payloads. The client maps 401 and 403 to CONFIG_ERROR without status data.
+        status = (err.data or {}).get("status")
+        if err.status == Status.CONFIG_ERROR:
+            match = re.search(r"\((401|403)\)", err.message)
+            status = match[1] if match else None
+        if status is None:
+            match = re.search(r"\bHTTP (\d{3})\b", err.message)
+            status = match[1] if match else None
+        detail = (err.data or {}).get("inventory")
+        if err.status == Status.NEEDS_ACTION and not detail:
+            detail = err.message
+        reason = f"HTTP {status}" if status else detail or err.status.value
+        self.errors.append(f"{operation} failed ({reason})")
+
+
+def _trello_id(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{24}", value) is not None
+
+
+def _invalid_inventory(what: str) -> KankanError:
+    return KankanError(Status.TRELLO_ERROR, f"invalid {what} inventory",
+                       {"inventory": f"invalid {what} inventory"})
+
+
+def _inventory(rows: Any, fields: dict[str, type], what: str) -> dict[str, dict[str, Any]]:
+    if not isinstance(rows, list):
+        raise _invalid_inventory(what)
+    found: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if (not isinstance(row, dict) or not _trello_id(row.get("id")) or
+                any(not isinstance(row.get(key), kind) for key, kind in fields.items())):
+            raise _invalid_inventory(what)
+        if found.setdefault(row["id"], row) != row:
+            raise _invalid_inventory(what)
+    return found
+
+
+_CARD_FIELDS = {"name": str, "idBoard": str, "idList": str, "closed": bool}
+_LIST_FIELDS = {"name": str, "closed": bool}
+
+
+def _board_inventory(client: TrelloClient, board_id: str) -> dict[str, Any]:
+    payload = client.board_payload(board_id)
+    if not isinstance(payload, dict) or payload.get("id") != board_id:
+        raise _invalid_inventory("board")
+    return payload
+
+
+def _open_cards(payload: dict[str, Any], board_id: str, lists: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    cards = _inventory(payload.get("cards"), {**_CARD_FIELDS, "desc": str}, "open card")
+    if any(row["idBoard"] != board_id or row["idList"] not in lists or row["closed"] for row in cards.values()):
+        raise _invalid_inventory("open card location")
+    return cards
+
+
+def _list_cards(client: TrelloClient, board_id: str, list_id: str) -> dict[str, dict[str, Any]]:
+    rows = client._ok("GET", f"/1/lists/{list_id}/cards",
+                      {"filter": "all", "limit": CARD_PAGE_LIMIT, "fields": ",".join(_CARD_FIELDS)})
+    cards = _inventory(rows, _CARD_FIELDS, "list card")
+    if len(rows) >= CARD_PAGE_LIMIT:
+        raise KankanError(Status.NEEDS_ACTION, "list card inventory reached the page limit",
+                          {"inventory": "list card inventory reached the page limit"})
+    if any(row["idBoard"] != board_id or row["idList"] != list_id for row in cards.values()):
+        raise _invalid_inventory("list card location")
+    return cards
+
+
+def _closed_cards(client: TrelloClient, board_id: str, lists: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    cards = client.closed_cards(board_id, limit=CARD_PAGE_LIMIT)
+    if any(not _trello_id(card.id) or not isinstance(card.name, str) or not card.name or
+           card.board_id != board_id or card.list_id not in lists or card.closed is not True for card in cards):
+        raise _invalid_inventory("archived card")
+    return {card.id: {"id": card.id, "name": card.name, "idBoard": board_id, "idList": card.list_id,
+                      "closed": True} for card in cards}
+
+
+def _delete_item(delete: Callable[[str], None], kind: str, item_id: str, result: CleanupResult) -> bool:
+    try:
+        delete(item_id)
+    except KankanError as err:
+        result.failure(f"delete {kind} {item_id}", err)
+        return False
+    result.completed.append(f"deleted {kind} {item_id}")
+    return True
+
+
+def _delete_purge_board(client: TrelloClient, board_id: str, result: CleanupResult) -> bool:
+    try:
+        status = client._request("DELETE", f"/1/boards/{board_id}").status
+    except KankanError as err:
+        result.failure(f"delete purge board {board_id}", err)
+        return False
+    if status not in (200, 404):
+        result.errors.append(f"delete purge board {board_id} failed (HTTP {status})")
+        return False
+    result.completed.append(f"deleted purge board {board_id}")
+    return True
+
+
+def _purge_inventory(client: TrelloClient, board_id: str) -> dict[str, dict[str, Any]]:
+    payload = _board_inventory(client, board_id)
+    lists = _inventory(payload.get("lists"), _LIST_FIELDS, "destination list")
+    if _open_cards(payload, board_id, lists) or _closed_cards(client, board_id, lists):
+        raise _invalid_inventory("nonempty purge board")
+    return lists
+
+
+def _move_list(client: TrelloClient, list_id: str, destination: str, result: CleanupResult) -> bool | None:
+    """Return whether the move succeeded, or None if Trello could not confirm its outcome."""
+    operation = f"move list {list_id} to purge board {destination}"
+    try:
+        response = client._ok("PUT", f"/1/lists/{list_id}/idBoard", body={"value": destination})
+        if isinstance(response, dict) and response.get("idBoard") == destination:
+            return True
+    except KankanError as err:
+        if err.status != Status.NETWORK_ERROR and not (err.data or {}).get(MALFORMED_RESPONSE):
+            result.failure(operation, err)
+            return False
+    try:
+        row = client._ok("GET", f"/1/lists/{list_id}", {"fields": "idBoard"})
+        if isinstance(row, dict) and row.get("idBoard") == destination:
+            return True
+    except KankanError as err:
+        result.failure(f"confirm {operation}", err)
+        return None
+    result.errors.append(f"could not confirm {operation}")
+    return None
+
+
+def purge_lists(client: TrelloClient, board: dict[str, Any], list_ids: Sequence[str], result: CleanupResult,
+                *, pause: float = 0.0) -> None:
+    """Move eligible lists to a fresh destination owned by this invocation."""
     if not list_ids:
-        return 0
+        return
+    board_id = board["id"]
+    source_url = board.get("url") or f"https://trello.com/b/{board.get('shortLink') or board_id}"
+    desc = (f"Temporarily holds live test lists removed from {source_url}. "
+            f"Please leave deletion of this board to kankan.\n\n{PURGE_SOURCE_MARKER} {board_id}")
     try:
-        purge = client._ok("POST", "/1/boards", body={"name": PURGE_BOARD_NAME, "defaultLists": False}, retry=False)
-    except KankanError:
-        purge = None
-    moved = 0
+        purge = client._ok("POST", "/1/boards", body={"name": PURGE_BOARD_NAME, "desc": desc, "defaultLists": False},
+                           retry=False)
+    except KankanError as err:
+        result.failure(f"create purge board for {board_id}", err)
+        return
+    if not isinstance(purge, dict) or not _trello_id(purge.get("id")) or purge["id"] == board_id:
+        result.errors.append(f"could not confirm creation of a purge board for {board_id}")
+        return
+    destination = purge["id"]
+    moved = set()
+    uncertain = False
+    for list_id in list_ids:
+        outcome = _move_list(client, list_id, destination, result)
+        if outcome is True:
+            moved.add(list_id)
+        uncertain |= outcome is None
+        if pause:
+            time.sleep(pause)
+    if uncertain:
+        return
     try:
-        for list_id in list_ids:
+        if set(_purge_inventory(client, destination)) != moved:
+            raise _invalid_inventory("moved list")
+    except KankanError as err:
+        result.failure(f"verify purge board {destination} before deletion", err)
+        return
+    if _delete_purge_board(client, destination, result) and moved:
+        result.completed.append(f"permanently removed {len(moved)} lists: {', '.join(sorted(moved))}")
+
+
+def _recover_purge_boards(client: TrelloClient, source_id: str, result: CleanupResult) -> bool:
+    try:
+        member = client.me()
+        if not isinstance(member, dict) or not _trello_id(member.get("id")):
+            raise _invalid_inventory("authenticated member")
+        member_id = member["id"]
+        rows = client._ok("GET", "/1/members/me/boards", {"filter": "all", "fields": PURGE_BOARD_FIELDS})
+        boards = _inventory(rows, {"name": str}, "member board")
+    except KankanError as err:
+        result.failure(f"discover purge boards for {source_id}", err)
+        return False
+    for board_id, row in boards.items():
+        if row["name"] != PURGE_BOARD_NAME or board_id == source_id:
+            continue
+        if not _trello_id(row.get("idMemberCreator")) or not isinstance(row.get("desc"), str):
             try:
-                if purge is None:
-                    raise KankanError(Status.TRELLO_ERROR, "no purge board")
-                client._ok("PUT", f"/1/lists/{list_id}/idBoard", body={"value": purge["id"]})
-                moved += 1
-            except KankanError:
-                try:
-                    client.archive_list(list_id)
-                except KankanError:
-                    pass
-            if pause:
-                time.sleep(pause)
-    finally:
-        if purge is not None:
-            client._ok("DELETE", f"/1/boards/{purge['id']}")
-    return moved
+                row = client._ok("GET", f"/1/boards/{board_id}", {"fields": PURGE_BOARD_FIELDS})
+                if not isinstance(row, dict) or row.get("id") != board_id or row.get("name") != PURGE_BOARD_NAME:
+                    raise _invalid_inventory("purge board metadata")
+            except KankanError as err:
+                result.failure(f"verify metadata for purge board {board_id}", err)
+                result.preserved.append(f"kept purge board {board_id} for manual inspection")
+                continue
+        desc = row.get("desc")
+        lines = desc.splitlines() if isinstance(desc, str) else ()
+        markers = [line for line in lines if line.strip().startswith(PURGE_SOURCE_MARKER)]
+        if markers != [f"{PURGE_SOURCE_MARKER} {source_id}"]:
+            result.preserved.append(f"kept purge board {board_id} for manual inspection: missing or different source marker")
+            continue
+        if row.get("idMemberCreator") != member_id:
+            result.preserved.append(f"kept purge board {board_id} for manual inspection: creator does not match")
+            if not _trello_id(row.get("idMemberCreator")):
+                result.errors.append(f"could not verify creator of purge board {board_id}")
+            continue
+        try:
+            if any(not row["name"].startswith("kt-") for row in _purge_inventory(client, board_id).values()):
+                raise _invalid_inventory("unexpected list on purge board")
+        except KankanError as err:
+            result.failure(f"verify abandoned purge board {board_id}", err)
+            result.preserved.append(f"kept purge board {board_id} for manual inspection")
+            continue
+        _delete_purge_board(client, board_id, result)
+    return True
 
 
-def cleanup_board(client: TrelloClient, board_id: str) -> List[str]:
-    """Maintenance (``python -m tests.live.cleanup``): every ke-/kt- leftover and any registry block."""
-    actions = []
-    snap = client.snapshot(board_id)
-    kept_cards = []
-    for card in snap.cards.values():
-        run_request = re.search(r"^kankan-merge-request-op: kankan-e2e-ke-[0-9]+-[0-9a-f]{6}$", card.desc, re.M)
-        if prefix.plain_title(card.name).startswith(CLEANUP_PREFIXES) or run_request:
-            client.delete_card(card.id)
-            actions.append(f"deleted card {card.name}")
-        else:
-            kept_cards.append(card.list_id)
-    for label in snap.labels.values():
-        if label.name.startswith("kt-"):
-            client.delete_label(label.id)
-            actions.append(f"deleted label {label.name}")
-    # A list leaves with its cards, which are deleted with the purge board: a kt- list holding any other card,
-    # open or archived, stays.
-    archived = client._ok("GET", f"/1/boards/{board_id}/cards/closed", {"fields": "idList", "limit": 1000})
-    occupied = set(kept_cards) | {card["idList"] for card in archived}
-    lists = [lst for lst in snap.lists.values() if lst.name.startswith("kt-")]
-    for lst in lists:
-        if lst.id in occupied:
-            actions.append(f"kept list {lst.name}: it holds cards")
-    lists = [lst for lst in lists if lst.id not in occupied]
-    if lists:
-        moved = purge_lists(client, [lst.id for lst in lists], pause=0.1)
-        actions.append(f"removed {moved} of {len(lists)} kt- lists through the purge board")
-    if registry_block(snap.desc):
-        client.set_board_desc(board_id, strip_registry_block(snap.desc))
-        actions.append("removed the registry block")
-    return actions
+def teardown_lists(client: TrelloClient, board: dict[str, Any], run_prefix: str,
+                   created: dict[str, list[str]]) -> CleanupResult:
+    """Remove recorded cards and labels and inspect each list belonging to the finishing fixture."""
+    result = CleanupResult()
+    if not marked_test_board(board):
+        result.errors.append(f"the test board description lacks {TEST_BOARD_MARKER!r}: refusing cleanup")
+        return result
+    board_id = board["id"]
+    deleted = {card_id for card_id in created["cards"] if _delete_item(client.delete_card, "card", card_id, result)}
+    for label_id in created["labels"]:
+        _delete_item(client.delete_label, "label", label_id, result)
+    try:
+        lists = _inventory(_board_inventory(client, board_id).get("lists"), _LIST_FIELDS, "source list")
+    except KankanError as err:
+        result.failure(f"read list inventory for {board_id}", err)
+        return result
+    eligible = []
+    recorded_lists = set(created["lists"])
+    recorded_cards = set(created["cards"])
+    for list_id, row in lists.items():
+        if list_id not in recorded_lists and not row["name"].startswith(run_prefix + " "):
+            continue
+        try:
+            cards = _list_cards(client, board_id, list_id)
+        except KankanError as err:
+            result.failure(f"read cards on list {list_id}", err)
+            continue
+        blocked = False
+        for card_id, card in cards.items():
+            if card_id in deleted:
+                result.errors.append(f"list {list_id} still shows deleted card {card_id}")
+            elif card_id not in recorded_cards and prefix.plain_title(card["name"]).startswith(run_prefix + " "):
+                if _delete_item(client.delete_card, "card", card_id, result):
+                    continue
+            elif card_id not in recorded_cards:
+                result.preserved.append(f"kept list {list_id}: it holds unrelated card {card_id}")
+            blocked = True
+        if not blocked:
+            eligible.append(list_id)
+    purge_lists(client, board, eligible, result)
+    return result
+
+
+def _maintenance_cards(client: TrelloClient, board_id: str, payload: dict[str, Any], lists: dict[str, Any],
+                       candidates: list[str], result: CleanupResult) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    cards = _open_cards(payload, board_id, lists)
+    unreadable = set()
+    try:
+        archived = _closed_cards(client, board_id, lists)
+    except KankanError as err:
+        if err.status != Status.NEEDS_ACTION:
+            raise
+        archived = {}
+        for list_id in dict.fromkeys([*candidates, *lists]):
+            try:
+                rows = _list_cards(client, board_id, list_id)
+            except KankanError as list_err:
+                result.failure(f"read cards on list {list_id}", list_err)
+                unreadable.add(list_id)
+                continue
+            for card_id, row in rows.items():
+                if row["closed"]:
+                    if archived.setdefault(card_id, row) != row:
+                        raise _invalid_inventory("contradictory archived card")
+                elif card_id not in cards or any(cards[card_id][key] != row[key] for key in _CARD_FIELDS):
+                    raise _invalid_inventory("contradictory open card")
+    if cards.keys() & archived.keys():
+        raise _invalid_inventory("contradictory card status")
+    return {**cards, **archived}, unreadable
+
+
+def _test_card(card: dict[str, Any]) -> bool:
+    return (prefix.plain_title(card["name"]).startswith(CLEANUP_PREFIXES) or
+            bool(_LIVE_MERGE_OP.search(card.get("desc", ""))))
+
+
+def _remove_maintenance_card(client: TrelloClient, board_id: str, row: dict[str, Any], result: CleanupResult) -> bool:
+    card_id = row["id"]
+    if row["closed"]:
+        title = prefix.plain_title(row["name"])
+        if not (title.startswith(CLEANUP_PREFIXES) or re.fullmatch(_LIVE_MERGE_TITLE, title)):
+            return False
+        try:
+            current = client.read_card(card_id).payload
+            if current is None:  # C1 returned a definite 404 for this full ID.
+                return True
+            records = _inventory([current], {**_CARD_FIELDS, "desc": str}, "archived card identity")
+            if card_id not in records or any(current[key] != row[key] for key in ("idBoard", "idList", "closed")):
+                raise _invalid_inventory("changed archived card location")
+            row = current
+        except KankanError as err:
+            result.failure(f"confirm ownership of archived card {card_id} on {board_id}", err)
+            return False
+    return _test_card(row) and _delete_item(client.delete_card, "card", card_id, result)
+
+
+def cleanup_board(client: TrelloClient, board: dict[str, Any]) -> CleanupResult:
+    """Board-wide maintenance, called while holding the live board lock."""
+    result = CleanupResult()
+    if not marked_test_board(board):
+        result.errors.append(f"the test board description lacks {TEST_BOARD_MARKER!r}: refusing cleanup")
+        return result
+    board_id = board["id"]
+    try:
+        payload = _board_inventory(client, board_id)
+        if not isinstance(payload.get("desc"), str) or TEST_BOARD_MARKER not in payload["desc"]:
+            raise _invalid_inventory("marked board")
+    except KankanError as err:
+        result.failure(f"read marked source board {board_id}", err)
+        return result
+    can_create = _recover_purge_boards(client, board_id, result)
+    try:
+        lists = _inventory(payload.get("lists"), _LIST_FIELDS, "source list")
+        candidates = [list_id for list_id, row in lists.items() if row["name"].startswith("kt-")]
+        cards, occupied = _maintenance_cards(client, board_id, payload, lists, candidates, result)
+    except KankanError as err:
+        result.failure(f"read source list and card inventories for {board_id}", err)
+    else:
+        for row in cards.values():
+            if not _remove_maintenance_card(client, board_id, row, result):
+                occupied.add(row["idList"])
+        for list_id in candidates:
+            if list_id in occupied:
+                result.preserved.append(f"kept list {list_id}: it holds cards or its inventory is incomplete")
+        if can_create:
+            purge_lists(client, board, [list_id for list_id in candidates if list_id not in occupied], result, pause=0.1)
+    try:
+        labels = _inventory(payload.get("labels"), {"name": str}, "source label")
+    except KankanError as err:
+        result.failure(f"read label inventory for {board_id}", err)
+    else:
+        for label_id, label in labels.items():
+            if label["name"].startswith("kt-"):
+                _delete_item(client.delete_label, "label", label_id, result)
+    if registry_block(payload["desc"]):
+        try:
+            client.set_board_desc(board_id, strip_registry_block(payload["desc"]))
+            result.completed.append("removed the registry block")
+        except KankanError as err:
+            result.failure(f"remove registry block from {board_id}", err)
+    return result
 
 
 # ---------------------------------------------------------------- waiting for Done

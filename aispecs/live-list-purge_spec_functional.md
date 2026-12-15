@@ -1,4 +1,4 @@
-# Live test list purge (not implemented)
+# Live test list purge
 
 ## 1. Scope
 

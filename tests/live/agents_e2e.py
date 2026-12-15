@@ -236,18 +236,19 @@ def teardown(args, client, board_id, tmux, project, cfg, card_ids, clone, run_di
         signal.signal(signal.SIGINT, previous)
 
 
-def clean_leftovers(tmux, client, board_id: str, base: Path) -> List[str]:
+def clean_leftovers(tmux, client, board: dict, base: Path) -> es.CleanupResult:
     """--clean: kill the sessions, board items and run directories that previous runs left behind."""
-    actions = []
+    local = []
     for name in run_sessions(tmux):
         tmux.kill_session(name)
-        actions.append(f"killed tmux session {name}")
-    actions += es.cleanup_board(client, board_id)
+        local.append(f"killed tmux session {name}")
+    result = es.cleanup_board(client, board)
+    result.completed[:0] = local
     for old in sorted(base.glob("kankan-e2e-ke-*")):
         if old.is_dir():
             shutil.rmtree(old, ignore_errors=True)
-            actions.append(f"removed {old}")
-    return actions
+            result.completed.append(f"removed {old}")
+    return result
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -297,7 +298,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 def _main(args, state) -> int:
 
     from kankan.init import parse_board_url
-    from tests.live.conftest import MARKER
+    from kankan.errors import KankanError
 
     pre = prerequisites()
     if pre is None:
@@ -307,16 +308,34 @@ def _main(args, state) -> int:
         os.environ.pop(var, None)
     tmux = _tmux()
     client = TrelloClient(key, token)
-    board = client.board(parse_board_url(board_url))
-    if MARKER not in (board.get("desc") or ""):
-        say(f"the board description lacks {MARKER!r}: refusing to write")
-        return 3
+    board_ref = parse_board_url(board_url)
     base = Path(args.base or tempfile.gettempdir())
     if args.clean or args.clean_only:
-        for action in clean_leftovers(tmux, client, board["id"], base) or ["nothing to clean"]:
+        try:
+            with es.live_board_lock(board_ref, wait=False):
+                board = client.board(board_ref)
+                if not es.marked_test_board(board):
+                    say(f"the board description lacks {es.TEST_BOARD_MARKER!r}: refusing to write")
+                    return 3
+                result = clean_leftovers(tmux, client, board, base)
+        except es.LiveBoardInUse as err:
+            say(str(err))
+            return 1
+        except KankanError as err:
+            result = es.CleanupResult()
+            result.failure("read test board for cleanup", err)
+        for action in result.lines() or ["nothing to clean"]:
             say(f"  {action}")
+        if result.errors:
+            say("cleanup incomplete")
+            return 1
         if args.clean_only:
             return 0
+    else:
+        board = client.board(board_ref)
+        if not es.marked_test_board(board):
+            say(f"the board description lacks {es.TEST_BOARD_MARKER!r}: refusing to write")
+            return 3
     leftovers = run_sessions(tmux)
     if leftovers:
         say(f"tmux sessions of a previous run are still alive: {', '.join(leftovers)}; rerun with --clean")
