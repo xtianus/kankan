@@ -2,11 +2,11 @@
 
 [Limit detection functional specification](../aispecs/limit-detection_spec_functional.md) · [Limit detection technical specification](../aispecs/limit-detection_spec_technical.md) · Card `ij4OU0Bi`
 
-Based on `kankan-agents` at `da34064`.
+Based on `kankan-agents` at `e1e25a9` (revised from `da34064`: the overlap-wait changes merged since do not touch adapters, limits or the launcher; `kankan/VERSION` is `0.2.39` there).
 
 ## 1. Capture the regression
 
-- Add the December 15 Claude Code capture as `tests/fixtures/screens/ready__claude_prose_mentions_limit.txt`. The saved file is in the host's temporary directory under `claude-*/s/*/scratchpad/ready__claude_prose_mentions_limit.txt`. Review it before committing and redact unrelated conversation details while preserving the trigger's position on the line, screen layout and single composer below it. The fixture sweep in `tests/test_adapters_v2.py` infers the expected classification and harness from the filename. Confirm the fixture exposes the false limit before applying the fix.
+- Add the December 15 Claude Code capture as `tests/fixtures/screens/ready__claude_prose_mentions_limit.txt`. The saved file is `/tmp/claude-1001/s/459193986139/scratchpad/ready__claude_prose_mentions_limit.txt`. Review it before committing and redact unrelated conversation details while preserving the trigger's position on the line, screen layout and single composer below it. The fixture sweep in `tests/test_adapters_v2.py` infers the expected classification and harness from the filename. Confirm the fixture exposes the false limit before applying the fix.
 - With a fixed clock and timezone, record the current `resume_at` for every `limit__*` fixture and assert those values after the change. Include the real Codex capture with a wrapped reset time above the padded composer. Keep the existing stale-limit cases for a ready or working screen and the fresh second limit after a resume.
 
 ## 2. Anchor the patterns when loading an adapter
