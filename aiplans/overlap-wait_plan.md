@@ -31,7 +31,7 @@ Tests (`tests/test_overlap.py`):
 - `Context.overlaps: dict[str, overlap.Wait]`; `decide` formats `OVERLAPS` with `ctx.overlaps[card.id].short_link`, so reasons, `kankan status` and its JSON are unchanged.
 - `workflow.overlaps(...) -> dict[str, overlap.Wait]`: read `project.settings` once per call (`overlap_ignore` as a list, `overlap_small_bytes` as an int); compute each card's branch exactly as today (`label_branch(...) or cfg.integration_branch` for cards of `Implementation`, `cfg.integration_branch` for the others, overridden by `record.integration_branch` as `overlap._branch` does) **before** filtering, take the small set of that branch from a per-call dict (`overlap.small_files` called once per distinct branch), and pass `overlap.exclude(files(record), ignore, small)` into `OverlapInput`. `waits_for` and the comment thus see the same filtered lists.
 
-Tests (`tests/test_eligibility.py`): provide a `Wait` in the overlaps fixture and keep the existing reason assertion.
+Tests (`tests/test_eligibility.py`): the existing fixture builds a real overlap context and keeps the reason assertion.
 
 ## 3. Settings: `overlap_ignore`, `overlap_small_bytes`
 
@@ -95,7 +95,6 @@ Tests (dispatcher, with the fake Trello and the real fixture repository; put the
 - tests/test_overlap.py
 - tests/test_dispatcher_crash.py
 - tests/test_dispatcher_cycle.py
-- tests/test_eligibility.py
 - tests/test_tune_settings.py
 - docs/user-manual.md
 - aiknowledge/workflow.md
@@ -107,3 +106,4 @@ Tests (dispatcher, with the fake Trello and the real fixture repository; put the
 - aispecs/workflowops_spec_functional.md
 - aispecs/workflowops_spec_technical.md
 - aispecs/kanban_requirements.md
+- aiplans/overlap-wait_plan.md

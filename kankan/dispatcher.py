@@ -28,7 +28,8 @@ from kankan.tmux import Tmux
 from kankan.trello import Card, Snapshot
 from kankan import (alerts, boardsettings, cards, cardsections, cardsections_feedback, config,
                        controlcards, deps, dirtyworktree, dispatcherstate, ibranches, instances, instancestate, labels,
-                       login, messages, normalize, notify, prefix, teamreview, tmux_names, unheld, workflow, worktrees)
+                       login, messages, normalize, notify, overlap, prefix, teamreview, tmux_names, unheld, workflow,
+                       worktrees)
 from kankan.model_catalog import AgentType, offered_types, parse_type
 from kankan.workflow import Context, InstanceView
 
@@ -504,13 +505,14 @@ def recover(project: Project, records: Mapping[str, cards.Record], start: Starte
 # ---------------------------------------------------------------------- dispatch (agents T§6.2 step 4)
 
 def dispatch(project: Project, actor: cards.DispatcherActor, ctx: Context, start: Starter
-             ) -> tuple[list[Assignment], dict[str, str]]:
+             ) -> tuple[list[Assignment], dict[str, str], dict[str, overlap.Wait]]:
     """Per phase, independently, in the order analysis, impl, review, integration: walk the phase list from the top
     (Trello ``pos``); an eligible card gets a type and an assignment, a card that cannot be taken records its reason
     and the walk goes on. The records and instances are read again after each assignment, so the next card sees the
-    capacity and the claim order it took. Returns the assignments and the reasons."""
+    capacity and the claim order it took. Returns the assignments, reasons and reported overlap waits."""
     done: list[Assignment] = []
     reasons: dict[str, str] = {}
+    waits: dict[str, overlap.Wait] = {}
     for phase in instances.PHASES:
         list_id = project.cfg.lists[phase]
         queue = sorted((card for card in ctx.snapshot.cards.values() if card.list_id == list_id and not card.closed),
@@ -520,6 +522,9 @@ def dispatch(project: Project, actor: cards.DispatcherActor, ctx: Context, start
             if isinstance(chosen, str):
                 if chosen not in (workflow.HELD, workflow.NOT_QUEUED, workflow.CONTROL_CARD):
                     reasons[card.id] = chosen
+                wait = ctx.overlaps.get(card.id)
+                if phase == "impl" and wait is not None and chosen == workflow.OVERLAPS.format(short=wait.short_link):
+                    waits[card.id] = wait
                 continue
             try:
                 assigned = assign(project, card, phase, chosen, actor, ctx)
@@ -535,7 +540,7 @@ def dispatch(project: Project, actor: cards.DispatcherActor, ctx: Context, start
                 start(project, assigned.instance)
             else:
                 hint(project, assigned)
-    return done, reasons
+    return done, reasons, waits
 
 
 # ---------------------------------------------------------------------- the process (agents T§6.1)
@@ -621,6 +626,7 @@ class CycleReport:
     events: list[cards.Event] = field(default_factory=list)
     assignments: list[Assignment] = field(default_factory=list)
     reasons: dict[str, str] = field(default_factory=dict)
+    waits: dict[str, overlap.Wait] = field(default_factory=dict)
     started: list[str] = field(default_factory=list)
     normalized: list[tuple[str, str]] = field(default_factory=list)
     unheld: list[tuple[str, str]] = field(default_factory=list)
@@ -1208,7 +1214,39 @@ def _dispatch(cycle: Cycle) -> None:
     project = cycle.project
     cycle.refresh()
     ctx = context(project, cycle.snapshot, cycle.raw, restarted=cycle.report.restarted)
-    cycle.report.assignments, cycle.report.reasons = dispatch(project, cycle.actor, ctx, cycle.start)
+    cycle.report.assignments, cycle.report.reasons, cycle.report.waits = dispatch(project, cycle.actor, ctx, cycle.start)
+
+
+def _overlap_reports(cycle: Cycle) -> None:
+    """Post one comment per waiter and blocker, retrying failed posts in later cycles."""
+    if "dispatch" in cycle.report.errors:
+        return
+    project = cycle.project
+    reported = dispatcherstate.load(project.paths).overlap_reported
+    waits = cycle.report.waits
+    for card_id, wait in waits.items():
+        if reported.get(card_id) == wait.short_link:
+            continue
+        blocker = cycle.snapshot.cards.get(wait.card_id)
+        files = ", ".join(f"`{entry}`" for entry in wait.shared[:10])
+        if len(wait.shared) > 10:
+            files += " " + messages.OVERLAP_WAIT_MORE.format(n=len(wait.shared) - 10)
+        text = messages.OVERLAP_WAIT.format(url=f"https://trello.com/c/{wait.short_link}", files=files,
+                                            title=f" ({blocker.name})" if blocker is not None else "")
+        try:
+            project.trello.comment_once(card_id, text, f"overlap-{card_id}-{wait.short_link}")
+        except KankanError as err:
+            project.log("overlap_comment_failed", card=card_id, error=err.message)
+            continue
+        dispatcherstate.update(project.paths, lambda state: state.overlap_reported.__setitem__(card_id, wait.short_link))
+
+    stale = reported.keys() - waits.keys()
+    if stale:
+        def clear(state: dispatcherstate.DispatcherState) -> None:
+            for card_id in stale:
+                state.overlap_reported.pop(card_id, None)
+
+        dispatcherstate.update(project.paths, clear)
 
 
 Step = Callable[[Cycle], None]
@@ -1231,6 +1269,7 @@ STEPS: list[tuple[str, Step]] = [
     ("settings", _settings),
     ("obsolete_instances", _obsolete),
     ("dispatch", _dispatch),
+    ("overlap_reports", _overlap_reports),
     ("idle", _idle),
 ]
 FATAL_STEPS = frozenset({"read"})  # an error there ends the cycle (and, for a configuration error, the dispatcher)

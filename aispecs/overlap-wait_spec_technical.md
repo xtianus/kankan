@@ -1,16 +1,16 @@
-# Overlap waits: a comment on the card and files left out of the check — technical specification (not implemented)
+# Overlap waits: a comment on the card and files left out of the check — technical specification
 
-Implements [overlap-wait F](overlap-wait_spec_functional.md). Changes [workflow T§12.2](workflow_spec_technical.md#122-affected-files), [workflow T§12.3](workflow_spec_technical.md#123-dispatch-rule) and [operations T§2.5](workflowops_spec_technical.md#25-settings). No new Trello endpoint: the comment uses the comment calls kankan already makes, so `kanban_requirements.md` is unchanged.
+Implements [overlap-wait F](overlap-wait_spec_functional.md). Changes [workflow T§12.2](workflow_spec_technical.md#122-affected-files), [workflow T§12.3](workflow_spec_technical.md#123-dispatch-rule) and [operations T§2.5](workflowops_spec_technical.md#25-settings). The board requirements for posting, looking up and notifying members about the comment are documented in [Kanban §7](kanban_requirements.md#7-comments-and-notifications).
 
 ## 1. The dispatch rule returns the shared entries
 
-**Implements F§2 (the files named).** `overlap.waits_for` returns `dict[str, Wait]` instead of `dict[str, str]`, where `Wait` is a frozen dataclass `(short_link: str, card_id: str, shared: tuple[str, ...])`. `shared` holds the entries of the waiting card's (already filtered, §3) files that overlap at least one entry of the card waited for, in plan order, without duplicates. `workflow.overlaps` and `WaitContext.overlaps` carry `Wait`; the `OVERLAPS` reason still formats `short_link`, so `kankan status`, the status JSON and the eligibility reasons are unchanged.
+**Implements F§2 (the files named).** `overlap.waits_for` returns `dict[str, Wait]` instead of `dict[str, str]`, where `Wait` is a frozen dataclass `(short_link: str, card_id: str, shared: tuple[str, ...])`. `shared` holds the entries of the waiting card's (already filtered, §3) files that overlap at least one entry of the card waited for, in plan order, without duplicates. `workflow.overlaps` and `workflow.Context.overlaps` carry `Wait`; the `OVERLAPS` reason still formats `short_link`, so `kankan status`, the status JSON and the eligibility reasons are unchanged.
 
 ## 2. The comment
 
-**Implements F§2.** A new dispatcher step `_overlap_reports(cycle)`, run each cycle after the waits are computed, beside `_branch_reports` ([workflow T§5.4 rule 8](workflow_spec_technical.md#54-eligibility)):
+**Implements F§2.** The dispatcher step `_overlap_reports(cycle)` runs after dispatch, before idle management. As the dispatcher walks the queue it saves each effective overlap reason in `CycleReport.waits`, using the context available when it evaluated that card.
 
-1. For each card of `Implementation` whose eligibility reason is `overlaps <short>` (the reason, not mere presence in `overlaps`: an earlier reason of [workflow T§5.4](workflow_spec_technical.md#54-eligibility) wins), let `key = <short of the card waited for>`.
+1. For each card of `Implementation` whose effective [eligibility reason](workflow_spec_technical.md#54-eligibility) is `overlaps <short>`, use the blocker’s short link as the key.
 2. If `dispatcher.state.json` `overlap_reported[card_id] == key`, skip. Otherwise post with `trello.comment_once(card_id, text, op_id)`, op-id `overlap-<cardId>-<short>`, then record `overlap_reported[card_id] = key`. The op-id makes the comment unique per card waited for, so a wait that ends and begins again for the same card finds the earlier comment and posts nothing (F§2, one comment per card waited for).
 3. Entries of `overlap_reported` whose card no longer waits for an overlap are dropped (no Trello call).
 
@@ -22,10 +22,10 @@ The text is `messages.OVERLAP_WAIT`, formatted with the URL `https://trello.com/
 
 **Implements F§3.** Applied in `workflow.overlaps` to each card's affected files before building `OverlapInput`, so `waits_for` and the comment see the same lists. `overlap.exclude(files, ignore, small)` keeps an entry unless:
 
-- **listed pattern:** some pattern `p` of `overlap_ignore` covers it, i.e. every path the entry matches is matched by `p`. Implemented as `covers(p, entry)`: the segment matcher of [workflow T§12.4](workflow_spec_technical.md#124-glob-intersection) run as inclusion instead of intersection (an entry segment's language is included in the pattern segment's: a literal is checked with `fnmatch` semantics against the pattern segment; a `*`/`?`/class atom of the entry is covered only by `*` or `**` in the pattern, or by an equal atom); `**` in the entry is covered only by `**` in the pattern. Conservative: when unsure it does not cover, so the entry stays in the check;
+- **listed pattern.** An `overlap_ignore` pattern must cover every path matched by the entry. Literal paths use the shared path matcher. For globs, the matcher aligns character atoms when the entry atom’s character set is contained in the pattern atom’s set. A pattern star can absorb whole entry atoms, and a pattern `**` can absorb whole entry segments, including an entry `**`. The entry stays in the check when the matcher cannot prove inclusion. [Workflow T§12.4](workflow_spec_technical.md#124-glob-intersection)
 - **small file:** the entry has no glob character (`*`, `?`, `[`) and is in `small`, the set of paths of at most `overlap_small_bytes` bytes on the card's integration branch tip.
 
-`small` is computed per integration branch tip with one `git ls-tree -r -l <tip>` filtered to blobs with size ≤ the limit (not run when the limit is 0), cached in memory per cycle and in `affected-files.json` beside the plan cache under the key `small:<tip>:<limit>` (keep only the latest entry per branch). The branch of a card is its `integration_branch` or label branch, as `waits_for` uses.
+`small` is computed per integration branch tip with one `git ls-tree -r -l -z <tip>` filtered to blobs with size ≤ the limit (not run when the limit is 0), cached in memory per cycle and in `affected-files.json` beside the plan cache under the key `small:<branch>`, with the tip, limit and paths in the value. Cache writes take a sidecar lock and preserve other entries. The branch of a card is its recorded integration branch, falling back to the branch used for dispatch.
 
 ## 4. Settings
 
@@ -46,5 +46,5 @@ Both are read through `project.settings` at each dispatcher cycle, so an edit ap
 ## 6. Tests
 
 - `tests/test_overlap.py`: `exclude` (pattern cover cases of F§4 tests 5–8, conservative cases such as `**/*.md` not covered by `docs/**`), `waits_for` returning `shared` in plan order.
-- Dispatcher tests with the fake Trello and a real Git repository: F§4 tests 1–6 and 9 (a `kankan/VERSION` of 7 bytes on the integration branch, limit 0, `HOLD`); repeated cycles post one comment; a new blocker posts a second; a post failure is retried.
+- Dispatcher tests with the fake Trello and a real Git repository: F§4 tests 1–9 (a `kankan/VERSION` of 7 bytes on the integration branch, limit 0, `HOLD`); repeated cycles post one comment; a new blocker posts a second; a post failure is retried.
 - `tests/test_tune_settings.py`: the two keys, their defaults and validation; the configuration reference test is updated.

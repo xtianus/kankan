@@ -129,6 +129,9 @@ TUNE_DESCRIPTIONS = {
     "push_main": "Push the integration branch to origin after each integration.",
     "main_moved_retries": "How many times an integration is retried when the integration branch moved meanwhile.",
     "delete_card_branches": "Delete a card's branch once it is integrated and the card is in Done.",
+    "overlap_ignore": "Paths or globs left out of the check of overlapping cards in Implementation.",
+    "overlap_small_bytes": ("Files of at most this many bytes on the integration branch are left out of the check "
+                            "of overlapping cards; 0 turns this off."),
     "project_name": "Name of the project in session and worktree names; empty: the name of the clone directory.",
     "worktree_root": "Directory of the agents' worktrees: an absolute path or `~/...`, outside <git common dir>/kankan.",
     "list_prefix": "Prefix of the names of the lists kankan creates, followed by one space; `kankan init` asks for it and renames kankan's lists that carry the old one.",
@@ -163,6 +166,11 @@ TUNE_CONSEQUENCE_DEFAULT = "the default `{default}` applies"
 TUNE_CONSEQUENCE_REFUSED = "kankan commands refuse until it is fixed"
 TUNE_CONSEQUENCE_OVERRULED = "another file overrules it"
 TUNE_REFUSED = "invalid setting `{key}` in {file}: `{value}` ({values}); fix it before running kankan commands"
+
+OVERLAP_WAIT = ("kankan: this card waits for {url}{title}, started earlier, because both change {files}. "
+                "It will be taken once that card reaches Done or Blocked or leaves the workflow, "
+                "or when the affected files of either plan no longer overlap.")
+OVERLAP_WAIT_MORE = "and {n} more"
 
 # ---------------------------------------------------------------------- kankan.tune: the readme files
 
