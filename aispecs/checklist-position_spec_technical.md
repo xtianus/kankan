@@ -1,10 +1,10 @@
-# Position of the `User Commands` checklist (not implemented) — technical specification
+# Position of the `User Commands` checklist — technical specification
 
 Implements [checklist position F](checklist-position_spec_functional.md). It changes the writing rule of [workflow T§4.3](v0.2/workflow_spec_technical.md#43-checklists) and board requirement C7 ([kanban requirements](kanban_requirements.md)).
 
 ## 1. Cause
 
-Every checklist kankan adds goes through `checklists.ensure_items`, which calls `TrelloClient.create_checklist(card_id, name)` when the card has no checklist of that name. The request (`POST /1/cards/{id}/checklists`) sends only `name`, and Trello puts a checklist without `pos` at the bottom of the card. All the callers that add `User Commands` (`analysis`, `agentcmds`, `normalize.route`, `unheld`) go through `ensure_items`, so a single change there covers them.
+All the callers that add `User Commands` (`analysis`, `agentcmds`, `normalize.route`, `unheld`) go through `checklists.ensure_items`. Previously, it sent only the checklist name, so Trello placed the new checklist at the bottom of the card. The [Trello card checklist creation endpoint](https://developer.atlassian.com/cloud/trello/rest/api-group-cards/#api-cards-id-checklists-post) accepts a `pos` parameter.
 
 ## 2. The position sent
 
@@ -25,7 +25,7 @@ Implements [F§2](checklist-position_spec_functional.md#2-where-kankan-adds-user
 
 ## 4. Test fake
 
-`tests/fakes/fake_trello.py`, checklist creation (`POST /1/cards/{id}/checklists`): a numeric `pos` (number or numeric string, as the form body sends it) is stored as given; `top` stores a position below the card's lowest; `bottom` and an absent `pos` keep the current rule (after every existing checklist). The card read keeps returning checklists with their `pos`; `checklists._checklists` sorts by it.
+`tests/fakes/fake_trello.py`, checklist creation (`POST /1/cards/{id}/checklists`): a numeric `pos` (number or numeric string) is stored as given. The value `top` places it above the card's first checklist. The value `bottom` and an absent `pos` place it after every existing checklist on the card. The card read returns checklists with their `pos`, which `checklists._checklists` uses to sort them.
 
 ## 5. Test strategy
 

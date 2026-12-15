@@ -90,6 +90,28 @@ def test_live_settings_checklist_and_comment_deletion(live_board, run_prefix):
     assert client.settings_cards(lst.id).list_available
 
 
+def test_live_create_checklist_at_numeric_position(live_board, run_prefix):
+    from kankan import checklists
+
+    client, board, created = live_board
+    lst = client.create_list(board["id"], f"{run_prefix} checklist position")
+    created["lists"].append(lst.id)
+    card = client.create_card(lst.id, f"{run_prefix} checklist position")
+    created["cards"].append(card.id)
+    created["cards"].append(card.id)
+    workflow = client.create_checklist(card.id, checklists.WORKFLOW)
+    current = client.card(card.id)
+    assert current is not None
+    pos = checklists.position_above(current, checklists.WORKFLOW)
+    assert pos is not None
+    commands = client.create_checklist(card.id, checklists.USER_COMMANDS, pos=pos)
+
+    saved = client.card(card.id)
+    assert saved is not None
+    positions = {c.id: c.pos for c in saved.checklists}
+    assert positions[commands.id] < positions[workflow.id]
+
+
 def test_live_qa_capabilities(live_board, run_prefix):
     """The comment length limit, `pos=bottom` moves and the C1 attachment fields (with `date`) on real Trello."""
     from kankan import trello as trello_mod
