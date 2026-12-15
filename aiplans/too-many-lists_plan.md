@@ -1,6 +1,6 @@
 # Board with too many lists — implementation plan
 
-Implements [too-many-lists F](../aispecs/too-many-lists_spec_functional.md) and [T](../aispecs/too-many-lists_spec_technical.md). Each step keeps the suite green; run the touched test files serially while working, the full suite at the end (`workflow.tests` is `full`).
+Implements [too-many-lists F](../aispecs/too-many-lists_spec_functional.md) and [T](../aispecs/too-many-lists_spec_technical.md). Checked against `kankan-agents` at `857b38d`. The Trello client still reads the error body before mapping 401 and 403, and its newer purge retry logic applies only to transient errors. The test policy is read again once the branch contains code changes.
 
 ## 1. Fake Trello faults (T§6)
 
@@ -31,11 +31,12 @@ If a test shows that a command catches the error and turns it into something els
 - `docs/user-manual.md` §7: one bullet on `Too many lists in board` and how to free room.
 - `aiknowledge/live-tests.md` and `aiknowledge/trello.md`: the answer is reported as a board without room, not as refused credentials.
 - Drop "(not implemented)" from both titles of the feature's specification files.
-- Increment `kankan/VERSION` (0.2.31 → 0.2.32, or the next free number on the integration branch).
-- Checks: `.venv/bin/mypy` exits 0; full suite `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`.
+- Increment `kankan/VERSION` from 0.2.34 to 0.2.35.
+- Run `.venv/bin/mypy` and the tests allowed by the card workflow. For a full run, use `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal` with the live Trello marker excluded when the shared test board is in use.
 
 ## Affected files
 
+- `aiplans/too-many-lists_plan.md`
 - `kankan/trello.py`
 - `kankan/messages.py`
 - `kankan/VERSION`
