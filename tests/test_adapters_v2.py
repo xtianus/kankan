@@ -369,6 +369,8 @@ def test_a_limit_sentence_in_the_agent_prose_is_not_a_limit():
     ("claude", "  Team review: it got no answer. Codex stopped because its own usage limit was reached", False),
     ("claude", "\u25cf Codex said its usage limit was reached", False),  # limit-detection T\u00a74
     ("codex", "Done. Usage limit reached", False),
+    ("claude", "We reached the end: Claude's usage limit was mentioned in the review.", False),  # the gap stops at ':'
+    ("codex", "We reached the end: Claude's usage limit was mentioned in the review.", False),
 ])
 def test_a_limit_counts_only_at_the_start_of_its_line(harness, line, limited):
     screen = f"{line}\n\n\u276f \n"
@@ -391,6 +393,18 @@ def test_limit_overrides_are_anchored_with_the_prefix(tmp_path):
     assert classify(adapter, "Claude usage limit reached\n").state != "limit"
     adapter = load_adapter(project(tmp_path, {"claude": {"limit_line_prefix": None}}), "claude")  # null deletes the key
     assert classify(adapter, "Claude usage limit reached\n").state != "limit"
+
+
+def test_limit_overrides_keep_their_own_flags_and_the_line_start(tmp_path):
+    adapter = load_adapter(project(tmp_path, {"claude": {"limit": ["quota exhausted"], "limit_line_prefix": "\\s*"}}),
+                           "claude")
+    assert classify(adapter, "  quota exhausted\n").state == "limit"
+    assert classify(adapter, "The review mentioned quota exhausted\n").state != "limit"  # ^ is always enforced
+    adapter = load_adapter(project(tmp_path, {"claude": {"limit": ["(?x) quota\\ exhausted # harness wording"]}}),
+                           "claude")
+    assert classify(adapter, "\u23bf  quota exhausted\n").pattern == "(?x) quota\\ exhausted # harness wording"
+    adapter = load_adapter(project(tmp_path, {"claude": {"limit": ["(?a)quota exhausted"]}}), "claude")
+    assert classify(adapter, "\u23bf\u00a0quota exhausted\n").state == "limit"  # (?a) leaves the prefix's \\s alone
 
 
 @pytest.mark.parametrize("change", [{"limit_line_prefix": "("}, {"limit_line_prefix": 3}, {"limit": ["(?i"]},

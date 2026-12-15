@@ -386,13 +386,26 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         raise KankanError(Status.CONFIG_ERROR, f"invalid adapter for {harness}: {err}")
 
 
-_GLOBAL_FLAGS = re.compile(r"^(?:\(\?[aiLmsux]+\))+")
+_GLOBAL_FLAGS = re.compile(r"^\(\?([aiLmsux]+)\)")
+
+
+def _scoped(pattern: str) -> str:
+    """``pattern`` as one group that keeps its own meaning inside a larger expression: leading global inline flags
+    such as ``(?i)`` become the group's scoped flags (``(?i:...)``), so they apply to it alone and stay legal off the
+    start, and a verbose pattern's trailing comment ends before the group's closing parenthesis."""
+    flags = ""
+    match = _GLOBAL_FLAGS.match(pattern)
+    while match:
+        flags += match.group(1)
+        pattern = pattern[match.end():]
+        match = _GLOBAL_FLAGS.match(pattern)
+    return f"(?{flags}:{pattern}\n)" if "x" in flags else f"(?{flags}:{pattern})"
 
 
 def _anchored_limits(adapter: Adapter) -> List[str]:
     """Each ``limit`` pattern anchored at the start of a line after ``limit_line_prefix`` (limit-detection T§2), so
-    that a limit sentence later in a line of the agent's own reply never counts. Leading global inline flags such as
-    ``(?i)`` move to the front of the composed expression, where Python accepts them."""
+    that a limit sentence later in a line of the agent's own reply never counts. The line start is always enforced,
+    also for a prefix without its own ``^``."""
     prefix = adapter.limit_line_prefix
     if not isinstance(prefix, str):
         raise ValueError("limit_line_prefix must be a string")
@@ -405,13 +418,7 @@ def _anchored_limits(adapter: Adapter) -> List[str]:
         if not isinstance(pattern, str):
             raise ValueError("limit patterns must be strings")
         _compile(pattern)
-        flags = []
-        parts = []
-        for part in (prefix, pattern):
-            match = _GLOBAL_FLAGS.match(part)
-            flags.append(match.group(0) if match else "")
-            parts.append(part[match.end():] if match else part)
-        composed = f"{''.join(flags)}(?:{parts[0]})(?:{parts[1]})"
+        composed = f"^{_scoped(prefix)}{_scoped(pattern)}"
         _compile(composed)
         anchored.append(composed)
     return anchored
