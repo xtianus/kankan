@@ -1,4 +1,4 @@
-# Board with too many lists — technical specification (not implemented)
+# Board with too many lists — technical specification
 
 Implements [too-many-lists F](too-many-lists_spec_functional.md). It changes the error mapping of the Trello client ([operations T§8](v0.2/workflowops_spec_technical.md#8-errors-and-recovery)) and relies on one more behaviour of the board product ([kanban requirements](kanban_requirements.md) L1).
 
@@ -17,15 +17,15 @@ At its limit of lists (3000, archived lists included), Trello answers `POST /1/l
 
 `messages.py` gets two texts, one line each, without credentials or `--reauth`:
 
-- `TOO_MANY_LISTS` (with `{name}`): starts with `Too many lists in board:`, says Trello refused to create the list `` `{name}` `` because the board reached its limit of lists, archived lists included; then the two ways to free room of F§2 (delete archived lists through board menu, `Archived items`, `Switch to lists`, `Delete`, knowing that it deletes their cards for good, archived cards included; or move lists whose cards must be kept, other than kankan's own lists, to another board) and "then run the command again".
+- `TOO_MANY_LISTS` (with `{name}`) starts with `Too many lists in board:` and says Trello refused to create the named list because the board reached its list limit, including archived lists. It gives the two ways to free room from F§2 using lists outside kankan's workflow, including the Trello menu path and the warning about permanently deleting cards, and tells the user to run the command again.
 - `TRELLO_TOO_MANY_LISTS` (with `{method}`, `{path}`): the same text for a request that is not a list creation (no list name; it ends with `on {method} {path}`). No production path reaches it today; it keeps any future caller from reporting the answer as refused credentials.
 
 ## 4. Commands
 
-No command module changes: the error propagates as a `KankanError` and the CLI prints its message and exits with the code of its status.
+The CLI prints the propagated `KankanError` and exits with the code of its status.
 
-- `init`: `ensure_lists` calls `create_list`; the configuration is saved only after every step, so a rerun finds the lists already created on the board, by saved ID on a bound board, else offered for adoption by exact name ([operations T§2.1](v0.2/workflowops_spec_technical.md#21-kankan-init)).
-- `doctor`: `_repair_lists_and_labels` calls `ensure_lists` only with `fix` and online; the error is not caught by `project_checks` and ends the run with exit 14. Without `fix` nothing is created and the report is unchanged.
+- `init`: before writing a new registry ID to the board, save the board ID and registry ID in `init-binding.json` in the clone's kankan state directory under the project lock. When the live board returns the same pair on a rerun, use that registry ID for the binding check. Remove the pending record after saving the configuration. The rerun finds lists by their saved IDs on a configured board and offers adoption by exact name for lists without saved IDs. [Operations T§2.1](v0.2/workflowops_spec_technical.md#21-kankan-init)
+- `doctor`: `_repair_lists_and_labels` calls `ensure_lists` only with `fix` and online. `project_checks` passes the list-limit error through to the CLI, which exits with status 14 and the list creation message. Without `fix`, the missing list appears in the manual checks.
 - `migrate`: `Migration.lists` calls `ensure_lists` before any card moves or the board version is written; its journal makes the rerun resume, and `ensure_lists` adopts the list created before the refusal by its exact name.
 - `destroy`: `_unreadable_status` looks only at `CONFIG_ERROR` (and a 404 `TRELLO_ERROR`): a `NEEDS_ACTION` answer is never taken for an unreadable board, so its behaviour for 401/403 is unchanged.
 

@@ -159,6 +159,29 @@ def test_migrate_full(v1, fake_trello, capsys):
     assert "nothing to migrate" in capsys.readouterr().out
 
 
+def test_migrate_board_list_limit_preserves_cards_and_reuses_first_list(v1, fake_trello, capsys):
+    fake = fake_trello
+    old = v1.project.cfg
+    board = fake.state["boards"][old.board_id]
+    original_desc = board["desc"]
+    before_lists = set(fake.state["lists"])
+    card_lists = {ident: card["idList"] for ident, card in fake.state["cards"].items()}
+    fake.inject("POST", "^/1/lists$", "too_many_lists", skip=1)
+
+    assert invoke("migrate", "--json") == 14
+    error = json.loads(capsys.readouterr().out)
+    assert error["status"] == "needs_action"
+    assert error["message"].startswith("Too many lists in board:")
+    assert {ident: card["idList"] for ident, card in fake.state["cards"].items()} == card_lists
+    assert board["desc"] == original_desc
+    [first] = fake.state["lists"].keys() - before_lists
+
+    assert invoke("migrate", "--json") == 0
+    cfg = load_config(v1.project.paths)
+    assert cfg.lists["normalization"] == first
+    assert registry_block(board["desc"])["board-version"] == "2"
+
+
 def test_migrate_carries_a_v1_list_prefix_over(v1, fake_trello, capsys):
     """The version-1 `list_prefix` names the phase lists, without its trailing space, and is saved for `init`."""
     paths = v1.project.paths

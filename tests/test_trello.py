@@ -80,6 +80,47 @@ def test_create_list_late_success_no_duplicate(fake, board, virtual_time):
     assert len(found) == 1 and found[0]["id"] == created.id
 
 
+@pytest.mark.parametrize("fault", ["too_many_lists", "too_many_lists_json"])
+def test_create_list_reports_board_list_limit_without_retry(fake, board, fault):
+    fake.inject("POST", "^/1/lists$", fault)
+    with pytest.raises(KankanError) as exc:
+        client(fake).create_list(board[0]["id"], "kk: Review")
+    err = exc.value
+    assert err.status == Status.NEEDS_ACTION
+    assert err.data == {"status": 403, "reason": "BOARD_TOO_MANY_LISTS"}
+    assert err.message.startswith("Too many lists in board:")
+    assert "`kk: Review`" in err.message and "archived lists" in err.message
+    assert "credentials" not in err.message and "--reauth" not in err.message
+    assert fake.requests == [("POST", "/1/lists")]
+
+
+def test_trello_board_list_limit_on_another_request(fake):
+    fake.inject("GET", "^/1/members/me$", "too_many_lists")
+    with pytest.raises(KankanError) as exc:
+        client(fake).me()
+    assert exc.value.status == Status.NEEDS_ACTION
+    assert exc.value.data == {"status": 403, "reason": "BOARD_TOO_MANY_LISTS"}
+    assert exc.value.message.startswith("Too many lists in board:")
+    assert exc.value.message.endswith("on GET /1/members/me")
+    assert "credentials" not in exc.value.message and "--reauth" not in exc.value.message
+
+
+def test_trello_invalid_token_keeps_credentials_error(fake):
+    invalid = TrelloClient(KEY, "invalid-token", base_url=fake.url)
+    with pytest.raises(KankanError) as exc:
+        invalid.me()
+    assert exc.value.status == Status.CONFIG_ERROR
+    assert exc.value.message == "Trello refused the credentials (401) on GET /1/members/me"
+
+
+def test_trello_other_create_list_403_keeps_credentials_error(fake, board):
+    fake.inject("POST", "^/1/lists$", "403")
+    with pytest.raises(KankanError) as exc:
+        client(fake).create_list(board[0]["id"], "kk: Review")
+    assert exc.value.status == Status.CONFIG_ERROR
+    assert exc.value.message == "Trello refused the credentials (403) on POST /1/lists"
+
+
 def test_create_label_late_success_no_duplicate(fake, board, virtual_time):
     b = board[0]
     fake.inject("POST", "^/1/labels$", "late_success")

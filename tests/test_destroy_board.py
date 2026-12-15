@@ -381,6 +381,7 @@ def test_card_labels_differ_between_reads(kproject, fake_trello, monkeypatch):
     (KankanError(Status.CONFIG_ERROR, "x (401)", {"status": 500}), None),
     (KankanError(Status.TRELLO_ERROR, "x", {"status": 404}), "404"),
     (KankanError(Status.TRELLO_ERROR, "x (401)", {"status": 400}), None),
+    (KankanError(Status.NEEDS_ACTION, "Too many lists in board", {"status": 403, "reason": "BOARD_TOO_MANY_LISTS"}), None),
     (KankanError(Status.NETWORK_ERROR, "x"), None),
 ])
 def test_unreadable_status(err, expected):

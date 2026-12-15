@@ -18,7 +18,7 @@
 5. kankan's account: `GET /1/members/me`, saved as `kankan_member_id`; a warning when it is an admin of the board;
 6. the test command and the documentation globs, asked with the values in force as defaults (without a terminal: kept), written to `config.properties` ([§2.5](#25-settings));
 7. the default integration branch (default `kankan-agents`), the user branch (`main` if it exists, else the checked-out branch); a missing integration branch is created from `origin/<name>` when that exists, else from the user branch (`git branch`), never reset or force-pushed; changing it is refused while an instance runs, a record holds a card, or an ownership ref exists;
-8. `config.json` ([§2.4](#24-project-configuration)) and `git config kankan.integrationBranch <branch>`;
+8. `config.json` ([§2.4](#24-project-configuration)), removal of the pending binding record and `git config kankan.integrationBranch <branch>`;
 9. the `pre-push` hook ([workflow T§15.1](workflow_spec_technical.md#151-the-pre-push-hook)) in `<gcd>/hooks/pre-push` when `core.hooksPath` is unset (with `core.hooksPath` set, a manual step); an existing different hook is reported, never overwritten;
 10. `info/exclude`: kankan's pair of lines `# kankan` and `/.kankan/` appended when missing (reused: `init.add_excludes`); warnings for integration branches checked out ([workflow T§16](workflow_spec_technical.md#16-integration-branch-and-user-branches));
 11. the `kankan.tune` structure ([skills T§3.4](workflowskills_spec_technical.md#34-the-folder)) and both properties files;
@@ -176,6 +176,7 @@ With `--fix`, under the project lock, skipping cards a live instance holds: dele
 | Situation | Mechanism |
 |---|---|
 | another instance takes the card first | the assignment's ref transaction fails: `already_claimed`, next card ([agents T§6.4](workflowagents_spec_technical.md#64-assignment)) |
+| Trello refuses to create a list at the board's limit | `TrelloClient._request` maps HTTP 403 with `BOARD_TOO_MANY_LISTS` to `NEEDS_ACTION`. `create_list` adds the list name and passes the error on. [Too-many-lists T§2](../too-many-lists_spec_technical.md#2-client) |
 | crash between a record change and the Trello move | the pending move (`target_list`) completed by convergence ([workflow T§19.2](workflow_spec_technical.md#192-convergence)) |
 | a move failing 3 times, an inconsistent re-read | `Error`, no task on the card |
 | crash after the integration branch advanced | `integrate`'s repair path; `done` and convergence bring the card to `Done` |

@@ -1,12 +1,13 @@
 """`kankan init` of version 0.2 (operations functional §2.1–§2.3, technical §2.1–§2.3; operations functional §10 tests 1,
 2 and 10; skills functional §9 test 4)."""
+import json
 import os
 import stat
 import subprocess
 
 import pytest
 
-from kankan import gitutil
+from kankan import cli, gitutil
 from kankan.config import registry_block, write_registry_block
 from kankan.errors import KankanError, Status
 from kankan import ibranches, init, tune
@@ -62,6 +63,43 @@ def kankan_cards(fake, cfg):
 
 def props(repo, name=tune.COMMITTED_FILE):
     return (repo / tune.TUNE_DIR / name).read_text()
+
+
+def test_init_board_list_limit_reuses_first_created_list(git_repo, env, monkeypatch, capsys):
+    fake, board = env
+    monkeypatch.chdir(git_repo)
+    fake.inject("POST", "^/1/lists$", "too_many_lists", skip=1)
+    assert cli.main(["init", board["url"], "--json"]) == 14
+    error = json.loads(capsys.readouterr().out)
+    assert error["status"] == "needs_action"
+    assert error["message"].startswith("Too many lists in board:")
+    assert "`kk: Analysis`" in error["message"] and "archived lists" in error["message"]
+    assert "credentials" not in error["message"] and "--reauth" not in error["message"]
+    [first] = open_lists(fake, board)
+    registry = registry_block(board["desc"])["registry-id"]
+    paths = discover(git_repo)
+    assert not (paths.kankan_dir / "config.json").exists()
+
+    assert cli.main(["init", board["url"], "--json"]) == 0
+    lists = open_lists(fake, board)
+    assert [lst["name"] for lst in lists] == ORDER
+    assert lists[0]["id"] == first["id"]
+    assert load_config(paths).registry_id == registry
+    assert not (paths.kankan_dir / init.PENDING_BINDING).exists()
+
+
+@pytest.mark.parametrize(("method", "path", "status"), [
+    ("GET", r"^/1/boards/[^/]+$", 401),
+    ("POST", "^/1/lists$", 403),
+])
+def test_init_other_trello_refusals_keep_credentials_error(git_repo, env, monkeypatch, capsys, method, path, status):
+    fake, board = env
+    monkeypatch.chdir(git_repo)
+    fake.inject(method, path, str(status))
+    assert cli.main(["init", board["url"], "--json"]) == 40
+    error = json.loads(capsys.readouterr().out)
+    assert error["status"] == "config_error"
+    assert error["message"].startswith(f"Trello refused the credentials ({status}) on {method} ")
 
 
 def test_init_creates_eight_lists_in_order_and_tune_folder(git_repo, env):

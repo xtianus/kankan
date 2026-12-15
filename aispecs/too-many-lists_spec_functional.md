@@ -1,4 +1,4 @@
-# Board with too many lists — functional specification (not implemented)
+# Board with too many lists — functional specification
 
 kankan reports a board that has reached Trello's limit of lists with its own error, instead of saying that Trello refused the credentials.
 
@@ -14,7 +14,7 @@ When Trello refuses to create a list because the board has too many lists, the c
 
 - the exit status `needs_action` (14), not `config_error`;
 - a message that starts with `Too many lists in board`, names the list kankan was creating, says that the board reached Trello's limit of lists and that archived lists count toward it, and tells the user how to free room and to run the command again:
-  - delete archived lists in Trello (board menu, `Archived items`, `Switch to lists`, `Delete`), warning that deleting a list deletes its cards for good, archived cards included, so only lists whose cards can be discarded should be deleted;
+  - delete archived lists outside kankan's workflow in Trello (board menu, `Archived items`, `Switch to lists`, `Delete`). Deleting a list permanently deletes all its cards, including archived cards, so only delete a list whose cards can be discarded.
   - or move lists whose cards must be kept, other than kankan's own lists, to another board.
 
 The message does not mention credentials and does not suggest `kankan init --reauth`.

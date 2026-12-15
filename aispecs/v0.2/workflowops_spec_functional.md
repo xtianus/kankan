@@ -130,6 +130,7 @@ Without a terminal, every needed phrase must be given on the command line, each 
 | Situation | Behaviour |
 |---|---|
 | Another instance takes the card first | Next card. |
+| Board at Trello's limit of lists when kankan creates one | The command stops with `needs_action` and `Too many lists in board …`. Free room on the board and run the command again. [Too-many-lists F§2–3](../too-many-lists_spec_functional.md#2-the-error) |
 | Crash between a record change and the Trello move | Completed by the next cycle; the card is never taken by two instances. |
 | A move that keeps failing, or an inconsistent reread | `Error`; no task on that card. |
 | Crash after the integration branch advanced | The card is integrated; the next cycle brings it to `Done`. |

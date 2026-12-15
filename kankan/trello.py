@@ -32,6 +32,11 @@ from kankan import clock, messages
 from kankan.errors import KankanError, Status
 
 MARKER_PREFIX = "kankan:"
+BOARD_TOO_MANY_LISTS = "BOARD_TOO_MANY_LISTS"
+
+
+def _too_many_lists(status: int, payload: Any) -> bool:
+    return status == 403 and BOARD_TOO_MANY_LISTS in str(payload)
 
 
 def marker(op_id: str) -> str:
@@ -691,6 +696,9 @@ class TrelloClient:
                 continue
             if status in ok_codes:
                 return response
+            if _too_many_lists(status, payload):
+                raise KankanError(Status.NEEDS_ACTION, messages.TRELLO_TOO_MANY_LISTS.format(method=method, path=path),
+                                  {"status": status, "reason": BOARD_TOO_MANY_LISTS})
             if status in (401, 403):
                 raise KankanError(Status.CONFIG_ERROR, f"Trello refused the credentials ({status}) on {method} {path}")
             return response
@@ -1115,8 +1123,13 @@ class TrelloClient:
             board = self._ok("GET", f"/1/boards/{board_id}", {"lists": "open", "list_fields": "name,closed,pos", "fields": "id"})
             matches = [l for l in board.get("lists", []) if l["name"] == name and not l.get("closed") and l["id"] not in exclude]
             return _tlist(matches[-1]) if matches else None
-        return self._write_once(lambda: _tlist(self._ok("POST", "/1/lists", body={"name": name, "idBoard": board_id, "pos": pos},
-                                                         retry=False)), find)
+        body = {"name": name, "idBoard": board_id, "pos": pos}
+        try:
+            return self._write_once(lambda: _tlist(self._ok("POST", "/1/lists", body=body, retry=False)), find)
+        except KankanError as err:
+            if err.data and err.data.get("reason") == BOARD_TOO_MANY_LISTS:
+                raise KankanError(Status.NEEDS_ACTION, messages.TOO_MANY_LISTS.format(name=name), err.data) from err
+            raise
 
     @_reports("board")
     def rename_list(self, list_id: str, name: str) -> None:

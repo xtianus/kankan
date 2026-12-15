@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from kankan import gitutil
+from kankan import cli, gitutil
 from kankan import agents_up, boardsettings, build, config, doctor, messages, settings_setup, tune
 from kankan.config import save_config
 from tests.helpers import bind_project
@@ -143,6 +143,21 @@ def test_doctor_recreates_a_deleted_list_and_label_with_new_ids_in_the_config(pr
     assert fake_trello.state["lists"][saved.lists["review"]]["name"] == "kk: Review"
     assert fake_trello.state["lists"][saved.lists["review"]]["idBoard"] == project.cfg.board_id
     assert fake_trello.state["labels"][saved.labels["error"]]["name"] == config.LABEL_NAMES["error"]
+
+
+def test_doctor_board_list_limit_only_during_repair(project, fake_trello, monkeypatch, capsys):
+    monkeypatch.chdir(project.paths.repo)
+    del fake_trello.state["lists"][project.cfg.lists["review"]]
+    fake_trello.inject("POST", "^/1/lists$", "too_many_lists")
+    assert cli.main(["doctor", "--no-fix", "--json"]) == 14
+    report = json.loads(capsys.readouterr().out)
+    [check] = [check for check in report["data"]["checks"] if check["name"] == "lists"]
+    assert check["status"] == doctor.MANUAL and "Review" in check["detail"]
+
+    assert cli.main(["doctor", "--json"]) == 14
+    error = json.loads(capsys.readouterr().out)
+    assert error["status"] == "needs_action"
+    assert error["message"].startswith("Too many lists in board:") and "`kk: Review`" in error["message"]
 
 
 def test_doctor_leaves_list_names_alone(project, fake_trello):

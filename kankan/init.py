@@ -31,7 +31,7 @@ from kankan.trello import Snapshot, TList, TrelloClient
 from kankan import checklists, ibranches, instances, listnames, messages, prefix, tune, worktrees
 from kankan.config import (BOARD_VERSION, DEFAULT_CREDENTIALS_KEYS, LABEL_KEYS, LABEL_NAMES, LIST_KEYS, LIST_NAMES,
                               BoardVersionError, Config, config_path, discover, load_config, load_credentials,
-                              read_v1, save_config, v1_trello_timeout)
+                              read_json, read_v1, save_config, v1_trello_timeout)
 
 DEFAULT_URL = "https://api.trello.com"
 AUTH_URL = "https://trello.com/1/authorize?expiration=never&scope=read,write&response_type=token&key={key}&name=kankan"
@@ -41,6 +41,7 @@ SETTLE_SECONDS = 3.0  # the wait before the registry block is read back (operati
 FETCH_SECONDS = 30.0  # git calls to origin under the project lock (the branch fetch, `ls-remote`)
 LIST_GAP = 65536  # the ``pos`` step after the last list (workflow T§4.1)
 KEY_NAME, TOKEN_NAME = "kankan.trello.key.name", "kankan.trello.token.name"  # operations T§2.2
+PENDING_BINDING = "init-binding.json"
 
 Prompt = Callable[[str], str]
 Say = Callable[[str], None]
@@ -244,10 +245,14 @@ def bind(paths: Paths, cfg: Config, client: TrelloClient, board: dict[str, Any],
     clone (unless ``takeover``, after listing what would be stranded and asking)."""
     desc = board.get("desc", "") or ""
     block = registry_block(desc)
-    ours = block is not None and bool(cfg.registry_id) and block.get("registry-id") == cfg.registry_id
-    if block is not None and block.get("registry-id"):
+    registry_id = block.get("registry-id") if block is not None else None
+    binding_path = paths.kankan_dir / PENDING_BINDING
+    if block is not None and registry_id:
         _check_version(block)
-        if not ours:
+        if registry_id != cfg.registry_id:
+            if read_json(binding_path, None) == {"board_id": cfg.board_id, "registry_id": registry_id}:
+                cfg.registry_id = registry_id
+        if registry_id != cfg.registry_id:
             if not takeover:
                 raise KankanError(Status.CONFIG_ERROR, messages.INIT_BOUND_ELSEWHERE.format(
                     host=block.get("host", "?"), clone=block.get("clone") or block.get("path") or "?"),
@@ -257,11 +262,13 @@ def bind(paths: Paths, cfg: Config, client: TrelloClient, board: dict[str, Any],
                 say("\n".join(lines))
                 if not ask.interactive or not ask.yes(messages.TAKEOVER_ASK, False):
                     raise KankanError(Status.NEEDS_ACTION, messages.TAKEOVER_CANCELLED)
-    if not ours:
+    if not registry_id or cfg.registry_id != registry_id:
         cfg.registry_id = secrets.token_hex(16)
+        # Record the new binding before writing it to Trello, so a rerun can resume before config.json exists.
+        atomic_write_json(binding_path, {"board_id": cfg.board_id, "registry_id": cfg.registry_id})
     fields = {"registry-id": cfg.registry_id, "host": socket.gethostname(), "clone": str(paths.repo),
               "board-version": str(BOARD_VERSION)}
-    if ours and block is not None and all(block.get(key) == value for key, value in fields.items()):
+    if block is not None and all(block.get(key) == value for key, value in fields.items()):
         return
     client.set_board_desc(cfg.board_id, write_registry_block(desc, fields))
     if SETTLE_SECONDS:
@@ -586,6 +593,7 @@ def init(cwd: Union[str, Path], url: Optional[str], credentials: Optional[Path] 
         ask_settings(paths, ask)
         warnings += ensure_integration_branch(paths, cfg, old, ask, say)
         save_config(paths, cfg)
+        (paths.kankan_dir / PENDING_BINDING).unlink(missing_ok=True)
         gitutil.run(paths.repo, ["config", "kankan.integrationBranch", cfg.integration_branch])
         hook = install_hook(paths)
         if hook:

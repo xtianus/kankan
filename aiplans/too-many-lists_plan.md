@@ -15,7 +15,7 @@ Implements [too-many-lists F](../aispecs/too-many-lists_spec_functional.md) and 
 
 ## 3. Commands (T§4)
 
-No production change expected; the tests show the behaviour of F§3 and F§5.
+The CLI tests showed that a first `init` needs a pending binding record for a rerun and that `doctor` needs to propagate the list-limit error through its report handler. Implement both as described in T§4.
 
 - `tests/test_init.py`: the fault on the second `POST /1/lists` → status 14 and `Too many lists in board`; rerun without the fault → each workflow list exists once, the first created one reused.
 - `tests/test_doctor.py`: a deleted workflow list and the fault → `NEEDS_ACTION` from the repair; `--no-fix` → the usual manual check.
@@ -39,8 +39,11 @@ If a test shows that a command catches the error and turns it into something els
 - `aiplans/too-many-lists_plan.md`
 - `kankan/trello.py`
 - `kankan/messages.py`
+- `kankan/init.py`
+- `kankan/doctor.py`
 - `kankan/VERSION`
 - `tests/fakes/fake_trello.py`
+- `tests/live/e2e_support.py`
 - `tests/test_trello.py`
 - `tests/test_init.py`
 - `tests/test_doctor.py`
