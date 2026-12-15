@@ -78,6 +78,8 @@ The `integration:` branches kankan created are recorded by ownership refs ([work
 | Integration | `push_main` | `yes`, `no` | `no` | yes |
 | Integration | `main_moved_retries` | count, ≥ 1 | `5` | |
 | Integration | `delete_card_branches` | `yes`, `no`: delete a card's branch once it is integrated and in `Done` | `no` | |
+| Overlap | `overlap_ignore` | comma-separated paths or globs | empty | |
+| Overlap | `overlap_small_bytes` | bytes, ≥ 0 (0 turns this off) | `100` | |
 | Agents | `project_name` | letters, digits, `_`, `-`; empty: the clone directory's name | empty | yes |
 | Agents | `worktree_root` | absolute path or `~/…`, outside `<gcd>/kankan` | `~/coding/.kankan` | yes |
 | Board | `list_prefix` | text before the name of each list kankan creates; empty: none ([workflow T§4.1](workflow_spec_technical.md#41-lists-and-their-order)) | `kk:` | |

@@ -201,7 +201,7 @@ class Context:
     harnesses: list[str] = field(default_factory=list)  # configured harnesses (heading targets)
     offered: list[str] = field(default_factory=list)  # type names their adapters offer (heading targets)
     control_cards: frozenset[str] = frozenset()
-    overlaps: dict[str, str] = field(default_factory=dict)  # card ID -> short link of the card it waits for
+    overlaps: dict[str, overlap.Wait] = field(default_factory=dict)
     comments: Optional[Callable[[str], Sequence[Comment]]] = None  # card ID -> board members' comments
     # the dispatcher's part (agents T§6.3)
     phase_types: dict[str, list[AgentType]] = field(default_factory=dict)
@@ -315,7 +315,7 @@ def eligibility(card: Card, record: Optional[Record], phase: str, snapshot: Snap
     if branch is not None:
         return branch[0]
     if phase == "impl" and card.id in ctx.overlaps:
-        return OVERLAPS.format(short=ctx.overlaps[card.id])
+        return OVERLAPS.format(short=ctx.overlaps[card.id].short_link)
     if record is not None:
         waiting = approval_waiting(record, phase)
         if waiting is not None:
@@ -339,16 +339,19 @@ def _merge_open(project: Project, card: Card) -> bool:
 
 
 def overlaps(project: Project, snapshot: Snapshot, records: Mapping[str, Record],
-             label_branch: Callable[[Card, Optional[Record]], Optional[str]]) -> dict[str, str]:
-    """The dispatch rule of workflow T§12.3 over the records and the cards of `Implementation`: card ID -> the short
-    link of the earlier started card it waits for. A card whose plan cannot be read has no files (logged)."""
+             label_branch: Callable[[Card, Optional[Record]], Optional[str]]) -> dict[str, overlap.Wait]:
+    """The dispatch rule of workflow T§12.3, using the filtered affected files of each card."""
     cfg = project.cfg
     cache = project.paths.kankan_dir / "affected-files.json"
     inputs: list[overlap.OverlapInput] = []
     impl = cfg.lists["impl"]
     seen: set[str] = set()
+    settings = project.settings
+    ignore: list[str] = settings.get("overlap_ignore")
+    limit: int = settings.get("overlap_small_bytes")
+    small_by_branch: dict[str, frozenset[str]] = {}
 
-    def files(record: Optional[Record]) -> list[str]:
+    def files(record: Optional[Record], label: str) -> list[str]:
         if record is None or not record.branch:
             return []
         path = (record.plan or {}).get("path") or ((record.analysis or {}).get("files", {}).get("plan") or {}).get("path")
@@ -359,9 +362,15 @@ def overlaps(project: Project, snapshot: Snapshot, records: Mapping[str, Record]
         if tip is None:
             project.log("overlap_files_unreadable", card=record.card, reason="missing branch")
             return []
-        return overlap.affected_files(project.paths.repo, tip, path, cache,
-                                      on_unreadable=lambda why: project.log("overlap_files_unreadable",
-                                                                            card=record.card, reason=why))
+        entries = overlap.affected_files(project.paths.repo, tip, path, cache,
+                                         on_unreadable=lambda why: project.log("overlap_files_unreadable",
+                                                                               card=record.card, reason=why))
+        if not entries:
+            return []
+        branch = record.integration_branch or label
+        if branch not in small_by_branch:
+            small_by_branch[branch] = overlap.small_files(project.paths.repo, branch, limit, cache)
+        return overlap.exclude(entries, ignore, small_by_branch[branch])
 
     for card in snapshot.cards.values():
         if card.list_id != impl or card.closed:
@@ -369,13 +378,15 @@ def overlaps(project: Project, snapshot: Snapshot, records: Mapping[str, Record]
         record = records.get(card.id)
         kind = record.kind if record else ("question" if cfg.labels["question"] in card.label_ids else "task")
         seen.add(card.id)
-        inputs.append(overlap.OverlapInput(card.id, card.short, files(record), label_branch(card, record) or
-                                           cfg.integration_branch, record.claim_order if record else None,
+        label = label_branch(card, record) or cfg.integration_branch
+        inputs.append(overlap.OverlapInput(card.id, card.short, files(record, label), label,
+                                           record.claim_order if record else None,
                                            record.integration_branch if record else None, True, kind == "task"))
     for card_id, record in records.items():
         if card_id in seen or record.claim_order is None:
             continue
-        inputs.append(overlap.OverlapInput(card_id, record.short, files(record), cfg.integration_branch,
+        inputs.append(overlap.OverlapInput(card_id, record.short, files(record, cfg.integration_branch),
+                                           cfg.integration_branch,
                                            record.claim_order, record.integration_branch, False,
                                            record.kind == "task"))
     return overlap.waits_for(inputs)

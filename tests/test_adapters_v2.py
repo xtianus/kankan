@@ -337,6 +337,89 @@ def test_old_limit_outside_tail_ignored():
     assert classify(claude, screen, 100).state == "limit"
 
 
+@pytest.mark.parametrize("name, harness, resume_at", [
+    ("limit__claude_limit_after_resume", "claude", datetime(2026, 11, 8, 16, 0, tzinfo=ZoneInfo("Europe/Rome"))),
+    ("limit__claude_session_limit", "claude", datetime(2026, 11, 8, 16, 0, tzinfo=ZoneInfo("Europe/Rome"))),
+    ("limit__codex_limit_after_resume", "codex", datetime(2026, 11, 8, 19, 5, tzinfo=timezone.utc)),
+    ("limit__codex_limit_padded_composer", "codex", datetime(2026, 11, 8, 19, 4, tzinfo=timezone.utc)),  # real capture
+    ("limit__codex_usage_limit", "codex", datetime(2026, 11, 8, 19, 5, tzinfo=timezone.utc)),
+])
+def test_anchored_limits_keep_every_limit_screen_and_its_reset_time(name, harness, resume_at):
+    """limit-detection F§3.2: the times recorded before the line rule (fixed clock and timezone)."""
+    result = classify(load_adapter(None, harness), (SCREENS / f"{name}.txt").read_text(), 30, NOW, timezone.utc)
+    assert (result.state, result.resume_at) == ("limit", resume_at)
+
+
+def test_a_limit_sentence_in_the_agent_prose_is_not_a_limit():
+    """limit-detection F§3.1: the 2026-12-15 capture mentions "usage limit was reached" mid-line."""
+    result = classify(load_adapter(None, "claude"), (SCREENS / "ready__claude_prose_mentions_limit.txt").read_text(),
+                      30, NOW, timezone.utc)
+    assert (result.state, result.resume_at) == ("ready", None)
+
+
+@pytest.mark.parametrize("harness, line, limited", [
+    ("claude", "\u23bf  You've hit your session limit \u00b7 resets 4pm", True),
+    ("codex", "\u25a0 You\u2019ve hit your usage limit. Try again at 7:05 PM.", True),
+    ("claude", "Usage limit reached", True),
+    ("claude", "  Claude usage limit reached", True),  # one word before the wording
+    ("codex", "Your workspace is out of credits", True),
+    ("claude", "Oh no; usage limit reached", False),  # sentence punctuation
+    ("claude", "Well then the usage limit reached", True),  # three words
+    ("claude", "So well then the usage limit reached", False),  # four words
+    ("claude", "  Team review: it got no answer. Codex stopped because its own usage limit was reached", False),
+    ("claude", "\u25cf Codex said its usage limit was reached", False),  # limit-detection T\u00a74
+    ("codex", "Done. Usage limit reached", False),
+    ("claude", "We reached the end: Claude's usage limit was mentioned in the review.", False),  # the gap stops at ':'
+    ("codex", "We reached the end: Claude's usage limit was mentioned in the review.", False),
+])
+def test_a_limit_counts_only_at_the_start_of_its_line(harness, line, limited):
+    screen = f"{line}\n\n\u276f \n"
+    assert (classify(load_adapter(None, harness), screen, 30, NOW, timezone.utc).state == "limit") is limited
+
+
+def test_limit_overrides_are_anchored_with_the_prefix(tmp_path):
+    adapter = load_adapter(project(tmp_path, {"claude": {"limit": ["quota (gone|over)"]}}), "claude")
+    assert classify(adapter, "\u23bf  Quota over\n").pattern == "quota (gone|over)"  # the configured pattern
+    assert classify(adapter, "Sadly the quota gone\n").state == "limit"
+    assert classify(adapter, "We used it all. The quota gone\n").state != "limit"
+    assert classify(adapter, "\u23bf  Quota is over\n").state != "limit"  # the alternation stays inside its group
+    adapter = load_adapter(project(tmp_path, {"claude": {"limit": ["(?i)QUOTA over|stop now"],
+                                                         "limit_line_prefix": "^>> |^"}}), "claude")
+    assert classify(adapter, ">> quota over\n").state == "limit"
+    assert classify(adapter, "stop now\n").state == "limit"
+    assert classify(adapter, "please stop now\n").state != "limit"
+    adapter = load_adapter(project(tmp_path, {"claude": {"limit_line_prefix": ""}}), "claude")
+    assert classify(adapter, "   Usage limit reached\n").state == "limit"
+    assert classify(adapter, "Claude usage limit reached\n").state != "limit"
+    adapter = load_adapter(project(tmp_path, {"claude": {"limit_line_prefix": None}}), "claude")  # null deletes the key
+    assert classify(adapter, "Claude usage limit reached\n").state != "limit"
+
+
+def test_a_copied_adapter_keeps_its_anchored_limits():
+    """The launcher classifies with ``dataclasses.replace(adapter, logged_out=[])`` after a login check."""
+    import dataclasses
+    copied = dataclasses.replace(load_adapter(None, "claude"), logged_out=[])
+    assert classify(copied, (SCREENS / "limit__claude_session_limit.txt").read_text(), 30, NOW, timezone.utc).state == "limit"
+
+
+def test_limit_overrides_keep_their_own_flags_and_the_line_start(tmp_path):
+    adapter = load_adapter(project(tmp_path, {"claude": {"limit": ["quota exhausted"], "limit_line_prefix": "\\s*"}}),
+                           "claude")
+    assert classify(adapter, "  quota exhausted\n").state == "limit"
+    assert classify(adapter, "The review mentioned quota exhausted\n").state != "limit"  # ^ is always enforced
+    adapter = load_adapter(project(tmp_path, {"claude": {"limit": ["(?x) quota\\ exhausted # harness wording"]}}),
+                           "claude")
+    assert classify(adapter, "\u23bf  quota exhausted\n").pattern == "(?x) quota\\ exhausted # harness wording"
+    adapter = load_adapter(project(tmp_path, {"claude": {"limit": ["(?a)quota exhausted"]}}), "claude")
+    assert classify(adapter, "\u23bf\u00a0quota exhausted\n").state == "limit"  # (?a) leaves the prefix's \\s alone
+
+
+@pytest.mark.parametrize("change", [{"limit_line_prefix": "("}, {"limit_line_prefix": 3}, {"limit": ["(?i"]},
+                                    {"limit": "usage limit"}, {"limit": [1]}])
+def test_an_invalid_limit_line_prefix_or_limit_is_a_config_error(tmp_path, change):
+    assert "invalid" in refused(checkout=project(tmp_path, {"claude": change}))
+
+
 def test_tail_counts_non_blank_lines_only():
     screen = "a\n\n\nb\n" + "\n" * 40 + "c\n   \nd\n\n\n"
     assert tail(screen, 3) == "b\nc\nd"
