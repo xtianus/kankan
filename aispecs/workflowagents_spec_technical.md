@@ -171,7 +171,7 @@ The instance state is derived: `working` for `starting` with a task, `working`, 
 
 ### 5.4 Screen classification
 
-**Implements F§5.6.** Reused: `adapters.classify`. The launcher captures the pane (`tmux capture-pane -p`), keeps the last `tail_lines` non-empty lines, and classifies in this order, matching `adapters.classify`: `known` → `harness_prompt` → `trust` → `limit` → `working` → `logged_out` → `ready` → `unrecognized` (`unknown`). `adapters.classify`'s stale-limit rule applies: two `prompt_line` matches, or a `working` match, below the last limit line end the limit. Each class is a list of regular expressions of the adapter, matched on the tail with colours and OSC sequences removed.
+**Implements F§5.6.** Reused: `adapters.classify`. The launcher captures the pane (`tmux capture-pane -p`), keeps the last `tail_lines` non-empty lines, and classifies in this order, matching `adapters.classify`: `known` → `harness_prompt` → `trust` → `limit` → `working` → `logged_out` → `ready` → `unrecognized` (`unknown`). `adapters.classify`'s stale-limit rule applies: two `prompt_line` matches, or a `working` match, below the last limit line end the limit. Each class is a list of regular expressions of the adapter, matched on the tail with colours and OSC sequences removed. Codex's `ready` list holds its usual footer hint (`← for agents · ? for shortcuts`) and its text-selection footer (`^c copy · enter copy & follow · esc clear`), which replaces the hint while a user's mouse selection lasts and goes away at the next key typed; both footers also show while Codex works, so `working` taking precedence keeps a selection during a turn from reading as ready.
 
 ### 5.5 Writes and confirmed delivery
 

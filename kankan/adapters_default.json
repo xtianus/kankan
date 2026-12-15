@@ -186,7 +186,8 @@
     "submit_key": "Enter",
     "queue_while_working": false,
     "ready": [
-      "←\\s*for agents\\s*·\\s*\\? for shortcuts"
+      "←\\s*for agents\\s*·\\s*\\? for shortcuts",
+      "\\^c copy\\s*·\\s*enter copy & follow\\s*·\\s*esc clear"
     ],
     "working": [
       "esc.{0,20}to interrupt",
