@@ -16,7 +16,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Collection, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from kankan import gitutil, listnames, messages, prefix, qa, tune
 from kankan.project import Project
@@ -666,6 +666,29 @@ def _recorded_list_on_source(client: TrelloClient, board_id: str, list_id: str) 
     return row["idBoard"] == board_id
 
 
+def _fixture_open_cards(payload: dict[str, Any], board_id: str, candidates: Collection[str],
+                        result: CleanupResult) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    rows = payload.get("cards")
+    if not isinstance(rows, list):
+        raise _invalid_inventory("open card")
+    known: dict[str, dict[str, Any]] = {}
+    incomplete: set[str] = set()
+    for row in rows:
+        if (not isinstance(row, dict) or not _trello_id(row.get("id")) or
+                not _trello_id(row.get("idList")) or row.get("idBoard") != board_id):
+            raise _invalid_inventory("open card identity or location")
+        list_id = row["idList"]
+        previous = known.setdefault(row["id"], row)
+        if previous["idList"] != list_id:
+            incomplete.update((list_id, previous["idList"]))
+        elif list_id in candidates and (not isinstance(row.get("name"), str) or row.get("closed") is not False or
+                                        row["name"] != previous.get("name")):
+            incomplete.add(list_id)
+    for list_id in sorted(incomplete.intersection(candidates)):
+        result.errors.append(f"invalid or conflicting open card inventory on list {list_id}")
+    return known, incomplete
+
+
 def teardown_lists(client: TrelloClient, board: dict[str, Any], run_prefix: str,
                    created: dict[str, list[str]]) -> CleanupResult:
     """Remove recorded cards and labels and inspect each list belonging to the finishing fixture."""
@@ -678,42 +701,50 @@ def teardown_lists(client: TrelloClient, board: dict[str, Any], run_prefix: str,
     for label_id in created["labels"]:
         _delete_item(client.delete_label, "label", label_id, result)
     try:
-        lists = _inventory(_board_inventory(client, board_id).get("lists"), _LIST_FIELDS, "source list")
+        payload = _board_inventory(client, board_id)
+        lists = _inventory(payload.get("lists"), _LIST_FIELDS, "source list")
+        candidates = dict.fromkeys(created["lists"])
+        candidates.update(dict.fromkeys(list_id for list_id, row in lists.items()
+                                        if row["name"].startswith(run_prefix + " ")))
+        known, incomplete = _fixture_open_cards(payload, board_id, candidates, result)
     except KankanError as err:
-        result.failure(f"read list inventory for {board_id}", err)
+        result.failure(f"read source inventory for {board_id}", err)
         return result
-    eligible = []
-    candidates = dict.fromkeys(created["lists"])
-    candidates.update(dict.fromkeys(list_id for list_id, row in lists.items()
-                                    if row["name"].startswith(run_prefix + " ")))
-    recorded_cards = set(created["cards"])
+    open_lists = {row["idList"] for row in known.values()}
+    on_source = []
     for list_id in candidates:
+        if list_id in incomplete:
+            continue
         if list_id not in lists:
             try:
                 if not _recorded_list_on_source(client, board_id, list_id):
-                    result.completed.append(f"recorded list {list_id} is off the source board {board_id}")
+                    if list_id in open_lists:
+                        result.errors.append(f"card inventories disagree on list {list_id}")
+                    else:
+                        result.completed.append(f"recorded list {list_id} is off the source board {board_id}")
                     continue
             except KankanError as err:
                 result.failure(f"confirm recorded list {list_id} on {board_id}", err)
                 continue
-        try:
-            cards = _list_cards(client, board_id, list_id)
-        except KankanError as err:
-            result.failure(f"read cards on list {list_id}", err)
+        on_source.append(list_id)
+    cards, unreadable = _reconcile_list_cards(client, board_id, known, on_source, result)
+    readable = {list_id for list_id in on_source if list_id not in unreadable}
+    recorded_cards = set(created["cards"])
+    for card_id, card in cards.items():
+        list_id = card["idList"]
+        if list_id not in readable:
             continue
-        blocked = False
-        for card_id, card in cards.items():
-            if card_id in deleted:
-                result.errors.append(f"list {list_id} still shows deleted card {card_id}")
-            elif card_id not in recorded_cards and prefix.plain_title(card["name"]).startswith(run_prefix + " "):
-                if _delete_item(client.delete_card, "card", card_id, result):
-                    continue
-            elif card_id not in recorded_cards:
-                result.preserved.append(f"kept list {list_id}: it holds unrelated card {card_id}")
-            blocked = True
-        if not blocked:
-            eligible.append(list_id)
-    purge_lists(client, board, eligible, result)
+        if card_id in deleted:
+            result.errors.append(f"list {list_id} still shows deleted card {card_id}")
+        elif card_id not in recorded_cards and prefix.plain_title(card["name"]).startswith(run_prefix + " "):
+            if _delete_item(client.delete_card, "card", card_id, result):
+                continue
+        elif card_id not in recorded_cards:
+            result.preserved.append(f"kept list {list_id}: it holds unrelated card {card_id}")
+        # A blocked move must not stop us from inspecting or cleaning other cards on the same list.
+        incomplete.add(list_id)
+    purge_lists(client, board, [list_id for list_id in on_source if list_id in readable and list_id not in incomplete],
+                result)
     return result
 
 
@@ -725,8 +756,12 @@ def _maintenance_cards(client: TrelloClient, board_id: str, payload: dict[str, A
         raise _invalid_inventory("contradictory card status")
     if not full:
         return {**cards, **archived}, set()
+    return _reconcile_list_cards(client, board_id, {**cards, **archived},
+                                 list(dict.fromkeys([*candidates, *lists])), result)
 
-    known = {**cards, **archived}
+
+def _reconcile_list_cards(client: TrelloClient, board_id: str, known: dict[str, dict[str, Any]],
+                          list_ids: Sequence[str], result: CleanupResult) -> tuple[dict[str, dict[str, Any]], set[str]]:
     expected: dict[str, set[str]] = {}
     for card_id, row in known.items():
         expected.setdefault(row["idList"], set()).add(card_id)
@@ -734,7 +769,7 @@ def _maintenance_cards(client: TrelloClient, board_id: str, payload: dict[str, A
     unreadable: set[str] = set()
     disagreements: set[str] = set()
     discovered: dict[str, dict[str, Any]] = {}
-    for list_id in dict.fromkeys([*candidates, *lists]):
+    for list_id in list_ids:
         try:
             rows = _list_cards(client, board_id, list_id)
         except KankanError as err:
@@ -745,7 +780,7 @@ def _maintenance_cards(client: TrelloClient, board_id: str, payload: dict[str, A
             disagreements.add(list_id)
         for card_id, row in rows.items():
             previous = known.get(card_id) or discovered.get(card_id)
-            if previous is not None and any(previous[key] != row[key] for key in _CARD_FIELDS):
+            if previous is not None and any(previous.get(key) != row[key] for key in _CARD_FIELDS):
                 disagreements.update((list_id, previous["idList"]))
             elif previous is None:
                 discovered[card_id] = row

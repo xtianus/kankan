@@ -538,6 +538,61 @@ def test_fixture_teardown_recovers_lost_creates_and_preserves_foreign_cards(boar
     assert list(fake.state["boards"]) == [source["id"]]
 
 
+@pytest.mark.parametrize("damage", [
+    "missing", "name", "status", "board_omission", "off_source", "bad_candidate", "unneeded_fields",
+])
+def test_fixture_preserves_list_when_card_inventories_disagree(board, monkeypatch, damage):
+    fake, source, _ = board
+    run = "kt-123-abcdef"
+    occupied = fake.add_list(source["id"], f"{run} occupied")
+    independent = fake.add_list(source["id"], f"{run} empty")
+    unrelated = fake.add_card(occupied["id"], "Unrelated work")
+    other_list = fake.add_list(source["id"], "Backlog")
+    other_card = fake.add_card(other_list["id"], "Another fixture's work")
+    route = fake.route
+
+    def conflicting(method, path, params):
+        if damage == "off_source" and method == "GET" and path == f"/1/lists/{occupied['id']}":
+            return 404, "list not found"
+        status, payload = route(method, path, params)
+        if method == "GET" and path == f"/1/lists/{occupied['id']}/cards":
+            row, = payload
+            payload = {
+                "missing": [],
+                "name": [dict(row, name=f"{run} apparently owned")],
+                "status": [dict(row, closed=True)],
+            }.get(damage, [row])
+        if method == "GET" and path == f"/1/boards/{source['id']}" and params.get("cards") == "open":
+            if damage == "board_omission":
+                payload["cards"] = [row for row in payload["cards"] if row["id"] != unrelated["id"]]
+            elif damage == "off_source":
+                payload["lists"] = [row for row in payload["lists"] if row["id"] != occupied["id"]]
+            elif damage == "bad_candidate":
+                payload["cards"] = [dict(row, name=None) if row["id"] == unrelated["id"] else row
+                                    for row in payload["cards"]]
+            elif damage == "unneeded_fields":
+                payload["cards"] = [dict(row, name=None, closed=None) if row["id"] == other_card["id"]
+                                    else dict(row, desc=None) for row in payload["cards"]]
+        return status, payload
+
+    monkeypatch.setattr(fake, "route", conflicting)
+    result = es.teardown_lists(client(fake), source, run, {"lists": [occupied["id"]], "cards": [], "labels": []})
+    if damage == "unneeded_fields":
+        assert not result.errors
+        assert result.preserved == [f"kept list {occupied['id']}: it holds unrelated card {unrelated['id']}"]
+    elif damage == "bad_candidate":
+        assert result.errors == [f"invalid or conflicting open card inventory on list {occupied['id']}"]
+    else:
+        assert result.errors == [f"card inventories disagree on list {occupied['id']}"]
+    assert not any("off the source" in line for line in result.completed)
+    assert fake.state["lists"][occupied["id"]]["idBoard"] == source["id"]
+    assert fake.state["cards"][unrelated["id"]]["idList"] == occupied["id"]
+    assert ("DELETE", f"/1/cards/{unrelated['id']}") not in fake.requests
+    assert ("PUT", f"/1/lists/{occupied['id']}/idBoard") not in fake.requests
+    assert independent["id"] not in fake.state["lists"]
+    assert list(fake.state["boards"]) == [source["id"]]
+
+
 def test_recovery_frees_capacity_and_preserves_unverified_boards(board):
     fake, source, _ = board
     api = client(fake)
