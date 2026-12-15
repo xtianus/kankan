@@ -1,6 +1,6 @@
 # kankan developer manual
 
-For using kankan, see the [user manual](user-manual.md). The v0.2 functional and technical specifications cover the [workflow](../aispecs/v0.2/workflow_spec_functional.md), [agents](../aispecs/v0.2/workflowagents_spec_functional.md), [skills](../aispecs/v0.2/workflowskills_spec_functional.md) and [operations](../aispecs/v0.2/workflowops_spec_functional.md). Each functional file links to its technical companion.
+For using kankan, see the [user manual](user-manual.md). The functional and technical specifications cover the [workflow](../aispecs/workflow_spec_functional.md), [agents](../aispecs/workflowagents_spec_functional.md), [skills](../aispecs/workflowskills_spec_functional.md) and [operations](../aispecs/workflowops_spec_functional.md). Each functional file links to its technical companion.
 
 ## 1. Setup and tests
 
@@ -17,11 +17,11 @@ Runtime code uses the Python standard library only (Python ≥ 3.10); pytest is 
 - `slow`: slow tests (the tmux process-chain tests and the mypy check in `tests/test_typecheck.py`);
 - `trello_live`: runs against a real Trello test board; part of the default run when a test board is configured ([section 3.3](#33-configure-the-tests)), skipped otherwise. `-m 'not trello_live'` leaves them out, `-m trello_live` runs only them.
 
-The local tests use a fake Trello server, real Git in temporary directories, real tmux and a fake agent ([workflow technical §21](../aispecs/v0.2/workflow_spec_technical.md#21-test-strategy)).
+The local tests use a fake Trello server, real Git in temporary directories, real tmux and a fake agent ([workflow technical §21](../aispecs/workflow_spec_technical.md#21-test-strategy)).
 
 The process tests (marker `tmux`, and the `slow` tests other than the mypy check) mostly wait for launchers running as real processes, so the full run uses more workers than cores (`-n 16`) and `--dist worksteal` to spread the long tests; a single file runs quickly without `-n`. For speed, the tests set `KANKAN_SCREEN_POLL=0.5`, which makes launchers read the screen every 0.5 s instead of every second (values from 0.05 to 1 are accepted, anything else is ignored). In the pytest process `os.fsync` does nothing, and each test copies one session-wide template Git repository instead of creating its own.
 
-Every Trello read goes through the board reader (`kankan/boardreader.py`); `tests/test_static_reads.py` fails when another module calls a read method of `TrelloClient`. Tests change the fake board directly, which sets no write mark, so an autouse fixture sets `KANKAN_TEST_NO_CACHE=1` (every polling read live) and `KANKAN_TEST_READS=1` (each launcher logs a `poll_done` audit entry when a poll completes; wait for those, not for Trello request counts, which another process's shared read may answer). Tests of the cache itself unset `KANKAN_TEST_NO_CACHE`; tests of comment order set `FakeTrello.shuffled_comment_ids` so that comment IDs of one second come out of creation order, as on Trello.
+Every Trello read goes through the board reader (`kankan/boardreader.py`); `tests/test_static_reads.py` fails when another module calls a read method of `TrelloClient`. Tests change the fake board directly, which sets no write mark, so an autouse fixture sets `KANKAN_TEST_NO_CACHE=1` (every polling read live). Wait for the observable effect of a poll (board state, audit log entries, instance state), not for Trello request counts, which another process's shared read may answer. Tests of the cache itself unset `KANKAN_TEST_NO_CACHE`; tests of comment order set `FakeTrello.shuffled_comment_ids` so that comment IDs of one second come out of creation order, as on Trello.
 
 ## 2. Agent adapters
 
@@ -33,7 +33,7 @@ Status-channel tests can shorten the adapter's `settle_seconds`, `confirm_second
 
 ### 2.1 Status channel (OSC 7501): what it can and cannot tell
 
-Codex writes `ESC ] 7501 ; state=<value>:app=codex BEL` to its terminal whenever its own condition changes (`idle`, `working`, `blocked`, `done`, `clear`). The launcher reads these sequences only during short listening periods around its own actions ([agentstatus technical §3](../aispecs/agentstatus_spec_technical.md#3-why-kankan-listens-only-briefly)). Two properties decide where the channel helps:
+Codex writes `ESC ] 7501 ; state=<value>:app=codex BEL` to its terminal whenever its own condition changes (`idle`, `working`, `blocked`, `done`, `clear`). The launcher reads these sequences only during short listening periods around its own actions ([agents T§5.5](../aispecs/workflowagents_spec_technical.md#55-writes-and-confirmed-delivery), status channel). Two properties decide where the channel helps:
 
 - **It comes from the agent, not from its layout.** A screen pattern can match a screen that only looks right, such as Codex's loading splash, and breaks when the wording changes. A status is Codex's own statement.
 - **It states changes only.** A write that leaves the agent in the same condition is followed by nothing, so silence cannot be told apart from a lost write. kankan treats silence as "not confirmed yet", never as success.
@@ -62,7 +62,7 @@ Rules for a new confirmation sequence in an adapter's `status.confirm`:
 
 ## 3. Live Trello test board
 
-The `trello_live` tests (`tests/live/`) create, move and delete lists, cards and labels on a real board ([spec §18.2](../aispecs/spec_technical.md#182-test-board)). Use a **dedicated** board: never point them at a board with real work.
+The `trello_live` tests (`tests/live/`) create, move and delete lists, cards and labels on a real board ([workflow T§21](../aispecs/workflow_spec_technical.md#21-test-strategy), live tests). Use a **dedicated** board: never point them at a board with real work.
 
 Two Trello accounts take part, as in real use: **yours**, which owns the test board, and **the kankan bot account**, a separate Trello account that kankan acts as. Create the bot account as described in [user manual §1.3](user-manual.md#13-a-trello-account-for-kankan) (with an uncommon username such as `kankan-<you>-<random>`, so nobody invites it, or a look-alike, by mistake); the sections below say which account does what.
 
@@ -195,4 +195,4 @@ Conventions for annotating kankan's Python code. They prevail over any skill or 
 - **Keep annotations plain**: use `Any`, or a small `TypedDict` where JSON from Trello or the output of a subprocess enters the program. No elaborate generics, `TypeVar` machinery or `Protocol` classes unless a concrete type error cannot be fixed otherwise (for example a `Protocol` for the part of `TrelloClient` that the tests' fake Trello server also implements). The code is synchronous: no async or database patterns.
 - **Narrow, do not silence**: narrow types with `if x is None: raise ...` or an early return. Never write a bare `# type: ignore`: write `# type: ignore[error-code]  # reason`, and prefer fixing the code.
 - **Annotations never change behaviour**: a commit that only adds annotations changes no logic, and the tests pass unchanged. A real bug found while annotating is fixed in a separate commit with a test; that commit changes the installed program, so it increments [`kankan/VERSION`](../kankan/VERSION) (see [`AGENTS.md`](../AGENTS.md)).
-- **Run `.venv/bin/mypy`** before committing. The settings in `pyproject.toml` apply to all of `kankan/` and target Python 3.10. Mypy requires complete function annotations, reports implicit optional parameters, `Any` returned from a concretely typed function, and unused ignores. The default check excludes `tests/`. `tests/test_typecheck.py` runs mypy with pytest's Python interpreter, so the full test suite enforces the check, including when `kankan verify` runs that suite. See [technical §18.1](../aispecs/spec_technical.md#181-strategy).
+- **Run `.venv/bin/mypy`** before committing. The settings in `pyproject.toml` apply to all of `kankan/` and target Python 3.10. Mypy requires complete function annotations, reports implicit optional parameters, `Any` returned from a concretely typed function, and unused ignores. The default check excludes `tests/`. `tests/test_typecheck.py` runs mypy with pytest's Python interpreter, so the full test suite enforces the check, including when `kankan verify` runs that suite. See [workflow T§21](../aispecs/workflow_spec_technical.md#21-test-strategy).

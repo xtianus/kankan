@@ -2,11 +2,11 @@
 
 ## 1. Scope
 
-This specification extends list removal in [developer manual §3.4](../docs/developer-manual.md#34-run-and-clean-up) and applies the shared-token rate limit described in [operations F§2.2](v0.2/workflowops_spec_functional.md#22-credentials). It covers automatic cleanup after a live test and manual cleanup of leftovers on the dedicated test board.
+This specification extends list removal in [developer manual §3.4](../docs/developer-manual.md#34-run-and-clean-up) and applies the shared-token rate limit described in [operations F§2.2](workflowops_spec_functional.md#22-credentials). It covers automatic cleanup after a live test and manual cleanup of leftovers on the dedicated test board.
 
 ## 2. Purge behaviour
 
-- Cleanup removes eligible lists concurrently, including archived lists. A busy purge uses the available budget within the ceiling of 90 requests per 10 seconds per process. Other processes sharing the credentials can cause Trello to rate-limit the purge even when it respects this ceiling. See [workflow T§2](v0.2/workflow_spec_technical.md#2-trello-access) and [Trello API rate limits](https://developer.atlassian.com/cloud/trello/guides/rest-api/rate-limits/).
+- Cleanup removes eligible lists concurrently, including archived lists. A busy purge uses the available budget within the ceiling of 90 requests per 10 seconds per process. Other processes sharing the credentials can cause Trello to rate-limit the purge even when it respects this ceiling. See [workflow T§2](workflow_spec_technical.md#2-trello-access) and [Trello API rate limits](https://developer.atlassian.com/cloud/trello/guides/rest-api/rate-limits/).
 - When Trello reports rate limiting (HTTP 429), the purge pauses new requests, including retries, for Trello's requested delay or a backoff delay when Trello supplies none. An operation stops retrying when its retry allowance runs out.
 - Candidate selection, ownership checks, move confirmation and maintenance recovery follow [live-list-purge F§§2–3](live-list-purge_spec_functional.md#2-automatic-cleanup). A failed creation or definite move refusal leaves the affected source lists eligible for recovery. An unconfirmed move leaves the marked destination for recovery.
 - Cleanup verifies and deletes its temporary board after pending list operations finish. On graceful cancellation, cleanup stops starting new list operations, lets admitted requests settle, and attempts deletion only if it can verify the destination under the existing safety checks. If deletion is unconfirmed, cleanup reports the destination ID, any unresolved list IDs and the maintenance command before propagating the interruption.

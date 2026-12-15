@@ -2,7 +2,7 @@
 
 An agent never ends its turn, and never tells kankan that it finished, asks or gives a card back, while a process it started is still running. kankan reminds an agent that does, once while it holds the card, before it reports the card as stopped.
 
-It changes the general skill ([skills F§3.1](v0.2/workflowskills_spec_functional.md#31-kankan-workflow)) and the inactivity rule of the agent's terminal ([agents F§5.6](v0.2/workflowagents_spec_functional.md#56-the-agents-terminal)).
+It changes the general skill ([skills F§3.1](workflowskills_spec_functional.md#31-kankan-workflow)) and the inactivity rule of the agent's terminal ([agents F§5.6](workflowagents_spec_functional.md#56-the-agents-terminal)).
 
 ## 1. Problem
 
@@ -19,16 +19,16 @@ An agent that ends its turn while its own work runs in the background loses trac
 The general skill tells every agent, in every phase and on every kind of card:
 
 1. **Keep the turn.** While a process the agent started is still running, the agent does not end its turn: it waits for the process within its turn, collects its outcome, and only then goes on with its task. The agent does not rely on its harness to wake it when background work ends, even when the harness offers that, and does not leave a message such as "I'm waiting for …" as the end of its turn.
-2. **Foreground first.** The agent runs a command in the foreground, unless it needs to run several at once (such as the teammates of a team review, [skills F§4](v0.2/workflowskills_spec_functional.md#4-team-review)), to do other work while it runs, or the command may last longer than its harness lets one command run. A command started in the background is then waited for in the same turn, in repeated waits each within that limit, until it ends.
+2. **Foreground first.** The agent runs a command in the foreground, unless it needs to run several at once (such as the teammates of a team review, [skills F§4](workflowskills_spec_functional.md#4-team-review)), to do other work while it runs, or the command may last longer than its harness lets one command run. A command started in the background is then waited for in the same turn, in repeated waits each within that limit, until it ends.
 3. **Suspension between waits.** Between two waits for a long command, the agent checks whether its card was suspended (`HOLD`, a suspension request), so that a long command does not delay a suspension by more than one wait.
-4. **Nothing left running at a step.** Before any step it tells kankan about that ends its work for now or gives the card back (every step of [skills F§5](v0.2/workflowskills_spec_functional.md#5-what-agents-do) except a progress note and a team review), the agent waits for each process it started, or stops the ones it no longer needs (a server started for a check, for example). A process that must outlive the agent's turn does not belong to an agent: the agent asks the user instead.
+4. **Nothing left running at a step.** Before any step it tells kankan about that ends its work for now or gives the card back (every step of [skills F§5](workflowskills_spec_functional.md#5-what-agents-do) except a progress note and a team review), the agent waits for each process it started, or stops the ones it no longer needs (a server started for a check, for example). A process that must outlive the agent's turn does not belong to an agent: the agent asks the user instead.
 5. **Suspension is prompt.** On a suspension request or `HOLD`, the agent stops the processes it started instead of waiting for them, then gives the card back as today (committing its work in progress first, except on a question card); when stopping one leaves something half done (a board half purged, a file half written), it says so in a progress note on the card.
 
 ## 3. What kankan does
 
 kankan recognizes, for the harnesses whose screen shows it, that an agent shows its ready screen while processes it started are still running (**background work**). It relies only on what the screen shows as current at that moment, never on a line left in the conversation from earlier (Claude Code's "1 shell still running" at the end of a turn stays visible after the shell ends). Claude Code shows it; for Codex kankan recognizes none, and the inactivity rule stays as it is today.
 
-The rule applies where the inactivity rule of [agents F§5.6](v0.2/workflowagents_spec_functional.md#56-the-agents-terminal) applies today: an instance `working` on a task or merge-request card, after its task prompt was sent.
+The rule applies where the inactivity rule of [agents F§5.6](workflowagents_spec_functional.md#56-the-agents-terminal) applies today: an instance `working` on a task or merge-request card, after its task prompt was sent.
 
 | Situation | What kankan does |
 |---|---|
@@ -44,12 +44,12 @@ The comment of the `Error` when the agent stops again with background work shown
 
 > kankan: agent stopped without a signal while a process it started is still running. Attach to its session to look (`tmux attach -t <the instance's session>`); `kankan instance recover <instance> --kill` also ends that process.
 
-- **Writing the reminder.** It is an ordinary write: it follows the rules of [agents F§5.6](v0.2/workflowagents_spec_functional.md#56-the-agents-terminal) (a ready screen only, waiting while a user attached to the session types), and is recorded in the audit log. When the write is due, kankan checks again that the screen is ready, still shows background work, that no signal arrived and that no suspension is pending; otherwise it writes nothing. An agent that wakes up by itself before the inactivity time gets no reminder.
+- **Writing the reminder.** It is an ordinary write: it follows the rules of [agents F§5.6](workflowagents_spec_functional.md#56-the-agents-terminal) (a ready screen only, waiting while a user attached to the session types), and is recorded in the audit log. When the write is due, kankan checks again that the screen is ready, still shows background work, that no signal arrived and that no suspension is pending; otherwise it writes nothing. An agent that wakes up by itself before the inactivity time gets no reminder.
 - **Once per holding.** The reminder is written at most once while the instance holds the card: a restart of the agent, a new task on the same card or a wait for the user do not allow a second one. A card released and taken again (by this or another instance) can get one again.
 - **An agent that does not take it.** When the agent stays ready after the reminder, the next inactivity time ends with the `Error` above (or with "agent stopped without a signal" if background work is no longer shown).
 - **Suspension first.** A pending suspension request is written before any reminder, and no reminder is written while `suspending`; the inactivity time while `suspending` is three times longer, as today, and ends with `Error`.
-- **Harness prompts first.** An agent that stops after a harness prompt is handled as a question as today ([agents F§9](v0.2/workflowagents_spec_functional.md#9-harness-prompts)), before the inactivity time.
-- **The panel of a running command.** Claude Code's panel describing a running command (opened from its "↓ to manage" hint) is not a ready screen: it falls under the rule of unrecognized screens ([agents F§5.7](v0.2/workflowagents_spec_functional.md#57-unrecognized-screens)) as today.
+- **Harness prompts first.** An agent that stops after a harness prompt is handled as a question as today ([agents F§9](workflowagents_spec_functional.md#9-harness-prompts)), before the inactivity time.
+- **The panel of a running command.** Claude Code's panel describing a running command (opened from its "↓ to manage" hint) is not a ready screen: it falls under the rule of unrecognized screens ([agents F§5.7](workflowagents_spec_functional.md#57-unrecognized-screens)) as today.
 - **Unchanged.** A question card's agent gets neither reminder nor `Error` when its turn ends, and the skill's rules still apply to it. A `waitinguser`, `idle` or `stalled` instance is not watched for background work.
 - `kankan adapter check` shows whether the screen it classifies shows background work.
 

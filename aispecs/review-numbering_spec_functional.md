@@ -6,7 +6,7 @@ It builds on the limit of 4 reports per review cycle set by card `HYmokkWB` ([re
 
 ## 1. Problem
 
-A reviewer that finds problems hands its report to kankan, which attaches it as `review_<n>.md`, `<n>` being one more than the highest review number attached ([workflow F§6.6](v0.2/workflow_spec_functional.md#66-review)). After the last report of a cycle the card goes to `Integration` and then to `Done`.
+A reviewer that finds problems hands its report to kankan, which attaches it as `review_<n>.md`, `<n>` being one more than the highest review number attached ([workflow F§6.6](workflow_spec_functional.md#66-review)). After the last report of a cycle the card goes to `Integration` and then to `Done`.
 
 When the user then moves the card back to `Implementation` to have the last report fixed, and the card comes back to `Review`, the next report is numbered from 1 again. kankan finds a `review_1.md` already attached, takes it for the new report and attaches nothing: the new report is lost, the task of the next implementer lists only the old reports, and the outcome of the first report counts as already posted. This happened on the card "BoardReader optimization".
 
@@ -16,7 +16,7 @@ The same card moved back from `Integration` instead of `Done` keeps the numbers,
 
 Every report kankan attaches to a card is numbered one more than the highest `review_<n>.md` attached by kankan to that card, whatever happened to the card in between: closed in `Done`, moved to another list or out of the board's workflow and back, archived and restored, moved out of `Blocked`. The first report of a card is `review_1.md`.
 
-- The reports already attached are kept unchanged: kankan neither renames nor removes them, and the implementer's task still lists them, oldest first, with whether their outcome was posted ([skills F§3.3](v0.2/workflowskills_spec_functional.md#33-kankan-implementation)).
+- The reports already attached are kept unchanged: kankan neither renames nor removes them, and the implementer's task still lists them, oldest first, with whether their outcome was posted ([skills F§3.3](workflowskills_spec_functional.md#33-kankan-implementation)).
 - A `review_<n>.md` attached by a person, not by kankan, is not counted and is never replaced.
 - A report kankan attached and that the user deleted is not counted: the next report may reuse its number.
 - A report handed to kankan is attached once and counted once in its cycle, also when kankan is interrupted while attaching it or moving the card and the reviewer repeats the hand-over: the repeat attaches nothing more and finishes the move.
@@ -24,17 +24,17 @@ Every report kankan attaches to a card is numbered one more than the highest `re
 ## 3. A new review cycle
 
 The review cycle counts the reports attached since the cycle started; its fourth report sends the card to `Integration` without fixes ([review loops F§1](review-loops_spec_functional.md#1-review-routing)). A cycle starts when the card first enters the workflow, and again when the user:
-- moves the card out of `Blocked` ([workflow F§9.5](v0.2/workflow_spec_functional.md#95-blocked-cards)), as today;
+- moves the card out of `Blocked` ([workflow F§9.5](workflow_spec_functional.md#95-blocked-cards)), as today;
 - moves the card from `Integration` to `Implementation` or `Review`;
 - moves the card from `Done` or from a list outside the workflow back into the workflow, or restores it from the archive into a list of the workflow.
 
-The test counter ([workflow F§6.7](v0.2/workflow_spec_functional.md#67-integration)) starts again when the user moves the card out of `Blocked`, as today, and when the card comes back from `Done`, from outside the workflow or from the archive; a move from `Integration` keeps it.
+The test counter ([workflow F§6.7](workflow_spec_functional.md#67-integration)) starts again when the user moves the card out of `Blocked`, as today, and when the card comes back from `Done`, from outside the workflow or from the archive; a move from `Integration` keeps it.
 
 A move between `Implementation` and `Review` does not start a new cycle.
 
 ## 4. The last report of a reopened card
 
-The fourth report of a cycle goes to `Integration` unjudged. When the user moves the card back to `Implementation`, the implementer finds that report not yet judged: it judges and fixes it like any report and posts its outcome comment ([skills F§4.1](v0.2/workflowskills_spec_functional.md#41-review-outcomes)) before declaring the card done.
+The fourth report of a cycle goes to `Integration` unjudged. When the user moves the card back to `Implementation`, the implementer finds that report not yet judged: it judges and fixes it like any report and posts its outcome comment ([skills F§4.1](workflowskills_spec_functional.md#41-review-outcomes)) before declaring the card done.
 
 ## 5. Example
 
@@ -42,12 +42,12 @@ A card got `review_1.md` to `review_4.md`, went to `Integration` and was integra
 
 ## 6. Changes to the current specification
 
-- [workflow F§6.6](v0.2/workflow_spec_functional.md#66-review), last paragraph: the review counter also starts again when the user takes the card back from `Integration` or `Done` (§3), and the report numbers keep growing across every such reset (§2).
-- [workflow F§6.6](v0.2/workflow_spec_functional.md#66-review) and [review loops F§1](review-loops_spec_functional.md#1-review-routing), the last report of a cycle: it is the fourth of the current cycle whatever its number; `review_4.md` is only the example of a card that has had one cycle. It has no outcome comment unless the user takes the card back to `Implementation` (§4).
-- [workflow F§6.7](v0.2/workflow_spec_functional.md#67-integration), last sentence: the counters are also reset by the moves of §3, the test counter not by a move from `Integration`.
-- [workflow F§13.1](v0.2/workflow_spec_functional.md#131-cards-moved-by-the-user): a card restored or moved back after leaving the workflow is a new card except for its report numbers.
-- [workflow F§15](v0.2/workflow_spec_functional.md#15-acceptance-tests), test 34 and [review loops F§3](review-loops_spec_functional.md#3-acceptance-tests), test 2: the report never fixed is the fourth of a cycle, not necessarily `review_4.md`, and it gets an outcome comment when the user takes the card back to `Implementation` (§4).
-- [skills F§3.3](v0.2/workflowskills_spec_functional.md#33-kankan-implementation) and [skills F§4.1](v0.2/workflowskills_spec_functional.md#41-review-outcomes): "the fourth report of a cycle has no outcome comment" holds only while the card is not taken back to `Implementation` (§4).
+- [workflow F§6.6](workflow_spec_functional.md#66-review), last paragraph: the review counter also starts again when the user takes the card back from `Integration` or `Done` (§3), and the report numbers keep growing across every such reset (§2).
+- [workflow F§6.6](workflow_spec_functional.md#66-review) and [review loops F§1](review-loops_spec_functional.md#1-review-routing), the last report of a cycle: it is the fourth of the current cycle whatever its number; `review_4.md` is only the example of a card that has had one cycle. It has no outcome comment unless the user takes the card back to `Implementation` (§4).
+- [workflow F§6.7](workflow_spec_functional.md#67-integration), last sentence: the counters are also reset by the moves of §3, the test counter not by a move from `Integration`.
+- [workflow F§13.1](workflow_spec_functional.md#131-cards-moved-by-the-user): a card restored or moved back after leaving the workflow is a new card except for its report numbers.
+- [workflow F§15](workflow_spec_functional.md#15-acceptance-tests), test 34 and [review loops F§3](review-loops_spec_functional.md#3-acceptance-tests), test 2: the report never fixed is the fourth of a cycle, not necessarily `review_4.md`, and it gets an outcome comment when the user takes the card back to `Implementation` (§4).
+- [skills F§3.3](workflowskills_spec_functional.md#33-kankan-implementation) and [skills F§4.1](workflowskills_spec_functional.md#41-review-outcomes): "the fourth report of a cycle has no outcome comment" holds only while the card is not taken back to `Implementation` (§4).
 
 ## 7. Acceptance tests
 

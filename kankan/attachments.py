@@ -1,5 +1,5 @@
-"""Card attachments as task inputs (skills technical §8), the version 0.2 copy of ``kankan.attachments``: classification,
-URL validation, local copies, pruning. Changed: the files kankan's own account uploaded (analysis files, plans, review
+"""Card attachments as task inputs (skills technical §8): classification, URL validation, local copies, pruning. The
+files kankan's own account uploaded (analysis files, plans, review
 reports) are inputs alongside the board members' attachments; the size limit is the ``attachment_max_bytes`` setting;
 ``serve`` gives the local copies of chosen attachments (the forwarded ones, workflow technical §20.3).
 
@@ -188,7 +188,7 @@ def entries(project: Project, card: Card, *, members: Optional[Set[str]] = None
     result: List[Dict[str, Any]] = []
     files = []
     kankan_id = notify.kankan_member_id(project)
-    for att in card.attachment_items:  # the card's order (board reader T§28.9)
+    for att in card.attachment_items:  # the card's order
         if deps.attachment_short(att.url):
             continue
         entry: Dict[str, Any] = {"id": att.id, "name": att.name, "kind": "file" if att.is_upload else "link", "url": att.url}

@@ -1,6 +1,6 @@
 # kankan board reads: fewer requests, more cached data — functional specification
 
-This feature changes how kankan's board reader ([operations F§6](v0.2/workflowops_spec_functional.md#6-board-reader)) chooses its Trello reads. Everything operations F§6 promises stays true; what changes is how many requests kankan sends to Trello for the same work.
+This feature changes how kankan's board reader ([operations F§6](workflowops_spec_functional.md#6-board-reader)) chooses its Trello reads. Everything operations F§6 promises stays true; what changes is how many requests kankan sends to Trello for the same work.
 
 ## 1. Purpose
 
@@ -47,7 +47,7 @@ The behaviour, messages and reaction times stay the same. kankan sends fewer req
 
 ## 3. What stays the same
 
-- Every guarantee of [operations F§6](v0.2/workflowops_spec_functional.md#6-board-reader) holds. Commands and decisions see the board as it is, and never older than kankan's own last change. kankan still reacts within about twice the configured interval: new cards 60 seconds, replies 20 seconds and setting cards 20 seconds by default. Edited comments are not delivered as new replies.
+- Every guarantee of [operations F§6](workflowops_spec_functional.md#6-board-reader) holds. Commands and decisions see the board as it is, and never older than kankan's own last change. kankan still reacts within about twice the configured interval: new cards 60 seconds, replies 20 seconds and setting cards 20 seconds by default. Edited comments are not delivered as new replies.
 - The archived, deleted or moved state of a single card is still read from that card itself, because a read of the whole board lists only the open cards.
 - Some reads stay as they are. The reads made before a project is set up (`kankan init`) and the checks during `kankan destroy` keep nothing. The card history reads stay separate: member changes, ticks and list moves are read when needed, and a card's creator stays kept once found.
 
@@ -80,4 +80,4 @@ Each test counts the requests kankan sends to Trello for the part of an action i
 - Only reads whose results kankan keeps for later are in scope. A rare read is in scope only if the change makes kankan keep more data (the user, 2026-12-14).
 - Each request counts the same whatever its size, and a single card's archived or deleted state still comes from that card's own read (recommended in the scope questions, not contradicted).
 - Combined reads that Trello has not yet been seen to accept are checked on a live board before they are relied on, with the separate reads as the fallback (recommended in the scope questions, not contradicted).
-- The rule of [§1](#1-purpose) also applies to future reads. It moves into [operations F§6](v0.2/workflowops_spec_functional.md#6-board-reader) when the specifications are consolidated (recommended in the scope questions, not contradicted).
+- The rule of [§1](#1-purpose) also applies to future reads. It moves into [operations F§6](workflowops_spec_functional.md#6-board-reader) when the specifications are consolidated (recommended in the scope questions, not contradicted).

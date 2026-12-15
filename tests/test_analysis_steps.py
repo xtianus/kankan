@@ -392,7 +392,7 @@ FILE_NAMES = [
     (F, "aispecs/login-pause_spec_functional.md", "aispecs", "aiplans", True),
     (T, "aispecs/login-pause_spec_technical.md", "aispecs", "aiplans", True),
     (P, "aiplans/login-pause_plan.md", "aispecs", "aiplans", True),
-    (F, "aispecs/v0.2/workflow_spec_functional.md", "aispecs", "aiplans", True),  # below the folder, as in this repository
+    (F, "aispecs/v0.2/workflow_spec_functional.md", "aispecs", "aiplans", True),  # below the folder, in a subfolder
     (F, "./aispecs/x_spec_functional.md", "aispecs", "aiplans", True),
     (F, "docs/specs/x_spec_functional.md", "docs/specs", "docs/plans", True),  # a folder of several segments
     (P, "docs/plans/x_plan.md", "docs/specs", "docs/plans", True),

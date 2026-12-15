@@ -1,5 +1,5 @@
 """``kankan supervisor --instance=<instance>`` and ``kankan supervisor --dispatcher`` (workflow technical §1.1, agents
-technical §5.1, §6.1). Copied from ``kankan/supervisor.py``: the pane's first process starts the launcher of an
+technical §5.1, §6.1): the pane's first process starts the launcher of an
 instance, or the dispatcher, and restarts it when it dies; after 5 failures in 10 minutes it gives up, records
 ``gave_up`` in the process record and posts alert A3. An exit with ``FATAL_EXIT`` (a configuration problem) is not
 restarted."""

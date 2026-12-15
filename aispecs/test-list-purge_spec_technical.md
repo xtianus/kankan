@@ -2,7 +2,7 @@
 
 ## 1. Baseline
 
-Implements [test-list purge F§§2–3](test-list-purge_spec_functional.md#2-purge-behaviour). Extend [workflow T§2](v0.2/workflow_spec_technical.md#2-trello-access) for opt-in request backoff and apply [workflow T§21](v0.2/workflow_spec_technical.md#21-test-strategy) to the concurrent cleanup. The implementation builds on the list purge from card `q4h57Kj8`, and preserves the later [live-list-purge T§§2–5](live-list-purge_spec_technical.md#2-candidate-selection-and-card-inventory) behavior present at integration commit `7b2f82b`.
+Implements [test-list purge F§§2–3](test-list-purge_spec_functional.md#2-purge-behaviour). Extend [workflow T§2](workflow_spec_technical.md#2-trello-access) for opt-in request backoff and apply [workflow T§21](workflow_spec_technical.md#21-test-strategy) to the concurrent cleanup. The implementation builds on the list purge from card `q4h57Kj8`, and preserves the later [live-list-purge T§§2–5](live-list-purge_spec_technical.md#2-candidate-selection-and-card-inventory) behavior present at integration commit `7b2f82b`.
 
 ## 2. Request admission and retries
 

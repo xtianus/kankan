@@ -1,6 +1,6 @@
-"""Alerts A1–A8: problems of kankan's agents that belong to no card, posted on the `Alerts` card of the `kankan` list
-(agents functional §10, technical §10), the version 0.2 copy of ``kankan.alerts``: an alert names an instance (or
-the dispatcher) instead of a seat, and the interval is the ``alert_min_interval_minutes`` setting.
+"""Alerts A1–A9: problems of kankan's agents that belong to no card, posted on the `Alerts` card of the `kankan` list
+(agents functional §10, technical §10; A9 in assignment fallback functional): an alert names an instance (or the
+dispatcher), and the interval is the ``alert_min_interval_minutes`` setting.
 
 ``post`` is called on failure paths (the launchers and the dispatcher, the supervisor, the agent commands' code
 check, ``kankan up`` without a terminal) and never raises: an alert never changes what kankan does. It takes the alerts lock, a leaf
@@ -198,7 +198,7 @@ def _people(project: Project, data: Dict[str, Any], now: datetime, refresh: bool
 
 def _find_card(project: Project, data: Dict[str, Any], me: str, now: datetime
                ) -> Tuple[str, List[str], bool, List[Comment]]:
-    """Step 4: (card ID, its members other than kankan, created now, its comments oldest first)."""
+    """The `Alerts` card: (card ID, its members other than kankan, created now, its comments oldest first)."""
     list_id = project.cfg.lists.get("kankan")
     if not list_id:
         raise _Unposted("no kankan list configured")
@@ -224,7 +224,7 @@ def _find_card(project: Project, data: Dict[str, Any], me: str, now: datetime
     for member_id, username, kind in _people(project, data, now, refresh=False):
         if kind not in ("admin", "normal") or member_id == me:
             continue
-        try:  # notifications T§2 (ensure_members): every one tried, one refusal does not stop the others
+        try:  # workflow T§20.1 (ensure_members): every one tried, one refusal does not stop the others
             project.trello.add_card_member(created.id, member_id)
             added.append(member_id)
         except KankanError as err:
@@ -234,7 +234,7 @@ def _find_card(project: Project, data: Dict[str, Any], me: str, now: datetime
 
 
 def _previous(comments: List[Comment], me: str, ident: str, now: datetime) -> Optional[Comment]:
-    """Step 5: kankan's newest alert comment for ``ident`` within the repeat window."""
+    """kankan's newest alert comment for ``ident`` within the repeat window."""
     horizon = now - timedelta(hours=REPEAT_HOURS)
     for comment in sorted(comments, key=lambda c: c.date, reverse=True):
         match = _MARKER.search(comment.text) if comment.member_id == me else None
@@ -258,7 +258,7 @@ def _counter(previous: Comment) -> Tuple[int, str]:
 
 def _mention(project: Project, data: Dict[str, Any], card_id: str, members: List[str], created: bool, me: str,
              now: datetime, first: bool) -> str:
-    """Step 6 (notifications F§11): none on a card with members or one that had some; else the admins."""
+    """The mention (workflow F§14.1): none on a card with members or one that had some; else the admins."""
     if members:
         return ""
     if not created:
@@ -301,13 +301,13 @@ def _publish(project: Project, data: Dict[str, Any], kind: str, text: str, insta
     entry["pending"] = 0
     _save(project.paths, data)
     alert_comments = [c for c in comments if c.member_id == me and _MARKER.search(c.text) and c.id != new.id]
-    if previous is not None and previous.id != new.id:  # step 8
+    if previous is not None and previous.id != new.id:  # the previous comment is replaced
         try:
             project.trello.delete_comment(card_id, previous.id)
             alert_comments = [c for c in alert_comments if c.id != previous.id]
         except KankanError as err:
             project.log("alert_previous_kept", card=card_id, comment=previous.id, error=err.message)
-    surplus = len(alert_comments) + 1 - KEEP  # step 9: the new comment is the newest
+    surplus = len(alert_comments) + 1 - KEEP  # keep the newest KEEP: the new comment is the newest
     for comment in sorted(alert_comments, key=lambda c: c.date)[:max(surplus, 0)]:
         try:
             project.trello.delete_comment(card_id, comment.id)

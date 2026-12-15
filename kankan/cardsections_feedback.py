@@ -1,6 +1,6 @@
-"""Feedback on invalid agent headings: the project-level record ``card-sections.json`` (workflow technical §18.4).
-Copied from ``kankan/cardsections_feedback.py``; changed: the phase lists, the instances' and the dispatcher's label
-causes, the phase-aware parser, and the members added before the first comment (workflow T§20.1).
+"""Feedback on invalid agent headings: the project-level record ``card-sections.json`` (workflow technical §18.4),
+with the instances' and the dispatcher's label causes, and the members added before the first comment (workflow
+T§20.1).
 
 No instance holds a card refused for its headings, so the report lives here, not in an instance state. Every Trello write is
 a pending action performed by ``drain``: the reads it needs (the card, its comments, the mention) happen first,

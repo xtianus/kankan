@@ -2,7 +2,7 @@
 
 ## 1. Scope
 
-This extends cleanup for the [shared live Trello test board](../docs/developer-manual.md#34-run-and-clean-up) and supplements [workflow T§21, live tests](v0.2/workflow_spec_technical.md#21-test-strategy) and [Kanban requirements B9](kanban_requirements.md#3-boards). Archived lists still use the board's list capacity. Cleanup must free that capacity for subsequent tests.
+This extends cleanup for the [shared live Trello test board](../docs/developer-manual.md#34-run-and-clean-up) and supplements [workflow T§21, live tests](workflow_spec_technical.md#21-test-strategy) and [Kanban requirements B9](kanban_requirements.md#3-boards). Archived lists still use the board's list capacity. Cleanup must free that capacity for subsequent tests.
 
 ## 2. Automatic cleanup
 

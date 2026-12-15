@@ -1,10 +1,10 @@
-"""Phase setting cards at run time (agents technical §3.2–§3.6), the version 0.2 copy of ``kankan.boardsettings``: the
+"""Phase setting cards at run time (agents technical §3.2–§3.6): the
 durable judgement of the ``kankan`` list, the feedback journal, the shared settings poll, the effective agent types of
 each phase and the model checks.
 
 Model checks reuse the probe runner of ``kankan.modelcheck`` (``PolledCommand``, the isolated directories and the
 output sanitization) and keep their results in the versioned cache ``~/.cache/kankan/v2/model-checks.json`` (locked by
-``model-checks.lock``), shared by the projects of the machine and separate from version 1's cache. A check never runs
+``model-checks.lock``), shared by the projects of the machine. A check never runs
 under a lock: ``run_needed_checks`` runs them in a background thread; their results reach the setting cards at the
 next ``poll`` or ``refresh`` (``record_checks``)."""
 
@@ -222,7 +222,7 @@ def drain_actions(project: Project) -> None:
         with project_lock(project.paths):
             pending = load(project).pending
             ids = [a["id"] for a in pending]
-        # notifications T§3: a setting card gets members before kankan's comment on it
+        # workflow T§20.1: a setting card gets members before kankan's comment on it
         for card_id in dict.fromkeys(a["card_id"] for a in pending if a["kind"] == "comment"):
             notify.ensure_members(project, card_id)
         for ident in ids:
@@ -244,7 +244,7 @@ def drain_actions(project: Project) -> None:
 
 
 def ensure_list_members(project: Project, read: SettingsRead) -> None:
-    """Notifications T§3: each open card of the ``kankan`` list gets members once; a card is recorded in
+    """Workflow T§20.1: each open card of the ``kankan`` list gets members once; a card is recorded in
     ``members_done`` only when nothing more is due, so a Trello failure retries at the next read."""
     if not read.list_available:
         return

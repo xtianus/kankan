@@ -1,6 +1,6 @@
 # Position of the `User Commands` checklist — technical specification
 
-Implements [checklist position F](checklist-position_spec_functional.md). It changes the writing rule of [workflow T§4.3](v0.2/workflow_spec_technical.md#43-checklists) and board requirement C7 ([kanban requirements](kanban_requirements.md)).
+Implements [checklist position F](checklist-position_spec_functional.md). It changes the writing rule of [workflow T§4.3](workflow_spec_technical.md#43-checklists) and board requirement C7 ([kanban requirements](kanban_requirements.md)).
 
 ## 1. Cause
 

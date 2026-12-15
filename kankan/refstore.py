@@ -1,4 +1,4 @@
-"""The only module that reads and writes kankan refs (spec §10.1).
+"""The only module that reads and writes kankan refs (workflow technical §3.3).
 
 Refs under ``refs/agent-cards/`` and ``refs/agent-seats/`` point to immutable JSON
 blobs; so do the v0.2 refs ``refs/agent-instances/``, ``refs/agent-integration/`` and ``refs/agent-dispatcher``

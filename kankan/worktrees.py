@@ -1,4 +1,4 @@
-"""Branches and worktrees (workflow technical §17, §11.2, §11.5), copied from ``kankan/worktrees.py``.
+"""Branches and worktrees (workflow technical §17, §11.2, §11.5).
 
 Nothing here reads the project configuration: the branch names (the card's integration branch, the default integration
 branch, the user branch) and the paths come from the caller."""

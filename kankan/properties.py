@@ -2,7 +2,7 @@
 
 kankan never rewrites a properties file from scratch: it keeps comments, order,
 foreign keys and line endings, replaces only the logical lines of its own keys
-and appends missing keys at the end (spec §6.2).
+and appends missing keys at the end (operations technical §2.2).
 """
 
 from __future__ import annotations

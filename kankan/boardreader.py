@@ -1,4 +1,4 @@
-"""The board reader (board reader technical): the only caller of ``TrelloClient``'s read methods.
+"""The board reader (operations technical §6): the only caller of ``TrelloClient``'s read methods.
 
 Every read states its freshness (``LIVE`` or ``max_age(seconds)``). Results are kept in a cache shared by the
 processes of the project (``<gcd>/kankan/board-cache/``), each with the local time its request was sent; writes
@@ -96,7 +96,7 @@ def _asked(key: str, asked: Collection[str]) -> bool:
 
 
 def _effect_keys(effect: WriteEffect) -> List[str]:
-    """The units through which a reader could see a write (technical §28.4)."""
+    """The units through which a reader could see a write (operations T§6)."""
     card = effect.card_id
     if effect.kind == "card":
         return [f"card:{card}"] if card else ["board"]
@@ -274,7 +274,7 @@ class BoardReader:
         waiting for another's fetch finds its result in the cache (board-reads T§2.4). Returns the units fetched and
         not rejected, the data kept in memory under its unit's key when that unit was not stored; a fetch overtaken by
         a write to an asked unit is fetched again, so a result predating a write is returned only to a read called
-        before that write (technical §28.4). ``cached`` finds the asked units in the cache by the caller's rules
+        before that write (operations T§6). ``cached`` finds the asked units in the cache by the caller's rules
         (default: each asked unit's own file)."""
         called_at = time.time()
         not_before = fresh.not_before(called_at)
@@ -378,7 +378,7 @@ class BoardReader:
             return _Fetched([(key, self.client.read_comments(card_id))])
         return _Fetched([], {key: self.client.read_comments(card_id, after or None)})
 
-    # ------------------------------------------------------------------ board view (technical §28.3)
+    # ------------------------------------------------------------------ board view (operations T§6)
     def _fetch_board(self, members_only: bool = False) -> _Fetched:
         """B3, with the memberships and the cards' members while the board allows it: the board unit, and the members
         unit from the same request (board-reads T§5.2). With ``members_only`` a refusal by 400 is not read again
@@ -545,7 +545,7 @@ class BoardReader:
         cards = sorted((c for c in snap.cards.values() if c.list_id == list_id), key=lambda c: c.pos)
         return SettingsRead(cards, snap.response_date, True)
 
-    # ------------------------------------------------------------------ threads, members, immutable (technical §28.2)
+    # ------------------------------------------------------------------ threads, members, immutable (operations T§6)
     def _m2_thread(self, card_id: str, fresh: Freshness) -> List[Comment]:
         key = f"thread:{card_id}"
         read = self._read_units([key], fresh, "threads", lambda: _Fetched([(key, self.client.read_comments(card_id))]))
@@ -709,7 +709,7 @@ class BoardReader:
 
     # ------------------------------------------------------------------ always live, never stored
     def member_history(self, card_id: str) -> List[str]:
-        """Member IDs the card's member actions name (notifications T§4)."""
+        """Member IDs the card's member actions name (workflow T§20.1)."""
         return self.client.card_member_history(card_id)
 
     def check_item_actions(self, card_id: str, limit: int = 50) -> List[Action]:
@@ -717,7 +717,7 @@ class BoardReader:
         return self.client.check_item_actions(card_id, limit)
 
     def list_move_actions(self, card_id: str, limit: int = 50) -> List[Action]:
-        """The card's moves between lists, newest first (workflow ops technical §5.1): read live, never stored."""
+        """The card's moves between lists, newest first (operations technical §5.1): read live, never stored."""
         return self.client.list_move_actions(card_id, limit)
 
     def closed_cards(self, *, limit: int = 1000) -> List[Card]:
@@ -735,7 +735,7 @@ class BoardReader:
     def member(self, username: str) -> Optional[Dict[str, Any]]:
         return self.client.member(username)
 
-    # ------------------------------------------------------------------ comment log (technical §28.7)
+    # ------------------------------------------------------------------ comment log (operations T§6)
     def _refresh_log(self) -> Read:
         """Start or refresh the log from the stored one: newest first by date, ``since`` the cursor (exclusive),
         pages ``before`` the oldest date of a full page. A new log starts with the board's latest page of comments

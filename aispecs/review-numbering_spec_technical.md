@@ -4,9 +4,9 @@ Implements [review numbering F](review-numbering_spec_functional.md). It builds 
 
 ## 1. Cause
 
-`kankan changes` names the report `review_<review_seq + 1>.md` and skips the upload when kankan already has an attachment of that name on the card (`agentcmds._own_uploads`), so that a repeat after a crash uploads nothing twice ([workflow T§9](v0.2/workflow_spec_technical.md#9-review-phase)). `review_seq` and `review_cycle` live in the card record ([workflow T§3.2](v0.2/workflow_spec_technical.md#32-card-records)), and the record is deleted when the card reaches `Done`, by kankan's transition (`cards._complete`, `closing`) or by the user's move (`cards._follow`), and when it leaves the workflow or is archived. The record created when the card comes back (`dispatcher.assign`, `cards.transition` without an expected record) starts with `review_seq = 0`: the next report is `review_1.md`, found by name, and not uploaded.
+`kankan changes` names the report `review_<review_seq + 1>.md` and skips the upload when kankan already has an attachment of that name on the card (`agentcmds._own_uploads`), so that a repeat after a crash uploads nothing twice ([workflow T§9](workflow_spec_technical.md#9-review-phase)). `review_seq` and `review_cycle` live in the card record ([workflow T§3.2](workflow_spec_technical.md#32-card-records)), and the record is deleted when the card reaches `Done`, by kankan's transition (`cards._complete`, `closing`) or by the user's move (`cards._follow`), and when it leaves the workflow or is archived. The record created when the card comes back (`dispatcher.assign`, `cards.transition` without an expected record) starts with `review_seq = 0`: the next report is `review_1.md`, found by name, and not uploaded.
 
-A user move from `Integration` to `Implementation` or `Review` reaches `cards._follow`, which resets `review_cycle` only when the card leaves `Blocked` ([workflow T§13.3](v0.2/workflow_spec_technical.md#133-leaving-blocked)).
+A user move from `Integration` to `Implementation` or `Review` reaches `cards._follow`, which resets `review_cycle` only when the card leaves `Blocked` ([workflow T§13.3](workflow_spec_technical.md#133-leaving-blocked)).
 
 ## 2. The number seeded at review activation
 
@@ -18,7 +18,7 @@ Implements [review numbering F§2](review-numbering_spec_functional.md#2-report-
 - `agentcmds.changes` is unchanged: `n = review_seq + 1`. Its retry guarantee stays as it is. A reviewer interrupted after the upload and before the transition repeats `changes` on the same active record (activation runs once per assignment, from `held=assigned`, `activation._mine`), so it computes the same `n` and finds the attachment by name. A reviewer released in between leaves its attached report behind; the next reviewer's activation counts it, and the new report takes the next number.
 - A card whose record already has a stale `review_seq` (such as "BoardReader optimization") is corrected at its next review activation.
 
-Activation is the only place where a reviewer gets a card ([agents T§6.4](v0.2/workflowagents_spec_technical.md#64-assignment)); the number is seeded there rather than where records are created, because records are created in several places (`dispatcher.assign`, `cards.transition` from `Normalization`) and the review phase is the only reader of `review_seq`.
+Activation is the only place where a reviewer gets a card ([agents T§6.4](workflowagents_spec_technical.md#64-assignment)); the number is seeded there rather than where records are created, because records are created in several places (`dispatcher.assign`, `cards.transition` from `Normalization`) and the review phase is the only reader of `review_seq`.
 
 ### 2.1 Limitations
 
@@ -39,18 +39,18 @@ Implements [review numbering F§3](review-numbering_spec_functional.md#3-a-new-r
 
 ## 4. The last report of a reopened card
 
-Implements [review numbering F§4](review-numbering_spec_functional.md#4-the-last-report-of-a-reopened-card). No code change: the task's `reviews` list keeps the earlier reports ([skills T§6](v0.2/workflowskills_spec_technical.md#6-the-task)), and the implementer already judges the newest entry whose `outcome_posted` is false. The default `kankan-implementation` skill tells the implementer to judge the fourth report and post its outcome if the user moves the card back to `Implementation`. The skill is packaged, so `kankan/VERSION` is incremented.
+Implements [review numbering F§4](review-numbering_spec_functional.md#4-the-last-report-of-a-reopened-card). No code change: the task's `reviews` list keeps the earlier reports ([skills T§6](workflowskills_spec_technical.md#6-the-task)), and the implementer already judges the newest entry whose `outcome_posted` is false. The default `kankan-implementation` skill tells the implementer to judge the fourth report and post its outcome if the user moves the card back to `Implementation`. The skill is packaged, so `kankan/VERSION` is incremented.
 
 ## 5. Board requirements
 
-None changes: the attachments come with the card read that activation already makes, and the upload, attachment list and moves are those of [workflow T§9](v0.2/workflow_spec_technical.md#9-review-phase). `aispecs/kanban_requirements.md` is unchanged.
+None changes: the attachments come with the card read that activation already makes, and the upload, attachment list and moves are those of [workflow T§9](workflow_spec_technical.md#9-review-phase). `aispecs/kanban_requirements.md` is unchanged.
 
 ## 6. Changes to the current specification
 
-- [workflow T§3.2](v0.2/workflow_spec_technical.md#32-card-records): `review_seq` survives every stage of a record, and a new record gets it at its first review activation from kankan's own `review_<n>.md` attachments (§2); `review_cycle` is also reset by a user move from `Integration` to `Implementation` or `Review` (§3).
-- [workflow T§9](v0.2/workflow_spec_technical.md#9-review-phase): `n = review_seq + 1`, `review_seq` having been raised at activation to the highest number attached by kankan.
-- [workflow T§19.2](v0.2/workflow_spec_technical.md#192-convergence): the cycle reset of §3.
-- [skills T§4.3](v0.2/workflowskills_spec_technical.md#43-kankan-implementation) and the default skill: §4.
+- [workflow T§3.2](workflow_spec_technical.md#32-card-records): `review_seq` survives every stage of a record, and a new record gets it at its first review activation from kankan's own `review_<n>.md` attachments (§2); `review_cycle` is also reset by a user move from `Integration` to `Implementation` or `Review` (§3).
+- [workflow T§9](workflow_spec_technical.md#9-review-phase): `n = review_seq + 1`, `review_seq` having been raised at activation to the highest number attached by kankan.
+- [workflow T§19.2](workflow_spec_technical.md#192-convergence): the cycle reset of §3.
+- [skills T§4.3](workflowskills_spec_technical.md#43-kankan-implementation) and the default skill: §4.
 
 ## 7. Test strategy
 

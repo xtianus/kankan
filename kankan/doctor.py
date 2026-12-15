@@ -1,4 +1,4 @@
-"""``kankan doctor`` of version 0.2 (operations technical §4), adapted from ``kankan/doctor.py``: checks the machine
+"""``kankan doctor`` (operations technical §4): checks the machine
 and, inside a clone, the project; fixes what is safe and lists the manual steps for the rest.
 
 With ``fix`` false (``--no-fix``) nothing is written and nothing is asked; ``online`` false (``--offline``) skips
