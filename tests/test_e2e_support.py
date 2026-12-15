@@ -264,6 +264,32 @@ def test_verify_run_accepts_no_changes_on_a_merge_that_changes_no_file(run, trai
         assert any("Kankan-Tested" in problem for problem in problems), problems
 
 
+@pytest.mark.parametrize("trailer,valid", [("second", True), ("no-changes", False)])
+def test_verify_run_counts_an_empty_subtree_as_a_change(run, trailer, valid):
+    """Review 2: a merge that only adds an empty subtree lists no path but changes the tree: its trailer is the tested
+    commit, never `no-changes`."""
+    project, fake, c, cards, origin, refs = run
+    repo, branch = project.paths.repo, project.cfg.integration_branch
+    tree = f"{branch}^{{tree}}"
+    plain = git(repo, "commit-tree", tree, "-p", f"{branch}^1", "-p", f"{branch}^2", "-m", "Merge word")
+    empty = subprocess.run(["git", "-C", str(repo), "mktree"], input="", check=True, capture_output=True,
+                           text=True).stdout.strip()
+    listing = git(repo, "ls-tree", plain) + f"\n040000 tree {empty}\tempty\n"
+    subtree = subprocess.run(["git", "-C", str(repo), "mktree"], input=listing, check=True, capture_output=True,
+                             text=True).stdout.strip()
+    second = git(repo, "commit-tree", subtree, "-p", plain, "-m", "Add an empty subtree")
+    tested = second if trailer == "second" else trailer
+    message = f"Merge word\n\nKankan-Card: {cards['word'].short}\nKankan-Tested: {tested}"
+    merge = git(repo, "commit-tree", subtree, "-p", plain, "-p", second, "-m", message)
+    git(repo, "update-ref", f"refs/heads/{branch}", merge)
+    git(repo, "push", "--force", "origin", branch)
+    problems = es.verify_run(project, c, cards, origin, ask_ran=False, hold_ran=False, user_refs=refs)
+    if valid:
+        assert problems == []
+    else:
+        assert any("Kankan-Tested" in problem for problem in problems), problems
+
+
 def test_verify_run_reports_origin_behind(run):
     project, fake, c, cards, origin, refs = run
     git(origin, "update-ref", "refs/heads/kankan-agents", refs["main"])
