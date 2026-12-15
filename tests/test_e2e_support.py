@@ -165,7 +165,7 @@ def test_cleanup_board(board):
     boards = set(fake.state["boards"])
     ke, kt, keep = (fake.add_card(lst["id"], n) for n in ("ke-1 a", "kt-1 b", "real work"))
     fake.state["boards"][b["id"]]["desc"] = write_registry_block(f"{MARKER}", {"registry-id": "any"})
-    es.cleanup_board(client(fake), b["id"])
+    assert not es.cleanup_board(client(fake), b).errors
     assert ke["id"] not in fake.state["cards"] and kt["id"] not in fake.state["cards"]
     assert keep["id"] in fake.state["cards"]
     # Trello cannot delete a list: open and archived kt- lists leave through a purge board, which is deleted.
@@ -378,11 +378,12 @@ def test_clean_leftovers(board, tmp_path):
         def kill_session(self, name):
             self.names.remove(name)
     tmux = StubTmux()
-    actions = agents_e2e.clean_leftovers(tmux, client(fake), b["id"], tmp_path)
+    result = agents_e2e.clean_leftovers(tmux, client(fake), b, tmp_path)
+    assert not result.errors
     assert tmux.names == ["ai-other-claude-1"]
     assert leftover["id"] not in fake.state["cards"] and registry_block(fake.state["boards"][b["id"]]["desc"]) is None
     assert not (tmp_path / "kankan-e2e-ke-1-abc").exists() and (tmp_path / "unrelated").exists()
-    assert any("killed" in a for a in actions)
+    assert any("killed" in a for a in result.completed)
 
 
 
@@ -510,3 +511,579 @@ def test_instructions_card_and_check():
     events = [{"event": "activated", "card": "c", "phase": "impl", "instance": "review-claude-1"},
               {"event": "activated", "card": "c", "phase": "review", "instance": "review-codex-1"}]
     assert es.reviewer_instance(events, "c") == "review-codex-1" and es.reviewer_instance(events, "d") is None
+
+
+def make_abandoned(client, board_id, *, desc=None):
+    return client._ok("POST", "/1/boards", body={
+        "name": es.PURGE_BOARD_NAME, "defaultLists": False,
+        "desc": f"{es.PURGE_SOURCE_MARKER} {board_id}" if desc is None else desc,
+    }, retry=False)
+
+
+def test_fixture_teardown_recovers_lost_creates_and_preserves_foreign_cards(board):
+    fake, source, _ = board
+    run = "kt-123-abcdef"
+    owned = fake.add_list(source["id"], f"{run} archived", closed=True)
+    lost = fake.add_card(owned["id"], f"{run} lost response")
+    lost["closed"] = True
+    occupied = fake.add_list(source["id"], f"{run} occupied")
+    foreign = fake.add_card(occupied["id"], "kt-123-fedcba other run")
+    foreign["closed"] = True
+    other = fake.add_list(source["id"], f"{run}0 other")
+    result = es.teardown_lists(client(fake), source, run, {"lists": [occupied["id"]], "cards": [], "labels": []})
+    assert not result.errors
+    assert result.preserved and foreign["id"] in result.preserved[0]
+    assert set(fake.state["lists"]) == {occupied["id"], other["id"]}
+    assert set(fake.state["cards"]) == {foreign["id"]}
+    assert list(fake.state["boards"]) == [source["id"]]
+
+
+@pytest.mark.parametrize("damage", [
+    "missing", "name", "status", "board_omission", "off_source", "bad_candidate", "unneeded_fields",
+])
+def test_fixture_preserves_list_when_card_inventories_disagree(board, monkeypatch, damage):
+    fake, source, _ = board
+    run = "kt-123-abcdef"
+    occupied = fake.add_list(source["id"], f"{run} occupied")
+    independent = fake.add_list(source["id"], f"{run} empty")
+    unrelated = fake.add_card(occupied["id"], "Unrelated work")
+    other_list = fake.add_list(source["id"], "Backlog")
+    other_card = fake.add_card(other_list["id"], "Another fixture's work")
+    route = fake.route
+
+    def conflicting(method, path, params):
+        if damage == "off_source" and method == "GET" and path == f"/1/lists/{occupied['id']}":
+            return 404, "list not found"
+        status, payload = route(method, path, params)
+        if method == "GET" and path == f"/1/lists/{occupied['id']}/cards":
+            row, = payload
+            payload = {
+                "missing": [],
+                "name": [dict(row, name=f"{run} apparently owned")],
+                "status": [dict(row, closed=True)],
+            }.get(damage, [row])
+        if method == "GET" and path == f"/1/boards/{source['id']}" and params.get("cards") == "open":
+            if damage == "board_omission":
+                payload["cards"] = [row for row in payload["cards"] if row["id"] != unrelated["id"]]
+            elif damage == "off_source":
+                payload["lists"] = [row for row in payload["lists"] if row["id"] != occupied["id"]]
+            elif damage == "bad_candidate":
+                payload["cards"] = [dict(row, name=None) if row["id"] == unrelated["id"] else row
+                                    for row in payload["cards"]]
+            elif damage == "unneeded_fields":
+                payload["cards"] = [dict(row, name=None, closed=None) if row["id"] == other_card["id"]
+                                    else dict(row, desc=None) for row in payload["cards"]]
+        return status, payload
+
+    monkeypatch.setattr(fake, "route", conflicting)
+    result = es.teardown_lists(client(fake), source, run, {"lists": [occupied["id"]], "cards": [], "labels": []})
+    if damage == "unneeded_fields":
+        assert not result.errors
+        assert result.preserved == [f"kept list {occupied['id']}: it holds unrelated card {unrelated['id']}"]
+    elif damage == "bad_candidate":
+        assert result.errors == [f"invalid or conflicting open card inventory on list {occupied['id']}"]
+    else:
+        assert result.errors == [f"card inventories disagree on list {occupied['id']}"]
+    assert not any("off the source" in line for line in result.completed)
+    assert fake.state["lists"][occupied["id"]]["idBoard"] == source["id"]
+    assert fake.state["cards"][unrelated["id"]]["idList"] == occupied["id"]
+    assert ("DELETE", f"/1/cards/{unrelated['id']}") not in fake.requests
+    assert ("PUT", f"/1/lists/{occupied['id']}/idBoard") not in fake.requests
+    assert independent["id"] not in fake.state["lists"]
+    assert list(fake.state["boards"]) == [source["id"]]
+
+
+def test_recovery_frees_capacity_and_preserves_unverified_boards(board):
+    fake, source, _ = board
+    api = client(fake)
+    abandoned = make_abandoned(api, source["id"])
+    moved = fake.add_list(abandoned["id"], "kt-old moved", closed=True)
+    eligible = fake.add_list(source["id"], "kt-old archived", closed=True)
+    card = fake.add_card(eligible["id"], "kt-old archived card")
+    card["closed"] = True
+    legacy = make_abandoned(api, source["id"], desc="legacy")
+    cross = make_abandoned(api, legacy["id"])
+    foreign = fake.add_board(es.PURGE_BOARD_NAME, f"{es.PURGE_SOURCE_MARKER} {source['id']}")
+    fake.workspace_board_limit = 3
+    fake.board_list_limit = 1
+
+    result = es.cleanup_board(api, source)
+    assert not result.errors
+    assert len(result.preserved) == 3
+    assert set(fake.state["boards"]) == {source["id"], legacy["id"], cross["id"], foreign["id"]}
+    assert moved["id"] not in fake.state["lists"] and eligible["id"] not in fake.state["lists"]
+    assert api.create_list(source["id"], "available capacity")
+    assert not es.cleanup_board(api, source).errors
+
+
+@pytest.mark.parametrize("operation", ["create", "move", "delete"])
+def test_purge_write_failure_can_be_recovered(board, operation):
+    fake, source, _ = board
+    api = client(fake)
+    lst = fake.add_list(source["id"], "kt-old list")
+    routes = {
+        "create": ("POST", r"^/1/boards$"),
+        "move": ("PUT", f"/1/lists/{lst['id']}/idBoard"),
+        "delete": ("DELETE", r"^/1/boards/"),
+    }
+    method, route = routes[operation]
+    fake.inject(method, route, "403")
+    result = es.cleanup_board(api, source)
+    assert any("HTTP 403" in error for error in result.errors)
+    assert lst["id"] in fake.state["lists"]
+    assert (fake.state["lists"][lst["id"]]["idBoard"] != source["id"]) == (operation == "delete")
+    assert not es.cleanup_board(api, source).errors
+    assert list(fake.state["boards"]) == [source["id"]]
+    assert lst["id"] not in fake.state["lists"]
+
+
+def test_purge_applied_writes_with_lost_replies(board):
+    fake, source, _ = board
+    api = client(fake)
+    api.max_retries = 0  # exercise the confirming read after the move retry budget is exhausted
+    lst = fake.add_list(source["id"], "kt-late list")
+    fake.inject("POST", r"^/1/boards$", "late_success")
+    first = es.CleanupResult()
+    es.purge_lists(api, source, [lst["id"]], first)
+    assert first.errors and len(fake.state["boards"]) == 2
+    assert fake.state["lists"][lst["id"]]["idBoard"] == source["id"]
+    fake.inject("PUT", f"/1/lists/{lst['id']}/idBoard", "late_success")
+    assert not es.cleanup_board(api, source).errors
+    assert list(fake.state["boards"]) == [source["id"]]
+    assert lst["id"] not in fake.state["lists"]
+
+
+def test_overlapping_purges_use_separate_destinations(board, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    fake, source, _ = board
+    first = fake.add_list(source["id"], "kt-first")
+    second = fake.add_list(source["id"], "kt-second")
+    gate = Barrier(2, timeout=5)
+    move = es._move_list
+
+    def pause_first(api, list_id, destination, result):
+        outcome = move(api, list_id, destination, result)
+        if list_id == first["id"]:
+            gate.wait()
+            gate.wait()
+        return outcome
+
+    monkeypatch.setattr(es, "_move_list", pause_first)
+    one, two = es.CleanupResult(), es.CleanupResult()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        running = pool.submit(es.purge_lists, client(fake), source, [first["id"]], one)
+        gate.wait()
+        try:
+            destination = fake.state["lists"][first["id"]]["idBoard"]
+            es.purge_lists(client(fake), source, [second["id"]], two)
+            assert destination in fake.state["boards"]
+            assert second["id"] not in fake.state["lists"]
+        finally:
+            gate.wait()
+        running.result()
+    assert not one.errors and not two.errors
+    assert list(fake.state["boards"]) == [source["id"]]
+    assert not fake.state["lists"]
+
+
+def test_fixture_unreadable_or_full_list_is_kept(board, monkeypatch):
+    fake, source, _ = board
+    monkeypatch.setattr(es, "CARD_PAGE_LIMIT", 1)
+    run = "kt-123-abcdef"
+    full, unreadable, empty = [fake.add_list(source["id"], f"{run} {n}") for n in ("full", "unreadable", "empty")]
+    fake.add_card(full["id"], "unrelated")
+    fake.inject("GET", f"/1/lists/{unreadable['id']}/cards", "403")
+    result = es.teardown_lists(client(fake), source, run, {"lists": [], "cards": [], "labels": []})
+    assert len(result.errors) == 2
+    assert set(fake.state["lists"]) == {full["id"], unreadable["id"]}
+    assert empty["id"] not in fake.state["lists"]
+
+
+def test_maintenance_arc_page_falls_back_to_list_reads(board, monkeypatch):
+    fake, source, _ = board
+    monkeypatch.setattr(es, "CARD_PAGE_LIMIT", 2)
+    eligible = fake.add_list(source["id"], "kt-old source")
+    other = fake.add_list(source["id"], "Backlog")
+    for lst in (eligible, other):
+        fake.add_card(lst["id"], "ke-old archived")["closed"] = True
+    result = es.cleanup_board(client(fake), source)
+    assert not result.errors
+    assert not fake.state["cards"]
+    assert set(fake.state["lists"]) == {other["id"]}
+
+
+def test_maintenance_removes_known_cards_on_full_list_without_moving_it(board, monkeypatch):
+    fake, source, _ = board
+    monkeypatch.setattr(es, "CARD_PAGE_LIMIT", 2)
+    full = fake.add_list(source["id"], "kt-full")
+    other = fake.add_list(source["id"], "Backlog")
+    open_card = fake.add_card(full["id"], "ke-old open")
+    archived_card = fake.add_card(full["id"], "ke-old archived")
+    archived_card["closed"] = True
+    fake.add_card(other["id"], "Archived filler")["closed"] = True
+    result = es.cleanup_board(client(fake), source)
+    assert any("list card inventory reached the page limit" in error for error in result.errors)
+    assert open_card["id"] not in fake.state["cards"]
+    assert archived_card["id"] not in fake.state["cards"]
+    assert ("PUT", f"/1/lists/{full['id']}/idBoard") not in fake.requests
+
+
+@pytest.mark.parametrize("damage", ["missing", "name", "status", "location", "extra_open", "duplicate_location"])
+def test_maintenance_preserves_lists_when_fallback_disagrees(board, monkeypatch, damage):
+    fake, source, _ = board
+    monkeypatch.setattr(es, "CARD_PAGE_LIMIT", 4)
+    occupied = fake.add_list(source["id"], "kt-occupied", closed=True)
+    second = fake.add_list(source["id"], "kt-second")
+    eligible = fake.add_list(source["id"], "kt-independent")
+    other = fake.add_list(source["id"], "Backlog")
+    unrelated = fake.add_card(occupied["id"], "Archived work")
+    unrelated["closed"] = True
+    owned = fake.add_card(occupied["id"], "kt-owned archived")
+    owned["closed"] = True
+    for _ in range(2):
+        fake.add_card(other["id"], "Archived filler")["closed"] = True
+    extra = dict(unrelated, id=fake.new_id())
+    route = fake.route
+
+    def conflicting(method, path, params):
+        status, rows = route(method, path, params)
+        if method != "GET":
+            return status, rows
+        if path == f"/1/lists/{occupied['id']}/cards":
+            row, kept = rows
+            return status, {
+                "missing": [kept],
+                "name": [dict(row, name="kt-treated-as-test-data"), kept],
+                "status": [dict(row, closed=False), kept],
+                "location": [kept],
+                "extra_open": [*rows, dict(extra, closed=False)],
+                "duplicate_location": [*rows, extra],
+            }[damage]
+        if path == f"/1/lists/{second['id']}/cards":
+            if damage == "location":
+                rows = [dict(unrelated, idList=second["id"])]
+            elif damage == "duplicate_location":
+                rows = [dict(extra, idList=second["id"])]
+        return status, rows
+
+    monkeypatch.setattr(fake, "route", conflicting)
+    result = es.cleanup_board(client(fake), source)
+    assert f"card inventories disagree on list {occupied['id']}" in result.errors
+    assert fake.state["lists"][occupied["id"]]["idBoard"] == source["id"]
+    assert fake.state["cards"][unrelated["id"]]["idList"] == occupied["id"]
+    assert owned["id"] in fake.state["cards"]
+    assert ("DELETE", f"/1/cards/{owned['id']}") not in fake.requests
+    assert ("PUT", f"/1/lists/{occupied['id']}/idBoard") not in fake.requests
+    if damage in ("location", "duplicate_location"):
+        assert f"card inventories disagree on list {second['id']}" in result.errors
+        assert ("PUT", f"/1/lists/{second['id']}/idBoard") not in fake.requests
+    else:
+        assert second["id"] not in fake.state["lists"]
+    assert eligible["id"] not in fake.state["lists"]
+
+
+@pytest.mark.parametrize("state", ["archived", "occupied", "gone", "moved", "refused", "malformed"])
+def test_fixture_confirms_recorded_lists_omitted_from_board_read(board, monkeypatch, state):
+    fake, source, _ = board
+    run = "kt-123-abcdef"
+    owner = fake.add_board("Another board") if state == "moved" else source
+    recorded = fake.add_list(owner["id"], "Renamed list", closed=True)
+    independent = fake.add_list(source["id"], f"{run} empty")
+    if state == "gone":
+        del fake.state["lists"][recorded["id"]]
+    if state == "occupied":
+        fake.add_card(recorded["id"], "Unrelated work")["closed"] = True
+    route = fake.route
+
+    def missing(method, path, params):
+        if method == "GET" and path == f"/1/lists/{recorded['id']}":
+            if state == "refused":
+                return 403, "read refused"
+            if state == "malformed":
+                return 200, {"idBoard": source["id"]}
+        status, payload = route(method, path, params)
+        if method == "GET" and path == f"/1/boards/{source['id']}" and params.get("lists"):
+            payload["lists"] = [row for row in payload["lists"] if row["id"] != recorded["id"]]
+        return status, payload
+
+    monkeypatch.setattr(fake, "route", missing)
+    result = es.teardown_lists(client(fake), source, run, {"lists": [recorded["id"]], "cards": [], "labels": []})
+    assert bool(result.errors) == (state in ("refused", "malformed"))
+    assert bool(result.preserved) == (state == "occupied")
+    assert independent["id"] not in fake.state["lists"]
+    assert ("GET", f"/1/lists/{recorded['id']}") in fake.requests
+    if state in ("archived", "gone"):
+        assert recorded["id"] not in fake.state["lists"]
+    else:
+        assert fake.state["lists"][recorded["id"]]["idBoard"] == owner["id"]
+        assert ("PUT", f"/1/lists/{recorded['id']}/idBoard") not in fake.requests
+
+
+@pytest.mark.parametrize("target", ["source", "destination"])
+@pytest.mark.parametrize("damage", [
+    "non_boolean_closed", "full_non_boolean_closed", "invalid_label",
+    "duplicate_name", "duplicate_board", "duplicate_closed", "duplicate_labels",
+])
+def test_invalid_archived_inventory_preserves_cards_and_lists(board, monkeypatch, target, damage):
+    fake, source, _ = board
+    api = client(fake)
+    owner = source if target == "source" else make_abandoned(api, source["id"])
+    owned = fake.add_list(owner["id"], "kt-old")
+    card = fake.add_card(owned["id"], "kt-old archived")
+    card["closed"] = True
+    route = fake.route
+    if damage == "full_non_boolean_closed":
+        monkeypatch.setattr(es, "CARD_PAGE_LIMIT", 1)
+
+    def malformed(method, path, params):
+        status, rows = route(method, path, params)
+        if method == "GET" and path == f"/1/boards/{owner['id']}/cards/closed":
+            row, = rows
+            if damage in ("non_boolean_closed", "full_non_boolean_closed"):
+                rows = [dict(row, closed="true")]
+            elif damage == "invalid_label":
+                rows = [dict(row, idLabels=[1])]
+            else:
+                change = {
+                    "duplicate_name": {"name": "Unrelated work"},
+                    "duplicate_board": {"idBoard": "f" * 24},
+                    "duplicate_closed": {"closed": False},
+                    "duplicate_labels": {"idLabels": ["f" * 24]},
+                }[damage]
+                rows = [dict(row, **change), row]
+        return status, rows
+
+    monkeypatch.setattr(fake, "route", malformed)
+    result = es.cleanup_board(api, source)
+    assert any("invalid archived card inventory" in error for error in result.errors)
+    assert owner["id"] in fake.state["boards"]
+    assert owned["id"] in fake.state["lists"] and card["id"] in fake.state["cards"]
+    assert all(method != "DELETE" for method, _ in fake.requests)
+
+
+def test_purge_maintenance_refuses_an_unmarked_source_and_active_lock(board, monkeypatch, tmp_path, capsys):
+    from tests.live import cleanup
+
+    fake, source, _ = board
+    monkeypatch.setattr(cleanup, "live_config", lambda: (source["url"], KEY, TOKEN))
+    monkeypatch.setattr(cleanup, "TrelloClient", lambda key, token: client(fake))
+    monkeypatch.setattr(es, "_LOCK_DIR", tmp_path)
+    with es.live_board_lock(source["shortLink"]):
+        assert cleanup.main() == 1
+    source["desc"] = "untagged"
+    leftover = fake.add_list(source["id"], "kt-old")
+    assert cleanup.main() == 3
+    assert leftover["id"] in fake.state["lists"]
+    source["desc"] = MARKER
+    fake.inject("POST", r"^/1/boards$", "403")
+    assert cleanup.main() == 1
+    assert "cleanup incomplete" in capsys.readouterr().out
+
+
+def test_purge_recovery_preserves_a_contaminated_destination(board):
+    fake, source, _ = board
+    api = client(fake)
+    abandoned = make_abandoned(api, source["id"])
+    lst = fake.add_list(abandoned["id"], "kt-old")
+    unrelated = fake.add_card(lst["id"], "Archived work")
+    unrelated["closed"] = True
+    result = es.cleanup_board(api, source)
+    assert result.errors and result.preserved
+    assert abandoned["id"] in fake.state["boards"]
+    assert unrelated["id"] in fake.state["cards"]
+
+
+def test_malformed_list_inventory_never_authorizes_purge(board, monkeypatch):
+    fake, source, _ = board
+    run = "kt-123-abcdef"
+    owned = fake.add_list(source["id"], f"{run} list")
+    route = fake.route
+
+    def malformed(method, path, params):
+        if method == "GET" and path == f"/1/lists/{owned['id']}/cards":
+            return 200, [{"id": fake.new_id(), "name": f"{run} card", "idList": owned["id"]}]
+        return route(method, path, params)
+
+    monkeypatch.setattr(fake, "route", malformed)
+    result = es.teardown_lists(client(fake), source, run, {"lists": [], "cards": [], "labels": []})
+    assert result.errors and owned["id"] in fake.state["lists"]
+    assert list(fake.state["boards"]) == [source["id"]]
+
+
+@pytest.mark.parametrize("failed_item", ["card", "label"])
+def test_fixture_reports_partial_teardown_and_runs_independent_cleanup(board, monkeypatch, failed_item):
+    from tests.live import conftest
+
+    fake, source, _ = board
+    monkeypatch.setattr(conftest, "TrelloClient", lambda *args: client(fake))
+    run = "kt-123-abcdef"
+    fixture = conftest._live_board(source["shortLink"], KEY, TOKEN, run)
+    _, _, created = next(fixture)
+    blocked = fake.add_list(source["id"], f"{run} blocked")
+    empty = fake.add_list(source["id"], f"{run} empty")
+    card = fake.add_card(blocked["id"], f"{run} card")
+    label = fake.add_label(source["id"], f"{run} label")
+    created["cards"].append(card["id"])
+    created["labels"].append(label["id"])
+    failed_id = card["id"] if failed_item == "card" else label["id"]
+    fake.inject("DELETE", f"/1/{failed_item}s/{failed_id}", "403")
+    with pytest.raises(pytest.fail.Exception, match="cleanup incomplete") as failure:
+        fixture.close()
+    assert source["id"] in str(failure.value) and "python -m tests.live.cleanup" in str(failure.value)
+    assert (blocked["id"] in fake.state["lists"]) == (failed_item == "card")
+    assert (card["id"] in fake.state["cards"]) == (failed_item == "card")
+    assert (label["id"] in fake.state["labels"]) == (failed_item == "label")
+    assert empty["id"] not in fake.state["lists"]
+
+
+def test_live_agent_clean_stops_before_new_run_when_incomplete(board, monkeypatch, tmp_path):
+    from tests.live import agents_e2e
+
+    fake, source, creds = board
+    monkeypatch.setattr(agents_e2e, "prerequisites", lambda: (source["url"], KEY, TOKEN, creds))
+    monkeypatch.setattr(agents_e2e, "TrelloClient", lambda key, token: client(fake))
+    monkeypatch.setattr(es, "_LOCK_DIR", tmp_path)
+    monkeypatch.setattr(agents_e2e, "_tmux", lambda: None)
+    monkeypatch.setattr(agents_e2e, "run_sessions", lambda tmux: [])
+    monkeypatch.setattr(es, "blocking_cards", lambda *args: pytest.fail("new run was started"))
+    fake.add_list(source["id"], "kt-leftover")
+    fake.inject("POST", r"^/1/boards$", "403")
+    args = agents_e2e._parser().parse_args(["--clean", "--base", str(tmp_path)])
+    with es.live_board_lock(source["shortLink"]):
+        assert agents_e2e._main(args, {}) == 1
+    assert ("POST", "/1/boards") not in fake.requests
+    assert agents_e2e._main(args, {}) == 1
+    assert ("POST", "/1/boards") in fake.requests
+
+
+def test_unconfirmed_move_leaves_the_destination_for_maintenance(board):
+    fake, source, _ = board
+    api = client(fake)
+    api.max_retries = 0
+    archived = fake.add_list(source["id"], "kt-archived", closed=True)
+    fake.inject("PUT", f"/1/lists/{archived['id']}/idBoard", "late_success")
+    fake.inject("GET", f"^/1/lists/{archived['id']}$", "403")
+    result = es.CleanupResult()
+    es.purge_lists(api, source, [archived["id"]], result)
+    assert any("confirm move" in err for err in result.errors)
+    destination = fake.state["lists"][archived["id"]]["idBoard"]
+    assert destination != source["id"] and destination in fake.state["boards"]
+    assert not es.cleanup_board(api, source).errors
+    assert destination not in fake.state["boards"]
+    assert archived["id"] not in fake.state["lists"]
+
+
+def test_recovery_confirms_archived_merge_request_ownership(board):
+    fake, source, _ = board
+    backlog = fake.add_list(source["id"], "Backlog")
+    name = "Merge branch feature into main"
+    owned = fake.add_card(backlog["id"], name, "kankan-merge-request-op: kankan-e2e-ke-123-012abc")
+    other = fake.add_card(backlog["id"], name)
+    owned["closed"] = other["closed"] = True
+    result = es.cleanup_board(client(fake), source)
+    assert not result.errors
+    assert set(fake.state["cards"]) == {other["id"]}
+
+
+@pytest.mark.parametrize("kind", ["lists", "cards", "member_boards"])
+def test_malformed_board_inventories_do_not_authorize_purge(board, monkeypatch, kind):
+    fake, source, _ = board
+    eligible = fake.add_list(source["id"], "kt-old")
+    route = fake.route
+
+    def malformed(method, path, params):
+        status, response = route(method, path, params)
+        if method == "GET" and kind == "member_boards" and path == "/1/members/me/boards":
+            return status, {"boards": response}
+        if method == "GET" and path == f"/1/boards/{source['id']}" and kind in ("lists", "cards"):
+            del response[kind]
+        return status, response
+
+    monkeypatch.setattr(fake, "route", malformed)
+    result = es.cleanup_board(client(fake), source)
+    assert result.errors
+    assert ("POST", "/1/boards") not in fake.requests
+    assert eligible["id"] in fake.state["lists"]
+
+
+@pytest.mark.parametrize("verifiable", [True, False])
+def test_recovery_checks_single_board_when_member_row_lacks_creator(board, monkeypatch, verifiable):
+    fake, source, _ = board
+    api = client(fake)
+    abandoned = make_abandoned(api, source["id"])
+    path = f"/1/boards/{abandoned['id']}"
+    route = fake.route
+
+    def hide_creator(method, address, params):
+        status, payload = route(method, address, params)
+        if method == "GET" and address == "/1/members/me/boards":
+            for entry in payload:
+                entry.pop("idMemberCreator", None)
+        if method == "GET" and address == path and not verifiable:
+            payload.pop("idMemberCreator", None)
+        return status, payload
+
+    monkeypatch.setattr(fake, "route", hide_creator)
+    result = es.cleanup_board(api, source)
+    assert ("GET", path) in fake.requests
+    assert bool(result.errors) == (not verifiable)
+    assert (abandoned["id"] in fake.state["boards"]) == (not verifiable)
+
+
+@pytest.mark.parametrize("conflict", ["creator", "source_marker"])
+def test_recovery_preserves_board_when_metadata_reads_disagree(board, monkeypatch, conflict):
+    fake, source, _ = board
+    api = client(fake)
+    abandoned = make_abandoned(api, source["id"])
+    route = fake.route
+
+    def conflicting_listing(method, path, params):
+        status, payload = route(method, path, params)
+        if method == "GET" and path == "/1/members/me/boards":
+            entry = next(row for row in payload if row["id"] == abandoned["id"])
+            if conflict == "creator":
+                entry.pop("desc")
+                entry["idMemberCreator"] = "f" * 24
+            else:
+                entry.pop("idMemberCreator")
+                entry["desc"] = f"{es.PURGE_SOURCE_MARKER} {'f' * 24}"
+        return status, payload
+
+    monkeypatch.setattr(fake, "route", conflicting_listing)
+    result = es.cleanup_board(api, source)
+    assert any("conflicting purge board identity" in error for error in result.errors)
+    assert any(abandoned["id"] in line and "manual inspection" in line for line in result.preserved)
+    assert abandoned["id"] in fake.state["boards"]
+    assert ("DELETE", f"/1/boards/{abandoned['id']}") not in fake.requests
+
+
+def test_purge_delete_with_lost_reply_is_confirmed_by_retry(board, virtual_time):
+    fake, source, _ = board
+    lst = fake.add_list(source["id"], "kt-old")
+    fake.inject("DELETE", r"^/1/boards/", "late_success")
+    result = es.cleanup_board(client(fake), source)
+    assert not result.errors
+    assert list(fake.state["boards"]) == [source["id"]]
+    assert lst["id"] not in fake.state["lists"]
+
+
+def test_recovery_keeps_archived_card_that_changed_lists(board, monkeypatch):
+    fake, source, _ = board
+    eligible = fake.add_list(source["id"], "kt-old")
+    other = fake.add_list(source["id"], "Backlog")
+    card = fake.add_card(eligible["id"], "kt-old archived")
+    card["closed"] = True
+    route = fake.route
+
+    def change_list(method, path, params):
+        if method == "GET" and path == f"/1/cards/{card['id']}":
+            card["idList"] = other["id"]
+        return route(method, path, params)
+
+    monkeypatch.setattr(fake, "route", change_list)
+    result = es.cleanup_board(client(fake), source)
+    assert any("changed archived card location" in error for error in result.errors)
+    assert card["id"] in fake.state["cards"]
+    assert eligible["id"] in fake.state["lists"]

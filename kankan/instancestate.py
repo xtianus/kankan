@@ -94,6 +94,8 @@ class InstanceState:
     # reason (the last one), reported (the ``since`` alert A9 was posted for, or None), kept (card IDs whose kept
     # record was logged)}; cleared by a start, `up`, `start` and `instance recover`
     start_failures: dict[str, Any] | None = None
+    # the assignment whose holding already got the background-work reminder (background-work T§3): one per holding
+    background_reminder: Optional[str] = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "InstanceState":

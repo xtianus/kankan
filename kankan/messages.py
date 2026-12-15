@@ -554,6 +554,13 @@ FORWARDED = "kankan: forwarded to the agent."
 RESUMED = "kankan: resumed (answered from the terminal)."
 APPROVAL_TICKED = "kankan: `{item}` ticked; go on with your task."  # workflow technical §7.3
 NO_SIGNAL = "kankan: agent stopped without a signal; it needs a look."  # agents technical §5.10
+# background-work F§3: the reminder written to an agent ready with background work, and its `Error` comment
+BACKGROUND_REMINDER = ("kankan: your turn ended without a signal while a process you started is still running. Wait for "
+                       "it to finish, or stop it if you no longer need it, then go on with your task or signal kankan. "
+                       "Do not end your turn while it runs.")
+NO_SIGNAL_BACKGROUND = ("kankan: agent stopped without a signal while a process it started is still running. Attach to "
+                        "its session to look (`tmux attach -t {session}`); `kankan instance recover {instance} --kill` "
+                        "also ends that process.")
 DELIVERY_FAILED = ("kankan: {instance}'s agent did not take {what} twice; the task has not started. "
                    "Last lines of the screen:\n```\n{excerpt}\n```\n"
                    "Type `{prompt}` in the agent's session (`tmux attach -t {session}`), "
@@ -1085,6 +1092,7 @@ STATUS_SETTINGS_PROBLEM = "Settings: {problem}"
 ADAPTER_NEEDS_HARNESS = "a saved screen needs --harness <harness>"
 ADAPTER_NO_PROJECT = "not inside a kankan project: give a saved screen file"
 ADAPTER_HARNESS_MISMATCH = "{instance} runs {harness}"
+ADAPTER_BACKGROUND = "background work: {pattern}"  # background-work T§4
 ADAPTER_STATUS_CHANNEL = "status channel: {config}"
 ADAPTER_STATUS_DISABLED = "disabled"
 ADAPTER_STATUS_LAST = "last status: {status} {age}s ago"

@@ -385,8 +385,10 @@ def adapter_check(target: str, harness: Optional[str], paths: Optional[Paths], *
         last = instancestate.load_state(paths, instance).status_last
     data = {"harness": harness, "instance": instance, "state": result.state, "pattern": result.pattern,
             "answer": result.answer, "resume_at": result.resume_at.isoformat() if result.resume_at else None,
-            "status": channel, "status_last": last}
+            "status": channel, "status_last": last, "background": result.background}
     lines = [f"{result.state} (pattern: {result.pattern})" if result.pattern else result.state]
+    if result.background:
+        lines.append(messages.ADAPTER_BACKGROUND.format(pattern=result.background))  # background-work T§4
     import json
     lines.append(messages.ADAPTER_STATUS_CHANNEL.format(config=json.dumps(channel) if channel is not None
                                                         else messages.ADAPTER_STATUS_DISABLED))

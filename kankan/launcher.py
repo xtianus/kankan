@@ -1618,21 +1618,55 @@ class Launcher:
 
     def check_inactivity(self, cls: Classification) -> None:
         """A working instance whose screen stays ready without a signal for ``idle_ready_minutes`` (×3 while
-        suspending) gets `Error` (cause ``inactivity``), once per task."""
+        suspending) gets `Error` (cause ``inactivity``), once per task. An agent ready with background work gets one
+        reminder per holding of the card first (background-work T§3)."""
         now = clock.monotonic()
         limit = self.setting("idle_ready_minutes") * 60 * (3 if self.state == "suspending" else 1)
         self.ready_since = (self.ready_since or now) if cls.state == "ready" else None
         if self.inactivity_reported or not self.task or self.ready_since is None:
             return
         if now - self.ready_since >= limit:
+            if self.background_reminder_due(cls):
+                self.remind_background(cls)
+                return
             self.inactivity_reported = True
             if self.task.get("kind") == "question":
                 return  # the conversation goes on (agents T§5.10)
+            comment = messages.NO_SIGNAL_BACKGROUND.format(session=self.session_name(), instance=self.instance) \
+                if cls.background else messages.NO_SIGNAL
             try:
                 labels.set_label(self.project, self.task["card"], self.project.cfg.labels["error"], "inactivity",
-                                 self.store, comment=messages.NO_SIGNAL, op_id=f"inactive-{self.task['id']}")
+                                 self.store, comment=comment, op_id=f"inactive-{self.task['id']}")
             except KankanError as err:
                 self.log("label_failed", error=err.message)
+
+    def background_reminder_due(self, cls: Classification) -> bool:
+        """The reminder applies (background-work T§3 step 1): working (not suspending) on a task or merge-request
+        card, background work shown, and no reminder yet in this holding of the card (its assignment)."""
+        task = self.held_task
+        return self.state == "working" and task.get("kind") != "question" and cls.background is not None \
+            and self.load().background_reminder != task.get("assignment")
+
+    def remind_background(self, cls: Classification) -> None:
+        """Write the reminder when the screen allows it, after checking again that it is still due; the record comes
+        before the paste, so a launcher that dies between them never writes a second one (background-work T§3)."""
+        if not self.can_write(cls):
+            return  # still past the limit: the next step decides again
+        task = self.held_task
+        fresh = self.screen()
+        state = self.load()
+        signal = state.signal is not None and state.signal.get("task_id") == task["id"]
+        if fresh.state != "ready" or fresh.background is None or signal or self.suspend_pending() \
+                or state.background_reminder == task.get("assignment"):
+            return
+        self.update(lambda s: setattr(s, "background_reminder", task.get("assignment")))
+        self.ready_since = None  # the inactivity time starts again from the next ready step
+        self.paste(messages.BACKGROUND_REMINDER)
+        self.log("background_reminder", card=task["card"], pattern=fresh.background)
+
+    def session_name(self) -> str:
+        """The instance's tmux session, as `tmux attach -t` takes it."""
+        return self.session or tmux_names.session_name(self.project.settings, self.project.paths.project, self.instance)
 
     def harness_step(self, cls: Classification) -> bool:
         """A harness prompt opens an episode (no write while it shows); a ready screen held for
@@ -1671,9 +1705,7 @@ class Launcher:
         task = self.held_task
         card_id = task["card"]
         excerpt = (episode.get("excerpt") or "").replace("`", "'")[-1500:]
-        session = self.session or tmux_names.session_name(self.project.settings, self.project.paths.project,
-                                                         self.instance)
-        text = messages.HARNESS_QUESTION.format(instance=self.instance, excerpt=excerpt, session=session,
+        text = messages.HARNESS_QUESTION.format(instance=self.instance, excerpt=excerpt, session=self.session_name(),
                                                 cli=messages.HARNESS_CLI.get(self.harness, self.harness))
         text += "\n" + promptcache.note_text(self.project, self.instance, self.adapter, mid_turn=False)
         op_id = f"harness-{task['id']}-{int(episode['seen_at'])}"

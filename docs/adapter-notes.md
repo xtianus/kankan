@@ -120,6 +120,17 @@ Observed with Claude Code 2.1.336 and codex-cli 0.173.0 for the login from the b
 - `codex login --device-auth`: `Follow these steps to sign in with ChatGPT using device code authorization:`, `1. Open this link in your browser and sign in to your account` with `https://auth.openai.com/codex/device`, `2. Enter this one-time code (expires in 15 minutes)` with a code shaped `XXXX-XXXXX`, and a warning to continue only if the login was started by oneself. It polls without input. In a temporary `CODEX_HOME` under `/tmp` it also prints a warning that it does not create its helper binaries there. Unlike *Sign in with ChatGPT* (local callback on `127.0.0.1:1455`), it can be completed from another machine. Its other non-browser options are `--with-api-key` and `--with-access-token` (read from stdin).
 - Not observed yet: the output of a completed or refused login of either command, and whether a running agent uses a login renewed by another process.
 
+## Background shells (2026-12-14)
+
+Observed with Claude Code 2.1.347 on a scratch tmux server (160×45, Haiku), an agent asked to start `sleep 150` and `sleep 160` with `run_in_background` and to end its turn, and in kankan's audit log of the incident on card `q4h57Kj8`:
+
+- **Ready with background work:** the turn's closing line ends with `· 2 shells still running`, and the footer below the composer reads `⏵⏵ bypass permissions on · 2 shells · ↓ to manage` (one shell: `· 1 shell ·`; the first capture after the turn also showed `· ← for agents` before `↓ to manage`). The footer keeps the count in every permission mode: `⏵⏵ auto mode on`, `⏸ manual mode on`, `⏵⏵ accept edits on`, `⏸ plan mode on`, each followed by `· 2 shells · ↓ to manage`. A footer without a mode indicator was not observed.
+- **Working with background work:** the footer reads `… · 1 shell · esc to interrupt · ↓ to manage`.
+- **After the shells end:** Claude Code rewrites the closing line without the count, drops it from the footer, and wakes the agent with `● Background command "…" completed (exit code 0)`; the agent takes a turn by itself.
+- **Running-command panel** (opened from `↓ to manage`): `Status: running`, `Runtime: …`, `Command: …`, `← to go back · x to stop · enter/space to close · esc to close`, without the `❯` composer line. It stays an unrecognized screen.
+
+The default Claude adapter's `background` pattern matches a positive count of shells only on the lines below the last `prompt_line` match (the composer and its footer), so the closing line left in the conversation never counts. Codex is not observed showing background work: its `background` list is empty. Fixtures: `ready__claude_background_two_shells.txt` and `ready__claude_background_manual_mode.txt` (captured), the other `*background*` screens built from these observations.
+
 ## Harness prompts (reported 2026-12)
 
 Even with `--dangerously-skip-permissions`, Claude Code can ask to confirm an operation it cannot analyse, and answers by itself after a countdown. Reported by the user on card `Km64egcX` (not captured as a screen):

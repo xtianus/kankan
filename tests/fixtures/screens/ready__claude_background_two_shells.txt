@@ -1,0 +1,45 @@
+
+ ▐▛███▛█   Claude Code v2.1.347
+▝▜██████▀  Haiku 5.5 with low effort · Claude
+ ▝▝   ▝▝   /home/user/work · /rc
+
+
+❯ Use the Bash tool twice with run_in_background set to true: once for "sleep 150" and once for "sleep 160". Then end your turn immediately with the single
+  word OK. Do not wait for them.
+
+  Ran 2 shell commands
+
+● OK
+
+✻ Crunched for 2s · done 11:41 PM · 2 shells still running
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                            You've used 94% of your 5-hour limit · resets 1:50am (Europe/Rome)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  user@host:/home/user/work [Haiku 5.5] ctx:9% 🔥 cache:73%
+  ⏵⏵ bypass permissions on · 2 shells · ↓ to manage

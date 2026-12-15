@@ -163,18 +163,22 @@ def test_note_ask_fail(project, fake, agents):
 
 def test_commands_refused_on_hold_or_moved_change_nothing(project, fake, agents):
     """Review focus 2: a user acting during a step wins: on `HOLD` (``on_hold``) and after a move (``ineligible``)
-    a command posts nothing; ``yield`` still releases the card where the user put it."""
+    a command posts nothing; ``yield`` still releases the card where the user put it. ``note`` is exempt like
+    ``yield`` (background-work T§3a): the holder reports half-done work before it yields, and not after."""
     card = card_in(project, fake, "impl")
     agent = agents.activate(card, "impl")
     agent.commit("work.txt", "work")
     fake.user_label(card["id"], project.cfg.labels["hold"])
-    assert agent.run("note", "on hold")[1]["status"] == "on_hold"
+    agent.ok("note", "stopped the purge half done")
     assert agent.run("done")[1]["status"] == "on_hold"
     fake.user_label(card["id"], project.cfg.labels["hold"], add=False)
     fake.user_move(card["id"], project.cfg.lists["analysis"])
     assert agent.run("ask", "moved?")[1]["status"] == "ineligible"
     assert agent.run("done")[1]["status"] == "ineligible"
-    assert not comments_with(fake, card["id"], "moved?") and not comments_with(fake, card["id"], "on hold")
+    agent.ok("note", "after the move")
+    assert not comments_with(fake, card["id"], "moved?")
+    assert len(comments_with(fake, card["id"], f"{agent.instance}: stopped the purge half done")) == 1
+    assert len(comments_with(fake, card["id"], f"{agent.instance}: after the move")) == 1
     assert fake.card_list(card["id"]) == project.cfg.lists["analysis"]
     instancestate.update_state(project.paths, agent.instance,
                                lambda state: setattr(state, "suspend_requested", {"reason": "moved"}))
@@ -184,6 +188,8 @@ def test_commands_refused_on_hold_or_moved_change_nothing(project, fake, agents)
     assert record.holder is None and record.cause == "user_move"
     assert fake.card_list(card["id"]) == project.cfg.lists["analysis"]  # never moved back
     assert worktrees.current_branch(agent.worktree) is None
+    assert agent.run("note", "after the release")[1]["status"] == "not_owner"
+    assert not comments_with(fake, card["id"], "after the release")
 
 
 def test_yield_needs_clean_worktree_and_is_recognized_when_repeated(project, fake, agents):
