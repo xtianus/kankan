@@ -46,7 +46,7 @@ The prompt names the phase skill, and the agent reads `kankan-workflow` and its 
 4. A comment with `answers_block` settles the issue of that block: never `block`, `fail` or `ask` again for it; disagree at most once with `kankan note`.
 5. Publish progress with `kankan note`.
 6. `ask` before stopping for a question (then wait: the answer arrives in the terminal); `fail` for an error that needs the user; `block` for an obstacle that prevents completing the card.
-7. Follow `workflow.tests` (`full`, `focused`, `none`) and `docs_only`.
+7. Follow `workflow.tests` (`full`, `focused`, `none`), `docs_only` and `no_changes`; `workflow.tests` follows the committed diff.
 8. On a suspension request, on `hold: true` or on `on_hold`, commit the work in progress and run `kankan yield` (a question agent yields without committing).
 9. Never move cards or change labels, never read or write `refs/agent-*`, never check out or push an integration branch, never change the user's branches.
 10. Always use `--json`; stop on `needs_reconciliation`, `not_owner`, `config_error`, `internal_error`.
@@ -63,10 +63,11 @@ The prompt names the phase skill, and the agent reads `kankan-workflow` and its 
 ### 4.3 `kankan-implementation`
 
 1. Task cards: at `step: check_plan`, revise the plan against the current integration branch, commit, `kankan done --plan <path>`; at `approve_revised_plan`, answer comments and resubmit; at `implement`, implement from the plan, or from `files`, `desc` and `handoff`; with a newest `reviews` entry not yet judged, judge each point, fix, and comment `Review outcome: …` ([§9.3](#93-outcome-comments)); with `test_failures` increased, fix the cause; keep `## Affected files` true.
-2. Run team review unless skipped or a plain merge; comment its outcome.
-3. Commit, run the tests of `workflow.tests`, post the final comment with `kankan note` (one bullet per repository-relative path created or modified), then `kankan done`.
-4. Merge requests (`kind: merge_request`): merge `merge_request.commit` with `git merge --no-ff`, or commit the empty "Nothing new to merge…" commit; a plain merge ends with `kankan done --skip-review`.
-5. Questions (`kind: question`): answer the inputs marked `new` (the description on the first turn) with `kankan answer --turn <turn> --file <path>`, the file written outside the checkout; keep the checkout clean and at `integration`; a code change or the label removed → `kankan handoff --turn <turn> --file <path>` with a self-contained summary; a non-code file → `kankan make-task --turn <turn>`, then write, commit and `kankan done`; an ambiguous request → ask for confirmation in an answer; `HOLD` or suspension → `kankan yield`.
+2. Commit, then `kankan task --json` again before team review and tests: the test policy follows the committed diff, and the first read predates the commits (on a merge request, the merge or the empty commit). Teammates get the refreshed `workflow.tests`; a later commit (a team review fix) needs another read before the tests.
+3. Run team review unless skipped or a plain merge; comment its outcome.
+4. Run the tests of `workflow.tests`, post the final comment with `kankan note` (one bullet per repository-relative path created or modified), then `kankan done`.
+5. Merge requests (`kind: merge_request`): merge `merge_request.commit` with `git merge --no-ff`, or commit the empty "Nothing new to merge…" commit, then read the task again as in 2; a plain merge ends with `kankan done --skip-review`.
+6. Questions (`kind: question`): answer the inputs marked `new` (the description on the first turn) with `kankan answer --turn <turn> --file <path>`, the file written outside the checkout; keep the checkout clean and at `integration`; a code change or the label removed → `kankan handoff --turn <turn> --file <path>` with a self-contained summary; a non-code file → `kankan make-task --turn <turn>`, then write, commit and `kankan done`; an ambiguous request → ask for confirmation in an answer; `HOLD` or suspension → `kankan yield`.
 
 ### 4.4 `kankan-review`
 
@@ -139,7 +140,7 @@ When the last selected artifact is approved at hand-over, analysis completes dir
 | `task_id`, `phase` | the task's ID (`<assignment>` plus a counter of restarts) and phase (`analysis`, `impl`, `review`, `integration`) |
 | `kind` | `task`, `question`, `merge_request`, or `hold_wip` (a suspension: commit the work in progress and `yield`) |
 | `step` | analysis: `classify`, `functional`, `approve_functional`, `technical`, `approve_technical`, `plan`, `approve_plan`, `complete`; implementation of a task card with a plan: `check_plan`, `approve_revised_plan`, `implement`; absent otherwise |
-| `workflow` | `tests` (`full`, `focused`, `none`; `none` for `docs_only`), `verify` (whether `verify` is required), `teamreview` (boolean for the phase), for analysis `analysis = {selected, approval_needed}`, for implementation `revised_plan_approval` |
+| `workflow` | `tests` (`full`, `focused`, `none`; `none` for `docs_only` and `no_changes`), `verify` (whether `verify` is required), `teamreview` (boolean for the phase), for analysis `analysis = {selected, approval_needed}`, for implementation `revised_plan_approval` |
 | `card_id`, `short`, `title`, `url` | the card, title without kankan's prefix |
 | `desc`, `card_instructions`, `card_instructions_error` | [workflow T§18.3](workflow_spec_technical.md#183-delivery) |
 | `checklist` | the items of `Workflow` and `User Commands`: `checklist`, `name`, `ticked` |
@@ -154,7 +155,7 @@ When the last selected artifact is approved at hand-over, analysis completes dir
 | `dirty_files` | uncommitted files left by a previous agent of the instance |
 | `resumed` | the work was started by an earlier run of the instance |
 | `hold` | the card has `HOLD` |
-| `doc_globs`, `docs_only` | the documentation globs and whether the branch changes only such files |
+| `doc_globs`, `docs_only`, `no_changes` | the documentation globs, whether the branch changes only such files, and whether it has commits but changes no file ([workflow T§10.2](workflow_spec_technical.md#102-verification-policy)) |
 | `attachments` | [§8](#8-attachments) |
 | `comments` | comments by board members and kankan, oldest first: `id`, `author`, `date`, `text`, `role` (`user`, `agent` for answers and handoff summaries, `kankan`), `block` (a block announcement), `answers_block` (the block it answers), and for questions `new` |
 | `turn`, `integration` | question cards: the current turn token and the integration branch commit of the checkout |

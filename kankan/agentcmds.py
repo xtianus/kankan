@@ -1220,6 +1220,7 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
         "resumed": bool(current.get("resumed")),
         "hold": cfg.labels["hold"] in card.label_ids,
         "doc_globs": doc_globs, "docs_only": found_policy == "docs_only",
+        "no_changes": found_policy == "no_changes",
         "attachments": inputs,
         "comments": comments,
         "instructions": _instructions(phase, kind, branch, integration_branch, project.paths.repo),

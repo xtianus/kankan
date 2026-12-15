@@ -231,6 +231,11 @@ ACCEPTANCE = {
             "agentcmds:revised_plan_is_awaited_once_and_never_without_a_plan",
         ),
         46: ("normalize:edited_workflow_defaults_apply_only_to_newly_normalized_cards",),
+        47: (
+            "integrate:no_changes_merge_request_integrates_without_verification",
+            "integrate:no_changes_recognized_after_sync",
+            "task_json:task_policy_no_changes_in_every_phase",
+        ),
     },
     "workflowagents": {
         1: (

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Collection, Dict, Iterator, List, Optional, Sequence, Tuple
 
-from kankan import gitutil, listnames, messages, prefix, qa, tune
+from kankan import listnames, messages, prefix, qa, tune
 from kankan.project import Project
 from kankan.refstore import CARD_PREFIX
 from kankan.config import (LIST_NAMES, REGISTRY_END, REGISTRY_START, Config, Paths, load_config, project_lock, registry_block,
@@ -1046,7 +1046,7 @@ def verify_run(project, client: TrelloClient, cards: Dict[str, Card], origin: Pa
     ``qa_line``: the first line of the user's upload on the Q&A card (None: the Q&A dialogue did not run).
     """
     from kankan import diag
-    from kankan.integrate import TESTED_VALUES, merges_on, policy
+    from kankan.integrate import TESTED_VALUES, merges_on, policy, revision_diff
     cfg, repo = project.cfg, project.paths.repo
     branch = cfg.integration_branch
     problems: List[str] = []
@@ -1069,9 +1069,9 @@ def verify_run(project, client: TrelloClient, cards: Dict[str, Card], origin: Pa
         if not merge["second"]:
             problems.append(f"{card.name}: missing second parent")
             continue
-        # The scenario keeps both test-skip options off. A docs-only change is the only permitted skip.
-        diff = gitutil.run(repo, ["diff", "--name-only", "-z", f"{merge['merge']}^1...{merge['second']}"])
-        paths = diff.stdout.split("\0")[:-1]
+        # The scenario keeps both test-skip options off. A docs-only change and a merge that changes no file are the
+        # only permitted skips. The diff is kankan's own (an empty subtree is a change, never `no_changes`).
+        paths = revision_diff(repo, f"{merge['merge']}^1", merge["second"])
         expected_policy = policy(paths, project.settings.get("doc_globs"), {})
         expected = TESTED_VALUES.get(expected_policy, merge["second"])
         if merge["tested"] != expected:
