@@ -334,3 +334,283 @@ def test_stop_while_logged_out_exits_at_once_keeping_the_card(project, fake, lau
     record = record_of(project, card["id"])
     assert record.holder == launcher.instance and record.held == "active"
     assert instancestate.load_state(project.paths, launcher.instance).task["card"] == card["id"]
+
+
+# ---------------------------------------------------------------------- background work (background-work T§3, F§5)
+
+from pathlib import Path  # noqa: E402
+
+from kankan import auditlog, launcher as launcher_mod, messages  # noqa: E402
+
+SAVED = Path(__file__).parent / "fixtures" / "screens"
+BACKGROUND = (SAVED / "ready__claude_background_shell.txt").read_text()  # ready, `· 1 shell` in the footer
+STALE = (SAVED / "ready__claude_background_stale_line.txt").read_text()  # ready, no shell (only the old closing line)
+
+
+def reminders(launcher):
+    return launcher.tmux.pastes.count(messages.BACKGROUND_REMINDER)
+
+
+def comments_with(fake, card_id, text):
+    return [c for c in fake.card_comments(card_id) if text in c]
+
+
+def background_error(launcher):
+    return messages.NO_SIGNAL_BACKGROUND.format(session=launcher.session, instance=launcher.instance)
+
+
+def on_reminder_due(launcher, action):
+    """Run ``action`` once, when the reminder may be written (its ``can_write`` passed): just before the recheck."""
+    original, fired = launcher.can_write, []
+
+    def can_write(cls, queue=False):
+        allowed = original(cls, queue)
+        if allowed and not fired:
+            fired.append(True)
+            action()
+        return allowed
+    launcher.can_write = can_write
+    return fired
+
+
+def test_background_reminder_once_then_error_naming_the_process(project, fake, launchers):
+    """F§5 tests 1–3: ready with a background shell for the inactivity time: the reminder once and no `Error`; ready
+    again with a shell after a further inactivity time: `Error` with the comment naming the process, no second
+    reminder; without background work after a reminder: "agent stopped without a signal"."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show(BACKGROUND)
+    run_steps(launcher, 50)
+    assert reminders(launcher) == 0
+    run_steps(launcher, 15)
+    assert reminders(launcher) == 1 and launcher.load().background_reminder == launcher.task["assignment"]
+    assert "Error" not in label_names(fake, card["id"])
+    assert [entry for entry in auditlog.read(project.paths) if entry.get("event") == "background_reminder"
+            and entry.get("card") == card["id"] and entry.get("pattern")]
+    run_steps(launcher, 50)
+    assert "Error" not in label_names(fake, card["id"])
+    run_steps(launcher, 15)
+    assert "Error" in label_names(fake, card["id"]) and reminders(launcher) == 1
+    assert len(comments_with(fake, card["id"], background_error(launcher))) == 1
+    assert f"tmux attach -t {launcher.session}" in background_error(launcher)
+    assert not comments_with(fake, card["id"], messages.NO_SIGNAL)
+
+    other = launchers("impl-claude-2")
+    second = working(project, fake, other, title="Second")
+    other.tmux.show(BACKGROUND)
+    run_steps(other, 65)
+    assert reminders(other) == 1
+    other.tmux.show(STALE)  # F§5 test 4 too: the old closing line does not count
+    run_steps(other, 65)
+    assert "Error" in label_names(fake, second["id"]) and reminders(other) == 1
+    assert len(comments_with(fake, second["id"], messages.NO_SIGNAL)) == 1
+    assert not comments_with(fake, second["id"], "a process it started is still running")
+
+
+def test_codex_never_gets_a_reminder(project, fake, launchers):
+    """F§5 test 5: Codex shows no background work kankan recognizes: the `Error` of today, no write."""
+    codex = launchers("impl-codex-1", harness="codex", agent_type=CODEX)
+    codex.adapter = dataclasses.replace(codex.adapter, status=None)
+    card = fake.add_card(project.cfg.lists["impl"], "Codex")
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", holder=codex.instance,
+                    holder_type=CODEX, assignment="c" * 16, held="assigned")
+    project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
+    codex.tmux.on_paste = lambda text: codex.tmux.show("working") if text.startswith("Run") else None
+    run_steps(codex, 6)
+    assert codex.state == "working"
+    pastes = list(codex.tmux.pastes)
+    codex.tmux.show("  ← for agents · ? for shortcuts · 1 shell ·\n› ")
+    run_steps(codex, 65)
+    assert codex.tmux.pastes == pastes
+    assert len(comments_with(fake, card["id"], messages.NO_SIGNAL)) == 1
+
+
+def test_agent_resuming_by_itself_gets_nothing(project, fake, launchers):
+    """F§5 test 6: the background work ends and the agent takes a turn before the inactivity time."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show(BACKGROUND)
+    run_steps(launcher, 40)
+    launcher.tmux.show("working")
+    run_steps(launcher, 5)
+    launcher.tmux.show(BACKGROUND)
+    run_steps(launcher, 40)
+    assert reminders(launcher) == 0 and "Error" not in label_names(fake, card["id"])
+
+
+def test_one_reminder_per_holding(project, fake, launchers):
+    """F§5 test 7: a launcher restarted on the same holding (a new task ID, the state read again) gets `Error`, not a
+    second reminder; a new assignment of the card can get one again."""
+    first = launchers()
+    card = working(project, fake, first)
+    first.tmux.show(BACKGROUND)
+    run_steps(first, 65)
+    assert reminders(first) == 1
+    task = dict(first.task)
+    release(project, first)
+    restarted = launchers(state=None)  # the same instance restarted: only the state file remembers the reminder
+    record = record_of(project, card["id"])
+    value = project.refs.read(card_ref(card["id"]))
+    project.refs.update(card_ref(card["id"]), project.refs.write_blob(
+        dataclasses.replace(record, session=restarted.held_lease.session).to_dict()), value.oid)
+    restarted.resume_held()
+    starting(restarted)
+    restarted.tmux.on_paste = lambda text: restarted.tmux.show("working") if text.startswith("Run") else None
+    run_steps(restarted, 6)
+    assert restarted.state == "working" and restarted.task["id"] != task["id"]
+    assert restarted.task["assignment"] == task["assignment"]
+    restarted.tmux.show(BACKGROUND)
+    run_steps(restarted, 65)
+    assert reminders(restarted) == 0
+    assert len(comments_with(fake, card["id"], background_error(restarted))) == 1
+    fake.user_label(card["id"], project.cfg.labels["error"], add=False)
+    restarted.begin_task(dict(task, id="f" * 16 + "-0", assignment="f" * 16))  # the card assigned again
+    restarted.set_state("working")
+    run_steps(restarted, 6)
+    restarted.tmux.show(BACKGROUND)
+    run_steps(restarted, 65)
+    assert reminders(restarted) == 1
+
+
+@pytest.mark.parametrize("change", ["signal", "suspension", "screen"])
+def test_due_reminder_rechecked_before_writing(project, fake, launchers, change):
+    """F§5 test 8: a reminder due when a signal arrives, a suspension is pending or the screen no longer shows
+    background work is not written."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show(BACKGROUND)
+
+    def act():
+        if change == "signal":
+            instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "waiting")
+        elif change == "suspension":
+            instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(
+                state, "suspend_requested", {"task_id": launcher.task["id"], "reason": "hold"}))
+        else:
+            launcher.tmux.show(STALE)
+    fired = on_reminder_due(launcher, act)
+    run_steps(launcher, 65)
+    assert fired and reminders(launcher) == 0
+    run_steps(launcher, 5)
+    assert reminders(launcher) == 0
+    if change == "signal":
+        assert launcher.state == "waiting_human"
+    elif change == "suspension":
+        assert launcher.state == "suspending" and messages.SUSPEND_REQUEST.split("{")[0] in launcher.tmux.pastes[-1]
+    else:
+        assert len(comments_with(fake, card["id"], messages.NO_SIGNAL)) == 1
+
+
+def test_question_card_gets_neither_reminder_nor_error(project, fake, launchers):
+    """F§5 test 9."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.task = dict(launcher.task, kind="question")
+    launcher.tmux.show(BACKGROUND)
+    run_steps(launcher, 140)
+    assert reminders(launcher) == 0 and "Error" not in label_names(fake, card["id"])
+
+
+def test_reminder_waits_for_a_quiet_keyboard(project, fake, launchers):
+    """F§5 test 10: while an attached user types the reminder waits, without `Error`; when the shell ends meanwhile,
+    no reminder is written and the `Error` of today follows."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show(BACKGROUND)
+    run_steps(launcher, 55)
+    for _ in range(30):
+        launcher.tmux.activity = launcher_mod._wall()
+        run_steps(launcher, 1)
+    assert reminders(launcher) == 0 and "Error" not in label_names(fake, card["id"])
+    launcher.tmux.activity = None
+    run_steps(launcher, 2)
+    assert reminders(launcher) == 1
+
+    other = launchers("impl-claude-2")
+    second = working(project, fake, other, title="Second")
+    other.tmux.show(BACKGROUND)
+    run_steps(other, 55)
+    for _ in range(15):
+        other.tmux.activity = launcher_mod._wall()
+        run_steps(other, 1)
+    other.tmux.show(STALE)  # the shell ended while the reminder waited
+    other.tmux.activity = None
+    run_steps(other, 2)
+    assert reminders(other) == 0 and len(comments_with(fake, second["id"], messages.NO_SIGNAL)) == 1
+
+
+def test_reminder_recorded_before_the_paste(project, fake, launchers):
+    """T§3: a paste that fails after the record never leads to a second reminder: the next limit ends with `Error`."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show(BACKGROUND)
+    paste = launcher.tmux.paste
+
+    def failing(pane, text, submit_key="Enter"):
+        if text == messages.BACKGROUND_REMINDER:
+            raise RuntimeError("tmux went away")
+        paste(pane, text, submit_key)
+    launcher.tmux.paste = failing
+    run_steps(launcher, 59)
+    with pytest.raises(RuntimeError):
+        run_steps(launcher, 10)
+    assert launcher.load().background_reminder == launcher.task["assignment"]
+    launcher.tmux.paste = paste
+    run_steps(launcher, 50)
+    assert "Error" not in label_names(fake, card["id"])  # a full inactivity time again
+    run_steps(launcher, 15)
+    assert reminders(launcher) == 0
+    assert len(comments_with(fake, card["id"], background_error(launcher))) == 1
+
+
+def test_merge_request_card_gets_the_reminder(project, fake, launchers):
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.task = dict(launcher.task, kind="merge_request")
+    launcher.tmux.show(BACKGROUND)
+    run_steps(launcher, 65)
+    assert reminders(launcher) == 1 and "Error" not in label_names(fake, card["id"])
+
+
+def test_waitinguser_round_trip_keeps_the_one_reminder(project, fake, launchers):
+    """A wait for the user in the same holding does not allow a second reminder."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show(BACKGROUND)
+    run_steps(launcher, 65)
+    assert reminders(launcher) == 1
+    launcher.tmux.show("working")
+    run_steps(launcher, 2)
+    instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "waiting")
+    run_steps(launcher, 1)
+    launcher.tmux.show("ready")
+    run_steps(launcher, 2)
+    assert launcher.state == "waiting_human"
+    fake.user_comment(card["id"], "Go on.")
+    launcher.tmux.on_paste = lambda text: launcher.tmux.show("working")
+    for _ in range(30):
+        run_steps(launcher, 1)
+        if launcher.state == "working":
+            break
+    assert launcher.state == "working"
+    launcher.tmux.show(BACKGROUND)
+    run_steps(launcher, 65)
+    assert reminders(launcher) == 1
+    assert len(comments_with(fake, card["id"], background_error(launcher))) == 1
+
+
+def test_suspending_gets_no_reminder(project, fake, launchers):
+    """F§3: no reminder while `suspending`; the ×3 inactivity time ends with `Error`, naming the process when the
+    screen shows one."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    launcher.tmux.show(BACKGROUND)
+    run_steps(launcher, 10)
+    assert launcher.state == "suspending"
+    launcher.tmux.show(BACKGROUND)
+    run_steps(launcher, 120)
+    assert reminders(launcher) == 0 and "Error" not in label_names(fake, card["id"])
+    run_steps(launcher, 70)
+    assert reminders(launcher) == 0
+    assert len(comments_with(fake, card["id"], background_error(launcher))) == 1

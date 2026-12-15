@@ -191,6 +191,20 @@ def test_adapter_check_file_runs_offline_on_v1_board(git_repo, fake_trello, monk
     assert len(fake_trello.requests) == before
 
 
+def test_adapter_check_reports_background_work(isolated_home):
+    """Background work F§3, T§4: a saved screen of Claude Code ready with a background shell reports the matching
+    pattern in the data and the text; one without reports ``null`` and no line."""
+    from pathlib import Path
+    (isolated_home / ".config" / "kankan" / "agents.json").unlink(missing_ok=True)  # the shipped adapters alone
+    screens = Path(__file__).parent / "fixtures" / "screens"
+    data, text = diag.adapter_check(str(screens / "ready__claude_background_shell.txt"), "claude", None, saved=True)
+    assert data["state"] == "ready" and data["background"]
+    assert messages.ADAPTER_BACKGROUND.format(pattern=data["background"]) in text.split("\n")
+    data, text = diag.adapter_check(str(screens / "ready__claude_background_stale_line.txt"), "claude", None,
+                                    saved=True)
+    assert data["state"] == "ready" and data["background"] is None and "background work" not in text
+
+
 def test_adapter_check_of_an_instance_reads_its_pane(project, capsys):
     """Agents T§2.4: an instance's pane, captured from its session, with its last status when the harness has a
     status channel."""

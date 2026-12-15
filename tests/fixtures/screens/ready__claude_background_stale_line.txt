@@ -1,0 +1,13 @@
+❯ Run sleep 240 in the background, then end your turn.
+
+● Bash(sleep 240)
+  ⎿  Running in the background (↓ to manage)
+
+● The command runs in the background.
+
+✻ Sautéed for 2s · done 11:22 PM · 1 shell still running
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on · ← for agents
