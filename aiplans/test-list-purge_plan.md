@@ -1,6 +1,6 @@
 # Fast purge of live-test lists implementation plan
 
-Implement the approved [functional specification](../aispecs/test-list-purge_spec_functional.md) using the [technical specification](../aispecs/test-list-purge_spec_technical.md). Work from a base that includes the BoardReader card's list purge. Commit the implementation after the checks below.
+Implement the approved [functional specification](../aispecs/test-list-purge_spec_functional.md) using the [technical specification](../aispecs/test-list-purge_spec_technical.md). Checked against integration commit `7b2f82b`, including the later live-list-purge recovery and safety checks. Commit the implementation after the checks below.
 
 ## 1. Add opt-in request backoff
 
@@ -9,12 +9,12 @@ Implement the approved [functional specification](../aispecs/test-list-purge_spe
 
 ## 2. Run the existing purge through bounded workers
 
-- In `tests/live/e2e_support.py`, open the request scope for the entire purge. Replace the serial move loop with a bounded worker queue, remove the fixed pause, count completed moves on the caller thread and drain the workers before deleting the purge board. Leave both entry points on `purge_lists`.
+- In `tests/live/e2e_support.py`, open the request scope for the entire purge. Replace the serial move loop with a bounded worker queue, remove the fixed pause, merge worker-local results on the caller thread and join workers before verifying and deleting the purge board. Keep the existing source and destination inventory checks, move confirmation and maintenance recovery.
 - Extend `tests/test_e2e_support.py` with lifecycle, failure and cancellation checks from [test-list purge T§4](../aispecs/test-list-purge_spec_technical.md#4-verification). Run `.venv/bin/python -m pytest -q tests/test_e2e_support.py`. Add the opt-in check `test_purge_lists_throughput` to the same file and run it with `KANKAN_TEST_PURGE_THROUGHPUT=1 .venv/bin/python -m pytest -q -s tests/test_e2e_support.py::test_purge_lists_throughput`. Record the observed move count and measurement interval in the handoff.
 
 ## 3. Update the documentation and run verification
 
-- In `docs/developer-manual.md` §3.4, correct the stale description of manual cleanup as archiving lists and explain concurrent removal, archive fallback and rate-limit backoff. In `aispecs/kanban_requirements.md`, update G5/G6 and B9 to describe the shared request window and concurrent list moves with throttling feedback using the existing endpoint set. Update `aiknowledge/live-tests.md` with the purge lifecycle and `aiknowledge/trello.md` with the opt-in cooldown and retry hints.
+- In `docs/developer-manual.md` §3.4, describe concurrent removal, rate-limit backoff and the existing recovery behavior. In `aispecs/kanban_requirements.md`, update G5/G6 and B9 to describe the shared request window and concurrent list moves with throttling feedback using the existing endpoint set. Update `aiknowledge/live-tests.md` with the purge lifecycle and `aiknowledge/trello.md` with the opt-in cooldown and retry hints.
 - Remove the implementation-status marker from both new specifications and increment `kankan/VERSION` in the same commit as the changes to the installed client.
 - Run `.venv/bin/mypy` and the implementation task's configured test suite. For the full suite use `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`. The throughput check uses the local stub so it can reproduce the load and latency without filling the live board.
 
