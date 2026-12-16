@@ -16,7 +16,7 @@ from kankan.config import Paths, project_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import INSTANCE_PREFIX, card_ref
 from kankan.trello import Card, Snapshot
-from kankan import (adapters, boardsettings, cardsections, config, deps, dispatcherstate, ibranches, instances,
+from kankan import (adapters, boardsettings, cards, cardsections, config, deps, dispatcherstate, ibranches, instances,
                        instancestate, login, messages, prefix, promptcache, tune, workflow, worktrees)
 
 if TYPE_CHECKING:
@@ -647,6 +647,10 @@ def reconcile(project: Project, fix: bool = False) -> List[Issue]:
         if record.holder and liveness.get(record.holder, "dead") != "alive":
             issues.append(Issue("holder_not_alive", card_id, messages.RECONCILE_HOLDER_NOT_ALIVE.format(
                 short=record.short, holder=record.holder, state=liveness.get(record.holder, "unknown"))))
+        if cards.reassigning(record) and (age is None or age > 2 * poll):
+            data = record.limit_reassign or {}
+            issues.append(Issue("reassignment_pending", card_id, messages.RECONCILE_REASSIGN_PENDING.format(
+                short=record.short, state=data.get("state"), instance=data.get("instance"))))
     phase_lists = {cfg.lists[phase] for phase in instances.PHASES}
     for card in sorted(snap.cards.values(), key=lambda c: c.pos):
         held = records.get(card.id)
@@ -707,7 +711,8 @@ def _fix(project: Project, snap: Snapshot, raw: Dict[str, Any], liveness: Mappin
     """``reconcile --fix``: convergence of the records no live instance holds (records of integrated cards in `Done`
     and of cards archived, deleted or on another board deleted), the stranded cards moved to the top of `Analysis`, the
     `Resume` labels collected, kankan's labels removed from `Done` cards, stale prefixes removed, orphan attachment
-    directories and leftover `teamreview-*` worktrees deleted. Each step takes the project lock for its own short
+    directories, leftover `teamreview-*` worktrees and the partner attempts of instances that no longer exist (ended
+    first, strong-weak T§6.4) deleted. Each step takes the project lock for its own short
     critical sections (workflow T§3.4)."""
     from kankan import cards, dispatcher, labels
     fixed: List[Issue] = []
@@ -736,6 +741,10 @@ def _fix(project: Project, snap: Snapshot, raw: Dict[str, Any], liveness: Mappin
         fixed.append(Issue("attachment_dir_deleted", short, messages.RECONCILE_ATTACHMENTS, True))
     for name in dispatcher.repair_teamreview_worktrees(project, wait=True):
         fixed.append(Issue("teamreview_worktree_removed", name, messages.RECONCILE_TEAMREVIEW, True))
+    from kankan import partners
+    existing = [ref[len(INSTANCE_PREFIX):] for ref in project.refs.list_raw(INSTANCE_PREFIX)]  # read now, not before
+    for name in partners.remove_orphans(project.paths, existing):
+        fixed.append(Issue("partner_attempts_removed", name, messages.RECONCILE_PARTNERS, True))
     project.log("reconcile_fix", fixed=len(fixed))
     return fixed
 

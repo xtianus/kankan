@@ -24,6 +24,9 @@ AGENTS = {"phases": {
     "integration": [{"type": "claude-sonnet5-medium", "max": 1}]}}
 IMPL = "Implementation Agents"
 TEAM = "Team Review Agents"
+# strong-weak T§2: each optional card, with its accessor of the types in force and its effective-line key
+OPTIONAL = [(boardconfig.TEAMREVIEW, TEAM, boardsettings.teammates),
+            (boardconfig.PARTNERS, "Partner Agents", boardsettings.partners)]
 
 
 @pytest.fixture
@@ -31,18 +34,25 @@ def project(git_repo, fake_trello, monkeypatch):
     return bind_project(git_repo, fake_trello, monkeypatch)
 
 
-def up(project, agents=None, teamreview=None, named=boardconfig.PHASES, **kwargs):
+def up(project, agents=None, teamreview=None, named=boardconfig.PHASES, partners=None, **kwargs):
     """What `kankan up` does with the setting cards: save the configuration, then apply the seeds."""
     cfg = json.loads(json.dumps(agents or AGENTS))
-    if teamreview is not None:
-        cfg["teamreview"] = list(teamreview)
-    elif "teamreview" in project.cfg.agents:
-        cfg["teamreview"] = project.cfg.agents["teamreview"]
+    for key, names in (("teamreview", teamreview), ("partners", partners)):
+        if names is not None:
+            cfg[key] = list(names)
+        elif key in project.cfg.agents:
+            cfg[key] = project.cfg.agents[key]
     project.cfg.agents = cfg
     save_config(project.paths, project.cfg)
     adapters = boardsettings.adapters_for(project)
     types = None if teamreview is None else [parse_type(name, adapters) for name in teamreview]
-    return settings_setup.apply_seeds(project, cfg, types, named=named, **kwargs)
+    chosen = None if partners is None else [parse_type(name, adapters) for name in partners]
+    return settings_setup.apply_seeds(project, cfg, types, partners=chosen, named=named, **kwargs)
+
+
+def up_optional(project, key, names, **kwargs):
+    """``up`` naming the types of one optional card (``teamreview=`` or ``partners=``)."""
+    return up(project, **{key: names}, **kwargs)
 
 
 def age(fake, seconds=30):
@@ -252,44 +262,46 @@ def test_user_error_label_is_kept_when_the_card_is_fixed(project, fake_trello):
     assert has_error(project, fake_trello, impl)
 
 
-def test_teamreview_zero_or_one_tick_valid(project, fake_trello):
+@pytest.mark.parametrize("key,title,in_force", OPTIONAL)
+def test_optional_card_zero_or_one_tick_valid(project, fake_trello, key, title, in_force):
     up(project)
     judge(project, fake_trello)
-    team = card(project, fake_trello, TEAM)["id"]
+    team = card(project, fake_trello, title)["id"]
     assert not has_error(project, fake_trello, team)
-    assert boardsettings.teammates(project) == []
+    assert in_force(project) == []
     tick(fake_trello, team, "codex", "codex-gpt61sol-high")
     judge(project, fake_trello)
-    assert [t.name for t in boardsettings.teammates(project)] == ["codex-gpt61sol-high"]
+    assert [t.name for t in in_force(project)] == ["codex-gpt61sol-high"]
     assert not has_error(project, fake_trello, team)
     tick(fake_trello, team, "claude", "claude-opus55-max")
     tick(fake_trello, team, "claude", "claude-opus55-high")
     judge(project, fake_trello)
     assert has_error(project, fake_trello, team)
     assert kankan_comments(fake_trello, team, "claude: two items ticked; still using `codex-gpt61sol-high`")
-    assert [t.name for t in boardsettings.teammates(project)] == ["codex-gpt61sol-high"]
+    assert [t.name for t in in_force(project)] == ["codex-gpt61sol-high"]
 
 
-def test_omitting_teamreview_on_later_up_keeps_teammates(project, fake_trello):
-    up(project, teamreview=["codex-gpt61sol-high"])
-    team = card(project, fake_trello, TEAM)["id"]
+@pytest.mark.parametrize("key,title,in_force", OPTIONAL)
+def test_omitting_optional_key_on_later_up_keeps_its_ticks(project, fake_trello, key, title, in_force):
+    up_optional(project, key, ["codex-gpt61sol-high"])
+    team = card(project, fake_trello, title)["id"]
     assert ticked(fake_trello, team, "codex") == ["codex-gpt61sol-high"]
-    assert [t.name for t in boardsettings.teammates(project)] == ["codex-gpt61sol-high"]
+    assert [t.name for t in in_force(project)] == ["codex-gpt61sol-high"]
     judge(project, fake_trello)
-    up(project, named=("impl",))  # no `teamreview=`: the saved teammates stay
+    up(project, named=("impl",))  # no `teamreview=` or `partners=`: the saved types stay
     assert ticked(fake_trello, team, "codex") == ["codex-gpt61sol-high"]
     judge(project, fake_trello)
-    assert [t.name for t in boardsettings.teammates(project)] == ["codex-gpt61sol-high"]
-    up(project, teamreview=["claude-opus55-max"], named=())
+    assert [t.name for t in in_force(project)] == ["codex-gpt61sol-high"]
+    up_optional(project, key, ["claude-opus55-max"], named=())
     assert ticked(fake_trello, team, "codex") == [] and ticked(fake_trello, team, "claude") == ["claude-opus55-max"]
-    assert [t.name for t in boardsettings.teammates(project)] == ["claude-opus55-max"]
+    assert [t.name for t in in_force(project)] == ["claude-opus55-max"]
     lines = []
-    up(project, teamreview=[], named=(), say=lines.append, progress=lines.append)
-    assert lines[0] == "unticking claude on Team Review Agents..."
-    assert len(lines) == 2 and lines[1].startswith("Team Review Agents: ticked ")
+    up_optional(project, key, [], named=(), say=lines.append, progress=lines.append)
+    assert lines[0] == f"unticking claude on {title}..."
+    assert len(lines) == 2 and lines[1].startswith(f"{title}: ticked ")
     assert ticked(fake_trello, team, "claude") == []
     judge(project, fake_trello)
-    assert boardsettings.teammates(project) == []
+    assert in_force(project) == []
 
 
 def test_later_up_ticks_another_seed_and_the_same_seed_changes_nothing(project, fake_trello):
@@ -349,13 +361,49 @@ def test_card_invalid_from_creation_leaves_the_seeds(project, fake_trello):
     assert effective_name(project, "impl", "codex") == ("codex-gpt61sol-high", "card invalid: seed")
 
 
-def test_invalid_teamreview_card_reports_seed_origin(project, fake_trello):
-    up(project, teamreview=["codex-gpt61sol-high"])
-    team = card(project, fake_trello, TEAM)["id"]
+@pytest.mark.parametrize("key,title,in_force", OPTIONAL)
+def test_invalid_optional_card_reports_seed_origin(project, fake_trello, key, title, in_force):
+    up_optional(project, key, ["codex-gpt61sol-high"])
+    team = card(project, fake_trello, title)["id"]
     tick(fake_trello, team, "codex", "codex-gpt61sol-medium")
     judge(project, fake_trello)
     assert has_error(project, fake_trello, team)
-    assert "teamreview: codex `codex-gpt61sol-high` (card invalid: seed)" in boardsettings.effective_lines(project)
+    assert f"{key}: codex `codex-gpt61sol-high` (card invalid: seed)" in boardsettings.effective_lines(project)
+
+
+def test_effective_types_include_the_partners(project, fake_trello):
+    """strong-weak T§2: the partners' types are in force for the model checks and printed by `up` and `doctor`."""
+    up(project, teamreview=["codex-gpt61sol-high"], partners=["claude-haiku55-low"])
+    names = [t.name for t in boardsettings.effective_types(project)]
+    assert "claude-haiku55-low" in names and names.count("codex-gpt61sol-high") == 1
+    lines = boardsettings.effective_lines(project)
+    assert "partners: claude `claude-haiku55-low` (seed)" in lines and "partners: codex none (seed)" in lines
+
+
+def test_every_function_naming_teamreview_covers_partners():
+    """strong-weak T§2: every function that special-cases the `Team Review Agents` key also handles `Partner Agents`
+    (it names ``PARTNERS`` or ``OPTIONAL_KEYS``), except the team review accessors that have a partner counterpart."""
+    import ast
+    import kankan
+    counterparts = {"saved_teammates": "saved_partners", "teammates": "partners"}
+    package = Path(kankan.__file__).parent
+    missing = []
+    for path in sorted(package.glob("*.py")):
+        if path.name == "teamreview.py":
+            continue
+        tree = ast.parse(path.read_text())
+        names = {node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            used = {child.id for child in ast.walk(node) if isinstance(child, ast.Name)} \
+                | {child.attr for child in ast.walk(node) if isinstance(child, ast.Attribute)}
+            if "TEAMREVIEW" not in used or used & {"PARTNERS", "OPTIONAL_KEYS"}:
+                continue
+            if counterparts.get(node.name) in names:
+                continue
+            missing.append(f"{path.name}:{node.name}")
+    assert missing == []
 
 
 def test_deleted_card_keeps_its_value_and_is_recreated_with_it(project, fake_trello):

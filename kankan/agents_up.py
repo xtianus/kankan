@@ -33,6 +33,7 @@ PHASES = ("analysis", "impl", "review", "integration")
 PHASE_ALIASES = {"analysis": "analysis", "impl": "impl", "implementation": "impl", "review": "review",
                  "integration": "integration"}
 TEAMREVIEW = "teamreview"
+PARTNERS = "partners"  # strong-weak T§3
 DISPATCHER_START_SECONDS = 30.0  # the dispatcher's session must hold dispatcher.lock within this time
 CYCLE_SLACK_SECONDS = 90.0  # added to wait_poll_seconds for the dispatcher's next completed cycle
 START_SLACK_SECONDS = 30.0  # added to the adapter's start_timeout_seconds for an instance's agent (agents T§7.1)
@@ -52,10 +53,12 @@ LEGACY_MAX = 1  # the maximum of a saved entry without one, as the dispatcher re
 
 @dataclass
 class Wanted:
-    """What the arguments of ``up`` name: per phase the (type, max) entries, the teammates (None: not given), the
-    order in which the phases were named (explicit ones first, inherited ones after) and the shared list as given."""
+    """What the arguments of ``up`` name: per phase the (type, max) entries, the teammates and the partners (None:
+    not given), the order in which the phases were named (explicit ones first, inherited ones after) and the shared
+    list as given."""
     phases: Dict[str, List[Tuple[str, int]]] = field(default_factory=dict)
     teamreview: Optional[List[str]] = None
+    partners: Optional[List[str]] = None
     order: List[str] = field(default_factory=list)
     shared: List[Tuple[str, int]] = field(default_factory=list)
 
@@ -81,23 +84,25 @@ def _entries(value: str, word: str) -> List[Tuple[str, int]]:
 
 
 def parse_wanted(items: List[str]) -> Wanted:
-    """``<type>[:<max>][,…]`` (the shared list), ``<phase>=<type>[:<max>][,…]`` and ``teamreview=[<type>,…]``
-    (up-short-syntax technical §§1–2), syntax only: ``usage_error``. The phases and the teammates not named take the
-    shared list, phase overrides winning wherever they stand."""
+    """``<type>[:<max>][,…]`` (the shared list), ``<phase>=<type>[:<max>][,…]``, ``teamreview=[<type>,…]`` and
+    ``partners=[<type>,…]`` (up-short-syntax technical §§1–2, strong-weak T§3), syntax only: ``usage_error``. The
+    phases and the teammates not named take the shared list, phase overrides winning wherever they stand; the
+    partners never do."""
     wanted = Wanted()
     for item in items:
         key, equals, value = item.partition("=")
         if not equals:
             wanted.shared += _entries(item, item)
             continue
-        if key == TEAMREVIEW:
-            if wanted.teamreview is not None:
+        if key in (TEAMREVIEW, PARTNERS):
+            if getattr(wanted, key) is not None:
                 raise KankanError(Status.USAGE_ERROR, messages.UP_REPEATED.format(key=key))
             names = [name.strip() for name in value.split(",") if name.strip()]
             for name in names:
                 if ":" in name:
-                    raise KankanError(Status.USAGE_ERROR, messages.UP_TEAMREVIEW_MAX.format(word=name))
-            wanted.teamreview = names
+                    template = messages.UP_TEAMREVIEW_MAX if key == TEAMREVIEW else messages.UP_PARTNERS_MAX
+                    raise KankanError(Status.USAGE_ERROR, template.format(word=name))
+            setattr(wanted, key, names)
             continue
         phase = PHASE_ALIASES.get(key)
         if phase is None:
@@ -128,19 +133,22 @@ def _types(names: List[str], adapters: Mapping[str, Adapter], label: str) -> Lis
     return types
 
 
-def validate(wanted: Wanted, adapters: Mapping[str, Adapter]) -> Tuple[Dict[str, List[AgentType]], Optional[List[AgentType]]]:
-    """Every type valid; at most one type per harness in the shared list, a phase or the teammates
-    (``usage_error``). The shared list is checked even when every phase overrides it."""
+def validate(wanted: Wanted, adapters: Mapping[str, Adapter]
+             ) -> Tuple[Dict[str, List[AgentType]], Optional[List[AgentType]], Optional[List[AgentType]]]:
+    """Every type valid; at most one type per harness in the shared list, a phase, the teammates or the partners
+    (``usage_error``). The shared list is checked even when every phase overrides it. Returns the phases' types,
+    the teammates and the partners (None: not given)."""
     _types([name for name, _ in wanted.shared], adapters, messages.UP_SHARED_LIST)
     phases = {phase: _types([name for name, _ in entries], adapters, phase)
               for phase, entries in wanted.phases.items()}
     teamreview = None if wanted.teamreview is None else _types(wanted.teamreview, adapters, TEAMREVIEW)
-    return phases, teamreview
+    partners = None if wanted.partners is None else _types(wanted.partners, adapters, PARTNERS)
+    return phases, teamreview, partners
 
 
 def merged(saved: Mapping[str, Any], wanted: Wanted) -> Dict[str, Any]:
-    """The configuration to save: the named phases replace the saved ones; omitted ``teamreview`` keeps the saved
-    teammates. The first ``up`` must name the four phases (``usage_error``). ``order`` lists the phases in the order
+    """The configuration to save: the named phases replace the saved ones; omitted ``teamreview`` or ``partners``
+    keeps the saved teammates or partners. The first ``up`` must name the four phases (``usage_error``). ``order`` lists the phases in the order
     they were last named, the others after them in their saved order."""
     found = saved.get("phases")
     old_phases: Dict[str, Any] = found if isinstance(found, dict) else {}
@@ -156,8 +164,9 @@ def merged(saved: Mapping[str, Any], wanted: Wanted) -> Dict[str, Any]:
         if isinstance(saved.get("order"), list) else []
     order = list(dict.fromkeys(wanted.order + saved_order + [phase for phase in PHASES if phase in phases]))
     teamreview = wanted.teamreview if wanted.teamreview is not None else boardsettings.saved_teammates(saved)
+    partners = wanted.partners if wanted.partners is not None else boardsettings.saved_partners(saved)
     return {"phases": {phase: phases[phase] for phase in PHASES if phase in phases}, "teamreview": list(teamreview),
-            "order": order}
+            "partners": list(partners), "order": order}
 
 
 def up_command(agents: Mapping[str, Any]) -> str:
@@ -176,6 +185,9 @@ def up_command(agents: Mapping[str, Any]) -> str:
     teamreview = boardsettings.saved_teammates(agents)
     if teamreview:
         words.append(f"{TEAMREVIEW}={','.join(teamreview)}")
+    partners = boardsettings.saved_partners(agents)
+    if partners:
+        words.append(f"{PARTNERS}={','.join(partners)}")
     return "kankan up " + " ".join(words) if words else ""
 
 
@@ -186,6 +198,7 @@ def harnesses_of(agents: Mapping[str, Any]) -> List[str]:
     for phase in PHASES:
         found += [harness for harness, _ in boardsettings.configured(agents, phase)]
     found += [name.split("-", 1)[0] for name in boardsettings.saved_teammates(agents)]
+    found += [name.split("-", 1)[0] for name in boardsettings.saved_partners(agents)]
     return list(dict.fromkeys(found))
 
 
@@ -392,7 +405,7 @@ def up(project: Project, items: List[str], *, tmux: Optional[Tmux] = None, say: 
     tmux = tmux or Tmux()
     wanted = parse_wanted(items)
     adapters = boardsettings.adapters_for(project)
-    _, teamreview = validate(wanted, adapters)
+    _, teamreview, partners = validate(wanted, adapters)
     with project_lock(project.paths):
         cfg = project.reload_config()
         saved = cfg.agents if isinstance(cfg.agents, dict) else {}
@@ -413,8 +426,8 @@ def up(project: Project, items: List[str], *, tmux: Optional[Tmux] = None, say: 
             save_config(project.paths, cfg)
         project.cfg.agents = agents
         say(messages.UP_PROGRESS_BOARD)
-        reports = settings_setup.apply_seeds(project, agents, teamreview, named=list(wanted.phases), say=say,
-                                             progress=say)
+        reports = settings_setup.apply_seeds(project, agents, teamreview, partners=partners,
+                                             named=list(wanted.phases), say=say, progress=say)
     alerts.reset(project)
     given_up = clear_stale(project, tmux)
     before = dispatcherstate.load(project.paths).cycle

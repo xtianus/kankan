@@ -24,7 +24,7 @@ SCREEN = "SCREEN"  # replaced by the path of a saved screen file
 PARSED = ("init", "migrate", "up", "autostart", "stop", "start", "status", "doctor", "destroy", "adapter",
           "statusline", "skill", "dispatcher", "supervisor", "launcher",
           "task", "note", "ask", "fail", "block", "yield", "question", "done", "changes", "answer", "handoff",
-          "make-task", "teamreview", "resolve", "sync", "verify", "integrate", "tests-failed", "merge-request", "instance",
+          "make-task", "teamreview", "partner", "resolve", "sync", "verify", "integrate", "tests-failed", "merge-request", "instance",
           "release", "claims", "purge-remote", "reconcile", "card")
 
 # operations technical §1 and §3: what runs on a board of another version (the invocation is the evidence)
@@ -46,6 +46,7 @@ EXEMPT = [
 # every other command is refused, `adapter check` of an instance among them
 REFUSED = [
     ["up"], ["up", "analysis=claude-opus55-high:2", "teamreview=codex-gpt61sol-high"],
+    ["up", "partners=claude-sonnet46-low"],
     ["autostart", "enable"], ["autostart", "disable"],
     ["start"],
     ["adapter", "check", "impl-claude-1"],
@@ -54,6 +55,8 @@ REFUSED = [
     ["question"], ["done"], ["done", "--spec", "aispecs/a_spec_functional.md"], ["changes", "--file", "/tmp/r.md"],
     ["answer", "--turn", "0123", "the answer"], ["handoff", "--turn", "0123", "--file", "/tmp/s.md"],
     ["make-task", "--turn", "0123"], ["teamreview", "--file", "/tmp/prompt.md"],
+    ["partner", "list"], ["partner", "start", "--type", "codex-gpt61sol-low", "--brief", "/tmp/b.md"], ["partner", "wait"],
+    ["partner", "stop", "--all"],
     ["resolve", "Ab12Cd34"], ["resolve", "Ab12Cd34", "--done"], ["sync"], ["verify", "--tested", "abc"],
     ["integrate", "--tested", "abc"], ["tests-failed", "--file", "x.md"], ["merge-request", "my-work"],
     # the administration commands (operations technical §5.2)
@@ -187,7 +190,7 @@ def test_an_uninitialized_clone_refuses(git_repo, recorder, monkeypatch, capsys)
 # ---------------------------------------------------------------------- the gate lets a version 2 board through
 
 @pytest.mark.parametrize("argv", [["up"], ["up", "analysis=claude-opus55-high:2", "teamreview=codex-gpt61sol-high"],
-                                  ["autostart", "enable"], ["autostart", "disable"], ["start"]])
+                                  ["up", "partners=claude-sonnet46-low"], ["autostart", "enable"], ["autostart", "disable"], ["start"]])
 def test_a_version_2_board_reaches_the_handler(v2_project, recorder, capsys, argv):
     """The positive control: a gate that refuses everything must not pass the other tests."""
     code, _, err = run(capsys, argv)

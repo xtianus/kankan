@@ -22,6 +22,7 @@ FILES_SHOWN = 20
 
 
 UNREADABLE = "(Git cannot read the worktree)"
+HANDOVER = "(a reassignment handover is pending)"
 
 
 def disposable_question(project: Project, name: str) -> bool:
@@ -38,6 +39,9 @@ def dirty(project: Project, name: str) -> list[str]:
     worktree = project.paths.worktree_root / name
     if not worktree.exists() and not worktree.is_symlink():
         return []
+    from kankan import limit_reassign
+    if limit_reassign.instance_pending(project, name):  # limit-reassign T§4: its owner completes it first
+        return [HANDOVER]
     try:
         if not worktrees.registered_linked(project.paths.repo, worktree):
             return [UNREADABLE]
@@ -49,7 +53,7 @@ def dirty(project: Project, name: str) -> list[str]:
 
 
 def files_text(files: list[str]) -> str:
-    shown = ", ".join(name if name == UNREADABLE else f"`{name}`" for name in files[:FILES_SHOWN])
+    shown = ", ".join(name if name in (UNREADABLE, HANDOVER) else f"`{name}`" for name in files[:FILES_SHOWN])
     return shown + (f" and {len(files) - FILES_SHOWN} more" if len(files) > FILES_SHOWN else "")
 
 

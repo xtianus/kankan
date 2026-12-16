@@ -77,6 +77,9 @@ class InstanceState:
     delivery: DeliveryState | None = None
     task_activity: TaskActivity | None = None
     turn_ended_at: Optional[float] = None  # wall time of the agent's last turn end (agents T§5.7)
+    # strong-weak T§7: wall time the last `kankan partner` command of the instance returned, which a request of the
+    # lead's harness follows; it advances the estimated cache expiry during a long turn
+    partner_command_at: Optional[float] = None
     status_last: StatusLast | None = None
     status_silent: bool = False
     status_period: StatusPeriod | None = None
@@ -97,6 +100,9 @@ class InstanceState:
     start_failures: dict[str, Any] | None = None
     # the assignment whose holding already got the background-work reminder (background-work T§3): one per holding
     background_reminder: Optional[str] = None
+    # limit-reassign T§1, T§4: the usage-limit episode of the harness process (id, pid, start, card, assignment,
+    # after_resume) and, after a reassignment, the retirement of the old conversation and worktree (``retire``)
+    limit_episode: dict[str, Any] | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "InstanceState":

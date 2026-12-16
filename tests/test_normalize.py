@@ -55,7 +55,8 @@ def items(fake, card_id, checklist):
 def test_normalization_steps_and_stays(project, fake):
     """HOLD, the Workflow items (defaults ticked, `only use` unticked), members, prefix and one comment per stay; the
     prefix removed by hand normalizes again without a second comment; a later stay comments again."""
-    write_settings(project.paths.repo, {"workflow.skip-review-phase": True})
+    write_settings(project.paths.repo, {"workflow.skip-review-phase": True,
+                                        "workflow.skip-strong-weak-collaboration-in-implementation": True})
     norm = project.cfg.lists["normalization"]
     raw = fake.add_card(norm, "Task", desc="")  # no description needed in Normalization
     member = fake.add_member("alice")
@@ -68,6 +69,7 @@ def test_normalization_steps_and_stays(project, fake):
     workflow = items(fake, raw["id"], checklists.WORKFLOW)
     assert set(checklists.WORKFLOW_ITEMS) <= set(workflow)
     assert workflow["skip review phase"] and not workflow["skip analysis phase"]
+    assert workflow["skip strong-weak collaboration in implementation"]  # strong-weak F§3: its workflow default
     assert f"only use {CLAUDE} for analysis" in workflow and not workflow["only use codex for review"]
     assert member["id"] in card["idMembers"]
     assert len([c for c in fake.card_comments(raw["id"]) if "this card is normalized" in c]) == 1

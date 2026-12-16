@@ -107,6 +107,9 @@ COMMANDS = {
     "kankan-integration": ["kankan sync", "kankan verify --tested", "kankan integrate --tested", "kankan tests-failed --file",
                            "kankan block", "kankan done", "main_moved"],
     "kankan-teamreview": ["kankan teamreview --file", "kankan note", "Team review outcome:", "kankan ask", "timeout"],
+    "kankan-partners": ["kankan partner list", "kankan partner start --type", "--brief", "kankan partner wait",
+                        "kankan partner stop --all", "Partner outcome:", "no partner available",
+                        "no subtask delegated", "taken over:", "git diff", "usage_limit", "attention"],
 }
 
 

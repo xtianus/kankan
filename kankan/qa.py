@@ -334,12 +334,18 @@ def effective_covered(turn: Optional[dict[str, Any]]) -> Optional[dict[str, Any]
     return None
 
 
-def first_turn(project: Project, card: Card, comments: List[Comment]) -> Tuple[Inputs, Inputs]:
-    """``(inputs, context)`` of a new conversation's first turn. When an earlier conversation answered the card (a
-    comment by kankan's account carrying an answer or handoff marker), the inputs are the candidates dated after the
-    latest such comment by Trello's dates (an unreadable date counts as after) and the others are context: the newest
-    such comment (it covers the older ones) and every such attachment; otherwise every candidate is an input."""
+def first_turn(project: Project, card: Card, comments: List[Comment], covered: Optional[dict[str, Any]] = None
+               ) -> Tuple[Inputs, Inputs]:
+    """``(inputs, context)`` of a new conversation's first turn. With ``covered`` (the coverage of the conversation a
+    reassignment discarded, limit-reassign T§5) the inputs are the candidates it does not cover and the others are
+    context. Otherwise, when an earlier conversation answered the card (a comment by kankan's account carrying an
+    answer or handoff marker), the inputs are the candidates dated after the latest such comment by Trello's dates
+    (an unreadable date counts as after) and the others are context: the newest such comment (it covers the older
+    ones) and every such attachment; otherwise every candidate is an input."""
     cands = candidates(project, card, comments)
+    if covered is not None:
+        inputs = uncovered(cands, covered)
+        return inputs, _context_of(cands, inputs)
     me = notify.kankan_member_id(project)
     answers = [c for c in comments if c.member_id == me and QA_MARKER.search(c.text)]
     latest = max(answers, key=lambda c: (_when(c.date) or _FLOOR, c.id)) if answers else None
@@ -360,10 +366,15 @@ def first_turn(project: Project, card: Card, comments: List[Comment]) -> Tuple[I
     new_comments = [c for c in cands.comments if comment_new(c)]
     inputs = Inputs(new_comments, [a for a in cands.attachments if attachment_new(a)],
                     {c: cands.dates[c] for c in new_comments if c in cands.dates})
+    return inputs, _context_of(cands, inputs)
+
+
+def _context_of(cands: Inputs, inputs: Inputs) -> Inputs:
+    """The context of a first turn: the newest candidate comment that is no input (it covers the older ones) and the
+    candidate attachments that are no input."""
     newest_old = newest([c for c in cands.comments if c not in inputs.comments], cands.dates)
-    context = Inputs([newest_old] if newest_old else [], [a for a in cands.attachments if a not in inputs.attachments],
-                     {newest_old: cands.dates[newest_old]} if newest_old in cands.dates else {})
-    return inputs, context
+    return Inputs([newest_old] if newest_old else [], [a for a in cands.attachments if a not in inputs.attachments],
+                  {newest_old: cands.dates[newest_old]} if newest_old in cands.dates else {})
 
 
 def pending_inputs(project: Project, card_id: str, conversation: str, fresh: Optional[Freshness] = None) -> Inputs:
@@ -473,12 +484,44 @@ def start_turn(project: Project, lease: Lease, task: dict[str, Any], inputs: Inp
 
 def first(project: Project, lease: Lease, task: dict[str, Any]) -> str:
     """The first turn of a question card just activated (workflow T§11.3): its inputs and context from the thread
-    (``first_turn``)."""
+    (``first_turn``), against the coverage a reassignment kept on the card's record, which the turn then clears."""
     card, comments = project.board.card_thread(task["card"], LIVE)  # one read for both (board-reads T§3)
     if card is None:
         raise ended(task)
-    inputs, context = first_turn(project, card, comments)
-    return start_turn(project, lease, task, inputs, context)
+    record = record_of(project, task["card"])
+    marker = record.qa_reassigned if record is not None and isinstance(record.qa_reassigned, dict) else None
+    covered = (marker or {}).get("covered")  # limit-reassign T§5: what the discarded conversation had covered
+    inputs, context = first_turn(project, card, comments, covered if isinstance(covered, dict) else None)
+    token = start_turn(project, lease, task, inputs, context)
+    if marker is not None:
+        _clear_reassigned(project, lease, task["card"])
+    return token
+
+
+def _clear_reassigned(project: Project, lease: Lease, card_id: str) -> None:
+    """The first turn took over: the reassigned-question marker leaves this holder's record (compare-and-swap)."""
+    from kankan.config import project_lock
+    with project_lock(project.paths):
+        value = project.refs.read(card_ref(card_id))
+        try:
+            record = Record.from_blob(value.meta) if value is not None else None
+        except KankanError:
+            return
+        if value is None or record is None or record.qa_reassigned is None or record.holder != lease.instance \
+                or record.session != lease.session:
+            return
+        if not project.refs.update(card_ref(card_id), project.refs.write_blob(
+                record.evolve(qa_reassigned=None).to_dict()), value.oid):
+            project.log("qa_reassigned_clear_failed", card=card_id)
+
+
+def reassigned_input(project: Project, card: Card, comments: List[Comment], marker: dict[str, Any]) -> bool:
+    """A reassigned question whose old conversation answered (limit-reassign T§5) has an input: a candidate comment
+    or attachment that the discarded conversation's coverage does not cover (without a recorded coverage: none)."""
+    covered = marker.get("covered")
+    if not isinstance(covered, dict):
+        return False
+    return bool(uncovered(candidates(project, card, comments), covered))
 
 
 def answered(project: Project, conversation: str) -> bool:

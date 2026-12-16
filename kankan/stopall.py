@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
-from kankan import build, clock, procutil
+from kankan import build, clock, partners, procutil
 from kankan.config import Paths, atomic_write_json, file_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import RefStore, seat_ref
@@ -40,10 +40,11 @@ class Inventory:
     dispatcher: bool  # a dispatcher holds dispatcher.lock
     unit: bool  # the autostart unit is installed
     alive: List[str] = field(default_factory=list)
+    partners: List[str] = field(default_factory=list)  # strong-weak T§6.4: instances with an active partner attempt
 
     def nothing_to_stop(self) -> bool:
         return not self.alive and not self.sessions and not self.unit and not self.dispatcher \
-            and "unavailable" not in self.liveness.values()
+            and "unavailable" not in self.liveness.values() and not self.partners
 
 
 def _sessions(tmux: Tmux, repo: Path) -> List[str]:
@@ -60,7 +61,8 @@ def inventory(project: Project, tmux: Tmux) -> Inventory:
     return Inventory(liveness=liveness, sessions=[name for name in _sessions(tmux, project.paths.repo)
                                                   if resolve not in name],
                      dispatcher=login.dispatcher_alive(project.paths), unit=agents_up.unit_path(project.paths).exists(),
-                     alive=[name for name, state in liveness.items() if state == "alive"])
+                     alive=[name for name, state in liveness.items() if state == "alive"],
+                     partners=partners.active_instances(project.paths))
 
 
 def _other_code_error(others: List[Dict[str, Any]], key: str) -> KankanError:
@@ -268,8 +270,12 @@ def stop_all(project: Project, *, graceful: bool = False, confirm: Confirm, say:
                 tmux.kill_session(name)
                 report["sessions_closed"].append(name)
         exclude = _exclude()
-        for name in names:
-            if inv.liveness[name] == "free":
+        for name in sorted(set(names) | set(inv.partners)):
+            # strong-weak T§6.4: every instance's partners end, also a free instance's (its launcher died without
+            # ending them), one that becomes free meanwhile, whose recovery is then skipped, and those of an instance
+            # that no longer exists (orphan attempts, which `reconcile --fix` deletes)
+            partners.end_attempts(project.paths, name)
+            if inv.liveness.get(name, "free") == "free":
                 continue
             _settle_instance(project, name)
             survivors = instances.recover_dead(project, name, kill_alive=True) \
@@ -291,6 +297,9 @@ def stop_all(project: Project, *, graceful: bool = False, confirm: Confirm, say:
         for name in final.alive:
             report["remaining"].append({"what": messages.STOP_INSTANCE_RUNNING.format(instance=name),
                                         "remedy": f"kankan instance recover {name} --kill"})
+    if final.partners and not report["interrupted"]:
+        report["remaining"].append({"what": messages.STOP_PARTNERS_LEFT.format(instances=", ".join(final.partners)),
+                                    "remedy": messages.STOP_REMEDY_RERUN})
     for name, state in final.liveness.items():
         if state == "unavailable" and not any(name in entry["what"] for entry in report["remaining"]):
             report["remaining"].append({"what": messages.STOP_INSTANCE_LEFT.format(instance=name, pids="?"),

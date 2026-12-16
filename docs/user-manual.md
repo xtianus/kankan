@@ -157,17 +157,19 @@ kankan up analysis=claude-opus55-high:2 impl=claude-opus55-medium:3,codex-gpt61s
     review=codex-gpt61sol-high:2 integration=claude-sonnet46-medium teamreview=codex-gpt61sol-high,claude-opus55-max
 ```
 
-Later, a shared list replaces all four phases and the teammates (apart from what you override), while named phases alone replace only those phases and keep the saved teammates. An empty `teamreview=` clears every teammate. `kankan up` without arguments, `kankan start` and autostart reuse the saved configuration with its maxima. A type you supply without a maximum gets 5; every maximum already saved is reused as it is, and an entry saved by an older kankan without a maximum keeps 1. A `Normalization` list has no agents, so `normalization=` is refused.
+Later, a shared list replaces all four phases and the teammates (apart from what you override), while named phases alone replace only those phases and keep the saved teammates. An empty `teamreview=` clears every teammate. `partners=<type>[,<type>]` chooses the cheaper partner agents implementers may delegate to, at most one per harness and without a maximum; the shared list never seeds them, and an empty `partners=` clears them. `kankan up` without arguments, `kankan start` and autostart reuse the saved configuration with its maxima. A type you supply without a maximum gets 5; every maximum already saved is reused as it is, and an entry saved by an older kankan without a maximum keeps 1. A `Normalization` list has no agents, so `normalization=` is refused.
 
 Use combinations offered by your installed harness adapters. The dispatcher watches the board and starts instances as needed. It keeps at most one working instance per type in each phase, plus instances waiting for you within the configured maximum. Other eligible cards can proceed while a card waits for a busy type. Idle instances spend no tokens: kankan keeps at most one per type in each phase and stops the others, and `idle_exit_minutes` stops them after a set time. Lowering a maximum or removing a harness from a phase stops its idle instances at once; instances holding cards finish them first.
 
 `kankan up` prints its progress on stderr, including a line every 15 seconds while it waits for the dispatcher or agents.
 
-### 4.2 Model, effort and team review
+### 4.2 Model, effort, team review and partners
 
 In the `kankan` list, the four phase setting cards have one checklist per serving harness. Tick exactly one type in each checklist. kankan judges the card once you have left it untouched for about 10 seconds and comments `kankan: applied: <old> → <new>, from the next task`. The new value applies to the next card. Instances holding cards finish with the type they started with. An invalid selection gets `Error` and a comment. If the harness rejects a combination, that type pauses until the selection is fixed. `kankan status` shows the effective type and model-check state.
 
 `Team Review Agents` allows zero or one tick per harness. Analysts and implementers ask the selected teammates of other harnesses for independent feedback before handing over their work. Their card comment reports the outcome for each teammate. Use the phase's `skip teamreview` option on a card to skip that consultation. The later `Review` phase has its own option.
+
+`Partner Agents` also allows zero or one tick per harness, and works like `Team Review Agents`. An implementer may hand subtasks of its card to the ticked partners, of its own harness or another, and stays responsible for the card: partners work in its worktree, never commit and run no kankan command. A partner of the implementer's own harness starts from a copy of its conversation; one of another harness gets a written brief and the card's context. Before `done`, the implementer comments `Partner outcome:` with the attempts per partner type, the failures, the subtasks it took over and the partners left out. A partner's usage limit fails only that attempt. `partner_timeout_minutes` and `partner_max_parallel` bound the attempts. Tick `skip strong-weak collaboration in implementation` in a card's `Workflow` checklist to keep its implementer working alone.
 
 ### 4.3 Pausing and resuming
 
@@ -228,6 +230,8 @@ When a harness shows a screen kankan does not recognize, such as a new terms not
 
 When a usage limit stops an agent, its instance stalls, its card gets a `Resume YYYY-MM-DD hh:mm` label with the time the limit ends, and no new instance of that harness starts. kankan does not resume the agent: type `resume` in its tmux session once the limit has ended, or use an external tool such as `airesumer.sh`, which watches the `kk-…` sessions. The label goes away when the agent works again. If a stop has been waiting on the limit for 30 minutes, kankan comments on the card with the `kankan instance recover <instance> --kill` command that stops the instance now without losing work.
 
+To avoid waiting for the limit, tick `Reassign to another agent`, which kankan adds to the card's `User Commands` checklist together with the `Resume` label. kankan saves the agent's uncommitted work in a commit named `WIP: reassign <card>` on the card branch (an unfinished merge is discarded instead, and a question's checkout is simply reset), frees the card at its place in the list and comments on what it did; in Implementation it also removes the implementer label. Another agent then takes the card in a fresh conversation and continues from the branch, the workflow step and the comments. In Review and Integration a second commit restores the branch contents from before the WIP, so the change under review is not altered. If no agent type other than the stalled one may take the card (the phase has a single type, or the card's `only use` items allow no other), kankan unticks the item and comments why: change the agents or the items and tick again. The item disappears when the agent works again; a tick read after that, or after you moved the card or set `HOLD`, does nothing. The stalled instance stays stalled without a card; when its limit ends, kankan closes its old conversation and it becomes idle.
+
 ## 6. Merging agent work
 
 kankan writes the default integration branch, `kankan-agents` by default, and its own per-card integration branches. To bring work into your branch, stay on your branch and run `git merge kankan-agents`. From another clone you can fetch and merge the published branch when `push_main` is enabled. Keep the integration branches available for kankan to update by leaving them unchecked out.
@@ -275,6 +279,7 @@ After saving the agent configuration with `kankan up`, run `kankan autostart ena
 | `kankan-review` | Reviewing the changes and writing review reports. |
 | `kankan-integration` | Synchronizing, verifying and merging the exact tested tip. |
 | `kankan-teamreview` | Consulting teammates and reporting how findings were handled. |
+| `kankan-partners` | Delegating subtasks to partner agents and reporting the outcome. |
 
 `kankan init` and `kankan doctor` create `kankan.tune` and its skill directories with readmes. To replace a skill, copy the output of `kankan skill show kankan-review` into `kankan.tune/skills-override/kankan-review/SKILL.md` and edit it. Use `kankan.tune/skills-extend/<skill>/SKILL.md` for additions to the shipped text or to your override. The effective text is the replacement or default followed by the extension. Companion files in the same skill directory can hold references or scripts.
 
@@ -305,7 +310,7 @@ Use `poll_seconds` for new board activity, `wait_poll_seconds` for replies to a 
 | `kankan --version` | Print the installed version. |
 | `kankan init [<board-url>] [--credentials <file>] [--takeover] [--reauth]` | Bind or configure a project. |
 | `kankan migrate` | Convert a stopped version-1 board. |
-| `kankan up [<type>[:<max>][,...] ...] [<phase>=<type>[:<max>][,...] ...] [teamreview=[<type>,...]]` | Save the phase configuration (a shared list for all phases, phase overrides, teammates) and start the dispatcher. |
+| `kankan up [<type>[:<max>][,...] ...] [<phase>=<type>[:<max>][,...] ...] [teamreview=[<type>,...]] [partners=[<type>,...]]` | Save the phase configuration (a shared list for all phases, phase overrides, teammates, partners) and start the dispatcher. |
 | `kankan stop [--graceful] [--yes]` and `kankan start` | Stop or resume the project. |
 | `kankan autostart enable\|disable` | Manage startup at boot. |
 | `kankan instance recover <instance> [--kill]` | Recover a stuck instance. |
@@ -319,6 +324,8 @@ Use `poll_seconds` for new board activity, `wait_poll_seconds` for replies to a 
 | `kankan release <card> --force` | Release a stuck card after stopping its holder. |
 | `kankan purge-remote [--remote <name>]` | Delete kankan's internal refs accidentally pushed to a remote. |
 | `kankan destroy [--confirm <phrase> ...]` | Remove the project's kankan state and board cards. |
+
+Agents run their own commands, which you never need: among them, `kankan partner list|start|wait|stop` is how implementers delegate to partners.
 
 Most commands also accept `--json` to print their result as JSON for scripts.
 
@@ -338,6 +345,7 @@ Set values as `key=value` in `kankan.tune/config.properties` or `kankan.tune/con
 | Workflow | `workflow.skip-full-test-suite-and-kankan-verify` | yes, no | `no` | `config.properties` | Tick `skip full test suite and kankan verify` on new cards. |
 | Workflow | `workflow.skip-teamreview-in-analysis` | yes, no | `no` | `config.properties` | Tick `skip teamreview in analysis` on new cards. |
 | Workflow | `workflow.skip-teamreview-in-implementation` | yes, no | `no` | `config.properties` | Tick `skip teamreview in implementation` on new cards. |
+| Workflow | `workflow.skip-strong-weak-collaboration-in-implementation` | yes, no | `no` | `config.properties` | Tick `skip strong-weak collaboration in implementation` on new cards. |
 | Workflow | `workflow.automatically-approve-functional-specifications` | yes, no | `no` | `config.properties` | Tick `automatically approve functional specifications` on new cards. |
 | Workflow | `workflow.automatically-approve-technical-specification` | yes, no | `no` | `config.properties` | Tick `automatically approve technical specification` on new cards. |
 | Workflow | `workflow.automatically-approve-implementation-plan-in-analysis` | yes, no | `no` | `config.properties` | Tick `automatically approve implementation plan in analysis` on new cards. |
@@ -365,6 +373,8 @@ Set values as `key=value` in `kankan.tune/config.properties` or `kankan.tune/con
 | Agents | `write_quiet_seconds` | seconds, >= 0 | `20` | `config.local.properties` | Seconds of typing pause in an attached pane before kankan writes to it. |
 | Agents | `tail_lines` | count, >= 5 | `30` | `config.local.properties` | Number of non-blank screen lines read to tell an agent's state. |
 | Agents | `teamreview_timeout_minutes` | minutes, >= 1 | `15` | `config.properties` | Minutes a team review round may take before it is stopped. |
+| Agents | `partner_timeout_minutes` | minutes, >= 1 | `20` | `config.properties` | Minutes a partner's attempt may take before it is stopped and counts as failed. |
+| Agents | `partner_max_parallel` | count, >= 1 | `4` | `config.properties` | Partner attempts an implementer may run at once in one task. |
 | Login | `login_poll_minutes` | minutes, >= 1 | `2` | `config.local.properties` | Minutes between the checks of the harnesses' logins. |
 | Login | `login_attempt_minutes` | minutes, >= 1 | `15` | `config.local.properties` | Minutes a sign-in attempt started from the Login card waits for the user. |
 | Login | `login_probe_seconds` | seconds, >= 1 | `20` | `config.local.properties` | Seconds a probe of a harness that was logged out may take to show it works again. |

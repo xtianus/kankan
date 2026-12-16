@@ -806,7 +806,9 @@ def test_state_has_the_fields_of_agents_technical_4_6(project):
     # `attachment_cursor` (workflow T§20.3) is described with `comment_cursor` in the table's reused row;
     # `start_failures` is specified by assignment fallback T§2, which changes the table once consolidated
     assert fields == STATE_FIELDS | {"convergence_failures", "attachment_cursor", "start_failures",
-                                     "background_reminder"}  # background-work T§3, until consolidated
+                                     "background_reminder",  # background-work T§3, until consolidated
+                                     "limit_episode",  # limit-reassign T§1, until consolidated
+                                     "partner_command_at"}  # strong-weak T§7, until consolidated
     state = load_state(project.paths, NAME)  # no file: every field has its empty value
     assert state.task is None and state.launcher_state is None and state.state is None
     assert state.stop_requested is False and state.notes == {} and state.main_moved_count == 0

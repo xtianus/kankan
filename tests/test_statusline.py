@@ -51,6 +51,16 @@ def test_statusline_chains_user_status_line_by_precedence(kproject, monkeypatch,
     assert statusline.run(json.dumps(INPUT), str(worktree)) == f"{worktree}\n"  # not a command: the next file
 
 
+def test_statusline_of_a_partner_records_nothing(kproject, monkeypatch):
+    """strong-weak T§7: a partner of Claude Code, which inherits its lead's environment and worktree (and so its
+    ``kankan-agent.json``), never overwrites the lead's cache reading."""
+    _instance_env(monkeypatch)
+    write_proc(kproject, "analysis-claude-1", agent=os.getpid())
+    monkeypatch.setenv("KANKAN_PARTNER", "analysis-claude-1/t/1")
+    assert statusline.run(json.dumps(INPUT), str(kproject.paths.repo)) == ""
+    assert not (kproject.paths.kankan_dir / "instances" / "analysis-claude-1.cache.json").exists()
+
+
 def test_statusline_no_seat_does_nothing(kproject, monkeypatch):
     for var in ("KANKAN_INSTANCE", "KANKAN_SESSION"):
         monkeypatch.delenv(var, raising=False)

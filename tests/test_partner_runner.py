@@ -1,0 +1,230 @@
+"""The partner runner and the ending of attempts (strong-weak T§6.3–§6.4): final statuses and failures, the attempt's
+own Unix session and its grandchildren, a refused fork, both ways of producing the report, the partner's environment,
+and ``end_attempts`` after its runner died."""
+import json
+import os
+import subprocess
+import time
+
+import pytest
+
+from kankan import partners, procutil
+from kankan.errors import KankanError, Status
+from tests.helpers import bind_project
+from tests.partner_helpers import (CLAUDE_PARTNER, CODEX_PARTNER, SESSION, brief, implementer, record, set_up,
+                                   wait_final)
+
+
+@pytest.fixture
+def project(git_repo, fake_trello, monkeypatch):
+    return bind_project(git_repo, fake_trello, monkeypatch, normalization=False)
+
+
+@pytest.fixture
+def agents(project, fake_trello, monkeypatch):
+    found = set_up(project, fake_trello, monkeypatch)
+    yield found
+    found.release_all()
+
+
+def gone(pid_file, timeout=10.0):
+    pid = int(open(pid_file).read())
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if not procutil.alive(pid, None):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_an_exit_code_is_a_failure_and_grandchildren_end_with_the_partner(project, fake_trello, agents, tmp_path):
+    _, lead = implementer(project, fake_trello, agents)
+    pid_file = tmp_path / "grandchild.pid"
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief",
+            brief(tmp_path, f"grandchild {pid_file}", "say could not do it", "exit 3"))
+    final = wait_final(project, lead)
+    assert (final["status"], final["failure"], final["exit_code"]) == ("failed", "exit", 3)
+    assert gone(pid_file)  # drained before the final status
+    runner = final["runner"]
+    assert runner["sid"] == runner["pid"] and runner["sid"] != os.getsid(0)  # a session of its own
+
+
+def test_a_timeout_stops_the_partner_and_its_grandchildren(project, fake_trello, agents, tmp_path):
+    """F§10 test 7: an attempt past its deadline is stopped and counts as failed (`timeout`)."""
+    _, lead = implementer(project, fake_trello, agents)
+    pid_file = tmp_path / "grandchild.pid"
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief",
+            brief(tmp_path, f"grandchild {pid_file}", "write half_done.py x", "sleep 60"))
+    folder = partners.task_dir(project.paths, lead.instance, lead.state().task["id"]) / "1"
+    deadline = time.monotonic() + 10
+    while not pid_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    partners.change_attempt(folder, lambda r: r.update(deadline=time.time()) is None)  # due now
+    final = wait_final(project, lead)
+    assert final["status"] == "timeout" and gone(pid_file)
+    assert (lead.worktree / "half_done.py").exists()  # the lead decides what to keep
+
+
+def test_tool_calls_in_sessions_of_their_own_end_with_a_stop(project, fake_trello, agents, tmp_path):
+    """T§6.4: the harnesses run tool calls in Unix sessions of their own; they carry the attempt's `KANKAN_PARTNER`,
+    which reaches them where the runner's session does not, before the attempt is recorded `stopped`."""
+    _, lead = implementer(project, fake_trello, agents)
+    pid_file = tmp_path / "tool.pid"
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, f"tool {pid_file}", "sleep 60"))
+    deadline = time.monotonic() + 10
+    while not pid_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    tool = int(pid_file.read_text())
+    assert procutil.session_id(tool) != record(project, lead)["runner"]["sid"]
+    assert tool in partners.members(record(project, lead))
+    stopped = lead.ok("partner", "stop", "--all")["attempts"]
+    assert stopped[0]["status"] == "stopped" and gone(pid_file)
+
+
+def test_a_tool_left_after_the_partner_exits_ends_before_the_final_status(project, fake_trello, agents, tmp_path):
+    _, lead = implementer(project, fake_trello, agents)
+    pid_file = tmp_path / "tool.pid"
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, f"tool {pid_file}", "say done"))
+    assert wait_final(project, lead)["status"] == "done" and gone(pid_file, 0.5)
+
+
+def test_a_timeout_ends_a_tool_in_a_session_of_its_own(project, fake_trello, agents, tmp_path):
+    _, lead = implementer(project, fake_trello, agents)
+    pid_file = tmp_path / "tool.pid"
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, f"tool {pid_file}", "sleep 60"))
+    folder = partners.task_dir(project.paths, lead.instance, lead.state().task["id"]) / "1"
+    deadline = time.monotonic() + 10
+    while not pid_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    partners.change_attempt(folder, lambda r: r.update(deadline=time.time()) is None)
+    assert wait_final(project, lead)["status"] == "timeout" and gone(pid_file, 0.5)
+
+
+def test_end_attempts_reaches_a_tool_after_its_runner_was_killed(project, fake_trello, agents, tmp_path):
+    """A tool in a session of its own, left by a runner killed outright, keeps the attempt alive until it ends."""
+    _, lead = implementer(project, fake_trello, agents)
+    pid_file = tmp_path / "tool.pid"
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief",
+            brief(tmp_path, f"tool {pid_file}", "kill-runner", "exit 0"))
+    runner = record(project, lead)["runner"]
+    deadline = time.monotonic() + 10
+    while procutil.alive(runner["pid"], runner["start"]) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    task_id = lead.state().task["id"]
+    deadline = time.monotonic() + 10
+    while partners.session_members(record(project, lead)) and time.monotonic() < deadline:
+        time.sleep(0.05)  # the partner exits: only the tool, outside the session, is left
+    assert partners.active(project.paths, lead.instance, task_id) == [1]
+    assert partners.end_attempts(project.paths, lead.instance, task_id) == {1: "stopped"}
+    assert gone(pid_file, 0.5)
+
+
+def test_a_refused_fork_falls_back_to_brief_mode(project, fake_trello, agents, tmp_path, monkeypatch):
+    _, lead = implementer(project, fake_trello, agents)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    assert lead.ok("partner", "start", "--type", CLAUDE_PARTNER, "--brief",
+                   brief(tmp_path, "refuse-fork", "say briefed"))["mode"] == "fork"
+    final = wait_final(project, lead)
+    assert (final["status"], final["mode"], final["mode_reason"]) == ("done", "brief", "fork refused")
+    folder = partners.task_dir(project.paths, lead.instance, lead.state().task["id"]) / "1"
+    assert "context.md" in (folder / "prompt.md").read_text()
+    assert open(final["report"]).read() == "briefed\n"
+
+
+def test_a_fork_stopped_at_once_by_a_usage_limit_does_not_fall_back(project, fake_trello, agents, tmp_path,
+                                                                    monkeypatch):
+    _, lead = implementer(project, fake_trello, agents)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    lead.ok("partner", "start", "--type", CLAUDE_PARTNER, "--brief", brief(tmp_path, "limit"))
+    final = wait_final(project, lead)
+    assert (final["status"], final["failure"], final["mode"]) == ("failed", "usage_limit", "fork")
+
+
+def test_the_report_is_the_end_of_the_output_without_a_report_placeholder(project, fake_trello, tmp_path, monkeypatch):
+    found = set_up(project, fake_trello, monkeypatch, report=False)
+    try:
+        _, lead = implementer(project, fake_trello, found)
+        lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say line one", "say line two"))
+        final = wait_final(project, lead)
+        assert open(final["report"]).read() == "line one\nline two\n"
+    finally:
+        found.release_all()
+
+
+def test_the_partner_environment_has_no_instance_variables(project, fake_trello, agents, tmp_path):
+    _, lead = implementer(project, fake_trello, agents)
+    env_file = tmp_path / "env.json"
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, f"env {env_file}"))
+    wait_final(project, lead)
+    env = json.loads(env_file.read_text())
+    assert not {"KANKAN_INSTANCE", "KANKAN_SESSION", "KANKAN_PROJECT"} & set(env)
+    assert env["KANKAN_PARTNER"] == f"{lead.instance}/{lead.state().task['id']}/1"
+
+
+def test_end_attempts_ends_a_partner_whose_runner_was_killed(project, fake_trello, agents, tmp_path):
+    """T§6.4: the recorded session reaches the partner and its descendants after the runner died."""
+    _, lead = implementer(project, fake_trello, agents)
+    pid_file = tmp_path / "grandchild.pid"
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief",
+            brief(tmp_path, f"grandchild {pid_file}", "kill-runner", "sleep 60"))
+    runner = record(project, lead)["runner"]
+    deadline = time.monotonic() + 10
+    while procutil.alive(runner["pid"], runner["start"]) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert record(project, lead)["status"] == "running" and partners.session_members(record(project, lead))
+    task_id = lead.state().task["id"]
+    assert partners.end_attempts(project.paths, lead.instance, task_id) == {1: "stopped"}
+    assert gone(pid_file) and not partners.session_members(record(project, lead))
+    assert partners.end_attempts(project.paths, lead.instance, task_id) == {}  # nothing active is left
+
+
+def test_an_active_record_without_a_process_left_is_lost(project, fake_trello, agents, tmp_path):
+    _, lead = implementer(project, fake_trello, agents)
+    task_id = lead.state().task["id"]
+    folder = partners.task_dir(project.paths, lead.instance, task_id) / "1"
+    folder.mkdir(parents=True)
+    dead = {"pid": 999999, "start": 1, "sid": 999999}
+    (folder / "attempt.json").write_text(json.dumps({"id": 1, "status": "running", "runner": dead,
+                                                     "started_at": time.time()}))
+    assert partners.active(project.paths, lead.instance, task_id) == []
+    assert partners.read_attempt(folder)["status"] == "lost"
+    partners.change_attempt(folder, lambda r: r.update(status="running") is None)  # a final status never moves back
+    assert partners.read_attempt(folder)["status"] == "lost"
+
+
+def test_partner_run_refuses_a_directory_that_is_not_a_waiting_attempt(project, tmp_path):
+    for target in (tmp_path, partners.root(project.paths) / "x" / "t" / "1"):
+        with pytest.raises(KankanError) as err:
+            partners.run(str(target), cwd=str(project.paths.repo))
+        assert err.value.status == Status.USAGE_ERROR
+
+
+def test_a_running_runner_is_a_busy_kankan_command(project, fake_trello, agents, tmp_path):
+    """T§6.4 and limit-reassign: the stop barrier defers acceptance while a kankan command runs in the agent's tree;
+    an adopted runner is one, so a stalled lead's card is not handed over while its partners work."""
+    _, lead = implementer(project, fake_trello, agents)
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "sleep 30"))
+    runner = record(project, lead)["runner"]
+    assert procutil.busy_command(runner["pid"])
+    # the runner is a child of this process, as an adopted runner is the launcher's: the barrier sees it and defers
+    agent = subprocess.Popen(["sleep", "1000"])
+    try:
+        frozen, reason = procutil.freeze_tree(agent.pid, procutil.start_time(agent.pid), keep=[], own=set(),
+                                              deadline=time.monotonic() + 5)
+        assert frozen == [] and "Git or kankan command" in reason
+        assert not procutil.stopped(agent.pid) and not procutil.stopped(runner["pid"])
+    finally:
+        agent.kill()
+        agent.wait(5)
+    lead.ok("partner", "stop", "--all")
+
+
+def test_a_record_of_another_boot_is_lost_and_its_session_never_signalled(project, fake_trello, agents, tmp_path):
+    """After a reboot, a stale record's session id may name an unrelated session: nothing is signalled."""
+    from tests.partner_helpers import ended, fake_attempt
+    process, folder = fake_attempt(project.paths, "impl-claude-1", "t-0")
+    partners.change_attempt(folder, lambda r: r["runner"].update(boot_id="another-boot") is None)
+    assert partners.end_attempts(project.paths, "impl-claude-1") == {1: "lost"}
+    assert not ended(process, 0.3)
+    process.kill()
+    process.wait(5)

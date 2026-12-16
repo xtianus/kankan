@@ -121,6 +121,9 @@ def release_force(project: Project, card: str, force: bool) -> Dict[str, Any]:
     with project_lock(project.paths):
         value = _find_record(project, card)
         record = Record.from_blob(value.meta)
+        if cards.reassigning(record):  # limit-reassign T§4: its owner or the dispatcher completes the handover
+            raise KankanError(Status.NEEDS_ACTION, messages.LIMIT_REASSIGN_PENDING.format(
+                short=record.short, state=(record.limit_reassign or {}).get("state")))
         holder = record.holder
         new = record.evolve(holder=None, assignment=None, held=None, session=None, holder_type=None)
         ops: List[Op] = [Update(card_ref(record.card), project.refs.write_blob(new.to_dict()), value.oid)]
