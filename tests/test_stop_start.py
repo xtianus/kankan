@@ -297,3 +297,13 @@ def test_stop_immediate_with_only_a_partner_left_ends_it(project, holders, tmux_
     report = stopall.stop_all(project, confirm=yes, say=lambda text: None, tmux=tmux_server)
     assert not report.get("nothing_to_stop") and ended(orphan)
     assert partners.read_attempt(folder)["status"] == "stopped"
+
+
+def test_stop_immediate_ends_the_partners_of_an_instance_that_no_longer_exists(project, holders, tmux_server):
+    """An orphan attempt (its instance deleted, `reconcile --fix` not run yet) is ended too."""
+    from kankan import partners
+    from tests.partner_helpers import ended, fake_attempt
+    orphan, folder = fake_attempt(project.paths, "impl-claude-9", "t-3")
+    report = stopall.stop_all(project, confirm=yes, say=lambda text: None, tmux=tmux_server)
+    assert not report.get("nothing_to_stop") and ended(orphan)
+    assert partners.read_attempt(folder)["status"] == "stopped"

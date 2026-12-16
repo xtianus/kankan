@@ -190,6 +190,18 @@ def test_a_usage_limit_fails_the_attempt_and_leaves_the_type_out(project, fake_t
     assert lead.ok("partner", "list")["available"] == []
 
 
+def test_a_type_that_failed_to_start_is_left_out_for_the_task(project, fake_trello, agents, tmp_path):
+    """F§7: a partner that fails to start gets no further attempt in the task."""
+    _, lead = implementer(project, fake_trello, agents)
+    folder = partners.task_dir(project.paths, lead.instance, lead.state().task["id"]) / "1"
+    folder.mkdir(parents=True)
+    (folder / "attempt.json").write_text(json.dumps({"id": 1, "type": CODEX_PARTNER, "status": "failed",
+                                                     "failure": "launch_failed"}))
+    assert {"type": CODEX_PARTNER, "reason": "failed to start"} in lead.ok("partner", "list")["left_out"]
+    code, envelope = lead.run("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say x"))
+    assert envelope["status"] == "usage_error"
+
+
 # ---------------------------------------------------------------------- phases, kinds and releasing commands
 
 def test_partner_is_refused_in_other_phases_and_on_question_cards(project, fake_trello, agents):

@@ -891,6 +891,7 @@ PARTNER_RUN_REFUSED = "{path} is not a partner attempt waiting for its runner"
 PARTNER_REASONS = {
     "not installed": "not installed", "model rejected": "model rejected", "model not verified": "model not verified",
     "no command": "no command", "usage limit": "usage limit", "logged out": "logged out",
+    "failed to start": "failed to start",
 }
 PARTNER_PREAMBLE = (
     "# You are a partner\n\n"
@@ -1127,6 +1128,7 @@ STOP_DISPATCHER_LEFT = "the dispatcher is still running (processes {pids})"
 STOP_INSTANCE_LEFT = "{instance} has leftover processes ({pids})"
 STOP_SEAT_LEFT = "seat {seat} is still running (processes {pids})"
 STOP_INSTANCE_RUNNING = "{instance} is still running"
+STOP_PARTNERS_LEFT = "partner attempts are still running for: {instances}"
 STOP_STILL_RUNNING = "still running: {instances}"
 STOP_AUTOSTART_LEFT = "autostart could not be disabled: {error}"
 STOP_REMEDY_RERUN = "run `kankan stop` again"

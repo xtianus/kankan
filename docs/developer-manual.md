@@ -195,7 +195,7 @@ Fault points such as `qa_after_chunk`, `qa_before_covered` and `qa_after_covered
 
 Partner cache check: strong-weak F§10 test 8 and the fork behaviour are checked by hand on the real harnesses, as recorded in [`docs/adapter-notes.md`](adapter-notes.md) ("Partners: session ids, forks and the cache"). With a Claude Code lead whose partner outlasts the cache lifetime, each `kankan partner wait` must end before the expiry the status line reports, and the lead's first request after the partner ends must report cache-read tokens; with Codex, the waits follow the estimate.
 
-Limitation: a partner's descendant that creates a Unix session of its own (`setsid`) leaves the attempt's session, so ending the attempt does not reach it. The launcher, a child subreaper, adopts it like any orphan of the agent, and the end of the instance's agent tree ends it.
+The processes of an attempt are those of its runner's Unix session and those whose environment holds the attempt's `KANKAN_PARTNER_DIR=<attempt dir>`. Both harnesses run each tool call in a session of its own and pass the partner's environment on, so the variable is what reaches a partner's long tool call (a test run, a server) after the harness ended. Limitation: a descendant that both creates a session of its own and drops `KANKAN_PARTNER_DIR` from its environment is not reached. The launcher, a child subreaper, adopts it like any orphan of the agent, and the end of the instance's agent tree ends it.
 
 ## 7. Type annotations
 

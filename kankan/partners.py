@@ -35,9 +35,10 @@ if TYPE_CHECKING:
 
 ACTIVE = ("starting", "running", "stopping")
 FINAL = ("done", "failed", "timeout", "stopped", "lost")
-FAILURES_EXCLUDING = {"usage_limit": "usage limit", "logged_out": "logged out"}  # the type is left out for the task
+# F§7: the type is left out for the rest of the task after one of these failures
+FAILURES_EXCLUDING = {"usage_limit": "usage limit", "logged_out": "logged out", "launch_failed": "failed to start"}
 START_HANDSHAKE_SECONDS = 10.0  # T§6.3: the runner records its session within this time
-FORK_START_SECONDS = 10.0  # T§6.3 step 5: a fork that fails this soon with no output was refused
+FORK_START_SECONDS = 10.0  # T§6.3 step 5: a fork that fails this soon, without a limit or a logout, was refused
 PARTNER_WAIT_MARGIN = 60.0  # T§7: a wait ends this long before the lead's cache expires
 PARTNER_WAIT_MAX = 480.0  # T§7: below the workflow skill's 540-second bounded wait
 POLL_SECONDS = 1.0
@@ -45,9 +46,12 @@ HOLD_READ_SECONDS = 10.0  # the age of the shared board view `partner wait` acce
 LOCK_TIMEOUT = 60.0
 REPORT_LIMIT = 1024 * 1024  # as agentcmds.REPORT_LIMIT: a brief, and the report copied from the output
 ENV_VAR = "KANKAN_PARTNER"  # T§9: set in the partner's environment, `<instance>/<task_id>/<n>`
+DIR_VAR = "KANKAN_PARTNER_DIR"  # T§6.4: the attempt's directory, unique on the machine: marks the attempt's processes
 INSTANCE_VARS = ("KANKAN_INSTANCE", "KANKAN_SESSION", "KANKAN_PROJECT")
 RUNNER_POLL_SECONDS = 0.2
 KILL_GRACE = 5.0  # as instances.KILL_GRACE
+RUNNER_STOP_SECONDS = 2 * KILL_GRACE + 5.0  # a runner told to stop drains its processes (SIGTERM, grace, SIGKILL)
+DRAIN_ROUNDS = 3  # processes started while a drain signals the others are ended in a further round
 
 
 # ---------------------------------------------------------------------- paths and locks
@@ -155,6 +159,41 @@ def session_members(record: Mapping[str, Any]) -> list[int]:
     return members
 
 
+def members(record: Mapping[str, Any]) -> list[int]:
+    """Every process left of the attempt (T§6.4): its session's, and those carrying its ``KANKAN_PARTNER_DIR`` in their
+    environment, which the harnesses pass to the tool calls they run in sessions of their own. The same pins apply:
+    this boot, started no earlier than the runner."""
+    found = set(session_members(record))
+    runner = record.get("runner")
+    if not isinstance(runner, Mapping) or runner.get("boot_id", procutil.boot_id()) != procutil.boot_id():
+        return sorted(found)
+    marker = _marker(record)
+    started = runner.get("start")
+    for pid in procutil.pids_with_env(marker) if marker else []:
+        begun = procutil.start_time(pid)
+        if begun is not None and (not isinstance(started, int) or begun >= started):
+            found.add(pid)
+    return sorted(found)
+
+
+def _marker(record: Mapping[str, Any]) -> Optional[str]:
+    """The ``KANKAN_PARTNER_DIR=<attempt dir>`` entry of the attempt's processes (the instance and task id alone may
+    repeat in another project), when the record names it."""
+    directory = record.get("directory")
+    return f"{DIR_VAR}={directory}" if directory else None
+
+
+def end_members(record: Mapping[str, Any], exclude: Sequence[int] = ()) -> list[int]:
+    """End every process of the attempt but ``exclude`` (``SIGTERM``, the grace, ``SIGKILL``); returns survivors."""
+    left: list[int] = []
+    for _ in range(DRAIN_ROUNDS):
+        left = [pid for pid in members(record) if pid not in exclude]
+        if not left:
+            return []
+        procutil.terminate_pids([(pid, procutil.start_time(pid)) for pid in left], grace=KILL_GRACE)
+    return [pid for pid in members(record) if pid not in exclude]
+
+
 def _settled(directory: Path, record: dict[str, Any]) -> dict[str, Any]:
     """The record, marked ``lost`` when it is active but nothing of it is left: a session without a process, or a
     ``starting`` record without a runner well past the handshake (a ``start`` that died)."""
@@ -163,14 +202,20 @@ def _settled(directory: Path, record: dict[str, Any]) -> dict[str, Any]:
     if record.get("runner") is None:
         if time.time() - float(record.get("started_at") or 0) < 3 * START_HANDSHAKE_SECONDS:
             return record
-    elif session_members(record):
+    elif members(record):
         return record
     return change_attempt(directory, lambda r: r.get("status") in ACTIVE and _finish(r, "lost")) or record
 
 
 def any_active(paths: Paths) -> bool:
     """Whether any attempt of the project is still active (an immediate stop has partners left to end)."""
-    return any(_settled(directory, record).get("status") in ACTIVE for _, directory, record in every_attempt(paths))
+    return bool(active_instances(paths))
+
+
+def active_instances(paths: Paths) -> list[str]:
+    """The instances, existing or not, with an attempt still active."""
+    return sorted({instance for instance, directory, record in every_attempt(paths)
+                   if _settled(directory, record).get("status") in ACTIVE})
 
 
 def active(paths: Paths, instance: str, task_id: str) -> list[int]:
@@ -376,10 +421,13 @@ def _brief(path: str) -> str:
             from None
 
 
-def partner_env(instance: str, task_id: str, n: int, env: Optional[Mapping[str, str]] = None) -> dict[str, str]:
-    """The partner's environment (T§6.3 step 2): the lead's, without the instance's variables, with ``KANKAN_PARTNER``."""
+def partner_env(instance: str, task_id: str, n: int, directory: Path, env: Optional[Mapping[str, str]] = None
+                ) -> dict[str, str]:
+    """The partner's environment (T§6.3 step 2): the lead's, without the instance's variables, with ``KANKAN_PARTNER``
+    and ``KANKAN_PARTNER_DIR``."""
     result = {key: value for key, value in (os.environ if env is None else env).items() if key not in INSTANCE_VARS}
     result[ENV_VAR] = f"{instance}/{task_id}/{n}"
+    result[DIR_VAR] = str(directory)
     return result
 
 
@@ -426,12 +474,13 @@ def start(ctx: AgentContext, type_name: str, brief_path: str) -> dict[str, Any]:
             record: dict[str, Any] = {
                 "id": n, "task_id": task_id, "instance": ctx.instance, "card": ctx.card_id, "type": agent_type.name,
                 "harness": agent_type.harness, "model": agent_type.model, "effort": agent_type.effort, "mode": mode,
-                "mode_reason": reason, "session": session, "worktree": str(ctx.worktree),
+                "mode_reason": reason, "session": session, "worktree": str(ctx.worktree), "directory": str(directory),
                 "brief_sha256": hashlib.sha256(brief.encode()).hexdigest(), "started_at": now,
                 "deadline": now + timeout, "runner": None, "status": "starting", "failure": None,
                 "exit_code": None, "ended_at": None, "report": str(directory / "report.md")}
             atomic_write_json(directory / "attempt.json", record)
-            record = _launch(directory, record, partner_env(ctx.instance, task_id, n), ctx.worktree)
+            record = _launch(directory, record, partner_env(ctx.instance, task_id, n, directory),
+                             ctx.worktree)
         ctx.log("partner_started", id=n, type=agent_type.name, mode=record.get("mode"),
                 mode_reason=record.get("mode_reason"))
         if record.get("status") == "failed":
@@ -575,19 +624,18 @@ def end_attempts(paths: Paths, instance: str, task_id: Optional[str] = None, ids
 
 
 def _end_one(paths: Paths, instance: str, directory: Path, record: dict[str, Any]) -> str:
-    members = session_members(record)
     runner = record.get("runner") if isinstance(record.get("runner"), Mapping) else None
-    if not members:
+    if not members(record):
         final = change_attempt(directory, lambda r: _finish(r, "lost")) or record
         return str(final.get("status"))
     change_attempt(directory, lambda r: r.update(status="stopping") is None)
     if runner is not None and isinstance(runner.get("pid"), int):
+        # the runner drains the attempt's processes and records `stopped` itself; whatever it leaves is ended here
         procutil.signal_pinned(runner["pid"], runner.get("start"), signal.SIGTERM)
-        deadline = time.monotonic() + KILL_GRACE
+        deadline = time.monotonic() + RUNNER_STOP_SECONDS
         while time.monotonic() < deadline and procutil.alive(runner["pid"], runner.get("start")):
             time.sleep(0.05)
-    if session_members(record):
-        procutil.terminate_session(int(runner["sid"]) if runner else 0, set(), grace=KILL_GRACE)
+    end_members(record)
     final = change_attempt(directory, lambda r: _finish(r, "stopped")) or record
     auditlog.append(paths, "partner_ended", instance=instance, card=record.get("card"), id=record.get("id"),
                     status=final.get("status"), failure=final.get("failure"),
@@ -658,9 +706,10 @@ def run(directory_arg: str, cwd: Optional[str] = None) -> int:
     return 0
 
 
-def _drain() -> None:
-    """Every other process of the runner's session ended (T§6.3 step 4)."""
-    procutil.terminate_session(os.getsid(0), {os.getpid()}, grace=KILL_GRACE)
+def _drain(record: Mapping[str, Any]) -> None:
+    """Every other process of the attempt ended (T§6.3 step 4): of the runner's session, and the tool calls the partner
+    ran in sessions of their own."""
+    end_members(record, exclude=(os.getpid(),))
 
 
 def _run_partner(paths: Paths, directory: Path, record: dict[str, Any], stop: _Stop) -> dict[str, Any]:
@@ -687,14 +736,16 @@ def _run_partner(paths: Paths, directory: Path, record: dict[str, Any], stop: _S
             elif time.time() >= float((read_attempt(directory) or record)["deadline"]):
                 status = "timeout"
             if status is not None:
-                _drain()
+                _drain(record)
                 child.wait()
                 break
             time.sleep(RUNNER_POLL_SECONDS)
-        _drain()
+        _drain(record)
         code = child.returncode
+        # a fork refused at start (an unknown session, a thread not loaded) prints its own diagnostic: a fast failure
+        # is taken for a refusal unless it is a usage limit or a logout, which no other mode would escape
         if status is None and mode == "fork" and code != 0 and time.monotonic() - began < FORK_START_SECONDS \
-                and output.stat().st_size == 0:
+                and partner_failure(adapter, _tail(output)) is None:
             mode = "brief"
             brief = (directory / "brief.md").read_text(encoding="utf-8")
             (directory / "prompt.md").write_text(prompt_text(mode, directory / "context.md", brief), encoding="utf-8")
@@ -707,8 +758,14 @@ def _run_partner(paths: Paths, directory: Path, record: dict[str, Any], stop: _S
         return {"status": status, "exit_code": code}
     if code == 0:
         return {"status": "done", "exit_code": code}
-    text = output.read_bytes()[-REPORT_LIMIT:].decode("utf-8", "replace")
-    return {"status": "failed", "exit_code": code, "failure": partner_failure(adapter, text) or "exit"}
+    return {"status": "failed", "exit_code": code, "failure": partner_failure(adapter, _tail(output)) or "exit"}
+
+
+def _tail(output: Path) -> str:
+    try:
+        return output.read_bytes()[-REPORT_LIMIT:].decode("utf-8", "replace")
+    except OSError:
+        return ""
 
 
 def _copy_report(output: Path, report: Path) -> None:

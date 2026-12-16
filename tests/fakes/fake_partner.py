@@ -4,8 +4,9 @@
 
 Actions: ``write <path> <text>`` (a file in the working directory), ``say <text>`` (standard output), ``sleep <s>``,
 ``exit <code>``, ``limit`` (a usage-limit error, exit 1), ``logout`` (a logged-out error, exit 1), ``refuse-fork``
-(exit 1 at once, silently, when started with ``--resume``), ``grandchild <pidfile>`` (a sleeping process in the same
-session, its pid written to the file), ``kill-runner`` (``SIGKILL`` to the parent, the runner), ``env <file>`` (the
+(exit 1 at once with the diagnostic Claude Code prints for an unknown session, when started with ``--resume``),
+``grandchild <pidfile>`` (a sleeping process in the same session, its pid written to the file), ``tool <pidfile>`` (a
+sleeping process in a Unix session of its own, as the harnesses run their tool calls), ``kill-runner`` (``SIGKILL`` to the parent, the runner), ``env <file>`` (the
 environment as JSON), ``argv <file>`` (the arguments as JSON), ``kankan <file> <args…>`` (run ``kankan <args> --json``,
 its exit code and output written to the file, run without ``KANKAN_PARTNER``)."""
 
@@ -46,9 +47,12 @@ def main() -> int:
             print("API Error: Invalid API key · Please run /login", flush=True)
             return 1
         elif action == "refuse-fork" and forked:
+            print("No conversation found with session ID: " + args[args.index("--resume") + 1], file=sys.stderr,
+                  flush=True)
             return 1
-        elif action == "grandchild":
-            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
+        elif action in ("grandchild", "tool"):
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"],
+                                     start_new_session=action == "tool")
             with open(rest, "w") as handle:
                 handle.write(str(child.pid))
         elif action == "kill-runner":

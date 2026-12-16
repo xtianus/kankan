@@ -65,6 +65,60 @@ def test_a_timeout_stops_the_partner_and_its_grandchildren(project, fake_trello,
     assert (lead.worktree / "half_done.py").exists()  # the lead decides what to keep
 
 
+def test_tool_calls_in_sessions_of_their_own_end_with_a_stop(project, fake_trello, agents, tmp_path):
+    """T§6.4: the harnesses run tool calls in Unix sessions of their own; they carry the attempt's `KANKAN_PARTNER`,
+    which reaches them where the runner's session does not, before the attempt is recorded `stopped`."""
+    _, lead = implementer(project, fake_trello, agents)
+    pid_file = tmp_path / "tool.pid"
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, f"tool {pid_file}", "sleep 60"))
+    deadline = time.monotonic() + 10
+    while not pid_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    tool = int(pid_file.read_text())
+    assert procutil.session_id(tool) != record(project, lead)["runner"]["sid"]
+    assert tool in partners.members(record(project, lead))
+    stopped = lead.ok("partner", "stop", "--all")["attempts"]
+    assert stopped[0]["status"] == "stopped" and gone(pid_file)
+
+
+def test_a_tool_left_after_the_partner_exits_ends_before_the_final_status(project, fake_trello, agents, tmp_path):
+    _, lead = implementer(project, fake_trello, agents)
+    pid_file = tmp_path / "tool.pid"
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, f"tool {pid_file}", "say done"))
+    assert wait_final(project, lead)["status"] == "done" and gone(pid_file, 0.5)
+
+
+def test_a_timeout_ends_a_tool_in_a_session_of_its_own(project, fake_trello, agents, tmp_path):
+    _, lead = implementer(project, fake_trello, agents)
+    pid_file = tmp_path / "tool.pid"
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, f"tool {pid_file}", "sleep 60"))
+    folder = partners.task_dir(project.paths, lead.instance, lead.state().task["id"]) / "1"
+    deadline = time.monotonic() + 10
+    while not pid_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    partners.change_attempt(folder, lambda r: r.update(deadline=time.time()) is None)
+    assert wait_final(project, lead)["status"] == "timeout" and gone(pid_file, 0.5)
+
+
+def test_end_attempts_reaches_a_tool_after_its_runner_was_killed(project, fake_trello, agents, tmp_path):
+    """A tool in a session of its own, left by a runner killed outright, keeps the attempt alive until it ends."""
+    _, lead = implementer(project, fake_trello, agents)
+    pid_file = tmp_path / "tool.pid"
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief",
+            brief(tmp_path, f"tool {pid_file}", "kill-runner", "exit 0"))
+    runner = record(project, lead)["runner"]
+    deadline = time.monotonic() + 10
+    while procutil.alive(runner["pid"], runner["start"]) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    task_id = lead.state().task["id"]
+    deadline = time.monotonic() + 10
+    while partners.session_members(record(project, lead)) and time.monotonic() < deadline:
+        time.sleep(0.05)  # the partner exits: only the tool, outside the session, is left
+    assert partners.active(project.paths, lead.instance, task_id) == [1]
+    assert partners.end_attempts(project.paths, lead.instance, task_id) == {1: "stopped"}
+    assert gone(pid_file, 0.5)
+
+
 def test_a_refused_fork_falls_back_to_brief_mode(project, fake_trello, agents, tmp_path, monkeypatch):
     _, lead = implementer(project, fake_trello, agents)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
@@ -75,6 +129,15 @@ def test_a_refused_fork_falls_back_to_brief_mode(project, fake_trello, agents, t
     folder = partners.task_dir(project.paths, lead.instance, lead.state().task["id"]) / "1"
     assert "context.md" in (folder / "prompt.md").read_text()
     assert open(final["report"]).read() == "briefed\n"
+
+
+def test_a_fork_stopped_at_once_by_a_usage_limit_does_not_fall_back(project, fake_trello, agents, tmp_path,
+                                                                    monkeypatch):
+    _, lead = implementer(project, fake_trello, agents)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    lead.ok("partner", "start", "--type", CLAUDE_PARTNER, "--brief", brief(tmp_path, "limit"))
+    final = wait_final(project, lead)
+    assert (final["status"], final["failure"], final["mode"]) == ("failed", "usage_limit", "fork")
 
 
 def test_the_report_is_the_end_of_the_output_without_a_report_placeholder(project, fake_trello, tmp_path, monkeypatch):
