@@ -171,6 +171,43 @@ def test_a_skipped_item_refuses_start_and_list_reports_it(project, fake_trello, 
     assert envelope["status"] == "needs_action" and "skip strong-weak collaboration" in envelope["message"]
 
 
+def test_a_first_list_freezes_the_skip_item_for_the_task(project, fake_trello, agents, tmp_path):
+    """T§4: `partner list` run before `task` resolves the ticked item, and an untick after it changes nothing."""
+    from tests.test_task_json import workflow_item
+    card, lead = implementer(project, fake_trello, agents)
+    assert "partners_enabled" not in lead.state().task
+    workflow_item(fake_trello, card, messages.PARTNERS_SKIP_OPTION)
+    listed = lead.ok("partner", "list")
+    assert listed["skipped"] == messages.PARTNER_SKIPPED_REASON and listed["available"] == []
+    assert lead.state().task["partners_enabled"] is False
+    workflow_item(fake_trello, card, messages.PARTNERS_SKIP_OPTION, ticked=False)
+    assert lead.ok("partner", "list")["skipped"] == messages.PARTNER_SKIPPED_REASON
+    code, envelope = lead.run("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say x"))
+    assert envelope["status"] == "needs_action" and "skip strong-weak collaboration" in envelope["message"]
+
+
+def test_a_first_list_under_hold_freezes_the_choice_and_returns(project, fake_trello, agents):
+    """T§5: `list` works with `HOLD` on the card also when it is the command that freezes the choice."""
+    card, lead = implementer(project, fake_trello, agents)
+    fake_trello.user_label(card["id"], project.cfg.labels["hold"])
+    listed = lead.ok("partner", "list")
+    assert listed["skipped"] is None and listed["attempts"] == []
+    assert lead.state().task["partners_enabled"] is True
+
+
+def test_start_after_an_interrupted_preparation_takes_the_next_id(project, fake_trello, agents, tmp_path):
+    """T§5: a numbered directory left without a record by an interrupted `start` never blocks later starts."""
+    _, lead = implementer(project, fake_trello, agents)
+    stale = partners.task_dir(project.paths, lead.instance, lead.state().task["id"]) / "1"
+    stale.mkdir(parents=True)
+    (stale / "brief.md").write_text("half written")
+    first = lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say a", name="a"))
+    second = lead.ok("partner", "start", "--type", CLAUDE_PARTNER, "--brief", brief(tmp_path, "say b", name="b"))
+    assert (first["id"], second["id"]) == (2, 3)
+    assert [a["id"] for a in lead.ok("partner", "list")["attempts"]] == [2, 3]
+    lead.ok("partner", "stop", "--all")
+
+
 def test_a_usage_limit_fails_the_attempt_and_leaves_the_type_out(project, fake_trello, agents, tmp_path):
     """F§10 test 10: no change to the lead's instance; no further attempt to that type in the task."""
     _, lead = implementer(project, fake_trello, agents)

@@ -11,7 +11,7 @@ You stay the implementer: you split the work, brief the partners, judge what the
    - for the first implementation, after the plan check and any approval of the revised plan;
    - after a review report, once you have judged its points;
    - after a test failure, once you have found its cause;
-   - for a merge request, after `git merge` when conflicts or edits remain;
+   - for a merge request, right after `git merge` when conflicts or edits remain, before you resolve or commit them;
    - never in a plain merge.
 
    When `skipped` is set, work alone and post no partner note. When `available` is empty, work alone and, before `kankan done`, post `Partner outcome: no partner available` followed by the `left_out` reasons.

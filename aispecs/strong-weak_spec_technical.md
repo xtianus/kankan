@@ -52,7 +52,7 @@ The choice is **frozen per task**: the first agent command of an implementation 
 | Subcommand | Arguments | Result |
 |---|---|---|
 | `partner list` | — | `available`: the usable partner types (type, harness, model, effort, whether fork is possible); `left_out`: the others with their reason (`not installed`, `model rejected`, `model not verified`, `no command`, `usage limit`, `logged out`, `failed to start`); `skipped`: null or the reason; `max_parallel`, `timeout_seconds`; `attempts`: every attempt of the task ([§8](#8-records-and-audit)) |
-| `partner start` | `--type <type> --brief <file>` | starts one attempt; returns its `id` (`<n>`, from 1 within the task), `mode`, `report` (the report path) and `deadline` |
+| `partner start` | `--type <type> --brief <file>` | starts one attempt; returns its `id` (`<n>`, from 1 within the task, past every numbered directory of the task, so an id left by an interrupted preparation is skipped), `mode`, `report` (the report path) and `deadline` |
 | `partner wait` | `[--id <n>…]` | waits as in [§7](#7-waits-and-the-leads-cache); returns `attempts` (all of the task, with status, final `mode` and `failure`), `ended` (the ids that ended during this call), `wait_seconds` and `attention` (null, `hold` or `suspend`) |
 | `partner stop` | `--id <n>… \| --all` | ends the attempts named ([§6.4](#64-ending-attempts)); returns their final statuses |
 
@@ -64,7 +64,7 @@ The choice is **frozen per task**: the first agent command of an implementation 
 
 **Releasing and turn-ending commands.** `done` (every form of the phase), `yield`, `block`, `handoff`, `make-task`, `ask`, `fail` and `teamreview` refuse with `needs_action` ("stop or wait for your partners: `kankan partner stop --all`") while an attempt of the task is active. `ask` and `fail` are included because they end the lead's turn, during which the launcher may release the card; `teamreview` because its snapshot must hold the partners' final changes. The check runs under the partner lock and reads each record together with the liveness of its session ([§6.4](#64-ending-attempts)): a record left active whose session has no process left is marked `lost` at that read and stops counting.
 
-`list`, `wait` and `stop` need no live card read and also work with `HOLD` on the card, so the lead can stop its partners before `yield`.
+`wait` and `stop` need no live card read, and `list` reads the card live only when no earlier command of the task froze the choice of [§4](#4-the-workflow-item-and-the-task), without the list and `HOLD` checks. All three work with `HOLD` on the card, so the lead can stop its partners before `yield`.
 
 ## 6. Attempts
 
@@ -164,7 +164,7 @@ Shipped values (checked against `--help` when implemented, [§1](#1-overview-evi
    - for the first implementation, after the plan check and any approval of the revised plan;
    - after a review report, once the lead has judged its points;
    - after a test failure, once the lead has found the cause;
-   - for a merge request, after `git merge` when conflicts or edits remain (merge requests merge with Git, not `kankan sync`);
+   - for a merge request, right after `git merge` when conflicts or edits remain, before the lead resolves or commits them (merge requests merge with Git, not `kankan sync`);
    - never in a plain merge.
    With `skipped` set (the `Workflow` item), the lead works alone and posts no partner note. With no `available` type, it works alone and posts `Partner outcome: no partner available` with the reasons before `done` (F§8).
 2. Split the work as it unfolds and delegate most of it (F§4). For each subtask, write a brief outside the worktree and run `partner start`. The brief gives the goal, the files the partner may change, the decisions and user answers that matter, the card instructions that apply, the tests to run and the report wanted.
@@ -177,7 +177,7 @@ Shipped values (checked against `--help` when implemented, [§1](#1-overview-evi
 
 ## 13. Trello usage
 
-No new endpoint. `partner start` reads the card live (C1 with `checklists=all`) for its list, `HOLD` and the `Workflow` item, as `teamreview` does. Partner availability reads the value in force from the shared board view (L6) of the `Partner Agents` card. The context file reuses the reads of `kankan task` (the card and its comment thread) without downloading attachments. `kanban_requirements.md` gains a line for these reads beside the team review one.
+No new endpoint. `partner start` reads the card live (C1 with `checklists=all`) for its list, `HOLD` and the `Workflow` item, as `teamreview` does; `partner list` makes the same read for the `Workflow` item when the task has not frozen it yet. Partner availability reads the value in force from the shared board view (L6) of the `Partner Agents` card. The context file reuses the reads of `kankan task` (the card and its comment thread) without downloading attachments. `kanban_requirements.md` gains a line for these reads beside the team review one.
 
 ## 14. Tests
 

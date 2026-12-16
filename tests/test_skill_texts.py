@@ -50,6 +50,15 @@ def test_implementation_skill_requires_a_file_bullet_per_change():
     assert "one Markdown bullet per file created or modified, each a repository-relative path" in text
 
 
+def test_merge_requests_delegate_before_the_lead_resolves_or_commits():
+    """Strong-weak T§12: in a merge request, delegation comes right after `git merge`, before any resolution or
+    commit."""
+    text = skill_text("kankan-implementation")
+    merge = text.index("## Merge requests")
+    delegate = text.index("Right after `git merge`, when conflicts or edits remain and `workflow.partners` is true")
+    assert merge < delegate < text.index("Resolve any conflicts", merge) < text.index("Once the merge or the empty")
+
+
 def test_skills_read_the_task_again_for_merges_that_change_no_file():
     """Workflow T§10.2: the test policy follows the committed diff, so the implementer reads the task after committing
     (also after a merge request's merge), and the protocol names `no_changes`."""

@@ -120,6 +120,13 @@ def attempts(paths: Paths, instance: str, task_id: str) -> list[tuple[Path, dict
     return sorted(found, key=lambda item: int(item[0].name))
 
 
+def next_id(folder: Path, current: list[tuple[Path, dict[str, Any]]]) -> int:
+    """The id of the next attempt: past every numbered directory, also one whose preparation was interrupted before
+    its record was published (it is left in place and goes with the task's directory), so ids may skip."""
+    names = [int(d.name) for d in folder.iterdir() if d.name.isdigit()] if folder.is_dir() else []
+    return 1 + max(names + [int(r.get("id") or 0) for _, r in current], default=0)
+
+
 def every_attempt(paths: Paths) -> Iterator[tuple[str, Path, dict[str, Any]]]:
     """``(instance, directory, record)`` of every attempt of the project."""
     base = root(paths)
@@ -376,7 +383,7 @@ def _touch(ctx: AgentContext) -> None:
 
 
 def _enabled(ctx: AgentContext, card: Any) -> bool:
-    """The task's frozen choice (T§4), frozen here when ``task`` did not run yet."""
+    """The task's frozen choice (T§4), frozen here when no earlier command of the task did."""
     from kankan import agentcmds, checklists, instancestate
     options = {item: checklists.option(card, item, ctx.project.settings) for item in checklists.WORKFLOW_ITEMS}
     enabled = agentcmds.partners_enabled(ctx.task, ctx.phase, ctx.kind, options)
@@ -390,7 +397,16 @@ def _enabled(ctx: AgentContext, card: Any) -> bool:
 
 
 def _skipped(ctx: AgentContext) -> Optional[str]:
+    """``partner list``'s ``skipped``: from the frozen choice, or, when no command of the task froze it yet, from a
+    live read of the card (without the list and `HOLD` checks, so the lead can list its attempts under `HOLD`) that
+    freezes it (T§4)."""
+    from kankan import agentcmds
+    from kankan.config_io import project_lock
     frozen = ctx.task.get("partners_enabled")
+    if not isinstance(frozen, bool) and agentcmds.partners_enabled(ctx.task, ctx.phase, ctx.kind, {}) is not None:
+        with project_lock(ctx.project.paths):
+            card, _, _ = agentcmds.locked_card(ctx, check=False)
+        frozen = _enabled(ctx, card)
     return messages.PARTNER_SKIPPED_REASON if frozen is False else None
 
 
@@ -469,7 +485,7 @@ def start(ctx: AgentContext, type_name: str, brief_path: str) -> dict[str, Any]:
                 names = ", ".join(entry["type"] for entry in found.available if entry["type"] != type_name)
                 raise KankanError(Status.USAGE_ERROR, messages.PARTNER_TYPE_UNAVAILABLE.format(
                     type=type_name, available=names or messages.PARTNER_NONE_AVAILABLE))
-            n = 1 + max((int(r.get("id") or 0) for _, r in current), default=0)
+            n = next_id(task_dir(paths, ctx.instance, task_id), current)
             directory = task_dir(paths, ctx.instance, task_id) / str(n)
             directory.mkdir(parents=True)
             (directory / "brief.md").write_text(brief, encoding="utf-8")
