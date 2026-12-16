@@ -254,6 +254,9 @@ def step(launcher: Launcher, cls: Classification) -> None:
         launcher.writes.append(Write("prompt", text, forwarded=forward_op_id(pending), pending_forward=True))
         launcher.flush(cls)
         return
+    from kankan import approvalwait
+    if approvalwait.reverted(launcher, cls):  # approval-wait T§2.4: the screen took the recovery back
+        return
     if cls.state == "ready":
         launcher.waiting_saw_ready = True
     # an answer typed in the terminal: the agent stopped (ready) after asking and now works again

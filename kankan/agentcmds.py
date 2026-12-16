@@ -37,7 +37,7 @@ from kankan.refstore import RefValue, Update, card_ref
 from kankan.trello import COMMENT_MAX, MARKER_PREFIX, Attachment, Card, Comment
 from kankan import (activation, analysis, attachments, boardsettings, cards, cardsections, cardsections_feedback,
                        checklists, deps, instances, instancestate, labels, messages, notify, overlap, prefix,
-                       promptcache, unheld, worktrees)
+                       promptcache, unheld, workflow, worktrees)
 from kankan.cards import Record
 from kankan.config import LIST_NAMES
 from kankan.instances import Lease
@@ -90,9 +90,11 @@ COMMANDS: tuple[Command, ...] = (
     Command("integrate", ("integration",), TASK_KINDS),
     Command("tests-failed", ("integration",), TASK_KINDS),
     Command("partner", ("impl",), TASK_KINDS),  # strong-weak T§5
+    Command("wait", ("analysis", "impl"), ("task",)),  # approval-wait T§1
 )
 # strong-weak T§5: the commands that give the card back or end the lead's turn, refused while a partner runs
-PARTNER_RELEASING = frozenset({"done", "yield", "block", "handoff", "make-task", "ask", "fail", "teamreview"})
+PARTNER_RELEASING = frozenset({"done", "yield", "block", "handoff", "make-task", "ask", "fail", "teamreview",
+                               "wait"})
 BY_NAME: dict[str, Command] = {command.name: command for command in COMMANDS}
 NAMES = frozenset(command.name.split()[0] for command in COMMANDS)  # the words the command line registers
 
@@ -456,6 +458,58 @@ def ask(ctx: AgentContext, question: str) -> dict[str, Any]:
 
 def fail(ctx: AgentContext, reason: str) -> dict[str, Any]:
     return _label_and_wait(ctx, reason, "error", "fail", messages.FAIL)
+
+
+# ---------------------------------------------------------------------- wait (approval-wait T§1)
+
+def _suspended(ctx: AgentContext, card: Card) -> Optional[str]:
+    """The reason of a suspension that goes before a return to waiting: one requested or sent, or the `question` label
+    of a held analysis card (the launcher's question routing)."""
+    reason = _suspend_cause(ctx.state())
+    if reason:
+        return reason
+    if ctx.phase == "analysis" and ctx.project.cfg.labels["question"] in card.label_ids:
+        return "question"
+    return None
+
+
+def _handed_over(ctx: AgentContext, request: workflow.ApprovalRequest) -> None:
+    """The file of the pending approval is the one handed over: committed with the same blob, with no staged,
+    unstaged or untracked change at its path (``needs_action`` naming the hand-over form otherwise)."""
+    path = str(request.file["path"])
+    changed = KankanError(Status.NEEDS_ACTION, messages.AGENT_APPROVAL_FILE_CHANGED.format(
+        path=path, option=request.option), {"path": path, "option": request.option})
+    status = gitutil.run(ctx.worktree, ["status", "--porcelain", "--untracked-files=all", "--", path], check=False)
+    if status.returncode != 0 or status.stdout.strip():
+        raise changed
+    blob = gitutil.rev(ctx.worktree, f"HEAD:{path}")
+    if blob != request.file.get("blob"):
+        raise changed
+
+
+def wait(ctx: AgentContext) -> dict[str, Any]:
+    """``kankan wait``: after an explanation that changes nothing, the instance returns to the approval wait it was
+    in (approval-wait T§1). Nothing on the card or in the record changes; the signal is ``waiting``, marked as an
+    approval wait so that the launcher polls at once."""
+    project = ctx.project
+    record_activity(ctx)
+    with project_lock(project.paths):
+        fresh, _, record = locked_card(ctx)
+        reason = _suspended(ctx, fresh)
+        if reason is not None:
+            raise KankanError(Status.ON_HOLD, messages.SUSPEND_REQUEST.format(
+                reason=messages.SUSPEND_REASONS.get(reason, reason)).removeprefix("kankan: "))
+        request = workflow.approval_request(record, ctx.phase)
+        if request is None:
+            step = (str((record.analysis or {}).get("step") or "-") if ctx.phase == "analysis"
+                    else str(plan_step(record) or "-"))
+            raise KankanError(Status.NEEDS_ACTION, messages.AGENT_NO_APPROVAL.format(step=step))
+        if workflow.approval_item(fresh, request) is None:
+            raise KankanError(Status.NEEDS_ACTION, messages.AGENT_APPROVAL_ITEM_MISSING.format(
+                item=request.item, option=request.option, path=request.file["path"]))
+        _handed_over(ctx, request)
+    signal(ctx, "waiting", {"approval_wait": True})
+    return {"card": ctx.card_id, "signal": "waiting"}
 
 
 # ---------------------------------------------------------------------- yield

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional, Seq
 from kankan import gitutil
 from kankan.errors import KankanError
 from kankan.refstore import RefValue
-from kankan.trello import Card, Comment, Label, Snapshot
+from kankan.trello import Card, CheckItem, Comment, Label, Snapshot
 from kankan import analysis, cardsections, checklists, deps, ibranches, overlap, worktrees
 from kankan.cards import PHASE_STAGES, Record, list_stage, reassigning
 from kankan.model_catalog import AgentType
@@ -293,6 +293,42 @@ def approval_waiting(record: Record, phase: str) -> Optional[tuple[str, Optional
     if phase == "impl" and record.plan and record.plan.get("revised") and not record.plan.get("revised_approved"):
         return analysis.REVISED_PLAN_ITEM, record.plan.get("approval_requested_at")
     return None
+
+
+DONE_OPTIONS = {analysis.FUNCTIONAL: "--spec", analysis.TECHNICAL: "--technical", analysis.PLAN: "--plan"}
+
+
+@dataclass(frozen=True)
+class ApprovalRequest:
+    """The approval a held task waits for (approval-wait T§1): its item, the date of its request, the artifact and the
+    file entry the request handed over, and the ``kankan done`` option that hands that artifact over again."""
+    item: str
+    requested_at: Optional[str]
+    artifact: str
+    file: Mapping[str, Any]
+    option: str
+
+
+def approval_request(record: Record, phase: str) -> Optional[ApprovalRequest]:
+    """``approval_waiting`` with the handed-over file: the request of an analysis artifact or of the revised plan;
+    None when the record waits for no approval or has no recorded file for it."""
+    waiting = approval_waiting(record, phase)
+    if waiting is None:
+        return None
+    if phase == "analysis":
+        artifact = str((record.analysis or {}).get("step", ""))[len("approve_"):]
+        entry = ((record.analysis or {}).get("files") or {}).get(artifact)
+    else:
+        artifact, entry = analysis.PLAN, (record.plan or {}).get("file")
+    if not isinstance(entry, Mapping) or not entry.get("path") or not entry.get("blob"):
+        return None
+    return ApprovalRequest(waiting[0], waiting[1], artifact, entry, DONE_OPTIONS[artifact])
+
+
+def approval_item(card: Card, request: ApprovalRequest) -> Optional[CheckItem]:
+    """The request's item in the card's `User Commands`, ticked or not (a tick still counts until the waiting loop
+    consumes it, approval-wait T§1)."""
+    return checklists.find(card, checklists.USER_COMMANDS, request.item)
 
 
 def eligibility(card: Card, record: Optional[Record], phase: str, snapshot: Snapshot,

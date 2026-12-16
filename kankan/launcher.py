@@ -32,7 +32,7 @@ from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
 from kankan.tmux import Tmux
 from kankan.trello import Card
-from kankan import (activation, alerts, boardsettings, cards, dirtyworktree, dispatcher, instances, labels,
+from kankan import (activation, alerts, approvalwait, boardsettings, cards, dirtyworktree, dispatcher, instances, labels,
                     limit_reassign, login, messages, modelcheck, prefix, promptcache, screenwatch, teamreview, tmux_names)
 from kankan.adapters import Adapter, Classification, classify, clean, expiring, harness_excerpt, \
     load_adapter, parse_resume, start_command, tail
@@ -178,6 +178,13 @@ class Launcher:
         self.qa_prompted = False  # the agent process got the question task's prompt (workflow T§11.3)
         self.qa_resume_record: Optional[cards.Record] = None
         self.next_reassign_poll = 0.0  # limit-reassign T§1: the offer's poll, on the held-card schedule
+        self.steps = 0  # the passes of ``step``: a screen of the pass that confirmed a forward is stale
+        # approval-wait T§2: the forwarded turn that may return to its approval wait, its grace and the throttle of its
+        # checks; after a recovery, what tells a classifier reversal from a new turn
+        self.approval_turn: Optional[Dict[str, Any]] = None
+        self.recovery_since: Optional[float] = None
+        self.next_recovery_check = 0.0
+        self.recovered: Optional[Dict[str, Any]] = None
         self.reassign_reported: Set[str] = set()  # obstacles to a reassignment already commented
 
     # ------------------------------------------------------------------ helpers
@@ -265,7 +272,14 @@ class Launcher:
             self.settled = True
         return ready and self.quiet()
 
+    def forget_turn(self) -> None:
+        """Approval-wait T§2.1: a later write to the pane, a signal, a suspension, the end of the task or a restart
+        ends the eligibility of the forwarded turn, and of a recovery's reversal."""
+        approvalwait.drop(self)
+        self.recovered = None
+
     def paste(self, text: str) -> None:
+        self.forget_turn()
         self.tmux.paste(self.pane, text, self.adapter.submit_key)
         self.fresh_agent = False
         self.last_write_at, self.last_write_mono, self.last_write_text = _wall(), clock.monotonic(), text
@@ -276,6 +290,7 @@ class Launcher:
         since the user chose it (kankan's own writes never send it)."""
         if self.pane is None:
             return
+        self.forget_turn()
         self.tmux.run(["send-keys", "-t", self.pane, *(["-l"] if len(key) == 1 else []), key])
         self.last_write_at, self.last_write_mono, self.last_write_text = _wall(), clock.monotonic(), key
 
@@ -341,6 +356,7 @@ class Launcher:
         return command
 
     def spawn_agent(self) -> None:
+        self.forget_turn()  # approval-wait T§2.1: a restarted agent's turn is new
         worktree = self.project.paths.worktree_root / self.instance
         env = dict(os.environ)
         env.update(KANKAN_INSTANCE=self.instance, KANKAN_SESSION=self.held_lease.session,
@@ -573,6 +589,7 @@ class Launcher:
                 pending["op_id"] = forward.forward_op_id(pending)
                 pending["task_id"] = task["id"]
                 if pending.get("status") == "sending":
+                    pending.setdefault("head", None)  # approval-wait T§2.1: a legacy journal has no usable baseline
                     pending["status"] = "queued"
         self.update(put)
         self.log("task_resumed", card=record.card, task=task["id"], waiting=waiting)
@@ -755,6 +772,7 @@ class Launcher:
         """One pass (agents T§5.2): True when the launcher must exit."""
         if self.exit_now:
             return True
+        self.steps += 1
         self.turn_recorded = False
         self.screen_stale = False
         if self.lease_revoked():
@@ -884,12 +902,14 @@ class Launcher:
                     self.trust_warned = True
                 return True
             if self.quiet() and self.known_answered != "trust":
+                self.forget_turn()
                 self.tmux.send_keys(self.pane, cls.answer or [])
                 self.known_answered = "trust"
                 self.log("trust_answered")
             return True
         if cls.state == "known":
             if self.quiet() and self.known_answered != cls.pattern:
+                self.forget_turn()
                 self.tmux.send_keys(self.pane, cls.answer or [])
                 self.known_answered = cls.pattern
                 lines = [line for line in clean(self.last_screen).splitlines() if line.strip()]
@@ -1062,6 +1082,7 @@ class Launcher:
         return True
 
     def begin_task(self, task: Dict[str, Any]) -> None:
+        self.forget_turn()
         self.task = task
         self.ready_since = None
         self.inactivity_reported = False
@@ -1117,9 +1138,12 @@ class Launcher:
         if write.kind == "prompt":
             self.prompt_sent = True
         if write.pending_forward:
+            head = approvalwait.baseline(self) if "head" not in (self.load().pending_forward or {}) else None
+
             def mark_sending(state: InstanceState) -> None:
                 if state.pending_forward is not None:
                     state.pending_forward["status"] = "sending"
+                    state.pending_forward.setdefault("head", head)  # approval-wait T§2.1: kept across retries
             self.update(mark_sending)
             faults.point("v2_before_forward_paste")
         self.paste(write.text)
@@ -1219,6 +1243,7 @@ class Launcher:
                 self.report_delivery_failure(kind)
 
     def complete_write(self, reason: str) -> None:
+        sent_wall = self.awaiting.wall_at if self.awaiting is not None else _wall()
         self.close_status_period(reason)
         self.awaiting = None
         write = self.writes.pop(0) if self.writes else None
@@ -1231,6 +1256,7 @@ class Launcher:
                 self.mark_task(label_prompted=True)
             if write.pending_forward and write.forwarded and self.task:
                 from kankan import forward
+                approvalwait.arm(self, write.forwarded, sent_wall)  # before the journal's acknowledgement clears it
                 forward.confirm(self, write.forwarded)
             elif write.forwarded and self.task:
                 from kankan import forward
@@ -1603,12 +1629,15 @@ class Launcher:
         kind = sig.get("kind")
         self.log("signal_received", kind=kind)
         self.harness_passed()
+        self.forget_turn()
         if kind in ("done", "released"):
             self.closing_since = clock.monotonic()
             self.set_state("closing")
         elif kind == "waiting":
             self.waiting_saw_ready = False  # the agent usually keeps working a moment after asking
             self.set_state("waiting_human")
+            if (sig.get("payload") or {}).get("approval_wait"):
+                self.next_comment_poll = 0.0  # approval-wait T§1: a tick or input that came meanwhile, at once
         elif kind == "continue":
             current = self.load().task  # `make-task` changed the task (workflow T§11.6)
             if current is not None and self.task is not None and current.get("id") == self.task["id"]:
@@ -1623,6 +1652,8 @@ class Launcher:
             self.send_suspension(cls)
             return
         if self.harness_step(cls):
+            return
+        if approvalwait.step(self, cls):
             return
         self.check_inactivity(cls)
 
@@ -1830,6 +1861,7 @@ class Launcher:
             return
         if clear_prefix:
             self.clear_prefix(task["card"])
+        self.forget_turn()
         self.remove_teamreview()
         self.writes.clear()
         self.reset_delivery()
@@ -1856,6 +1888,7 @@ class Launcher:
         buffered writes, signals and verifications go; the instance stays ``limited`` without a card, and its title
         prefix and labels are the board cleanup's (``limit_reassign.finish_release``)."""
         task = self.task
+        self.forget_turn()
         self.writes.clear()
         self.reset_delivery()
         self.harness_episode = None
@@ -1887,6 +1920,7 @@ class Launcher:
         """Limit-reassign T§4: after the retired conversation ended, a fresh agent without a card (its fallback
         credential rewritten with the current session), going through the usual ready/idle start; without an agent
         process (tests) the instance becomes idle at once."""
+        self.forget_turn()
         self.reset_delivery()
         self.writes.clear()
         self.ready_since = None

@@ -986,3 +986,114 @@ def test_task_with_the_cache_and_the_combined_read_refused(project, fake, agents
     since = len(fake.request_params)
     assert "a reply" in [c["text"] for c in reviewer.ok("task")["comments"]]
     assert card_and_comment_reads(fake, card["id"], since) == (0, 1)
+
+
+# ---------------------------------------------------------------------- wait (approval-wait T§1)
+
+def _drop_item(fake, card_id, name):
+    for checklist in fake.state["checklists"].values():
+        if checklist["idCard"] == card_id:
+            checklist["checkItems"] = [item for item in checklist["checkItems"] if item["name"] != name]
+
+
+@pytest.mark.parametrize("artifact,option,path,item", [
+    ("functional", "--spec", "aispecs/w_spec_functional.md", "Functional spec accepted"),
+    ("technical", "--technical", "aispecs/w_spec_technical.md", "Technical spec accepted"),
+    ("plan", "--plan", "aiplans/w_plan.md", "Implementation plan accepted"),
+])
+def test_wait_returns_to_each_analysis_approval_and_changes_nothing(project, fake, agents, artifact, option, path,
+                                                                   item):
+    """Approval-wait F§1, T§1: after an explanation, `kankan wait` signals ``waiting`` (marked as an approval wait)
+    and leaves the record, the attachment, the comments, the item and both cursors as they were; repeating it has the
+    same effect; a ticked item still counts."""
+    card = card_in(project, fake, "analysis", "Explain the file")
+    skips = {"functional": (), "technical": ("skip functional specification",),
+             "plan": ("skip functional specification", "skip technical specification")}[artifact]
+    tick_options(project, card["id"], *skips)
+    analyst = agents.activate(card, "analysis")
+    analyst.commit(path, "v1\n")
+    assert analyst.ok("done", option, path)["signal"] == "waiting"
+    fake.user_comment(card["id"], "Why this approach?")
+    analyst.ok("note", "Because it keeps the API stable.")
+    record = project.refs.read(f"refs/agent-cards/{card['id']}").oid
+    comments, attachments = list(fake.card_comments(card["id"])), list(fake.state["cards"][card["id"]]["attachments"])
+    cursors = (analyst.state().comment_cursor, analyst.state().attachment_cursor)
+    instancestate.update_state(project.paths, analyst.instance, lambda s: setattr(s, "signal", None))
+    for _ in range(2):
+        assert analyst.ok("wait") == {"card": card["id"], "signal": "waiting"}
+        assert analyst.state().signal["kind"] == "waiting" and analyst.state().signal["payload"] == {"approval_wait": True}
+    assert project.refs.read(f"refs/agent-cards/{card['id']}").oid == record
+    assert fake.card_comments(card["id"]) == comments
+    assert fake.state["cards"][card["id"]]["attachments"] == attachments
+    assert (analyst.state().comment_cursor, analyst.state().attachment_cursor) == cursors
+    assert item_state(project, card["id"], checklists.USER_COMMANDS, item) == "incomplete"
+    user_tick(project, fake, card["id"], item)
+    assert analyst.ok("wait")["signal"] == "waiting"
+
+
+def test_wait_at_the_revised_plan_and_its_refusals(project, fake, agents):
+    """Approval-wait T§1: `wait` at `approve_revised_plan`; refused with ``needs_action`` when the file was revised
+    (naming the hand-over form), when the item is missing, and when no approval is pending; ``on_hold`` on `HOLD` and
+    with a pending suspension; ``usage_error`` in review and on merge requests."""
+    plan = "aiplans/r_plan.md"
+    card = planned_card(project, fake, agents, "Wait for the revised plan", plan)
+    implementer = agents.activate(card, "impl")
+    code, envelope = implementer.run("wait")
+    assert code == 14 and "no approval is pending at step `check_plan`" in envelope["message"]
+    assert implementer.ok("done", "--plan", plan)["signal"] == "waiting"
+    assert implementer.ok("wait")["signal"] == "waiting"
+    # an uncommitted change, then a committed revision of the handed-over file
+    (implementer.worktree / plan).write_text("# Changed\n")
+    code, envelope = implementer.run("wait")
+    assert code == 14 and "`kankan done --plan aiplans/r_plan.md`" in envelope["message"]
+    implementer.commit(plan, "# Changed\n")
+    assert implementer.run("wait")[0] == 14
+    implementer.ok("done", "--plan", plan)
+    assert implementer.ok("wait")["signal"] == "waiting"
+    # a pending suspension and HOLD go first
+    task_id = implementer.state().task["id"]
+    instancestate.update_state(project.paths, implementer.instance,
+                               lambda s: setattr(s, "suspend_requested", {"task_id": task_id, "reason": "hold"}))
+    code, envelope = implementer.run("wait")
+    assert code == 15 and "kankan yield" in envelope["message"]
+    instancestate.update_state(project.paths, implementer.instance, lambda s: setattr(s, "suspend_requested", None))
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    assert implementer.run("wait")[0] == 15
+    fake.user_label(card["id"], project.cfg.labels["hold"], add=False)
+    _drop_item(fake, card["id"], "Revised plan accepted")
+    code, envelope = implementer.run("wait")
+    assert code == 14 and "Revised plan accepted" in envelope["message"]
+    with pytest.raises(KankanError) as caught:
+        agentcmds.require("wait", "review", "task")
+    assert caught.value.status is Status.USAGE_ERROR
+    with pytest.raises(KankanError):
+        agentcmds.require("wait", "impl", "merge_request")
+
+
+def test_wait_routes_a_question_label_on_an_analysis_card(project, fake, agents):
+    card = card_in(project, fake, "analysis", "Routed")
+    tick_options(project, card["id"], "skip functional specification", "skip technical specification")
+    analyst = agents.activate(card, "analysis")
+    analyst.commit("aiplans/q_plan.md", "v1\n")
+    analyst.ok("done", "--plan", "aiplans/q_plan.md")
+    fake.user_label(card["id"], project.cfg.labels["question"])
+    code, envelope = analyst.run("wait")
+    assert code == 15 and "question" in envelope["message"]
+
+
+def test_a_question_during_an_approval_then_a_new_hand_over(project, fake, agents):
+    """Approval-wait F§3 scenario 8: a decision needed at an approval step goes through `ask` (the record stays at
+    the approval); in a later turn the revised file is committed and handed over again, replacing the attachment."""
+    plan = "aiplans/s_plan.md"
+    card = planned_card(project, fake, agents, "Ask during the approval", plan)
+    implementer = agents.activate(card, "impl")
+    implementer.ok("done", "--plan", plan)
+    old, = kankan_attachments(fake, card["id"], "s_plan.md")
+    fake.user_comment(card["id"], "Should the plan cover the old API too?")
+    implementer.ok("ask", "Keep the old API until the next release?")
+    assert implementer.signal() == "waiting" and implementer.ok("task")["step"] == "approve_revised_plan"
+    fake.user_comment(card["id"], "Yes, keep it.")
+    implementer.commit(plan, "# Plan keeping the old API\n")
+    assert implementer.ok("done", "--plan", plan)["signal"] == "waiting"
+    new, = kankan_attachments(fake, card["id"], "s_plan.md")
+    assert new["id"] != old["id"] and implementer.ok("wait")["signal"] == "waiting"
