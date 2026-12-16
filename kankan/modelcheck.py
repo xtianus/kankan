@@ -1,4 +1,5 @@
-"""Isolated one-shot model probes, polled by launchers and shared across projects."""
+"""Isolated one-shot model probes, polled by launchers and shared across projects, and the reading of a probe's
+output (claude-model-checks T§1)."""
 from __future__ import annotations
 
 import json
@@ -9,8 +10,16 @@ import subprocess
 import tempfile
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import Any, BinaryIO, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, BinaryIO, Iterable, Mapping, Optional, Sequence
+
+if TYPE_CHECKING:
+    from kankan.adapters import Adapter
+
+TAIL_BYTES = 8192  # the end of a probe's output that is read, in memory
+LOGIN_CHECK_SECONDS = 15.0  # the bound of the login check that confirms a probe's authentication diagnostic
+_WORD_LIMIT = re.compile(r"\blimits?\b", re.I)
 
 
 _RETIRED: list[subprocess.Popen[bytes]] = []
@@ -114,9 +123,11 @@ class CheckSandbox:
 
     def message(self, output: BinaryIO) -> str:
         """The last 8 KiB of the check's output, credentials redacted and cut to its last lines."""
-        output.seek(0, os.SEEK_END)
-        output.seek(max(0, output.tell()-8192))
-        return _sanitize(output.read().decode('utf-8', 'replace'), self.secrets)
+        return self.redact(tail(output))
+
+    def redact(self, text: str) -> str:
+        """``text`` with the credentials redacted, cut to its last lines."""
+        return _sanitize(text, self.secrets)
 
     def cleanup(self) -> None:
         self.work.cleanup()
@@ -160,3 +171,95 @@ def check_sandbox(model_check_home: Mapping[str, Any] | None) -> CheckSandbox:
         env.pop(key, None)
     env.update(PWD=work.name, TMPDIR=work.name, TEMP=work.name, TMP=work.name)
     return CheckSandbox(work, home, env, secrets)
+
+
+def tail(output: BinaryIO) -> str:
+    """The last ``TAIL_BYTES`` of a probe's combined output, decoded, without redaction: kept in memory only."""
+    output.seek(0, os.SEEK_END)
+    output.seek(max(0, output.tell() - TAIL_BYTES))
+    return output.read().decode('utf-8', 'replace')
+
+
+@dataclass(frozen=True)
+class Probe:
+    """What a completed probe's output says (claude-model-checks T§1). ``auth``: a current authentication
+    diagnostic (never an advance expiry warning), to be confirmed by the login check. ``cause``: the label of a usage
+    limit. ``reset``: when that limit ends, only when the diagnostic ties the time to it and it is still ahead.
+    ``rejection``: the diagnostic line that rejects the selected model or effort."""
+    auth: bool = False
+    cause: Optional[str] = None
+    reset: Optional[datetime] = None
+    rejection: Optional[str] = None
+
+
+def classify(adapter: Adapter, output: str, model: str, effort: str, now: datetime) -> Probe:
+    """Read a probe's output with the adapter's signals: its ``logged_out`` and ``login_expiring`` patterns, its
+    line-anchored ``limit`` patterns with the ``limit_causes`` labels and ``limit_reset``, and ``model_rejected``.
+    Without the screen classifier's prompt and adjacent-line rules: a one-shot run prints its diagnostics and ends."""
+    from kankan.adapters import _compile, _first, probe_text
+    lines = [line for line in probe_text(output).split("\n") if line.strip()]
+    auth = any(_first(adapter.logged_out, line) and not _first(adapter.login_expiring, line) for line in lines)
+    limited = [line for line in lines
+               if any(_compile(anchored).search(line) for anchored in adapter.limit_lines)]
+    cause: Optional[str] = None
+    reset: Optional[datetime] = None
+    if limited:
+        found = next(((line, pattern, label) for pattern, label in adapter.limit_causes for line in limited
+                      if _compile(pattern).search(line)), None)
+        if found is None:
+            pattern = next(p for p in adapter.limit if any(_compile(p).search(line) for line in limited))
+            line, label = next(line for line in limited if _compile(pattern).search(line)), "usage limit"
+        else:
+            line, pattern, label = found
+        cause, reset = label, _reset(adapter, line, pattern, now)
+    rejection = None
+    wanted = [value.lower() for value in (model, effort) if value]
+    for line in lines:
+        if _first(adapter.model_rejected, line) and any(value in line.lower() for value in wanted):
+            rejection = line.strip()
+            break
+    return Probe(auth=auth, cause=cause, reset=reset, rejection=rejection)
+
+
+def _reset(adapter: Adapter, line: str, pattern: str, now: datetime) -> Optional[datetime]:
+    """The reset of the limit that ``pattern`` names on ``line``: stated in the cause's own ``·`` segment or in a
+    later one that names no other limit (``your 5-hour limit resets ...`` after a monthly spend limit is another
+    limit's reset), and still ahead of ``now``."""
+    from kankan.adapters import _compile, _first, parse_resume
+    segments = line.split("\u00b7")
+    start = next((index for index, segment in enumerate(segments) if _compile(pattern).search(segment)), None)
+    if start is None:
+        return None  # the cause spans segments: no reset is tied to it
+    for index in range(start, len(segments)):
+        segment = segments[index]
+        if index > start and _WORD_LIMIT.search(segment):
+            return None
+        if _first(adapter.limit_reset, segment):
+            resume = parse_resume(segment, now)
+            return resume if resume is not None and resume > now else None
+    return None
+
+
+def confirm_logged_out(argv: Sequence[str], patterns: Sequence[str], *, cwd: str | os.PathLike[str] | None = None,
+                       env: Mapping[str, str] | None = None, timeout: float = LOGIN_CHECK_SECONDS) -> bool:
+    """The adapter's ``login_check`` run once, bounded: True only for a definitive logout, a failed exit whose output
+    matches one of ``patterns`` (``login_check_out``; without patterns any failed exit). A check that cannot run,
+    does not finish or succeeds confirms nothing."""
+    if not argv:
+        return False
+    command = PolledCommand(argv, timeout, cwd=cwd, env=env)
+    try:
+        if command.process is None:
+            return False
+        while True:
+            finished, code = command.poll_exit()
+            if finished:
+                break
+            time.sleep(0.05)
+        if command.timed_out or code in (None, 0):
+            return False
+        text = tail(command.output)
+        return not patterns or any(re.search(pattern, text, re.I) for pattern in patterns)
+    finally:
+        if not command.output.closed:
+            command.output.close()

@@ -108,6 +108,15 @@ def test_teammates_exclude_own_harness_missing_and_rejected(agents, tmp_path, mo
     assert shlex.split(codex.display) == codex.argv
     assert any("claude" in note and "own harness" in note for note in result.notes)
 
+    # claude-model-checks T§2: a model check's usage limit and a logout skip the teammate with their reason
+    monkeypatch.setattr(boardsettings, "limit_blocks",
+                        lambda project: {"codex": {"id": "codex-1", "cause": "weekly limit"}})
+    limited = teamreview.teammates(project, "claude")
+    assert limited.skipped and any(note == "codex: Codex weekly limit" for note in limited.notes)
+    monkeypatch.setattr(boardsettings, "limit_blocks", lambda project: {})
+    monkeypatch.setattr(boardsettings, "check_status", lambda *_: "logged_out")
+    assert any(note == "codex: logged out" for note in teamreview.teammates(project, "claude").notes)
+
     monkeypatch.setattr(boardsettings, "check_status", lambda *_: "rejected")
     rejected = teamreview.teammates(project, "claude")
     assert rejected.skipped and rejected.teammates == []

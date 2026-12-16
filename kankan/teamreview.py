@@ -14,7 +14,7 @@ from kankan import gitutil
 from kankan.config import FileLockTimeout, Paths, file_lock, project_lock
 from kankan.errors import KankanError, Status
 from kankan.trello import Card
-from kankan import boardsettings, checklists, instances, messages, worktrees
+from kankan import boardsettings, checklists, instances, login, messages, worktrees
 from kankan.adapters import expand, load_adapter
 
 if TYPE_CHECKING:
@@ -176,6 +176,8 @@ def teammates(project: Project, caller_harness: str, prompt_file: Path | None = 
     notes: list[str] = []
     available: list[Teammate] = []
     if skip_reason is None:
+        limits = boardsettings.limit_blocks(project)
+        logged_out = set(login.out(project.paths))
         for agent_type in boardsettings.teammates(project):
             harness = agent_type.harness
             if harness == caller_harness:
@@ -189,7 +191,17 @@ def teammates(project: Project, caller_harness: str, prompt_file: Path | None = 
             if shutil.which(argv[0]) is None:
                 notes.append(messages.TEAMREVIEW_NOT_INSTALLED.format(harness=harness))
                 continue
-            if boardsettings.check_status(project, agent_type) == "rejected":
+            # claude-model-checks T§2: a logout, a usage limit and a rejection skip the teammate with their reason
+            status = boardsettings.check_status(project, agent_type)
+            if harness in logged_out or status == "logged_out":
+                notes.append(messages.TEAMREVIEW_LOGGED_OUT.format(harness=harness))
+                continue
+            if harness in limits or status == "limit":
+                episode = limits.get(harness) or {"cause": None}
+                notes.append(messages.TEAMREVIEW_LIMITED.format(
+                    harness=harness, reason=boardsettings.limit_text(episode, harness)))
+                continue
+            if status == "rejected":
                 notes.append(messages.TEAMREVIEW_MODEL_REJECTED.format(harness=harness))
                 continue
             if prompt_file is not None:

@@ -553,6 +553,11 @@ def test_removed_harness_checklist_deleted_after_held_cards_finish(project, fake
 
 # ---------------------------------------------------------------- model checks (agents F§4.5, T§3.6)
 
+# Claude Code 2.1.348's answer to an unknown model (docs/adapter-notes.md)
+REJECTED_MODEL = ("There's an issue with the selected model (claude-opus-5-5). It may not exist or you may not have "
+                  "access to it. Run --model to pick a different model.")
+
+
 def scenario(tmp_path, monkeypatch, **claude):
     """The fake `claude` answers the model check and `--version` as ``claude`` says (probe_exit, probe_message,
     probe_sleep, version); the test configuration's stand-in commands are replaced by the fake harness."""
@@ -576,7 +581,9 @@ def test_credential_echoed_by_a_rejected_check_never_reaches_the_cache_or_the_bo
     monkeypatch.setenv("KK_TEST_HARNESS_HOME", str(credentials))
     up(project)
     judge(project, fake_trello)
-    scenario(tmp_path, monkeypatch, probe_exit=1, probe_message=f"refused: account {account} id {token}")
+    # a recognized rejection (claude-model-checks T§1) that echoes the credentials
+    scenario(tmp_path, monkeypatch, probe_exit=1, probe_message=(
+        f"There's an issue with the selected model (claude-opus-5-5) for account {account} id {token}."))
     write_user_adapters(isolated_home, {"claude": {
         "model_check_home": {"env": "KK_TEST_HARNESS_HOME", "files": ["auth.json"]}}})
     statuses = boardsettings.run_checks(project)
@@ -598,13 +605,13 @@ def test_rejected_check_sets_error_and_not_verified(project, fake_trello, agent_
     impl = card(project, fake_trello, IMPL)["id"]
     opus = parse_type("claude-opus55-medium", boardsettings.adapters_for(project))
     assert boardsettings.check_status(project, opus) == "needed"
-    scenario(tmp_path, monkeypatch, probe_exit=1, probe_message="model claude-opus-5-5 is not available")
+    scenario(tmp_path, monkeypatch, probe_exit=1, probe_message=REJECTED_MODEL)
     statuses = boardsettings.run_checks(project)
     assert statuses["claude-opus55-medium"] == "rejected" and statuses["codex-gpt61sol-high"] == "ok"
     judge(project, fake_trello)
     assert has_error(project, fake_trello, impl)
     [rejected] = kankan_comments(fake_trello, impl, "rejected")
-    assert "claude rejected `claude-opus55-medium`: model claude-opus-5-5 is not available" in rejected
+    assert f"claude rejected `claude-opus55-medium`: {REJECTED_MODEL}" in rejected
     analysis = card(project, fake_trello, "Analysis Agents")["id"]
     assert has_error(project, fake_trello, analysis)  # opus 5.5 high was rejected too
     # a check that does not finish: `timeout` (not verified, no `Error`), retried after the retry interval

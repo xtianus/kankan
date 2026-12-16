@@ -240,6 +240,11 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
             else messages.STATUS_KANKAN_LIST_MISSING,
         },
         "login": login.status_lines(project),
+        # claude-model-checks F§2: the harnesses a model check's usage limit pauses, even with no card waiting
+        "model_check_limits": {harness: {"reason": boardsettings.limit_text(episode, harness),
+                                         "cause": episode.get("cause"), "reset": episode.get("reset"),
+                                         "episode": episode.get("id")}
+                               for harness, episode in sorted(boardsettings.limit_blocks(project).items())},
         "integration": integration_branches(project),
         "settings_problems": project.settings.problems(),
     }
@@ -332,6 +337,8 @@ def status_text(data: Dict[str, Any]) -> str:
         lines.append(messages.STATUS_LOGIN_ATTEMPT.format(harness=harness, ends=ends))
     for harness, warning in login_state["expiring"].items():
         lines.append(messages.STATUS_LOGIN_EXPIRES.format(harness=harness, left=warning["left"]))
+    for harness, limit in data.get("model_check_limits", {}).items():
+        lines.append(messages.STATUS_MODEL_CHECK_LIMIT.format(reason=limit["reason"], harness=harness))
     branch_lines = integration_lines(data["integration"])
     if branch_lines:
         lines.append(messages.STATUS_IBRANCHES)

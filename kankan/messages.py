@@ -390,6 +390,19 @@ SETTINGS_NO_TICK = "{harness}: no item ticked"
 SETTINGS_NOT_OFFERED = "{harness}: `{item}` is not offered"
 SETTINGS_REJECTED = ("kankan: {harness} rejected `{type}`: {message}\n{harness} takes no new card of this card's phase "
                      "until another item is ticked or {harness} changes version.")
+# claude-model-checks F§1: the rejection on an optional card, by its key
+SETTINGS_REJECTED_BY_KEY = {
+    "teamreview": ("kankan: {harness} rejected `{type}`: {message}\nTeam review skips the {harness} teammate until "
+                   "another item is ticked or {harness} changes version."),
+    "partners": ("kankan: {harness} rejected `{type}`: {message}\nImplementers cannot hand subtasks to the {harness} "
+                 "partner until another item is ticked or {harness} changes version."),
+}
+# claude-model-checks F§2: a usage limit met by the model checks, and a logout they confirmed
+MODEL_CHECK_LIMIT = "{name} {cause}"
+MODEL_CHECK_LIMIT_RESET = "{name} {cause} until {reset}"
+MODEL_CHECK_LIMIT_ALERT = ("{reason}. The model check of {harness} met this limit: kankan gives {harness} agents no new "
+                           "work in this project and keeps the selected models; other harnesses keep working.")
+MODEL_CHECK_LOGGED_OUT = "a model check found the harness logged out"
 SETTINGS_RETICKED = "kankan: {harness}: `{withdrawn}` is no longer offered; ticked `{target}`, the value in force"
 SETTINGS_RETICKED_SEED = "kankan: {harness}: `{withdrawn}` is no longer offered; ticked the seed `{target}`"
 SETTINGS_LIST_UNAVAILABLE = "the `kankan` list is missing or archived: run `kankan doctor`"
@@ -479,6 +492,7 @@ ALERT_TITLES = {
     "screen_unrecognized": "Agent screen not recognized",
     "worktree_dirty": "Instance worktree dirty",
     "start_failing": "Agent not starting",
+    "model_check_limit": "Usage limit",
 }
 ALERT_ACTIONS = {
     "launcher_stopped": ("{subject} stays stopped until the problem is fixed and the agents are started again "
@@ -501,6 +515,8 @@ ALERT_ACTIONS = {
     "start_failing": ("Look at the screen of {subject} in its tmux session and fix what stops the agent; kankan keeps "
                       "restarting it. Once fixed, `kankan instance recover {instance}` lets its agent type take cards "
                       "again."),
+    "model_check_limit": ("kankan checks again later and resumes the work once a check passes. Nothing needs to be "
+                          "done unless the limit should be raised."),
 }
 # assignment fallback F§5: alert A9
 ALERT_START_FAILING = "the agent of {instance} failed to start {count} times in a row: {reason}. {card}{hint}"
@@ -930,6 +946,8 @@ TEAMREVIEW_OWN_HARNESS = "{harness}: own harness"
 TEAMREVIEW_NO_COMMAND = "{harness}: no team review command configured"
 TEAMREVIEW_NOT_INSTALLED = "{harness}: not installed"
 TEAMREVIEW_MODEL_REJECTED = "{harness}: model rejected"
+TEAMREVIEW_LIMITED = "{harness}: {reason}"
+TEAMREVIEW_LOGGED_OUT = "{harness}: logged out"
 TEAMREVIEW_OCCUPIED = "cannot replace the worktree at {path}; move it out of the way or unlock it before retrying"
 TEAMREVIEW_REGISTRATION = "cannot verify the team review worktree registration at {path}"
 TEAMREVIEW_COPY_FAILED = "cannot copy the team review snapshot: {error}"
@@ -1206,6 +1224,7 @@ STATUS_SETTINGS = "Setting cards:"
 STATUS_SETTING_ERROR = "  Error on {name}"
 STATUS_KANKAN_LIST_MISSING = "the kankan list is archived or deleted: the last valid settings stay (`kankan doctor`)"
 STATUS_LOGGED_OUT = "Logged out: {harness} since {since}"
+STATUS_MODEL_CHECK_LIMIT = "Usage limit: {reason}: {harness} takes no new work; kankan checks again later"
 STATUS_LOGIN_ATTEMPT = "Login attempt running: {harness} (ends {ends})"
 STATUS_LOGIN_EXPIRES = "Login of {harness} expires in {left}"
 STATUS_IBRANCHES = "Integration branches:"
@@ -1342,6 +1361,10 @@ DOCTOR_LOGIN_CARD_ORPHAN = "the Login card has no reason left"
 DOCTOR_MODEL_OK = "model check passed"
 DOCTOR_MODEL_STATUS = "model check: {status}"
 DOCTOR_MODEL_STEP = "tick another model or effort on the setting card"
+DOCTOR_MODEL_RETRY = "kankan checks again later: nothing to do"
+DOCTOR_MODEL_LOGIN = "log the harness in again (the `Login` card)"
+DOCTOR_MODEL_STATUSES = {"limit": "usage limit", "logged_out": "logged out", "failed": "failed, retried later",
+                         "timeout": "no answer, retried later"}
 # The model catalog refresh of `kankan doctor` (doctor-model-refresh F§2, F§3)
 DOCTOR_CATALOG_OVERRIDE = "Using the model list in {path}. Automatic catalog discovery is disabled for {harness}."
 DOCTOR_CATALOG_REFRESHED = "Model list of {harness} refreshed."

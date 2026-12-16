@@ -76,7 +76,9 @@ class SettingsState:
     """``board-settings.json``. ``settings``: per key, the judged card (``card_id``, ``fingerprint``, ``revision``,
     ``invalid``) and the value in force (``value``). ``cards``: per card, its judgement (``key``, ``structural``
     problems, ``probes``: rejected model checks per harness, ``invalid``) and who set its ``Error``. ``retiring``: per
-    phase, the harnesses whose checklist is deleted once no holder of theirs remains."""
+    phase, the harnesses whose checklist is deleted once no holder of theirs remains. ``limit_episodes``: per harness,
+the active usage-limit episode of the model checks (claude-model-checks T§3: ``id``, ``contributors``, ``cause``,
+``reset``, ``alert``), numbered by ``limit_counter``."""
     settings: dict[str, Any] = field(default_factory=dict)
     cards: dict[str, Any] = field(default_factory=dict)
     pending: list[dict[str, Any]] = field(default_factory=list)
@@ -86,6 +88,8 @@ class SettingsState:
     list_available: bool = True
     members_done: list[str] = field(default_factory=list)  # workflow T§20.1: kankan-list cards given members
     retiring: dict[str, list[str]] = field(default_factory=dict)
+    limit_episodes: dict[str, Any] = field(default_factory=dict)
+    limit_counter: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -95,6 +99,14 @@ class SettingsState:
         if not isinstance(value, dict):
             raise ValueError("settings state must be an object")
         state = cls(**{k: v for k, v in value.items() if k in {f.name for f in dataclasses.fields(cls)}})
+        # a damaged episode record is only dropped: the next model checks rebuild it (claude-model-checks T§3)
+        if not isinstance(state.limit_episodes, dict):
+            state.limit_episodes = {}
+        state.limit_episodes = {h: e for h, e in state.limit_episodes.items()
+                                if isinstance(e, dict) and isinstance(e.get("id"), str)
+                                and isinstance(e.get("contributors"), list)}
+        if type(state.limit_counter) is not int or state.limit_counter < 0:
+            state.limit_counter = 0
         for name in ("settings", "cards", "construction", "retiring"):
             if not isinstance(getattr(state, name), dict):
                 raise ValueError(f"invalid {name}")

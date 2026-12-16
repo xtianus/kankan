@@ -226,3 +226,28 @@ def test_not_starting_instance_counts_toward_max(project, fake, types):
     assert choose(project, types, plain, phase_types={"impl": [CODEX, CODEX_MEDIUM]},
                   maxima={("impl", "codex"): 1},
                   views=[not_starting("impl-codex-1", CODEX)]) == dispatcher.MAX_REACHED
+
+
+def test_a_model_check_usage_limit_pauses_its_harness_and_names_the_cause(project, fake, types):
+    """claude-model-checks T§2: the limit pauses every type of its harness; another harness takes the card; the reason
+    prefers a logout, then the limit, then a check still needed."""
+    both = {"impl": [CLAUDE, CODEX]}
+    room = {("impl", "claude"): 3, ("impl", "codex"): 3}
+    limits = {"claude": "Claude Code monthly spend limit"}
+
+    def pick(card_id, **kwargs):
+        ctx = replace(ctx_for(project, types, both, maxima=room, **kwargs), check_limits=limits)
+        result = dispatcher.choose_type(ctx.snapshot.cards[card_id], "impl", ctx)
+        return result if isinstance(result, str) else result.name
+    assert pick(card(project, fake)) == CODEX
+    only_claude = card(project, fake, ticks=["only use claude for implementation"])
+    assert pick(only_claude) == "Claude Code monthly spend limit"
+    assert pick(only_claude, check=lambda t: "needed") == "Claude Code monthly spend limit"
+    assert pick(only_claude, logged_out={"claude"}) == dispatcher.LOGGED_OUT
+    # limit reassignment counts the paused type as permitted (limit-reassign T§2)
+    assert [t.name for t in dispatcher.static_types(fake_card(project, only_claude), "impl", [types(CLAUDE)])] == \
+        [CLAUDE]
+
+
+def fake_card(project, card_id):
+    return project.board.snapshot(LIVE).cards[card_id]

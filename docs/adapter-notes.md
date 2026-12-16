@@ -47,6 +47,15 @@ Checked on 2026-11-08 with `kankan up` against a fake Trello board, a scratch re
 - The Codex model-switch dialog (fixture built from the airesumer patterns).
 - The Claude Code limit menu row `❯ 1. Stop and wait for limit to reset` alone is no limit since the line rule (the `1.` ends the prefix's words); a screen with the limit message above it still is. Whether Claude Code ever shows the menu without the message is unknown until a real limit screen is captured.
 
+## Model check outputs (`model_rejected`, `limit_causes`, `login_check_out`)
+
+Observed with Claude Code 2.1.348 and the shipped `model_check` template:
+
+- Unknown model: exit 1 with `There's an issue with the selected model (<model>). It may not exist or you may not have access to it. Run --model to pick a different model.` It is preceded by `Claude Code doesn't recognize the model "<model>", so it assumes a context window of 1m tokens…`, a warning that gateway model ids also get: it is no rejection.
+- Unknown effort: exit 0 and the answer, after `Warning: Unknown --effort value '<effort>' — ignoring it and using the default effort. Valid values: low, medium, high, xhigh, max.` The selection does not take effect, so it counts as a rejection.
+- Usage limit (15 Dec 2026, copied onto the setting cards): `You've hit your monthly spend limit · raise it at https://claude.ai/settings/usage?from=cc_cli_limit_message · your 5-hour limit resets 12:10am (Europe/Rome)`, after an advance warning `Warning: this sign-in ends between 2026-12-22 and 2026-12-25 (in 7 days at the earliest). … Run claude auth login before then…`. The reset on that line belongs to the 5-hour limit, not the monthly one. `claude auth status` reported logged in.
+- `claude auth status` prints `"loggedIn": false` and exits 1 when logged out (see below); a failed exit without it does not confirm a logout.
+
 ## Login checks (`login_check`, used by `kankan doctor`)
 
 - Claude Code 2.1.319: `claude auth status` prints a JSON object with `"loggedIn": true` and exits 0 when logged in, without starting a session.

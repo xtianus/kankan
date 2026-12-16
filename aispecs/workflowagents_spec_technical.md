@@ -27,6 +27,7 @@ The adapter of a harness is the shipped `adapters_default.json` entry, deep-merg
 | `status` | the status channel ([§5.5](#55-writes-and-confirmed-delivery)) |
 | `prompt_cache` | `expiry` (`exact`, `estimated`), `lifetime_minutes`, `reporter` ([§5.7](#57-prompt-cache)) |
 | `model_check`, `model_check_home` | the one-shot check ([§3.6](#36-model-checks)) |
+| `model_rejected`, `limit_causes`, `login_check_out` | the reading of a check's output ([Claude model-check amendment](claude-model-checks_spec_technical.md#1-probe-classification)) |
 | `version_command` | the harness version, recorded per check |
 | `model_check_timeout_seconds` | the model check's timeout (90) |
 | `start_timeout_seconds` | the start deadline (120) |
@@ -68,6 +69,8 @@ A setting card deleted, archived or moved out of `kankan` keeps its value in for
 `effective(phase, harness)`: the value in force from `board-settings.json`, or the seed when the card was never valid. The **types of a phase** are the effective types of its configured harnesses, in the order of `up`. A harness removed from a phase by `up` keeps its checklist until no record holds a card in that phase with a holder of that harness; the dispatcher then removes the checklist.
 
 ### 3.6 Model checks
+
+See the [Claude model-check amendment](claude-model-checks_spec_technical.md) for how model checks handle usage limits, confirmed logouts and explicit rejections.
 
 **Implements F§4.5, F§4.6.** Reused: `modelcheck.py`. A check runs the adapter's `model_check` template in an empty temporary directory, with `model_check_home` preparing a private home (for Codex, `CODEX_HOME` pointing to a temporary directory with only a symlink to `auth.json`), under the adapter's `model_check_timeout_seconds` (90). The shipped templates:
 - Claude Code: `claude -p --no-session-persistence --model <model> --effort <effort> --setting-sources "" --settings '{"autoMemoryEnabled":false}' --tools "" --strict-mcp-config --disable-slash-commands --exclude-dynamic-system-prompt-sections "Reply OK"` (`--disable-slash-commands` keeps skills out; about 2,800 tokens);
@@ -346,6 +349,7 @@ kankan up analysis=claude-opus55-high:2 impl=claude-opus55-medium:3,codex-gpt61s
 | A6 Start at boot failed | `kankan up` | a failure without a terminal |
 | A7 Agent screen not recognized | launcher | an instance without a card blocked ([§5.9](#59-unrecognized-screens)) |
 | A8 Instance worktree dirty | launcher, dispatcher | an instance without a card whose worktree has uncommitted changes, once per episode; the dispatcher's removal of an instance that keeps such a worktree ([§5.9](#59-unrecognized-screens), [§4.5](#45-worktrees)) |
+| A10 Usage limit | the process recording model checks | a model check meets a usage limit, once per project limit episode ([Claude model-check amendment](claude-model-checks_spec_technical.md#3-project-feedback)) |
 
 ## 11. Version mismatch
 

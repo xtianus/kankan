@@ -301,13 +301,15 @@ class Availability:
 
 def availability(project: Project, instance: str, task_id: str, lead_harness: str) -> Availability:
     """The partner types in force on `Partner Agents` that this task may use, and the others with their reason."""
-    from kankan import boardsettings, instances
+    from kankan import boardsettings, instances, login
     from kankan.adapters import load_adapter
     excluded = {str(record.get("type")): FAILURES_EXCLUDING[str(record.get("failure"))]
                 for _, record in attempts(project.paths, instance, task_id)
                 if record.get("failure") in FAILURES_EXCLUDING}
     path = instances.agent_path(project.paths)
     result = Availability()
+    limits = boardsettings.limit_blocks(project)
+    logged_out = set(login.out(project.paths))
     for agent_type in boardsettings.partners(project):
         reason: Optional[str] = None
         try:
@@ -319,8 +321,14 @@ def availability(project: Project, instance: str, task_id: str, lead_harness: st
         elif adapter is not None and shutil.which(adapter.partner[0], path=path) is None:
             reason = "not installed"
         elif adapter is not None:
+            # claude-model-checks T§2: a logout and a usage limit pause the harness's partners too
             status = boardsettings.check_status(project, agent_type)
-            reason = "model rejected" if status == "rejected" else None if status == "ok" else "model not verified"
+            if agent_type.harness in logged_out or status == "logged_out":
+                reason = "logged out"
+            elif agent_type.harness in limits or status == "limit":
+                reason = "usage limit"
+            else:
+                reason = "model rejected" if status == "rejected" else None if status == "ok" else "model not verified"
         if reason is None and agent_type.name in excluded:
             reason = excluded[agent_type.name]
         if reason is not None:
