@@ -97,16 +97,20 @@ def test_workflow_skill_says_what_to_do_on_every_status():
 
 # What each draft must tell the agent to run (skills technical §4); Task 20 checks the commands against the CLI.
 COMMANDS = {
-    "kankan-workflow": ["kankan task --json", "kankan note", "kankan ask", "kankan fail", "kankan block", "kankan yield"],
+    "kankan-workflow": ["kankan task --json", "kankan note", "kankan ask", "kankan fail", "kankan block", "kankan yield",
+                        "kankan wait"],
     "kankan-analysis": ["kankan question", "kankan done --spec", "kankan done --technical", "kankan done --plan",
-                        "kankan teamreview", "kankan ask", "## Affected files"],
+                        "kankan teamreview", "kankan ask", "## Affected files", "kankan wait --json"],
     "kankan-implementation": ["kankan done --plan", "kankan done --skip-review", "kankan answer --turn",
                               "kankan handoff --turn", "kankan make-task --turn", "kankan yield", "Review outcome:",
-                              "git merge --no-ff"],
+                              "git merge --no-ff", "kankan wait --json", "kankan ask"],
     "kankan-review": ["git diff", "kankan changes --file", "kankan done"],
     "kankan-integration": ["kankan sync", "kankan verify --tested", "kankan integrate --tested", "kankan tests-failed --file",
                            "kankan block", "kankan done", "main_moved"],
     "kankan-teamreview": ["kankan teamreview --file", "kankan note", "Team review outcome:", "kankan ask", "timeout"],
+    "kankan-partners": ["kankan partner list", "kankan partner start --type", "--brief", "kankan partner wait",
+                        "kankan partner stop --all", "Partner outcome:", "no partner available",
+                        "no subtask delegated", "taken over:", "git diff", "usage_limit", "attention"],
 }
 
 

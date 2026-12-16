@@ -354,6 +354,8 @@ def recover_recorded(project: Project, instance: str, proc: Optional[dict[str, A
     has another start time (its PID was reused). With ``kill_alive`` the recorded processes themselves are terminated
     too, each only while it still has the recorded start time; without it they are reported as survivors. Survivors are
     recorded as ``unavailable`` in the process record."""
+    from kankan import partners
+    partners.end_attempts(project.paths, instance)  # strong-weak T§6.4: before the worktree can be resumed
     own = os.getpid()
     exclude = {own} | procutil.ancestors(own)
     survivors: List[int] = []

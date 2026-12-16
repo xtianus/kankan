@@ -57,7 +57,7 @@ def test_table_has_the_sections_in_order_and_one_workflow_key_per_fixed_item():
     workflow = [s for s in tune.SETTINGS if s.section == "Workflow"]
     assert [s.key for s in workflow] == ["workflow." + item.replace(" ", "-") for item in checklists.WORKFLOW_ITEMS]
     assert all(s.default == "no" and not s.local for s in workflow)
-    assert len(keys) == 13 + 32  # the 13 workflow defaults and the 32 other rows of the table
+    assert len(keys) == 14 + 34  # the 14 workflow defaults and the 34 other rows of the table
 
 
 def test_table_defaults_and_local_markers_are_those_of_the_specification():
@@ -67,7 +67,8 @@ def test_table_defaults_and_local_markers_are_those_of_the_specification():
                 "worktree_root": "~/coding/.kankan", "session_prefix": "kk-", "idle_ready_minutes": "10",
                 "idle_exit_minutes": "", "screen_blocked_minutes": "3", "ready_settle_seconds": "10",
                 "start_failure_threshold": "3", "harness_ready_seconds": "30", "write_quiet_seconds": "20", "tail_lines": "30",
-                "teamreview_timeout_minutes": "15", "login_poll_minutes": "2", "login_attempt_minutes": "15",
+                "teamreview_timeout_minutes": "15", "partner_timeout_minutes": "20", "partner_max_parallel": "4",
+                "login_poll_minutes": "2", "login_attempt_minutes": "15",
                 "login_probe_seconds": "20", "poll_seconds": "60", "wait_poll_seconds": "20",
                 "settings_poll_seconds": "20", "trello_timeout": "5.0", "alert_min_interval_minutes": "5",
                 "attachment_max_bytes": "26214400", "list_prefix": "kk:",
@@ -168,6 +169,19 @@ def test_start_failure_threshold_defaults_to_3_and_is_at_least_1(main):
         assert "`start_failure_threshold`" in "\n".join(settings.problems())
     put(main, LOCAL, "start_failure_threshold=1\n")
     assert tune.Settings.load(main).get("start_failure_threshold") == 1
+
+
+@pytest.mark.parametrize("key, default", [("partner_timeout_minutes", 20), ("partner_max_parallel", 4)])
+def test_partner_settings_default_and_are_at_least_1(main, key, default):
+    """strong-weak T§11: integers >= 1 in the committed file; 0 or a word is invalid and takes the default."""
+    assert tune.Settings.load(main).get(key) == default
+    for value in ("0", "x"):
+        put(main, COMMITTED, f"{key}={value}\n")
+        settings = tune.Settings.load(main)
+        assert settings.get(key) == default
+        assert f"`{key}`" in "\n".join(settings.problems())
+    put(main, COMMITTED, f"{key}=1\n")
+    assert tune.Settings.load(main).get(key) == 1
 
 
 def test_list_prefix_is_stripped(main):
@@ -418,7 +432,7 @@ def test_write_value_on_a_file_without_the_key_documentation_adds_it_and_refuses
 # ------------------------------------------------------------------------------------------------ the folder
 
 SKILLS = ["kankan-workflow", "kankan-analysis", "kankan-implementation", "kankan-review", "kankan-integration",
-          "kankan-teamreview"]
+          "kankan-teamreview", "kankan-partners"]
 
 
 def test_ensure_structure_creates_gitignore_properties_and_all_readmes(main):

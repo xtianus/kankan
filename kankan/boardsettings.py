@@ -29,7 +29,7 @@ from kankan.refstore import INTEGRATION_PREFIX
 from kankan.trello import SettingsRead, marker
 from kankan import boardconfig, messages, notify
 from kankan.adapters import Adapter, adapter_types, expand, load_adapter
-from kankan.boardconfig import KEYS, PHASES, TEAMREVIEW, CardSpec, SettingsState
+from kankan.boardconfig import KEYS, OPTIONAL_KEYS, PARTNERS, PHASES, TEAMREVIEW, CardSpec, SettingsState
 from kankan.model_catalog import AgentType, offered_types, parse_type
 
 if TYPE_CHECKING:
@@ -58,7 +58,17 @@ def configured(agents: Mapping[str, Any], phase: str) -> list[tuple[str, str]]:
 
 def saved_teammates(agents: Mapping[str, Any]) -> list[str]:
     """The teammates ``kankan up`` saved (``agents.teamreview``), the seeds of ``Team Review Agents``."""
-    names = agents.get("teamreview") if isinstance(agents, Mapping) else None
+    return saved_optional(agents, TEAMREVIEW)
+
+
+def saved_partners(agents: Mapping[str, Any]) -> list[str]:
+    """The partners ``kankan up`` saved (``agents.partners``), the seeds of ``Partner Agents`` (strong-weak T§2)."""
+    return saved_optional(agents, PARTNERS)
+
+
+def saved_optional(agents: Mapping[str, Any], key: str) -> list[str]:
+    """The types ``kankan up`` saved for an optional card (``agents.<key>``)."""
+    names = agents.get(key) if isinstance(agents, Mapping) else None
     return [name for name in names if isinstance(name, str) and "-" in name] if isinstance(names, list) else []
 
 
@@ -69,7 +79,7 @@ def adapters_for(project: Project) -> dict[str, Adapter]:
 
 def specs(project: Project, state: SettingsState, adapters: Mapping[str, Adapter]) -> dict[str, CardSpec]:
     """The setting cards of agents T§3.1: a phase card has a checklist per harness configured for the phase, `Team
-    Review Agents` one per harness with an adapter."""
+    Review Agents` and `Partner Agents` one per harness with an adapter."""
     agents = project.cfg.agents
 
     def offered(harness: str) -> tuple[str, ...]:
@@ -82,9 +92,10 @@ def specs(project: Project, state: SettingsState, adapters: Mapping[str, Adapter
         harnesses = {harness: offered(harness) for harness, _ in types}
         retiring = tuple(h for h in state.retiring.get(phase, []) if h not in harnesses)
         result[phase] = CardSpec(phase, harnesses, dict(types), retiring=retiring)
-    teammates = {name.split("-", 1)[0]: name for name in saved_teammates(agents)}
-    result[TEAMREVIEW] = CardSpec(TEAMREVIEW, {harness: offered(harness) for harness in adapters},
-                                  {harness: teammates.get(harness) for harness in adapters}, optional=True)
+    for key in OPTIONAL_KEYS:
+        seeds = {name.split("-", 1)[0]: name for name in saved_optional(agents, key)}
+        result[key] = CardSpec(key, {harness: offered(harness) for harness in adapters},
+                               {harness: seeds.get(harness) for harness in adapters}, optional=True)
     return result
 
 
@@ -338,15 +349,26 @@ def phase_types(project: Project, phase: str) -> list[AgentType]:
 def teammates(project: Project) -> list[AgentType]:
     """The teammates of team review: per harness, the type ticked in force on `Team Review Agents`, or the saved
     teammates while the card was never valid."""
+    return optional_types(project, TEAMREVIEW)
+
+
+def partners(project: Project) -> list[AgentType]:
+    """The partners of strong-weak collaboration: per harness, the type ticked in force on `Partner Agents`, or the
+    saved partners while the card was never valid (strong-weak T§2)."""
+    return optional_types(project, PARTNERS)
+
+
+def optional_types(project: Project, key: str) -> list[AgentType]:
+    """The types ticked in force on an optional card (``OPTIONAL_KEYS``), one per harness at most."""
     state, adapters = load(project), adapters_for(project)
-    spec = specs(project, state, adapters)[TEAMREVIEW]
+    spec = specs(project, state, adapters)[key]
     result: list[AgentType] = []
     for harness, name in boardconfig.in_force(state, spec).items():
         if name:
             try:
                 result.append(parse_type(name, adapters))
             except KankanError as err:
-                project.log("settings_type_unavailable", phase=TEAMREVIEW, harness=harness, error=err.message)
+                project.log("settings_type_unavailable", phase=key, harness=harness, error=err.message)
     return result
 
 
@@ -362,14 +384,15 @@ def effective_lines(project: Project) -> list[str]:
                                                                 origin=origin))
             except KankanError as err:
                 lines.append(err.message)
-    spec = specs(project, state, adapters)[TEAMREVIEW]
-    record = state.settings.get(TEAMREVIEW, {})
-    stored = record.get("value", {})
-    seed_origin: Origin = "card invalid: seed" if record.get("invalid") and record.get("card_id") else "seed"
-    for harness, name in boardconfig.in_force(state, spec).items():
-        origin = "card" if harness in stored else seed_origin
-        template = messages.SETTINGS_EFFECTIVE if name else messages.SETTINGS_EFFECTIVE_NONE
-        lines.append(template.format(phase=TEAMREVIEW, harness=harness, type=name, origin=origin))
+    all_specs = specs(project, state, adapters)
+    for key in OPTIONAL_KEYS:
+        record = state.settings.get(key, {})
+        stored = record.get("value", {})
+        seed_origin: Origin = "card invalid: seed" if record.get("invalid") and record.get("card_id") else "seed"
+        for harness, name in boardconfig.in_force(state, all_specs[key]).items():
+            origin = "card" if harness in stored else seed_origin
+            template = messages.SETTINGS_EFFECTIVE if name else messages.SETTINGS_EFFECTIVE_NONE
+            lines.append(template.format(phase=key, harness=harness, type=name, origin=origin))
     return lines
 
 
@@ -526,13 +549,14 @@ def _run_check(adapter: Adapter, agent_type: AgentType, version: str) -> Optiona
 
 
 def effective_types(project: Project) -> list[AgentType]:
-    """Every type in force: the types of each phase and the teammates, each once."""
+    """Every type in force: the types of each phase, the teammates and the partners, each once."""
     found: dict[str, AgentType] = {}
     for phase in PHASES:
         for agent_type in phase_types(project, phase):
             found.setdefault(agent_type.name, agent_type)
-    for agent_type in teammates(project):
-        found.setdefault(agent_type.name, agent_type)
+    for key in OPTIONAL_KEYS:
+        for agent_type in optional_types(project, key):
+            found.setdefault(agent_type.name, agent_type)
     return list(found.values())
 
 

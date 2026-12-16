@@ -781,3 +781,82 @@ def test_background_without_a_prompt_line_is_none(shipped):
     adapter = load_adapter(None, "claude")
     assert adapters.background(adapter, "· 1 shell ·") is None
     assert adapters.background(adapter, f"❯ \n{RULE}\n  · 1 shell ·") is not None
+
+
+@pytest.mark.parametrize("screen, resumes", [
+    ((SCREENS / "limit__claude_limit_after_resume.txt").read_text(), 0),  # a submission hit the same limit again
+    ((SCREENS / "limit__claude_session_limit.txt").read_text(), 0),
+    ("  ⎿  You've hit your session limit · resets 4pm\n❯ go on\n✶ Working… (3s · esc to "
+     "interrupt)\nmore output\n  ⎿  You've hit your session limit · resets 9pm\n\n❯ \n", 1),
+    ("  ⎿  You've hit your session limit · resets 4pm\n❯ go on\n✶ Working… (3s · esc to interrupt)\n"
+     "  ⎿  You've hit your session limit · resets 6pm\n❯ again\n✶ Working… (2s · esc to interrupt)\n"
+     "  ⎿  You've hit your session limit · resets 9pm\n\n❯ \n", 2),
+])
+def test_a_limit_below_a_resume_is_a_new_stall(screen, resumes):
+    """limit-reassign T§1: the limit lines above the latest one that the agent resumed from (working, or two prompt
+    lines, before the next limit) are counted, so a later stall ends the offer of an earlier one even if no poll saw
+    the resume."""
+    result = classify(load_adapter(None, "claude"), screen, 30, NOW, timezone.utc)
+    assert (result.state, result.limit_resumes) == ("limit", resumes)
+
+
+# ---------------------------------------------------------------------- partners (strong-weak T§10)
+
+CLAUDE_PARTNER = ["claude", "-p", "--dangerously-skip-permissions", "--model", "{model}", "--effort", "{effort}"]
+
+
+def test_partner_keys_are_validated(tmp_path):
+    for change in ({"partner": ["claude", "-p", "--model", "{model}", "--effort", "{effort}"]},  # no full access
+                   {"partner": CLAUDE_PARTNER + ["{bogus}"]},
+                   {"partner": CLAUDE_PARTNER + ["{report}", "{report}"]},
+                   {"partner": ["claude", "-p", "--dangerously-skip-permissions", "--model", "{model}"]},
+                   {"partner_fork": CLAUDE_PARTNER},  # no {session}
+                   {"partner_fork": [a for a in CLAUDE_PARTNER if a != "--dangerously-skip-permissions"]
+                    + ["--resume", "{session}"]},
+                   {"partner": [], "partner_fork": CLAUDE_PARTNER + ["--resume", "{session}"]},  # nothing to fall back to
+                   {"partner": "claude"}, {"session_env": "1BAD"}, {"session_env": "A B"}, {"session_env": 5}):
+        assert refused(checkout=project(tmp_path, {"claude": change})), change
+    ok = load_adapter(project(tmp_path, {"claude": {"partner": [], "partner_fork": [], "session_env": ""}}), "claude")
+    assert (ok.partner, ok.partner_fork, ok.session_env) == ([], [], "")  # no template: no partner of this harness
+    custom = load_adapter(project(tmp_path, {"claude": {"partner": CLAUDE_PARTNER + ["{report}"]}}), "claude")
+    assert custom.partner[-1] == "{report}" and custom.partner_fork  # a layer overrides one key, the others stay
+
+
+def test_shipped_partner_templates_are_full_access_argument_lists(shipped):
+    claude, codex = load_adapter(None, "claude"), load_adapter(None, "codex")
+    assert expand(claude.partner, model="claude-sonnet-4-6", effort="low") == [
+        "claude", "-p", "--no-session-persistence", "--dangerously-skip-permissions", "--model", "claude-sonnet-4-6",
+        "--effort", "low"]
+    assert expand(claude.partner_fork, model="m", effort="low", session="s")[-3:] == ["--resume", "s", "--fork-session"]
+    assert expand(codex.partner, model="gpt-6.1-sol", effort="low", report="/r.md") == [
+        "codex", "exec", "--ephemeral", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "--color",
+        "never", "--model", "gpt-6.1-sol", "-c", 'model_reasoning_effort="low"', "--output-last-message", "/r.md", "-"]
+    fork = expand(codex.partner_fork, model="gpt-6.1-sol", effort="low", report="/r.md", session="t")
+    assert fork[:4] == ["codex", "exec", "fork", "t"] and "--color" not in fork  # `codex exec fork` has no --color
+    assert (claude.session_env, codex.session_env) == ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")
+    for adapter in (claude, codex):
+        for argv in (adapter.partner, adapter.partner_fork):
+            assert set(adapter.full_access) <= set(argv)
+            assert not {"<", ">", "|", "&&", ";", "<<", "2>&1"} & set(argv)
+
+
+def test_partner_keys_survive_an_adapter_copy(shipped):
+    """A copied adapter (as the derived limit fields needed) keeps the partner keys."""
+    import dataclasses
+    claude = load_adapter(None, "claude")
+    copy = dataclasses.replace(claude)
+    assert (copy.partner, copy.partner_fork, copy.session_env) == (claude.partner, claude.partner_fork,
+                                                                    claude.session_env)
+    assert copy.limit_lines == claude.limit_lines
+
+
+@pytest.mark.parametrize("harness, output, failure", [
+    ("claude", "Error: You've hit your session limit · resets 3pm (Europe/Rome)\n", "usage_limit"),
+    ("claude", "API Error: Invalid API key · Please run /login\n", "logged_out"),
+    ("claude", "The summary I wrote says the session limit was reached earlier\nTests failed: 3\n", None),
+    ("codex", "ERROR: You've hit your usage limit. Try again later.\n", "usage_limit"),
+    ("codex", "error: your access token has expired; please sign in again\n", "logged_out"),
+    ("codex", "Traceback (most recent call last):\nValueError: boom\n", None),
+])
+def test_partner_failure_classifies_non_interactive_output(shipped, harness, output, failure):
+    assert adapters.partner_failure(load_adapter(None, harness), output) == failure

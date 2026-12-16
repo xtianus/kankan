@@ -288,3 +288,20 @@ def test_restart_finishes_integrated_card_without_a_done_skill(project, fake, ma
     assert record_of(project, card["id"]) is None
     assert launcher.tmux.pastes == []
     assert worktrees.current_branch(agent.worktree) is None
+
+
+def test_restart_ends_the_partners_of_the_earlier_agent_before_resuming(project, fake, made, monkeypatch):
+    """Strong-weak T§6.4: no partner of the earlier agent survives into the resumed task, whose new task id leaves
+    the earlier attempt directories to be deleted; the partners' changes stay in the worktree."""
+    from kankan import partners
+    from tests.partner_helpers import ended, fake_attempt
+    card = fake.add_card(project.cfg.lists["impl"], "Resumed with partners")
+    activated(project, card)
+    task_id = instancestate.load_state(project.paths, "impl-claude-1").task["id"]
+    process, folder = fake_attempt(project.paths, "impl-claude-1", task_id)
+    worktree = project.paths.worktree_root / "impl-claude-1"
+    (worktree / "partner_change.py").write_text("x = 1\n")
+    launcher, seen = restarted(project, made, monkeypatch)
+    assert ended(process) and not partners.instance_dir(project.paths, "impl-claude-1").joinpath(task_id).exists()
+    assert seen["state"].task["id"] != task_id
+    assert (worktree / "partner_change.py").read_text() == "x = 1\n"

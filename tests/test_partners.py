@@ -1,0 +1,408 @@
+"""`kankan partner` (strong-weak T§5–§9, F§10): modes, prompt and context files, availability, the subcommands and
+their refusals, the waits and the refusal of agent commands run by partners."""
+import json
+import os
+import time
+
+import pytest
+
+from kankan import instancestate, messages, partners
+from tests.helpers import bind_project, write_settings
+from tests.partner_helpers import (CLAUDE_PARTNER, CODEX_PARTNER, SESSION, brief, implementer, record, set_up,
+                                   wait_final)
+
+
+@pytest.fixture
+def project(git_repo, fake_trello, monkeypatch):
+    return bind_project(git_repo, fake_trello, monkeypatch, normalization=False)
+
+
+@pytest.fixture
+def agents(project, fake_trello, monkeypatch):
+    found = set_up(project, fake_trello, monkeypatch)
+    yield found
+    found.release_all()
+
+
+def test_start_runs_a_partner_in_the_lead_worktree_and_wait_returns_when_it_ends(project, fake_trello, agents,
+                                                                                  tmp_path, monkeypatch):
+    """F§10 tests 5–6: a same-harness partner forks the lead's conversation; its changes appear uncommitted in the
+    lead's worktree; `wait` returns as soon as it ends and the report is readable."""
+    _, lead = implementer(project, fake_trello, agents)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    argv_file = tmp_path / "argv.json"
+    started = lead.ok("partner", "start", "--type", CLAUDE_PARTNER, "--brief",
+                      brief(tmp_path, "write module_a.py print('a')", "say did module a", f"argv {argv_file}"))
+    assert started["id"] == 1 and started["mode"] == "fork"
+    waited = lead.ok("partner", "wait")
+    assert waited["ended"] == [1] and waited["attention"] is None
+    final = wait_final(project, lead)
+    assert final["status"] == "done" and final["exit_code"] == 0
+    assert (lead.worktree / "module_a.py").read_text() == "print('a')\n"
+    assert open(started["report"]).read() == "did module a\n"
+    argv = json.loads(argv_file.read_text())
+    assert argv[argv.index("--resume") + 1] == SESSION and argv[argv.index("--model") + 1] == "claude-sonnet-4-6"
+    assert lead.state().partner_command_at is not None
+
+
+# ---------------------------------------------------------------------- modes, prompt and context (T§6.2)
+
+class _Adapter:
+    def __init__(self, fork=("x", "{session}"), session_env="SID"):
+        self.partner_fork, self.session_env = list(fork), session_env
+
+
+def test_choose_mode_and_its_reasons():
+    env = {"SID": "abc"}
+    assert partners.choose_mode("claude", "claude", _Adapter(), env) == ("fork", None, "abc")
+    assert partners.choose_mode("codex", "claude", _Adapter(), env) == ("brief", "other harness", None)
+    assert partners.choose_mode("claude", "claude", _Adapter(fork=()), env) == ("brief", "no fork template", None)
+    assert partners.choose_mode("claude", "claude", _Adapter(), {"SID": ""}) == ("brief", "no session id", None)
+    assert partners.choose_mode("claude", "claude", _Adapter(session_env=""), env) == ("brief", "no session id", None)
+
+
+def test_prompt_holds_the_partner_rules_and_names_the_context_only_in_brief_mode(tmp_path):
+    """F§5: the partner is not the implementer, runs no kankan command, never commits, changes only its files and
+    ends with a short report."""
+    context = tmp_path / "context.md"
+    forked = partners.prompt_text("fork", context, "the brief")
+    for rule in ("You are not the implementer", "Run no `kankan` command", "Never commit, change branch, stash",
+                 "Change only the files your brief allows", "End with a short report"):
+        assert rule in forked
+    assert forked.endswith("the brief") and str(context) not in forked
+    assert str(context) in partners.prompt_text("brief", context, "the brief")
+
+
+def test_context_file_marks_card_data_lists_reports_and_holds_no_test_policy():
+    data = {"short": "AbC", "title": "T", "url": "https://trello.com/c/AbC", "desc": "Build it.",
+            "files": [{"artifact": "plan", "path": "aiplans/x_plan.md"}],
+            "reviews": [{"n": 1, "type": "codex-gpt61sol-high", "path": "/cache/review_1.md"},
+                        {"n": 2, "type": "unknown", "status": "not_downloaded"}],
+            "attachments": [{"name": "a.png", "status": "not_downloaded"}],
+            "comments": [{"author": "alice", "date": "2026-12-16", "text": "Also do Y."}],
+            "workflow": {"tests": "none"}}
+    text = partners.context_text(data)
+    assert messages.PARTNER_CONTEXT_DATA in text and "Build it." in text and "`aiplans/x_plan.md`" in text
+    assert "review 1 by codex-gpt61sol-high: `/cache/review_1.md`" in text and "review 2 by unknown: not_downloaded" in text
+    assert "alice (2026-12-16)" in text and "Also do Y." in text
+    assert "tests" not in text.lower().replace("the task", "")
+
+
+def test_a_partner_of_another_harness_gets_the_brief_and_the_context_file(project, fake_trello, agents, tmp_path):
+    """F§10 test 5: brief mode, with the card's description in the context file the prompt names."""
+    _, lead = implementer(project, fake_trello, agents)
+    started = lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say ok"))
+    assert started["mode"] == "brief"
+    final = wait_final(project, lead)
+    assert final["mode_reason"] == "other harness" and final["status"] == "done"
+    folder = partners.task_dir(project.paths, lead.instance, lead.state().task["id"]) / "1"
+    context = (folder / "context.md").read_text()
+    assert "Build the thing." in context and "Implement me" in context
+    assert str(folder / "context.md") in (folder / "prompt.md").read_text()
+
+
+# ---------------------------------------------------------------------- availability and checks of start (T§5)
+
+def test_list_reports_available_types_left_out_ones_and_limits(project, fake_trello, agents, monkeypatch):
+    from kankan import boardsettings
+    _, lead = implementer(project, fake_trello, agents)
+    listed = lead.ok("partner", "list")
+    assert [entry["type"] for entry in listed["available"]] == [CLAUDE_PARTNER, CODEX_PARTNER]
+    assert [entry["fork"] for entry in listed["available"]] == [True, False]
+    assert listed["left_out"] == [] and listed["skipped"] is None
+    assert (listed["max_parallel"], listed["timeout_seconds"]) == (4, 1200)
+    monkeypatch.setattr(boardsettings, "check_status",
+                        lambda project, agent_type: "needed" if agent_type.harness == "codex" else "rejected")
+    listed = lead.ok("partner", "list")
+    assert listed["available"] == []
+    assert listed["left_out"] == [{"type": CLAUDE_PARTNER, "reason": "model rejected"},
+                                  {"type": CODEX_PARTNER, "reason": "model not verified"}]
+    code, envelope = lead.run("partner", "start", "--type", CODEX_PARTNER, "--brief", "/nonexistent")
+    assert code == 41 and envelope["status"] == "usage_error" and "available: none" in envelope["message"]
+
+
+def test_start_refuses_a_bad_brief_and_beyond_the_parallel_limit(project, fake_trello, agents, tmp_path):
+    """F§10 test 11: with `partner_max_parallel` 2, a third attempt is refused while two run."""
+    write_settings(project.paths.repo, {"partner_max_parallel": 2})
+    _, lead = implementer(project, fake_trello, agents)
+    code, envelope = lead.run("partner", "start", "--type", CODEX_PARTNER, "--brief", str(tmp_path / "missing.md"))
+    assert envelope["status"] == "usage_error" and "readable regular file" in envelope["message"]
+    for n in (1, 2):
+        lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "sleep 30", name=f"b{n}"))
+    code, envelope = lead.run("partner", "start", "--type", CLAUDE_PARTNER, "--brief", brief(tmp_path, "say x"))
+    assert envelope["status"] == "needs_action" and "partner_max_parallel is 2" in envelope["message"]
+    assert lead.ok("partner", "stop", "--id", "1")["attempts"][0]["status"] == "stopped"
+    assert lead.ok("partner", "start", "--type", CLAUDE_PARTNER, "--brief", brief(tmp_path, "say x"))["id"] == 3
+    lead.ok("partner", "stop", "--all")
+
+
+def test_concurrent_starts_never_exceed_the_limit(project, fake_trello, agents, tmp_path):
+    """T§5: the count and launch of `start` are serialized by the partner lock; `starting` attempts count."""
+    import threading
+    write_settings(project.paths.repo, {"partner_max_parallel": 1})
+    _, lead = implementer(project, fake_trello, agents)
+    lead.env()
+    ctx = __import__("kankan.agentcmds", fromlist=["context"]).context("partner")
+    results = []
+
+    def one(n):
+        try:
+            results.append(partners.start(ctx, CODEX_PARTNER, brief(tmp_path, "sleep 30", name=f"c{n}"))["id"])
+        except Exception as err:  # noqa: BLE001 - the refusal is the expected outcome of one of them
+            results.append(getattr(err, "status", err))
+    threads = [threading.Thread(target=one, args=(n,)) for n in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(r for r in results if isinstance(r, int)) == [1]
+    assert len([r for r in results if not isinstance(r, int)]) == 2
+    lead.ok("partner", "stop", "--all")
+
+
+def test_a_skipped_item_refuses_start_and_list_reports_it(project, fake_trello, agents, tmp_path):
+    """F§10 test 4: with the `Workflow` item ticked the implementer delegates nothing."""
+    from tests.test_task_json import workflow_item
+    card, lead = implementer(project, fake_trello, agents)
+    workflow_item(fake_trello, card, messages.PARTNERS_SKIP_OPTION)
+    assert lead.ok("task")["workflow"]["partners"] is False
+    assert lead.ok("partner", "list")["skipped"] == messages.PARTNER_SKIPPED_REASON
+    code, envelope = lead.run("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say x"))
+    assert envelope["status"] == "needs_action" and "skip strong-weak collaboration" in envelope["message"]
+
+
+def test_a_first_list_freezes_the_skip_item_for_the_task(project, fake_trello, agents, tmp_path):
+    """T§4: `partner list` run before `task` resolves the ticked item, and an untick after it changes nothing."""
+    from tests.test_task_json import workflow_item
+    card, lead = implementer(project, fake_trello, agents)
+    assert "partners_enabled" not in lead.state().task
+    workflow_item(fake_trello, card, messages.PARTNERS_SKIP_OPTION)
+    listed = lead.ok("partner", "list")
+    assert listed["skipped"] == messages.PARTNER_SKIPPED_REASON and listed["available"] == []
+    assert lead.state().task["partners_enabled"] is False
+    workflow_item(fake_trello, card, messages.PARTNERS_SKIP_OPTION, ticked=False)
+    assert lead.ok("partner", "list")["skipped"] == messages.PARTNER_SKIPPED_REASON
+    code, envelope = lead.run("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say x"))
+    assert envelope["status"] == "needs_action" and "skip strong-weak collaboration" in envelope["message"]
+
+
+def test_a_choice_frozen_by_an_overlapping_command_wins(project, fake_trello, agents):
+    """T§4: a command whose snapshot predates another command's freeze returns the stored value, not its own."""
+    from kankan import agentcmds
+    from kankan.config_io import project_lock
+    _, lead = implementer(project, fake_trello, agents)
+    lead.env()
+    ctx = agentcmds.context("partner")
+    assert "partners_enabled" not in ctx.task
+    instancestate.update_state(project.paths, lead.instance, lambda s: s.task.update(partners_enabled=False))
+    with project_lock(project.paths):
+        card, _, _ = agentcmds.locked_card(ctx, check=False)
+    assert partners._enabled(ctx, card) is False
+
+
+def test_a_first_list_under_hold_freezes_the_choice_and_returns(project, fake_trello, agents):
+    """T§5: `list` works with `HOLD` on the card also when it is the command that freezes the choice."""
+    card, lead = implementer(project, fake_trello, agents)
+    fake_trello.user_label(card["id"], project.cfg.labels["hold"])
+    listed = lead.ok("partner", "list")
+    assert listed["skipped"] is None and listed["attempts"] == []
+    assert lead.state().task["partners_enabled"] is True
+
+
+def test_start_after_an_interrupted_preparation_takes_the_next_id(project, fake_trello, agents, tmp_path):
+    """T§5: a numbered directory left without a record by an interrupted `start` never blocks later starts."""
+    _, lead = implementer(project, fake_trello, agents)
+    stale = partners.task_dir(project.paths, lead.instance, lead.state().task["id"]) / "1"
+    stale.mkdir(parents=True)
+    (stale / "brief.md").write_text("half written")
+    first = lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say a", name="a"))
+    second = lead.ok("partner", "start", "--type", CLAUDE_PARTNER, "--brief", brief(tmp_path, "say b", name="b"))
+    assert (first["id"], second["id"]) == (2, 3)
+    assert [a["id"] for a in lead.ok("partner", "list")["attempts"]] == [2, 3]
+    lead.ok("partner", "stop", "--all")
+
+
+def test_a_usage_limit_fails_the_attempt_and_leaves_the_type_out(project, fake_trello, agents, tmp_path):
+    """F§10 test 10: no change to the lead's instance; no further attempt to that type in the task."""
+    _, lead = implementer(project, fake_trello, agents)
+    before = lead.state()
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "limit"))
+    final = wait_final(project, lead)
+    assert (final["status"], final["failure"]) == ("failed", "usage_limit")
+    listed = lead.ok("partner", "list")
+    assert {"type": CODEX_PARTNER, "reason": "usage limit"} in listed["left_out"]
+    code, envelope = lead.run("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say x"))
+    assert envelope["status"] == "usage_error"
+    after = lead.state()
+    assert (after.launcher_state, after.state, after.limit_episode) == (before.launcher_state, before.state,
+                                                                         before.limit_episode)
+    lead.ok("partner", "start", "--type", CLAUDE_PARTNER, "--brief", brief(tmp_path, "logout", name="b2"))
+    assert (wait_final(project, lead, 2)["failure"]) == "logged_out"
+    assert lead.ok("partner", "list")["available"] == []
+
+
+def test_a_type_that_failed_to_start_is_left_out_for_the_task(project, fake_trello, agents, tmp_path):
+    """F§7: a partner that fails to start gets no further attempt in the task."""
+    _, lead = implementer(project, fake_trello, agents)
+    folder = partners.task_dir(project.paths, lead.instance, lead.state().task["id"]) / "1"
+    folder.mkdir(parents=True)
+    (folder / "attempt.json").write_text(json.dumps({"id": 1, "type": CODEX_PARTNER, "status": "failed",
+                                                     "failure": "launch_failed"}))
+    assert {"type": CODEX_PARTNER, "reason": "failed to start"} in lead.ok("partner", "list")["left_out"]
+    code, envelope = lead.run("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say x"))
+    assert envelope["status"] == "usage_error"
+
+
+# ---------------------------------------------------------------------- phases, kinds and releasing commands
+
+def test_partner_is_refused_in_other_phases_and_on_question_cards(project, fake_trello, agents):
+    from tests.agent_helpers import CODEX
+    review = fake_trello.add_card(project.cfg.lists["review"], "Review me", desc="x")
+    reviewer = agents.activate(review, "review", name="review-codex-1", agent_type=CODEX)
+    assert reviewer.run("partner", "list")[1]["status"] == "usage_error"
+    question = fake_trello.add_card(project.cfg.lists["impl"], "Why?", desc="x")
+    asker = agents.activate(question, "impl", name="impl-claude-2", kind="question")
+    assert asker.run("partner", "list")[1]["status"] == "usage_error"
+
+
+@pytest.mark.parametrize("argv", [("done",), ("yield",), ("block", "stuck"), ("ask", "why?"), ("fail", "broken"),
+                                  ("teamreview",), ("wait",)])
+def test_releasing_and_turn_ending_commands_refuse_while_a_partner_runs(project, fake_trello, agents, tmp_path, argv):
+    _, lead = implementer(project, fake_trello, agents)
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "sleep 30"))
+    code, envelope = lead.run(*argv)
+    assert envelope["status"] == "needs_action" and "kankan partner stop --all" in envelope["message"], envelope
+    assert lead.ok("partner", "stop", "--all")["attempts"][0]["status"] == "stopped"
+    code, envelope = lead.run(*argv)
+    assert "kankan partner stop" not in (envelope.get("message") or "")
+
+
+# ---------------------------------------------------------------------- waits (T§7)
+
+class _Cache:
+    prompt_cache = {"lifetime_minutes": 60}
+
+
+def test_wait_seconds_from_an_exact_expiry_an_advanced_estimate_none_and_a_near_expiry(project, monkeypatch):
+    from kankan import promptcache
+    now = 1_000_000.0
+    monkeypatch.setattr(promptcache, "expiry", lambda project, instance, adapter: (now + 3600, True))
+    assert partners.wait_seconds(project, "impl-claude-1", _Cache(), now) == partners.PARTNER_WAIT_MAX
+    monkeypatch.setattr(promptcache, "expiry", lambda project, instance, adapter: (now + 300, True))
+    assert partners.wait_seconds(project, "impl-claude-1", _Cache(), now) == 240
+    monkeypatch.setattr(promptcache, "expiry", lambda project, instance, adapter: (now + 30, True))
+    assert partners.wait_seconds(project, "impl-claude-1", _Cache(), now) == 0  # the next request refreshes it
+    monkeypatch.setattr(promptcache, "expiry", lambda project, instance, adapter: (None, False))
+    assert partners.wait_seconds(project, "impl-claude-1", _Cache(), now) == partners.PARTNER_WAIT_MAX
+    instancestate.update_state(project.paths, "impl-claude-1",
+                               lambda s: (setattr(s, "turn_ended_at", now - 3500), setattr(s, "partner_command_at", None)))
+    assert partners.wait_seconds(project, "impl-claude-1", _Cache(), now) == 40  # the turn end alone: near
+    instancestate.update_state(project.paths, "impl-claude-1", lambda s: setattr(s, "partner_command_at", now - 100))
+    assert partners.wait_seconds(project, "impl-claude-1", _Cache(), now) == partners.PARTNER_WAIT_MAX  # advanced
+
+
+def test_wait_returns_attention_on_hold_and_on_a_suspension(project, fake_trello, agents, tmp_path, monkeypatch):
+    """T§7: the lead learns of `HOLD` or a suspension mid-turn; `list`, `wait` and `stop` work under `HOLD`, `start`
+    does not."""
+    monkeypatch.setattr(partners, "POLL_SECONDS", 0.05)
+    card, lead = implementer(project, fake_trello, agents)
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "sleep 30"))
+    instancestate.update_state(project.paths, lead.instance, lambda s: setattr(s, "suspend_requested", {"r": 1}))
+    assert lead.ok("partner", "wait")["attention"] == "suspend"
+    instancestate.update_state(project.paths, lead.instance, lambda s: setattr(s, "suspend_requested", None))
+    fake_trello.user_label(card["id"], project.cfg.labels["hold"])
+    waited = lead.ok("partner", "wait", "--id", "1")
+    assert waited["attention"] == "hold" and waited["ended"] == []
+    lead.ok("partner", "list")
+    code, envelope = lead.run("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say x", name="b"))
+    assert envelope["status"] == "on_hold"
+    assert lead.ok("partner", "stop", "--all")["attempts"][0]["status"] == "stopped"
+
+
+def test_wait_and_stop_name_only_attempts_of_the_task(project, fake_trello, agents):
+    _, lead = implementer(project, fake_trello, agents)
+    assert lead.run("partner", "wait", "--id", "7")[1]["status"] == "usage_error"
+    assert lead.run("partner", "stop")[1]["status"] == "usage_error"
+    waited = lead.ok("partner", "wait")  # nothing running: at once
+    assert waited["attempts"] == [] and waited["ended"] == []
+
+
+# ---------------------------------------------------------------------- refusing agent commands (T§9)
+
+def test_every_agent_command_from_a_partner_is_refused_and_changes_nothing(project, fake_trello, agents, monkeypatch):
+    """F§10 test 6: by the variable, even with the instance's variables (or `kankan-agent.json`) in place."""
+    from kankan import auditlog, cli
+    card, lead = implementer(project, fake_trello, agents)
+    before = json.dumps(fake_trello.state, sort_keys=True, default=str)
+    monkeypatch.setenv(partners.ENV_VAR, f"{lead.instance}/t/1")
+    for argv in (("task",), ("note", "hello"), ("done",), ("yield",), ("partner", "list"), ("ask", "x"), ("wait",)):
+        code, envelope = lead.run(*argv)
+        assert (code, envelope["status"]) == (31, "not_owner"), argv
+        assert envelope["message"] == messages.PARTNER_COMMAND_REFUSED
+    assert json.dumps(fake_trello.state, sort_keys=True, default=str) == before
+    refused = [e for e in auditlog.read(project.paths) if e.get("event") == "partner_command_refused"]
+    assert [e["command"] for e in refused] == ["task", "note", "done", "yield", "partner", "ask", "wait"]
+    assert cli.main(["status", "--json"]) in (0, 14)  # a user command is not an agent command
+
+
+def test_a_partner_without_the_variable_is_refused_by_ancestry(project, fake_trello, agents, tmp_path):
+    """T§9: a partner that drops `KANKAN_PARTNER` (and the instance's variables) is still refused, though its worktree
+    holds the lead's `kankan-agent.json`."""
+    _, lead = implementer(project, fake_trello, agents)
+    out = tmp_path / "kankan.json"
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, f"kankan {out} done"))
+    assert wait_final(project, lead)["status"] == "done"
+    result = json.loads(out.read_text())
+    envelope = json.loads(result["out"].strip().splitlines()[-1])
+    assert (result["code"], envelope["status"], envelope["message"]) == (31, "not_owner",
+                                                                        messages.PARTNER_COMMAND_REFUSED)
+    assert record(project, lead)["status"] == "done"
+
+
+def test_a_task_directory_removed_while_it_is_listed_is_skipped(project, monkeypatch):
+    """Review 3: another instance's launcher deletes the directory of a task that ended between its discovery and its
+    listing; the scans skip it and go on, so the ancestry check still finds a surviving partner's runner."""
+    import pathlib
+    import shutil
+    from kankan import procutil
+    monkeypatch.delenv(partners.ENV_VAR, raising=False)
+    monkeypatch.setattr(procutil, "ancestors", lambda pid: {4242})
+    monkeypatch.setattr(procutil, "start_time", lambda pid: 7 if pid == 4242 else None)
+    gone = partners.task_dir(project.paths, "impl-a-ended", "ended")  # sorts before the surviving instance
+    kept = partners.task_dir(project.paths, "impl-lead", "live")
+
+    def write(folder, runner):
+        (folder / "1").mkdir(parents=True)
+        (folder / "1" / "attempt.json").write_text(json.dumps({"id": 1, "status": "running", "runner": runner}))
+
+    write(gone, {"pid": 1, "start": None})
+    write(kept, {"pid": 4242, "start": 7})
+    original = pathlib.Path.iterdir
+
+    def racing(self):
+        if self == gone and self.exists():
+            shutil.rmtree(self)  # the cleanup lands right before the enumeration
+        return original(self)
+
+    monkeypatch.setattr(pathlib.Path, "iterdir", racing)
+    assert [(i, d.parent.name) for i, d, _ in partners.every_attempt(project.paths)] == [("impl-lead", "live")]
+    write(gone, {"pid": 1, "start": None})
+    assert partners.partner_of_this_process(str(project.paths.repo)) == "impl-lead/live/1"
+    assert not gone.exists()
+    write(gone, {"pid": 1, "start": None})
+    assert partners.attempts(project.paths, "impl-a-ended", "ended") == []
+    (gone / "1").mkdir(parents=True)
+    assert partners.next_id(gone, []) == 1
+
+
+def test_a_record_deleted_before_it_is_settled_is_not_active_and_not_recreated(project, monkeypatch):
+    """Team review: a scan read an active record whose process is gone, then the cleanup deleted its directory before
+    the scan marks it `lost`; it does not count as active and its directory is not recreated by the lock."""
+    import shutil
+    folder = partners.task_dir(project.paths, "impl-x", "t") / "1"
+    folder.mkdir(parents=True)
+    record = {"id": 1, "status": "running", "runner": {"pid": 1, "start": None}, "session": None}
+    monkeypatch.setattr(partners, "members", lambda r: [])
+    shutil.rmtree(folder.parent)
+    assert partners._settled(folder, record)["status"] not in partners.ACTIVE
+    assert not folder.exists()

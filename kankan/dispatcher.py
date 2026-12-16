@@ -16,7 +16,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence, Union
 
 from kankan import attachments, build, clock, faults, gitutil, procutil
 from kankan.boardreader import LIVE, max_age
@@ -28,8 +28,8 @@ from kankan.tmux import Tmux
 from kankan.trello import Card, Snapshot
 from kankan import (alerts, boardsettings, cards, cardsections, cardsections_feedback, config,
                        controlcards, deps, dirtyworktree, dispatcherstate, ibranches, instances, instancestate, labels,
-                       login, messages, normalize, notify, overlap, prefix, teamreview, tmux_names, unheld, workflow,
-                       worktrees)
+                       limit_reassign, login, messages, normalize, notify, overlap, prefix, teamreview, tmux_names,
+                       unheld, workflow, worktrees)
 from kankan.model_catalog import AgentType, offered_types, parse_type
 from kankan.workflow import Context, InstanceView
 
@@ -63,7 +63,18 @@ def label_types(card: Card, ctx: Context) -> list[AgentType]:
 def _allowed(card: Card, phase: str, ctx: Context) -> Union[list[AgentType], str]:
     """Rule 1 of agents T§6.3: the types of the phase the card's `only use` items and implementer label allow, or
     `workflow agents conflict` / `workflow agent unavailable`."""
-    record = ctx.records.get(card.id)
+    labelled: Optional[list[AgentType]] = None
+    if phase == "impl" and ctx.kind(card, ctx.records.get(card.id)) != "question":
+        labelled = label_types(card, ctx)
+    return static_types(card, phase, ctx.phase_types.get(phase, []), labelled)
+
+
+def static_types(card: Card, phase: str, types: Sequence[AgentType], labelled: Optional[list[AgentType]] = None
+                 ) -> Union[list[AgentType], str]:
+    """The configured ``types`` of ``phase`` the card's `only use` items allow and, when ``labelled`` (the types of
+    the card's implementer labels) is given, its implementer label, whatever the instances' availability; else
+    `workflow agents conflict` / `workflow agent unavailable`. A reassignment (limit-reassign T§2) checks it without
+    the implementer label."""
     ticks = workflow.only_use(card, phase)
     tick_types = {tick for tick in ticks if "-" in tick}
     tick_harnesses = {tick for tick in ticks if "-" not in tick}
@@ -74,15 +85,14 @@ def _allowed(card: Card, phase: str, ctx: Context) -> Union[list[AgentType], str
     if want_type and want_harness and _harness_of(want_type) != want_harness:
         return CONFLICT
     label: Optional[AgentType] = None
-    if phase == "impl" and ctx.kind(card, record) != "question":
-        labelled = label_types(card, ctx)
+    if labelled is not None:
         if len(labelled) > 1:
             return CONFLICT
         label = labelled[0] if labelled else None
         if label is not None and ((want_type and want_type != label.name)
                                   or (want_harness and want_harness != label.harness)):
             return CONFLICT
-    allowed = [agent_type for agent_type in ctx.phase_types.get(phase, [])
+    allowed = [agent_type for agent_type in types
                if (want_type is None or agent_type.name == want_type)
                and (want_harness is None or agent_type.harness == want_harness)
                and (label is None or agent_type.name == label.name)]
@@ -802,6 +812,12 @@ def _log_kept(project: Project, name: str, since: Any, record: cards.Record, cou
                     count=count)
 
 
+def _limit_reassign(cycle: Cycle) -> None:
+    """Limit-reassign T§5: the board cleanup of released reassignments and stale offers, before convergence."""
+    if limit_reassign.converge(cycle.project):
+        cycle.refresh()
+
+
 def _convergence(cycle: Cycle) -> None:
     cycle.report.events = cards.converge(cycle.project, cycle.actor, cycle.raw, cycle.snapshot,
                                          liveness=instances.liveness_of(cycle.project), state=cycle.store)
@@ -1255,6 +1271,7 @@ Step = Callable[[Cycle], None]
 STEPS: list[tuple[str, Step]] = [
     ("read", _read),
     ("recovery", _recovery),
+    ("limit_reassign", _limit_reassign),
     ("convergence", _convergence),
     ("stale_prefixes", _stale_prefixes),
     ("normalization", _normalization),

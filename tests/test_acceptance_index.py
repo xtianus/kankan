@@ -258,7 +258,7 @@ ACCEPTANCE = {
             "choose_type:choose_type_every_rule",
         ),
         9: (
-            "phase_settings:teamreview_zero_or_one_tick_valid",
+            "phase_settings:optional_card_zero_or_one_tick_valid",
             "teamreview:teammates_exclude_own_harness_missing_and_rejected",
         ),
         10: (
@@ -324,7 +324,7 @@ ACCEPTANCE = {
         ),
         5: ("effective_skills:two_projects_read_their_own_override",),
         6: (
-            "phase_settings:teamreview_zero_or_one_tick_valid",
+            "phase_settings:optional_card_zero_or_one_tick_valid",
             "teamreview:teammates_exclude_own_harness_missing_and_rejected",
             "teamreview:snapshot_has_uncommitted_work_and_author_untouched",
             "skill_texts:teamreview_outcome_format",
@@ -461,10 +461,73 @@ ACCEPTANCE = {
             "destroy_run:bare_list_names_are_not_reported_renamed",
         ),
     },
+    "strong-weak": {
+        1: ("up:up_partners_seed_clear_and_refusals", "up:up_preflight_covers_the_partners_harnesses"),
+        2: (
+            "phase_settings:optional_card_zero_or_one_tick_valid",
+            "phase_settings:invalid_optional_card_reports_seed_origin",
+            "phase_settings:effective_types_include_the_partners",
+            "doctor:doctor_recreates_a_missing_partner_agents_card",
+        ),
+        3: ("partners:list_reports_available_types_left_out_ones_and_limits",),
+        4: (
+            "task_json:workflow_partners_follow_the_workflow_default_without_the_item",
+            "task_json:workflow_partners_by_phase_and_kind_frozen_within_a_task",
+            "partners:a_skipped_item_refuses_start_and_list_reports_it",
+        ),
+        5: (
+            "partners:start_runs_a_partner_in_the_lead_worktree_and_wait_returns_when_it_ends",
+            "partners:a_partner_of_another_harness_gets_the_brief_and_the_context_file",
+            "partners:context_file_marks_card_data_lists_reports_and_holds_no_test_policy",
+            "partner_runner:a_refused_fork_falls_back_to_brief_mode",
+        ),
+        6: (
+            "partners:every_agent_command_from_a_partner_is_refused_and_changes_nothing",
+            "partners:a_partner_without_the_variable_is_refused_by_ancestry",
+        ),
+        7: (
+            "partner_runner:a_timeout_stops_the_partner_and_its_grandchildren",
+            "partners_e2e:parallel_delegation_with_a_timeout_a_retry_a_takeover_and_the_outcome_note_before_done",
+        ),
+        8: (),
+        9: (
+            "partners:wait_returns_attention_on_hold_and_on_a_suspension",
+            "partners:releasing_and_turn_ending_commands_refuse_while_a_partner_runs",
+            "partner_ending:recovering_a_dead_instance_ends_its_partners_and_keeps_the_records",
+            "partner_ending:shutdown_ends_every_partner_of_the_instance_before_its_tree",
+            "launcher_resume:restart_ends_the_partners_of_the_earlier_agent_before_resuming",
+        ),
+        10: ("partners:a_usage_limit_fails_the_attempt_and_leaves_the_type_out",),
+        11: (
+            "partners:start_refuses_a_bad_brief_and_beyond_the_parallel_limit",
+            "partners:concurrent_starts_never_exceed_the_limit",
+        ),
+        12: (
+            "partners_e2e:parallel_delegation_with_a_timeout_a_retry_a_takeover_and_the_outcome_note_before_done",
+            "partners_e2e:question_cards_delegate_nothing_and_the_skills_send_plain_merges_alone",
+        ),
+    },    "approval-wait": {
+        1: ("approval_wait:a_silent_turn_returns_to_its_approval_wait_and_the_next_comments_arrive",),
+        2: (
+            "approval_wait:a_silent_turn_returns_to_its_approval_wait_and_the_next_comments_arrive",
+            "approval_wait:a_tick_during_the_reply_is_consumed_before_the_pending_comments",
+        ),
+        3: ("approval_wait:outside_an_approval_step_the_inactivity_rule_applies",),
+        4: ("approval_wait:a_turn_that_did_work_keeps_the_inactivity_rule",),
+        5: (
+            "approval_wait:explicit_wait_needs_no_grace",
+            "agentcmds:wait_returns_to_each_analysis_approval_and_changes_nothing",
+            "agentcmds:wait_at_the_revised_plan_and_its_refusals",
+        ),
+        6: ("approval_wait:a_turn_that_did_work_keeps_the_inactivity_rule",),
+        7: ("approval_wait:signals_holds_moves_and_later_writes_go_before_the_recovery",),
+        8: ("agentcmds:a_question_during_an_approval_then_a_new_hand_over",),
+    },
 }
 
-SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10}
-LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision"}
+SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3}
+LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
+               ("strong-weak", 8): "Partner cache check"}
 
 @cache
 def _test_functions(module: str) -> set[str]:

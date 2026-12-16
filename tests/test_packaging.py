@@ -27,7 +27,7 @@ def test_wheel_installs_and_runs_outside_source_tree(tmp_path, isolated_home, mo
     with ZipFile(wheel) as archive:
         names = archive.namelist()
         skills = ("kankan-workflow", "kankan-analysis", "kankan-implementation", "kankan-review",
-                  "kankan-integration", "kankan-teamreview")
+                  "kankan-integration", "kankan-teamreview", "kankan-partners")
         for skill in skills:
             assert f"kankan/skills/{skill}/SKILL.md" in names and f"kankan/skills/{skill}/LOADER.md" in names
         for resource in ("adapters_default.json", "hooks/pre-push", "scripts/teamreview-run.sh", "systemd/kankan-up@.service"):

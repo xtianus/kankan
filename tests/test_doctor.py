@@ -129,6 +129,19 @@ def test_doctor_recreates_a_setting_card_with_the_values_in_force(project, fake_
     assert ticked(fake_trello, again["id"]) == before
 
 
+def test_doctor_recreates_a_missing_partner_agents_card(project, fake_trello):
+    """strong-weak T§2: a configured project without `Partner Agents` (created before the feature, or deleted) gets
+    it from `doctor`, with the saved partners ticked."""
+    cfg = dict(project.cfg.agents, partners=[CODEX])
+    project.cfg.agents = cfg
+    save_config(project.paths, project.cfg)
+    [partners] = board_cards(fake_trello, project, "Partner Agents")
+    fake_trello.user_delete(partners["id"])
+    doctor.run(project.paths.repo, fix=True, online=True)
+    [again] = board_cards(fake_trello, project, "Partner Agents")
+    assert ticked(fake_trello, again["id"]) == {"claude": [], "codex": [CODEX]}
+
+
 def test_doctor_recreates_a_deleted_list_and_label_with_new_ids_in_the_config(project, fake_trello):
     """Operations F§10 test 5, T§4: a deleted workflow list and a deleted kankan label are recreated, and their new
     IDs are saved in ``config.json``."""

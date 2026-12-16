@@ -16,9 +16,9 @@ from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional, Seq
 from kankan import gitutil
 from kankan.errors import KankanError
 from kankan.refstore import RefValue
-from kankan.trello import Card, Comment, Label, Snapshot
+from kankan.trello import Card, CheckItem, Comment, Label, Snapshot
 from kankan import analysis, cardsections, checklists, deps, ibranches, overlap, worktrees
-from kankan.cards import PHASE_STAGES, Record, list_stage
+from kankan.cards import PHASE_STAGES, Record, list_stage, reassigning
 from kankan.model_catalog import AgentType
 
 if TYPE_CHECKING:
@@ -31,6 +31,8 @@ NOT_QUEUED = "not_queued"
 HELD = "held"
 CONTROL_CARD = "control_card"
 HOLD = "hold"
+REASSIGNING = "reassigning"  # limit-reassign T§5: the handover of a stalled holder's card is not finished
+AWAITING_QUESTION = "awaiting question input"  # limit-reassign T§5: a reassigned question with every input answered
 NO_DESCRIPTION = "no_description"
 INVALID_HEADINGS = "invalid_headings"
 INTEGRATION_LABEL = "integration_label"
@@ -254,6 +256,16 @@ class Context:
                                       user=cfg.user_branch, store=self.project.refs)[1]
 
 
+def _reassigned_input(ctx: Context, card: Card, marker: dict[str, Any]) -> bool:
+    """An answered question given to another agent (limit-reassign T§5) has a member input to answer: a comment or
+    attachment the old conversation's recorded coverage does not cover, read now (an input deleted since no longer
+    counts); without a coverage, a comment newer than the release."""
+    if ctx.comments is None or not isinstance(marker.get("covered"), dict):
+        return ctx.newer_comment(card, marker.get("at"))
+    from kankan import qa
+    return qa.reassigned_input(ctx.project, card, list(ctx.comments(card.id)), marker)
+
+
 def _date(value: Optional[str]) -> Optional[datetime]:
     if not value:
         return None
@@ -283,6 +295,42 @@ def approval_waiting(record: Record, phase: str) -> Optional[tuple[str, Optional
     return None
 
 
+DONE_OPTIONS = {analysis.FUNCTIONAL: "--spec", analysis.TECHNICAL: "--technical", analysis.PLAN: "--plan"}
+
+
+@dataclass(frozen=True)
+class ApprovalRequest:
+    """The approval a held task waits for (approval-wait T§1): its item, the date of its request, the artifact and the
+    file entry the request handed over, and the ``kankan done`` option that hands that artifact over again."""
+    item: str
+    requested_at: Optional[str]
+    artifact: str
+    file: Mapping[str, Any]
+    option: str
+
+
+def approval_request(record: Record, phase: str) -> Optional[ApprovalRequest]:
+    """``approval_waiting`` with the handed-over file: the request of an analysis artifact or of the revised plan;
+    None when the record waits for no approval or has no recorded file for it."""
+    waiting = approval_waiting(record, phase)
+    if waiting is None:
+        return None
+    if phase == "analysis":
+        artifact = str((record.analysis or {}).get("step", ""))[len("approve_"):]
+        entry = ((record.analysis or {}).get("files") or {}).get(artifact)
+    else:
+        artifact, entry = analysis.PLAN, (record.plan or {}).get("file")
+    if not isinstance(entry, Mapping) or not entry.get("path") or not entry.get("blob"):
+        return None
+    return ApprovalRequest(waiting[0], waiting[1], artifact, entry, DONE_OPTIONS[artifact])
+
+
+def approval_item(card: Card, request: ApprovalRequest) -> Optional[CheckItem]:
+    """The request's item in the card's `User Commands`, ticked or not (a tick still counts until the waiting loop
+    consumes it, approval-wait T§1)."""
+    return checklists.find(card, checklists.USER_COMMANDS, request.item)
+
+
 def eligibility(card: Card, record: Optional[Record], phase: str, snapshot: Snapshot,
                 ctx: Context) -> Union[Literal["eligible"], str]:
     """``eligible`` or the first waiting reason of workflow T§5.4 (rules 1–10, in that order) for ``card`` in the phase
@@ -295,6 +343,8 @@ def eligibility(card: Card, record: Optional[Record], phase: str, snapshot: Snap
         return NOT_QUEUED
     if record is not None and record.held:
         return HELD
+    if reassigning(record):
+        return REASSIGNING
     if cfg.labels["hold"] in card.label_ids:
         return HOLD
     kind = ctx.kind(card, record)
@@ -316,6 +366,9 @@ def eligibility(card: Card, record: Optional[Record], phase: str, snapshot: Snap
         return branch[0]
     if phase == "impl" and card.id in ctx.overlaps:
         return OVERLAPS.format(short=ctx.overlaps[card.id].short_link)
+    if kind == "question" and record is not None and isinstance(record.qa_reassigned, dict) \
+            and record.qa_reassigned.get("answered", True) and not _reassigned_input(ctx, card, record.qa_reassigned):
+        return AWAITING_QUESTION
     if record is not None:
         waiting = approval_waiting(record, phase)
         if waiting is not None:

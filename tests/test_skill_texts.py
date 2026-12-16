@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+import pytest
+
 from kankan.errors import Status
 from kankan import activation, agentcmds, cli
 from tests.test_skill_files import SKILLS, skill_text
@@ -48,6 +50,15 @@ def test_implementation_skill_requires_a_file_bullet_per_change():
     text = skill_text("kankan-implementation")
     assert "post the final comment with `kankan note`" in text
     assert "one Markdown bullet per file created or modified, each a repository-relative path" in text
+
+
+def test_merge_requests_delegate_before_the_lead_resolves_or_commits():
+    """Strong-weak T§12: in a merge request, delegation comes right after `git merge`, before any resolution or
+    commit."""
+    text = skill_text("kankan-implementation")
+    merge = text.index("## Merge requests")
+    delegate = text.index("Right after `git merge`, when conflicts or edits remain and `workflow.partners` is true")
+    assert merge < delegate < text.index("Resolve any conflicts", merge) < text.index("Once the merge or the empty")
 
 
 def test_skills_read_the_task_again_for_merges_that_change_no_file():
@@ -100,7 +111,31 @@ def test_workflow_skill_keeps_the_turn_while_processes_run():
     assert "Run commands in the foreground" in section and "repeated bounded waits" in section
     assert 'echo "exit $?"' in section and "tail --pid=<pid>" in section
     assert "Between two waits, run `kankan task --json`" in section
-    assert "other than `task`, `note`, `teamreview` and `card add`" in section
+    assert "other than `task`, `note`, `teamreview`, `partner` and `card add`" in section
     suspension = text.split("## Suspension\n", 1)[1].split("\n## ", 1)[0]
     assert "Stop the processes you started instead of waiting for them" in suspension
     assert "say so with `kankan note` before `kankan yield`" in suspension
+
+
+def test_phase_skills_say_how_to_continue_a_reassigned_card():
+    """limit-reassign T§5: the workflow skill explains the reassignment comment and WIP commit; each phase skill says
+    what to continue."""
+    workflow = skill_text("kankan-workflow")
+    assert "## A card reassigned from a stalled agent" in workflow and "WIP: reassign <short>" in workflow
+    for skill in ("kankan-analysis", "kankan-implementation", "kankan-review", "kankan-integration"):
+        assert "reassigned from a stalled agent" in skill_text(skill), skill
+    assert "answered afresh" in skill_text("kankan-implementation")
+
+
+@pytest.mark.parametrize("skill,steps", [("kankan-analysis", ("approve_functional", "approve_technical", "approve_plan")),
+                                         ("kankan-implementation", ("approve_revised_plan",))])
+def test_approval_steps_name_the_three_endings_of_a_reply(skill, steps):
+    """Approval-wait F§1, T§1: at an approval step every reply ends with `ask`, a new hand-over of the same path, or
+    a note followed by `wait`; never with a question in a note, never without a signal."""
+    text = skill_text(skill)
+    for step in steps:
+        assert f"`{step}`" in text
+    assert "kankan ask \"<question>\" --json` (never a question in a note)" in text
+    assert "`kankan note \"<explanation>\" --json` then `kankan wait --json`" in text
+    assert "never end your turn otherwise" in text
+    assert "Otherwise wait." not in text

@@ -256,3 +256,45 @@ def test_task_text_without_json(project, fake, agents):
     text = out.getvalue()
     assert "Card " + card["shortLink"] in text and "Specification:" in text and "Use the advisor." in text
     assert analysis.CLASSIFY not in text.split("\n")[0]
+
+
+def workflow_item(fake, card, name, ticked=True):
+    """The card's `Workflow` checklist (created when missing) with the item ``name`` in the state given."""
+    with fake.lock:
+        found = [c for c in fake.state["checklists"].values() if c["idCard"] == card["id"] and c["name"] == "Workflow"]
+        checklist = found[0] if found else {"id": fake.new_id(), "idCard": card["id"], "name": "Workflow", "pos": 1,
+                                            "checkItems": []}
+        fake.state["checklists"][checklist["id"]] = checklist
+        checklist["checkItems"] = [item for item in checklist["checkItems"] if item["name"] != name]
+        checklist["checkItems"].append({"id": fake.new_id(), "name": name, "pos": len(checklist["checkItems"]) + 1,
+                                        "state": "complete" if ticked else "incomplete"})
+
+
+def test_workflow_partners_by_phase_and_kind_frozen_within_a_task(project, fake, agents):
+    """strong-weak T§4: `workflow.partners` is true in an implementation task that does not tick the item, frozen at
+    the first read, recomputed at the next task; false in other phases and on question cards."""
+    from kankan import messages
+    item = messages.PARTNERS_SKIP_OPTION
+    card = fake.add_card(project.cfg.lists["impl"], "Implement me", desc=DESC)
+    agent = agents.activate(card, "impl")
+    assert agent.ok("task")["workflow"]["partners"] is True
+    assert agent.state().task["partners_enabled"] is True
+    workflow_item(fake, card, item)  # ticked during the task: the task keeps its choice
+    assert agent.ok("task")["workflow"]["partners"] is True
+    again = agents.activate(card, "impl", name="impl-claude-2")  # the next task reads the item afresh
+    assert again.ok("task")["workflow"]["partners"] is False
+    assert again.state().task["partners_enabled"] is False
+
+    review = fake.add_card(project.cfg.lists["review"], "Review me", desc=DESC)
+    reviewer = agents.activate(review, "review", name="review-codex-1", agent_type=CODEX)
+    assert reviewer.ok("task")["workflow"]["partners"] is False
+    assert "partners_enabled" not in reviewer.state().task
+
+
+def test_workflow_partners_follow_the_workflow_default_without_the_item(project, fake, agents):
+    """strong-weak F§3: a card without the item follows the workflow default."""
+    from tests.helpers import write_settings
+    write_settings(project.paths.repo, {"workflow.skip-strong-weak-collaboration-in-implementation": True})
+    card = fake.add_card(project.cfg.lists["impl"], "Implement me", desc=DESC)
+    agent = agents.activate(card, "impl")
+    assert agent.ok("task")["workflow"]["partners"] is False

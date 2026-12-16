@@ -37,7 +37,7 @@ from kankan.refstore import RefValue, Update, card_ref
 from kankan.trello import COMMENT_MAX, MARKER_PREFIX, Attachment, Card, Comment
 from kankan import (activation, analysis, attachments, boardsettings, cards, cardsections, cardsections_feedback,
                        checklists, deps, instances, instancestate, labels, messages, notify, overlap, prefix,
-                       promptcache, unheld, worktrees)
+                       promptcache, unheld, workflow, worktrees)
 from kankan.cards import Record
 from kankan.config import LIST_NAMES
 from kankan.instances import Lease
@@ -89,7 +89,12 @@ COMMANDS: tuple[Command, ...] = (
     Command("verify", ("integration",), TASK_KINDS),
     Command("integrate", ("integration",), TASK_KINDS),
     Command("tests-failed", ("integration",), TASK_KINDS),
+    Command("partner", ("impl",), TASK_KINDS),  # strong-weak T§5
+    Command("wait", ("analysis", "impl"), ("task",)),  # approval-wait T§1
 )
+# strong-weak T§5: the commands that give the card back or end the lead's turn, refused while a partner runs
+PARTNER_RELEASING = frozenset({"done", "yield", "block", "handoff", "make-task", "ask", "fail", "teamreview",
+                               "wait"})
 BY_NAME: dict[str, Command] = {command.name: command for command in COMMANDS}
 NAMES = frozenset(command.name.split()[0] for command in COMMANDS)  # the words the command line registers
 
@@ -221,8 +226,9 @@ def _not_owner(task: Mapping[str, Any]) -> KankanError:
 
 
 def _bound(record: Optional[Record], instance: str, session: str, task: Mapping[str, Any]) -> bool:
+    # limit-reassign T§5: an accepted reassignment fences the old agent's commands at once
     return record is not None and record.holder == instance and record.session == session \
-        and record.assignment == task.get("assignment") and record.held == "active"
+        and record.assignment == task.get("assignment") and record.held == "active" and not cards.reassigning(record)
 
 
 def _read_record(project: Project, card_id: str) -> tuple[Optional[RefValue], Optional[Record]]:
@@ -258,14 +264,23 @@ def context(name: str, *, project: Optional[Project] = None, key: Optional[str] 
                   session=session, ref_oid=ref.oid, fd=-1)
     value, record = _read_record(project, str(task["card"]))
     if value is not None and record is not None and _bound(record, instance, session, task):
-        return AgentContext(project, instance, session, lease, task, value, record)
+        return _partners_checked(name, AgentContext(project, instance, session, lease, task, value, record))
     started = task.get("command") or {}
     if key is not None and started.get("key") == key and started.get("expect"):
         first = project.refs.read_blob(str(started["expect"]))
         first_record = Record.from_blob(first.meta)
         if _bound(first_record, instance, session, task):
-            return AgentContext(project, instance, session, lease, task, first, first_record, rerun=True)
+            return _partners_checked(name, AgentContext(project, instance, session, lease, task, first, first_record,
+                                                        rerun=True))
     raise _not_owner(task)
+
+
+def _partners_checked(name: str, ctx: AgentContext) -> AgentContext:
+    """strong-weak T§5: a releasing or turn-ending command of an implementation task refuses while a partner runs."""
+    if ctx.phase == "impl" and name.split()[0] in PARTNER_RELEASING:
+        from kankan import partners
+        partners.require_none_active(ctx.project, ctx.instance, str(ctx.task["id"]))
+    return ctx
 
 
 def _remember(ctx: AgentContext, key: str, value: RefValue) -> None:
@@ -443,6 +458,58 @@ def ask(ctx: AgentContext, question: str) -> dict[str, Any]:
 
 def fail(ctx: AgentContext, reason: str) -> dict[str, Any]:
     return _label_and_wait(ctx, reason, "error", "fail", messages.FAIL)
+
+
+# ---------------------------------------------------------------------- wait (approval-wait T§1)
+
+def _suspended(ctx: AgentContext, card: Card) -> Optional[str]:
+    """The reason of a suspension that goes before a return to waiting: one requested or sent, or the `question` label
+    of a held analysis card (the launcher's question routing)."""
+    reason = _suspend_cause(ctx.state())
+    if reason:
+        return reason
+    if ctx.phase == "analysis" and ctx.project.cfg.labels["question"] in card.label_ids:
+        return "question"
+    return None
+
+
+def _handed_over(ctx: AgentContext, request: workflow.ApprovalRequest) -> None:
+    """The file of the pending approval is the one handed over: committed with the same blob, with no staged,
+    unstaged or untracked change at its path (``needs_action`` naming the hand-over form otherwise)."""
+    path = str(request.file["path"])
+    changed = KankanError(Status.NEEDS_ACTION, messages.AGENT_APPROVAL_FILE_CHANGED.format(
+        path=path, option=request.option), {"path": path, "option": request.option})
+    status = gitutil.run(ctx.worktree, ["status", "--porcelain", "--untracked-files=all", "--", path], check=False)
+    if status.returncode != 0 or status.stdout.strip():
+        raise changed
+    blob = gitutil.rev(ctx.worktree, f"HEAD:{path}")
+    if blob != request.file.get("blob"):
+        raise changed
+
+
+def wait(ctx: AgentContext) -> dict[str, Any]:
+    """``kankan wait``: after an explanation that changes nothing, the instance returns to the approval wait it was
+    in (approval-wait T§1). Nothing on the card or in the record changes; the signal is ``waiting``, marked as an
+    approval wait so that the launcher polls at once."""
+    project = ctx.project
+    record_activity(ctx)
+    with project_lock(project.paths):
+        fresh, _, record = locked_card(ctx)
+        reason = _suspended(ctx, fresh)
+        if reason is not None:
+            raise KankanError(Status.ON_HOLD, messages.SUSPEND_REQUEST.format(
+                reason=messages.SUSPEND_REASONS.get(reason, reason)).removeprefix("kankan: "))
+        request = workflow.approval_request(record, ctx.phase)
+        if request is None:
+            step = (str((record.analysis or {}).get("step") or "-") if ctx.phase == "analysis"
+                    else str(plan_step(record) or "-"))
+            raise KankanError(Status.NEEDS_ACTION, messages.AGENT_NO_APPROVAL.format(step=step))
+        if workflow.approval_item(fresh, request) is None:
+            raise KankanError(Status.NEEDS_ACTION, messages.AGENT_APPROVAL_ITEM_MISSING.format(
+                item=request.item, option=request.option, path=request.file["path"]))
+        _handed_over(ctx, request)
+    signal(ctx, "waiting", {"approval_wait": True})
+    return {"card": ctx.card_id, "signal": "waiting"}
 
 
 # ---------------------------------------------------------------------- yield
@@ -991,14 +1058,32 @@ def task(ctx: AgentContext) -> dict[str, Any]:
                      still_held=lambda: _hold(ctx))
     policy_value = data.pop("_policy")
     verify_value = data.pop("_verify")
+    enabled = data.pop("_partners_enabled")
     task_id = ctx.task["id"]
 
     def put(st: InstanceState) -> None:
         if st.task and st.task.get("id") == task_id:
             st.policy_seen = policy_value
             st.verify_seen = verify_value
+            if enabled is not None:  # strong-weak T§4: frozen at the first read; a concurrent first read may win
+                data["workflow"]["partners"] = bool(st.task.setdefault("partners_enabled", enabled))
     instancestate.update_state(ctx.project.paths, ctx.instance, put)
     return data
+
+
+PARTNER_KINDS = ("task", "merge_request")  # strong-weak T§4: the kinds whose implementation tasks may delegate
+
+
+def partners_enabled(task: Mapping[str, Any], phase: str, kind: str, options: Mapping[str, bool]) -> Optional[bool]:
+    """strong-weak T§4: whether this task delegates. None outside an implementation task of a task or merge-request
+    card; otherwise the value frozen in the task, or the `Workflow` item read now (ticked or its default) when the
+    task has not stored one yet."""
+    if phase != "impl" or kind not in PARTNER_KINDS:
+        return None
+    frozen = task.get("partners_enabled")
+    if isinstance(frozen, bool):
+        return frozen
+    return not options.get(messages.PARTNERS_SKIP_OPTION, False)
 
 
 def _hold(ctx: AgentContext) -> attachments.Hold:
@@ -1137,10 +1222,12 @@ def _instructions(phase: str, kind: str, branch: Optional[str], base: str, repo:
 
 
 def task_data(project: Project, state: InstanceState, record: Record, *, instance: Optional[str] = None,
-              still_held: Optional[Callable[[], attachments.Hold]] = None) -> dict[str, Any]:
+              still_held: Optional[Callable[[], attachments.Hold]] = None, downloads: bool = True) -> dict[str, Any]:
     """The fields of ``kankan task`` (skills technical §6) for the task of ``state`` on the card of ``record``; the
     attachments are downloaded (outside the project lock) while ``still_held`` says the card is the instance's. The
-    private keys ``_policy`` and ``_verify`` supply ``policy_seen`` and ``verify_seen``."""
+    private keys ``_policy`` and ``_verify`` supply ``policy_seen`` and ``verify_seen``, and ``_partners_enabled`` the
+    choice of strong-weak T§4 to freeze in the task (None when the task does not delegate). Without ``downloads`` the
+    attachments are only listed with the copies already present (the partner context file, strong-weak T§6.2)."""
     current = state.task or {}
     cfg = project.cfg
     card, comments_raw = project.board.card_thread(record.card, LIVE)  # one read for both (board-reads T§3)
@@ -1165,6 +1252,8 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
         "teamreview": phase in ("analysis", "impl") and not is_question and not options.get(
             messages.TEAMREVIEW_SKIP_OPTION.format(phase=messages.PHASE_NAMES[phase]), False),
     }
+    enabled = partners_enabled(current, phase, record.kind, options)
+    workflow["partners"] = bool(enabled)
     step: Optional[str] = None
     progress = analysis.Progress.from_dict(record.analysis)
     if phase == "analysis":
@@ -1191,7 +1280,8 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
         else:
             instructions, problems = None, cardsections.problems_text(parsed.problems)
     comments = thread(project, comments_raw)
-    inputs = attachments.for_task(project, card, still_held or (lambda: attachments.Hold.HELD))
+    inputs = attachments.for_task(project, card, still_held or (lambda: attachments.Hold.HELD)) if downloads \
+        else attachments.cached_entries(project, card)
     ilabel = record.integration_branch if record.integration_branch and record.integration_branch != \
         cfg.integration_branch else None
     data: dict[str, Any] = {
@@ -1226,6 +1316,7 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
         "instructions": _instructions(phase, kind, branch, integration_branch, project.paths.repo),
         "_policy": found_policy,
         "_verify": verify,
+        "_partners_enabled": enabled,
     }
     if is_question:
         from kankan import qa
