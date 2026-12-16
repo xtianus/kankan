@@ -992,14 +992,32 @@ def task(ctx: AgentContext) -> dict[str, Any]:
                      still_held=lambda: _hold(ctx))
     policy_value = data.pop("_policy")
     verify_value = data.pop("_verify")
+    enabled = data.pop("_partners_enabled")
     task_id = ctx.task["id"]
 
     def put(st: InstanceState) -> None:
         if st.task and st.task.get("id") == task_id:
             st.policy_seen = policy_value
             st.verify_seen = verify_value
+            if enabled is not None:
+                st.task.setdefault("partners_enabled", enabled)  # strong-weak T§4: frozen at the first read
     instancestate.update_state(ctx.project.paths, ctx.instance, put)
     return data
+
+
+PARTNER_KINDS = ("task", "merge_request")  # strong-weak T§4: the kinds whose implementation tasks may delegate
+
+
+def partners_enabled(task: Mapping[str, Any], phase: str, kind: str, options: Mapping[str, bool]) -> Optional[bool]:
+    """strong-weak T§4: whether this task delegates. None outside an implementation task of a task or merge-request
+    card; otherwise the value frozen in the task, or the `Workflow` item read now (ticked or its default) when the
+    task has not stored one yet."""
+    if phase != "impl" or kind not in PARTNER_KINDS:
+        return None
+    frozen = task.get("partners_enabled")
+    if isinstance(frozen, bool):
+        return frozen
+    return not options.get(messages.PARTNERS_SKIP_OPTION, False)
 
 
 def _hold(ctx: AgentContext) -> attachments.Hold:
@@ -1141,7 +1159,8 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
               still_held: Optional[Callable[[], attachments.Hold]] = None) -> dict[str, Any]:
     """The fields of ``kankan task`` (skills technical §6) for the task of ``state`` on the card of ``record``; the
     attachments are downloaded (outside the project lock) while ``still_held`` says the card is the instance's. The
-    private keys ``_policy`` and ``_verify`` supply ``policy_seen`` and ``verify_seen``."""
+    private keys ``_policy`` and ``_verify`` supply ``policy_seen`` and ``verify_seen``, and ``_partners_enabled`` the
+    choice of strong-weak T§4 to freeze in the task (None when the task does not delegate)."""
     current = state.task or {}
     cfg = project.cfg
     card, comments_raw = project.board.card_thread(record.card, LIVE)  # one read for both (board-reads T§3)
@@ -1166,6 +1185,8 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
         "teamreview": phase in ("analysis", "impl") and not is_question and not options.get(
             messages.TEAMREVIEW_SKIP_OPTION.format(phase=messages.PHASE_NAMES[phase]), False),
     }
+    enabled = partners_enabled(current, phase, record.kind, options)
+    workflow["partners"] = bool(enabled)
     step: Optional[str] = None
     progress = analysis.Progress.from_dict(record.analysis)
     if phase == "analysis":
@@ -1227,6 +1248,7 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
         "instructions": _instructions(phase, kind, branch, integration_branch, project.paths.repo),
         "_policy": found_policy,
         "_verify": verify,
+        "_partners_enabled": enabled,
     }
     if is_question:
         from kankan import qa

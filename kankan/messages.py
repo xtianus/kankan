@@ -148,6 +148,8 @@ TUNE_DESCRIPTIONS = {
     "write_quiet_seconds": "Seconds of typing pause in an attached pane before kankan writes to it.",
     "tail_lines": "Number of non-blank screen lines read to tell an agent's state.",
     "teamreview_timeout_minutes": "Minutes a team review round may take before it is stopped.",
+    "partner_timeout_minutes": "Minutes a partner's attempt may take before it is stopped and counts as failed.",
+    "partner_max_parallel": "Partner attempts an implementer may run at once in one task.",
     "login_poll_minutes": "Minutes between the checks of the harnesses' logins.",
     "login_attempt_minutes": "Minutes a sign-in attempt started from the Login card waits for the user.",
     "login_probe_seconds": "Seconds a probe of a harness that was logged out may take to show it works again.",
@@ -854,6 +856,7 @@ DONE_HELP = "hand over an analysis file, or declare the phase's work done (agent
 CHANGES_HELP = "attach a review report and send the card back (agent command)"
 TEAMREVIEW_HELP = "prepare a snapshot and teammate commands for team review (agent command)"
 TEAMREVIEW_SKIP_OPTION = "skip teamreview in {phase}"
+PARTNERS_SKIP_OPTION = "skip strong-weak collaboration in implementation"  # strong-weak T§4
 TEAMREVIEW_READY = "team review in {cwd}, with {seconds} seconds per teammate"
 TEAMREVIEW_NO_TEAMMATE = "no teammate available for team review"
 TEAMREVIEW_OWN_HARNESS = "{harness}: own harness"

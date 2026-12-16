@@ -364,6 +364,7 @@ class Launcher:
         def fresh(state: InstanceState) -> None:
             state.status_silent = False
             state.turn_ended_at = None  # agents T§5.7: a restarted agent is cold
+            state.partner_command_at = None  # strong-weak T§7: so is the estimate a partner command advanced
         self.update(fresh)
         listening = self.open_status_period("start", self.adapter.start_timeout_seconds + 10)
         self.agent = subprocess.Popen(command, cwd=str(worktree), env=env, preexec_fn=child_setup)
