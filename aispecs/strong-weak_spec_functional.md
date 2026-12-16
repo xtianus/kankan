@@ -1,4 +1,4 @@
-# kankan strong-weak collaboration in implementation — functional specification (not implemented)
+# kankan strong-weak collaboration in implementation — functional specification
 
 **Date:** 2026-12-15
 **Base:** the implemented specification, in particular [skills F§3.3](workflowskills_spec_functional.md#33-kankan-implementation) and [§4](workflowskills_spec_functional.md#4-team-review), [agents F§4](workflowagents_spec_functional.md#4-phase-setting-cards), [§5.3](workflowagents_spec_functional.md#53-prompt-cache), [§7.1](workflowagents_spec_functional.md#71-kankan-up) and [§7.3](workflowagents_spec_functional.md#73-kankan-stop), [workflow F§4.3](workflow_spec_functional.md#43-card-checklists); this feature changes them as listed in [§11](#11-changes-to-the-current-specification).

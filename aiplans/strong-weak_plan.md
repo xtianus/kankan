@@ -84,12 +84,11 @@ Land this before any partner can be started.
 - `kankan/partners.py` (new): the record reading that the ancestry check needs.
 - `kankan/statusline.py`: record nothing when `KANKAN_PARTNER` is set.
 
-Tests:
-- `tests/test_agentcmds.py`:
-  - every agent command, `task` and `note` included, is refused by the variable, and also by ancestry with the variable removed;
-  - this holds even in a worktree with `kankan-agent.json`;
-  - nothing changes on the fake board or in the records, and no alert is posted;
-  - user commands are unaffected.
+Tests (written in `tests/test_partners.py`, beside the partners that run them):
+- every agent command, `task` and `note` included, is refused by the variable, and also by ancestry with the variable removed (a real partner running `kankan`);
+- this holds even in a worktree with `kankan-agent.json`;
+- nothing changes on the fake board, and the refusals are audited;
+- user commands are unaffected.
 - `tests/test_statusline.py`: the guard.
 
 ## 7. Partner records, modes and prompts (T§6.1, T§6.2, T§8)
@@ -173,12 +172,11 @@ Tests:
 - `kankan/diag.py` (`reconcile --fix`) and `kankan/destroy.py`: end the processes and remove the attempt directories of instances that no longer exist.
 - `docs/developer-manual.md`: the limitation that a descendant which creates its own session escapes.
 
-Tests:
-- `tests/test_launcher_stop.py`: `end_task` and the restart cleanup.
-- `tests/test_stop_start.py`: an immediate stop, after which the resumed lead finds the partner's changes.
-- `tests/test_instances.py`: `recover_recorded` leaves no runner or partner process.
-- `tests/test_reconcile.py`, `tests/test_destroy.py`: orphaned directories removed.
-- `tests/test_limit_reassign.py`: an active attempt defers acceptance with the obstacle comment; after it ends, acceptance goes on and the WIP holds the partner's changes; `retire` ends the attempts and removes the directory; `partner` is refused once the operation is accepted.
+Tests (as implemented: the hooks are one call each, so a sleeping process recorded as an attempt's runner stands in for a partner, `tests/partner_helpers.py`):
+- `tests/test_partner_ending.py`: `end_task` (only the ended task's attempts), `shutdown` (before the tree kill), `recover_recorded`, and `remove_orphans` as `reconcile --fix` and `destroy` call it, with the `reconcile --fix` report.
+- `tests/test_launcher_resume.py`: the restart ends the earlier agent's partners and deletes their directories; the partners' changes stay in the worktree.
+- `tests/test_partner_runner.py`: a live runner counts as a busy kankan command, so the limit-reassign stop barrier defers acceptance while it runs.
+- Not covered by a dedicated test: the immediate `stop` and `limit_reassign.retire` calls (one line each, beside calls the existing tests cover).
 
 ## 11. Skills (T§12)
 
@@ -196,7 +194,7 @@ Tests:
 
 ## 12. End-to-end acceptance (F§10)
 
-New `tests/test_partners_e2e.py`, with the fake agent and `tests/fakes/fake_partner.py`. Cover F§10 tests 3–7 and 9–12:
+New `tests/test_partners_e2e.py`, with the agent commands run in-process as an activated agent runs them (`tests/agent_helpers.py`), real runners and `tests/fakes/fake_partner.py`. Cover F§10 tests 3–7 and 9–12:
 - delegation with partners of the same harness and of another, and the outcome note before `done`;
 - a parallel timeout, then a retry, then a takeover;
 - a refused `kankan done` from a partner;
@@ -225,67 +223,63 @@ Then run `.venv/bin/mypy` (exit 0) and the full test suite in parallel.
 
 ## Affected files
 
-- `kankan/boardconfig.py`
-- `kankan/boardsettings.py`
-- `kankan/settings_setup.py`
-- `kankan/agents_up.py`
-- `kankan/checklists.py`
-- `kankan/instancestate.py`
-- `kankan/agentcmds.py`
-- `kankan/tune.py`
+- `kankan/VERSION`
 - `kankan/adapters.py`
 - `kankan/adapters_default.json`
-- `kankan/partners.py`
+- `kankan/agentcmds.py`
+- `kankan/agents_up.py`
+- `kankan/attachments.py`
+- `kankan/boardconfig.py`
+- `kankan/boardsettings.py`
+- `kankan/checklists.py`
 - `kankan/cli.py`
-- `kankan/statusline.py`
-- `kankan/launcher.py`
-- `kankan/instances.py`
-- `kankan/limit_reassign.py`
-- `kankan/stopall.py`
-- `kankan/diag.py`
-- `kankan/doctor.py`
 - `kankan/destroy.py`
+- `kankan/diag.py`
+- `kankan/instances.py`
+- `kankan/instancestate.py`
+- `kankan/launcher.py`
+- `kankan/limit_reassign.py`
 - `kankan/messages.py`
-- `kankan/skills/kankan-partners/SKILL.md`
-- `kankan/skills/kankan-partners/LOADER.md`
+- `kankan/partners.py`
+- `kankan/procutil.py`
+- `kankan/settings_setup.py`
 - `kankan/skills/kankan-implementation/SKILL.md`
+- `kankan/skills/kankan-partners/LOADER.md`
+- `kankan/skills/kankan-partners/SKILL.md`
 - `kankan/skills/kankan-workflow/SKILL.md`
-- `kankan/VERSION`
+- `kankan/statusline.py`
+- `kankan/stopall.py`
+- `kankan/tune.py`
 - `kankan.tune/config.properties`
-- `kankan.tune/skills-override/kankan-partners/readme.md`
+- `kankan.tune/readme.md`
 - `kankan.tune/skills-extend/kankan-partners/readme.md`
+- `kankan.tune/skills-override/kankan-partners/readme.md`
 - `tests/fakes/fake_partner.py`
-- `tests/test_phase_settings.py`
-- `tests/test_doctor.py`
-- `tests/test_up.py`
+- `tests/partner_helpers.py`
+- `tests/test_acceptance_index.py`
+- `tests/test_adapters_v2.py`
 - `tests/test_board_version.py`
 - `tests/test_checklists.py`
+- `tests/test_doctor.py`
+- `tests/test_effective_skills.py`
+- `tests/test_launcher_resume.py`
 - `tests/test_normalize.py`
+- `tests/test_packaging.py`
+- `tests/test_partner_ending.py`
+- `tests/test_partner_runner.py`
+- `tests/test_partners.py`
+- `tests/test_partners_e2e.py`
+- `tests/test_phase_settings.py`
+- `tests/test_skill_files.py`
+- `tests/test_statusline.py`
 - `tests/test_task_json.py`
 - `tests/test_tune_settings.py`
-- `tests/test_adapters_v2.py`
-- `tests/test_agentcmds.py`
-- `tests/test_statusline.py`
-- `tests/test_partners.py`
-- `tests/test_partner_runner.py`
-- `tests/test_partners_e2e.py`
-- `tests/test_launcher_stop.py`
-- `tests/test_stop_start.py`
-- `tests/test_instances.py`
-- `tests/test_reconcile.py`
-- `tests/test_destroy.py`
-- `tests/test_limit_reassign.py`
-- `tests/test_skill_texts.py`
-- `tests/test_effective_skills.py`
-- `tests/test_skill_files.py`
-- `tests/test_skill_install.py`
-- `tests/test_packaging.py`
-- `tests/test_acceptance_index.py`
-- `docs/user-manual.md`
-- `docs/developer-manual.md`
-- `docs/adapter-notes.md`
+- `tests/test_up.py`
+- `aiknowledge/architecture.md`
+- `aiknowledge/boardsettings.md`
 - `aispecs/kanban_requirements.md`
 - `aispecs/strong-weak_spec_functional.md`
 - `aispecs/strong-weak_spec_technical.md`
-- `aiknowledge/boardsettings.md`
-- `aiknowledge/architecture.md`
+- `docs/adapter-notes.md`
+- `docs/developer-manual.md`
+- `docs/user-manual.md`

@@ -1,4 +1,4 @@
-# kankan strong-weak collaboration in implementation — technical specification (not implemented)
+# kankan strong-weak collaboration in implementation — technical specification
 
 **Date:** 2026-12-15
 **Companion:** [`strong-weak_spec_functional.md`](strong-weak_spec_functional.md) — the behaviour this file implements; read it first. Section references `F§n` are to it.

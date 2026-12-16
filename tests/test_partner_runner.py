@@ -133,3 +133,13 @@ def test_partner_run_refuses_a_directory_that_is_not_a_waiting_attempt(project, 
         with pytest.raises(KankanError) as err:
             partners.run(str(target), cwd=str(project.paths.repo))
         assert err.value.status == Status.USAGE_ERROR
+
+
+def test_a_running_runner_is_a_busy_kankan_command(project, fake_trello, agents, tmp_path):
+    """T§6.4 and limit-reassign: the stop barrier defers acceptance while a kankan command runs in the agent's tree;
+    an adopted runner is one, so a stalled lead's card is not handed over while its partners work."""
+    _, lead = implementer(project, fake_trello, agents)
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "sleep 30"))
+    runner = record(project, lead)["runner"]
+    assert procutil.busy_command(runner["pid"])
+    lead.ok("partner", "stop", "--all")
