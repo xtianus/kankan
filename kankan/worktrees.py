@@ -224,12 +224,36 @@ def handoff_obstacle(repo: PathLike, worktree: Path, branch: Optional[str], tip:
     return None
 
 
+def _on_branch(worktree: PathLike, branch: str) -> None:
+    """The worktree still has ``branch`` checked out: another branch at the same commit is never touched."""
+    found = current_branch(worktree)
+    if found != branch:
+        raise KankanError(Status.NEEDS_RECONCILIATION,
+                          f"{worktree} has {found or 'a detached HEAD'} checked out instead of {branch}: "
+                          "left for reconciliation")
+
+
 def _expect(worktree: PathLike, branch: str, head: str) -> None:
-    """The branch and the worktree's ``HEAD`` are still at ``head`` (a replay never overwrites newer work)."""
+    """The worktree has ``branch`` checked out, and the branch and ``HEAD`` are still at ``head`` (a replay never
+    overwrites newer work nor touches another checkout)."""
+    _on_branch(worktree, branch)
     found = gitutil.rev(worktree, f"refs/heads/{branch}")
     if found != head or gitutil.rev(worktree, "HEAD") != head:
         raise KankanError(Status.NEEDS_RECONCILIATION,
                           f"{branch} moved to {(found or '?')[:12]} instead of {head[:12]}: left for reconciliation")
+
+
+def _combined_tree(worktree: PathLike) -> str:
+    """The tree of everything in the worktree (staged, unstaged and untracked non-ignored files), written through a
+    temporary copy of the index so the real index is left alone."""
+    with tempfile.TemporaryDirectory(prefix="kankan-reassign-") as scratch:
+        index = Path(scratch) / "index"
+        real = git_dir(worktree) / "index"
+        if real.exists():
+            shutil.copyfile(real, index)
+        env = {**os.environ, "GIT_INDEX_FILE": str(index)}
+        gitutil.run(worktree, ["add", "-A", "--", ":/"], env=env, timeout=HANDOFF_TIMEOUT)
+        return gitutil.out(worktree, ["write-tree"], env=env, timeout=HANDOFF_TIMEOUT)
 
 
 def _commit(worktree: PathLike, tree: str, parents: List[str], message: str) -> str:
@@ -281,17 +305,11 @@ def save_wip(worktree: Path, branch: str, tip: str, subject: str, op_id: str) ->
     there is nothing to save. A branch already at this operation's WIP returns it (a replay)."""
     again = applied_wip(worktree, branch, tip, op_id)
     if again is not None:
-        gitutil.run(worktree, ["reset", "-q"], timeout=HANDOFF_TIMEOUT)
+        _expect(worktree, branch, again)
+        gitutil.run(worktree, ["reset", "-q"], timeout=HANDOFF_TIMEOUT)  # the index follows; files stay on disk
         return again
     _expect(worktree, branch, tip)
-    with tempfile.TemporaryDirectory(prefix="kankan-reassign-") as scratch:
-        index = Path(scratch) / "index"
-        real = git_dir(worktree) / "index"
-        if real.exists():
-            shutil.copyfile(real, index)
-        env = {**os.environ, "GIT_INDEX_FILE": str(index)}
-        gitutil.run(worktree, ["add", "-A", "--", ":/"], env=env, timeout=HANDOFF_TIMEOUT)
-        combined = gitutil.out(worktree, ["write-tree"], env=env, timeout=HANDOFF_TIMEOUT)
+    combined = _combined_tree(worktree)
     staged = gitutil.out(worktree, ["write-tree"], timeout=HANDOFF_TIMEOUT)
     original = gitutil.out(worktree, ["rev-parse", f"{tip}^{{tree}}"], timeout=HANDOFF_TIMEOUT)
     if combined == original and staged == original:
@@ -311,12 +329,21 @@ def restore_before_wip(worktree: Path, branch: str, tip: str, wip: str, subject:
     files leave the worktree and stay in the WIP's history. A branch already at this operation's restoration returns
     it."""
     head = gitutil.rev(worktree, f"refs/heads/{branch}")
+    tree = gitutil.out(worktree, ["rev-parse", f"{tip}^{{tree}}"], timeout=HANDOFF_TIMEOUT)
     if head is not None and head != wip and _parents(worktree, head)[:1] == [wip] \
             and _trailers(worktree, head).get(RESTORE_TRAILER) == wip:
         restored = head
+        _expect(worktree, branch, restored)
     else:
         _expect(worktree, branch, wip)
-        tree = gitutil.out(worktree, ["rev-parse", f"{tip}^{{tree}}"], timeout=HANDOFF_TIMEOUT)
+        restored = None
+    # the files on disk are the WIP's (or already the restoration's): anything else is newer work, never reset away
+    combined = _combined_tree(worktree)
+    wip_tree = gitutil.out(worktree, ["rev-parse", f"{wip}^{{tree}}"], timeout=HANDOFF_TIMEOUT)
+    if combined not in (wip_tree, tree):
+        raise KankanError(Status.NEEDS_RECONCILIATION,
+                          f"{worktree} changed since the WIP commit {wip[:12]}: left for reconciliation")
+    if restored is None:
         restored = _commit(worktree, tree, [wip],
                            f"{subject}\n\n{REASSIGN_TRAILER}: {op_id}\n{RESTORE_TRAILER}: {wip}\n")
         _cas_branch(worktree, branch, restored, wip)
@@ -324,10 +351,12 @@ def restore_before_wip(worktree: Path, branch: str, tip: str, wip: str, subject:
     return restored
 
 
-def discard_merge(worktree: Path, tip: str) -> None:
+def discard_merge(worktree: Path, branch: str, tip: str) -> None:
     """Abandon an unfinished merge: reset to the pre-merge ``tip`` and remove untracked non-ignored leftovers (ignored
-    files and nested repositories stay). The merge metadata must be gone afterwards. Refused when ``HEAD`` is no longer
-    at ``tip``: a commit made since is never thrown away."""
+    files and nested repositories stay). The merge metadata must be gone afterwards. Refused when the worktree no
+    longer has ``branch`` checked out (another branch at the same commit is never cleaned) or ``HEAD`` is no longer at
+    ``tip``: a commit made since is never thrown away. A replay after a reset whose clean failed finishes the clean."""
+    _on_branch(worktree, branch)
     if gitutil.rev(worktree, "HEAD") != tip:
         raise KankanError(Status.NEEDS_RECONCILIATION, f"{worktree} moved away from {tip[:12]}: not discarded")
     gitutil.run(worktree, ["reset", "-q", "--hard", tip], timeout=HANDOFF_TIMEOUT)

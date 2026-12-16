@@ -189,7 +189,7 @@ def test_restore_before_wip_and_discard_merge(git_repo, tmp_path):
     git(wt, "merge", "-q", "--no-ff", "--no-commit", side)
     (wt / "leftover.txt").write_text("x\n")
     assert worktrees.merge_in_progress(wt)
-    worktrees.discard_merge(wt, restored)
+    worktrees.discard_merge(wt, branch, restored)
     assert not worktrees.merge_in_progress(wt) and worktrees.dirty_files(wt) == []
     assert gitutil.rev(wt, "HEAD") == restored
 
@@ -221,7 +221,66 @@ def test_handover_steps_never_overwrite_newer_commits(git_repo, tmp_path):
         worktrees.save_wip(wt, branch, tip, "WIP: reassign Ab12Cd34", "0123456789abcdef")
     assert err.value.status is Status.NEEDS_RECONCILIATION
     with pytest.raises(KankanError):
-        worktrees.discard_merge(wt, tip)
+        worktrees.discard_merge(wt, branch, tip)
     with pytest.raises(KankanError):
         worktrees.restore_before_wip(wt, branch, tip, tip, "Restore", "0123456789abcdef")
     assert (wt / "later.txt").exists() and gitutil.rev(wt, "HEAD") != tip
+
+
+def test_handover_steps_never_touch_another_branch_at_the_same_tip(git_repo, tmp_path):
+    """A retry finding the worktree on another branch at the journalled commit leaves its files alone: no discard,
+    no save onto the card branch, no restoration reset (limit-reassign T§2, T§3)."""
+    wt, branch, tip = _card_worktree(git_repo, tmp_path)
+    git(wt, "checkout", "-q", "-b", "unrelated")
+    (wt / "precious.txt").write_text("keep\n")
+    (wt / "tracked.txt").write_text("unrelated work\n")
+    for step in (lambda: worktrees.discard_merge(wt, branch, tip),
+                 lambda: worktrees.save_wip(wt, branch, tip, "WIP: reassign Ab12Cd34", "0123456789abcdef"),
+                 lambda: worktrees.restore_before_wip(wt, branch, tip, tip, "Restore", "0123456789abcdef")):
+        with pytest.raises(KankanError) as err:
+            step()
+        assert err.value.status is Status.NEEDS_RECONCILIATION and "unrelated" in err.value.message
+    assert (wt / "precious.txt").read_text() == "keep\n" and (wt / "tracked.txt").read_text() == "unrelated work\n"
+    assert gitutil.rev(git_repo, f"refs/heads/{branch}") == tip
+
+
+def test_save_replay_on_another_branch_keeps_its_index(git_repo, tmp_path):
+    """A save already applied, then the worktree switched to another branch with staged work: the replay refuses."""
+    wt, branch, tip = _card_worktree(git_repo, tmp_path)
+    (wt / "draft.md").write_text("draft\n")
+    wip = worktrees.save_wip(wt, branch, tip, "WIP: reassign Ab12Cd34", "0123456789abcdef")
+    git(wt, "checkout", "-q", "-b", "unrelated")
+    (wt / "staged.txt").write_text("staged\n")
+    git(wt, "add", "staged.txt")
+    with pytest.raises(KankanError):
+        worktrees.save_wip(wt, branch, tip, "WIP: reassign Ab12Cd34", "0123456789abcdef")
+    assert "staged.txt" in git(wt, "diff", "--cached", "--name-only")
+    assert gitutil.rev(git_repo, f"refs/heads/{branch}") == wip
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_restore_refuses_content_changed_after_the_wip(git_repo, tmp_path, staged):
+    """Between a failed attempt and its retry the worktree changed (staged or unstaged): the restoration's hard reset
+    never runs over it, before or after the restoration commit."""
+    wt, branch, tip = _card_worktree(git_repo, tmp_path)
+    (wt / "scratch.md").write_text("draft\n")
+    wip = worktrees.save_wip(wt, branch, tip, "WIP: reassign Ab12Cd34", "0123456789abcdef")
+    (wt / "scratch.md").write_text("written after the WIP\n")
+    if staged:
+        git(wt, "add", "scratch.md")
+    with pytest.raises(KankanError) as err:
+        worktrees.restore_before_wip(wt, branch, tip, wip, "Restore", "0123456789abcdef")
+    assert err.value.status is Status.NEEDS_RECONCILIATION
+    assert (wt / "scratch.md").read_text() == "written after the WIP\n"
+    assert gitutil.rev(git_repo, f"refs/heads/{branch}") == wip
+
+
+def test_discard_merge_replay_finishes_an_interrupted_clean(git_repo, tmp_path):
+    """The reset ran but the clean did not: the merge metadata is gone, and a replay on the same branch finishes."""
+    wt, branch, tip = _card_worktree(git_repo, tmp_path)
+    side = git(wt, "commit-tree", f"{tip}^{{tree}}", "-p", tip, "-m", "side")
+    git(wt, "merge", "-q", "--no-ff", "--no-commit", side)
+    git(wt, "reset", "-q", "--hard", tip)
+    (wt / "leftover.txt").write_text("x\n")
+    worktrees.discard_merge(wt, branch, tip)
+    assert not (wt / "leftover.txt").exists() and worktrees.dirty_files(wt) == []

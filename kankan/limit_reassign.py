@@ -7,7 +7,7 @@ card, fencing the old conversation by rotating the instance session. The dispatc
 released card (item, labels, prefix, comment) and withdraws stale offers before it dispatches anything.
 
 The operation lives in the card record (``Record.limit_reassign``): ``op`` (its ID), ``state`` (``offering``,
-``offered``, ``accepted``, ``released``), the original ``instance``, ``assignment``, ``session``, ``holder_type``,
+``offered``, ``withdrawing``, ``accepted``, ``released``), the original ``instance``, ``assignment``, ``session``, ``holder_type``,
 source ``list``, ``stage`` and ``kind``, the ``episode`` ID, the offer's ``checklist`` and ``item`` IDs; once
 accepted the handover journal (``tip``, ``worktree``, ``branch``, ``disposition``, ``restore``, ``wip``,
 ``restored``, ``discarded``, ``detached``); once released the ``labels`` to remove. An ``accepted`` or ``released``
@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 
 ITEM = messages.LIMIT_REASSIGN_ITEM
 OFFERING, OFFERED, ACCEPTED, RELEASED = "offering", "offered", "accepted", "released"
+WITHDRAWING = "withdrawing"  # an offer whose withdrawal failed: retried by the launcher and the dispatcher, never ticked
 GATED = (ACCEPTED, RELEASED)
 PHASES = ("analysis", "impl", "review", "integration")
 FREEZE_SECONDS = 10.0  # the bounded stop barrier (limit-reassign T§2)
@@ -193,11 +194,25 @@ def withdraw(project: Project, card_id: str, data: dict[str, Any]) -> bool:
             else:
                 _delete_items(project, card, [item for item in _offer_items(card) if item.state != "complete"])
     except KankanError as err:
+        if err.status == Status.CONFIG_ERROR:
+            raise
         project.log("limit_reassign_withdraw_failed", card=card_id, error=err.message)
+        _mark_withdrawing(project, card_id, data["op"])
         return False
     _clear(project, card_id, data["op"])
     project.log("limit_reassign_withdrawn", card=card_id, op=data["op"])
     return True
+
+
+def _mark_withdrawing(project: Project, card_id: str, op: str) -> None:
+    """A failed withdrawal is kept as ``withdrawing`` (a local write): its item's tick is never acted on, and the
+    launcher's poll and the dispatcher's pass retry the withdrawal whatever the assignment and episode."""
+    def change(record: Record) -> Optional[Record]:
+        data = payload(record)
+        if data is None or data["op"] != op or data.get("state") not in (OFFERING, OFFERED):
+            return None
+        return record.evolve(limit_reassign={**data, "state": WITHDRAWING})
+    _change(project, card_id, change)
 
 
 # ---------------------------------------------------------------------- the episode (limit-reassign T§1)
@@ -249,8 +264,9 @@ def end_episode(launcher: Launcher, current: Optional[dict[str, Any]] = None) ->
     if card_id:
         _, record = _read(launcher.project, card_id)
         data = payload(record)
-        if data is not None and data.get("episode") == current.get("id") and data.get("state") in (OFFERING, OFFERED):
-            withdraw(launcher.project, card_id, data)
+        if data is not None and data.get("episode") == current.get("id") \
+                and data.get("state") in (OFFERING, OFFERED, WITHDRAWING):
+            withdraw(launcher.project, card_id, data)  # a failure leaves it ``withdrawing``: retried, never ticked
     _set_episode(launcher, None)
 
 
@@ -314,7 +330,8 @@ def _poll(launcher: Launcher, cls: Classification) -> None:
     data = payload(record)
     if data is not None and data.get("state") in GATED:
         return
-    if data is not None and (not _current(record, data) or data.get("episode") != current["id"]):
+    if data is not None and (data.get("state") == WITHDRAWING or not _current(record, data)
+                             or data.get("episode") != current["id"]):
         withdraw(project, card_id, data)
         return
     card = project.board.card(card_id, LIVE)
@@ -380,14 +397,19 @@ def request(launcher: Launcher, cls: Classification, card: Card, record: Record,
         reject(launcher, card, record, data)
         return
     if record.kind == "question":
-        done = checklists.find(card, checklists.USER_COMMANDS, checklists.QUESTION_DONE)
-        if (done is not None and done.state == "complete") or project.cfg.labels["question"] not in card.label_ids:
+        if _closing_question(project, card):
             return  # closure or conversion is handled first, by the usual question rules
         from kankan import qa_answer
         conversation = record.conversation
         if conversation and qa_answer.read_pending(project.paths, conversation) is not None:
             return  # a posting journal of an answer or handoff completes first (the launcher's QA path)
     accept(launcher, cls, card, record, data)
+
+
+def _closing_question(project: Project, card: Card) -> bool:
+    """`Question done` ticked or the question label removed: the usual question rules apply first."""
+    done = checklists.find(card, checklists.USER_COMMANDS, checklists.QUESTION_DONE)
+    return (done is not None and done.state == "complete") or project.cfg.labels["question"] not in card.label_ids
 
 
 def _integrated(project: Project, record: Record) -> bool:
@@ -579,6 +601,8 @@ def _recheck(launcher: Launcher, data: dict[str, Any], worktree: Path, branch: O
     item = _find_item(card, fresh)
     if item is None or item.state != "complete":
         return "the request was withdrawn"
+    if record.kind == "question" and _closing_question(project, card):
+        return "the question was closed or converted"
     if not other_types(project, card, record):
         return "no other type is permitted"
     return None
@@ -602,7 +626,8 @@ def handover(project: Project, card_id: str, data: dict[str, Any]) -> Optional[d
             worktrees.reset_detached(worktree, "HEAD")
     elif data["disposition"] == "merge":
         if not data.get("discarded"):
-            worktrees.discard_merge(worktree, tip or "HEAD")
+            assert branch is not None and tip is not None
+            worktrees.discard_merge(worktree, branch, tip)
             data = _journal(project, card_id, op, discarded=True) or {}
             if not data:
                 return None
@@ -630,6 +655,16 @@ def handover(project: Project, card_id: str, data: dict[str, Any]) -> Optional[d
         raise KankanError(Status.NEEDS_RECONCILIATION, f"{branch} is still checked out")
     faults.point("limit_reassign_before_detached_journal")
     return _journal(project, card_id, op, detached=True, head=gitutil.rev(worktree, "HEAD"))
+
+
+def _check_handed_over(worktree: Path, head: Optional[str]) -> None:
+    """The old checkout is still as the handover left it (clean, detached, at the journalled ``head``) when the card
+    is released; anything else is left for reconciliation."""
+    dirty = worktrees.dirty_files(worktree)
+    if dirty or worktrees.merge_in_progress(worktree) or not worktrees.detached(worktree) \
+            or gitutil.rev(worktree, "HEAD") != head:
+        raise KankanError(Status.NEEDS_RECONCILIATION,
+                          f"the worktree {worktree} changed after the handover: {', '.join(dirty) or 'HEAD moved'}")
 
 
 def _mark_retirement(launcher: Launcher, data: dict[str, Any]) -> None:
@@ -699,6 +734,7 @@ def release(launcher: Launcher, card_id: str, op: str) -> bool:
         branch = data.get("branch")
         if branch and worktrees.where_checked_out(project.paths.repo, branch) is not None:
             return False  # the old processes checked the branch out again: left for reconciliation
+        _check_handed_over(Path(data["worktree"]), data.get("head"))
         question = record.kind == "question"
         released = {**data, "state": RELEASED, "labels": _labels_to_remove(project, card, record),
                     "previous": record.holder, "released_at": clock.iso(clock.now())}
@@ -709,8 +745,10 @@ def release(launcher: Launcher, card_id: str, op: str) -> bool:
         if question:
             # limit-reassign T§5: the old conversation goes (its posting journal settled before acceptance); a
             # question whose answers cover every input waits for a new member input
-            if _all_answered(project, record):
-                changes["qa_reassigned"] = {"at": released["released_at"]}
+            covered = _covered(project, record)
+            waiting = _all_answered(project, record)
+            if covered is not None or waiting:
+                changes["qa_reassigned"] = {"at": released["released_at"], "covered": covered, "waiting": waiting}
             changes["conversation"] = None
         new = record.evolve(**changes)
         meta = {key: item for key, item in ref.meta.items() if key != "nonce"}
@@ -728,6 +766,16 @@ def release(launcher: Launcher, card_id: str, op: str) -> bool:
     launcher.log("limit_reassign_released", card=card_id, op=op)
     launcher.drop_reassigned_task()
     return True
+
+
+def _covered(project: Project, record: Record) -> Optional[dict[str, Any]]:
+    """The inputs the question's conversation covered (its completed answers, or its first turn's context), kept
+    across the reassignment so the replacement's first turn and the dispatch check compare with them."""
+    from kankan import qa
+    conversation = record.conversation
+    if not qa.valid_conversation(conversation):
+        return None
+    return qa.effective_covered(qa.read_turn(project.paths, conversation))
 
 
 def _all_answered(project: Project, record: Record) -> bool:
@@ -789,7 +837,7 @@ def finish_release(project: Project, card_id: str) -> bool:
 
 def converge(project: Project) -> list[str]:
     """The dispatcher's pass before convergence and dispatch: finish the board cleanup of released operations and
-    withdraw offers whose assignment ended. An accepted operation is left to its holder's launcher (which completes
+    withdraw offers whose assignment ended or whose withdrawal failed (``withdrawing``). An accepted operation is left to its holder's launcher (which completes
     it, also after a restart). Returns the cards whose gate was cleared."""
     from kankan import cards
     cleared: list[str] = []
@@ -807,7 +855,8 @@ def converge(project: Project) -> list[str]:
             if data.get("state") == RELEASED:
                 if finish_release(project, card_id):
                     cleared.append(card_id)
-            elif data.get("state") in (OFFERING, OFFERED) and not _current(record, data):
+            elif data.get("state") == WITHDRAWING \
+                    or (data.get("state") in (OFFERING, OFFERED) and not _current(record, data)):
                 withdraw(project, card_id, data)
         except KankanError as err:
             if err.status == Status.CONFIG_ERROR:
@@ -817,6 +866,18 @@ def converge(project: Project) -> list[str]:
 
 
 # ---------------------------------------------------------------------- recovery and retirement (limit-reassign T§4)
+
+def instance_pending(project: Project, instance: str) -> bool:
+    """The instance's worktree is still part of a reassignment: an accepted handover of one of its cards, or an old
+    checkout marked for retirement. Its worktree is neither removed nor treated as an ordinary dirty worktree."""
+    marker = instancestate.load_state(project.paths, instance).limit_episode
+    if isinstance(marker, dict) and marker.get("retire") is not None:
+        return True
+    from kankan import activation
+    return any((payload(record) or {}).get("state") == ACCEPTED
+               and (payload(record) or {}).get("instance") == instance
+               for record in activation.assigned_to(project, instance, ("active", "assigned")))
+
 
 def recover(launcher: Launcher) -> None:
     """At the launcher's start, before the held task resumes: an accepted operation of a card this instance holds is
@@ -839,6 +900,7 @@ def recover(launcher: Launcher) -> None:
                 short=record.short, instance=launcher.instance, state=ACCEPTED))
     current = episode(launcher)
     if current is not None and current.get("retire") is not None:
+        # the occupation ended the old agent tree; a checkout that cannot be cleaned stops the start, marker kept
         _clean_retired(launcher, current["retire"])
     _set_episode(launcher, None)  # a new process: a new episode when it is limited again
 
@@ -854,10 +916,13 @@ def _clean_retired(launcher: Launcher, marker: dict[str, Any]) -> None:
     if branch and worktrees.current_branch(worktree) == branch:
         launcher.log("limit_reassign_branch_reclaimed", branch=branch, head=gitutil.rev(worktree, "HEAD"))
         worktrees.detach(worktree)
-    if worktrees.detached(worktree):
-        if worktrees.reflog_length(worktree) != marker.get("reflog"):
-            launcher.log("limit_reassign_old_checkout_moved", head=gitutil.rev(worktree, "HEAD"))
-        worktrees.clean_detached(worktree)
+    if worktrees.reflog_length(worktree) != marker.get("reflog"):
+        launcher.log("limit_reassign_old_checkout_moved", head=gitutil.rev(worktree, "HEAD"))
+    worktrees.clean_detached(worktree)  # refuses a checkout that is not detached
+    dirty = worktrees.dirty_files(worktree)
+    if dirty or worktrees.merge_in_progress(worktree):
+        raise KankanError(Status.NEEDS_RECONCILIATION,
+                          f"the old checkout {worktree} is not clean after its retirement: {', '.join(dirty)}")
 
 
 def retire(launcher: Launcher) -> None:
@@ -869,15 +934,26 @@ def retire(launcher: Launcher) -> None:
     marker = (current or {}).get("retire")
     launcher.log("limit_reassign_retiring", card=(marker or {}).get("card"))
     agent = launcher.agent
+    survivors: list[int] = []
     if agent is not None:
-        procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=launcher.kill_grace(),
-                                      keep=launcher.adapter.restart_keep, own=set())
+        survivors = procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid),
+                                                  grace=launcher.kill_grace(), keep=launcher.adapter.restart_keep,
+                                                  own=set())
         agent.poll()
-    try:
-        if marker is not None:
+    failure = f"processes {', '.join(map(str, survivors))} survived" if survivors else None
+    if failure is None and marker is not None:
+        try:
             _clean_retired(launcher, marker)
-    except KankanError as err:
-        launcher.log("limit_reassign_retire_failed", error=err.message)
+        except (KankanError, OSError, subprocess.SubprocessError) as err:
+            if isinstance(err, KankanError) and err.status == Status.CONFIG_ERROR:
+                raise
+            failure = getattr(err, "message", None) or str(err)
+    if failure is not None:
+        # no fresh agent while an old writer may live or the old checkout is not clean: the launcher restarts, its
+        # occupation ends the old tree and its start cleans the marked checkout first (``recover``)
+        launcher.log("limit_reassign_retire_failed", error=failure)
+        launcher.exit_now = True
+        return
     launcher.remove_teamreview()
     _set_episode(launcher, None)
     launcher.resume_label = launcher.resume_window = None

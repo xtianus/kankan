@@ -617,3 +617,156 @@ def test_each_resumed_stall_is_a_new_episode(project, fake, launchers):
     assert limit_reassign.episode(launcher) == {**limit_reassign.episode(launcher), "id": ids[2], "resumes": 0}
     limit_reassign.observe_limit(launcher, Classification("limit", limit_resumes=1))
     assert limit_reassign.episode(launcher)["id"] != ids[2]
+
+
+def test_interrupted_discard_never_cleans_another_branch_at_the_same_tip(project, fake, launchers, monkeypatch):
+    """Review 1 finding 1: the first discard times out; before the retry the worktree is switched to another branch
+    at the same commit with an untracked file. The retry refuses: the file stays and the operation stays pending."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    path = worktree(project, launcher)
+    merge_in_progress(path)
+    stall(launcher)
+    tick(fake, card["id"])
+    real_discard = worktrees.discard_merge
+    calls = []
+
+    def failing_discard(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(["git"], 1)
+        return real_discard(*args, **kwargs)
+    monkeypatch.setattr(worktrees, "discard_merge", failing_discard)
+    run_steps(launcher, 4)
+    assert calls and record_of(project, card["id"]).limit_reassign["state"] == "accepted"
+    git(path, "merge", "--abort")
+    git(path, "checkout", "-q", "-b", "unrelated")
+    (path / "precious.txt").write_text("keep\n")
+    run_steps(launcher, 6)
+    assert len(calls) >= 2 and (path / "precious.txt").read_text() == "keep\n"
+    record = record_of(project, card["id"])
+    assert record.limit_reassign["state"] == "accepted" and record.holder == launcher.instance
+
+
+def _released_and_stalled(project, fake, launchers):
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    path = worktree(project, launcher)
+    (path / "notes.txt").write_text("draft\n")
+    stall(launcher)
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    assert record_of(project, card["id"]).holder is None and launcher.task is None
+    return launcher, card, path
+
+
+def test_retirement_with_surviving_processes_restarts_before_any_new_work(project, fake, launchers, monkeypatch):
+    """Review 1 finding 2: old processes survive the termination: no fresh agent, the marker stays, the worktree is
+    reported pending, and the launcher exits; its next start cleans the old checkout before anything else."""
+    from kankan import dirtyworktree, procutil
+    launcher, card, path = _released_and_stalled(project, fake, launchers)
+    monkeypatch.setattr(procutil, "terminate_agent_tree", lambda *args, **kwargs: [424242])
+    launcher.agent = subprocess.Popen(["true"])
+    launcher.agent.wait()
+    restarted = []
+    monkeypatch.setattr(launcher, "restart_fresh", lambda: restarted.append(1))
+    (path / "late.txt").write_text("written by the old conversation\n")
+    launcher.tmux.show(RESUMED)
+    launcher_steps(launcher, 2)
+    assert launcher.exit_now and restarted == []
+    assert limit_reassign.episode(launcher)["retire"] is not None
+    assert dirtyworktree.dirty(project, launcher.instance) == [dirtyworktree.HANDOVER]
+    limit_reassign.recover(launcher)  # the next start, once the occupation ended the old tree
+    assert worktrees.dirty_files(path) == [] and worktrees.detached(path)
+    assert limit_reassign.episode(launcher) is None and dirtyworktree.dirty(project, launcher.instance) == []
+
+
+def test_retirement_with_an_uncleanable_checkout_keeps_the_marker(project, fake, launchers, monkeypatch):
+    """Review 1 finding 2: the old conversation put its worktree on another branch: the cleanup refuses, no fresh
+    agent starts, and the start stops for reconciliation with the marker kept and the branch's files untouched."""
+    launcher, card, path = _released_and_stalled(project, fake, launchers)
+    restarted = []
+    monkeypatch.setattr(launcher, "restart_fresh", lambda: restarted.append(1))
+    git(path, "checkout", "-q", "-b", "elsewhere")
+    (path / "theirs.txt").write_text("other branch work\n")
+    launcher.tmux.show(RESUMED)
+    launcher_steps(launcher, 2)
+    assert launcher.exit_now and restarted == []
+    with pytest.raises(KankanError) as err:
+        limit_reassign.recover(launcher)
+    assert err.value.status is limit_reassign.Status.NEEDS_RECONCILIATION
+    assert limit_reassign.episode(launcher)["retire"] is not None
+    assert (path / "theirs.txt").read_text() == "other branch work\n"
+
+
+def test_failed_withdrawal_is_retried_and_its_tick_never_acts(project, fake, launchers, monkeypatch):
+    """Review 1 finding 5: the item's deletion fails once when the agent resumes: the operation stays
+    ``withdrawing``, a tick of the stale item reassigns nothing, and the dispatcher's next pass withdraws it."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    stall(launcher)
+    real_delete = project.trello.delete_check_item
+    failures = []
+
+    def flaky_delete(*args, **kwargs):
+        if not failures:
+            failures.append(1)
+            raise KankanError(limit_reassign.Status.NETWORK_ERROR, "board unavailable")
+        return real_delete(*args, **kwargs)
+    monkeypatch.setattr(project.trello, "delete_check_item", flaky_delete)
+    launcher.tmux.show(RESUMED)
+    launcher_steps(launcher, 2)
+    assert failures and launcher.state == "working"
+    assert record_of(project, card["id"]).limit_reassign["state"] == limit_reassign.WITHDRAWING
+    tick(fake, card["id"])
+    limit_reassign.converge(project)
+    assert offer_items(fake, card["id"]) == [] and record_of(project, card["id"]).limit_reassign is None
+    record = record_of(project, card["id"])
+    assert record.holder == launcher.instance and launcher.task is not None
+
+
+def _question_eligibility(project, card):
+    ctx = dispatcher.context(project, project.board.snapshot(limit_reassign.LIVE))
+    live = project.board.card(card["id"], limit_reassign.LIVE)
+    return dispatcher.workflow.eligibility(live, record_of(project, card["id"]), "impl", ctx.snapshot, ctx)
+
+
+def test_answered_question_wakes_on_an_attachment_alone(project, fake, launchers, monkeypatch):
+    """Review 1 finding 3: the coverage kept at the release makes a member's attachment, without a comment, a new
+    input of the waiting question; the replacement's first turn gets it as input and the answered thread as context."""
+    from kankan import qa
+    from tests.test_question_cards import answered_and_waiting, held_question
+    launcher = launchers()
+    card, agent = held_question(project, fake, launcher, monkeypatch)
+    answered_and_waiting(launcher, agent)
+    stall(launcher)
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    marker = record_of(project, card["id"]).qa_reassigned
+    assert marker["waiting"] is True and marker["covered"] is not None
+    assert _question_eligibility(project, card) == "awaiting question input"
+    attachment = fake.add_attachment(card["id"], "https://example.com/log.txt")
+    assert _question_eligibility(project, card) == "eligible"
+    live, comments = project.board.card_thread(card["id"], limit_reassign.LIVE)
+    inputs, _ = qa.first_turn(project, live, comments, marker["covered"])
+    assert inputs.attachments == [attachment["id"]] and inputs.comments == []
+
+
+def test_follow_up_during_the_answered_turn_stays_an_input(project, fake, launchers, monkeypatch):
+    """Review 1 finding 3: a follow-up posted while the old turn ran, before its answer, is not covered by it: the
+    question is eligible at once and the replacement's first turn takes the follow-up as input."""
+    from kankan import qa
+    from tests.test_question_cards import held_question
+    launcher = launchers()
+    card, agent = held_question(project, fake, launcher, monkeypatch)
+    follow_up = fake.user_comment(card["id"], "And the other case?")
+    agent.ok("answer", "--turn", agent.ok("task")["turn"], "It works like this.")
+    stall(launcher)
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    record = record_of(project, card["id"])
+    assert record.holder is None and record.qa_reassigned["waiting"] is False
+    assert _question_eligibility(project, card) == "eligible"
+    live, comments = project.board.card_thread(card["id"], limit_reassign.LIVE)
+    inputs, _ = qa.first_turn(project, live, comments, record.qa_reassigned["covered"])
+    assert follow_up["id"] in inputs.comments
