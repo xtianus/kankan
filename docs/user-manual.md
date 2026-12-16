@@ -340,6 +340,7 @@ Set values as `key=value` in `kankan.tune/config.properties` or `kankan.tune/con
 | Workflow | `workflow.skip-full-test-suite-and-kankan-verify` | yes, no | `no` | `config.properties` | Tick `skip full test suite and kankan verify` on new cards. |
 | Workflow | `workflow.skip-teamreview-in-analysis` | yes, no | `no` | `config.properties` | Tick `skip teamreview in analysis` on new cards. |
 | Workflow | `workflow.skip-teamreview-in-implementation` | yes, no | `no` | `config.properties` | Tick `skip teamreview in implementation` on new cards. |
+| Workflow | `workflow.skip-strong-weak-collaboration-in-implementation` | yes, no | `no` | `config.properties` | Tick `skip strong-weak collaboration in implementation` on new cards. |
 | Workflow | `workflow.automatically-approve-functional-specifications` | yes, no | `no` | `config.properties` | Tick `automatically approve functional specifications` on new cards. |
 | Workflow | `workflow.automatically-approve-technical-specification` | yes, no | `no` | `config.properties` | Tick `automatically approve technical specification` on new cards. |
 | Workflow | `workflow.automatically-approve-implementation-plan-in-analysis` | yes, no | `no` | `config.properties` | Tick `automatically approve implementation plan in analysis` on new cards. |
@@ -367,6 +368,8 @@ Set values as `key=value` in `kankan.tune/config.properties` or `kankan.tune/con
 | Agents | `write_quiet_seconds` | seconds, >= 0 | `20` | `config.local.properties` | Seconds of typing pause in an attached pane before kankan writes to it. |
 | Agents | `tail_lines` | count, >= 5 | `30` | `config.local.properties` | Number of non-blank screen lines read to tell an agent's state. |
 | Agents | `teamreview_timeout_minutes` | minutes, >= 1 | `15` | `config.properties` | Minutes a team review round may take before it is stopped. |
+| Agents | `partner_timeout_minutes` | minutes, >= 1 | `20` | `config.properties` | Minutes a partner's attempt may take before it is stopped and counts as failed. |
+| Agents | `partner_max_parallel` | count, >= 1 | `4` | `config.properties` | Partner attempts an implementer may run at once in one task. |
 | Login | `login_poll_minutes` | minutes, >= 1 | `2` | `config.local.properties` | Minutes between the checks of the harnesses' logins. |
 | Login | `login_attempt_minutes` | minutes, >= 1 | `15` | `config.local.properties` | Minutes a sign-in attempt started from the Login card waits for the user. |
 | Login | `login_probe_seconds` | seconds, >= 1 | `20` | `config.local.properties` | Seconds a probe of a harness that was logged out may take to show it works again. |
