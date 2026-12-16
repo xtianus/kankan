@@ -520,11 +520,8 @@ ACCEPTANCE = {
             "agentcmds:wait_at_the_revised_plan_and_its_refusals",
         ),
         6: ("approval_wait:a_turn_that_did_work_keeps_the_inactivity_rule",),
-        7: ("approval_wait:signals_and_holds_go_before_the_recovery",),
-        8: (
-            "agentcmds:revised_plan_waits_and_a_revision_replaces_the_attachment",
-            "agentcmds:analysis_done_forms_through_cli",
-        ),
+        7: ("approval_wait:signals_holds_moves_and_later_writes_go_before_the_recovery",),
+        8: ("agentcmds:a_question_during_an_approval_then_a_new_hand_over",),
     },
 }
 

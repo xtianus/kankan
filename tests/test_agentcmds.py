@@ -1079,3 +1079,21 @@ def test_wait_routes_a_question_label_on_an_analysis_card(project, fake, agents)
     fake.user_label(card["id"], project.cfg.labels["question"])
     code, envelope = analyst.run("wait")
     assert code == 15 and "question" in envelope["message"]
+
+
+def test_a_question_during_an_approval_then_a_new_hand_over(project, fake, agents):
+    """Approval-wait F§3 scenario 8: a decision needed at an approval step goes through `ask` (the record stays at
+    the approval); in a later turn the revised file is committed and handed over again, replacing the attachment."""
+    plan = "aiplans/s_plan.md"
+    card = planned_card(project, fake, agents, "Ask during the approval", plan)
+    implementer = agents.activate(card, "impl")
+    implementer.ok("done", "--plan", plan)
+    old, = kankan_attachments(fake, card["id"], "s_plan.md")
+    fake.user_comment(card["id"], "Should the plan cover the old API too?")
+    implementer.ok("ask", "Keep the old API until the next release?")
+    assert implementer.signal() == "waiting" and implementer.ok("task")["step"] == "approve_revised_plan"
+    fake.user_comment(card["id"], "Yes, keep it.")
+    implementer.commit(plan, "# Plan keeping the old API\n")
+    assert implementer.ok("done", "--plan", plan)["signal"] == "waiting"
+    new, = kankan_attachments(fake, card["id"], "s_plan.md")
+    assert new["id"] != old["id"] and implementer.ok("wait")["signal"] == "waiting"

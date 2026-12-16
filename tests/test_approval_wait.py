@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from kankan import (approvalwait, auditlog, checklists, gitutil, instancestate, limit_reassign, messages, partners,
-                    worktrees)
+from kankan import (approvalwait, auditlog, checklists, faults, gitutil, instancestate, limit_reassign, messages,
+                    partners, prefix, worktrees)
 from kankan.cards import Record
 from kankan.errors import KankanError, Status
 from kankan.config import save_config
@@ -130,6 +130,8 @@ def test_a_silent_turn_returns_to_its_approval_wait_and_the_next_comments_arrive
             break
     assert launcher.state == "waiting_human" or "what about the cache" in launcher.tmux.pastes[-1]
     [event] = events(project, "approval_wait_recovered")
+    name = fake.state["cards"][card["id"]]["name"]
+    assert name.startswith((prefix.PREFIXES["waitinguser_warm"], prefix.PREFIXES["waitinguser_cold"])), name
     assert event["card"] == card["id"] and event["item"] == ITEMS[step] and event["task"] == launcher.task["id"]
     run_steps(launcher, 3)
     assert any("what about the cache" in text for text in launcher.tmux.pastes[pastes:])
@@ -162,11 +164,15 @@ def test_explicit_wait_needs_no_grace(project, fake, launchers):
     """F§3 scenario 5: the agent's `wait` signal makes it wait at once; no recovery is logged."""
     launcher, card = holding(project, fake, launchers)
     forward(launcher, fake, card)
+    fake.user_comment(card["id"], "A reply while it explains.")
     instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "waiting", {"approval_wait": True})
     run_steps(launcher, 1)
     assert launcher.state == "waiting_human" and launcher.next_comment_poll == 0.0  # the next step polls at once
     run_steps(launcher, 1)
     assert launcher.next_comment_poll > 0
+    launcher.tmux.show("ready")
+    run_steps(launcher, 3)
+    assert "A reply while it explains." in launcher.tmux.pastes[-1]
     assert not events(project, "approval_wait_recovered")
 
 
@@ -217,16 +223,127 @@ def test_a_turn_that_did_work_keeps_the_inactivity_rule(project, fake, launchers
         assert len(errors(fake, card)) == 1
 
 
-def test_signals_and_holds_go_before_the_recovery(project, fake, launchers):
-    """F§3 scenario 7 and T§2.3: a signal written during the grace is taken by the working loop; a `HOLD` during the
-    grace suspends the agent and no recovery happens."""
+@pytest.mark.parametrize("case", ["hold", "move", "signal", "key"])
+def test_signals_holds_moves_and_later_writes_go_before_the_recovery(project, fake, launchers, case):
+    """F§3 scenario 7 and T§2.1–§2.3: a `HOLD` or a move during the grace suspends the agent; a signal is taken by the
+    working loop; a later write to the pane (a `keys:` answer) ends the turn's eligibility. No recovery happens."""
     launcher, card = holding(project, fake, launchers)
     forward(launcher, fake, card)
     launcher.tmux.show("ready")
     run_steps(launcher, 5)
-    fake.user_label(card["id"], project.cfg.labels["hold"])
+    if case == "hold":
+        fake.user_label(card["id"], project.cfg.labels["hold"])
+    elif case == "move":
+        fake.user_move(card["id"], project.cfg.lists["impl"])
+    elif case == "signal":
+        instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "continue")
+    else:
+        launcher.send_user_key("y")
     run_steps(launcher, 25)
-    assert launcher.state == "suspending" and not events(project, "approval_wait_recovered")
+    assert not events(project, "approval_wait_recovered")
+    assert launcher.state == ("suspending" if case in ("hold", "move") else "working")
+
+
+def test_readiness_must_be_continuous(project, fake, launchers):
+    """T§2.2: a working screen during the grace starts it again."""
+    launcher, card = holding(project, fake, launchers)
+    forward(launcher, fake, card)
+    launcher.tmux.show("ready")
+    run_steps(launcher, 10)
+    launcher.tmux.show("working")
+    run_steps(launcher, 2)
+    launcher.tmux.show("ready")
+    run_steps(launcher, 13)
+    assert launcher.state == "working" and not events(project, "approval_wait_recovered")
+    run_steps(launcher, 4)
+    assert launcher.state == "waiting_human"
+
+
+@pytest.mark.parametrize("case,reason", [("item", "item_missing"), ("question", "card"), ("step", "request_changed"),
+                                         ("moved", "card")])
+def test_the_recheck_refuses_a_changed_card_or_record(project, fake, launchers, case, reason):
+    """T§2.3: under the project lock the request, its item and the live card are checked again."""
+    launcher, card = holding(project, fake, launchers)
+    forward(launcher, fake, card)
+    if case == "item":
+        for checklist in fake.state["checklists"].values():
+            if checklist["idCard"] == card["id"]:
+                checklist["checkItems"] = [i for i in checklist["checkItems"] if i["name"] != ITEMS["approve_functional"]]
+    elif case == "question":
+        fake.user_label(card["id"], project.cfg.labels["question"])
+    elif case == "step":
+        value = project.refs.read(card_ref(card["id"]))
+        record = Record.from_blob(value.meta)
+        moved = record.evolve(analysis={**record.analysis, "step": "technical"})
+        project.refs.update(card_ref(card["id"]), project.refs.write_blob(moved.to_dict()), value.oid)
+    else:
+        fake.user_move(card["id"], project.cfg.lists["impl"])
+    launcher.tmux.show("ready")
+    assert approvalwait._check(launcher, launcher.approval_turn) == reason
+
+
+def test_an_unacknowledged_forward_still_recovers_and_the_next_input_follows(project, fake, launchers, monkeypatch):
+    """T§2.4: the `forwarded` comment failing does not block the return to waiting; once it posts, the next
+    comment is forwarded."""
+    from kankan.errors import KankanError as Error
+    original, failing = project.trello.comment_once, [True]
+
+    def comment_once(card_id, text, op_id):
+        if failing[0] and text == messages.FORWARDED:
+            raise Error(Status.NETWORK_ERROR, "down")
+        return original(card_id, text, op_id)
+    monkeypatch.setattr(project.trello, "comment_once", comment_once)
+    launcher, card = holding(project, fake, launchers)
+    forward(launcher, fake, card)
+    assert launcher.load().pending_forward["status"] == "confirmed"
+    launcher.tmux.show("ready")
+    run_steps(launcher, 20)
+    assert launcher.state == "waiting_human" and events(project, "approval_wait_recovered")
+    fake.user_comment(card["id"], "After the outage.")
+    run_steps(launcher, 10)
+    assert not any("After the outage." in text for text in launcher.tmux.pastes)
+    failing[0] = False
+    run_steps(launcher, 15)
+    assert sum("After the outage." in text for text in launcher.tmux.pastes) == 1
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_a_replayed_forward_recovers_unless_a_commit_came_since_its_first_paste(project, fake, launchers, monkeypatch,
+                                                                                committed):
+    """T§2.1: a launcher that crashed just before the paste replays the forward under a new task; its turn recovers
+    when the worktree is still at the commit recorded before the first paste, and gets the inactivity `Error` when a
+    commit came in between."""
+    launcher, card = holding(project, fake, launchers)
+    fake.user_comment(card["id"], "Explain, please.")
+    monkeypatch.setenv("KANKAN_FAULT", "v2_before_forward_paste")
+    with pytest.raises(faults.SimulatedCrash):
+        run_steps(launcher, 12)
+    monkeypatch.delenv("KANKAN_FAULT")
+    if committed:
+        worktree = project.paths.worktree_root / launcher.instance
+        (worktree / "draft.md").write_text("draft\n")
+        gitutil.run(worktree, ["add", "draft.md"])
+        gitutil.run(worktree, ["-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qm", "draft"])
+    previous = launcher.load()
+    release(project, launcher)
+    again = launchers(launcher.instance, state=None)
+    again.fresh_agent = True
+    again.resume_held(previous)
+    again.set_state(again.resume_state)
+    again.tmux.on_paste = lambda text: again.tmux.show("working")
+    for _ in range(12):
+        run_steps(again, 1)
+        if again.state == "working":
+            break
+    assert "Explain, please." in again.tmux.pastes[-1]
+    again.tmux.show("ready")
+    run_steps(again, 70)
+    if committed:
+        assert again.state == "working" and not events(project, "approval_wait_recovered")
+        assert len(errors(fake, card)) == 1
+    else:
+        assert again.state == "waiting_human" and events(project, "approval_wait_recovered")
+        assert not errors(fake, card)
 
 
 def test_a_reverted_classification_after_recovery_works_again_silently(project, fake, launchers):

@@ -11,10 +11,12 @@ As implemented, the recovery lives in its own module, [approvalwait.py](../kanka
 
 ## Affected files
 
+- aiknowledge/workflow.md
 - aiplans/approval-wait_plan.md
 - aispecs/approval-wait_spec_functional.md
 - aispecs/approval-wait_spec_technical.md
 - aispecs/kanban_requirements.md
+- docs/developer-manual.md
 - docs/user-manual.md
 - kankan/VERSION
 - kankan/agentcmds.py
