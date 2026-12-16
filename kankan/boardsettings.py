@@ -464,7 +464,7 @@ def _result(adapter: Adapter, agent_type: AgentType, data: Optional[Mapping[str,
     entry = data.get("results", {}).get(_check_key(adapter, observed["version"], agent_type))
     if not isinstance(entry, dict) or entry.get("status") not in CACHED:
         return None
-    if adapter.model_rejected and entry["status"] != "ok" and entry.get("format") != RESULT_FORMAT:
+    if adapter.model_rejected and entry["status"] == "rejected" and entry.get("format") != RESULT_FORMAT:
         return None
     if _number(entry.get("started")) < _number(observed.get("since")):
         return None

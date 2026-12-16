@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from kankan import alerts, boardconfig, boardsettings, diag, login, messages, teamreview
+from kankan import alerts, boardconfig, boardsettings, diag, doctor, login, messages, teamreview
 from kankan.adapters import load_adapter
 from kankan.model_catalog import parse_type
 from kankan.modelcheck import classify
@@ -21,6 +21,7 @@ CODEX = "codex-gpt61sol-high"
 # all four phases and Team Review Agents select the same Claude combination (the incident's configuration)
 SHARED = {"phases": {phase: [{"type": OPUS, "max": 1}, {"type": CODEX, "max": 1}] for phase in boardconfig.PHASES}}
 FIVE = ["Analysis Agents", "Implementation Agents", "Review Agents", "Integration Agents", "Team Review Agents"]
+HAIKU = "claude-haiku55-low"
 # Claude Code 2.1.348's output on 15 Dec 2026: an advance sign-in warning, the monthly spend limit and, on the same
 # line, the reset of another (5-hour) limit
 INCIDENT = (
@@ -93,10 +94,10 @@ def probes(path, model="claude-opus-5-5"):
     return [line for line in path.read_text().splitlines() if model in line] if path.exists() else []
 
 
-def setup_incident(project, fake, tmp_path, monkeypatch, isolated_home, **claude):
+def setup_incident(project, fake, tmp_path, monkeypatch, isolated_home, partners=None, **claude):
     """The five cards select OPUS; Claude Code is at 2.1.348 and answers the check as ``claude`` says."""
     monkeypatch.setattr(boardsettings, "VERSION_TTL", 0)
-    up(project, agents=SHARED, teamreview=[OPUS])
+    up(project, agents=SHARED, teamreview=[OPUS], partners=partners)
     judge(project, fake)
     calls, auth = tmp_path / "probes.txt", tmp_path / "auth.txt"
     scenario(tmp_path, monkeypatch, version="2.1.348 (Claude Code)", probe_calls=str(calls), auth_calls=str(auth),
@@ -187,8 +188,9 @@ def test_explicit_rejection_after_a_version_change_sets_error_with_each_cards_gu
         project, fake_trello, agent_path, tmp_path, monkeypatch, isolated_home):
     """F§3 test 3: the limit episode ends with the rejection; the phases and Team Review describe their impact."""
     fake = fake_trello
-    cards, _, _ = setup_incident(project, fake, tmp_path, monkeypatch, isolated_home,
+    cards, _, _ = setup_incident(project, fake, tmp_path, monkeypatch, isolated_home, partners=[OPUS],
                                  probe_exit=1, probe_message=INCIDENT)
+    cards.append(card(project, fake, "Partner Agents")["id"])
     boardsettings.run_checks(project)
     judge(project, fake)
     assert "claude" in boardsettings.limit_blocks(project)
@@ -201,6 +203,8 @@ def test_explicit_rejection_after_a_version_change_sets_error_with_each_cards_gu
     [team_comment] = kankan_comments(fake, cards[4], "rejected")
     assert REJECTED_MODEL in phase_comment and "takes no new card of this card's phase" in phase_comment
     assert REJECTED_MODEL in team_comment and "Team review skips the claude teammate" in team_comment
+    [partner_comment] = kankan_comments(fake, cards[5], "rejected")
+    assert "Implementers cannot hand subtasks to the claude partner" in partner_comment
     # an unknown effort is a rejection although the run succeeds
     scenario(tmp_path, monkeypatch, version="2.1.351 (Claude Code)",
              probe_message="Warning: Unknown --effort value 'medium' — ignoring it\nOK")
@@ -217,6 +221,16 @@ def test_confirmed_logout_goes_to_the_login_handling_and_is_checked_again_after_
     judge(project, fake)
     assert login.out(project.paths) == ["claude"]
     assert not any(has_error(project, fake, card_id) for card_id in cards)
+    # the existing login handling takes it over, without an instance
+    coordinator = login.Coordinator(project, None, lambda *a, **k: None)
+    try:
+        coordinator.next_card = 0.0
+        coordinator.step()
+    finally:
+        coordinator.cancel()
+    [login_card] = [c for c in fake.state["cards"].values()
+                    if c["idList"] == project.cfg.lists["kankan"] and c["name"] == "Login" and not c["closed"]]
+    assert "claude is logged out" in login_card["desc"] and "None" not in login_card["desc"]
     assert boardsettings.limit_blocks(project) == {}
     # while the login handling holds the block, the logout is not checked again
     retry_interval_passes()
@@ -274,3 +288,50 @@ def test_an_episode_alert_has_its_own_identity(project):
     first = alerts.key("model_check_limit", None, "Claude Code monthly spend limit", "claude-1")
     assert first == alerts.key("model_check_limit", None, "Claude Code weekly limit", "claude-1")
     assert first != alerts.key("model_check_limit", None, "Claude Code monthly spend limit", "claude-2")
+
+
+def test_a_combination_ticked_only_on_partner_agents_is_checked(project, fake_trello, agent_path, tmp_path,
+                                                                 monkeypatch, isolated_home):
+    _, calls, _ = setup_incident(project, fake_trello, tmp_path, monkeypatch, isolated_home, partners=[HAIKU])
+    assert boardsettings.run_checks(project)[HAIKU] == "ok"
+    assert len(probes(calls, "claude-haiku-5-5")) == 1
+
+
+def test_an_unclassified_timeout_is_kept(project, fake_trello, agent_path, tmp_path, monkeypatch, isolated_home):
+    """T§2: of the results cached before the classification, only a Claude rejection is checked again."""
+    setup_incident(project, fake_trello, tmp_path, monkeypatch, isolated_home)
+    boardsettings.run_checks(project)
+    path = boardsettings.check_cache_path()
+    data = json.loads(path.read_text())
+    for entry in data["results"].values():
+        entry.pop("format", None)
+        entry.update(status="timeout", retry_at=time.time() + 3600)
+    path.write_text(json.dumps(data))
+    opus = parse_type(OPUS, boardsettings.adapters_for(project))
+    assert boardsettings.check_status(project, opus) == "timeout"
+
+
+def test_doctor_reports_the_limit_read_only_and_clears_the_stale_error_when_fixing(
+        project, fake_trello, agent_path, tmp_path, monkeypatch, isolated_home, claude):
+    """T§4: without a dispatcher, `doctor --no-fix` reports the classified outcome and writes nothing; `doctor`
+    reconciles the fresh outcome and drains the feedback."""
+    fake = fake_trello
+    cards, calls, _ = setup_incident(project, fake, tmp_path, monkeypatch, isolated_home,
+                                     probe_exit=1, probe_message=INCIDENT)
+    write_user_adapters(isolated_home, {"claude": {"model_rejected": []}})
+    boardsettings.run_checks(project)
+    judge(project, fake)
+    assert all(has_error(project, fake, card_id) for card_id in cards)
+    write_user_adapters(isolated_home, {"claude": {"model_rejected": claude.model_rejected}})
+    probed = len(probes(calls))
+    checks = doctor._setting_cards(project, fix=False)
+    assert any(c.name == f"model:{OPUS}" and "needed" in c.detail for c in checks)
+    assert len(probes(calls)) == probed and all(has_error(project, fake, card_id) for card_id in cards)
+    checks = doctor._setting_cards(project, fix=True)
+    assert len(probes(calls)) == probed + 1
+    assert not any(has_error(project, fake, card_id) for card_id in cards)
+    assert len(alert_comments(project, fake)) == 1
+    checks = doctor._setting_cards(project, fix=False)
+    [line] = [c for c in checks if c.name == f"model:{OPUS}"]
+    assert "usage limit" in line.detail and line.action == messages.DOCTOR_MODEL_RETRY
+    assert len(probes(calls)) == probed + 1
