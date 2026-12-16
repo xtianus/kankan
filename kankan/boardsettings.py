@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional
 from kankan.boardreader import LIVE, max_age
 from kankan.config import atomic_write_json, file_lock, project_lock, read_json
 from kankan.errors import KankanError, Status
-from kankan.modelcheck import PolledCommand, check_sandbox
+from kankan.modelcheck import CheckSandbox, PolledCommand, check_sandbox, classify, confirm_logged_out, tail
 from kankan.refstore import INTEGRATION_PREFIX
 from kankan.trello import SettingsRead, marker
 from kankan import boardconfig, messages, notify
@@ -36,7 +36,12 @@ if TYPE_CHECKING:
     from kankan.project import Project
 
 Origin = Literal["card", "seed", "card invalid: seed"]
-CheckStatus = Literal["ok", "rejected", "timeout", "needed"]
+# claude-model-checks T§2: ``limit`` (a usage limit), ``logged_out`` (confirmed by the login check) and ``failed`` (an
+# unrecognized failure) come from a harness whose checks are classified (``model_rejected``); all but ``ok`` and
+# ``rejected`` are retried
+CheckStatus = Literal["ok", "rejected", "timeout", "needed", "limit", "logged_out", "failed"]
+CACHED = ("ok", "rejected", "timeout", "limit", "logged_out", "failed")
+RESULT_FORMAT = 2  # a classified check result; a classified harness's `rejected` without it is checked again
 KEEP_COMMENTS = 10  # kankan's latest comments kept on a setting card (agents T§3.2)
 VERSION_TTL = 60.0  # seconds a harness version observed by the checks is trusted before it is observed again
 
@@ -449,14 +454,25 @@ def _observed(adapter: Adapter, data: Optional[Mapping[str, Any]] = None) -> Opt
 
 
 def _result(adapter: Adapter, agent_type: AgentType, data: Optional[Mapping[str, Any]] = None) -> Optional[dict[str, Any]]:
+    """The cached result for the harness's current version, None when a check is needed: none was made, it was made
+    before the harness last changed to this version (a return to an earlier version checks again), or it is an
+    unclassified rejection of a harness whose checks are now classified (claude-model-checks T§2)."""
     data = data if data is not None else _read_checks()
     observed = _observed(adapter, data)
     if not observed or not observed["version"]:
         return None
     entry = data.get("results", {}).get(_check_key(adapter, observed["version"], agent_type))
-    if not isinstance(entry, dict) or entry.get("status") not in ("ok", "rejected", "timeout"):
+    if not isinstance(entry, dict) or entry.get("status") not in CACHED:
+        return None
+    if adapter.model_rejected and entry["status"] != "ok" and entry.get("format") != RESULT_FORMAT:
+        return None
+    if _number(entry.get("started")) < _number(observed.get("since")):
         return None
     return entry
+
+
+def _number(value: Any) -> float:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
 
 
 def check_status(project: Project, agent_type: AgentType) -> CheckStatus:
@@ -488,22 +504,46 @@ def _observe_version(adapter: Adapter) -> str:
 
     def put(data: dict[str, Any]) -> None:
         old = data["versions"].get(_version_key(adapter))
-        if isinstance(old, dict) and float(old.get("observed", 0)) > started:
+        old = old if isinstance(old, dict) else {}
+        if _number(old.get("observed")) > started:
             return  # a newer observation finished first
-        data["versions"][_version_key(adapter)] = {"version": version, "observed": started}
+        # ``since``: when the harness changed to its last known version; a result started earlier is not for it
+        known, since = old.get("known", old.get("version") or ""), _number(old.get("since"))
+        if version and version != known:
+            known, since = version, started
+        data["versions"][_version_key(adapter)] = {"version": version, "observed": started, "known": known,
+                                                   "since": since}
     _change_checks(put)
     return version
 
 
-def _due(entry: Optional[Mapping[str, Any]], force: bool) -> bool:
+def _due(entry: Optional[Mapping[str, Any]], force: bool, login_entry: Optional[Mapping[str, Any]] = None) -> bool:
+    """Whether a check is due: none for this version, ``force``, a retryable result whose ``retry_at`` has come, or a
+    confirmed logout once the harness logged in again after that check (``login_entry``: the project's login record
+    of the harness; while login handling holds the block, the logout is not checked again)."""
     if entry is None or force:
         return True
-    return entry.get("status") == "timeout" and float(entry.get("retry_at") or 0) <= time.time()
+    status = entry.get("status")
+    if status in ("timeout", "limit", "failed"):
+        return _number(entry.get("retry_at")) <= time.time()
+    if status == "logged_out":
+        from kankan import login
+        login_entry = login_entry or {}
+        recovered = login._parse(login_entry.get("recovered_at"))
+        return not login_entry.get("since") and recovered is not None and recovered > _number(entry.get("started"))
+    return False
 
 
-def _run_check(adapter: Adapter, agent_type: AgentType, version: str) -> Optional[dict[str, Any]]:
+def _login_entry(project: Project, harness: str) -> dict[str, Any]:
+    from kankan import login
+    entry = (login.load(project.paths).get("harnesses") or {}).get(harness)
+    return entry if isinstance(entry, dict) else {}
+
+
+def _run_check(adapter: Adapter, agent_type: AgentType, version: str, *, force: bool = False,
+               login_entry: Optional[Mapping[str, Any]] = None) -> Optional[dict[str, Any]]:
     """One check in an empty temporary directory with a private home (agents T§3.6); None when another process runs
-    the same check."""
+    the same check or, once its lock is held, the check is no longer due (another process has just made it)."""
     import fcntl
     key = _check_key(adapter, version, agent_type)
     lock_path = checks_dir() / "model-check-locks" / f"{key}.lock"
@@ -514,38 +554,70 @@ def _run_check(adapter: Adapter, agent_type: AgentType, version: str) -> Optiona
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return None
+        current = _result(adapter, agent_type)
+        if current is not None and current.get("version") == version and not _due(current, force, login_entry):
+            return None
+        started = time.time()
         sandbox = check_sandbox(adapter.model_check_home)
         try:
-            work = sandbox.work.name
-            command = PolledCommand(expand(adapter.model_check, model=agent_type.model, effort=agent_type.effort),
-                                    adapter.model_check_timeout_seconds, cwd=work, env=sandbox.env, output_dir=work)
-            if command.process is None:
-                status, message = "timeout", "cannot run the model check"
-            else:
-                while True:
-                    finished, code = command.poll_exit()
-                    if finished:
-                        break
-                    time.sleep(0.05)
-                status = "timeout" if command.timed_out else "ok" if code == 0 else "rejected"
-                message = sandbox.message(command.output) if status == "rejected" else ""
-            command.output.close()
+            entry = _probe(adapter, agent_type, sandbox)
         finally:
             sandbox.cleanup()
         now = time.time()
-        entry: dict[str, Any] = {
+        entry.update({
             "harness": adapter.type, "version": version, "template": _template_hash(adapter),
-            "model": agent_type.model, "effort": agent_type.effort, "status": status, "message": message,
-            "at": datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
-        if status == "timeout":
-            entry["retry_at"] = now + adapter.model_check_retry_seconds
+            "model": agent_type.model, "effort": agent_type.effort, "started": started,
+            "at": datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+        if adapter.model_rejected:
+            entry["format"] = RESULT_FORMAT
+        if entry["status"] in ("timeout", "limit", "failed"):
+            reset = entry.get("reset")
+            entry["retry_at"] = reset if isinstance(reset, float) and reset > now \
+                else now + adapter.model_check_retry_seconds
 
         def put(data: dict[str, Any]) -> None:
+            old = data["results"].get(key)
+            if isinstance(old, dict) and _number(old.get("started")) > started:
+                return  # a check started later has already finished: it is the current evidence
             data["results"][key] = entry
         _change_checks(put)
         return entry
     finally:
         os.close(fd)
+
+
+def _probe(adapter: Adapter, agent_type: AgentType, sandbox: CheckSandbox) -> dict[str, Any]:
+    """Run the probe in ``sandbox`` and read its outcome (claude-model-checks T§1): ``status`` and, by status, the
+    redacted ``message`` of a rejection or the ``cause`` and optional ``reset`` (epoch seconds) of a usage limit. A
+    harness without ``model_rejected`` keeps the earlier reading: any failed exit is a rejection."""
+    work = sandbox.work.name
+    command = PolledCommand(expand(adapter.model_check, model=agent_type.model, effort=agent_type.effort),
+                            adapter.model_check_timeout_seconds, cwd=work, env=sandbox.env, output_dir=work)
+    try:
+        if command.process is None:
+            return {"status": "timeout", "message": "cannot run the model check"}
+        while True:
+            finished, code = command.poll_exit()
+            if finished:
+                break
+            time.sleep(0.05)
+        if command.timed_out:
+            return {"status": "timeout", "message": ""}
+        if not adapter.model_rejected:
+            return {"status": "ok", "message": ""} if code == 0 else \
+                {"status": "rejected", "message": sandbox.message(command.output)}
+        probe = classify(adapter, tail(command.output), agent_type.model, agent_type.effort,
+                         datetime.now(timezone.utc))
+    finally:
+        command.output.close()
+    if probe.auth and confirm_logged_out(adapter.login_check, adapter.login_check_out, cwd=work, env=sandbox.env):
+        return {"status": "logged_out", "message": ""}
+    if probe.cause is not None:
+        return {"status": "limit", "message": "", "cause": probe.cause,
+                "reset": probe.reset.timestamp() if probe.reset is not None else None}
+    if probe.rejection is not None:
+        return {"status": "rejected", "message": sandbox.redact(probe.rejection)}
+    return {"status": "ok" if code == 0 else "failed", "message": ""}
 
 
 def effective_types(project: Project) -> list[AgentType]:
@@ -566,11 +638,12 @@ def run_checks(project: Project, *, force: bool = False) -> dict[str, CheckStatu
     adapters = adapters_for(project)
     types = effective_types(project)
     versions = {harness: _observe_version(adapters[harness]) for harness in {t.harness for t in types} if harness in adapters}
+    logins = {harness: _login_entry(project, harness) for harness in versions}
     for agent_type in types:
         adapter, version = adapters.get(agent_type.harness), versions.get(agent_type.harness)
-        if adapter is None or not version or not _due(_result(adapter, agent_type), force):
+        if adapter is None or not version or not _due(_result(adapter, agent_type), force, logins.get(agent_type.harness)):
             continue
-        entry = _run_check(adapter, agent_type, version)
+        entry = _run_check(adapter, agent_type, version, force=force, login_entry=logins.get(agent_type.harness))
         project.log("model_check", type=agent_type.name, version=version,
                     status=entry["status"] if entry else "busy")
     return {agent_type.name: check_status(project, agent_type) for agent_type in types}
@@ -601,20 +674,22 @@ def run_needed_checks(project: Project) -> threading.Thread:
 
 
 def record_checks(project: Project) -> None:
-    """Bring the rejected checks of the types in force onto their setting cards (agents T§3.6): a rejected type sets
-    `Error` with the harness's message, from whichever process ran its check; any other status clears it."""
+    """Bring the model checks of the types in force to the board (agents T§3.6, claude-model-checks T§3): a rejected
+    type sets `Error` on its setting cards with the harness's message, from whichever process ran its check, and any
+    other result clears the rejection kankan recorded; a usage limit opens or keeps the harness's limit episode, whose
+    alert is posted once; a confirmed logout is handed to the login handling. Posting and the login record are
+    written after the project lock is released."""
     adapters = adapters_for(project)
-    data = _read_checks()
+    logins: dict[str, dict[str, Any]] = {}
     with project_lock(project.paths):
+        data = _read_checks()  # read under the lock: an episode is never converged from an older snapshot
         state = load(project)
+        all_specs = specs(project, state, adapters)
+        results: dict[str, dict[str, Optional[dict[str, Any]]]] = {}  # harness -> type name -> result
         changed = False
-        for key, spec in specs(project, state, adapters).items():
+        for key, spec in all_specs.items():
             card_id = state.settings.get(key, {}).get("card_id")
-            if not card_id:
-                continue
-            record = state.cards.setdefault(card_id, {})
-            probes = dict(record.get("probes", {}))
-            before = dict(probes)
+            entries: dict[str, tuple[str, Optional[dict[str, Any]]]] = {}
             for harness, name in boardconfig.in_force(state, spec).items():
                 adapter = adapters.get(harness)
                 agent_type = None
@@ -623,36 +698,147 @@ def record_checks(project: Project) -> None:
                         agent_type = parse_type(name, adapters)
                     except KankanError:
                         agent_type = None
-                entry = _result(adapter, agent_type, data) if adapter is not None and agent_type is not None else None
-                if entry is not None and entry["status"] == "rejected":
-                    probes[harness] = {"type": name, "version": entry.get("version", ""),
-                                       "message": str(entry.get("message", ""))}
-                else:
-                    probes.pop(harness, None)
-            if probes == before:
-                continue
-            changed = True
-            record["probes"] = probes
-            record["invalid"] = bool(record.get("structural") or probes)
-            revision = state.settings.get(key, {}).get("revision", 0)
-            for harness, probe in probes.items():
-                if before.get(harness) != probe:
-                    ident = boardconfig.fingerprint([card_id, harness, probe, "rejected"])
-                    text = messages.SETTINGS_REJECTED.format(harness=harness, type=probe["type"], message=probe["message"])
-                    state.pending.append(dataclasses.asdict(boardconfig.SettingsAction(ident, "comment", card_id, revision, text)))
-            kind = None
-            if record["invalid"] and not record.get("observed_error"):
-                record["owned_error"] = True
-                kind = "add_error"
-            elif not record["invalid"] and record.get("owned_error"):
-                kind = "remove_error"
-            if kind:
-                state.pending = [a for a in state.pending
-                                 if a["card_id"] != card_id or a["kind"] not in ("add_error", "remove_error")]
-                ident = boardconfig.fingerprint([card_id, revision, kind, probes])
-                state.pending.append(dataclasses.asdict(boardconfig.SettingsAction(ident, kind, card_id, revision)))
+                if adapter is None or agent_type is None or name is None:
+                    continue
+                entry = _result(adapter, agent_type, data)
+                results.setdefault(harness, {})[name] = entry
+                entries[harness] = (name, entry)
+            if card_id:
+                changed |= _record_probes(state, key, card_id, entries)
+        changed |= _converge_episodes(state, results, adapters)
+        due_alerts = []
+        for episode in state.limit_episodes.values():
+            if episode.get("alert") is None:
+                episode["alert"] = "claimed"  # one alert per episode, claimed before it is posted
+                due_alerts.append(dict(episode))
+                changed = True
+        for harness, by_type in results.items():
+            logins[harness] = {name: entry for name, entry in by_type.items()
+                               if entry is not None and entry["status"] == "logged_out"}
         if changed:
             _save(project, state)
+    for harness, found in logins.items():
+        if found:
+            _mark_logged_out(project, harness, found)
+    for episode in due_alerts:
+        from kankan import alerts
+        harness = str(episode["id"]).rsplit("-", 1)[0]
+        alerts.post(project, "model_check_limit", messages.MODEL_CHECK_LIMIT_ALERT.format(
+            reason=limit_text(episode), harness=messages.HARNESS_CLI.get(harness, harness)), episode=episode["id"])
+
+
+def _record_probes(state: SettingsState, key: str, card_id: str,
+                   entries: Mapping[str, tuple[str, Optional[dict[str, Any]]]]) -> bool:
+    """The rejections of one setting card (``key``): its ``probes``, a comment for each new one, the pending comment
+    of each one that no longer holds cancelled, and `Error` added or removed with the card's validity."""
+    record = state.cards.setdefault(card_id, {})
+    probes = dict(record.get("probes", {}))
+    before = dict(probes)
+    for harness in list(probes):
+        if harness not in entries:
+            probes.pop(harness)
+    for harness, (name, entry) in entries.items():
+        if entry is not None and entry["status"] == "rejected":
+            probes[harness] = {"type": name, "version": entry.get("version", ""), "message": str(entry.get("message", ""))}
+        else:
+            probes.pop(harness, None)
+    if probes == before:
+        return False
+    record["probes"] = probes
+    record["invalid"] = bool(record.get("structural") or probes)
+    revision = state.settings.get(key, {}).get("revision", 0)
+    obsolete = {boardconfig.fingerprint([card_id, harness, probe, "rejected"])
+                for harness, probe in before.items() if probes.get(harness) != probe}
+    state.pending = [a for a in state.pending if not (a["kind"] == "comment" and a["id"] in obsolete)]
+    template = messages.SETTINGS_REJECTED_BY_KEY.get(key, messages.SETTINGS_REJECTED)
+    for harness, probe in probes.items():
+        if before.get(harness) != probe:
+            ident = boardconfig.fingerprint([card_id, harness, probe, "rejected"])
+            text = template.format(harness=harness, type=probe["type"], message=probe["message"])
+            state.pending.append(dataclasses.asdict(boardconfig.SettingsAction(ident, "comment", card_id, revision, text)))
+    kind = None
+    if record["invalid"] and not record.get("observed_error"):
+        record["owned_error"] = True
+        kind = "add_error"
+    elif not record["invalid"] and record.get("owned_error"):
+        kind = "remove_error"
+    if kind:
+        state.pending = [a for a in state.pending
+                         if a["card_id"] != card_id or a["kind"] not in ("add_error", "remove_error")]
+        ident = boardconfig.fingerprint([card_id, revision, kind, probes])
+        state.pending.append(dataclasses.asdict(boardconfig.SettingsAction(ident, kind, card_id, revision)))
+    return True
+
+
+def _converge_episodes(state: SettingsState, results: Mapping[str, Mapping[str, Optional[dict[str, Any]]]],
+                       adapters: Mapping[str, Adapter]) -> bool:
+    """claude-model-checks T§3: one active usage-limit episode per harness. A limit result of a type in force opens
+    it or joins it; a contributing type leaves it once it passed, has another definitive outcome (a rejection, a
+    confirmed logout) or is no longer in force, and the episode ends when none is left. A retry that fails without a
+    new limit keeps the episode and its cause."""
+    changed = False
+    for harness in sorted(set(results) | set(state.limit_episodes)):
+        by_type = results.get(harness, {})
+        limited = {name: entry for name, entry in by_type.items() if entry is not None and entry["status"] == "limit"}
+        episode = state.limit_episodes.get(harness)
+        if episode is None:
+            if not limited:
+                continue
+            state.limit_counter += 1
+            episode = {"id": f"{harness}-{state.limit_counter}", "opened": time.time(), "contributors": [],
+                       "cause": None, "reset": None, "alert": None}
+            state.limit_episodes[harness] = episode
+            changed = True
+        contributors = set(episode["contributors"]) | set(limited)
+        for name in list(contributors):
+            entry = by_type.get(name)
+            if name not in by_type or (entry is not None and entry["status"] in ("ok", "rejected", "logged_out")):
+                contributors.discard(name)
+        if not contributors:
+            del state.limit_episodes[harness]
+            changed = True
+            continue
+        update: dict[str, Any] = {"contributors": sorted(contributors)}
+        if limited:
+            newest = max(limited.values(), key=lambda entry: _number(entry.get("started")))
+            update.update(cause=newest.get("cause"), reset=newest.get("reset"))
+        if any(episode.get(name) != value for name, value in update.items()):
+            episode.update(update)
+            changed = True
+    return changed
+
+
+def _mark_logged_out(project: Project, harness: str, found: Mapping[str, dict[str, Any]]) -> None:
+    """A confirmed logout found by a model check after the harness's last recovery starts the login handling (agents
+    T§8) without an instance; an older one was already handled."""
+    from kankan import login
+    entry = _login_entry(project, harness)
+    if entry.get("since"):
+        return
+    recovered = login._parse(entry.get("recovered_at")) or 0.0
+    if any(_number(result.get("started")) > recovered for result in found.values()):
+        adapter = adapters_for(project).get(harness)
+        login.mark_out(project, harness, None, excerpt=messages.MODEL_CHECK_LOGGED_OUT,
+                       login_files=adapter.login_files if adapter is not None else None)
+
+
+def limit_blocks(project: Project) -> dict[str, dict[str, Any]]:
+    """The harnesses whose new work the model checks' usage-limit episode pauses (claude-model-checks T§2), with the
+    episode (``id``, ``cause``, ``reset``)."""
+    return {harness: dict(episode) for harness, episode in load(project).limit_episodes.items()}
+
+
+def limit_text(episode: Mapping[str, Any], harness: Optional[str] = None) -> str:
+    """The reason of a usage-limit episode: the harness's command-line name, the cause and, when stated for that
+    cause and still ahead, its reset."""
+    harness = harness or str(episode.get("id", "")).rsplit("-", 1)[0]
+    name = messages.HARNESS_CLI.get(harness, harness)
+    cause = episode.get("cause") or "usage limit"
+    reset = episode.get("reset")
+    if isinstance(reset, (int, float)) and not isinstance(reset, bool) and reset > time.time():
+        when = datetime.fromtimestamp(reset, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        return messages.MODEL_CHECK_LIMIT_RESET.format(name=name, cause=cause, reset=when)
+    return messages.MODEL_CHECK_LIMIT.format(name=name, cause=cause)
 
 
 # ---------------------------------------------------------------------- removed harnesses (agents T§3.5)

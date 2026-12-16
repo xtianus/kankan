@@ -596,6 +596,9 @@ def _setting_cards(project: Project, fix: bool) -> List[Check]:
         checks += [Check("setting-cards", FIXED, report) for report in reports] or \
             [Check("setting-cards", OK, messages.DOCTOR_SETTING_CARDS_OK)]
         statuses = boardsettings.run_checks(project)
+        # claude-model-checks T§4: the fresh outcomes reach the setting cards and the episode even without a dispatcher
+        boardsettings.record_checks(project)
+        boardsettings.drain_actions(project)
         checks += _check_lines(statuses)
     else:
         checks += [Check("setting-cards", MANUAL, messages.DOCTOR_SETTING_CARD_MISSING.format(title=title),
@@ -627,9 +630,11 @@ def _check_lines(statuses: Mapping[str, str]) -> List[Check]:
     for name, status in sorted(statuses.items()):
         if status == "ok":
             checks.append(Check(f"model:{name}", OK, messages.DOCTOR_MODEL_OK))
-        else:
-            checks.append(Check(f"model:{name}", WARN, messages.DOCTOR_MODEL_STATUS.format(status=status),
-                                messages.DOCTOR_RUN_FIX if status == "needed" else messages.DOCTOR_MODEL_STEP))
+            continue
+        step = {"needed": messages.DOCTOR_RUN_FIX, "rejected": messages.DOCTOR_MODEL_STEP,
+                "logged_out": messages.DOCTOR_MODEL_LOGIN}.get(status, messages.DOCTOR_MODEL_RETRY)
+        checks.append(Check(f"model:{name}", WARN, messages.DOCTOR_MODEL_STATUS.format(
+            status=messages.DOCTOR_MODEL_STATUSES.get(status, status)), step))
     return checks
 
 

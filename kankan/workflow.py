@@ -211,6 +211,8 @@ class Context:
     instances: list[InstanceView] = field(default_factory=list)
     logged_out: set[str] = field(default_factory=set)
     check: Callable[[AgentType], str] = lambda agent_type: "ok"
+    # claude-model-checks T§2: per harness, the usage limit that paused its new work, as the reason it gives
+    check_limits: dict[str, str] = field(default_factory=dict)
     label_type: Callable[[str], Optional[AgentType]] = lambda name: None  # an agent type label's type
     own_worktree: Optional[Path] = None  # an activation recheck: the activating instance's worktree (rule 8)
     _deps: dict[str, deps.DepStatus] = field(default_factory=dict)

@@ -100,8 +100,19 @@ def main() -> int:
     if '--version' in sys.argv:
         print(scenario.get('version', 'fake-v1'))
         return 0
+    if 'auth' in sys.argv and 'status' in sys.argv:
+        # `claude auth status`: "loggedIn" and the exit code follow ``logged_in`` (default true); ``auth_calls`` counts
+        logged_in = bool(scenario.get('logged_in', True))
+        if scenario.get('auth_calls'):
+            with open(scenario['auth_calls'], 'a') as handle:
+                handle.write('auth\n')
+        print(json.dumps({"loggedIn": logged_in, "authMethod": "claude.ai"}))
+        return 0 if logged_in else 1
     if '-p' in sys.argv or 'exec' in sys.argv:
         time.sleep(float(scenario.get('probe_sleep', 0)))
+        if scenario.get('probe_calls'):
+            with open(scenario['probe_calls'], 'a') as handle:
+                handle.write(' '.join(sys.argv[1:]) + '\n')
         print(scenario.get('probe_message', 'OK'))
         return int(scenario.get('probe_exit', 0))
     if 'debug' in sys.argv and 'models' in sys.argv:

@@ -111,6 +111,17 @@
       "--exclude-dynamic-system-prompt-sections",
       "Reply OK"
     ],
+    "model_rejected": [
+      "issue with the selected model",
+      "unknown --effort value"
+    ],
+    "limit_causes": [
+      ["monthly spend limit", "monthly spend limit"],
+      ["spend cap", "spend cap"],
+      ["out of credits", "out of credits"],
+      ["weekly limit", "weekly limit"],
+      ["(session|[0-9]+-hour) limit", "session limit"]
+    ],
     "logged_out": [
       "please run /login",
       "login expired",
@@ -123,6 +134,9 @@
       "your login expires in (?P<left>[^·\\n]+?)\\s*·\\s*run /login to renew"
     ],
     "login_check_confirms": true,
+    "login_check_out": [
+      "\"loggedIn\"\\s*:\\s*false"
+    ],
     "login_command": [
       "claude",
       "auth",

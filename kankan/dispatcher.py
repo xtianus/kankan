@@ -122,7 +122,7 @@ def _counted(ctx: Context, phase: str, harness: str) -> list[InstanceView]:
 def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
     """The type that takes ``card`` in ``phase`` (agents T§6.3), or the reason none does: rule 1 (allowed), rule 2
     (can take: no `working` instance of its harness in the phase, none `limited`, none of the type not starting,
-    harness logged in, check `ok`), rule 3 (room: an idle unblocked instance of the type, or fewer instances of its harness in the phase than its
+    harness logged in and not paused by a model check's usage limit, check `ok`), rule 3 (room: an idle unblocked instance of the type, or fewer instances of its harness in the phase than its
     maximum), rule 4 (preference: in review another harness than the implementer label's, then fewest instances in the
     phase, then the order of `up`)."""
     allowed = _allowed(card, phase, ctx)
@@ -130,10 +130,13 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
         return allowed
     takers = []
     logged_out = unverified = False
+    limited: Optional[str] = None  # claude-model-checks T§2: the usage limit that paused a harness's new work
     paused: Optional[AgentType] = None
     for agent_type in allowed:
         if agent_type.harness in ctx.logged_out:
             logged_out = True
+        elif agent_type.harness in ctx.check_limits:
+            limited = limited or ctx.check_limits[agent_type.harness]
         elif ctx.check(agent_type) != "ok":
             unverified = True
         elif any(view.not_starting and view.type == agent_type.name
@@ -147,6 +150,8 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
     if not takers:
         if logged_out:
             return LOGGED_OUT
+        if limited is not None:
+            return limited
         if unverified:
             return NOT_VERIFIED
         if paused is not None:
@@ -302,6 +307,8 @@ def context(project: Project, snapshot: Snapshot, raw: Optional[Mapping[str, Uni
         phase_types={phase: boardsettings.phase_types(project, phase) for phase in instances.PHASES},
         maxima=maxima(cfg.agents), instances=instance_views(project, records, restarted=restarted),
         logged_out=set(login.out(project.paths)), check=lambda agent_type: boardsettings.check_status(project, agent_type),
+        check_limits={harness: boardsettings.limit_text(episode, harness)
+                      for harness, episode in boardsettings.limit_blocks(project).items()},
         label_type=label_type)
 
 

@@ -90,6 +90,11 @@ class Adapter:
     model_check_home: _ModelCheckHome = field(default_factory=_ModelCheckHome)
     model_check_timeout_seconds: float = 90
     model_check_retry_seconds: float = 600
+    # claude-model-checks T§1: a model check's output line that rejects the selection (it must also name the model or
+    # the effort); empty keeps the harness's earlier reading of a check, where any failed exit is a rejection
+    model_rejected: List[str] = field(default_factory=list)
+    # claude-model-checks T§1: the labels of the ``limit`` causes, ``[pattern, label]`` in order of preference
+    limit_causes: List[List[str]] = field(default_factory=list)
     restart_keep: List[str] = field(default_factory=list)
     # how the prompt cache's expiry is known (agents T§5.7): exact with a reporter, or estimated from the last turn's end
     prompt_cache: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_PROMPT_CACHE))
@@ -98,6 +103,8 @@ class Adapter:
     logged_out_layout: List[str] = field(default_factory=list)  # all must match too, unless the login check confirms
     login_expiring: List[str] = field(default_factory=list)
     login_check_confirms: bool = True
+    # claude-model-checks T§1: the output of a failed ``login_check`` that confirms the logout; empty: any failure does
+    login_check_out: List[str] = field(default_factory=list)
     login_command: List[str] = field(default_factory=list)
     login_url: str = ""
     login_user_code: str = ""
@@ -356,13 +363,20 @@ def _check_partner(adapter: Adapter) -> None:
         raise ValueError("session_env must be an environment variable name")
 
 
+def probe_text(output: str) -> str:
+    """A one-shot run's output as its diagnostics are matched: cleaned, each line's error label (``Error:``,
+    ``API Error:``, ``ERROR:``) removed so that the line-anchored patterns apply (strong-weak T§6.3,
+    claude-model-checks T§1)."""
+    return _ERROR_LABEL.sub("", clean(output))
+
+
 def partner_failure(adapter: Adapter, output: str) -> Optional[str]:
     """strong-weak T§6.3 step 7: ``usage_limit`` or ``logged_out`` when the end of a partner's output (a non-interactive
     run that exited non-zero) shows the harness's usage limit (the line-anchored ``limit`` patterns) or a logout (the
     ``logged_out`` patterns, without the screen layout of an interactive login dialog); otherwise None."""
     # a non-interactive run prints its errors after a label (``Error:``, ``API Error:``, ``ERROR:``) that the screen's
     # line prefix does not accept as a word: the label is dropped, the line anchoring kept
-    text = _ERROR_LABEL.sub("", clean(output))
+    text = probe_text(output)
     if _limit_match(adapter, text) is not None:
         return "usage_limit"
     if _first(adapter.logged_out, text) is not None:
@@ -426,9 +440,11 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         _check_known(adapter)
         _check_background(adapter)
         adapter.limit_lines = _anchored_limits(adapter)
+        _check_model_check_patterns(adapter)
         for group in (adapter.ready, adapter.working, adapter.limit, adapter.limit_reset, adapter.trust, adapter.restart_keep,
                       adapter.logged_out, adapter.logged_out_layout, adapter.login_expiring, adapter.harness_prompt,
-                      adapter.prompt_line):
+                      adapter.prompt_line, adapter.model_rejected, adapter.login_check_out,
+                      [cause[0] for cause in adapter.limit_causes]):
             for pattern in group:
                 _compile(pattern)
         for pattern in (adapter.login_url, adapter.login_user_code, adapter.login_code_prompt, adapter.harness_operation):
@@ -555,6 +571,20 @@ def _status_config(raw: object) -> StatusConfig | None:
             raise ValueError(f"status.{name} is outside its allowed range")
         durations[name] = seconds
     return StatusConfig("osc", osc, values, key=key, require=require, confirm=sequences, **durations)
+
+
+def _check_model_check_patterns(adapter: Adapter) -> None:
+    """claude-model-checks T§1: ``model_rejected`` and ``login_check_out`` are lists of non-empty strings,
+    ``limit_causes`` a list of ``[pattern, label]`` pairs."""
+    for key in ("model_rejected", "login_check_out"):
+        value = getattr(adapter, key)
+        if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+            raise ValueError(f"{key} must be a list of non-empty strings")
+    causes = adapter.limit_causes
+    if not isinstance(causes, list) or not all(
+            isinstance(cause, list) and len(cause) == 2 and all(isinstance(item, str) and item for item in cause)
+            for cause in causes):
+        raise ValueError("limit_causes must be a list of [pattern, label] pairs")
 
 
 def _check_login(adapter: Adapter) -> None:

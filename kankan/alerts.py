@@ -94,16 +94,19 @@ def _parse(value: Any) -> Optional[datetime]:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def key(kind: str, instance: Optional[str], text: str) -> str:
-    """The same alert: same kind, instance and problem text (never the counter, host, version or mention)."""
+def key(kind: str, instance: Optional[str], text: str, episode: str = "") -> str:
+    """The same alert: same kind, instance and problem text (never the counter, host, version or mention); with an
+    ``episode`` (claude-model-checks T§3), that episode's alert, whatever its text, and never another episode's."""
+    if episode:
+        return hashlib.sha1(f"{kind}\0episode\0{episode}".encode()).hexdigest()[:16]
     return hashlib.sha1(f"{kind}\0{instance or ''}\0{text}".encode()).hexdigest()[:16]
 
 
-def post(project: Project, kind: str, text: str, *, instance: Optional[str] = None) -> bool:
+def post(project: Project, kind: str, text: str, *, instance: Optional[str] = None, episode: str = "") -> bool:
     """Post alert ``kind`` with the problem ``text`` for ``instance`` (an instance name, ``dispatcher`` or None);
-    True when a comment was posted. Never raises."""
+    True when a comment was posted. ``episode`` names the episode an alert belongs to. Never raises."""
     try:
-        return _post(project, kind, text, instance)
+        return _post(project, kind, text, instance, episode)
     except Exception as err:  # noqa: BLE001 - an alert never changes the caller's outcome
         with contextlib.suppress(Exception):
             project.log("alert_unposted", kind=kind, instance=instance, reason="error", error=f"{type(err).__name__}: {err}")
@@ -125,13 +128,13 @@ def reset(project: Project) -> None:
             project.log("alert_reset_failed", error=f"{type(err).__name__}: {err}")
 
 
-def _post(project: Project, kind: str, text: str, instance: Optional[str]) -> bool:
+def _post(project: Project, kind: str, text: str, instance: Optional[str], episode: str = "") -> bool:
     if kind not in KINDS:
         raise ValueError(f"unknown alert kind {kind!r}")
     end = clock.monotonic() + TIMEOUT
     instance = None if kind == "up_failed" else instance
     text = project.trello.redact(text).strip()[:TEXT_LIMIT]
-    ident = key(kind, instance, text)
+    ident = key(kind, instance, text, episode)
     stack = contextlib.ExitStack()
     try:
         stack.enter_context(_lock(project.paths))
