@@ -32,8 +32,8 @@ from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
 from kankan.tmux import Tmux
 from kankan.trello import Card
-from kankan import (activation, alerts, boardsettings, cards, dirtyworktree, dispatcher, instances, labels, login,
-                       messages, modelcheck, prefix, promptcache, screenwatch, teamreview, tmux_names)
+from kankan import (activation, alerts, boardsettings, cards, dirtyworktree, dispatcher, instances, labels,
+                    limit_reassign, login, messages, modelcheck, prefix, promptcache, screenwatch, teamreview, tmux_names)
 from kankan.adapters import Adapter, Classification, classify, clean, expiring, harness_excerpt, \
     load_adapter, parse_resume, start_command, tail
 from kankan.instancestate import (DeliveryState, InstanceState, StatusLast, Store, count_start_failure, load_state,
@@ -177,6 +177,8 @@ class Launcher:
         self.next_worktree_check = 0.0
         self.qa_prompted = False  # the agent process got the question task's prompt (workflow T§11.3)
         self.qa_resume_record: Optional[cards.Record] = None
+        self.next_reassign_poll = 0.0  # limit-reassign T§1: the offer's poll, on the held-card schedule
+        self.reassign_reported: Set[str] = set()  # obstacles to a reassignment already commented
 
     # ------------------------------------------------------------------ helpers
     @staticmethod
@@ -307,6 +309,10 @@ class Launcher:
             except KankanError as err:
                 self.log("block_resume_failed", status=err.status.value, error=err.message)
             previous = self.load()
+        # limit-reassign T§4: an interrupted reassignment completes, and a retired checkout is cleaned, before the
+        # held task resumes or anything checks out
+        limit_reassign.recover(self)
+        previous = self.load()
         # the held task first, so that ``starting`` is written with it (derived ``working``, agents T§5.3): the
         # dispatcher never sees this instance idle while it resumes a card
         self.resume_held(previous)
@@ -780,7 +786,9 @@ class Launcher:
             stopping = self.stop_requested()
             self.report_limit_stop(stopping)
             if self.task is not None:
-                self.board_check()
+                limit_reassign.poll(self, cls)
+            if self.task is not None and limit_reassign.pending(self) is None:
+                self.board_check()  # limit-reassign T§2: board changes apply after a pending handover's release
             return stopping and self.task is None
         if self.state == "idle":
             return self.idle(cls)
@@ -1744,10 +1752,13 @@ class Launcher:
                 self.prev_state = self.state
                 self.set_state("limited")
             self.refresh_resume_label(cls)
+            limit_reassign.observe_limit(self, cls)
         elif cls.state in ("working", "ready") and self.state == "limited":
             # adapters.classify ends a stale limit: a prompt line and the ready screen, or working, below it
-            self.set_state(self.prev_state or "working")
             self.limit_stop_since, self.limit_stop_reported = None, False
+            if limit_reassign.observe_resume(self):  # limit-reassign T§4: the card was given away, a fresh agent starts
+                return
+            self.set_state(self.prev_state or "working")
             if self.task and self.resume_label:
                 try:
                     labels.clear_label(self.project, self.task["card"], self.resume_label, "limit", self.store)
@@ -1827,6 +1838,54 @@ class Launcher:
         self.update(clear)
         self.log("task_ended", card=task["card"], task=task["id"])
         self.set_state(state)
+
+    def drop_reassigned_task(self) -> None:
+        """Limit-reassign T§4: the card was released to another agent while this one is stalled. The task, its
+        buffered writes, signals and verifications go; the instance stays ``limited`` without a card, and its title
+        prefix and labels are the board cleanup's (``limit_reassign.finish_release``)."""
+        task = self.task
+        self.writes.clear()
+        self.reset_delivery()
+        self.harness_episode = None
+        self.task = None
+        self.qa_resume_record = None
+        self.unsent_pending, self.unsent_writes = None, []
+        self.reconcile = None
+        self.resume_label = self.resume_window = None
+        self.prev_state = None
+
+        def clear(s: InstanceState) -> None:
+            s.task = None
+            s.pending_forward = None
+            s.suspend_requested = None
+            s.signal = None
+            s.harness_prompt = None
+            s.question_checkout = False
+            s.verifications = {}
+            if task is not None:
+                s.prefix_written.pop(task["card"], None)
+        self.update(clear)
+        if task is not None:
+            self.log("task_ended", card=task["card"], task=task["id"], reason="reassigned")
+
+    def kill_grace(self) -> float:
+        return float(instances.KILL_GRACE)
+
+    def restart_fresh(self) -> None:
+        """Limit-reassign T§4: after the retired conversation ended, a fresh agent without a card (its fallback
+        credential rewritten with the current session), going through the usual ready/idle start; without an agent
+        process (tests) the instance becomes idle at once."""
+        self.reset_delivery()
+        self.writes.clear()
+        self.ready_since = None
+        self.prev_state = None
+        if self.agent is None:
+            self.set_state("idle")
+            return
+        worktree = self.project.paths.worktree_root / self.instance
+        instances.write_agent_file(self.project, self.instance, self.held_lease.session, worktree)
+        self.set_state("starting")
+        self.spawn_agent()
 
     def remove_teamreview(self) -> None:
         path = self.project.paths.worktree_root / (teamreview.PREFIX + self.instance)

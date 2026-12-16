@@ -221,8 +221,9 @@ def _not_owner(task: Mapping[str, Any]) -> KankanError:
 
 
 def _bound(record: Optional[Record], instance: str, session: str, task: Mapping[str, Any]) -> bool:
+    # limit-reassign T§5: an accepted reassignment fences the old agent's commands at once
     return record is not None and record.holder == instance and record.session == session \
-        and record.assignment == task.get("assignment") and record.held == "active"
+        and record.assignment == task.get("assignment") and record.held == "active" and not cards.reassigning(record)
 
 
 def _read_record(project: Project, card_id: str) -> tuple[Optional[RefValue], Optional[Record]]:

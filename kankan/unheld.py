@@ -19,7 +19,7 @@ from kankan.config import project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import RefValue, Update, card_ref
 from kankan.trello import Card, Snapshot
-from kankan import analysis, cards, checklists, deps, labels, messages, normalize, overlap, workflow
+from kankan import analysis, cards, checklists, deps, labels, limit_reassign, messages, normalize, overlap, workflow
 from kankan.cards import Record
 
 if TYPE_CHECKING:
@@ -42,10 +42,13 @@ def options(project: Project, card: Card) -> dict[str, bool]:
 
 
 def _live(project: Project, card_id: str) -> tuple[Optional[Card], Optional[RefValue], Optional[Record]]:
-    """The caller holds the project lock: a live read of the card and a fresh read of its record."""
-    fresh = project.board.card(card_id, LIVE)
+    """The caller holds the project lock: a live read of the card and a fresh read of its record. A card whose
+    reassignment is in progress (limit-reassign T§5) is none of the unheld steps' business: nothing is returned."""
     value = project.refs.read(card_ref(card_id))
-    return fresh, value, Record.from_blob(value.meta) if value is not None else None
+    record = Record.from_blob(value.meta) if value is not None else None
+    if limit_reassign.gated(record):
+        return None, None, None
+    return project.board.card(card_id, LIVE), value, record
 
 
 def _write(project: Project, actor: cards.Actor, value: RefValue, record: Record) -> None:

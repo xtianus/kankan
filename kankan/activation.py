@@ -199,6 +199,8 @@ def prepare(project: Project, lease: Lease, card: Card, record: Record, worktree
         _integration_branch(project, lease, label)
         base = label or cfg.integration_branch
         commit = qa.checkout(project, lease.instance, record, base)
+        # limit-reassign T§5: the new turn takes over from a reassigned question's marker
+        # limit-reassign T§5: a reassigned question's marker stays on the card until its first turn takes over
         return {"conversation": qa.new_conversation(project, record),
                 TASK_FIELDS: {"integration": commit, "reflog": worktrees.reflog_length(worktree),
                               "integration_branch": base}}

@@ -137,6 +137,10 @@ class Classification:
     resume_at: Optional[datetime] = None
     resume_window: str | None = None
     background: Optional[str] = None  # the matching ``background`` pattern of a ready screen (background-work T§2)
+    # limit-reassign T§1: on a limit screen, how many earlier limit lines of the capture the agent resumed from (a
+    # submission then ready, or working, below each before the next limit): a count that grows is a new stall even if
+    # no poll saw the resume
+    limit_resumes: int = 0
 
 
 # ``all`` names every agent type in card agent headings (workflow T§18.2).
@@ -624,12 +628,30 @@ def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[dat
         prompts = sum(1 for line in below if _first(adapter.prompt_line, line))
         if prompts >= 2 or _first(adapter.working, "\n".join(below)) is not None:
             return None
+        resumes = _resumes_above(adapter, lines[:index])
         window = " ".join(lines[index:index + 8])
         if _first(adapter.limit_reset, window):
             resume_at = parse_resume(window, now or datetime.now(timezone.utc), tz)
-            return Classification("limit", pattern, resume_at=resume_at, resume_window=window)
-        break
+            return Classification("limit", pattern, resume_at=resume_at, resume_window=window,
+                                  limit_resumes=resumes)
+        return Classification("limit", pattern, limit_resumes=resumes)
     return Classification("limit", pattern)
+
+
+def _resumes_above(adapter: Adapter, lines: List[str]) -> int:
+    """How many limit lines of ``lines`` (the capture above the latest limit line) are stale by the rule of
+    ``_classify_limit`` before the next limit line: two prompt lines or a working screen between them
+    (limit-reassign T§1)."""
+    count, end = 0, len(lines)
+    for index in range(len(lines) - 1, -1, -1):
+        if not _limit_match(adapter, lines[index]):
+            continue
+        between = lines[index + 1:end]
+        prompts = sum(1 for line in between if _first(adapter.prompt_line, line))
+        if prompts >= 2 or _first(adapter.working, "\n".join(between)) is not None:
+            count += 1
+        end = index
+    return count
 
 
 def _logged_out(adapter: Adapter, text: str) -> Optional[str]:

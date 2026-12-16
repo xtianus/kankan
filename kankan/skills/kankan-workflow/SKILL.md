@@ -49,6 +49,10 @@ Treat `desc` as the specification of the card and `comments` as context. Attachm
 
 `integration_branch` is the branch to compare with, to synchronize with and to integrate into, whatever its name. When `integration_context` is not `null`, the card belongs to a long piece of work on an `integration:` branch: read the context first. It lists the `branch`, its `base`, the `cards` integrated so far and the `files` changed, with the specification files (`spec: true`) marked. Read the changed specification files first, then the other files it lists, and rely on what the branch's files say, never on the context's summary alone.
 
+## A card reassigned from a stalled agent
+
+A comment of kankan saying that the card was given back because its agent is stalled by a usage limit means you continue where that agent stopped, in a fresh conversation: its conversation is not carried over. Work from the card branch, `step`, the attachments and the comments. The comment names the `WIP: reassign <short>` commit kankan made of the uncommitted work, if any: inspect it with `git show`, keep it in the history and build on it or correct it with later commits. A discarded merge or question checkout left nothing to inspect. The skill of your phase says what to continue.
+
 ## Your phase
 
 Follow the skill of your phase for its steps, the commands it names, their order and the action for each answer of kankan. The agent commands are `task`, `note`, `ask`, `fail`, `block`, `yield`, `question`, `done`, `answer`, `handoff`, `make-task`, `changes`, `teamreview`, `sync`, `verify`, `integrate` and `tests-failed`. Each phase accepts only its own, and kankan checks every step: a command that fails a check changes nothing, and its message says what to fix.
