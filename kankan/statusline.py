@@ -95,6 +95,8 @@ def run(stdin_text: str, cwd: str) -> str:
     except Exception:  # noqa: BLE001 - outside a kankan clone: only the user's status line
         paths = None
     instance = _instance(cwd) if paths is not None else None
+    if os.environ.get("KANKAN_PARTNER"):  # strong-weak T§7: a partner never overwrites its lead's cache reading
+        instance = None
     if paths is not None and instance is not None:
         try:
             data = json.loads(stdin_text)

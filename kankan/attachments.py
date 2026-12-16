@@ -52,6 +52,7 @@ UNEXPECTED_URL = messages.ATTACHMENT_UNEXPECTED_URL
 NOT_YET = messages.ATTACHMENT_NOT_YET
 UNSAFE = messages.ATTACHMENT_UNSAFE
 INVALID_ID = messages.ATTACHMENT_INVALID_ID
+NOT_DOWNLOADED = messages.ATTACHMENT_NOT_DOWNLOADED
 NOT_HELD = messages.AGENT_NOT_HELD
 
 
@@ -244,6 +245,24 @@ def for_task(project: Project, card: Card, still_held: Callable[[], Hold]) -> Li
             _prune(project, card.short, {e["id"]: Path(e["path"]).name for e in result if "path" in e},
                    {att.id for _, att, _ in files}, listed_at)
             _require_held(project, card.short, still_held)
+    return [{key: entry[key] for key in _KEYS if key in entry} for entry in result]
+
+
+def cached_entries(project: Project, card: Card) -> List[Dict[str, Any]]:
+    """The entries of ``for_task`` without downloading or pruning anything (strong-weak T§6.2): a file has its path
+    when ``kankan task`` already left a local copy, otherwise the status ``not_downloaded``."""
+    result, files = entries(project, card)
+    for entry, att, _ in files:
+        try:
+            final = card_dir(project.paths, card.short) / att.id / sanitize(att.file_name or att.name)
+            present = final.is_file() and not final.is_symlink()
+        except (KankanError, OSError, ValueError):
+            present = False
+        if present:
+            entry["path"] = str(final)
+            _set(entry, "ok")
+        else:
+            _set(entry, "not_downloaded", NOT_DOWNLOADED)
     return [{key: entry[key] for key in _KEYS if key in entry} for entry in result]
 
 

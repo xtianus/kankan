@@ -312,6 +312,11 @@ def _signal_pinned(pid: int, started: Optional[int], sig: int) -> bool:
         os.close(fd)
 
 
+def signal_pinned(pid: int, started: Optional[int], sig: int) -> bool:
+    """``sig`` to ``pid`` only while it is the process started at ``started`` (a partner's runner, strong-weak T§6.4)."""
+    return _signal_pinned(pid, started, sig)
+
+
 def freeze_tree(agent_pid: int, started: Optional[int], *, keep: List[str], own: Set[int], deadline: float
                 ) -> tuple[list[tuple[int, int | None]], Optional[str]]:
     """Stop the agent's process tree (limit-reassign T§2's writers) with ``SIGSTOP``: the root first, then its
