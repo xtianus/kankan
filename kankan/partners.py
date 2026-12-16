@@ -389,11 +389,13 @@ def _enabled(ctx: AgentContext, card: Any) -> bool:
     enabled = agentcmds.partners_enabled(ctx.task, ctx.phase, ctx.kind, options)
     task_id = ctx.task["id"]
 
+    stored = [enabled]
+
     def put(state: Any) -> None:
         if state.task and state.task.get("id") == task_id and enabled is not None:
-            state.task.setdefault("partners_enabled", enabled)
+            stored[0] = state.task.setdefault("partners_enabled", enabled)  # the value frozen first wins
     instancestate.update_state(ctx.project.paths, ctx.instance, put)
-    return bool(enabled)
+    return bool(stored[0])
 
 
 def _skipped(ctx: AgentContext) -> Optional[str]:

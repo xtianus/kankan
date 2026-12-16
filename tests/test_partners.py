@@ -186,6 +186,20 @@ def test_a_first_list_freezes_the_skip_item_for_the_task(project, fake_trello, a
     assert envelope["status"] == "needs_action" and "skip strong-weak collaboration" in envelope["message"]
 
 
+def test_a_choice_frozen_by_an_overlapping_command_wins(project, fake_trello, agents):
+    """T§4: a command whose snapshot predates another command's freeze returns the stored value, not its own."""
+    from kankan import agentcmds
+    from kankan.config_io import project_lock
+    _, lead = implementer(project, fake_trello, agents)
+    lead.env()
+    ctx = agentcmds.context("partner")
+    assert "partners_enabled" not in ctx.task
+    instancestate.update_state(project.paths, lead.instance, lambda s: s.task.update(partners_enabled=False))
+    with project_lock(project.paths):
+        card, _, _ = agentcmds.locked_card(ctx, check=False)
+    assert partners._enabled(ctx, card) is False
+
+
 def test_a_first_list_under_hold_freezes_the_choice_and_returns(project, fake_trello, agents):
     """T§5: `list` works with `HOLD` on the card also when it is the command that freezes the choice."""
     card, lead = implementer(project, fake_trello, agents)

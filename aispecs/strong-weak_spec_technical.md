@@ -43,7 +43,7 @@ The card is created by the next `kankan up` or `doctor` on a configured project,
 
 **Implements F§3.** `checklists.WORKFLOW_ITEMS` gains `skip strong-weak collaboration in implementation` after `skip teamreview in implementation`; normalization, the workflow default `workflow.skip-strong-weak-collaboration-in-implementation` and the user manual's reference come from that tuple. `messages.PARTNERS_SKIP_OPTION` names it.
 
-The choice is **frozen per task**: the first agent command of an implementation task that needs it (`task` or `partner`) evaluates the item (ticked, or the default when absent) on its live read and stores `partners_enabled` in the instance's task state; later reads in the same task reuse it. A task started before the upgrade has no stored value and gets it the same way. The task's `workflow` ([skills T§6](workflowskills_spec_technical.md#6-the-task)) gains `partners`: `partners_enabled` when the phase is `impl` and the kind is `task` or `merge_request`, false otherwise. The implementation skill decides plain merges, as for team review.
+The choice is **frozen per task**: the first agent command of an implementation task that needs it (`task` or `partner`) evaluates the item (ticked, or the default when absent) on its live read and stores `partners_enabled` in the instance's task state; later reads in the same task reuse it, and when two first reads overlap, the value stored first wins for both. A task started before the upgrade has no stored value and gets it the same way. The task's `workflow` ([skills T§6](workflowskills_spec_technical.md#6-the-task)) gains `partners`: `partners_enabled` when the phase is `impl` and the kind is `task` or `merge_request`, false otherwise. The implementation skill decides plain merges, as for team review.
 
 ## 5. The `kankan partner` command
 
@@ -164,7 +164,7 @@ Shipped values (checked against `--help` when implemented, [§1](#1-overview-evi
    - for the first implementation, after the plan check and any approval of the revised plan;
    - after a review report, once the lead has judged its points;
    - after a test failure, once the lead has found the cause;
-   - for a merge request, right after `git merge` when conflicts or edits remain, before the lead resolves or commits them (merge requests merge with Git, not `kankan sync`);
+   - for a merge request, right after `git merge` when conflicts or edits remain, before the lead resolves or makes them (merge requests merge with Git, not `kankan sync`);
    - never in a plain merge.
    With `skipped` set (the `Workflow` item), the lead works alone and posts no partner note. With no `available` type, it works alone and posts `Partner outcome: no partner available` with the reasons before `done` (F§8).
 2. Split the work as it unfolds and delegate most of it (F§4). For each subtask, write a brief outside the worktree and run `partner start`. The brief gives the goal, the files the partner may change, the decisions and user answers that matter, the card instructions that apply, the tests to run and the report wanted.

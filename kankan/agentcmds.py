@@ -1011,8 +1011,8 @@ def task(ctx: AgentContext) -> dict[str, Any]:
         if st.task and st.task.get("id") == task_id:
             st.policy_seen = policy_value
             st.verify_seen = verify_value
-            if enabled is not None:
-                st.task.setdefault("partners_enabled", enabled)  # strong-weak T§4: frozen at the first read
+            if enabled is not None:  # strong-weak T§4: frozen at the first read; a concurrent first read may win
+                data["workflow"]["partners"] = bool(st.task.setdefault("partners_enabled", enabled))
     instancestate.update_state(ctx.project.paths, ctx.instance, put)
     return data
 
