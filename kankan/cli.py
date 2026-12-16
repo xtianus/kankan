@@ -163,8 +163,9 @@ def _agent_parsers(sub: Any) -> None:
         "--file", required=True, metavar="<path>")
 
 
-# The keys of the arguments of ``kankan up`` that name a phase or the teammates (agents technical §7.1)
-PHASE_KEYS = frozenset({"analysis", "impl", "implementation", "review", "integration", "teamreview"})
+# The keys of the arguments of ``kankan up`` that name a phase, the teammates or the partners (agents technical §7.1,
+# strong-weak T§3)
+PHASE_KEYS = frozenset({"analysis", "impl", "implementation", "review", "integration", "teamreview", "partners"})
 
 
 def removed_form(argv: list[str]) -> str | None:
@@ -314,8 +315,8 @@ def _confirm(args: argparse.Namespace, command: str) -> Callable[[str], bool]:
 
 
 def _cmd_up(args: argparse.Namespace) -> CommandResult:
-    """``kankan up [<type>[:<max>][,...] ...] [<phase>=<type>[:<max>][,...] ...] [teamreview=[<type>,...]]`` (agents
-    technical §7.1, up-short-syntax technical §1); without a
+    """``kankan up [<type>[:<max>][,...] ...] [<phase>=<type>[:<max>][,...] ...] [teamreview=[<type>,...]]
+    [partners=[<type>,...]]`` (agents technical §7.1, up-short-syntax technical §1, strong-weak T§3); without a
     terminal (in practice at boot, by autostart) a failure posts alert A6."""
     from kankan import agents_up
     project = _user_project(args)

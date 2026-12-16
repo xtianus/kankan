@@ -15,7 +15,7 @@ from kankan.config import file_lock, project_lock
 from kankan.errors import KankanError, Status
 from kankan.trello import Card, CheckItem, Checklist
 from kankan import boardconfig, boardsettings, messages
-from kankan.boardconfig import KEYS, PHASES, TEAMREVIEW, TITLES, CardSpec
+from kankan.boardconfig import KEYS, OPTIONAL_KEYS, PARTNERS, PHASES, TEAMREVIEW, TITLES, CardSpec
 from kankan.adapters import adapter_types
 from kankan.model_catalog import AgentType
 
@@ -38,7 +38,7 @@ def construction_lock(project: Project) -> ContextManager[None]:
 def ensure(project: Project, *, say: Callable[[str], None] = _quiet) -> list[str]:
     """``doctor``: create the missing setting cards with the values in force, keep their checklists in step with the
     saved configuration and the catalogs, replace withdrawn ticks; no seed is ticked again."""
-    return _construct(project, (), None, say)
+    return _construct(project, (), {}, say)
 
 
 def missing_titles(project: Project) -> list[str]:
@@ -54,19 +54,21 @@ def missing_titles(project: Project) -> list[str]:
 
 
 def apply_seeds(project: Project, agents_cfg: Mapping[str, Any], teamreview: Optional[list[AgentType]], *,
-                named: Collection[str] = (), say: Callable[[str], None] = _quiet,
-                progress: Callable[[str], None] = _quiet) -> list[str]:
+                partners: Optional[list[AgentType]] = None, named: Collection[str] = (),
+                say: Callable[[str], None] = _quiet, progress: Callable[[str], None] = _quiet) -> list[str]:
     """``kankan up`` (agents T§3.4): ``agents_cfg`` is the configuration ``up`` saved in ``config.json`` (``project.cfg``
     is brought in step with it); a missing card is created with the seeds ticked and the checklist of a newly
     configured harness with its seed. For the phases in ``named`` (those this ``up`` names), a seed other than the
     value in force is ticked and the other items of its checklist unticked. ``teamreview`` None keeps the teammates
-    of `Team Review Agents`; a list ticks them, and ``[]`` clears them. Returns the reports printed with ``say``."""
+    of `Team Review Agents`; a list ticks them, and ``[]`` clears them. ``partners`` does the same for `Partner
+    Agents` (strong-weak T§2). Returns the reports printed with ``say``."""
     project.cfg.agents = dict(agents_cfg)
-    return _construct(project, named, teamreview, say, progress)
+    return _construct(project, named, {TEAMREVIEW: teamreview, PARTNERS: partners}, say, progress)
 
 
-def _construct(project: Project, named: Collection[str], teamreview: Optional[list[AgentType]],
+def _construct(project: Project, named: Collection[str], optional: Mapping[str, Optional[list[AgentType]]],
                say: Callable[[str], None], progress: Callable[[str], None] = _quiet) -> list[str]:
+    """``optional`` maps each optional card (``OPTIONAL_KEYS``) to the types to tick, or None to keep its ticks."""
     reports: list[str] = []
 
     def report(text: str) -> None:
@@ -94,8 +96,9 @@ def _construct(project: Project, named: Collection[str], teamreview: Optional[li
             supplied = key in named
             if supplied:
                 wanted.update({harness: seed for harness, seed in spec.seeds.items() if seed})
-            if key == TEAMREVIEW and teamreview is not None:
-                chosen = {agent_type.harness: agent_type.name for agent_type in teamreview}
+            chosen_types = optional.get(key) if key in OPTIONAL_KEYS else None
+            if chosen_types is not None:
+                chosen = {agent_type.harness: agent_type.name for agent_type in chosen_types}
                 wanted = {harness: chosen.get(harness) for harness in spec.harnesses}
                 supplied = True
             _build(project, list_id, spec, cards[0] if cards else None, current, wanted, report, progress,
@@ -181,7 +184,8 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
 
 
 def _help(key: str) -> str:
-    return messages.SETTINGS_TEAMREVIEW_HELP if key == TEAMREVIEW else messages.SETTINGS_HELP
+    return {TEAMREVIEW: messages.SETTINGS_TEAMREVIEW_HELP, PARTNERS: messages.SETTINGS_PARTNERS_HELP}.get(
+        key, messages.SETTINGS_HELP)
 
 
 def _items(checklist: Checklist) -> dict[str, list[CheckItem]]:

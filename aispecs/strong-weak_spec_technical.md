@@ -149,7 +149,7 @@ The three keys go through the same loading, layer overrides and copies as the ot
 
 Shipped values (checked against `--help` when implemented, [§1](#1-overview-evidence-and-unknowns)):
 - Claude Code: `partner` = `claude -p --no-session-persistence --dangerously-skip-permissions --model {model} --effort {effort}`; `partner_fork` = the same with `--resume {session} --fork-session`; `session_env` = `CLAUDE_CODE_SESSION_ID`; the report is the end of the standard output ([§6.3](#63-the-runner) step 6).
-- Codex: `partner` = `codex exec --ephemeral --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check --color never --model {model} -c model_reasoning_effort="{effort}" --output-last-message {report} -`; `partner_fork` = `codex exec fork {session}` followed by the same options; `session_env` = `CODEX_THREAD_ID`.
+- Codex: `partner` = `codex exec --ephemeral --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check --color never --model {model} -c model_reasoning_effort="{effort}" --output-last-message {report} -`; `partner_fork` = `codex exec fork {session}` followed by the same options except `--color never`, which `codex exec fork` does not accept ([adapter notes](../docs/adapter-notes.md)); `session_env` = `CODEX_THREAD_ID`.
 
 ## 11. Settings
 

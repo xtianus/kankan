@@ -46,6 +46,7 @@ EXEMPT = [
 # every other command is refused, `adapter check` of an instance among them
 REFUSED = [
     ["up"], ["up", "analysis=claude-opus55-high:2", "teamreview=codex-gpt61sol-high"],
+    ["up", "partners=claude-sonnet46-low"],
     ["autostart", "enable"], ["autostart", "disable"],
     ["start"],
     ["adapter", "check", "impl-claude-1"],
@@ -187,7 +188,7 @@ def test_an_uninitialized_clone_refuses(git_repo, recorder, monkeypatch, capsys)
 # ---------------------------------------------------------------------- the gate lets a version 2 board through
 
 @pytest.mark.parametrize("argv", [["up"], ["up", "analysis=claude-opus55-high:2", "teamreview=codex-gpt61sol-high"],
-                                  ["autostart", "enable"], ["autostart", "disable"], ["start"]])
+                                  ["up", "partners=claude-sonnet46-low"], ["autostart", "enable"], ["autostart", "disable"], ["start"]])
 def test_a_version_2_board_reaches_the_handler(v2_project, recorder, capsys, argv):
     """The positive control: a gate that refuses everything must not pass the other tests."""
     code, _, err = run(capsys, argv)

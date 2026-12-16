@@ -54,11 +54,14 @@ INIT_REAUTH_MIGRATION_FILE = "Use `kankan init --reauth` without `--credentials`
 UP_HELP = "save the agent configuration (agent types of each phase with their maximum) and start what the board needs"
 UP_DESCRIPTION = (
     "Save the agent configuration (agent types of each phase with their maximum) and start what the board needs.\n\n"
-    "  kankan up [<type>[:<max>][,...] ...] [<phase>=<type>[:<max>][,...] ...] [teamreview=[<type>,...]]\n\n"
+    "  kankan up [<type>[:<max>][,...] ...] [<phase>=<type>[:<max>][,...] ...] [teamreview=[<type>,...]]\n"
+    "            [partners=[<type>,...]]\n\n"
     "A shared list (<type>[:<max>] entries without a phase, one type per harness) applies to analysis, impl, review "
     "and integration and names the teamreview teammates;\n"
     "<phase>=... overrides one phase (impl or implementation), teamreview=... the teammates, and an empty "
     "teamreview= clears them.\n"
+    "partners=... names the partners implementers may hand subtasks to (never taken from the shared list), and an "
+    "empty partners= clears them.\n"
     "A type given without a maximum gets 5. Without arguments, `kankan up` reuses the saved configuration.\n\n"
     "Example:\n  kankan up claude-opus55-medium,codex-gpt61sol-high:2 integration=claude-sonnet5-medium")
 AUTOSTART_HELP = "start the agents at boot (systemd user service)"
@@ -366,6 +369,10 @@ SETTINGS_HELP = ("Tick exactly one agent type per harness checklist: it is the m
 SETTINGS_TEAMREVIEW_HELP = ("Tick at most one agent type per harness checklist: the teammates team review asks. A "
                             "checklist without a tick: that harness is not a teammate. A change applies from the next "
                             "team review; an invalid card keeps the last valid value with `Error` until it is fixed.")
+SETTINGS_PARTNERS_HELP = ("Tick at most one agent type per harness checklist: the partners an implementer may hand "
+                          "subtasks to, its own harness included. A checklist without a tick: that harness offers no "
+                          "partner. A change applies from the next partner started; an invalid card keeps the last "
+                          "valid value with `Error` until it is fixed.")
 SETTINGS_APPLIED = "kankan: applied: {changes}, from the next task"
 SETTINGS_CHANGE = "{old} → {new}"
 SETTINGS_INVALID = "kankan: {problem}; still using {current}"
@@ -989,6 +996,7 @@ UP_EXAMPLE = ("kankan up claude-opus55-medium,codex-gpt61sol-high:2 integration=
 UP_EMPTY_ENTRY = "{word!r} has an empty entry: write <type>[:<max>] entries separated by single commas"
 UP_EMPTY_LIST = "{key}= names no agent type: a phase needs at least one <type>[:<max>]"
 UP_TEAMREVIEW_MAX = "teamreview takes agent types without a maximum: {word!r}"
+UP_PARTNERS_MAX = "partners takes agent types without a maximum: {word!r}"
 UP_UNKNOWN_KEY = ("unknown phase {key!r}: the phases with agents are analysis, impl (or implementation), review and "
                   "integration, plus teamreview")
 UP_REPEATED = "{key} is given twice"
