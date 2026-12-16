@@ -103,7 +103,6 @@ SETTINGS: list[Setting] = [
     _setting("Agents", "write_quiet_seconds", "seconds, >= 0", "20", True, kind="int"),
     _setting("Agents", "tail_lines", "count, >= 5", "30", True, kind="int", minimum=5),
     _setting("Agents", "teamreview_timeout_minutes", "minutes, >= 1", "15", kind="int", minimum=1),
-    _setting("Agents", "reassign_window_seconds", "seconds, >= 10", "60", kind="int", minimum=10),
     _setting("Login", "login_poll_minutes", "minutes, >= 1", "2", True, kind="int", minimum=1),
     _setting("Login", "login_attempt_minutes", "minutes, >= 1", "15", True, kind="int", minimum=1),
     _setting("Login", "login_probe_seconds", "seconds, >= 1", "20", True, kind="int", minimum=1),

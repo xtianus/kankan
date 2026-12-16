@@ -42,6 +42,7 @@ WITHDRAWING = "withdrawing"  # an offer whose withdrawal failed: retried by the 
 GATED = (ACCEPTED, RELEASED)
 PHASES = ("analysis", "impl", "review", "integration")
 FREEZE_SECONDS = 10.0  # the bounded stop barrier (limit-reassign T§2)
+WRITE_WINDOW_SECONDS = 180.0  # the bounded write window: from the stop barrier to acceptance, or to the release
 SUBJECT = "WIP: reassign {short}"
 
 
@@ -471,8 +472,8 @@ def _question_checkout(launcher: Launcher, record: Record) -> bool:
 
 
 def accept(launcher: Launcher, cls: Classification, card: Card, record: Record, data: dict[str, Any]) -> None:
-    """Accept a request: preflight the checkout, then under the conversation lock (a question) and the project lock,
-    stop the harness's process tree, recheck everything live and compare-and-swap the operation to ``accepted`` (the
+    """Accept a request: preflight the checkout and recheck the board live, then under the conversation lock (a
+    question) and the project lock, stop the harness's process tree, recheck the local state and compare-and-swap the operation to ``accepted`` (the
     start of the handover); then save or discard the work, detach the worktree, mark the old checkout for retirement,
     continue the processes and release the card."""
     project = launcher.project
@@ -482,6 +483,10 @@ def accept(launcher: Launcher, cls: Classification, card: Card, record: Record, 
     reason = worktrees.handoff_obstacle(project.paths.repo, worktree, branch, None)
     if reason is not None:
         _obstacle(launcher, card.id, data, reason, "worktree")
+        return
+    cancel = _board_recheck(project, card.id, data)
+    if cancel is not None:
+        launcher.log("limit_reassign_cancelled", card=card.id, op=data["op"], reason=cancel)
         return
     if record.kind == "question" and record.conversation:
         from kankan import qa
@@ -499,8 +504,8 @@ def accept(launcher: Launcher, cls: Classification, card: Card, record: Record, 
 
 
 def _window_end(launcher: Launcher) -> float:
-    """The end of a write window starting now (``reassign_window_seconds``, limit-reassign T§2)."""
-    return clock.monotonic() + float(launcher.setting("reassign_window_seconds"))
+    """The end of a write window starting now (limit-reassign T§2)."""
+    return clock.monotonic() + WRITE_WINDOW_SECONDS
 
 
 @contextlib.contextmanager
@@ -616,7 +621,8 @@ def _accept_locked(launcher: Launcher, card: Card, data: dict[str, Any], worktre
 
 
 def _recheck(launcher: Launcher, data: dict[str, Any], worktree: Path, branch: Optional[str]) -> Optional[str]:
-    """Under the project lock with the writers stopped: the reason to cancel, or None (limit-reassign T§2)."""
+    """Under the project lock with the writers stopped, the local conditions (screen, episode, worktree, record,
+    lease, integration, a pending answer): the reason to cancel, or None (limit-reassign T§2)."""
     project = launcher.project
     cls = launcher.screen()
     current = episode(launcher)
@@ -637,7 +643,18 @@ def _recheck(launcher: Launcher, data: dict[str, Any], worktree: Path, branch: O
         from kankan import qa_answer
         if qa_answer.read_pending(project.paths, record.conversation) is not None:
             return "an answer is being posted"
-    card = project.board.card(record.card, LIVE)
+    return None
+
+
+def _board_recheck(project: Project, card_id: str, data: dict[str, Any]) -> Optional[str]:
+    """Before the project lock and the stop barrier: the live board conditions of the request, or the reason to
+    cancel (limit-reassign T§2). The lock does not cover the board (a member may change it right after the
+    acceptance too), so a slow board never holds the lock; changes after this read apply after the release."""
+    _, record = _read(project, card_id)
+    fresh = payload(record)
+    if record is None or fresh is None or fresh["op"] != data["op"] or fresh.get("state") != OFFERED:
+        return "the assignment changed"
+    card = project.board.card(card_id, LIVE)
     if card is None or card.closed or card.list_id != fresh.get("list") \
             or project.cfg.labels["hold"] in card.label_ids:
         return "the card moved or got HOLD"
@@ -793,14 +810,19 @@ def release(launcher: Launcher, card_id: str, op: str, end: Optional[float] = No
     lease = launcher.held_lease
     if end is None:
         end = _window_end(launcher)
-    with _window(project, end):
+    _, before = _read(project, card_id)
+    if before is None:
+        return False
+    with _window(project, end):  # the board reads stay outside the project lock (limit-reassign T§2)
         card = project.board.card(card_id, LIVE)
+        labels = _labels_to_remove(project, card, before)
     session = new_id() + new_id()
     with project_lock(project.paths, timeout=max(0.0, end - clock.monotonic())), _window(project, end):
         value, record = _read(project, card_id)
         data = payload(record)
         if value is None or record is None or data is None or data["op"] != op or data.get("state") != ACCEPTED \
-                or not data.get("detached") or record.holder != launcher.instance:
+                or not data.get("detached") or record.holder != launcher.instance \
+                or (record.stage, record.kind) != (before.stage, before.kind):
             return False
         ref = project.refs.read(instance_ref(launcher.instance))
         if ref is None or ref.oid != lease.ref_oid:
@@ -811,7 +833,7 @@ def release(launcher: Launcher, card_id: str, op: str, end: Optional[float] = No
         _check_handed_over(Path(data["worktree"]), data.get("head"))
         _check_final(Path(data["worktree"]), branch, data, data.get("head"))
         question = record.kind == "question"
-        released = {**data, "state": RELEASED, "labels": _labels_to_remove(project, card, record),
+        released = {**data, "state": RELEASED, "labels": labels,
                     "previous": record.holder, "released_at": clock.iso(clock.now())}
         changes: dict[str, Any] = {"holder": None, "assignment": None, "held": None, "session": None,
                                    "holder_type": None, "limit_reassign": released}

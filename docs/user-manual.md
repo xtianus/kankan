@@ -367,7 +367,6 @@ Set values as `key=value` in `kankan.tune/config.properties` or `kankan.tune/con
 | Agents | `write_quiet_seconds` | seconds, >= 0 | `20` | `config.local.properties` | Seconds of typing pause in an attached pane before kankan writes to it. |
 | Agents | `tail_lines` | count, >= 5 | `30` | `config.local.properties` | Number of non-blank screen lines read to tell an agent's state. |
 | Agents | `teamreview_timeout_minutes` | minutes, >= 1 | `15` | `config.properties` | Minutes a team review round may take before it is stopped. |
-| Agents | `reassign_window_seconds` | seconds, >= 10 | `60` | `config.properties` | Seconds a reassignment may keep a stalled agent paused for its Git steps and board checks; raise it for repositories whose uncommitted work takes longer to save. |
 | Login | `login_poll_minutes` | minutes, >= 1 | `2` | `config.local.properties` | Minutes between the checks of the harnesses' logins. |
 | Login | `login_attempt_minutes` | minutes, >= 1 | `15` | `config.local.properties` | Minutes a sign-in attempt started from the Login card waits for the user. |
 | Login | `login_probe_seconds` | seconds, >= 1 | `20` | `config.local.properties` | Seconds a probe of a harness that was logged out may take to show it works again. |

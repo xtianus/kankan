@@ -953,7 +953,7 @@ def test_slow_acceptance_ends_the_window_and_continues_the_agent(project, fake, 
         def slow_recheck(*args, **kwargs):
             if not slow:
                 slow.append(procutil.stopped(agent.pid))
-                virtual_time[0] += project.settings.get("reassign_window_seconds") + 1
+                virtual_time[0] += limit_reassign.WRITE_WINDOW_SECONDS + 1
             return real_recheck(*args, **kwargs)
         monkeypatch.setattr(limit_reassign, "_recheck", slow_recheck)
         monkeypatch.setattr(launcher, "spawn_agent", lambda: None)
@@ -990,7 +990,7 @@ def test_slow_handover_continues_the_agent_before_reporting(project, fake, launc
         def slow_save(*args, **kwargs):
             calls.append(1)
             if len(calls) == 1:
-                virtual_time[0] += project.settings.get("reassign_window_seconds") + 1  # the next Git command is past the end
+                virtual_time[0] += limit_reassign.WRITE_WINDOW_SECONDS + 1  # the next Git command is past the end
             return real_save(*args, **kwargs)
         monkeypatch.setattr(worktrees, "save_wip", slow_save)
         real_obstacle = limit_reassign._obstacle
@@ -1019,7 +1019,8 @@ def test_slow_handover_continues_the_agent_before_reporting(project, fake, launc
 
 def test_branch_moved_during_the_release_is_never_released(project, fake, launchers, monkeypatch):
     """Team review of review 2, finding 2: the card branch moves after the release's checks and before its
-    transaction (here during the label read); the transaction verifies the branch and does not release."""
+    transaction (here while the released record is written); the transaction verifies the branch and does not
+    release."""
     launcher = launchers()
     card = held(project, fake, launcher)
     path = worktree(project, launcher)
@@ -1027,17 +1028,17 @@ def test_branch_moved_during_the_release_is_never_released(project, fake, launch
     (path / "notes.txt").write_text("draft\n")
     stall(launcher)
     tick(fake, card["id"])
-    real_labels = limit_reassign._labels_to_remove
+    real_write = project.refs.write_blob
     moved = []
 
-    def moving_labels(*args, **kwargs):
-        if not moved:
+    def moving_write(meta, *args, **kwargs):
+        if not moved and (meta.get("limit_reassign") or {}).get("state") == "released":
             head = git(project.paths.repo, "rev-parse", f"refs/heads/{branch}")
             tree = git(project.paths.repo, "rev-parse", f"{head}^{{tree}}")
             moved.append(git(project.paths.repo, "commit-tree", tree, "-p", head, "-m", "elsewhere"))
             git(project.paths.repo, "update-ref", f"refs/heads/{branch}", moved[0], head)
-        return real_labels(*args, **kwargs)
-    monkeypatch.setattr(limit_reassign, "_labels_to_remove", moving_labels)
+        return real_write(meta, *args, **kwargs)
+    monkeypatch.setattr(project.refs, "write_blob", moving_write)
     run_steps(launcher, 10)
     assert moved
     record = record_of(project, card["id"])
@@ -1069,3 +1070,48 @@ def test_git_writes_are_refused_after_the_window_and_never_cut_off(project, virt
     (bounded_timeout, bounded_locks), (write_timeout, write_locks) = seen
     assert bounded_timeout is not None and bounded_timeout <= 30 and bounded_locks == "0"
     assert write_timeout is None and write_locks is None
+
+
+def test_board_reads_of_acceptance_and_release_never_hold_the_project_lock(project, fake, launchers, monkeypatch):
+    """The board decision (live list, `HOLD`, the ticked item, permitted types) and the release's label read happen
+    before the project lock is taken, so a slow board never blocks other kankan commands (limit-reassign T§2)."""
+    import contextlib
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    (worktree(project, launcher) / "notes.txt").write_text("draft\n")
+    stall(launcher)
+    tick(fake, card["id"])
+    held_during = []
+    real_card, real_snapshot = project.board.card, project.board.snapshot
+
+    depth = [0]
+    real_lock = limit_reassign.project_lock
+
+    @contextlib.contextmanager
+    def counted_lock(*args, **kwargs):
+        with real_lock(*args, **kwargs):
+            depth[0] += 1
+            try:
+                yield
+            finally:
+                depth[0] -= 1
+    monkeypatch.setattr(limit_reassign, "project_lock", counted_lock)
+
+    def lock_free():
+        return depth[0] == 0
+
+    def watching_card(*args, **kwargs):
+        if launcher.task is not None and (record_of(project, card["id"]).limit_reassign or {}).get("state") in (
+                "offered", "accepted"):
+            held_during.append(lock_free())
+        return real_card(*args, **kwargs)
+
+    def watching_snapshot(*args, **kwargs):
+        if (record_of(project, card["id"]).limit_reassign or {}).get("state") == "accepted":
+            held_during.append(lock_free())
+        return real_snapshot(*args, **kwargs)
+    monkeypatch.setattr(project.board, "card", watching_card)
+    monkeypatch.setattr(project.board, "snapshot", watching_snapshot)
+    run_steps(launcher, 10)
+    assert record_of(project, card["id"]).holder is None
+    assert held_during and all(held_during)

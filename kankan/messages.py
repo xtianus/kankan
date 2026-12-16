@@ -145,7 +145,6 @@ TUNE_DESCRIPTIONS = {
     "write_quiet_seconds": "Seconds of typing pause in an attached pane before kankan writes to it.",
     "tail_lines": "Number of non-blank screen lines read to tell an agent's state.",
     "teamreview_timeout_minutes": "Minutes a team review round may take before it is stopped.",
-    "reassign_window_seconds": "Seconds a reassignment may keep a stalled agent paused for its Git steps and board checks; raise it for repositories whose uncommitted work takes longer to save.",
     "login_poll_minutes": "Minutes between the checks of the harnesses' logins.",
     "login_attempt_minutes": "Minutes a sign-in attempt started from the Login card waits for the user.",
     "login_probe_seconds": "Seconds a probe of a harness that was logged out may take to show it works again.",
