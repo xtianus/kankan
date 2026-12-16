@@ -12,11 +12,14 @@ The lead starts, waits for and stops partners only through a new agent command, 
 
 **Observed (2026-12-15).** Claude Code runs each Bash tool call in a **new Unix session** (the tool's shell had its own session id, not the agent's). Processes the lead starts are therefore neither in the tmux pane's session nor, once the command that started them has exited, among the agent's descendants. The existing ways of ending an instance (`procutil.terminate_agent_tree`, `terminate_session` on the pane's session) cannot be relied on to reach partners: each attempt gets **its own session**, recorded and ended explicitly ([§6.4](#64-ending-attempts)).
 
+**Observed (2026-12-16).** The launcher is a child subreaper: a process started in its own session from a tool call (`setsid -f`) is adopted by the instance's launcher once its parent exits. `procutil.agent_tree` counts the launcher's children among the agent's processes, so a runner shows up in scans made **by the launcher** (the end of its agent, the stop barrier of [limit-reassign T§2](limit-reassign_spec_technical.md#2-accepting-a-tick)). Its argv is `build.command`'s `python -c '…from kankan.cli import main…' partner-run …`, which `procutil.busy_command` recognizes as a kankan command. Commands run from other processes (`kankan stop`, `instance recover`, `reconcile`, `destroy`) do not see adopted processes, so the recorded sessions remain the way every path ends attempts.
+
 To confirm on the real harnesses at the start of implementation, each with its fallback:
 1. **Session identifiers.** Claude Code exports `CLAUDE_CODE_SESSION_ID` to its tools' processes (observed: it named the current conversation in a session that began with `/clear`); confirm that it changes with every new-conversation command (`/clear`, `/new`), since a stale value would fork the previous task's conversation. Codex exports `CODEX_THREAD_ID` (seen among the strings of its binary). A missing or empty value: the attempt uses the brief mode and records why ([§6.2](#62-modes)).
 2. **Forking mid-turn.** The lead's conversation ends with the tool call running `kankan partner start`, which has no result yet. Check that `claude -p --resume <id> --fork-session` and `codex exec fork <id>` accept such a conversation with another model and effort, and leave the lead's own session unchanged. A fork the harness refuses at start falls back to brief mode ([§6.3](#63-the-runner)).
 3. **Codex fork options.** That `codex exec fork` takes the options of `codex exec` used in [§10](#10-adapters). A template that does not work is corrected in the adapter; brief mode stays available.
 4. **Cache reuse.** That the request the lead's harness sends after a `partner wait` returns reads the cache (Claude Code's cache-read tokens, reported expiry moving forward), over several waits spanning the original expiry. Without it the waits remain correct but save nothing; if it fails for Claude Code, stop and ask before going on, since F§6 depends on it.
+5. **Non-interactive limit messages.** How a usage limit and a logged-out harness appear in the output of `claude -p` and `codex exec`, and whether the line-anchored screen patterns match them. Where they do not, the helper of [§6.3](#63-the-runner) step 7 matches the same texts without the screen anchoring; an unmatched message is classified `exit`, which only lets the lead retry that type once more.
 
 **Trust boundary.** Partners run with full access as the same user as the lead. The refusal of agent commands ([§9](#9-refusing-agent-commands)) prevents a partner from acting on the card by mistake or by following the lead's conversation; it does not resist a partner deliberately working around it (for example by editing kankan's state files), which is out of scope, as for the agents themselves.
 
@@ -78,7 +81,7 @@ The **fork** mode is used when the partner's harness is the lead's, the adapter 
 - in brief mode, the path of `context.md`;
 - the brief.
 
-`context.md` holds the card's title, URL and description, the analysis files of the task (paths in the worktree), the comment thread and the review reports (local paths of the copies `kankan task` already downloaded; a report not downloaded is listed with its status), and the test policy, all from the data `kankan task` builds ([skills T§6](workflowskills_spec_technical.md#6-the-task)) with attachment downloads disabled; description and comments are marked as data.
+`context.md` holds the card's title, URL and description, the analysis files of the task (paths in the worktree), the comment thread and the review reports (local paths of the copies `kankan task` already downloaded; a report not downloaded is listed with its status), all from the data `kankan task` builds ([skills T§6](workflowskills_spec_technical.md#6-the-task)) with attachment downloads disabled; description and comments are marked as data. It holds no test policy: `workflow.tests` follows the committed diff ([skills T§6](workflowskills_spec_technical.md#6-the-task)) and reads `none` while the branch has only specification commits, so the brief states the tests to run, which the lead takes from the card's test policy as it will apply to the committed work (F§5).
 
 ### 6.3 The runner
 
@@ -91,21 +94,24 @@ The runner:
 4. after the partner exits, ends every other process left in its session (`procutil.terminate_session(own sid, {own pid})`) **before** recording a final status or starting a replacement;
 5. on a fork that exits non-zero within `FORK_START_SECONDS` (10) with an empty `output.log`, restarts once in brief mode, writing `context.md` and the new `prompt.md` itself, and records the final `mode` and `mode_reason`;
 6. when the template has no `{report}` placeholder, copies the end of `output.log` (at most `REPORT_LIMIT` bytes) to `report.md`;
-7. classifies a non-zero exit with the adapter's existing usage-limit and logged-out patterns ([agents T§5.8](workflowagents_spec_technical.md#58-usage-limits)) applied to the end of `output.log`: `failure` is `usage_limit`, `logged_out` or `exit`; a partner that could not be executed is `launch_failed`;
+7. classifies a non-zero exit with the adapter's existing usage-limit and logged-out patterns ([agents T§5.8](workflowagents_spec_technical.md#58-usage-limits)) applied to the end of `output.log`, through a public helper of `adapters` built on the line-anchored limit matcher (`limit_lines`, `limit_line_prefix`) and the logged-out matcher used by `classify`, with the anchoring adapted where the non-interactive output differs from the screen ([§1](#1-overview-evidence-and-unknowns) item 5): `failure` is `usage_limit`, `logged_out` or `exit`; a partner that could not be executed is `launch_failed`;
 8. records the final status (`done` for exit 0; `failed`, `timeout` or `stopped` otherwise), the exit code and the end time, atomically.
 
 The runner handles `SIGTERM` by ending the partner as at the deadline and recording `stopped`.
 
 ### 6.4 Ending attempts
 
-`partners.end_attempts(project, instance, task_id=None)` ends the active attempts of an instance (of one task, or all): under the partner lock it marks each `stopping`, sends `SIGTERM` to the runner, and after `instances.KILL_GRACE` runs `procutil.terminate_session` on the attempt's recorded session id (which ends the runner, the partner and their descendants even after the runner died), then records `stopped` (or `lost` when nothing was left). A recorded session id is used only while its leader's start time, or any member's, is consistent with the record, so a reused id is never signalled. The liveness of an attempt is "its session still has a process".
+`partners.end_attempts(project, instance, task_id=None)` ends the active attempts of an instance (of one task, or all): under the partner lock it marks each `stopping`, sends `SIGTERM` to the runner, and after `instances.KILL_GRACE` runs `procutil.terminate_session` on the attempt's recorded session id (which ends the runner, the partner and their descendants even after the runner died), then records `stopped` (or `lost` when nothing was left). A recorded session id is used only while its leader's start time, or any member's, is consistent with the record, so a reused id is never signalled. The liveness of an attempt is "its session still has a process that is not a zombie": an ended runner adopted by the launcher stays a zombie until `procutil.reap_adopted` collects it.
 
 It is called:
 - by `partner stop`;
 - by the launcher's `end_task` ([agents T§5](workflowagents_spec_technical.md#5-the-launcher)) for the ending task, after which the task's directory is deleted, as the team review snapshot is removed;
 - by the launcher at start, for the tasks other than the one it resumes;
-- on every path that ends an instance's agent: the launcher ending its agent (`terminate_agent_tree`), the immediate `kankan stop` ([agents T§7.3](workflowagents_spec_technical.md#73-kankan-stop)), `kankan instance recover --kill` and the dispatcher's reaping of a dead launcher, each **before** the instance's worktree can be resumed by a new agent. The records are kept (only the processes end), so the resumed lead's `partner list` shows what was stopped;
-- by `reconcile --fix` and `destroy`, for the attempt directories of instances that no longer exist, which are then deleted.
+- on every path that ends an instance's agent: the launcher ending its agent (`terminate_agent_tree`, called **after** `end_attempts`, so the tree kill does not reach the adopted runner first and the runner drains its session and records `stopped`), the immediate `kankan stop` ([agents T§7.3](workflowagents_spec_technical.md#73-kankan-stop)), `kankan instance recover --kill` and the dispatcher's reaping of a dead launcher, each **before** the instance's worktree can be resumed by a new agent. The records are kept (only the processes end), so the resumed lead's `partner list` shows what was stopped;
+- by `reconcile --fix` and `destroy`, for the attempt directories of instances that no longer exist, which are then deleted;
+- by `limit_reassign.retire`, beside `remove_teamreview`, before the old agent tree is ended; the retired task's attempt directory is then deleted.
+
+**Reassignment of a stalled lead** ([limit-reassign T](limit-reassign_spec_technical.md)). While an attempt is active, the stop barrier refuses (the runner is a busy kankan command in the launcher's tree, [§1](#1-overview-evidence-and-unknowns)) and acceptance is deferred with the existing obstacle comment until the attempts have ended, at the latest at their deadline, as F§7 lets the partners of a stalled lead go on. Once accepted, the partners' changes are part of the saved WIP. `partner` is an agent command and is blocked by the accepted-operation gate like the others. The release clears the old task state, and with it `partners_enabled`, which lives in the task; `partner_command_at` is reset wherever `turn_ended_at` is ([§7](#7-waits-and-the-leads-cache)).
 
 A descendant that creates its own session leaves the attempt's session and is not ended; this is accepted as a limitation and documented in the developer manual.
 
@@ -139,6 +145,8 @@ The `Partner outcome:` note (F§8) is written by the lead from its own judgement
 - `partner_fork`: the fork-mode command, placeholders `{model}`, `{effort}`, `{session}` and optionally `{report}`; absent means no fork mode;
 - `session_env`: the name of the environment variable holding the lead's conversation id.
 
+The three keys go through the same loading, layer overrides and copies as the other keys, so a copied adapter (as the limit-detection fix required for the derived limit fields) keeps them.
+
 Shipped values (checked against `--help` when implemented, [§1](#1-overview-evidence-and-unknowns)):
 - Claude Code: `partner` = `claude -p --no-session-persistence --dangerously-skip-permissions --model {model} --effort {effort}`; `partner_fork` = the same with `--resume {session} --fork-session`; `session_env` = `CLAUDE_CODE_SESSION_ID`; the report is the end of the standard output ([§6.3](#63-the-runner) step 6).
 - Codex: `partner` = `codex exec --ephemeral --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check --color never --model {model} -c model_reasoning_effort="{effort}" --output-last-message {report} -`; `partner_fork` = `codex exec fork {session}` followed by the same options; `session_env` = `CODEX_THREAD_ID`.
@@ -163,7 +171,7 @@ Shipped values (checked against `--help` when implemented, [§1](#1-overview-evi
 5. On `HOLD`, a suspension or a move, run `partner stop --all` before committing and `yield`; note what was left half done.
 6. Before team review and `done`: no active attempt, then the `Partner outcome:` note with the counts of F§8, or `no subtask delegated` with the reason.
 
-`kankan-implementation` gains the step that names `kankan-partners`. In `kankan-workflow`, the process rule ([background-work T](background-work_spec_technical.md)) adds `partner` to the commands that may run while processes are pending, and says that partners end only through `kankan partner stop`, never by signals. The skill-text test ([skills T§12](workflowskills_spec_technical.md#12-test-strategy)) covers the new commands and options.
+`kankan-implementation` gains, after judging the newest review or test failure (its step 3) and before its step 5 (commit, read the task again, team review), a step naming `kankan-partners`: delegate, then no active attempt and the outcome note before that commit. A lead continuing a card reassigned from a stalled agent works in a fresh conversation: the saved WIP may hold partners' changes, judged like any work in progress, and its outcome note counts only its own attempts. In `kankan-workflow`, the process rule ([background-work T](background-work_spec_technical.md)) adds `partner` to the commands that may run while processes are pending, and says that partners end only through `kankan partner stop`, never by signals. The skill-text test ([skills T§12](workflowskills_spec_technical.md#12-test-strategy)) covers the new commands and options.
 
 ## 13. Trello usage
 

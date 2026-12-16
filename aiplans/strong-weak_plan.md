@@ -2,6 +2,8 @@
 
 **Specification:** [functional](../aispecs/strong-weak_spec_functional.md) (approved) and [technical](../aispecs/strong-weak_spec_technical.md). References `F§n` and `T§n` are to them.
 
+**Checked against `kankan-agents` 2304528** (merged into the card branch). The integration branch gained the reassignment of usage-limited cards ([limit-reassign T](../aispecs/limit-reassign_spec_technical.md)), the test policy that follows the committed diff, line-anchored limit patterns and a renumbered implementation skill. The plan covers them in steps 1, 5, 7, 8, 10 and 11. Observed: an orphaned runner is adopted by the launcher (a child subreaper) and recognized as a busy kankan command by the stop barrier (T§1).
+
 Work in this order. Each step keeps the test suite green and mypy at exit 0. Use 4-space indentation, the standard library only, and the annotation rules of [developer manual §7](../docs/developer-manual.md#7-type-annotations). User-facing texts go in `kankan/messages.py`. Run single test files serially while working; at the end, run the full suite in parallel (`setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`).
 
 ## 1. Confirm the unknowns on the real harnesses (T§1)
@@ -12,6 +14,7 @@ Check by hand, in a scratch directory outside the repository:
 3. `codex exec fork` accepts the options in T§10.
 4. The session and process group that each harness gives a tool's process.
 5. Over several returned waits that span the original expiry, the lead's requests read the cache.
+6. What a usage limit and a logged-out harness print in `claude -p` and `codex exec` output, and whether the line-anchored limit patterns match it (T§1 item 5).
 
 Record the results in `docs/adapter-notes.md`, and correct the templates of T§10 where a result contradicts them. If item 5 fails for Claude Code, or any result would change a behaviour of F, `kankan ask` before going on.
 
@@ -70,7 +73,9 @@ Tests:
 - `kankan/adapters.py`: add `partner`, `partner_fork` and `session_env`. Validate their placeholders, refuse shell syntax, and require the full-access arguments in both templates.
 - `kankan/adapters_default.json`: add the shipped values, as confirmed in step 1.
 
-Tests in `tests/test_adapters_v2.py`: placeholder validation; a template without its full-access arguments refused; overrides by layer; the shipped values parsed.
+- `kankan/adapters.py`: a public helper classifying a partner's output as `usage_limit` or `logged_out`, built on the line-anchored limit matcher and the logged-out matcher, adapted to the non-interactive output as found in step 1 (T§6.3 step 7).
+
+Tests in `tests/test_adapters_v2.py`: placeholder validation; a template without its full-access arguments refused; overrides by layer; the new keys kept in adapter copies; the shipped values parsed; the output helper on usage-limit, logged-out and ordinary output.
 
 ## 6. Refusing agent commands from partners (T§9)
 
@@ -95,7 +100,7 @@ Tests:
 - the per-instance partner lock;
 - the choice of mode and its reason;
 - `prompt.md`, from the preamble, the context path and the brief;
-- `context.md`, from `kankan task`'s data without downloads;
+- `context.md`, from `kankan task`'s data without downloads and without the test policy (the brief names the tests, T§6.2);
 - the audit entries.
 
 `kankan/messages.py`: the partner preamble and the context file headings.
@@ -103,7 +108,7 @@ Tests:
 Tests in the new `tests/test_partners.py`:
 - each mode and reason;
 - the rules in the preamble;
-- the context file, with an undownloaded report listed and the data marked as data;
+- the context file, with an undownloaded report listed, the data marked as data and no test policy;
 - the record transitions;
 - `lost` detection.
 
@@ -115,7 +120,7 @@ Tests in the new `tests/test_partners.py`:
   - draining the attempt's session before recording a final status or starting a replacement;
   - the fallback from a refused fork to brief mode;
   - the report copy;
-  - failure classification with the adapter's usage-limit and logged-out patterns;
+  - failure classification with the helper of step 5;
   - `SIGTERM` handling;
   - `end_attempts(project, instance, task_id=None)`.
 - `kankan/cli.py`: the hidden `partner-run` entry, exempt from the board version check, which validates the managed attempt directory and its `starting` record.
@@ -160,7 +165,10 @@ Tests:
 - `kankan/launcher.py`:
   - `end_task` calls `end_attempts` for the task and deletes the task's directory;
   - at start, the launcher ends the attempts of other tasks;
-  - wherever it ends its agent, it calls `end_attempts` before the worktree is reused.
+  - wherever it ends its agent, it calls `end_attempts` **before** `terminate_agent_tree`, so the adopted runner drains its session and records `stopped`, and before the worktree is reused;
+  - `partner_command_at` is reset where `turn_ended_at` is.
+- `kankan/partners.py`: liveness ignores zombies (an ended adopted runner waits for `procutil.reap_adopted`).
+- `kankan/limit_reassign.py`: `retire` calls `end_attempts` beside `remove_teamreview` and deletes the retired task's attempt directory. Acceptance needs no new code: the stop barrier already defers while a runner is alive (T§6.4).
 - `kankan/instances.py` (`recover_recorded`, used by `instance recover --kill` and the dispatcher's reaping) and `kankan/stopall.py` (immediate stop): call `end_attempts` for the instance.
 - `kankan/diag.py` (`reconcile --fix`) and `kankan/destroy.py`: end the processes and remove the attempt directories of instances that no longer exist.
 - `docs/developer-manual.md`: the limitation that a descendant which creates its own session escapes.
@@ -170,11 +178,12 @@ Tests:
 - `tests/test_stop_start.py`: an immediate stop, after which the resumed lead finds the partner's changes.
 - `tests/test_instances.py`: `recover_recorded` leaves no runner or partner process.
 - `tests/test_reconcile.py`, `tests/test_destroy.py`: orphaned directories removed.
+- `tests/test_limit_reassign.py`: an active attempt defers acceptance with the obstacle comment; after it ends, acceptance goes on and the WIP holds the partner's changes; `retire` ends the attempts and removes the directory; `partner` is refused once the operation is accepted.
 
 ## 11. Skills (T§12)
 
 - New `kankan/skills/kankan-partners/SKILL.md` and `kankan/skills/kankan-partners/LOADER.md`, with the procedure of T§12, including where delegation begins in each branch.
-- `kankan/skills/kankan-implementation/SKILL.md`: the step that names the new skill.
+- `kankan/skills/kankan-implementation/SKILL.md`: the step that names the new skill, between judging the newest review or test failure (step 3) and the commit before team review (step 5), and the line for a lead continuing a reassigned card (T§12).
 - `kankan/skills/kankan-workflow/SKILL.md`: `partner` in the process rule; partners end only through `kankan partner stop`.
 - `kankan/tune.py`: `SKILLS` and `PHASE_SKILLS["impl"]`.
 - `kankan/messages.py`: the readme texts for the new folders.
@@ -231,6 +240,7 @@ Then run `.venv/bin/mypy` (exit 0) and the full test suite in parallel.
 - `kankan/statusline.py`
 - `kankan/launcher.py`
 - `kankan/instances.py`
+- `kankan/limit_reassign.py`
 - `kankan/stopall.py`
 - `kankan/diag.py`
 - `kankan/doctor.py`
@@ -264,6 +274,7 @@ Then run `.venv/bin/mypy` (exit 0) and the full test suite in parallel.
 - `tests/test_instances.py`
 - `tests/test_reconcile.py`
 - `tests/test_destroy.py`
+- `tests/test_limit_reassign.py`
 - `tests/test_skill_texts.py`
 - `tests/test_effective_skills.py`
 - `tests/test_skill_files.py`
