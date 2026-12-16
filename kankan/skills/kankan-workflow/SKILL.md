@@ -55,12 +55,13 @@ A comment of kankan saying that the card was given back because its agent is sta
 
 ## Your phase
 
-Follow the skill of your phase for its steps, the commands it names, their order and the action for each answer of kankan. The agent commands are `task`, `note`, `ask`, `fail`, `block`, `yield`, `question`, `done`, `answer`, `handoff`, `make-task`, `changes`, `teamreview`, `partner`, `sync`, `verify`, `integrate` and `tests-failed`. Each phase accepts only its own, and kankan checks every step: a command that fails a check changes nothing, and its message says what to fix.
+Follow the skill of your phase for its steps, the commands it names, their order and the action for each answer of kankan. The agent commands are `task`, `note`, `ask`, `fail`, `block`, `yield`, `question`, `done`, `answer`, `handoff`, `make-task`, `changes`, `teamreview`, `partner`, `wait`, `sync`, `verify`, `integrate` and `tests-failed`. Each phase accepts only its own, and kankan checks every step: a command that fails a check changes nothing, and its message says what to fix.
 
 ## Progress and trouble
 
 - Publish useful progress with `kankan note "<text>"`: it becomes a comment on the card.
 - `kankan ask "<question>"` before stopping for a question to the user (analysis, implementation and review only), then wait: the answer arrives in this terminal.
+- `kankan wait` after explaining something at an approval step without changing the file (analysis and implementation only): the instance waits for the approval again, and the next comments arrive in this terminal.
 - `kankan fail "<reason>"` for an error that needs the user.
 - `kankan block "<reason>"` for an obstacle that prevents completing the card (implementation, review and integration), leaving a merge that cannot be resolved in progress.
 - A comment with `answers_block` is a board member's answer to an earlier block. It settles the issue of that block: never `block`, `fail` or `ask` again for it, also when you would word the issue differently, and the newest answer prevails on what it settles. If you still disagree, say so once with `kankan note` and go on. Judge everything the answer does not settle as usual.

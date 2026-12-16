@@ -1,4 +1,4 @@
-# Approval waits after forwarded comments (not implemented)
+# Approval waits after forwarded comments
 
 ## 1. Replying during approval
 
@@ -18,14 +18,13 @@ Extends the inactivity rule in [agents F§5.6](workflowagents_spec_functional.md
 
 Recovery requires a clean worktree, the same commit as when the input was sent, a terminal showing no background work and no partner agent of the task still running (see [strong-weak F](strong-weak_spec_functional.md)). A committed revision still needs to be handed over. A dirty or unreadable worktree, a changed commit, or visible background work leaves the instance subject to the existing inactivity rule, including the background-work reminder where applicable. Card moves, holds, other suspension requests and the reassignment of a card stalled by a usage limit (see [limit-reassign F](limit-reassign_spec_functional.md)) take precedence.
 
-## 3. Acceptance scenarios
+## 3. Acceptance tests
 
 1. While awaiting functional specification approval, the agent receives a board comment, answers with only a note and becomes ready. After the grace period the instance is waiting, with no inactivity error. A second comment posted during the first reply reaches the agent, and a comment posted after the instance returns to waiting also reaches it. The audit log identifies the recovery and the card gets no new cache note or recovery comment. The same grace period applies if the agent posted no note.
 2. Repeat for technical specification, implementation plan and revised implementation plan approvals. A tick received while the agent is replying is handled ahead of pending comments when waiting resumes. A later tick also advances through the usual workflow.
 3. An agent becomes ready without a signal outside an approval step. The existing inactivity error appears after the ordinary timeout.
 4. An agent becomes ready after a forwarded comment at an approval step with uncommitted changes. It remains working and gets the ordinary inactivity error. A terminal showing background work instead follows the existing reminder and error sequence.
 5. The agent posts an explanation and explicitly returns to waiting. The waiting state resumes without the recovery grace period. The existing approval item, attachment and cache note are preserved, and a queued reply remains deliverable.
-
 6. The agent commits a revision and stops without handing it over, or its worktree status cannot be read. The ordinary inactivity rule applies.
 7. The user puts the card on hold or moves it during the grace period. The normal suspension workflow applies.
 8. The agent needs a decision, asks and enters the normal answer wait. In a separate turn it revises the artifact and hands it over again, replacing the attachment under the normal approval rules.

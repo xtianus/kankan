@@ -506,10 +506,29 @@ ACCEPTANCE = {
             "partners_e2e:parallel_delegation_with_a_timeout_a_retry_a_takeover_and_the_outcome_note_before_done",
             "partners_e2e:question_cards_delegate_nothing_and_the_skills_send_plain_merges_alone",
         ),
+    },    "approval-wait": {
+        1: ("approval_wait:a_silent_turn_returns_to_its_approval_wait_and_the_next_comments_arrive",),
+        2: (
+            "approval_wait:a_silent_turn_returns_to_its_approval_wait_and_the_next_comments_arrive",
+            "approval_wait:a_tick_during_the_reply_is_consumed_before_the_pending_comments",
+        ),
+        3: ("approval_wait:outside_an_approval_step_the_inactivity_rule_applies",),
+        4: ("approval_wait:a_turn_that_did_work_keeps_the_inactivity_rule",),
+        5: (
+            "approval_wait:explicit_wait_needs_no_grace",
+            "agentcmds:wait_returns_to_each_analysis_approval_and_changes_nothing",
+            "agentcmds:wait_at_the_revised_plan_and_its_refusals",
+        ),
+        6: ("approval_wait:a_turn_that_did_work_keeps_the_inactivity_rule",),
+        7: ("approval_wait:signals_and_holds_go_before_the_recovery",),
+        8: (
+            "agentcmds:revised_plan_waits_and_a_revision_replaces_the_attachment",
+            "agentcmds:analysis_done_forms_through_cli",
+        ),
     },
 }
 
-SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10}
+SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check"}
 

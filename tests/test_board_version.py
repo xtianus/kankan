@@ -24,7 +24,7 @@ SCREEN = "SCREEN"  # replaced by the path of a saved screen file
 PARSED = ("init", "migrate", "up", "autostart", "stop", "start", "status", "doctor", "destroy", "adapter",
           "statusline", "skill", "dispatcher", "supervisor", "launcher",
           "task", "note", "ask", "fail", "block", "yield", "question", "done", "changes", "answer", "handoff",
-          "make-task", "teamreview", "partner", "resolve", "sync", "verify", "integrate", "tests-failed", "merge-request", "instance",
+          "make-task", "teamreview", "partner", "wait", "resolve", "sync", "verify", "integrate", "tests-failed", "merge-request", "instance",
           "release", "claims", "purge-remote", "reconcile", "card")
 
 # operations technical §1 and §3: what runs on a board of another version (the invocation is the evidence)
@@ -56,7 +56,7 @@ REFUSED = [
     ["answer", "--turn", "0123", "the answer"], ["handoff", "--turn", "0123", "--file", "/tmp/s.md"],
     ["make-task", "--turn", "0123"], ["teamreview", "--file", "/tmp/prompt.md"],
     ["partner", "list"], ["partner", "start", "--type", "codex-gpt61sol-low", "--brief", "/tmp/b.md"], ["partner", "wait"],
-    ["partner", "stop", "--all"],
+    ["partner", "stop", "--all"], ["wait"],
     ["resolve", "Ab12Cd34"], ["resolve", "Ab12Cd34", "--done"], ["sync"], ["verify", "--tested", "abc"],
     ["integrate", "--tested", "abc"], ["tests-failed", "--file", "x.md"], ["merge-request", "my-work"],
     # the administration commands (operations technical §5.2)

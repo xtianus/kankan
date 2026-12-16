@@ -681,6 +681,12 @@ AGENT_PLAN_STEP = ("the implementation plan waits for its check (step `{step}`):
 AGENT_NO_PLAN = "this card has no implementation plan to revise"
 AGENT_PLAN_APPROVED = ("the revised plan is already approved: implement it (`kankan done --plan` is for checking the "
                        "plan and while its approval is pending)")
+AGENT_NO_APPROVAL = ("no approval is pending at step `{step}`: `kankan wait` returns to an approval wait only while "
+                     "a handed-over file waits for its approval item")
+AGENT_APPROVAL_ITEM_MISSING = ("the approval item `{item}` is missing from `User Commands`: hand the file over again "
+                               "with `kankan done {option} {path}`")
+AGENT_APPROVAL_FILE_CHANGED = ("`{path}` differs from the file handed over for approval: commit it and hand it over "
+                               "again with `kankan done {option} {path}` instead of `kankan wait`")
 AGENT_HEAD_MOVED = ("the reviewer changes nothing on the branch: HEAD is {head}, the review started at {review_head}; "
                     "reset the worktree to `{review_head}` and report the changes with `kankan changes --file <report>`")
 AGENT_REPORT_INSIDE = "the report `{path}` is inside the worktree: write it outside the worktree"
@@ -852,6 +858,7 @@ TESTS_FAILED_HELP = "return the card to Implementation with the failure summary 
 RESOLVE_COMMAND_HELP = "finish a blocked merge by hand in its blocked-<shortLink> worktree"
 RESOLVE_DONE_HELP = "the merge is committed: remove the worktree and send the card to Integration"
 YIELD_HELP = "give the card back where it is (agent command)"
+WAIT_HELP = "return to the pending approval wait after an explanation (agent command)"
 QUESTION_HELP = "classify the card as a question (agent command)"
 DONE_HELP = "hand over an analysis file, or declare the phase's work done (agent command)"
 CHANGES_HELP = "attach a review report and send the card back (agent command)"

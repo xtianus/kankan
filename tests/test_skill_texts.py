@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+import pytest
+
 from kankan.errors import Status
 from kankan import activation, agentcmds, cli
 from tests.test_skill_files import SKILLS, skill_text
@@ -123,3 +125,17 @@ def test_phase_skills_say_how_to_continue_a_reassigned_card():
     for skill in ("kankan-analysis", "kankan-implementation", "kankan-review", "kankan-integration"):
         assert "reassigned from a stalled agent" in skill_text(skill), skill
     assert "answered afresh" in skill_text("kankan-implementation")
+
+
+@pytest.mark.parametrize("skill,steps", [("kankan-analysis", ("approve_functional", "approve_technical", "approve_plan")),
+                                         ("kankan-implementation", ("approve_revised_plan",))])
+def test_approval_steps_name_the_three_endings_of_a_reply(skill, steps):
+    """Approval-wait F§1, T§1: at an approval step every reply ends with `ask`, a new hand-over of the same path, or
+    a note followed by `wait`; never with a question in a note, never without a signal."""
+    text = skill_text(skill)
+    for step in steps:
+        assert f"`{step}`" in text
+    assert "kankan ask \"<question>\" --json` (never a question in a note)" in text
+    assert "`kankan note \"<explanation>\" --json` then `kankan wait --json`" in text
+    assert "never end your turn otherwise" in text
+    assert "Otherwise wait." not in text

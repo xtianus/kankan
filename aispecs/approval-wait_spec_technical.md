@@ -1,4 +1,4 @@
-# Approval waits after forwarded comments (not implemented)
+# Approval waits after forwarded comments
 
 ## 1. Returning to the existing wait
 

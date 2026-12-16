@@ -140,6 +140,7 @@ def _agent_parsers(sub: Any) -> None:
                                       ("fail", "reason", messages.FAIL_HELP), ("block", "reason", messages.BLOCK_HELP)):
         sub.add_parser(name, parents=[_common()], help=help_text).add_argument(argument)
     sub.add_parser("yield", parents=[_common()], help=messages.YIELD_HELP)
+    sub.add_parser("wait", parents=[_common()], help=messages.WAIT_HELP)
     sub.add_parser("question", parents=[_common()], help=messages.QUESTION_HELP)
     done = sub.add_parser("done", parents=[_common()], help=messages.DONE_HELP)
     done.add_argument("--spec", metavar="<path>")
@@ -626,7 +627,7 @@ def _cmd_statusline(args: argparse.Namespace) -> CommandResult:
 
 AGENT_COMMANDS = frozenset({"task", "note", "ask", "fail", "block", "yield", "question", "done", "changes", "answer",
                             "handoff", "make-task", "teamreview", "sync", "verify", "integrate", "tests-failed",
-                            "partner"})
+                            "partner", "wait"})
 
 
 def _project_of(args: argparse.Namespace) -> Project | None:
@@ -676,6 +677,12 @@ def _cmd_yield(args: argparse.Namespace) -> CommandResult:
     from kankan import agentcmds
     ctx, key = _agent("yield", args)
     return agentcmds.yield_(ctx, key), "card given back"
+
+
+def _cmd_wait(args: argparse.Namespace) -> CommandResult:
+    from kankan import agentcmds
+    ctx, _ = _agent("wait", args)
+    return agentcmds.wait(ctx), "waiting for the approval again"
 
 
 def _cmd_question(args: argparse.Namespace) -> CommandResult:
@@ -816,7 +823,7 @@ for _name, _handler in (("task", _cmd_task), ("note", _cmd_note), ("ask", _cmd_a
                         ("handoff", _cmd_handoff), ("make-task", _cmd_make_task), ("teamreview", _cmd_teamreview),
                         ("sync", _cmd_sync),
                         ("verify", _cmd_verify), ("integrate", _cmd_integrate), ("tests-failed", _cmd_tests_failed),
-                        ("partner", _cmd_partner)):
+                        ("partner", _cmd_partner), ("wait", _cmd_wait)):
     COMMANDS[_name] = _handler
 
 COMMANDS["dispatcher"] = _cmd_dispatcher
