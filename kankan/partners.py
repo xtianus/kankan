@@ -464,6 +464,11 @@ def start(ctx: AgentContext, type_name: str, brief_path: str) -> dict[str, Any]:
             running = [r for d, r in current if _settled(d, r).get("status") in ACTIVE]
             if len(running) >= limit:
                 raise KankanError(Status.NEEDS_ACTION, messages.PARTNER_LIMIT.format(active=len(running), limit=limit))
+            if any(r.get("type") == type_name and r.get("failure") in FAILURES_EXCLUDING for _, r in current):
+                # an attempt of the type failed since the availability read: it is left out now
+                names = ", ".join(entry["type"] for entry in found.available if entry["type"] != type_name)
+                raise KankanError(Status.USAGE_ERROR, messages.PARTNER_TYPE_UNAVAILABLE.format(
+                    type=type_name, available=names or messages.PARTNER_NONE_AVAILABLE))
             n = 1 + max((int(r.get("id") or 0) for _, r in current), default=0)
             directory = task_dir(paths, ctx.instance, task_id) / str(n)
             directory.mkdir(parents=True)
@@ -512,6 +517,9 @@ def _launch(directory: Path, record: dict[str, Any], env: Mapping[str, str], wor
             break
         time.sleep(0.05)
     procutil.terminate_session(process.pid, set(), grace=KILL_GRACE)
+    late = read_attempt(directory)
+    if late is not None and late.get("runner") is not None:
+        end_members(late)  # a runner that claimed the attempt after the last read may have started a tool already
     process.poll()
     # a handshake published after the last read lost the race: the session is ended, so the attempt failed
     return change_attempt(directory, lambda r: r.get("status") in ACTIVE
@@ -740,11 +748,12 @@ def _run_partner(paths: Paths, directory: Path, record: dict[str, Any], stop: _S
                 child.wait()
                 break
             time.sleep(RUNNER_POLL_SECONDS)
+        fast = time.monotonic() - began < FORK_START_SECONDS  # measured at the exit, before the drain
         _drain(record)
         code = child.returncode
         # a fork refused at start (an unknown session, a thread not loaded) prints its own diagnostic: a fast failure
         # is taken for a refusal unless it is a usage limit or a logout, which no other mode would escape
-        if status is None and mode == "fork" and code != 0 and time.monotonic() - began < FORK_START_SECONDS \
+        if status is None and mode == "fork" and code != 0 and fast and not stop.requested \
                 and partner_failure(adapter, _tail(output)) is None:
             mode = "brief"
             brief = (directory / "brief.md").read_text(encoding="utf-8")
