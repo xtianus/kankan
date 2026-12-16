@@ -176,7 +176,9 @@ Tests (as implemented: the hooks are one call each, so a sleeping process record
 - `tests/test_partner_ending.py`: `end_task` (only the ended task's attempts), `shutdown` (before the tree kill), `recover_recorded`, and `remove_orphans` as `reconcile --fix` and `destroy` call it, with the `reconcile --fix` report.
 - `tests/test_launcher_resume.py`: the restart ends the earlier agent's partners and deletes their directories; the partners' changes stay in the worktree.
 - `tests/test_partner_runner.py`: a live runner counts as a busy kankan command, so the limit-reassign stop barrier defers acceptance while it runs.
-- Not covered by a dedicated test: the immediate `stop` and `limit_reassign.retire` calls (one line each, beside calls the existing tests cover).
+- `tests/test_stop_start.py`: an immediate stop ends the partners of a held and of a free instance.
+- `tests/test_limit_reassign.py`: `retire` ends the stalled conversation's attempts and deletes their directory.
+- `tests/test_partner_runner.py`: the stop barrier (`procutil.freeze_tree`) defers on a live runner; a record of another boot is `lost` without any signal.
 
 ## 11. Skills (T§12)
 
@@ -276,6 +278,8 @@ Then run `.venv/bin/mypy` (exit 0) and the full test suite in parallel.
 - `tests/test_task_json.py`
 - `tests/test_tune_settings.py`
 - `tests/test_up.py`
+- `tests/test_limit_reassign.py`
+- `tests/test_stop_start.py`
 - `aiknowledge/architecture.md`
 - `aiknowledge/boardsettings.md`
 - `aispecs/kanban_requirements.md`

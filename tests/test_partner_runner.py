@@ -3,6 +3,7 @@ own Unix session and its grandchildren, a refused fork, both ways of producing t
 and ``end_attempts`` after its runner died."""
 import json
 import os
+import subprocess
 import time
 
 import pytest
@@ -142,4 +143,25 @@ def test_a_running_runner_is_a_busy_kankan_command(project, fake_trello, agents,
     lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "sleep 30"))
     runner = record(project, lead)["runner"]
     assert procutil.busy_command(runner["pid"])
+    # the runner is a child of this process, as an adopted runner is the launcher's: the barrier sees it and defers
+    agent = subprocess.Popen(["sleep", "1000"])
+    try:
+        frozen, reason = procutil.freeze_tree(agent.pid, procutil.start_time(agent.pid), keep=[], own=set(),
+                                              deadline=time.monotonic() + 5)
+        assert frozen == [] and "Git or kankan command" in reason
+        assert not procutil.stopped(agent.pid) and not procutil.stopped(runner["pid"])
+    finally:
+        agent.kill()
+        agent.wait(5)
     lead.ok("partner", "stop", "--all")
+
+
+def test_a_record_of_another_boot_is_lost_and_its_session_never_signalled(project, fake_trello, agents, tmp_path):
+    """After a reboot, a stale record's session id may name an unrelated session: nothing is signalled."""
+    from tests.partner_helpers import ended, fake_attempt
+    process, folder = fake_attempt(project.paths, "impl-claude-1", "t-0")
+    partners.change_attempt(folder, lambda r: r["runner"].update(boot_id="another-boot") is None)
+    assert partners.end_attempts(project.paths, "impl-claude-1") == {1: "lost"}
+    assert not ended(process, 0.3)
+    process.kill()
+    process.wait(5)

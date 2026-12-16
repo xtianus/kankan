@@ -101,13 +101,13 @@ The runner handles `SIGTERM` by ending the partner as at the deadline and record
 
 ### 6.4 Ending attempts
 
-`partners.end_attempts(project, instance, task_id=None)` ends the active attempts of an instance (of one task, or all): under the partner lock it marks each `stopping`, sends `SIGTERM` to the runner, and after `instances.KILL_GRACE` runs `procutil.terminate_session` on the attempt's recorded session id (which ends the runner, the partner and their descendants even after the runner died), then records `stopped` (or `lost` when nothing was left). A recorded session id is used only while its leader's start time, or any member's, is consistent with the record, so a reused id is never signalled. The liveness of an attempt is "its session still has a process that is not a zombie": an ended runner adopted by the launcher stays a zombie until `procutil.reap_adopted` collects it.
+`partners.end_attempts(paths, instance, task_id=None, ids=None)` ends the active attempts of an instance (of one task, or all): under the partner lock it marks each `stopping`, sends `SIGTERM` to the runner, and after `instances.KILL_GRACE` runs `procutil.terminate_session` on the attempt's recorded session id (which ends the runner, the partner and their descendants even after the runner died), then records `stopped` (or `lost` when nothing was left). A recorded session id is used only for its own boot and for members that started no earlier than the runner, so a reused id is never signalled. The liveness of an attempt is "its session still has a process that is not a zombie": an ended runner adopted by the launcher stays a zombie until `procutil.reap_adopted` collects it.
 
 It is called:
 - by `partner stop`;
 - by the launcher's `end_task` ([agents T§5](workflowagents_spec_technical.md#5-the-launcher)) for the ending task, after which the task's directory is deleted, as the team review snapshot is removed;
 - by the launcher at start, for every task of the instance, whose directories are then deleted;
-- on every path that ends an instance's agent: the launcher ending its agent (`terminate_agent_tree`, called **after** `end_attempts`, so the tree kill does not reach the adopted runner first and the runner drains its session and records `stopped`), the immediate `kankan stop` ([agents T§7.3](workflowagents_spec_technical.md#73-kankan-stop)), `kankan instance recover --kill` and the dispatcher's reaping of a dead launcher, each **before** the instance's worktree can be resumed by a new agent. The records are kept (only the processes end); a resumed task has a new task id (its restart counter), so the restarted launcher deletes them with the earlier task's directory, and the partners' changes remain in the worktree as work in progress;
+- on every path that ends an instance's agent: the launcher ending its agent at shutdown and at a login restart (`terminate_agent_tree`, called **after** `end_attempts`, so the tree kill does not reach the adopted runner first and the runner drains its session and records `stopped`), the immediate `kankan stop` ([agents T§7.3](workflowagents_spec_technical.md#73-kankan-stop), for every instance, a free one included), `kankan instance recover --kill` and the dispatcher's reaping of a dead launcher, each **before** the instance's worktree can be resumed by a new agent. The records are kept (only the processes end); a resumed task has a new task id (its restart counter), so the restarted launcher deletes them with the earlier task's directory, and the partners' changes remain in the worktree as work in progress;
 - by `reconcile --fix` and `destroy`, for the attempt directories of instances that no longer exist, which are then deleted;
 - by `limit_reassign.retire`, beside `remove_teamreview`, before the old agent tree is ended; the retired task's attempt directory is then deleted.
 
@@ -128,7 +128,7 @@ A descendant that creates its own session leaves the attempt's session and is no
 
 ## 8. Records and audit
 
-`attempt.json`: `id`, `task_id`, `type`, `harness`, `mode`, `mode_reason`, `brief_sha256`, `started_at`, `deadline`, `runner` (`pid`, `start`, `sid`), `status` (`starting`, `running`, `stopping`, `done`, `failed`, `timeout`, `stopped`, `lost`), `failure` (null, `exit`, `usage_limit`, `logged_out`, `launch_failed`), `exit_code`, `ended_at`, `report`. Written atomically, by `partner start` and `end_attempts` under the partner lock, and by the runner for its own transitions; a transition never moves a final status back.
+`attempt.json`: `id`, `task_id`, `type`, `harness`, `mode`, `mode_reason`, `brief_sha256`, `started_at`, `deadline`, `runner` (`pid`, `start`, `sid`, `boot_id`: a runner of another boot has no process left, so its stale identifiers are never signalled), `status` (`starting`, `running`, `stopping`, `done`, `failed`, `timeout`, `stopped`, `lost`), `failure` (null, `exit`, `usage_limit`, `logged_out`, `launch_failed`), `exit_code`, `ended_at`, `report`. Written atomically, by `partner start` and `end_attempts` under the partner lock, and by the runner for its own transitions; a transition never moves a final status back.
 
 Audit log entries (`auditlog`): `partner_started` (instance, card, task, id, type, mode, mode_reason), `partner_ended` (instance, card, id, status, failure, seconds), `partner_command_refused` (partner id, command).
 
@@ -171,7 +171,7 @@ Shipped values (checked against `--help` when implemented, [§1](#1-overview-evi
 5. On `HOLD`, a suspension or a move, run `partner stop --all` before committing and `yield`; note what was left half done.
 6. Before team review and `done`: no active attempt, then the `Partner outcome:` note with the counts of F§8, or `no subtask delegated` with the reason.
 
-`kankan-implementation` gains, after judging the newest review or test failure (its step 3) and before its step 5 (commit, read the task again, team review), a step naming `kankan-partners`: delegate, then no active attempt and the outcome note before that commit. A lead continuing a card reassigned from a stalled agent works in a fresh conversation: the saved WIP may hold partners' changes, judged like any work in progress, and its outcome note counts only its own attempts. In `kankan-workflow`, the process rule ([background-work T](background-work_spec_technical.md)) adds `partner` to the commands that may run while processes are pending, and says that partners end only through `kankan partner stop`, never by signals. The skill-text test ([skills T§12](workflowskills_spec_technical.md#12-test-strategy)) covers the new commands and options.
+`kankan-implementation` gains, after judging the newest review or test failure (its step 3) and before the commit that precedes team review (now its step 6), a step naming `kankan-partners` (its step 4): delegate, then no active attempt and the outcome note before that commit. A lead continuing a card reassigned from a stalled agent works in a fresh conversation: the saved WIP may hold partners' changes, judged like any work in progress, and its outcome note counts only its own attempts. In `kankan-workflow`, the process rule ([background-work T](background-work_spec_technical.md)) adds `partner` to the commands that may run while processes are pending, and says that partners end only through `kankan partner stop`, never by signals. The skill-text test ([skills T§12](workflowskills_spec_technical.md#12-test-strategy)) covers the new commands and options.
 
 ## 13. Trello usage
 
@@ -197,9 +197,11 @@ No new endpoint. `partner start` reads the card live (C1 with `checklists=all`) 
   - the report from `{report}` and from the output;
   - the instance variables absent from the partner's environment;
   - after the runner is killed, `end_attempts` still ends the partner by session.
-- **Launcher, stops and recovery:**
-  - `end_task` ends attempts and deletes the directory;
-  - a restarted launcher ends the attempts of other tasks;
-  - an immediate stop, `instance recover --kill` and the reaping of a dead launcher leave no runner or partner process before the instance resumes, and the resumed lead finds the partners' changes;
-  - `reconcile --fix` and `destroy` remove orphaned directories.
-- **Acceptance:** F§10 with the fake agent and the fake partner. The cache premise ([§1](#1-overview-evidence-and-unknowns) item 4) and the fork behaviour are checked by hand on real harnesses and recorded in `docs/adapter-notes.md`.
+- **Launcher, stops and recovery** (`tests/test_partner_ending.py`, `tests/test_launcher_resume.py`, `tests/test_stop_start.py`, `tests/test_limit_reassign.py`, with a sleeping process recorded as an attempt's runner):
+  - `end_task` ends the ending task's attempts and deletes its directory; `shutdown` ends them before the tree kill;
+  - a restarted launcher ends the earlier tasks' attempts and deletes their directories, and the resumed lead finds the partners' changes;
+  - an immediate stop and `instances.recover_recorded` (used by `instance recover --kill` and the reaping of a dead launcher) leave no partner process;
+  - `reconcile --fix` and `destroy` remove orphaned directories;
+  - the stop barrier defers on a live runner, and `retire` ends the stalled conversation's attempts and deletes their directory;
+  - a record of another boot is `lost` without any signal.
+- **Acceptance:** F§10 through the agent command line run in-process (`tests/agent_helpers.py`), with real runners and the fake partner (`tests/test_partners_e2e.py`, indexed in `tests/test_acceptance_index.py`). The cache premise ([§1](#1-overview-evidence-and-unknowns) item 4) and the fork behaviour are checked by hand on real harnesses and recorded in `docs/adapter-notes.md`.

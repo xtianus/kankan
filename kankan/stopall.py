@@ -269,10 +269,12 @@ def stop_all(project: Project, *, graceful: bool = False, confirm: Confirm, say:
                 report["sessions_closed"].append(name)
         exclude = _exclude()
         for name in names:
+            # strong-weak T§6.4: every instance's partners end, also a free instance's (its launcher died without
+            # ending them) and one that becomes free meanwhile, whose recovery is then skipped
+            partners.end_attempts(project.paths, name)
             if inv.liveness[name] == "free":
                 continue
             _settle_instance(project, name)
-            partners.end_attempts(project.paths, name)  # strong-weak T§6.4: also for an instance already free
             survivors = instances.recover_dead(project, name, kill_alive=True) \
                 if instances.liveness(project, name) != "free" else []
             survivors += _terminate_record(instances.read_proc(project, name), exclude)

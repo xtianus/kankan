@@ -1155,3 +1155,27 @@ def test_board_reads_of_acceptance_and_release_never_hold_the_project_lock(proje
     run_steps(launcher, 10)
     assert record_of(project, card["id"]).holder is None
     assert held_during and all(held_during)
+
+
+def test_retirement_ends_the_stalled_conversation_partners_and_their_records(project, fake, launchers, monkeypatch):
+    """Strong-weak T§6.4: `retire` ends the partners of the retired conversation (a stand-in runner here) and deletes
+    their attempt directories; an accepted operation fences `partner` like every agent command of the old agent."""
+    from kankan import agentcmds, partners
+    from tests.partner_helpers import ended, fake_attempt
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    task_id = str(launcher.task["id"])
+    process, folder = fake_attempt(project.paths, launcher.instance, task_id)
+    process.kill()  # ended before acceptance: the stop barrier defers while a runner lives (test_partner_runner)
+    process.wait(5)
+    stall(launcher)
+    tick(fake, card["id"])
+    monkeypatch.setattr(launcher, "spawn_agent", lambda: None)
+    run_steps(launcher, 8)
+    assert record_of(project, card["id"]).holder is None
+    assert not agentcmds._bound(record_of(project, card["id"]), launcher.instance, launcher.held_lease.session,
+                                {"id": task_id})
+    late, _ = fake_attempt(project.paths, launcher.instance, task_id, n=2)  # left by the stalled conversation
+    launcher.tmux.show(RESUMED)
+    run_steps(launcher, 1)
+    assert ended(late) and not partners.instance_dir(project.paths, launcher.instance).joinpath(task_id).exists()

@@ -271,3 +271,18 @@ def test_stop_graceful_on_v1_board_refuses_other_code(git_repo, fake_trello, mon
     finally:
         holder.kill()
         holder.wait()
+
+
+def test_stop_immediate_ends_the_partners_of_every_instance(project, fake_trello, holders, tmux_server):
+    """Strong-weak T§6.4: an immediate stop leaves no partner process, a held instance's nor a free one's; the
+    records stay, so the resumed lead's `partner list` shows what was stopped."""
+    from kankan import partners
+    from tests.partner_helpers import ended, fake_attempt
+    hold(project, holders, "impl-claude-1", mode="stubborn")
+    hold_card(project, fake_trello, "impl-claude-1")
+    instances.create(project, "impl-claude-2", OPUS)
+    held, held_folder = fake_attempt(project.paths, "impl-claude-1", "t-1")
+    free, free_folder = fake_attempt(project.paths, "impl-claude-2", "t-9")
+    stopall.stop_all(project, confirm=yes, say=lambda text: None, tmux=tmux_server)
+    assert ended(held) and ended(free)
+    assert partners.read_attempt(held_folder)["status"] == partners.read_attempt(free_folder)["status"] == "stopped"

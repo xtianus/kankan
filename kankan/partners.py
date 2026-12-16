@@ -139,9 +139,12 @@ def summary(record: Mapping[str, Any]) -> dict[str, Any]:
 
 def session_members(record: Mapping[str, Any]) -> list[int]:
     """The processes left in the attempt's session that are not zombies and started no earlier than its runner, so a
-    session id reused since is never taken for the attempt's."""
+    session id reused since is never taken for the attempt's. A runner of another boot has no process left: its
+    identifiers mean nothing now."""
     runner = record.get("runner")
     if not isinstance(runner, Mapping) or not isinstance(runner.get("sid"), int):
+        return []
+    if runner.get("boot_id", procutil.boot_id()) != procutil.boot_id():
         return []
     started = runner.get("start")
     members = []
@@ -634,7 +637,7 @@ def run(directory_arg: str, cwd: Optional[str] = None) -> int:
             or not directory.name.isdigit() or record.get("status") != "starting" or record.get("runner") is not None:
         raise KankanError(Status.USAGE_ERROR, messages.PARTNER_RUN_REFUSED.format(path=directory_arg))
     me = os.getpid()
-    identity = {"pid": me, "start": procutil.start_time(me), "sid": os.getsid(0)}
+    identity = {"pid": me, "start": procutil.start_time(me), "sid": os.getsid(0), "boot_id": procutil.boot_id()}
     record = change_attempt(directory, lambda r: r.get("status") == "starting" and r.get("runner") is None
                             and r.update(runner=identity, status="running") is None) or record
     if record.get("status") != "running" or record.get("runner") != identity:
