@@ -36,13 +36,14 @@
       "monthly spend limit",
       "hit your spend cap",
       "you.?ve hit your (session|[0-9]+-hour|weekly|usage) limit",
-      "you.?ve (hit|reached|exceeded).{0,80}limit",
-      "(session|weekly|usage|rate)[ -]?limit.{0,30}(reached|exceeded)",
-      "(reached|exceeded).{0,40}(session|weekly|usage|rate)[ -]?limit",
+      "you.?ve (hit|reached|exceeded)[^.:;!?\\n]{0,80}limit",
+      "(session|weekly|usage|rate)[ -]?limit[^.:;!?\\n]{0,30}(reached|exceeded)",
+      "(reached|exceeded)[^.:;!?\\n]{0,40}(session|weekly|usage|rate)[ -]?limit",
       "workspace is out of credits",
-      "out of.{0,30}usage",
+      "out of[^.:;!?\\n]{0,30}usage",
       "stop and wait for limit to reset"
     ],
+    "limit_line_prefix": "^\\s*(?:\u23bf\\s*)?(?:[^\\s.:;!?]+\\s+){0,3}?",
     "prompt_line": ["^\\s*[\u276f>](\\s|$)"],
     "background": ["(^|\u00b7)\\s*[1-9]\\d*\\s+shells?\\s*(\u00b7|$)"],
     "limit_reset": [
@@ -202,12 +203,13 @@
       "monthly spend limit",
       "hit your spend cap",
       "you.?ve hit your (session|[0-9]+-hour|weekly|usage) limit",
-      "you.?ve (hit|reached|exceeded).{0,80}limit",
-      "(session|weekly|usage|rate)[ -]?limit.{0,30}(reached|exceeded)",
-      "(reached|exceeded).{0,40}(session|weekly|usage|rate)[ -]?limit",
+      "you.?ve (hit|reached|exceeded)[^.:;!?\\n]{0,80}limit",
+      "(session|weekly|usage|rate)[ -]?limit[^.:;!?\\n]{0,30}(reached|exceeded)",
+      "(reached|exceeded)[^.:;!?\\n]{0,40}(session|weekly|usage|rate)[ -]?limit",
       "workspace is out of credits",
-      "out of.{0,30}usage"
+      "out of[^.:;!?\\n]{0,30}usage"
     ],
+    "limit_line_prefix": "^\\s*(?:\u25a0\\s*)?(?:[^\\s.:;!?]+\\s+){0,3}?",
     "prompt_line": ["^\\s*\u203a(\\s|$)"],
     "background": [],
     "limit_reset": [

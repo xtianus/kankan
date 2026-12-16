@@ -48,7 +48,7 @@ Two files of the `kankan.tune` folder ([skills §7](workflowskills_spec_function
 
 They hold the **workflow defaults**, which `kankan init` asks for ([§2.1](#21-kankan-init)): for each `Workflow` item with a fixed name ([workflow §4.3](workflow_spec_functional.md#43-card-checklists)), whether new cards get it ticked; and the other **settings** the user may change, such as the test command or the prefix of kankan's lists (`kk:` by default). Like an `sshd_config`, both files list every key, commented out, with its description and its default, so the user sets a key by writing its value under it. The user manual's configuration reference lists the keys.
 
-The user may edit either file at any time, also while agents run: kankan picks up the change without being stopped and without the file being committed. A changed workflow default applies to the cards normalized afterwards.
+The user may edit either file at any time, also while agents run: kankan picks up the change without being stopped and without the file being committed. A changed workflow default applies to the cards normalized afterwards. `overlap_ignore` lists the paths and globs to skip during overlap checks. `overlap_small_bytes` gives the size limit for skipping existing paths on the integration branch, 100 bytes by default. A value of 0 disables the size rule. [Overlap-wait F§3](overlap-wait_spec_functional.md#3-files-left-out-of-the-overlap-check)
 
 ## 3. Board version and `kankan migrate`
 

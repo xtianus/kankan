@@ -68,3 +68,91 @@ assert child.wait() == 5
 '''
     result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=5)
     assert result.returncode == 0, result.stderr
+
+
+def test_freeze_tree_stops_and_thaws_the_agent_tree():
+    """limit-reassign T§2: the agent and its descendants are stopped, then continued."""
+    agent = subprocess.Popen([sys.executable, "-c", "import subprocess,time;subprocess.Popen(['sleep','1000']);"
+                              "time.sleep(1000)"])
+    try:
+        time.sleep(0.5)
+        frozen, reason = procutil.freeze_tree(agent.pid, procutil.start_time(agent.pid), keep=[], own={agent.pid},
+                                              deadline=time.monotonic() + 5)
+        assert reason is None and len(frozen) == 2
+        assert all(procutil.stopped(pid) for pid, _ in frozen)
+        procutil.thaw(frozen)
+        time.sleep(0.1)
+        assert not any(procutil.stopped(pid) for pid, _ in frozen)
+    finally:
+        procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=1, keep=[], own=set())
+        agent.wait(5)
+
+
+def test_freeze_tree_leaves_a_job_stopped_before_the_barrier_stopped():
+    """Review 3 finding 3: a child suspended before the barrier is not signalled nor continued by the thaw."""
+    agent = subprocess.Popen([sys.executable, "-c", "import os,signal,subprocess,time;"
+                              "child=subprocess.Popen(['sleep','1000']);os.kill(child.pid,signal.SIGSTOP);"
+                              "time.sleep(1000)"])
+    try:
+        time.sleep(0.5)
+        tree = procutil.agent_tree(agent.pid, procutil.start_time(agent.pid), keep=[], own={agent.pid})
+        child = next(pid for pid, _ in tree if pid != agent.pid)
+        assert procutil.stopped(child)
+        frozen, reason = procutil.freeze_tree(agent.pid, procutil.start_time(agent.pid), keep=[], own={agent.pid},
+                                              deadline=time.monotonic() + 5)
+        assert reason is None and [pid for pid, _ in frozen] == [agent.pid]
+        procutil.thaw(frozen)
+        time.sleep(0.2)
+        assert not procutil.stopped(agent.pid) and procutil.stopped(child)
+    finally:
+        procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=1, keep=[], own=set())
+        agent.wait(5)
+
+
+def test_freeze_tree_defers_on_a_busy_git_command():
+    """A Git (or kankan) command in the tree may hold a lock: nothing stays stopped and the reason is given."""
+    agent = subprocess.Popen(["bash", "-c", "exec -a git sleep 1000"])
+    try:
+        time.sleep(0.3)
+        frozen, reason = procutil.freeze_tree(agent.pid, procutil.start_time(agent.pid), keep=[], own={agent.pid},
+                                              deadline=time.monotonic() + 5)
+        assert frozen == [] and "Git or kankan command" in reason
+        time.sleep(0.1)
+        assert not procutil.stopped(agent.pid)
+    finally:
+        agent.kill()
+        agent.wait(5)
+
+
+def test_busy_command_is_recognized_by_its_program():
+    """A path argument ending in a directory named kankan is no kankan command; ``python -m kankan`` is."""
+    plain = subprocess.Popen(["sleep", "1000", "/home/user/kankan"])
+    module = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1000)", "-m", "kankanx"])
+    try:
+        time.sleep(0.2)
+        assert not procutil.busy_command(plain.pid) and not procutil.busy_command(module.pid)
+        assert not procutil.busy_command(os.getpid())
+    finally:
+        for process in (plain, module):
+            process.kill()
+            process.wait(5)
+
+
+def test_busy_command_recognizes_an_installed_kankan(tmp_path):
+    """The console-script wrapper of an installed kankan (``python -c '... from kankan.cli import main ...'``) and a
+    shell running a script named ``kankan`` are kankan commands."""
+    script = tmp_path / "kankan"
+    script.write_text("#!/bin/sh\nsleep 1000\n")
+    script.chmod(0o755)
+    wrapper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1000)  # from kankan.cli import main",
+                                "note", "x"])
+    shell = subprocess.Popen([str(script)])
+    git_child = subprocess.Popen(["env", "LC_ALL=C", "sh", "-c", "sleep 1000"])
+    try:
+        time.sleep(0.2)
+        assert procutil.busy_command(wrapper.pid) and procutil.busy_command(shell.pid)
+        assert not procutil.busy_command(git_child.pid)
+    finally:
+        for process in (wrapper, shell, git_child):
+            process.kill()
+            process.wait(5)

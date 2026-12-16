@@ -1,4 +1,4 @@
-# Usage limits recognized only from the harness's own message — technical specification (not implemented)
+# Usage limits recognized only from the harness's own message — technical specification
 
 Implements [limit-detection F](limit-detection_spec_functional.md). Changes [agents T§5.8](workflowagents_spec_technical.md#58-usage-limits).
 
@@ -13,9 +13,9 @@ Implements [limit-detection F](limit-detection_spec_functional.md). Changes [age
 - Claude Code: `^\s*(?:⎿\s*)?(?:[^\s.:;!?]+\s+){0,3}?`
 - Codex: `^\s*(?:■\s*)?(?:[^\s.:;!?]+\s+){0,3}?`
 
-The prefix allows the harness marker and up to three words without sentence punctuation before the limit wording, so lead-ins such as "Claude usage limit reached" and "Your workspace is out of credits" still match. When the adapter is loaded, each `limit` pattern `p` is used as `limit_line_prefix + "(?:" + p + ")"`; `_FLAGS` already include `re.M`, so `^` anchors at each line and `classify`, `_classify_limit` and `_first` need no other change (the stale rule and `limit_reset` in the 8-line window stay). Checked with `classify` on 2026-12-15: every `limit__*` fixture stays `limit`, and the captured screen becomes `ready`. A user override of `limit` in the adapter override file keeps working, since the prefix wraps it; an override may also set `limit_line_prefix` (empty string meaning start of line with leading whitespace only, `^\s*`).
+The prefix allows the harness marker and up to three words without sentence punctuation before the limit wording, so lead-ins such as "Claude usage limit reached" and "Your workspace is out of credits" still match. When the adapter is loaded (`adapters._anchored_limits`), each `limit` pattern `p` is used as `"^" + group(limit_line_prefix) + group(p)`, where a group keeps its expression's meaning: its leading global inline flags such as `(?i)` become the group's scoped flags (`(?i:…)`), so they apply to it alone, and a verbose group ends with a newline so that a trailing comment cannot swallow its closing parenthesis. The leading `^` enforces the line start also for a prefix without its own. A prefix should use only non-capturing groups, since a capture in it would renumber the pattern's numeric backreferences. The gaps of the default patterns (`[^.:;!?\n]{0,N}`, formerly `.{0,N}`) stop at sentence punctuation, so a lead-in word cannot reach a limit wording after a colon; `_FLAGS` already include `re.M`, so `^` anchors at each line. The anchored list is kept in `Adapter.limit_lines` (an ordinary field, so `dataclasses.replace` copies it), while `Adapter.limit` stays the configured list; `classify` and `_classify_limit` look for limits with `_limit_match`, which matches `limit_lines` and returns the configured pattern. Nothing else changes: the stale rule and `limit_reset` in the 8-line window stay. Checked with `classify` on 2026-12-15: every `limit__*` fixture stays `limit`, and the captured screen becomes `ready`. A user override of `limit` in the adapter override file keeps working, since the prefix wraps it; an override may also set `limit_line_prefix` (an empty string or an absent key meaning start of line with leading whitespace only, `^\s*`).
 
-`kankan adapter check` reports the matched pattern as today.
+`kankan adapter check` reports the configured pattern that matched, as today (`adapters._limit_match` maps the anchored form back to it).
 
 ## 3. Recovery of a false limit
 

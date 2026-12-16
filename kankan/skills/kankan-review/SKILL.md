@@ -13,3 +13,4 @@ You are the reviewer. Follow the `kankan-workflow` skill for the protocol. You c
 4. With no problems, run `kankan done --json`: the card goes on to integration.
 5. With problems, write a self-contained report outside the worktree. Number the objections from most severe to least severe and give the place, reason and requested change for each. Start with the first objection so kankan can add the reviewer header. Run `kankan changes --file <path> --json` to send the report back to the implementer.
 6. Both commands need a clean worktree at the commit you were given; leave the branch as you found it.
+7. On a card reassigned from a stalled agent (see `kankan-workflow`), start a fresh assessment. Draft findings in the `WIP: reassign` commit are leads to verify, never findings: the commit after it restores the change under review. Attached reports and the review counters stay; an unattached draft is no report.

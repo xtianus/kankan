@@ -13,10 +13,11 @@ from kankan import faults, gitutil
 from kankan.boardreader import LIVE
 from kankan.config import read_json
 from kankan.refstore import INSTANCE_PREFIX, card_ref, instance_ref
-from kankan import boardsettings, dispatcher, instances, instancestate
+from kankan import boardsettings, dispatcher, dispatcherstate, instances, instancestate, overlap
+from kankan.errors import KankanError, Status
 from kankan.cards import InstanceActor, Record
 from kankan.config import save_config
-from tests.helpers import bind_project
+from tests.helpers import bind_project, comments_with, write_settings
 
 CLAUDE = "claude-opus55-medium"
 CODEX = "codex-gpt61sol-high"
@@ -193,6 +194,7 @@ def test_two_overlapping_unstarted_cards_not_both_assigned(project, fake):
     assert [a.card for a in report.assignments] == [first["id"]]
     assert report.reasons[second["id"]] == f"overlaps {first['shortLink']}"
     assert record_of(project, second["id"]).claim_order is None
+    assert len(overlap_comments(fake, second)) == 1
 
 
 def test_active_overlapping_cards_finish_then_earlier_claim_goes_first(project, fake):
@@ -405,3 +407,141 @@ def test_later_cycle_refuses_a_live_registry_takeover_with_warm_cache(project, f
     with pytest.raises(KankanError) as err:
         dispatcher.cycle(project, actor, start=lambda *args: False)
     assert err.value.status == Status.CONFIG_ERROR and err.value.data["board_registry"] == "different-registry"
+
+
+def overlap_card(project, fake, name, files, order=None):
+    stage = "review" if order is not None else "impl"
+    raw = fake.add_card(project.cfg.lists[stage], name)
+    store(project, Record(card=raw["id"], short=raw["shortLink"], stage=stage, claim_order=order,
+                          branch=plan_branch(project, raw["shortLink"], files), plan={"path": "plan.md"}))
+    return raw
+
+
+def overlap_comments(fake, raw):
+    return comments_with(fake, raw["id"], "this card waits for")
+
+
+def commit_version_fixture(project):
+    repo = project.paths.repo
+    branch = project.cfg.integration_branch
+    blob = gitutil.out(repo, ["hash-object", "-w", "--stdin"], input="0.2.39\n")
+    subdir = gitutil.out(repo, ["mktree"], input=f"100644 blob {blob}\tVERSION\n")
+    tree = gitutil.out(repo, ["mktree"], input=f"040000 tree {subdir}\tkankan\n")
+    commit = gitutil.out(repo, ["commit-tree", tree, "-p", branch, "-m", "Fixture version"])
+    gitutil.out(repo, ["update-ref", f"refs/heads/{branch}", commit])
+
+
+def test_overlap_comment_names_the_blocker_once_and_clears_state(project, fake):
+    commit_version_fixture(project)
+    a = overlap_card(project, fake, "Earlier task", ["kankan/trello.py", "kankan/VERSION"], order=1)
+    b = overlap_card(project, fake, "Waiting task", ["kankan/VERSION", "kankan/trello.py"])
+    actor = dispatcher.occupy_lease(project)
+
+    for _ in range(4):
+        report = dispatcher.cycle(project, actor, start=Starts())
+        assert report.reasons[b["id"]] == f"overlaps {a['shortLink']}"
+    comment, = overlap_comments(fake, b)
+    assert f"https://trello.com/c/{a['shortLink']}" in comment
+    assert "Earlier task" in comment and "`kankan/trello.py`" in comment and "VERSION" not in comment
+    assert dispatcherstate.load(project.paths).overlap_reported[b["id"]] == a["shortLink"]
+
+    fake.user_move(a["id"], project.cfg.lists["done"])
+    report = dispatcher.cycle(project, actor, start=Starts())
+    assert b["id"] in {assignment.card for assignment in report.assignments}
+    assert b["id"] not in dispatcherstate.load(project.paths).overlap_reported
+    assert overlap_comments(fake, b) == [comment]
+
+
+def test_overlap_comments_follow_the_blocker_and_skip_repeated_waits(project, fake):
+    files = [f"src/{i}.py" for i in range(12)]
+    a = overlap_card(project, fake, "First blocker", files, order=1)
+    d = overlap_card(project, fake, "Second blocker", files, order=2)
+    c = overlap_card(project, fake, "Waiting task", files)
+    hold = project.cfg.labels["hold"]
+    fake.user_label(c["id"], hold)
+    actor = dispatcher.occupy_lease(project)
+
+    dispatcher.cycle(project, actor, start=Starts())
+    assert not overlap_comments(fake, c)
+    fake.user_label(c["id"], hold, add=False)
+    dispatcher.cycle(project, actor, start=Starts())
+    first, = overlap_comments(fake, c)
+    assert a["shortLink"] in first
+    assert all(f"`{file}`" in first for file in files[:10])
+    assert files[10] not in first and "and 2 more" in first
+
+    fake.user_label(c["id"], hold)
+    dispatcher.cycle(project, actor, start=Starts())
+    fake.user_label(c["id"], hold, add=False)
+    dispatcher.cycle(project, actor, start=Starts())
+    assert overlap_comments(fake, c) == [first]
+    fake.user_move(a["id"], project.cfg.lists["blocked"])
+    dispatcher.cycle(project, actor, start=Starts())
+    first_comment, second_comment = overlap_comments(fake, c)
+    assert first_comment == first
+    assert d["shortLink"] in second_comment
+
+
+def test_overlap_comment_omits_the_title_when_the_blocker_is_missing(project, fake):
+    b = fake.add_card(project.cfg.lists["impl"], "Waiting task")
+    cycle = dispatcher.Cycle(project, dispatcher.occupy_lease(project), Starts(), None)
+    cycle.report.waits[b["id"]] = overlap.Wait("missing1", "missing-card", ("src/shared.py",))
+    dispatcher._overlap_reports(cycle)
+    comment, = overlap_comments(fake, b)
+    assert "waits for https://trello.com/c/missing1, started earlier" in comment
+
+
+@pytest.mark.parametrize("filename, setting, value, waits", [
+    ("kankan/VERSION", "overlap_small_bytes", "100", False),
+    ("kankan/VERSION", "overlap_small_bytes", "0", True),
+    ("kankan/new_small.py", "overlap_small_bytes", "100", True),
+    ("docs/user-manual.md", "overlap_ignore", "docs/**", False),
+    ("**/*.md", "overlap_ignore", "docs/**", True),
+])
+def test_overlap_exclusions_apply_to_dispatch_and_comments(project, fake, filename, setting, value, waits):
+    commit_version_fixture(project)
+    write_settings(project.main_checkout, {setting: value})
+    a = overlap_card(project, fake, "Earlier task", [filename, "docs/a.txt"], order=1)
+    b = overlap_card(project, fake, "Waiting task", [filename, "kankan/cli.py"])
+    actor = dispatcher.occupy_lease(project)
+    report = dispatcher.cycle(project, actor, start=Starts())
+
+    if waits:
+        assert report.reasons[b["id"]] == f"overlaps {a['shortLink']}"
+        comment, = overlap_comments(fake, b)
+        assert f"`{filename}`" in comment
+        write_settings(project.main_checkout, {"overlap_ignore": "**"})
+        report = dispatcher.cycle(project, actor, start=Starts())
+        assert b["id"] in {assignment.card for assignment in report.assignments}
+        assert overlap_comments(fake, b) == [comment]
+    else:
+        assert b["id"] in {assignment.card for assignment in report.assignments}
+        assert not overlap_comments(fake, b)
+
+
+def test_failed_overlap_comment_is_retried(project, fake, monkeypatch):
+    overlap_card(project, fake, "Earlier task", ["src/shared.py"], order=1)
+    b = overlap_card(project, fake, "Waiting task", ["src/shared.py"])
+    actor = dispatcher.occupy_lease(project)
+    original = project.trello.comment_once
+    logs = []
+    log = project.log
+
+    def capture(event, **fields):
+        logs.append((event, fields))
+        log(event, **fields)
+
+    def fail_overlap(card_id, text, op_id):
+        if op_id.startswith("overlap-"):
+            raise KankanError(Status.NETWORK_ERROR, "fixture comment failure")
+        return original(card_id, text, op_id)
+
+    monkeypatch.setattr(project, "log", capture)
+    with monkeypatch.context() as patch:
+        patch.setattr(project.trello, "comment_once", fail_overlap)
+        dispatcher.cycle(project, actor, start=Starts())
+    assert ("overlap_comment_failed", {"card": b["id"], "error": "fixture comment failure"}) in logs
+    assert b["id"] not in dispatcherstate.load(project.paths).overlap_reported
+    assert not overlap_comments(fake, b)
+    dispatcher.cycle(project, actor, start=Starts())
+    assert len(overlap_comments(fake, b)) == 1

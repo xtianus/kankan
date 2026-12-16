@@ -50,6 +50,17 @@ def test_implementation_skill_requires_a_file_bullet_per_change():
     assert "one Markdown bullet per file created or modified, each a repository-relative path" in text
 
 
+def test_skills_read_the_task_again_for_merges_that_change_no_file():
+    """Workflow T§10.2: the test policy follows the committed diff, so the implementer reads the task after committing
+    (also after a merge request's merge), and the protocol names `no_changes`."""
+    text = skill_text("kankan-implementation")
+    assert "Commit, then run `kankan task --json` again before team review and tests" in text
+    assert "Once the merge or the empty commit is committed, run `kankan task --json` again" in text
+    assert "Commit any further changes and, when you did, run `kankan task --json` again" in text
+    workflow = skill_text("kankan-workflow")
+    assert "`no_changes`" in workflow and "merges that change no file" in workflow
+
+
 def test_implementation_skill_judges_last_review_when_reopened():
     text = skill_text("kankan-implementation")
     assert "If the user moves the card back to `Implementation`, judge that report like any other" in text
@@ -93,3 +104,13 @@ def test_workflow_skill_keeps_the_turn_while_processes_run():
     suspension = text.split("## Suspension\n", 1)[1].split("\n## ", 1)[0]
     assert "Stop the processes you started instead of waiting for them" in suspension
     assert "say so with `kankan note` before `kankan yield`" in suspension
+
+
+def test_phase_skills_say_how_to_continue_a_reassigned_card():
+    """limit-reassign T§5: the workflow skill explains the reassignment comment and WIP commit; each phase skill says
+    what to continue."""
+    workflow = skill_text("kankan-workflow")
+    assert "## A card reassigned from a stalled agent" in workflow and "WIP: reassign <short>" in workflow
+    for skill in ("kankan-analysis", "kankan-implementation", "kankan-review", "kankan-integration"):
+        assert "reassigned from a stalled agent" in skill_text(skill), skill
+    assert "answered afresh" in skill_text("kankan-implementation")

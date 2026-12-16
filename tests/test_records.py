@@ -22,7 +22,8 @@ def test_the_fields_are_those_of_the_specification():
         "integration_branch", "label_snapshot", "implementer_type", "claim_order", "claim_assignment", "review_cycle",
         "review_seq",
         "test_failures", "analysis", "plan", "conversation", "handoff", "merge_request", "target_list", "from_list",
-        "pending_comment", "merge", "tested", "cause", "block", "pos", "normalization_stay", "created", "updated",
+        "pending_comment", "merge", "tested", "cause", "block", "pos", "normalization_stay", "limit_reassign",
+        "qa_reassigned", "created", "updated",
         "schema", "nonce"]
     record = make()
     assert (record.schema, record.kind, record.normalization_stay) == (2, "task", None)

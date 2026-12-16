@@ -1,13 +1,14 @@
 """The integration phase (workflow technical §10): ``kankan sync``, ``verify``, ``integrate``, ``tests-failed`` and
 ``done`` in integration, through the version 0.2 command line as an integrator runs them."""
 import json
+import subprocess
 
 import pytest
 
 from kankan import faults, gitutil
 from kankan.boardreader import LIVE
 from kankan.refstore import card_ref
-from kankan import cards, checklists, instances, instancestate, integrate, tune
+from kankan import cards, checklists, instances, instancestate, integrate, messages, tune
 from tests.conftest import git
 from tests.agent_helpers import CLAUDE, CODEX, Agents, configure, record_of, write_record
 from tests.helpers import bind_project, comments_with, dispatcher_actor
@@ -15,13 +16,14 @@ from tests.helpers import bind_project, comments_with, dispatcher_actor
 FAILING = "test ! -e fail.txt"
 
 
-@pytest.mark.parametrize("policy", ["docs_only", "none", "focused", "full"])
+@pytest.mark.parametrize("policy", ["no_changes", "docs_only", "none", "focused", "full"])
 @pytest.mark.parametrize("command", [None, "", " \t", " make test "])
 def test_verify_required(policy, command):
     assert integrate.verify_required(policy, command) is (policy == "full" and command == " make test ")
 
 
 @pytest.mark.parametrize("policy,expected", [
+    ("no_changes", ("none", "none", "none", "none", "none")),
     ("docs_only", ("none", "none", "none", "none", "none")),
     ("none", ("none", "none", "none", "none", "none")),
     ("focused", ("focused", "focused", "focused", "focused", "none")),
@@ -32,6 +34,98 @@ def test_phase_tests(policy, expected):
         phases = ("analysis", "impl", "review", "integration")
         assert tuple(integrate.phase_tests(phase, policy, verify) for phase in phases) == (
             *expected[:3], expected[4 if verify else 3])
+
+
+def test_diff_paths_known_unknown_and_gitlinks(git_repo):
+    """Workflow T§10.2: an empty diff only with a commit ahead; ``None`` when unknown; a gitlink counts whatever the
+    configuration."""
+    repo = git_repo
+    main = git(repo, "symbolic-ref", "--short", "HEAD")
+    git(repo, "branch", "-f", "card-empty", main)
+    git(repo, "branch", "-f", "card-none", main)
+    base = git(repo, "rev-parse", main)
+    tree = git(repo, "rev-parse", f"{base}^{{tree}}")
+    git(repo, "update-ref", "refs/heads/card-empty", git(repo, "commit-tree", tree, "-p", base, "-m", "empty"))
+    assert integrate.diff_paths(repo, main, "card-empty") == []
+    assert integrate.diff_paths(repo, main, "card-none") is None
+    assert integrate.diff_paths(repo, main, None) is None
+    assert integrate.diff_paths(repo, main, "card-missing") is None
+    git(repo, "config", "diff.ignoreSubmodules", "all")
+    listing = git(repo, "ls-tree", base) + f"\n160000 commit {base}\tsub\n"
+    linked = subprocess.run(["git", "-C", str(repo), "mktree"], input=listing, check=True, capture_output=True,
+                            text=True).stdout.strip()
+    git(repo, "update-ref", "refs/heads/card-link", git(repo, "commit-tree", linked, "-p", base, "-m", "gitlink"))
+    assert integrate.diff_paths(repo, main, "card-link") == ["sub"]
+
+
+@pytest.mark.parametrize("name,expected", [
+    (b"   ", "full"),
+    ("\u00e9.md".encode(), "docs_only"),
+    (b"notes\r.md", "docs_only"),
+    (b"notes-\xff.md", "docs_only"),
+    (b"notes-\xff.py", "full"),
+])
+def test_diff_paths_keeps_names_verbatim(git_repo, name, expected):
+    """Review 1: a root file named by spaces, a name Git would quote, one holding ``\\r`` and one not UTF-8 are
+    changes read as stored, never an empty diff, and documentation globs match them."""
+    repo = git_repo
+    main = git(repo, "symbolic-ref", "--short", "HEAD")
+    base = git(repo, "rev-parse", main)
+    blob = subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input="x\n", check=True,
+                          capture_output=True, text=True).stdout.strip()
+    listing = subprocess.run(["git", "-C", str(repo), "ls-tree", "-z", base], check=True, capture_output=True).stdout
+    listing += f"100644 blob {blob}\t".encode() + name + b"\0"
+    tree = subprocess.run(["git", "-C", str(repo), "mktree", "-z"], input=listing, check=True,
+                          capture_output=True).stdout.decode().strip()
+    git(repo, "update-ref", "refs/heads/card-odd", git(repo, "commit-tree", tree, "-p", base, "-m", "odd name"))
+    paths = integrate.diff_paths(repo, main, "card-odd")
+    assert paths == [name.decode("utf-8", "surrogateescape")]
+    assert integrate.policy(paths, ["*.md"], {}) == expected
+
+
+def test_diff_paths_unknown_with_several_merge_bases(git_repo):
+    """Criss-cross: the diff from one merge base is empty although merging the card deletes ``y``; unknown, not empty."""
+    repo = git_repo
+
+    def run(args, text=None):
+        return subprocess.run(["git", "-C", str(repo), *args], input=text, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    base = git(repo, "rev-parse", "HEAD")
+    listing = git(repo, "ls-tree", base)
+    blob_x, blob_y = run(["hash-object", "-w", "--stdin"], "x\n"), run(["hash-object", "-w", "--stdin"], "y\n")
+    with_x = run(["mktree"], f"{listing}\n100644 blob {blob_x}\tx\n")
+    with_y = run(["mktree"], f"{listing}\n100644 blob {blob_y}\ty\n")
+    both = run(["mktree"], f"{listing}\n100644 blob {blob_x}\tx\n100644 blob {blob_y}\ty\n")
+    a = git(repo, "commit-tree", with_x, "-p", base, "-m", "x")
+    b = git(repo, "commit-tree", with_y, "-p", base, "-m", "y")
+    git(repo, "update-ref", "refs/heads/target", git(repo, "commit-tree", both, "-p", a, "-p", b, "-m", "both"))
+    git(repo, "update-ref", "refs/heads/card", git(repo, "commit-tree", with_x, "-p", b, "-p", a, "-m", "drop y"))
+    assert len(git(repo, "merge-base", "--all", "target", "card").split()) == 2
+    assert integrate.diff_paths(repo, "target", "card") is None
+
+
+def empty_subtree_tree(repo, base):
+    """The tree of ``base`` with an empty subtree ``empty`` added: Git lists no changed path for it."""
+    empty = subprocess.run(["git", "-C", str(repo), "mktree"], input="", check=True, capture_output=True,
+                           text=True).stdout.strip()
+    listing = git(repo, "ls-tree", base) + f"\n040000 tree {empty}\tempty\n"
+    return subprocess.run(["git", "-C", str(repo), "mktree"], input=listing, check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def test_diff_paths_unknown_when_only_an_empty_subtree_differs(git_repo):
+    """Review 2: a commit adding an empty subtree has no changed path but another tree: unknown, so the card's options
+    decide (``full`` here), never ``no_changes``."""
+    repo = git_repo
+    main = git(repo, "symbolic-ref", "--short", "HEAD")
+    base = git(repo, "rev-parse", main)
+    tree = empty_subtree_tree(repo, base)
+    git(repo, "update-ref", "refs/heads/card-subtree", git(repo, "commit-tree", tree, "-p", base, "-m", "subtree"))
+    assert git(repo, "diff", "--name-only", main, "card-subtree") == ""
+    assert integrate.diff_paths(repo, main, "card-subtree") is None
+    assert integrate.revision_diff(repo, base, "card-subtree") is None
+    assert integrate.policy(None, ["*.md"], {}) == "full"
 
 
 def make_project(git_repo, fake_trello, monkeypatch, **settings):
@@ -174,6 +268,95 @@ def test_docs_only_and_skip_options(git_repo, fake_trello, monkeypatch):
         agents.release_all()
 
 
+def empty_commit(agent, message="Nothing new to merge from feature (0123456)"):
+    git(agent.worktree, "commit", "-q", "--allow-empty", "-m", message)
+    return head(agent)
+
+
+def on_integration_branch(project, path, text):
+    """A commit on the integration branch writing ``path``, made in a scratch worktree."""
+    scratch = project.paths.worktree_root / "integration-commit"
+    git(project.paths.repo, "worktree", "add", "-q", "--detach", str(scratch), "kankan-agents")
+    (scratch / path).parent.mkdir(parents=True, exist_ok=True)
+    (scratch / path).write_text(text)
+    git(scratch, "add", path)
+    git(scratch, "commit", "-q", "-m", f"add {path} on the integration branch")
+    git(project.paths.repo, "update-ref", "refs/heads/kankan-agents", git(scratch, "rev-parse", "HEAD"))
+    git(project.paths.repo, "worktree", "remove", "--force", str(scratch))
+
+
+def test_no_changes_merge_request_integrates_without_verification(git_repo, fake_trello, monkeypatch):
+    """Workflow F§15 test 47: a merge request with nothing new to merge, a failing test command and no test option:
+    no tests, no verification, `Kankan-Tested: no-changes` and the integration branch's files unchanged."""
+    project = make_project(git_repo, fake_trello, monkeypatch, test_command="exit 1")
+    agents = Agents(project, fake_trello, monkeypatch)
+    try:
+        card = fake_trello.add_card(project.cfg.lists["integration"], "Merge branch feature into kankan-agents")
+        agent = agents.activate(card, "integration", kind="merge_request")
+        empty_commit(agent)
+        before = tip(project)
+        task = agent.ok("task")
+        assert task["workflow"]["tests"] == "none" and task["workflow"]["verify"] is False
+        assert task["no_changes"] is True and agent.state().policy_seen == "no_changes"
+        agent.ok("sync")
+        assert agent.ok("verify", "--tested", head(agent)) == {"tested": head(agent), "ok": True, "skipped": True,
+                                                                 "policy": "no_changes"}
+        merge = agent.ok("integrate", "--tested", head(agent))["merge"]
+        assert "Kankan-Tested: no-changes" in trailers(project, merge)
+        assert agent.state().verifications == {}
+        assert git(project.paths.repo, "rev-parse", f"{merge}^{{tree}}") == \
+            git(project.paths.repo, "rev-parse", f"{before}^{{tree}}")
+        agent.ok("done")
+    finally:
+        agents.release_all()
+
+
+def test_no_changes_recognized_after_sync(project, fake, agents):
+    """Workflow T§10.2: a card whose change the integration branch made independently reads `full` before `sync`;
+    after it, `verify` and `integrate` ask for a new task read, which gives `no_changes`."""
+    card, agent = integrator(project, fake, agents, {"src/a.py": "a\n"})
+    assert agent.state().policy_seen == "full"
+    on_integration_branch(project, "src/a.py", "a\n")
+    agent.ok("sync")
+    assert int(git(project.paths.repo, "rev-list", "--count", f"kankan-agents..{record_of(project, card['id']).branch}")) >= 1
+    for command in ("verify", "integrate"):
+        code, envelope = agent.run(command, "--tested", head(agent))
+        assert code == 14 and "policy is now `no_changes`" in envelope["message"], envelope
+    task = agent.ok("task")
+    assert task["workflow"]["tests"] == "none" and task["no_changes"] is True
+    merge = agent.ok("integrate", "--tested", head(agent))["merge"]
+    assert "Kankan-Tested: no-changes" in trailers(project, merge)
+
+
+def test_no_changes_tree_guard(project, fake, agents, monkeypatch):
+    """Workflow T§10.4 step 5: `no_changes` merges only a tree equal to the integration branch's (defence in depth)."""
+    monkeypatch.setattr(integrate, "card_policy", lambda *args: "no_changes")
+    card, agent = integrator(project, fake, agents, {"src/a.py": "a\n"})
+    agent.ok("sync")
+    before = tip(project)
+    code, envelope = agent.run("integrate", "--tested", head(agent))
+    assert code == 14 and envelope["message"].endswith(messages.INTEGRATE_NO_CHANGES_STALE), envelope
+    assert tip(project) == before and record_of(project, card["id"]).merge is None
+
+
+def test_empty_subtree_card_integrates_with_its_options(project, fake, agents):
+    """Review 2: a card branch whose only difference is an empty subtree reads `full`, is verified and integrates,
+    instead of being refused by the `no_changes` tree guard."""
+    card, agent = integrator(project, fake, agents, {})
+    base = head(agent)
+    commit = git(agent.worktree, "commit-tree", empty_subtree_tree(project.paths.repo, base), "-p", base, "-m",
+                 "add an empty subtree")
+    git(agent.worktree, "reset", "-q", "--hard", commit)
+    task = agent.ok("task")
+    assert task["no_changes"] is False and agent.state().policy_seen == "full"
+    agent.ok("sync")
+    assert agent.ok("verify", "--tested", commit)["ok"] is True
+    merge = agent.ok("integrate", "--tested", commit)["merge"]
+    assert f"Kankan-Tested: {commit}" in trailers(project, merge)
+    agent.ok("done")
+    assert record_of(project, card["id"]) is None
+
+
 def test_third_test_failure_blocks(project, fake, agents, tmp_path):
     """Workflow T§10.6: the third failure sends the card to the bottom of `Blocked` (``claim_order`` cleared)."""
     card, agent = integrator(project, fake, agents, {"src/a.py": "a\n"}, test_failures=2)
@@ -249,6 +432,30 @@ def test_integrate_crash_after_tx_repaired_by_merges_on_main(project, fake, agen
     assert record_of(project, card["id"]).merge == merge
     agent.ok("done")
     assert fake.card_list(card["id"]) == project.cfg.lists["done"]
+
+
+@pytest.mark.parametrize("files,value", [({"README.md": "doc\n"}, "docs-only"), ({}, "no-changes")])
+def test_integrate_crash_repair_without_full_policy(project, fake, agents, monkeypatch, files, value):
+    """Workflow T§10.4 step 3: after the crash the card branch is in the integration branch, so the merge is judged by
+    its own diff (first parent to the tested commit), not by the live diff."""
+    card, agent = integrator(project, fake, agents, files)
+    if not files:
+        empty_commit(agent)
+        agent.ok("task")
+    agent.ok("sync")
+    agent.ok("verify", "--tested", head(agent))
+    before = project.refs.read(card_ref(card["id"]))
+    monkeypatch.setenv("KANKAN_FAULT", "v2_after_integrate_tx")
+    with pytest.raises(faults.SimulatedCrash):
+        agent.run("integrate", "--tested", head(agent))
+    monkeypatch.delenv("KANKAN_FAULT")
+    merge = tip(project)
+    assert f"Kankan-Tested: {value}" in trailers(project, merge)
+    write_record(project, card["id"], cards.Record.from_blob(before.meta))
+    data = agent.ok("integrate", "--tested", head(agent))
+    assert data["merge"] == merge and data["repaired"] is True and tip(project) == merge
+    assert data["tested"] == value
+    assert record_of(project, card["id"]).merge == merge and record_of(project, card["id"]).tested == value
 
 
 def test_done_recognizes_converged_card_after_record_deleted(project, fake, agents):

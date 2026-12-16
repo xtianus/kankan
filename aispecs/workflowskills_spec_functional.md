@@ -32,7 +32,7 @@ The general skill tells the agent to:
 4. follow a board member's answer to an earlier block: the issue it settles is never a reason to block, report an error or ask again ([workflow §6.6](workflow_spec_functional.md#66-review));
 5. publish useful progress as comments on the card;
 6. ask the user before stopping for a question (then wait: the answer arrives in its terminal), report an error that needs the user, block the card for an obstacle that prevents completing it;
-7. follow the card's test policy, including the omission of tests for documentation-only changes ([workflow §4.3](workflow_spec_functional.md#43-card-checklists));
+7. follow the card's test policy, including the omission of tests for documentation-only changes and for merges that change no file ([workflow §4.3](workflow_spec_functional.md#43-card-checklists), [workflow §9.1](workflow_spec_functional.md#91-steps-and-guarantees));
 8. when asked to suspend, or when the card gets `HOLD`, commit the work in progress and give the card back (a question agent gives it back without committing);
 9. never move cards or change their labels on Trello, never touch kankan's internal refs, never check out or push the integration branch (the default one or an `integration:` branch), never change the user's branches;
 10. stop and report when kankan says the situation needs the user: an inconsistent state, a card or instance that is no longer the agent's, a configuration problem, an error of kankan;

@@ -29,7 +29,7 @@ Run `kankan task --json` and act only on what it says. Run it again when a comma
 | `integration_context` | `null`, or the context of the card's `integration:` branch, see The integration branch |
 | `dirty_files`, `resumed` | uncommitted files and work left by an earlier run of this instance: evaluate them before going on |
 | `hold` | the card has `HOLD`, see Suspension |
-| `doc_globs`, `docs_only` | the documentation globs, and whether the branch changes only such files |
+| `doc_globs`, `docs_only`, `no_changes` | the documentation globs, whether the branch changes only such files, and whether it has commits but changes no file (no tests in any phase) |
 | `attachments` | the card's files and links |
 | `comments` | the whole thread, oldest first: `id`, `author`, `date`, `text`, `role` and, when they apply, `block`, `answers_block` and `new` |
 | `turn`, `integration`, `question_label_removed` | question cards only |
@@ -48,6 +48,10 @@ Treat `desc` as the specification of the card and `comments` as context. Attachm
 ## The integration branch
 
 `integration_branch` is the branch to compare with, to synchronize with and to integrate into, whatever its name. When `integration_context` is not `null`, the card belongs to a long piece of work on an `integration:` branch: read the context first. It lists the `branch`, its `base`, the `cards` integrated so far and the `files` changed, with the specification files (`spec: true`) marked. Read the changed specification files first, then the other files it lists, and rely on what the branch's files say, never on the context's summary alone.
+
+## A card reassigned from a stalled agent
+
+A comment of kankan saying that the card was given back because its agent is stalled by a usage limit means you continue where that agent stopped, in a fresh conversation: its conversation is not carried over. Work from the card branch, `step`, the attachments and the comments. The comment names the `WIP: reassign <short>` commit kankan made of the uncommitted work, if any: inspect it with `git show`, keep it in the history and build on it or correct it with later commits. A discarded merge or question checkout left nothing to inspect. The skill of your phase says what to continue.
 
 ## Your phase
 
@@ -73,7 +77,7 @@ When the user explicitly asks you, in the live conversation or in a request forw
 ## Tests
 
 
-`workflow.tests` tells you which tests to run yourself in your phase. It is `full` (the project's whole test suite), `focused` (tests of the changes and what depends on them) or `none`. The full policy gives reviewers `focused` and gives integrators `none` when `workflow.verify` is true, since `kankan verify` runs the full suite in that case. Documentation-only changes have `workflow.tests` set to `none`.
+`workflow.tests` tells you which tests to run yourself in your phase. It is `full` (the project's whole test suite), `focused` (tests of the changes and what depends on them) or `none`. The full policy gives reviewers `focused` and gives integrators `none` when `workflow.verify` is true, since `kankan verify` runs the full suite in that case. Documentation-only changes and merges that change no file (such as a merge request with nothing new to merge) have `workflow.tests` set to `none`. `workflow.tests` follows the committed diff: read the task again after committing.
 
 ## Processes you start
 

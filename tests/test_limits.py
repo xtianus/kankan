@@ -614,3 +614,25 @@ def test_suspending_gets_no_reminder(project, fake, launchers):
     run_steps(launcher, 70)
     assert reminders(launcher) == 0
     assert len(comments_with(fake, card["id"], background_error(launcher))) == 1
+
+
+def test_a_false_limit_of_an_idle_instance_ends_at_the_next_screen_check(project, fake, launchers):
+    """limit-detection F§2 (last item), F§3.3: an idle instance left ``limited`` by a limit sentence in its agent's
+    prose returns to ``idle`` at its next poll of the unchanged screen, writing nothing; meanwhile no Claude Code
+    instance starts in another phase, and one starts once the instance has recovered."""
+    screen = (Path(__file__).parent / "fixtures" / "screens" / "ready__claude_prose_mentions_limit.txt").read_text()
+    launcher = launchers()
+    launcher.prev_state = "idle"
+    launcher.set_state("limited")
+    assert instancestate.load_state(project.paths, launcher.instance).state == "stalled"
+    queued = fake.add_card(project.cfg.lists["analysis"], "Queued")
+    started = []
+    dispatcher.cycle(project, start=lambda project, name: started.append(name) or True)
+    assert started == [] and project.refs.read(card_ref(queued["id"])) is None
+    launcher.tmux.show(screen)
+    run_steps(launcher, 1)
+    assert launcher.state == "idle"
+    assert instancestate.load_state(project.paths, launcher.instance).state == "idle"
+    assert launcher.tmux.pastes == [] and launcher.tmux.keys == [] and launcher.tmux.sent_keys() == []
+    dispatcher.cycle(project, start=lambda project, name: started.append(name) or True)
+    assert started == ["analysis-claude-1"]

@@ -6,10 +6,11 @@ With the full test policy, the same card can run the project's whole test suite 
 
 ## 2. Tests in each phase
 
-The card's test options ([workflow F§4.3](v0.2/workflow_spec_functional.md#43-card-checklists)) and the documentation-only rule ([workflow F§9.1](v0.2/workflow_spec_functional.md#91-steps-and-guarantees)) still decide the card's test policy. The policy tells each phase's agent which tests it runs itself:
+The card's test options ([workflow F§4.3](v0.2/workflow_spec_functional.md#43-card-checklists)), the rule of merges that change no file and the documentation-only rule ([workflow F§9.1](v0.2/workflow_spec_functional.md#91-steps-and-guarantees)) still decide the card's test policy. The policy tells each phase's agent which tests it runs itself:
 
 | Card's policy | Implementer | Reviewer | Integrator | kankan verification |
 |---|---|---|---|---|
+| merge that changes no file | none | none | none | not required |
 | documentation only | none | none | none | not required |
 | `skip all tests` | none | none | none | not required |
 | `skip full test suite and kankan verify` | focused tests | focused tests | focused tests | not required |
@@ -22,13 +23,13 @@ With verification required, the integrator synchronizes the card branch and has 
 
 Each integration attempt follows the table: after the integration branch moved, the integrator synchronizes again and repeats the tests and verification that apply to the new tip. When the test command is set or cleared, or the card's test options change, between the integrator's reading of its task and the merge, kankan refuses to verify or merge and asks the integrator to read its task again and repeat the applicable steps, as it does today for a change of the card's options. A tip that kankan was required to verify is never merged without a passing verification of that exact tip.
 
-The guarantees of [workflow F§9.1](v0.2/workflow_spec_functional.md#91-steps-and-guarantees) are unchanged. The `Kankan-Tested` trailer of the merge keeps its values: the verified commit, or the commit the integrator tested when the project has no test command, and the values of documentation-only changes and test skips.
+The guarantees of [workflow F§9.1](v0.2/workflow_spec_functional.md#91-steps-and-guarantees) are unchanged. The `Kankan-Tested` trailer of the merge keeps its values: the verified commit, or the commit the integrator tested when the project has no test command, and the values of merges that change no file (`no-changes`), documentation-only changes and test skips.
 
 The meaning of the `Workflow` item `skip full test suite and kankan verify` does not change. In `kankan task`, the `tests` field says which tests the phase's agent runs itself, and `verify` says whether kankan must verify the tip; both follow the table. On a full-policy card, the reviewer's task says `focused`, and the integrator's says `none` with `verify` true when the project has a test command.
 
 ## 3. Scope
 
-The change applies to the review and integration phases, for task cards and merge-request cards alike, whatever their integration branch; a plain merge that skips review is tested in integration by the same rules. The implementer's tests, team review, question cards, the test-failure counter and the conditions of verification are unchanged. Teammates in a team review follow the policy of the phase that asks them, as before.
+The change applies to the review and integration phases, for task cards and merge-request cards alike, whatever their integration branch; a plain merge that skips review is tested in integration by the same rules. The implementer's tests (except that a merge that changes no file needs none), team review, question cards, the test-failure counter and the conditions of verification are unchanged. Teammates in a team review follow the policy of the phase that asks them, as before.
 
 This revises [workflow F§4.3](v0.2/workflow_spec_functional.md#43-card-checklists), [workflow F§6.6](v0.2/workflow_spec_functional.md#66-review), [workflow F§6.7](v0.2/workflow_spec_functional.md#67-integration), [workflow F§9.1](v0.2/workflow_spec_functional.md#91-steps-and-guarantees), [skills F§3.1](v0.2/workflowskills_spec_functional.md#31-kankan-workflow), [skills F§3.4](v0.2/workflowskills_spec_functional.md#34-kankan-review), [skills F§3.5](v0.2/workflowskills_spec_functional.md#35-kankan-integration) and [skills F§9](v0.2/workflowskills_spec_functional.md#9-acceptance-tests).
 

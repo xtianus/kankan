@@ -97,6 +97,9 @@ class InstanceState:
     start_failures: dict[str, Any] | None = None
     # the assignment whose holding already got the background-work reminder (background-work T§3): one per holding
     background_reminder: Optional[str] = None
+    # limit-reassign T§1, T§4: the usage-limit episode of the harness process (id, pid, start, card, assignment,
+    # after_resume) and, after a reassignment, the retirement of the old conversation and worktree (``retire``)
+    limit_episode: dict[str, Any] | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "InstanceState":

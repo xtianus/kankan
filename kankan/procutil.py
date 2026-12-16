@@ -232,3 +232,136 @@ def set_pdeathsig(sig: int = signal.SIGKILL) -> None:
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(PR_SET_PDEATHSIG, sig, 0, 0, 0) != 0:
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_PDEATHSIG) failed")
+
+
+# ---------------------------------------------------------------------- the stop barrier (limit-reassign T§2)
+
+# programs that must not be frozen mid-way: a kankan command (it may hold a kankan lock) or a Git command (it may hold a
+# Git lock or be writing the worktree), recognized by the base name of ``argv[0]`` (and ``python -m kankan``)
+BUSY_PROGRAMS = ("git", "kankan")
+
+
+def arguments(pid: int) -> List[str]:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as handle:
+            raw = handle.read()
+    except OSError:
+        return []
+    return [part.decode("utf-8", "replace") for part in raw.split(b"\x00") if part]
+
+
+INTERPRETERS = ("sh", "bash", "dash", "zsh", "env")
+
+
+def busy_command(pid: int) -> bool:
+    """A Git or kankan command: ``argv[0]`` named ``git`` or ``kankan``; for an interpreter (a shell, ``env``,
+    Python), its script named so, ``-m kankan``, or the console-script form of an installed kankan
+    (``python -c '... from kankan.cli import main ...'``)."""
+    args = arguments(pid)
+    if not args:
+        return False
+    program = os.path.basename(args[0])
+    if program in BUSY_PROGRAMS:
+        return True
+    if program not in INTERPRETERS and not program.startswith("python"):
+        return False
+    rest = args[1:]
+    for index, arg in enumerate(rest):
+        if arg == "-m" and index + 1 < len(rest):
+            return rest[index + 1].split(".")[0] == "kankan"
+        if arg == "-c" and index + 1 < len(rest):
+            return "from kankan.cli import" in rest[index + 1]
+        if arg.startswith("-") or "=" in arg:  # an option, or an assignment of ``env``
+            continue
+        name = os.path.basename(arg)
+        if program == "env" and name not in BUSY_PROGRAMS:
+            return busy_name(name, rest[index + 1:])
+        return name in BUSY_PROGRAMS
+    return False
+
+
+def busy_name(program: str, rest: List[str]) -> bool:
+    """``env``'s command: a busy program, or an interpreter running one."""
+    if program.startswith("python") or program in INTERPRETERS:
+        return any(os.path.basename(arg) in BUSY_PROGRAMS for arg in rest if not arg.startswith("-")) \
+            or any(arg == "-m" and index + 1 < len(rest) and rest[index + 1].split(".")[0] == "kankan"
+                   for index, arg in enumerate(rest))
+    return False
+
+
+def stopped(pid: int) -> bool:
+    fields = _stat_fields(pid)
+    return fields is not None and fields[0] in ("T", "t")
+
+
+def _signal_pinned(pid: int, started: Optional[int], sig: int) -> bool:
+    """Send ``sig`` to ``pid`` only while it is still the process started at ``started``: through a pidfd opened and
+    checked first, so a reused PID never receives it. False when the process is gone or another one."""
+    try:
+        fd = os.pidfd_open(pid)
+    except OSError:
+        return False
+    try:
+        if not alive(pid, started):
+            return False
+        signal.pidfd_send_signal(fd, sig)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def freeze_tree(agent_pid: int, started: Optional[int], *, keep: List[str], own: Set[int], deadline: float
+                ) -> tuple[list[tuple[int, int | None]], Optional[str]]:
+    """Stop the agent's process tree (limit-reassign T§2's writers) with ``SIGSTOP``: the root first, then its
+    descendants and adopted processes; each identity is pinned while it is signalled. The tree is rescanned after
+    every stop has been confirmed, until a scan finds no new process, so a child forked meanwhile is stopped too.
+    A process already stopped (a suspended job) is not signalled and stays stopped afterwards.
+    Returns ``(stopped, reason)``: the processes stopped here, and why the barrier failed (a busy kankan or Git command in
+    the tree, a live process that cannot be signalled or does not stop, the deadline), in which case every process
+    stopped here is continued again and the list is empty."""
+    frozen: list[tuple[int, int | None]] = []
+    seen: Set[int] = set()
+    reason: Optional[str] = None
+    try:
+        while reason is None:
+            fresh = [(pid, start) for pid, start in agent_tree(agent_pid, started, keep=keep, own=own)
+                     if pid not in seen]
+            if not fresh:
+                break  # a scan after every stop was confirmed: the tree is complete
+            fresh.sort(key=lambda item: item[0] != agent_pid)  # the root first
+            for pid, start in fresh:
+                seen.add(pid)
+                if stopped(pid):  # a job stopped before the barrier: left stopped, never continued by ``thaw``
+                    if busy_command(pid):
+                        reason = f"process {pid} is running a Git or kankan command"
+                        break
+                    continue
+                if _signal_pinned(pid, start, signal.SIGSTOP):
+                    frozen.append((pid, start))
+                elif alive(pid, start):
+                    reason = f"process {pid} could not be stopped"
+                    break
+            for pid, start in frozen:
+                while reason is None and alive(pid, start) and not stopped(pid):
+                    if time.monotonic() > deadline:
+                        reason = f"process {pid} did not stop"
+                    time.sleep(0.01)
+                if reason is None and alive(pid, start) and busy_command(pid):
+                    reason = f"process {pid} is running a Git or kankan command"
+            if reason is None and time.monotonic() > deadline:
+                reason = "the agent's processes did not stop in time"
+    except BaseException:
+        thaw(frozen)
+        raise
+    if reason is not None:
+        thaw(frozen)
+        return [], reason
+    return frozen, None
+
+
+def thaw(frozen: Iterable[tuple[int, int | None]]) -> None:
+    """Continue the processes ``freeze_tree`` stopped (those still the same process)."""
+    for pid, start in frozen:
+        _signal_pinned(pid, start, signal.SIGCONT)
