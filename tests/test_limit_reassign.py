@@ -904,6 +904,21 @@ def test_save_replay_never_clears_a_cherry_pick_started_since(project, fake, lau
     assert record.limit_reassign["state"] == "accepted" and record.holder == launcher.instance
 
 
+def test_release_refuses_a_git_operation_in_the_handed_over_checkout(project, fake, launchers):
+    """Team review of review 3: a cherry-pick left in the detached old checkout after the handover stops the
+    release check."""
+    launcher = launchers()
+    held(project, fake, launcher)
+    path = worktree(project, launcher)
+    git(path, "checkout", "-q", "--detach")
+    head = git(path, "rev-parse", "HEAD")
+    limit_reassign._check_handed_over(path, head)
+    (worktrees.git_dir(path) / "CHERRY_PICK_HEAD").write_text(head + "\n")
+    with pytest.raises(KankanError) as err:
+        limit_reassign._check_handed_over(path, head)
+    assert err.value.status is limit_reassign.Status.NEEDS_RECONCILIATION
+
+
 def test_commit_before_the_detach_is_never_released(project, fake, launchers, monkeypatch):
     """Review 2 finding 2, before the detach: the detach times out after the journalled WIP; a commit lands on the
     card branch before the retry. The retry neither detaches nor releases."""

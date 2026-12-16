@@ -342,3 +342,8 @@ def test_replay_guards_refuse_a_git_operation_started_since(git_repo, tmp_path):
         worktrees.expect_checkout(wt, branch, tip)
     assert "merge" in err.value.message
     worktrees.expect_no_operation(wt, branch, merge_ok=True)
+    (worktrees.git_dir(wt) / "MERGE_HEAD").unlink()
+    (worktrees.git_dir(wt) / "ORIG_HEAD.lock").write_text("")
+    with pytest.raises(KankanError) as err:
+        worktrees.expect_checkout(wt, branch, tip)
+    assert "ORIG_HEAD.lock" in err.value.message

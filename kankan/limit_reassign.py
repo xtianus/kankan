@@ -747,7 +747,8 @@ def _check_final(worktree: Path, branch: Optional[str], data: dict[str, Any], he
 
 def _check_handed_over(worktree: Path, head: Optional[str]) -> None:
     """The old checkout is still as the handover left it (clean, detached, at the journalled ``head``) when the card
-    is released; anything else is left for reconciliation."""
+    is released, with no Git operation or lock file there; anything else is left for reconciliation."""
+    worktrees.expect_no_operation(worktree, None)
     dirty = worktrees.dirty_files(worktree)
     if dirty or worktrees.merge_in_progress(worktree) or not worktrees.detached(worktree) \
             or gitutil.rev(worktree, "HEAD") != head:

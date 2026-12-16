@@ -226,7 +226,7 @@ def operation_obstacle(worktree: PathLike, branch: Optional[str], *, merge_ok: b
     for name, what in unsupported:
         if (private / name).exists():
             return f"a {what} is in progress in {worktree}"
-    locks = [private / "index.lock", private / "HEAD.lock"]
+    locks = [private / "index.lock", private / "HEAD.lock", private / "ORIG_HEAD.lock"]  # a reset writes ORIG_HEAD
     if branch is not None:
         locks.append(_common_dir(worktree) / "refs" / "heads" / f"{branch}.lock")
     for lock in locks:
