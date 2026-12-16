@@ -1,11 +1,12 @@
 """Approval waits after forwarded comments (approval-wait F§2, F§3; T§2): the launcher returns a forwarded turn that
 ends without a signal to its approval wait after the grace, and leaves every other turn to the inactivity rule; in
 process with a fake tmux and virtual time."""
+import time
 from pathlib import Path
 
 import pytest
 
-from kankan import (approvalwait, auditlog, checklists, faults, gitutil, instancestate, limit_reassign, messages,
+from kankan import (approvalwait, auditlog, checklists, clock, faults, gitutil, instancestate, limit_reassign, messages,
                     partners, prefix, worktrees)
 from kankan.cards import Record
 from kankan.errors import KankanError, Status
@@ -17,6 +18,7 @@ from tests.launcher_fakes import make_launcher, release, run_steps
 
 CLAUDE = "claude-opus55-medium"
 BACKGROUND = (Path(__file__).parent / "fixtures" / "screens" / "ready__claude_background_shell.txt").read_text()
+HARNESS_PROMPT = (Path(__file__).parent / "fixtures" / "screens" / "harness_prompt__claude_dangerous_rm.txt").read_text()
 ITEMS = {"approve_functional": "Functional spec accepted", "approve_technical": "Technical spec accepted",
          "approve_plan": "Implementation plan accepted", "approve_revised_plan": "Revised plan accepted"}
 
@@ -380,3 +382,122 @@ def test_the_baseline_is_kept_across_a_retry_and_a_legacy_journal_has_none(proje
     again = launchers(launcher.instance, state=None)
     again.resume_held(previous)
     assert again.load().pending_forward["head"] is None and again.load().pending_forward["status"] == "queued"
+
+
+@pytest.mark.parametrize("later_end", [False, True])
+def test_a_short_turn_takes_its_turn_end_from_the_first_fresh_ready_screen(project, fake, launchers, later_end):
+    """T§2.2 and T§3 (a short activity-confirmed turn): a forward confirmed by an agent command while the screen never
+    showed work records no turn end; the recovery estimates it at the first fresh ready screen, so the waiting prefix
+    is warm. A turn end recorded after the send is kept."""
+    launcher, card = holding(project, fake, launchers)
+    old = 1000.0  # a turn end long before the forward: a cold cache
+    instancestate.update_state(project.paths, launcher.instance, lambda s: setattr(s, "turn_ended_at", old))
+
+    def note_quickly(text):  # `kankan note` during the paste; the screen stays ready
+        task_id = launcher.task["id"]
+        instancestate.update_state(project.paths, launcher.instance, lambda s: setattr(
+            s, "task_activity", {"task_id": task_id, "turn": None, "at": time.time()}))
+    launcher.tmux.on_paste = note_quickly
+    launcher.tmux.show("ready")
+    forward(launcher, fake, card)
+    assert launcher.load().turn_ended_at == old
+    recorded = None
+    if later_end:
+        recorded = time.time()
+        instancestate.update_state(project.paths, launcher.instance, lambda s: setattr(s, "turn_ended_at", recorded))
+    estimate = None
+    for _ in range(25):
+        run_steps(launcher, 1)
+        if launcher.approval_turn is not None and launcher.approval_turn["ready_wall"] is not None:
+            estimate = launcher.approval_turn["ready_wall"]
+        if launcher.state == "waiting_human":
+            break
+    assert launcher.state == "waiting_human" and events(project, "approval_wait_recovered")
+    assert estimate is not None and estimate > old
+    assert launcher.load().turn_ended_at == (recorded if later_end else estimate)
+    name = fake.state["cards"][card["id"]]["name"]
+    assert name.startswith(prefix.PREFIXES["waitinguser_warm"]), name
+
+
+def test_a_harness_prompt_during_the_turn_becomes_a_harness_question(project, fake, launchers, monkeypatch):
+    """T§2.2 and T§3 (an open harness episode): a harness prompt shown during the forwarded turn follows the harness
+    question path even when its readiness lasts longer than the grace; it is never recovered."""
+    launcher, card = holding(project, fake, launchers)
+    setting = launcher.setting
+    # longer than the grace: only the guard prevents a recovery
+    monkeypatch.setattr(launcher, "setting", lambda key: 30 if key == "harness_ready_seconds" else setting(key))
+    forward(launcher, fake, card)
+    launcher.tmux.show(HARNESS_PROMPT)
+    run_steps(launcher, 2)
+    assert launcher.harness_episode is not None
+    launcher.tmux.show("ready")
+    for _ in range(40):
+        run_steps(launcher, 1)
+        if launcher.state == "waiting_human":
+            break
+    assert launcher.state == "waiting_human" and not events(project, "approval_wait_recovered")
+    assert any("dangerous" in c or "rm -rf" in c for c in fake.card_comments(card["id"])
+               if c.startswith(messages.HARNESS_QUESTION.split("{")[0]))
+    assert project.cfg.labels["answer_needed"] in fake.state["cards"][card["id"]]["idLabels"]
+
+
+def test_a_restarted_launcher_during_the_grace_applies_the_inactivity_rule(project, fake, launchers):
+    """T§2.1 and T§3 (a restarted launcher during the grace): the marker lives in the launcher only, so a launcher
+    restarted after a confirmed forward does not recover the turn; the ordinary inactivity rule applies."""
+    launcher, card = holding(project, fake, launchers)
+    forward(launcher, fake, card)
+    launcher.tmux.show("ready")
+    run_steps(launcher, 5)
+    assert launcher.approval_turn is not None and launcher.state == "working"
+    previous = launcher.load()
+    release(project, launcher)
+    again = launchers(launcher.instance, state=None)
+    again.fresh_agent = True
+    again.resume_held(previous)
+    again.set_state(again.resume_state)
+    assert again.state == "working" and again.approval_turn is None
+    again.tmux.on_paste = lambda text: again.tmux.show("working")
+    for _ in range(30):  # the resumed task is prompted again: a new turn that no forward started
+        run_steps(again, 1)
+        if again.tmux.pastes and not again.writes and again.awaiting is None:
+            break
+    assert again.tmux.pastes and not again.writes and again.approval_turn is None
+    again.tmux.show("ready")
+    run_steps(again, 70)
+    assert again.state == "working" and not events(project, "approval_wait_recovered")
+    assert len(errors(fake, card)) == 1
+
+
+def test_an_answer_to_an_agent_question_at_an_approval_step_recovers(project, fake, launchers):
+    """T§3 (a forwarded answer to an agent question during approval): the agent `ask`s during a forwarded turn, the
+    board member's answer is forwarded while the record still waits for the approval, and the agent stops without a
+    signal: the turn returns to the approval wait."""
+    launcher, card = holding(project, fake, launchers)
+    forward(launcher, fake, card)
+    instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "waiting")  # `kankan ask`
+    run_steps(launcher, 1)
+    assert launcher.state == "waiting_human" and launcher.approval_turn is None
+    launcher.tmux.show("ready")
+    run_steps(launcher, 3)
+    forward(launcher, fake, card, "Option B, please.")
+    assert launcher.approval_turn is not None
+    launcher.tmux.show("ready")
+    run_steps(launcher, 20)
+    assert launcher.state == "waiting_human" and len(events(project, "approval_wait_recovered")) == 1
+    assert not errors(fake, card)
+
+
+def test_a_new_turn_is_not_throttled_by_an_earlier_check(project, fake, launchers):
+    """T§2.3: the check throttle belongs to one candidate turn; a turn forwarded after a recovery is checked as soon
+    as its own grace ends."""
+    launcher, card = holding(project, fake, launchers)
+    forward(launcher, fake, card)
+    launcher.tmux.show("ready")
+    run_steps(launcher, 20)
+    assert launcher.state == "waiting_human"
+    launcher.next_recovery_check = clock.monotonic() + 1000  # a throttle left over from an earlier candidate
+    forward(launcher, fake, card, "A quick follow-up.")
+    assert launcher.next_recovery_check == 0.0
+    launcher.tmux.show("ready")
+    run_steps(launcher, 20)
+    assert launcher.state == "waiting_human" and len(events(project, "approval_wait_recovered")) == 2

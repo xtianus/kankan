@@ -60,6 +60,7 @@ def drop(launcher: Launcher) -> None:
     """Discard the turn's marker and its grace (a write, a signal, a suspension, the end of the task, a restart)."""
     launcher.approval_turn = None
     launcher.recovery_since = None
+    launcher.next_recovery_check = 0.0  # the throttle is per candidate turn (T§2.3): a new turn is checked at its grace
 
 
 def arm(launcher: Launcher, op_id: str, sent_wall: float) -> None:
