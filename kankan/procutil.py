@@ -236,17 +236,30 @@ def set_pdeathsig(sig: int = signal.SIGKILL) -> None:
 
 # ---------------------------------------------------------------------- the stop barrier (limit-reassign T§2)
 
-# command lines that must not be frozen mid-way: a kankan command (it may hold a kankan lock) or a Git command (it may
-# hold a Git lock or be writing the worktree)
-BUSY_COMMANDS = (r"(^|/)kankan( |$)", r"-m kankan( |$)", r"(^|/)git( |$)")
+# programs that must not be frozen mid-way: a kankan command (it may hold a kankan lock) or a Git command (it may hold a
+# Git lock or be writing the worktree), recognized by the base name of ``argv[0]`` (and ``python -m kankan``)
+BUSY_PROGRAMS = ("git", "kankan")
 
 
-def command_line(pid: int) -> str:
+def arguments(pid: int) -> List[str]:
     try:
         with open(f"/proc/{pid}/cmdline", "rb") as handle:
-            return handle.read().replace(b"\x00", b" ").decode("utf-8", "replace").strip()
+            raw = handle.read()
     except OSError:
-        return ""
+        return []
+    return [part.decode("utf-8", "replace") for part in raw.split(b"\x00") if part]
+
+
+def busy_command(pid: int) -> bool:
+    """A Git or kankan command: ``argv[0]`` named ``git`` or ``kankan``, or a Python running ``-m kankan``."""
+    args = arguments(pid)
+    if not args:
+        return False
+    if os.path.basename(args[0]) in BUSY_PROGRAMS:
+        return True
+    return os.path.basename(args[0]).startswith("python") and any(
+        args[index] == "-m" and index + 1 < len(args) and args[index + 1].split(".")[0] == "kankan"
+        for index in range(1, len(args)))
 
 
 def stopped(pid: int) -> bool:
@@ -274,40 +287,38 @@ def _signal_pinned(pid: int, started: Optional[int], sig: int) -> bool:
 
 def freeze_tree(agent_pid: int, started: Optional[int], *, keep: List[str], own: Set[int], deadline: float
                 ) -> tuple[list[tuple[int, int | None]], Optional[str]]:
-    """Stop the agent's process tree (agent T§2's writers) with ``SIGSTOP``: the root first, then its descendants and
-    adopted processes, rescanning until no new one appears; each identity is pinned while it is signalled. Returns
-    ``(stopped, reason)``: the processes stopped, and why the barrier failed (a busy kankan or Git command in the tree,
-    a process that does not stop, the deadline), in which case every process stopped here is continued again and
-    the list is empty."""
+    """Stop the agent's process tree (limit-reassign T§2's writers) with ``SIGSTOP``: the root first, then its
+    descendants and adopted processes; each identity is pinned while it is signalled. The tree is rescanned after
+    every stop has been confirmed, until a scan finds no new process, so a child forked meanwhile is stopped too.
+    Returns ``(stopped, reason)``: the processes stopped, and why the barrier failed (a busy kankan or Git command in
+    the tree, a live process that cannot be signalled or does not stop, the deadline), in which case every process
+    stopped here is continued again and the list is empty."""
     frozen: list[tuple[int, int | None]] = []
     seen: Set[int] = set()
     reason: Optional[str] = None
     try:
-        while True:
+        while reason is None:
             fresh = [(pid, start) for pid, start in agent_tree(agent_pid, started, keep=keep, own=own)
                      if pid not in seen]
-            fresh.sort(key=lambda item: item[0] != agent_pid)  # the root first
             if not fresh:
-                break
+                break  # a scan after every stop was confirmed: the tree is complete
+            fresh.sort(key=lambda item: item[0] != agent_pid)  # the root first
             for pid, start in fresh:
                 seen.add(pid)
                 if _signal_pinned(pid, start, signal.SIGSTOP):
                     frozen.append((pid, start))
-            if time.monotonic() > deadline:
-                reason = "the agent's processes did not stop in time"
-                break
-        for pid, start in frozen:
-            while alive(pid, start) and not stopped(pid):
-                if time.monotonic() > deadline:
-                    reason = f"process {pid} did not stop"
+                elif alive(pid, start):
+                    reason = f"process {pid} could not be stopped"
                     break
-                time.sleep(0.01)
-            if reason:
-                break
-            command = command_line(pid)
-            if alive(pid, start) and any(re.search(pattern, command) for pattern in BUSY_COMMANDS):
-                reason = f"process {pid} is running a command: {command[:80]}"
-                break
+            for pid, start in frozen:
+                while reason is None and alive(pid, start) and not stopped(pid):
+                    if time.monotonic() > deadline:
+                        reason = f"process {pid} did not stop"
+                    time.sleep(0.01)
+                if reason is None and alive(pid, start) and busy_command(pid):
+                    reason = f"process {pid} is running a Git or kankan command"
+            if reason is None and time.monotonic() > deadline:
+                reason = "the agent's processes did not stop in time"
     except BaseException:
         thaw(frozen)
         raise

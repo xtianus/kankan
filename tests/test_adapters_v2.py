@@ -783,14 +783,18 @@ def test_background_without_a_prompt_line_is_none(shipped):
     assert adapters.background(adapter, f"❯ \n{RULE}\n  · 1 shell ·") is not None
 
 
-@pytest.mark.parametrize("screen, after_resume", [
-    ((SCREENS / "limit__claude_limit_after_resume.txt").read_text(), False),  # a submission hit the same limit again
-    ((SCREENS / "limit__claude_session_limit.txt").read_text(), False),
+@pytest.mark.parametrize("screen, resumes", [
+    ((SCREENS / "limit__claude_limit_after_resume.txt").read_text(), 0),  # a submission hit the same limit again
+    ((SCREENS / "limit__claude_session_limit.txt").read_text(), 0),
     ("  ⎿  You've hit your session limit · resets 4pm\n❯ go on\n✶ Working… (3s · esc to "
-     "interrupt)\nmore output\n  ⎿  You've hit your session limit · resets 9pm\n\n❯ \n", True),
+     "interrupt)\nmore output\n  ⎿  You've hit your session limit · resets 9pm\n\n❯ \n", 1),
+    ("  ⎿  You've hit your session limit · resets 4pm\n❯ go on\n✶ Working… (3s · esc to interrupt)\n"
+     "  ⎿  You've hit your session limit · resets 6pm\n❯ again\n✶ Working… (2s · esc to interrupt)\n"
+     "  ⎿  You've hit your session limit · resets 9pm\n\n❯ \n", 2),
 ])
-def test_a_limit_below_a_resume_is_a_new_stall(screen, after_resume):
-    """limit-reassign T§1: a limit line below an earlier limit the agent resumed from (working, or two prompt lines,
-    between them) is reported, so the reassignment offer of the earlier stall ends even if no poll saw the resume."""
+def test_a_limit_below_a_resume_is_a_new_stall(screen, resumes):
+    """limit-reassign T§1: the limit lines above the latest one that the agent resumed from (working, or two prompt
+    lines, before the next limit) are counted, so a later stall ends the offer of an earlier one even if no poll saw
+    the resume."""
     result = classify(load_adapter(None, "claude"), screen, 30, NOW, timezone.utc)
-    assert (result.state, result.limit_after_resume) == ("limit", after_resume)
+    assert (result.state, result.limit_resumes) == ("limit", resumes)

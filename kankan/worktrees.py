@@ -224,6 +224,14 @@ def handoff_obstacle(repo: PathLike, worktree: Path, branch: Optional[str], tip:
     return None
 
 
+def _expect(worktree: PathLike, branch: str, head: str) -> None:
+    """The branch and the worktree's ``HEAD`` are still at ``head`` (a replay never overwrites newer work)."""
+    found = gitutil.rev(worktree, f"refs/heads/{branch}")
+    if found != head or gitutil.rev(worktree, "HEAD") != head:
+        raise KankanError(Status.NEEDS_RECONCILIATION,
+                          f"{branch} moved to {(found or '?')[:12]} instead of {head[:12]}: left for reconciliation")
+
+
 def _commit(worktree: PathLike, tree: str, parents: List[str], message: str) -> str:
     """A commit made by kankan: ``commit-tree`` runs no hook, and signing is off."""
     env = {**os.environ, **KANKAN_IDENT}
@@ -275,6 +283,7 @@ def save_wip(worktree: Path, branch: str, tip: str, subject: str, op_id: str) ->
     if again is not None:
         gitutil.run(worktree, ["reset", "-q"], timeout=HANDOFF_TIMEOUT)
         return again
+    _expect(worktree, branch, tip)
     with tempfile.TemporaryDirectory(prefix="kankan-reassign-") as scratch:
         index = Path(scratch) / "index"
         real = git_dir(worktree) / "index"
@@ -306,6 +315,7 @@ def restore_before_wip(worktree: Path, branch: str, tip: str, wip: str, subject:
             and _trailers(worktree, head).get(RESTORE_TRAILER) == wip:
         restored = head
     else:
+        _expect(worktree, branch, wip)
         tree = gitutil.out(worktree, ["rev-parse", f"{tip}^{{tree}}"], timeout=HANDOFF_TIMEOUT)
         restored = _commit(worktree, tree, [wip],
                            f"{subject}\n\n{REASSIGN_TRAILER}: {op_id}\n{RESTORE_TRAILER}: {wip}\n")
@@ -316,7 +326,10 @@ def restore_before_wip(worktree: Path, branch: str, tip: str, wip: str, subject:
 
 def discard_merge(worktree: Path, tip: str) -> None:
     """Abandon an unfinished merge: reset to the pre-merge ``tip`` and remove untracked non-ignored leftovers (ignored
-    files and nested repositories stay). The merge metadata must be gone afterwards."""
+    files and nested repositories stay). The merge metadata must be gone afterwards. Refused when ``HEAD`` is no longer
+    at ``tip``: a commit made since is never thrown away."""
+    if gitutil.rev(worktree, "HEAD") != tip:
+        raise KankanError(Status.NEEDS_RECONCILIATION, f"{worktree} moved away from {tip[:12]}: not discarded")
     gitutil.run(worktree, ["reset", "-q", "--hard", tip], timeout=HANDOFF_TIMEOUT)
     gitutil.run(worktree, ["clean", "-q", "-fd"], timeout=HANDOFF_TIMEOUT)
     if merge_in_progress(worktree):

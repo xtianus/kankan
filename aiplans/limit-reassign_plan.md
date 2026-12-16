@@ -5,7 +5,7 @@ Use the approved [functional specification](../aispecs/limit-reassign_spec_funct
 Checked against `kankan-agents` at 463591c (usage-limit detection at the start of a line, and the `no_changes` policy for merges that change no file). Two points change how this plan is carried out, not its steps:
 
 - The limit evidence of step 1 locates limit lines with the anchored matcher (`adapters._limit_match` over `Adapter.limit_lines`), never with the raw `limit` patterns, so a limit sentence in the agent's own reply neither starts nor continues an episode.
-- The already-merged check of steps 2 and 3 reuses the merge adoption of `integrate._integrate_locked` (`merges_on` with `first`/`second` parents and the policy of `revision_diff` from the merge's first parent), rather than a separate detection. A Review or Integration WIP followed by its restoration leaves the branch tree unchanged, so the card's `diff_paths`, its policy (including `no_changes`) and its `Kankan-Tested` trailer stay what they were before the reassignment.
+- The already-merged check of steps 2 and 3 uses the merge history of the integration branch (`integrate.card_merged`, the card's `Kankan-Card` merge on the first-parent line) besides the record's `merge` and `done` markers, rather than a separate detection. A Review or Integration WIP followed by its restoration leaves the branch tree unchanged, so the card's `diff_paths`, its policy (including `no_changes`) and its `Kankan-Tested` trailer stay what they were before the reassignment.
 
 ## 1. Track and offer a usage-limit reassignment
 
@@ -31,7 +31,19 @@ Update C1/C7/C8, C11, T3 and M1/M2/M11 usage as applicable in `aispecs/kanban_re
 
 Run focused tests first, then `.venv/bin/mypy`, `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal` and `git diff --check`. The real-board release check remains the project's existing release procedure.
 
-The implementation reuses `checklists`, `labels`, `instances`, `qa`, `qa_answer`, `integrate`, `forward`, `teamreview`, `dirtyworktree`, `stopall` and `destroy` without changing them: the launcher's own task drop clears the forwarding state, retirement removes the team review snapshot, instance recovery and immediate stops reach the operation through the restarted launcher's `limit_reassign.recover`, and `kankan diag` reports an operation left pending.
+The implementation calls `checklists`, `labels`, `instances`, `qa`, `qa_answer`, `integrate`, `forward` and `teamreview` without changing them: the launcher's own task drop clears the forwarding state, retirement removes the team review snapshot, and `kankan diag` reports an operation left pending. `dirtyworktree`, `stopall`, `destroy` and manual instance recovery are left unchanged and do not check a pending operation; that guard is one of the known limitations below.
+
+## Known limitations
+
+The implementation leaves these points of the technical specification out ([limit-reassign T§7](../aispecs/limit-reassign_spec_technical.md#7-known-limitations)):
+
+- **Offer creation (§1).** The create substep is not journalled apart from `offering`: a lost add answer is recovered by adopting the one unchecked item with the reserved name, and a crash between the add and recording its ID, followed by a member's tick of that item, deletes the ticked item as stale (the member ticks the fresh offer). Ambiguous duplicates are deleted rather than deferred. A login transition pauses the offer (no acceptance on a logged-out screen) without withdrawing it; a re-login that starts a new harness process ends the episode.
+- **Stop barrier (§2).** The stopped PIDs are not written to the instance's recovery state: after a launcher crash while they are stopped, the next launcher's occupation ends the old agent tree as it does for any dead launcher. `instances.occupy` does not rebind an accepted record; the recovering launcher completes the operation under its own lease.
+- **Replay checks (§2, §3).** Before each Git mutation a replay checks that the branch and `HEAD` are still at the journalled tip, WIP or restoration and stops for reconciliation otherwise; the original index and worktree trees are not journalled, so uncommitted changes made between a failed attempt and its retry are saved with the retry's WIP rather than reported.
+- **Entry points (§4).** `kankan release --force` refuses a pending operation and `kankan diag` reports it; `kankan dirtyworktree`, `stopall`, `destroy` and manual instance recovery do not check the operation or the retirement marker. Launcher startup does: it completes an accepted operation before `resume_held` and stops with `needs_reconciliation` when it cannot, then cleans a marked old checkout.
+- **Retirement (§4).** Processes surviving the termination of the old agent tree and a failed cleanup of the old checkout are logged; the marker is cleared and the fresh agent starts.
+- **Questions (§5).** QA posting journals are not fenced by the operation gate beyond the recheck under the conversation lock before acceptance. The reassigned-question marker keeps the release time only: a fully answered question waits for a member comment newer than it (an attachment alone does not wake it), and the replacement's first turn rebuilds the covered inputs from the answers on the board.
+- **Tests (§6).** Not covered by automated tests: a crash at the offer-add fault points, an unanswered question redispatched, `Question done` or label removal on a reassigned question, a merge request after its merge was discarded, and a stop requested after the release.
 
 ## Affected files
 

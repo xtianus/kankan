@@ -17,6 +17,7 @@ Lock order: the conversation lock of a question card, then the project lock, the
 from __future__ import annotations
 
 import secrets
+import subprocess
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
@@ -222,8 +223,11 @@ def observe_limit(launcher: Launcher, cls: Classification) -> None:
     pid, start = _agent_identity(launcher)
     if current is not None:
         same_process = current.get("pid") == pid and current.get("start") == start
-        resumed = bool(cls.limit_after_resume) and not current.get("after_resume")
+        seen = int(current.get("resumes") or 0)
+        resumed = cls.limit_resumes > seen
         if same_process and not resumed:
+            if cls.limit_resumes < seen:  # earlier limit lines scrolled out of the capture: a lower baseline
+                _set_episode(launcher, {**current, "resumes": cls.limit_resumes})
             return
         if current.get("retire") is not None:
             if same_process:
@@ -231,7 +235,7 @@ def observe_limit(launcher: Launcher, cls: Classification) -> None:
             return
         end_episode(launcher, current)
     task = launcher.task
-    _set_episode(launcher, {"id": new_id(), "pid": pid, "start": start, "after_resume": bool(cls.limit_after_resume),
+    _set_episode(launcher, {"id": new_id(), "pid": pid, "start": start, "resumes": cls.limit_resumes,
                             "card": task["card"] if task else None,
                             "assignment": task.get("assignment") if task else None, "since": clock.iso(clock.now())})
 
@@ -253,12 +257,26 @@ def end_episode(launcher: Launcher, current: Optional[dict[str, Any]] = None) ->
 def observe_resume(launcher: Launcher) -> bool:
     """The limit ended (``working`` or ``ready`` below it). True when the instance had given its card away: the
     former conversation is retired and the launcher starts a fresh one instead of resuming its state."""
+    if pending(launcher) is not None:
+        return True  # the handover is completed first (``poll``): the launcher stays ``limited``, the card gated
     current = episode(launcher)
     if current is not None and current.get("retire") is not None:
         retire(launcher)
         return True
     end_episode(launcher, current)
     return False
+
+
+def pending(launcher: Launcher) -> Optional[dict[str, Any]]:
+    """The accepted, not yet released operation of the launcher's card, if any (its handover goes on)."""
+    task = launcher.task
+    if task is None:
+        return None
+    _, record = _read(launcher.project, task["card"])
+    data = payload(record)
+    if record is None or data is None or data.get("state") != ACCEPTED or data.get("instance") != launcher.instance:
+        return None
+    return {**data, "card": record.card}
 
 
 # ---------------------------------------------------------------------- the launcher's poll (limit-reassign T§1, T§2)
@@ -271,6 +289,10 @@ def poll(launcher: Launcher, cls: Classification) -> None:
         return
     launcher.next_reassign_poll = now + launcher.setting("wait_poll_seconds")
     try:
+        data = pending(launcher)
+        if data is not None:
+            _complete(launcher, data, None)  # an earlier attempt failed: retried live, not only after a restart
+            return
         _poll(launcher, cls)
     except KankanError as err:
         if err.status == Status.CONFIG_ERROR:
@@ -296,7 +318,7 @@ def _poll(launcher: Launcher, cls: Classification) -> None:
         withdraw(project, card_id, data)
         return
     card = project.board.card(card_id, LIVE)
-    closing = record.merge is not None or record.stage == "done" or task.get("integration_closeout")
+    closing = _integrated(project, record) or task.get("integration_closeout")
     misplaced = card is None or card.closed or card.list_id != project.cfg.lists.get(record.stage) \
         or project.cfg.labels["hold"] in card.label_ids
     if closing or misplaced:
@@ -368,6 +390,18 @@ def request(launcher: Launcher, cls: Classification, card: Card, record: Record,
     accept(launcher, cls, card, record, data)
 
 
+def _integrated(project: Project, record: Record) -> bool:
+    """The card's merge is recorded, or already on its integration branch (a merge whose record is repaired by the
+    integration closeout, as ``integrate`` adopts it): no reassignment then."""
+    if record.merge is not None or record.stage == "done":
+        return True
+    if record.stage != "integration":
+        return False
+    from kankan import integrate
+    branch = record.integration_branch or project.cfg.integration_branch
+    return bool(branch) and integrate.card_merged(project.paths.repo, str(branch), record.short) is not None
+
+
 def reject(launcher: Launcher, card: Card, record: Record, data: dict[str, Any]) -> None:
     """No other permitted type: the card stays with its holder, the tick is undone and the reason commented, once per
     tick (the tick's M11 action names the comment, so a replay neither comments twice nor undoes a later tick)."""
@@ -390,10 +424,11 @@ def reject(launcher: Launcher, card: Card, record: Record, data: dict[str, Any])
     launcher.log("limit_reassign_rejected", card=card.id, op=data["op"], tick=tick.id)
 
 
-def _obstacle(launcher: Launcher, card_id: str, data: dict[str, Any], reason: str) -> None:
-    """Once per obstacle and operation: a comment, the item left ticked, the request retried."""
+def _obstacle(launcher: Launcher, card_id: str, data: dict[str, Any], reason: str, category: str) -> None:
+    """Once per obstacle category and operation (the reason's details, a PID or a command, may change between polls):
+    a comment, the item left ticked, the request retried."""
     launcher.log("limit_reassign_deferred", card=card_id, op=data["op"], reason=reason)
-    key = f"{data['op']}-{abs(hash(reason)) % 10 ** 8:08d}"
+    key = f"{data['op']}-{category}"
     if key in launcher.reassign_reported:
         return
     launcher.reassign_reported.add(key)
@@ -419,7 +454,7 @@ def accept(launcher: Launcher, cls: Classification, card: Card, record: Record, 
     branch = None if question else record.branch
     reason = worktrees.handoff_obstacle(project.paths.repo, worktree, branch, None)
     if reason is not None:
-        _obstacle(launcher, card.id, data, reason)
+        _obstacle(launcher, card.id, data, reason, "worktree")
         return
     if record.kind == "question" and record.conversation:
         from kankan import qa
@@ -433,31 +468,56 @@ def accept(launcher: Launcher, cls: Classification, card: Card, record: Record, 
         accepted, frozen = _accept_locked(launcher, card, data, worktree, branch, question)
     if accepted is None:
         return
+    _complete(launcher, {**accepted, "card": card.id}, frozen)
+
+
+def _freeze(launcher: Launcher, card_id: str, data: dict[str, Any]) -> Optional[list[tuple[int, int | None]]]:
+    """The stop barrier on the agent's process tree; None (and a comment) when it cannot be set up now."""
+    if launcher.agent is None:
+        return []
+    frozen, reason = procutil.freeze_tree(launcher.agent.pid, procutil.start_time(launcher.agent.pid),
+                                          keep=launcher.adapter.restart_keep, own=launcher.own_children(),
+                                          deadline=time.monotonic() + FREEZE_SECONDS)
+    if reason is not None:
+        _obstacle(launcher, card_id, data, reason, "processes")
+        return None
+    return frozen
+
+
+def _complete(launcher: Launcher, data: dict[str, Any], frozen: Optional[list[tuple[int, int | None]]]) -> bool:
+    """The accepted operation's handover and release, with the old processes stopped until the release is committed
+    (a retry stops them again first). A failure leaves the operation accepted, the card gated and the instance
+    ``limited``: the next poll goes on from the journal. True when released."""
+    card_id = data["card"]
+    if frozen is None:
+        frozen = _freeze(launcher, card_id, data)
+        if frozen is None:
+            return False
+    released = False
     try:
-        accepted = handover(project, card.id, accepted)
-        if accepted is None:
-            return
-        _mark_retirement(launcher, accepted)
-    except KankanError as err:
-        _obstacle(launcher, card.id, data, err.message)
-        return
+        done = handover(launcher.project, card_id, data)
+        if done is None:
+            return False
+        _mark_retirement(launcher, {**done, "card": card_id})
+        released = release(launcher, card_id, done["op"])
+        if not released:
+            launcher.log("limit_reassign_release_deferred", card=card_id, op=data["op"])
+    except (KankanError, OSError, subprocess.SubprocessError) as err:
+        if isinstance(err, KankanError) and err.status == Status.CONFIG_ERROR:
+            raise
+        _obstacle(launcher, card_id, data, getattr(err, "message", None) or str(err), "handover")
     finally:
         procutil.thaw(frozen)
-    release(launcher, card.id, accepted["op"])
+    return released
 
 
 def _accept_locked(launcher: Launcher, card: Card, data: dict[str, Any], worktree: Path, branch: Optional[str],
                    question: bool) -> tuple[Optional[dict[str, Any]], list[tuple[int, int | None]]]:
     project = launcher.project
     with project_lock(project.paths):
-        frozen: list[tuple[int, int | None]] = []
-        if launcher.agent is not None:
-            frozen, reason = procutil.freeze_tree(launcher.agent.pid, procutil.start_time(launcher.agent.pid),
-                                                  keep=launcher.adapter.restart_keep, own=launcher.own_children(),
-                                                  deadline=time.monotonic() + FREEZE_SECONDS)
-            if reason is not None:
-                _obstacle(launcher, card.id, data, reason)
-                return None, []
+        frozen = _freeze(launcher, card.id, data)
+        if frozen is None:
+            return None, []
         try:
             cancel = _recheck(launcher, data, worktree, branch)
             if cancel is not None:
@@ -491,7 +551,7 @@ def _recheck(launcher: Launcher, data: dict[str, Any], worktree: Path, branch: O
     cls = launcher.screen()
     current = episode(launcher)
     if cls.state != "limit" or current is None or current.get("id") != data["episode"] \
-            or (cls.limit_after_resume and not current.get("after_resume")):
+            or cls.limit_resumes > int(current.get("resumes") or 0):
         return "the agent resumed"
     reason = worktrees.handoff_obstacle(project.paths.repo, worktree, branch, None)
     if reason is not None:
@@ -501,8 +561,12 @@ def _recheck(launcher: Launcher, data: dict[str, Any], worktree: Path, branch: O
     if record is None or fresh is None or fresh["op"] != data["op"] or fresh.get("state") != OFFERED \
             or not _current(record, fresh) or record.session != launcher.held_lease.session:
         return "the assignment changed"
-    if record.merge is not None or record.stage == "done":
+    if _integrated(project, record):
         return "the card was integrated"
+    if record.kind == "question" and record.conversation:
+        from kankan import qa_answer
+        if qa_answer.read_pending(project.paths, record.conversation) is not None:
+            return "an answer is being posted"
     card = project.board.card(record.card, LIVE)
     if card is None or card.closed or card.list_id != fresh.get("list") \
             or project.cfg.labels["hold"] in card.label_ids:
@@ -525,6 +589,8 @@ def handover(project: Project, card_id: str, data: dict[str, Any]) -> Optional[d
     branch, tip, op = data.get("branch"), data.get("tip"), data["op"]
     short = data.get("short") or card_id
     if data.get("detached"):
+        if branch is not None and worktrees.where_checked_out(project.paths.repo, branch) is not None:
+            raise KankanError(Status.NEEDS_RECONCILIATION, f"{branch} was checked out again after the handover")
         return data
     if data["disposition"] == "question":
         if worktrees.detached(worktree):
@@ -610,7 +676,8 @@ def release(launcher: Launcher, card_id: str, op: str) -> bool:
     """Release the handed-over card in one ref transaction: the record loses its holder (and in Implementation its
     implementer type), its operation becomes ``released`` with the labels to remove, and the instance ref gets a new
     session (fencing the old conversation's commands; the launcher keeps its lease with the new session). Then the
-    launcher drops the task, stays ``limited`` without a card, and the board cleanup runs (the dispatcher retries it)."""
+    launcher drops the task and stays ``limited`` without a card; the board cleanup is the dispatcher's alone (one
+    writer, so it never runs twice at once)."""
     project = launcher.project
     lease = launcher.held_lease
     card = project.board.card(card_id, LIVE)
@@ -624,6 +691,9 @@ def release(launcher: Launcher, card_id: str, op: str) -> bool:
         ref = project.refs.read(instance_ref(launcher.instance))
         if ref is None or ref.oid != lease.ref_oid:
             return False
+        branch = data.get("branch")
+        if branch and worktrees.where_checked_out(project.paths.repo, branch) is not None:
+            return False  # the old processes checked the branch out again: the handover is redone first
         question = record.kind == "question"
         released = {**data, "state": RELEASED, "labels": _labels_to_remove(project, card, record),
                     "previous": record.holder, "released_at": clock.iso(clock.now())}
@@ -652,10 +722,6 @@ def release(launcher: Launcher, card_id: str, op: str) -> bool:
     faults.point("limit_reassign_after_release")
     launcher.log("limit_reassign_released", card=card_id, op=op)
     launcher.drop_reassigned_task()
-    try:
-        finish_release(project, card_id)
-    except KankanError as err:
-        launcher.log("limit_reassign_cleanup_failed", card=card_id, error=err.message)
     return True
 
 
@@ -750,20 +816,18 @@ def converge(project: Project) -> list[str]:
 def recover(launcher: Launcher) -> None:
     """At the launcher's start, before the held task resumes: an accepted operation of a card this instance holds is
     completed (its old processes were ended by the occupation), and an old checkout marked for retirement is
-    cleaned. Failures are logged; the operation stays pending and gated."""
+    cleaned. An operation that cannot be completed stops the start (NEEDS_RECONCILIATION): the held task never
+    resumes on a card being given away, and the next start tries again."""
     from kankan import activation
     project = launcher.project
     for record in activation.assigned_to(project, launcher.instance, ("active", "assigned")):
         data = payload(record)
         if data is None or data.get("state") != ACCEPTED or data.get("instance") != launcher.instance:
             continue
-        try:
-            done = handover(project, record.card, {**data, "card": record.card})
-            if done is not None:
-                _mark_retirement(launcher, {**done, "card": record.card})
-                release(launcher, record.card, done["op"])
-        except KankanError as err:
-            launcher.log("limit_reassign_recovery_failed", card=record.card, error=err.message)
+        if not _complete(launcher, {**data, "card": record.card}, []):
+            launcher.log("limit_reassign_recovery_failed", card=record.card, op=data["op"])
+            raise KankanError(Status.NEEDS_RECONCILIATION, messages.RECONCILE_REASSIGN_PENDING.format(
+                short=record.short, instance=launcher.instance, state=ACCEPTED))
     current = episode(launcher)
     if current is not None and current.get("retire") is not None:
         _clean_retired(launcher, current["retire"])

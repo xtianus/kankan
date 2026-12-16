@@ -209,3 +209,19 @@ def test_handoff_obstacles(git_repo, tmp_path):
     assert "not a registered" in worktrees.handoff_obstacle(git_repo, tmp_path / "nowhere", branch, tip)
     worktrees.detach(wt)
     assert worktrees.handoff_obstacle(git_repo, wt, None, tip) is None
+
+
+def test_handover_steps_never_overwrite_newer_commits(git_repo, tmp_path):
+    """A replay finding the branch moved since the operation's journal leaves it for reconciliation."""
+    wt, branch, tip = _card_worktree(git_repo, tmp_path)
+    (wt / "later.txt").write_text("later\n")
+    git(wt, "add", "later.txt")
+    git(wt, "commit", "-qm", "a commit made after the request")
+    with pytest.raises(KankanError) as err:
+        worktrees.save_wip(wt, branch, tip, "WIP: reassign Ab12Cd34", "0123456789abcdef")
+    assert err.value.status is Status.NEEDS_RECONCILIATION
+    with pytest.raises(KankanError):
+        worktrees.discard_merge(wt, tip)
+    with pytest.raises(KankanError):
+        worktrees.restore_before_wip(wt, branch, tip, tip, "Restore", "0123456789abcdef")
+    assert (wt / "later.txt").exists() and gitutil.rev(wt, "HEAD") != tip

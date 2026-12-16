@@ -10,12 +10,20 @@ from kankan.config import save_config
 from kankan.errors import KankanError
 from kankan.refstore import card_ref
 from tests.helpers import bind_project
-from tests.launcher_fakes import make_launcher, release, run_steps
+from tests.launcher_fakes import make_launcher, release
+from tests.launcher_fakes import run_steps as launcher_steps
 
 CLAUDE = "claude-opus55-medium"
 CODEX = "codex-gpt61sol-high"
 ITEM = limit_reassign.ITEM
 RESUMED = "  ⎿  You've hit your session limit · resets 11pm\n❯ go on\n✶ Working… (3s · esc to interrupt)"
+
+
+def run_steps(launcher, count):
+    """Launcher steps, each followed by the dispatcher's pass that owns the board cleanup of a released card."""
+    for _ in range(count):
+        launcher_steps(launcher, 1)
+        limit_reassign.converge(launcher.project)
 
 
 @pytest.fixture
@@ -470,3 +478,132 @@ def test_login_stall_offers_nothing(project, fake, launchers):
     launcher.tmux.show("logged_out")
     run_steps(launcher, 8)
     assert offer_items(fake, card["id"]) == [] and record_of(project, card["id"]).limit_reassign is None
+
+
+def test_failed_handover_is_retried_live_without_a_restart(project, fake, launchers, monkeypatch):
+    """A Git failure after the acceptance leaves the operation accepted and the card gated; the instance stays
+    ``limited`` with its card, even if its agent resumes, and a later poll completes the handover."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    path = worktree(project, launcher)
+    (path / "notes.txt").write_text("draft\n")
+    stall(launcher)
+    tick(fake, card["id"])
+    real_save = worktrees.save_wip
+    calls = []
+
+    def failing_save(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(["git"], 1)
+        return real_save(*args, **kwargs)
+    monkeypatch.setattr(worktrees, "save_wip", failing_save)
+    run_steps(launcher, 4)
+    record = record_of(project, card["id"])
+    assert record.limit_reassign["state"] == "accepted" and record.holder == launcher.instance
+    assert launcher.task is not None
+    assert len(comments_with(fake, card["id"], "keeps the request and tries")) == 1
+    launcher.tmux.show(RESUMED)  # the old conversation resumes before the retry: no resumption of the gated card
+    run_steps(launcher, 6)
+    record = record_of(project, card["id"])
+    assert len(calls) == 2 and record.holder is None and record.limit_reassign is None
+    assert launcher.task is None and worktrees.detached(path) and worktrees.dirty_files(path) == []
+
+
+def test_failed_release_read_is_retried_live(project, fake, launchers, monkeypatch):
+    """A board failure on the release's live card read leaves the detached handover journalled; the next poll
+    releases the card."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    stall(launcher)
+    tick(fake, card["id"])
+    real_card = project.board.card
+    failures = []
+
+    def flaky_card(card_id, *args, **kwargs):
+        record = record_of(project, card["id"])
+        data = record.limit_reassign or {}
+        if data.get("detached") and data.get("state") == "accepted" and not failures:
+            failures.append(1)
+            raise KankanError(limit_reassign.Status.INTERNAL_ERROR, "board unavailable")
+        return real_card(card_id, *args, **kwargs)
+    monkeypatch.setattr(project.board, "card", flaky_card)
+    run_steps(launcher, 10)
+    record = record_of(project, card["id"])
+    assert failures and record.holder is None and record.limit_reassign is None and launcher.task is None
+
+
+def test_start_refuses_to_resume_a_card_whose_handover_cannot_complete(project, fake, launchers, monkeypatch):
+    """T§3: a replay finding the card branch moved since the journal stops the start instead of resuming the
+    task or overwriting the commit."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    path = worktree(project, launcher)
+    (path / "notes.txt").write_text("draft\n")
+    stall(launcher)
+    tick(fake, card["id"])
+    monkeypatch.setenv("KANKAN_FAULT", "limit_reassign_after_accept")
+    with pytest.raises(faults.SimulatedCrash):
+        run_steps(launcher, 8)
+    monkeypatch.delenv("KANKAN_FAULT")
+    git(path, "add", "-A")
+    git(path, "commit", "-qm", "a commit made after the acceptance")
+    head = git(path, "rev-parse", "HEAD")
+    with pytest.raises(KankanError) as err:
+        limit_reassign.recover(launcher)
+    assert err.value.status is limit_reassign.Status.NEEDS_RECONCILIATION
+    assert record_of(project, card["id"]).limit_reassign["state"] == "accepted"
+    assert git(path, "rev-parse", "HEAD") == head
+
+
+def test_agent_processes_are_stopped_through_the_handover_and_ended_at_retirement(project, fake, launchers,
+                                                                                   monkeypatch):
+    """The stop barrier with a real process tree: stopped while the Git steps and the release run, continued after,
+    and ended when the old conversation resumes; a fresh agent then starts without a card."""
+    from kankan import procutil
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    agent = subprocess.Popen(["sleep", "1000"])
+    try:
+        launcher.agent = agent
+        stall(launcher)
+        tick(fake, card["id"])
+        seen = []
+        real_save = worktrees.save_wip
+
+        def watching_save(*args, **kwargs):
+            seen.append(procutil.stopped(agent.pid))
+            return real_save(*args, **kwargs)
+        monkeypatch.setattr(worktrees, "save_wip", watching_save)
+        (worktree(project, launcher) / "notes.txt").write_text("draft\n")
+        spawned = []
+        monkeypatch.setattr(launcher, "spawn_agent", lambda: spawned.append(1))
+        run_steps(launcher, 8)
+        assert seen == [True]
+        assert record_of(project, card["id"]).holder is None
+        assert agent.poll() is None and not procutil.stopped(agent.pid)  # continued, still stalled
+        launcher.tmux.show(RESUMED)
+        run_steps(launcher, 1)
+        agent.wait(10)
+        assert spawned == [1] and launcher.task is None and launcher.state == "starting"
+    finally:
+        if agent.poll() is None:
+            agent.kill()
+            agent.wait(5)
+
+
+def test_each_resumed_stall_is_a_new_episode(project, fake, launchers):
+    """Three stalls separated by resumption evidence on the screen alone (no poll saw a resume): each one is a new
+    episode, so an older tick never carries over; a capture losing earlier limits lowers the baseline."""
+    from kankan.adapters import Classification
+    launcher = launchers()
+    held(project, fake, launcher)
+    ids = []
+    for resumes in (0, 1, 2, 2):
+        limit_reassign.observe_limit(launcher, Classification("limit", limit_resumes=resumes))
+        ids.append(limit_reassign.episode(launcher)["id"])
+    assert len(set(ids[:3])) == 3 and ids[3] == ids[2]
+    limit_reassign.observe_limit(launcher, Classification("limit", limit_resumes=0))
+    assert limit_reassign.episode(launcher) == {**limit_reassign.episode(launcher), "id": ids[2], "resumes": 0}
+    limit_reassign.observe_limit(launcher, Classification("limit", limit_resumes=1))
+    assert limit_reassign.episode(launcher)["id"] != ids[2]

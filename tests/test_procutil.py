@@ -95,9 +95,23 @@ def test_freeze_tree_defers_on_a_busy_git_command():
         time.sleep(0.3)
         frozen, reason = procutil.freeze_tree(agent.pid, procutil.start_time(agent.pid), keep=[], own={agent.pid},
                                               deadline=time.monotonic() + 5)
-        assert frozen == [] and "running a command" in reason
+        assert frozen == [] and "Git or kankan command" in reason
         time.sleep(0.1)
         assert not procutil.stopped(agent.pid)
     finally:
         agent.kill()
         agent.wait(5)
+
+
+def test_busy_command_is_recognized_by_its_program():
+    """A path argument ending in a directory named kankan is no kankan command; ``python -m kankan`` is."""
+    plain = subprocess.Popen(["sleep", "1000", "/home/user/kankan"])
+    module = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1000)", "-m", "kankanx"])
+    try:
+        time.sleep(0.2)
+        assert not procutil.busy_command(plain.pid) and not procutil.busy_command(module.pid)
+        assert not procutil.busy_command(os.getpid())
+    finally:
+        for process in (plain, module):
+            process.kill()
+            process.wait(5)
