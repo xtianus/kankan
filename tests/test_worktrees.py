@@ -298,3 +298,47 @@ def test_restore_refuses_a_staged_change_the_worktree_reverses(git_repo, tmp_pat
     with pytest.raises(KankanError):
         worktrees.restore_before_wip(wt, branch, tip, wip, "Restore", "0123456789abcdef")
     assert git(wt, "show", ":scratch.md") == "staged later"
+
+
+def test_reset_detached_starts_each_write_only_within_the_deadline(git_repo, tmp_path, virtual_time, monkeypatch):
+    """Review 3 finding 2: the deadline passes during the reset; the clean and the detach are refused (a retry does
+    them), and the write that ran had its own timeout."""
+    import subprocess
+    wt, _, _ = _card_worktree(git_repo, tmp_path)
+    git(wt, "checkout", "-q", "--detach")
+    seen = []
+    real_run = subprocess.run
+
+    def slow_run(cmd, *args, **kwargs):
+        seen.append((cmd[3:], kwargs.get("timeout")))
+        result = real_run(cmd, *args, **kwargs)
+        virtual_time[0] += 31
+        return result
+    monkeypatch.setattr(gitutil.subprocess, "run", slow_run)
+    with gitutil.deadline(gitutil.clock.monotonic() + 30):
+        with pytest.raises(subprocess.TimeoutExpired):
+            worktrees.reset_detached(wt, "HEAD", timeout=worktrees.HANDOFF_TIMEOUT)
+    assert seen == [(["reset", "-q", "--hard"], worktrees.HANDOFF_TIMEOUT)]
+
+
+def test_replay_guards_refuse_a_git_operation_started_since(git_repo, tmp_path):
+    """Review 3 finding 1: a cherry-pick (or a new merge) in progress stops the replayed save, restoration and
+    discard before any write; its metadata and staged files stay."""
+    wt, branch, tip = _card_worktree(git_repo, tmp_path)
+    (wt / "tracked.txt").write_text("picked\n")
+    git(wt, "add", "tracked.txt")
+    pick = worktrees.git_dir(wt) / "CHERRY_PICK_HEAD"
+    pick.write_text(tip + "\n")
+    with pytest.raises(KankanError) as err:
+        worktrees.save_wip(wt, branch, tip, "WIP", "0123456789abcdef")
+    assert err.value.status is Status.NEEDS_RECONCILIATION and "cherry-pick" in err.value.message
+    with pytest.raises(KankanError):
+        worktrees.discard_merge(wt, branch, tip)
+    assert pick.exists() and gitutil.rev(git_repo, f"refs/heads/{branch}") == tip
+    assert git(wt, "show", ":tracked.txt") == "picked"
+    pick.unlink()
+    (worktrees.git_dir(wt) / "MERGE_HEAD").write_text(tip + "\n")
+    with pytest.raises(KankanError) as err:
+        worktrees.expect_checkout(wt, branch, tip)
+    assert "merge" in err.value.message
+    worktrees.expect_no_operation(wt, branch, merge_ok=True)

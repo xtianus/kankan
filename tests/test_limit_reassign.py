@@ -879,6 +879,31 @@ def test_wip_replay_with_the_saved_index_completes(project, fake, launchers, mon
     assert record.holder is None and worktrees.detached(path) and worktrees.dirty_files(path) == []
 
 
+def test_save_replay_never_clears_a_cherry_pick_started_since(project, fake, launchers, monkeypatch):
+    """Review 3 finding 1: the accepted save fails before any write; a conflicting cherry-pick is then resolved and
+    staged. The retry leaves its metadata, index and branch alone and the operation stays pending."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    path = worktree(project, launcher)
+    branch = record_of(project, card["id"]).branch
+    tip = git(path, "rev-parse", "HEAD")
+    (path / "notes.txt").write_text("draft\n")
+    stall(launcher)
+    tick(fake, card["id"])
+    calls = _fail_once(monkeypatch, gitutil, "run", lambda repo, args, *rest, **kwargs: args[:2] == ["add", "-A"])
+    run_steps(launcher, 4)
+    assert calls and record_of(project, card["id"]).limit_reassign["state"] == "accepted"
+    pick = worktrees.git_dir(path) / "CHERRY_PICK_HEAD"
+    pick.write_text(tip + "\n")
+    (path / "README.md").write_text("picked\n")
+    git(path, "add", "README.md")
+    run_steps(launcher, 6)
+    assert pick.exists() and git(path, "show", ":README.md") == "picked"
+    assert git(path, "rev-parse", f"refs/heads/{branch}") == tip and not worktrees.detached(path)
+    record = record_of(project, card["id"])
+    assert record.limit_reassign["state"] == "accepted" and record.holder == launcher.instance
+
+
 def test_commit_before_the_detach_is_never_released(project, fake, launchers, monkeypatch):
     """Review 2 finding 2, before the detach: the detach times out after the journalled WIP; a commit lands on the
     card branch before the retry. The retry neither detaches nor releases."""

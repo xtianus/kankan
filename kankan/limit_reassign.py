@@ -682,12 +682,15 @@ def handover(project: Project, card_id: str, data: dict[str, Any]) -> Optional[d
             raise KankanError(Status.NEEDS_RECONCILIATION, f"{branch} was checked out again after the handover")
         _check_final(worktree, branch, data, data.get("head"))
         return data
+    if not worktrees.registered_linked(project.paths.repo, worktree):
+        raise KankanError(Status.NEEDS_RECONCILIATION, f"{worktree} is no longer a registered worktree")
     if data["disposition"] == "question":
         # the accepted question checkout only: detached at the journalled commit (another checkout is never purged)
         if not worktrees.detached(worktree) or gitutil.rev(worktree, "HEAD") != tip:
             raise KankanError(Status.NEEDS_RECONCILIATION,
                               f"{worktree} is no longer the question checkout at {(tip or '?')[:12]}")
-        worktrees.reset_detached(worktree, "HEAD")
+        worktrees.expect_no_operation(worktree, None)
+        worktrees.reset_detached(worktree, "HEAD", timeout=worktrees.HANDOFF_TIMEOUT)
     elif data["disposition"] == "merge":
         if not data.get("discarded"):
             assert branch is not None and tip is not None
@@ -713,7 +716,7 @@ def handover(project: Project, card_id: str, data: dict[str, Any]) -> Optional[d
     if branch is not None and worktrees.current_branch(worktree) == branch:
         assert expected is not None
         worktrees.expect_checkout(worktree, branch, expected)  # a commit made since is never handed over
-        worktrees.detach(worktree)
+        worktrees.detach(worktree, timeout=worktrees.HANDOFF_TIMEOUT)
     _check_final(worktree, branch, data, gitutil.rev(worktree, "HEAD"))
     dirty = worktrees.dirty_files(worktree)
     if dirty or worktrees.merge_in_progress(worktree) or not worktrees.detached(worktree):

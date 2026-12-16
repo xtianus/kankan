@@ -81,9 +81,9 @@ def dirty_files(worktree: PathLike) -> List[str]:
     return result
 
 
-def detach(worktree: PathLike) -> None:
+def detach(worktree: PathLike, timeout: Optional[float] = None) -> None:
     with gitutil.uninterrupted():
-        gitutil.run(worktree, ["checkout", "-q", "--detach"])
+        gitutil.run(worktree, ["checkout", "-q", "--detach"], timeout=timeout)
 
 
 def worktree_list(repo: PathLike) -> list[dict[str, Any]]:
@@ -168,14 +168,15 @@ def reflog_length(worktree: PathLike) -> int:
     return len(reflog_subjects(worktree))
 
 
-def reset_detached(worktree: PathLike, commit: str) -> Tuple[str, int]:
+def reset_detached(worktree: PathLike, commit: str, timeout: Optional[float] = None) -> Tuple[str, int]:
     """Discard everything in a worktree that holds no user work (the question checkout of workflow T§11.2): reset
     tracked files, remove untracked and ignored files, and detach ``HEAD`` at ``commit``. Returns the commit and the
-    length of the ``HEAD`` reflog afterwards."""
-    with gitutil.uninterrupted():
-        gitutil.run(worktree, ["reset", "-q", "--hard"])
-        gitutil.run(worktree, ["clean", "-q", "-ffdx"])  # -ff: also nested repositories
-        gitutil.run(worktree, ["checkout", "-q", "--detach", commit])
+    length of the ``HEAD`` reflog afterwards. Under a ``gitutil.deadline`` each write starts only before it, and
+    ``timeout`` bounds each one (limit-reassign T§2)."""
+    for args in (["reset", "-q", "--hard"], ["clean", "-q", "-ffdx"],  # -ff: also nested repositories
+                 ["checkout", "-q", "--detach", commit]):
+        with gitutil.uninterrupted():
+            gitutil.run(worktree, args, timeout=timeout)
     return gitutil.out(worktree, ["rev-parse", "HEAD"]), reflog_length(worktree)
 
 
@@ -213,8 +214,16 @@ def handoff_obstacle(repo: PathLike, worktree: Path, branch: Optional[str], tip:
         return f"{worktree} is not detached"
     if tip is not None and gitutil.rev(worktree, "HEAD") != tip:
         return f"{worktree} is not at {tip[:12]}"
+    return operation_obstacle(worktree, branch, merge_ok=True)
+
+
+def operation_obstacle(worktree: PathLike, branch: Optional[str], *, merge_ok: bool) -> Optional[str]:
+    """A Git operation in progress in ``worktree`` that a handover cannot take over (a merge too, unless
+    ``merge_ok``), or a Git lock file (an index, ``HEAD`` or ``branch`` lock: another writer is at work); None
+    otherwise."""
     private = git_dir(worktree)
-    for name, what in _UNSUPPORTED:
+    unsupported = _UNSUPPORTED if merge_ok else (("MERGE_HEAD", "merge"), *_UNSUPPORTED)
+    for name, what in unsupported:
         if (private / name).exists():
             return f"a {what} is in progress in {worktree}"
     locks = [private / "index.lock", private / "HEAD.lock"]
@@ -224,6 +233,15 @@ def handoff_obstacle(repo: PathLike, worktree: Path, branch: Optional[str], tip:
         if lock.exists():
             return f"{lock} exists: another Git command is writing"
     return None
+
+
+def expect_no_operation(worktree: PathLike, branch: Optional[str], *, merge_ok: bool = False) -> None:
+    """Before a replayed Git mutation of the handover: a Git operation started since the acceptance (a cherry-pick,
+    a rebase, a new merge) or a lock file is never reset away; its files, index and metadata stay, for
+    reconciliation (limit-reassign T§3)."""
+    reason = operation_obstacle(worktree, branch, merge_ok=merge_ok)
+    if reason is not None:
+        raise KankanError(Status.NEEDS_RECONCILIATION, f"{reason}: left for reconciliation")
 
 
 def _on_branch(worktree: PathLike, branch: str) -> None:
@@ -237,8 +255,10 @@ def _on_branch(worktree: PathLike, branch: str) -> None:
 
 def expect_checkout(worktree: PathLike, branch: str, head: str) -> None:
     """The worktree has ``branch`` checked out, and the branch and ``HEAD`` are still at ``head`` (a replay never
-    overwrites newer work nor touches another checkout)."""
+    overwrites newer work nor touches another checkout), with no Git operation or lock file there since the
+    acceptance."""
     _on_branch(worktree, branch)
+    expect_no_operation(worktree, branch)
     found = gitutil.rev(worktree, f"refs/heads/{branch}")
     if found != head or gitutil.rev(worktree, "HEAD") != head:
         raise KankanError(Status.NEEDS_RECONCILIATION,
@@ -376,6 +396,7 @@ def discard_merge(worktree: Path, branch: str, tip: str) -> None:
     longer has ``branch`` checked out (another branch at the same commit is never cleaned) or ``HEAD`` is no longer at
     ``tip``: a commit made since is never thrown away. A replay after a reset whose clean failed finishes the clean."""
     _on_branch(worktree, branch)
+    expect_no_operation(worktree, branch, merge_ok=True)
     if gitutil.rev(worktree, "HEAD") != tip:
         raise KankanError(Status.NEEDS_RECONCILIATION, f"{worktree} moved away from {tip[:12]}: not discarded")
     _write(worktree, ["reset", "-q", "--hard", tip])

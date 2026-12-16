@@ -317,7 +317,8 @@ def freeze_tree(agent_pid: int, started: Optional[int], *, keep: List[str], own:
     """Stop the agent's process tree (limit-reassign T§2's writers) with ``SIGSTOP``: the root first, then its
     descendants and adopted processes; each identity is pinned while it is signalled. The tree is rescanned after
     every stop has been confirmed, until a scan finds no new process, so a child forked meanwhile is stopped too.
-    Returns ``(stopped, reason)``: the processes stopped, and why the barrier failed (a busy kankan or Git command in
+    A process already stopped (a suspended job) is not signalled and stays stopped afterwards.
+    Returns ``(stopped, reason)``: the processes stopped here, and why the barrier failed (a busy kankan or Git command in
     the tree, a live process that cannot be signalled or does not stop, the deadline), in which case every process
     stopped here is continued again and the list is empty."""
     frozen: list[tuple[int, int | None]] = []
@@ -332,6 +333,11 @@ def freeze_tree(agent_pid: int, started: Optional[int], *, keep: List[str], own:
             fresh.sort(key=lambda item: item[0] != agent_pid)  # the root first
             for pid, start in fresh:
                 seen.add(pid)
+                if stopped(pid):  # a job stopped before the barrier: left stopped, never continued by ``thaw``
+                    if busy_command(pid):
+                        reason = f"process {pid} is running a Git or kankan command"
+                        break
+                    continue
                 if _signal_pinned(pid, start, signal.SIGSTOP):
                     frozen.append((pid, start))
                 elif alive(pid, start):

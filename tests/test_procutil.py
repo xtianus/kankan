@@ -88,6 +88,27 @@ def test_freeze_tree_stops_and_thaws_the_agent_tree():
         agent.wait(5)
 
 
+def test_freeze_tree_leaves_a_job_stopped_before_the_barrier_stopped():
+    """Review 3 finding 3: a child suspended before the barrier is not signalled nor continued by the thaw."""
+    agent = subprocess.Popen([sys.executable, "-c", "import os,signal,subprocess,time;"
+                              "child=subprocess.Popen(['sleep','1000']);os.kill(child.pid,signal.SIGSTOP);"
+                              "time.sleep(1000)"])
+    try:
+        time.sleep(0.5)
+        tree = procutil.agent_tree(agent.pid, procutil.start_time(agent.pid), keep=[], own={agent.pid})
+        child = next(pid for pid, _ in tree if pid != agent.pid)
+        assert procutil.stopped(child)
+        frozen, reason = procutil.freeze_tree(agent.pid, procutil.start_time(agent.pid), keep=[], own={agent.pid},
+                                              deadline=time.monotonic() + 5)
+        assert reason is None and [pid for pid, _ in frozen] == [agent.pid]
+        procutil.thaw(frozen)
+        time.sleep(0.2)
+        assert not procutil.stopped(agent.pid) and procutil.stopped(child)
+    finally:
+        procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=1, keep=[], own=set())
+        agent.wait(5)
+
+
 def test_freeze_tree_defers_on_a_busy_git_command():
     """A Git (or kankan) command in the tree may hold a lock: nothing stays stopped and the reason is given."""
     agent = subprocess.Popen(["bash", "-c", "exec -a git sleep 1000"])
