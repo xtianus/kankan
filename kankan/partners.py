@@ -675,7 +675,7 @@ def _run_partner(paths: Paths, directory: Path, record: dict[str, Any], stop: _S
         while child.poll() is None:
             if stop.requested:
                 status = "stopped"
-            elif time.time() >= float(record["deadline"]):
+            elif time.time() >= float((read_attempt(directory) or record)["deadline"]):
                 status = "timeout"
             if status is not None:
                 _drain()
