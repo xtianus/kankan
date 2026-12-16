@@ -218,7 +218,11 @@ def _settled(directory: Path, record: dict[str, Any]) -> dict[str, Any]:
             return record
     elif members(record):
         return record
-    return change_attempt(directory, lambda r: r.get("status") in ACTIVE and _finish(r, "lost")) or record
+    # a record deleted meanwhile (its task's directory removed, T§6.4) is gone: never locked, which would recreate it
+    gone = {**record, "status": "lost"}
+    if not (directory / "attempt.json").exists():
+        return gone
+    return change_attempt(directory, lambda r: r.get("status") in ACTIVE and _finish(r, "lost")) or gone
 
 
 def any_active(paths: Paths) -> bool:

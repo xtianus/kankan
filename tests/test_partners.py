@@ -361,18 +361,22 @@ def test_a_partner_without_the_variable_is_refused_by_ancestry(project, fake_tre
 
 def test_a_task_directory_removed_while_it_is_listed_is_skipped(project, monkeypatch):
     """Review 3: another instance's launcher deletes the directory of a task that ended between its discovery and its
-    listing; the scans skip it and the ancestry check still finds a surviving partner's runner."""
+    listing; the scans skip it and go on, so the ancestry check still finds a surviving partner's runner."""
     import pathlib
     import shutil
     from kankan import procutil
     monkeypatch.delenv(partners.ENV_VAR, raising=False)
-    gone = partners.task_dir(project.paths, "impl-other", "ended")
+    monkeypatch.setattr(procutil, "ancestors", lambda pid: {4242})
+    monkeypatch.setattr(procutil, "start_time", lambda pid: 7 if pid == 4242 else None)
+    gone = partners.task_dir(project.paths, "impl-a-ended", "ended")  # sorts before the surviving instance
     kept = partners.task_dir(project.paths, "impl-lead", "live")
-    parent = os.getppid()
-    for folder, runner in ((gone, {"pid": 1, "start": None}),
-                           (kept, {"pid": parent, "start": procutil.start_time(parent)})):
+
+    def write(folder, runner):
         (folder / "1").mkdir(parents=True)
         (folder / "1" / "attempt.json").write_text(json.dumps({"id": 1, "status": "running", "runner": runner}))
+
+    write(gone, {"pid": 1, "start": None})
+    write(kept, {"pid": 4242, "start": 7})
     original = pathlib.Path.iterdir
 
     def racing(self):
@@ -382,8 +386,23 @@ def test_a_task_directory_removed_while_it_is_listed_is_skipped(project, monkeyp
 
     monkeypatch.setattr(pathlib.Path, "iterdir", racing)
     assert [(i, d.parent.name) for i, d, _ in partners.every_attempt(project.paths)] == [("impl-lead", "live")]
+    write(gone, {"pid": 1, "start": None})
     assert partners.partner_of_this_process(str(project.paths.repo)) == "impl-lead/live/1"
-    (gone / "1").mkdir(parents=True)
-    assert partners.attempts(project.paths, "impl-other", "ended") == []
+    assert not gone.exists()
+    write(gone, {"pid": 1, "start": None})
+    assert partners.attempts(project.paths, "impl-a-ended", "ended") == []
     (gone / "1").mkdir(parents=True)
     assert partners.next_id(gone, []) == 1
+
+
+def test_a_record_deleted_before_it_is_settled_is_not_active_and_not_recreated(project, monkeypatch):
+    """Team review: a scan read an active record whose process is gone, then the cleanup deleted its directory before
+    the scan marks it `lost`; it does not count as active and its directory is not recreated by the lock."""
+    import shutil
+    folder = partners.task_dir(project.paths, "impl-x", "t") / "1"
+    folder.mkdir(parents=True)
+    record = {"id": 1, "status": "running", "runner": {"pid": 1, "start": None}, "session": None}
+    monkeypatch.setattr(partners, "members", lambda r: [])
+    shutil.rmtree(folder.parent)
+    assert partners._settled(folder, record)["status"] not in partners.ACTIVE
+    assert not folder.exists()
