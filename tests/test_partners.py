@@ -357,3 +357,33 @@ def test_a_partner_without_the_variable_is_refused_by_ancestry(project, fake_tre
     assert (result["code"], envelope["status"], envelope["message"]) == (31, "not_owner",
                                                                         messages.PARTNER_COMMAND_REFUSED)
     assert record(project, lead)["status"] == "done"
+
+
+def test_a_task_directory_removed_while_it_is_listed_is_skipped(project, monkeypatch):
+    """Review 3: another instance's launcher deletes the directory of a task that ended between its discovery and its
+    listing; the scans skip it and the ancestry check still finds a surviving partner's runner."""
+    import pathlib
+    import shutil
+    from kankan import procutil
+    monkeypatch.delenv(partners.ENV_VAR, raising=False)
+    gone = partners.task_dir(project.paths, "impl-other", "ended")
+    kept = partners.task_dir(project.paths, "impl-lead", "live")
+    parent = os.getppid()
+    for folder, runner in ((gone, {"pid": 1, "start": None}),
+                           (kept, {"pid": parent, "start": procutil.start_time(parent)})):
+        (folder / "1").mkdir(parents=True)
+        (folder / "1" / "attempt.json").write_text(json.dumps({"id": 1, "status": "running", "runner": runner}))
+    original = pathlib.Path.iterdir
+
+    def racing(self):
+        if self == gone and self.exists():
+            shutil.rmtree(self)  # the cleanup lands right before the enumeration
+        return original(self)
+
+    monkeypatch.setattr(pathlib.Path, "iterdir", racing)
+    assert [(i, d.parent.name) for i, d, _ in partners.every_attempt(project.paths)] == [("impl-lead", "live")]
+    assert partners.partner_of_this_process(str(project.paths.repo)) == "impl-lead/live/1"
+    (gone / "1").mkdir(parents=True)
+    assert partners.attempts(project.paths, "impl-other", "ended") == []
+    (gone / "1").mkdir(parents=True)
+    assert partners.next_id(gone, []) == 1

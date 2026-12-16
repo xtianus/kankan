@@ -85,7 +85,7 @@ def _attempt_lock(directory: Path) -> contextlib.AbstractContextManager[None]:
 def read_attempt(directory: Path) -> Optional[dict[str, Any]]:
     try:
         data = read_json(directory / "attempt.json", None)
-    except ValueError:
+    except (ValueError, NotADirectoryError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -109,11 +109,20 @@ def _finish(record: dict[str, Any], status: str, **fields: Any) -> bool:
     return True
 
 
+def _entries(folder: Path) -> list[Path]:
+    """The entries of ``folder``, sorted; none when it does not exist or is removed while it is listed (another task's
+    launcher deletes the directory of a task that ended, T§6.4)."""
+    try:
+        return sorted(folder.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
 def attempts(paths: Paths, instance: str, task_id: str) -> list[tuple[Path, dict[str, Any]]]:
     """The attempts of a task, by id."""
     found = []
     folder = task_dir(paths, instance, task_id)
-    for directory in folder.iterdir() if folder.is_dir() else []:
+    for directory in _entries(folder):
         record = read_attempt(directory) if directory.name.isdigit() else None
         if record is not None:
             found.append((directory, record))
@@ -123,18 +132,16 @@ def attempts(paths: Paths, instance: str, task_id: str) -> list[tuple[Path, dict
 def next_id(folder: Path, current: list[tuple[Path, dict[str, Any]]]) -> int:
     """The id of the next attempt: past every numbered directory, also one whose preparation was interrupted before
     its record was published (it is left in place and goes with the task's directory), so ids may skip."""
-    names = [int(d.name) for d in folder.iterdir() if d.name.isdigit()] if folder.is_dir() else []
+    names = [int(d.name) for d in _entries(folder) if d.name.isdigit()]
     return 1 + max(names + [int(r.get("id") or 0) for _, r in current], default=0)
 
 
 def every_attempt(paths: Paths) -> Iterator[tuple[str, Path, dict[str, Any]]]:
     """``(instance, directory, record)`` of every attempt of the project."""
     base = root(paths)
-    for folder in sorted(base.iterdir()) if base.is_dir() else []:
-        if not folder.is_dir():
-            continue
-        for task in sorted(folder.iterdir()):
-            for directory in sorted(task.iterdir()) if task.is_dir() else []:
+    for folder in _entries(base):
+        for task in _entries(folder):
+            for directory in _entries(task):
                 record = read_attempt(directory) if directory.name.isdigit() else None
                 if record is not None:
                     yield folder.name, directory, record
@@ -640,7 +647,7 @@ def end_attempts(paths: Paths, instance: str, task_id: Optional[str] = None, ids
         if task_id is not None:
             tasks = [task_id]
         else:
-            tasks = [d.name for d in sorted(folder.iterdir()) if d.is_dir()] if folder.is_dir() else []
+            tasks = [d.name for d in _entries(folder) if d.is_dir()]
         for task in tasks:
             for directory, record in attempts(paths, instance, task):
                 if record.get("status") not in ACTIVE or (ids is not None and int(record["id"]) not in ids):
@@ -677,7 +684,7 @@ def remove_task(paths: Paths, instance: str, task_id: str) -> None:
 def end_other_tasks(paths: Paths, instance: str, keep: Optional[str]) -> None:
     """A restarted launcher (T§6.4): the attempts of every task but ``keep`` ended and their directories deleted."""
     folder = instance_dir(paths, instance)
-    for task in sorted(folder.iterdir()) if folder.is_dir() else []:
+    for task in _entries(folder):
         if task.is_dir() and task.name != keep:
             end_attempts(paths, instance, task.name)
             remove_task(paths, instance, task.name)
@@ -688,7 +695,7 @@ def remove_orphans(paths: Paths, existing: Sequence[str]) -> list[str]:
     directories deleted. Returns the instances cleaned."""
     cleaned = []
     base = root(paths)
-    for folder in sorted(base.iterdir()) if base.is_dir() else []:
+    for folder in _entries(base):
         if folder.is_dir() and folder.name not in existing:
             end_attempts(paths, folder.name)
             with partner_lock(paths, folder.name):  # the lock file stays: a waiter on it must keep the same lock
