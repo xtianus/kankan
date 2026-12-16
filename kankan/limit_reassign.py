@@ -22,7 +22,8 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
 
-from kankan import checklists, clock, faults, gitutil, instancestate, messages, prefix, procutil, worktrees
+from kankan import (checklists, clock, faults, gitutil, instancestate, messages, partners, prefix, procutil,
+                    worktrees)
 from kankan.boardreader import LIVE
 from kankan.cards import Record, reassigning
 from kankan.config import project_lock
@@ -1037,6 +1038,9 @@ def retire(launcher: Launcher) -> None:
     launcher.log("limit_reassign_retiring", card=(marker or {}).get("card"))
     agent = launcher.agent
     survivors: list[int] = []
+    # strong-weak T§6.4: the stalled conversation's partners (none is active once the stop barrier let the
+    # acceptance through) end first, and the retired task's attempt directories go
+    partners.end_other_tasks(launcher.project.paths, launcher.instance, keep=None)
     if agent is not None:
         survivors = procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid),
                                                   grace=launcher.kill_grace(), keep=launcher.adapter.restart_keep,

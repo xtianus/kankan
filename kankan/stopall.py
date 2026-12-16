@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
-from kankan import build, clock, procutil
+from kankan import build, clock, partners, procutil
 from kankan.config import Paths, atomic_write_json, file_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import RefStore, seat_ref
@@ -272,6 +272,7 @@ def stop_all(project: Project, *, graceful: bool = False, confirm: Confirm, say:
             if inv.liveness[name] == "free":
                 continue
             _settle_instance(project, name)
+            partners.end_attempts(project.paths, name)  # strong-weak T§6.4: also for an instance already free
             survivors = instances.recover_dead(project, name, kill_alive=True) \
                 if instances.liveness(project, name) != "free" else []
             survivors += _terminate_record(instances.read_proc(project, name), exclude)

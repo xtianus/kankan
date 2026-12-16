@@ -66,3 +66,25 @@ def wait_final(project, agent, n=1, timeout=30.0):
             return found
         time.sleep(0.05)
     raise AssertionError(f"attempt {n} still {record(project, agent, n)}")
+
+
+def fake_attempt(paths, instance, task_id, n=1, status="running"):
+    """An active attempt record whose runner is a sleeping process in a session of its own (no real partner): the
+    process and its record, for the tests of the paths that end attempts."""
+    import subprocess
+    from kankan import procutil
+    process = subprocess.Popen(["sleep", "300"], start_new_session=True)
+    folder = partners.task_dir(paths, instance, task_id) / str(n)
+    folder.mkdir(parents=True, exist_ok=True)
+    runner = {"pid": process.pid, "start": procutil.start_time(process.pid), "sid": process.pid}
+    (folder / "attempt.json").write_text(json.dumps({"id": n, "status": status, "runner": runner,
+                                                     "started_at": time.time(), "card": "c"}))
+    return process, folder
+
+
+def ended(process, timeout=10.0):
+    try:
+        process.wait(timeout)
+        return True
+    except Exception:  # noqa: BLE001 - subprocess.TimeoutExpired: still running
+        return False

@@ -1240,6 +1240,7 @@ RECONCILE_RESUME_DELETED = "unused or expired"
 RECONCILE_DONE_LABELS = "kankan's labels removed from a card in Done"
 RECONCILE_PREFIX_REMOVED = "instance prefix removed"
 RECONCILE_TEAMREVIEW = "leftover team review worktree removed"
+RECONCILE_PARTNERS = "partner attempts of a removed instance ended and deleted"
 RECONCILE_STRANDED_FIXED = "{short} moved from {list} to the top of Analysis"
 RECONCILE_STRANDED_MOVED = ("kankan: this card was moved from {list} back to the top of Analysis: its work was done in "
                             "another clone of the project, which no longer works on this board.")

@@ -70,7 +70,7 @@ The choice is **frozen per task**: the first agent command of an implementation 
 
 ### 6.1 Files
 
-Each attempt has a directory `<gcd>/kankan/partners/<instance>/<task_id>/<n>/`, outside every worktree, holding `attempt.json` ([§8](#8-records-and-audit)), `brief.md` (a copy of the lead's brief), `context.md` (brief mode only), `prompt.md` (what the partner reads on stdin), `report.md` and `output.log` (the partner's standard output and error). A task's directory is deleted when the task ends ([§6.4](#64-ending-attempts)); the report paths returned to the lead are valid until then.
+Each attempt has a directory `<gcd>/kankan/partners/<instance>/<task_id>/<n>/`, outside every worktree, holding `attempt.json` ([§8](#8-records-and-audit)), `brief.md` (a copy of the lead's brief), `context.md` (written by `partner start` for every attempt, so that a refused fork can fall back to brief mode; only the brief mode's prompt names it), `prompt.md` (what the partner reads on stdin), `report.md` and `output.log` (the partner's standard output and error). A task's directory is deleted when the task ends ([§6.4](#64-ending-attempts)); the report paths returned to the lead are valid until then.
 
 ### 6.2 Modes
 
@@ -92,7 +92,7 @@ The runner:
 2. starts it with `cwd` the lead's worktree, `stdin` from `prompt.md`, output to `output.log`, and the environment of the lead minus `KANKAN_INSTANCE`, `KANKAN_SESSION` and `KANKAN_PROJECT`, plus `KANKAN_PARTNER=<instance>/<task_id>/<n>` ([§9](#9-refusing-agent-commands));
 3. waits for it up to the deadline (`partner_timeout_minutes`), then ends it as in [§6.4](#64-ending-attempts) and records `timeout`;
 4. after the partner exits, ends every other process left in its session (`procutil.terminate_session(own sid, {own pid})`) **before** recording a final status or starting a replacement;
-5. on a fork that exits non-zero within `FORK_START_SECONDS` (10) with an empty `output.log`, restarts once in brief mode, writing `context.md` and the new `prompt.md` itself, and records the final `mode` and `mode_reason`;
+5. on a fork that exits non-zero within `FORK_START_SECONDS` (10) with an empty `output.log`, restarts once in brief mode, writing the new `prompt.md` itself, and records the final `mode` and `mode_reason`;
 6. when the template has no `{report}` placeholder, copies the end of `output.log` (at most `REPORT_LIMIT` bytes) to `report.md`;
 7. classifies a non-zero exit with the adapter's existing usage-limit and logged-out patterns ([agents T§5.8](workflowagents_spec_technical.md#58-usage-limits)) applied to the end of `output.log`, through a public helper of `adapters` built on the line-anchored limit matcher (`limit_lines`, `limit_line_prefix`) and the logged-out matcher used by `classify`, with the anchoring adapted where the non-interactive output differs from the screen ([§1](#1-overview-evidence-and-unknowns) item 5): `failure` is `usage_limit`, `logged_out` or `exit`; a partner that could not be executed is `launch_failed`;
 8. records the final status (`done` for exit 0; `failed`, `timeout` or `stopped` otherwise), the exit code and the end time, atomically.
@@ -106,8 +106,8 @@ The runner handles `SIGTERM` by ending the partner as at the deadline and record
 It is called:
 - by `partner stop`;
 - by the launcher's `end_task` ([agents T§5](workflowagents_spec_technical.md#5-the-launcher)) for the ending task, after which the task's directory is deleted, as the team review snapshot is removed;
-- by the launcher at start, for the tasks other than the one it resumes;
-- on every path that ends an instance's agent: the launcher ending its agent (`terminate_agent_tree`, called **after** `end_attempts`, so the tree kill does not reach the adopted runner first and the runner drains its session and records `stopped`), the immediate `kankan stop` ([agents T§7.3](workflowagents_spec_technical.md#73-kankan-stop)), `kankan instance recover --kill` and the dispatcher's reaping of a dead launcher, each **before** the instance's worktree can be resumed by a new agent. The records are kept (only the processes end), so the resumed lead's `partner list` shows what was stopped;
+- by the launcher at start, for every task of the instance, whose directories are then deleted;
+- on every path that ends an instance's agent: the launcher ending its agent (`terminate_agent_tree`, called **after** `end_attempts`, so the tree kill does not reach the adopted runner first and the runner drains its session and records `stopped`), the immediate `kankan stop` ([agents T§7.3](workflowagents_spec_technical.md#73-kankan-stop)), `kankan instance recover --kill` and the dispatcher's reaping of a dead launcher, each **before** the instance's worktree can be resumed by a new agent. The records are kept (only the processes end); a resumed task has a new task id (its restart counter), so the restarted launcher deletes them with the earlier task's directory, and the partners' changes remain in the worktree as work in progress;
 - by `reconcile --fix` and `destroy`, for the attempt directories of instances that no longer exist, which are then deleted;
 - by `limit_reassign.retire`, beside `remove_teamreview`, before the old agent tree is ended; the retired task's attempt directory is then deleted.
 
