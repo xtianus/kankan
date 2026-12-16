@@ -200,12 +200,10 @@ def prepare(project: Project, lease: Lease, card: Card, record: Record, worktree
         base = label or cfg.integration_branch
         commit = qa.checkout(project, lease.instance, record, base)
         # limit-reassign T§5: the new turn takes over from a reassigned question's marker
-        fields: dict[str, Any] = {"integration": commit, "reflog": worktrees.reflog_length(worktree),
-                                  "integration_branch": base}
-        covered = (record.qa_reassigned or {}).get("covered")
-        if isinstance(covered, dict):
-            fields["qa_covered"] = covered  # the first turn's inputs are what the old conversation left uncovered
-        return {"conversation": qa.new_conversation(project, record), "qa_reassigned": None, TASK_FIELDS: fields}
+        # limit-reassign T§5: a reassigned question's marker stays on the card until its first turn takes over
+        return {"conversation": qa.new_conversation(project, record),
+                TASK_FIELDS: {"integration": commit, "reflog": worktrees.reflog_length(worktree),
+                              "integration_branch": base}}
     changes: dict[str, Any] = {}
     branch = record.branch
     if branch is None:

@@ -257,8 +257,9 @@ class Context:
 
 
 def _reassigned_input(ctx: Context, card: Card, marker: dict[str, Any]) -> bool:
-    """A fully answered question given to another agent (limit-reassign T§5) has a new member input: a comment or
-    attachment the old conversation's recorded coverage does not cover; without a coverage, a newer comment."""
+    """An answered question given to another agent (limit-reassign T§5) has a member input to answer: a comment or
+    attachment the old conversation's recorded coverage does not cover, read now (an input deleted since no longer
+    counts); without a coverage, a comment newer than the release."""
     if ctx.comments is None or not isinstance(marker.get("covered"), dict):
         return ctx.newer_comment(card, marker.get("at"))
     from kankan import qa
@@ -330,7 +331,7 @@ def eligibility(card: Card, record: Optional[Record], phase: str, snapshot: Snap
     if phase == "impl" and card.id in ctx.overlaps:
         return OVERLAPS.format(short=ctx.overlaps[card.id].short_link)
     if kind == "question" and record is not None and isinstance(record.qa_reassigned, dict) \
-            and record.qa_reassigned.get("waiting", True) and not _reassigned_input(ctx, card, record.qa_reassigned):
+            and record.qa_reassigned.get("answered", True) and not _reassigned_input(ctx, card, record.qa_reassigned):
         return AWAITING_QUESTION
     if record is not None:
         waiting = approval_waiting(record, phase)

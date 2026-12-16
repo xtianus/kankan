@@ -1152,6 +1152,8 @@ RECONCILE_MALFORMED = "the record cannot be read"
 RECONCILE_GONE = "{short}: the record's card is {why}"
 RECONCILE_LIST_MISMATCH = "{short}: recorded in {stage}, the card is in {list}"
 RECONCILE_HOLDER_NOT_ALIVE = "{short}: held by {holder}, which is {state}"
+LIMIT_REASSIGN_RETIRE_FAILED = ("{instance}: the conversation that gave its card away cannot be retired yet ({reason}); "
+                                "the launcher restarts and cleans its old checkout first")
 RECONCILE_REASSIGN_PENDING = ("{short}: the reassignment from the usage-limited {instance} is pending ({state}); "
                               "its launcher or the dispatcher completes it")
 RECONCILE_STALE_PREFIX = "{short}: the title carries an instance prefix and no live instance holds it"

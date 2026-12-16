@@ -284,3 +284,17 @@ def test_discard_merge_replay_finishes_an_interrupted_clean(git_repo, tmp_path):
     (wt / "leftover.txt").write_text("x\n")
     worktrees.discard_merge(wt, branch, tip)
     assert not (wt / "leftover.txt").exists() and worktrees.dirty_files(wt) == []
+
+
+def test_restore_refuses_a_staged_change_the_worktree_reverses(git_repo, tmp_path):
+    """Team review finding 2: a new version staged, then the file put back on disk: the combined tree matches the
+    WIP but the real index does not, so the hard reset never runs over the staged version."""
+    wt, branch, tip = _card_worktree(git_repo, tmp_path)
+    (wt / "scratch.md").write_text("draft\n")
+    wip = worktrees.save_wip(wt, branch, tip, "WIP: reassign Ab12Cd34", "0123456789abcdef")
+    (wt / "scratch.md").write_text("staged later\n")
+    git(wt, "add", "scratch.md")
+    (wt / "scratch.md").write_text("draft\n")
+    with pytest.raises(KankanError):
+        worktrees.restore_before_wip(wt, branch, tip, wip, "Restore", "0123456789abcdef")
+    assert git(wt, "show", ":scratch.md") == "staged later"

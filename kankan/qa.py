@@ -484,18 +484,40 @@ def start_turn(project: Project, lease: Lease, task: dict[str, Any], inputs: Inp
 
 def first(project: Project, lease: Lease, task: dict[str, Any]) -> str:
     """The first turn of a question card just activated (workflow T§11.3): its inputs and context from the thread
-    (``first_turn``), against the coverage a reassignment carried over when the task has one."""
+    (``first_turn``), against the coverage a reassignment kept on the card's record, which the turn then clears."""
     card, comments = project.board.card_thread(task["card"], LIVE)  # one read for both (board-reads T§3)
     if card is None:
         raise ended(task)
-    covered = task.get("qa_covered")  # limit-reassign T§5: what the discarded conversation had covered
+    record = record_of(project, task["card"])
+    marker = record.qa_reassigned if record is not None and isinstance(record.qa_reassigned, dict) else None
+    covered = (marker or {}).get("covered")  # limit-reassign T§5: what the discarded conversation had covered
     inputs, context = first_turn(project, card, comments, covered if isinstance(covered, dict) else None)
-    return start_turn(project, lease, task, inputs, context)
+    token = start_turn(project, lease, task, inputs, context)
+    if marker is not None:
+        _clear_reassigned(project, lease, task["card"])
+    return token
+
+
+def _clear_reassigned(project: Project, lease: Lease, card_id: str) -> None:
+    """The first turn took over: the reassigned-question marker leaves this holder's record (compare-and-swap)."""
+    from kankan.config import project_lock
+    with project_lock(project.paths):
+        value = project.refs.read(card_ref(card_id))
+        try:
+            record = Record.from_blob(value.meta) if value is not None else None
+        except KankanError:
+            return
+        if value is None or record is None or record.qa_reassigned is None or record.holder != lease.instance \
+                or record.session != lease.session:
+            return
+        if not project.refs.update(card_ref(card_id), project.refs.write_blob(
+                record.evolve(qa_reassigned=None).to_dict()), value.oid):
+            project.log("qa_reassigned_clear_failed", card=card_id)
 
 
 def reassigned_input(project: Project, card: Card, comments: List[Comment], marker: dict[str, Any]) -> bool:
-    """A reassigned question waiting for input (limit-reassign T§5) has one: a candidate comment or attachment that
-    the discarded conversation's coverage does not cover (without a recorded coverage: none)."""
+    """A reassigned question whose old conversation answered (limit-reassign T§5) has an input: a candidate comment
+    or attachment that the discarded conversation's coverage does not cover (without a recorded coverage: none)."""
     covered = marker.get("covered")
     if not isinstance(covered, dict):
         return False

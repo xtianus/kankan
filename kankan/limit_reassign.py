@@ -622,8 +622,11 @@ def handover(project: Project, card_id: str, data: dict[str, Any]) -> Optional[d
             raise KankanError(Status.NEEDS_RECONCILIATION, f"{branch} was checked out again after the handover")
         return data
     if data["disposition"] == "question":
-        if worktrees.detached(worktree):
-            worktrees.reset_detached(worktree, "HEAD")
+        # the accepted question checkout only: detached at the journalled commit (another checkout is never purged)
+        if not worktrees.detached(worktree) or gitutil.rev(worktree, "HEAD") != tip:
+            raise KankanError(Status.NEEDS_RECONCILIATION,
+                              f"{worktree} is no longer the question checkout at {(tip or '?')[:12]}")
+        worktrees.reset_detached(worktree, "HEAD")
     elif data["disposition"] == "merge":
         if not data.get("discarded"):
             assert branch is not None and tip is not None
@@ -745,10 +748,11 @@ def release(launcher: Launcher, card_id: str, op: str) -> bool:
         if question:
             # limit-reassign T§5: the old conversation goes (its posting journal settled before acceptance); a
             # question whose answers cover every input waits for a new member input
+            # (the dispatch check derives the wait from the current inputs against this coverage)
             covered = _covered(project, record)
-            waiting = _all_answered(project, record)
-            if covered is not None or waiting:
-                changes["qa_reassigned"] = {"at": released["released_at"], "covered": covered, "waiting": waiting}
+            answered = _answered(project, record)
+            if covered is not None or answered:
+                changes["qa_reassigned"] = {"at": released["released_at"], "covered": covered, "answered": answered}
             changes["conversation"] = None
         new = record.evolve(**changes)
         meta = {key: item for key, item in ref.meta.items() if key != "nonce"}
@@ -778,16 +782,12 @@ def _covered(project: Project, record: Record) -> Optional[dict[str, Any]]:
     return qa.effective_covered(qa.read_turn(project.paths, conversation))
 
 
-def _all_answered(project: Project, record: Record) -> bool:
-    """A question whose completed answers cover every input: the replacement waits for a new member input."""
+def _answered(project: Project, record: Record) -> bool:
+    """The question's conversation completed an answer: the description is answered, and the replacement is due only
+    for inputs its coverage leaves out."""
     from kankan import qa
     conversation = record.conversation
-    if not qa.valid_conversation(conversation):
-        return False
-    try:
-        return qa.answered(project, conversation) and not qa.pending_inputs(project, record.card, conversation)
-    except KankanError:
-        return False
+    return qa.valid_conversation(conversation) and qa.answered(project, conversation)
 
 
 def _work_text(data: dict[str, Any]) -> str:
@@ -949,11 +949,12 @@ def retire(launcher: Launcher) -> None:
                 raise
             failure = getattr(err, "message", None) or str(err)
     if failure is not None:
-        # no fresh agent while an old writer may live or the old checkout is not clean: the launcher restarts, its
-        # occupation ends the old tree and its start cleans the marked checkout first (``recover``)
+        # no fresh agent while an old writer may live or the old checkout is not clean: the launcher fails (alert,
+        # exit 2) and its supervisor restarts it within its restart limit; the occupation ends the old tree and the
+        # start cleans the marked checkout first (``recover``)
         launcher.log("limit_reassign_retire_failed", error=failure)
-        launcher.exit_now = True
-        return
+        raise KankanError(Status.NEEDS_RECONCILIATION, messages.LIMIT_REASSIGN_RETIRE_FAILED.format(
+            instance=launcher.instance, reason=failure))
     launcher.remove_teamreview()
     _set_episode(launcher, None)
     launcher.resume_label = launcher.resume_window = None

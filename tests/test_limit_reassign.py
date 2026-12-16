@@ -672,8 +672,9 @@ def test_retirement_with_surviving_processes_restarts_before_any_new_work(projec
     monkeypatch.setattr(launcher, "restart_fresh", lambda: restarted.append(1))
     (path / "late.txt").write_text("written by the old conversation\n")
     launcher.tmux.show(RESUMED)
-    launcher_steps(launcher, 2)
-    assert launcher.exit_now and restarted == []
+    with pytest.raises(KankanError) as err:  # the launcher fails with exit 2: its supervisor restarts it
+        launcher_steps(launcher, 2)
+    assert err.value.status is limit_reassign.Status.NEEDS_RECONCILIATION and restarted == []
     assert limit_reassign.episode(launcher)["retire"] is not None
     assert dirtyworktree.dirty(project, launcher.instance) == [dirtyworktree.HANDOVER]
     limit_reassign.recover(launcher)  # the next start, once the occupation ended the old tree
@@ -690,8 +691,9 @@ def test_retirement_with_an_uncleanable_checkout_keeps_the_marker(project, fake,
     git(path, "checkout", "-q", "-b", "elsewhere")
     (path / "theirs.txt").write_text("other branch work\n")
     launcher.tmux.show(RESUMED)
-    launcher_steps(launcher, 2)
-    assert launcher.exit_now and restarted == []
+    with pytest.raises(KankanError):
+        launcher_steps(launcher, 2)
+    assert restarted == []
     with pytest.raises(KankanError) as err:
         limit_reassign.recover(launcher)
     assert err.value.status is limit_reassign.Status.NEEDS_RECONCILIATION
@@ -743,7 +745,7 @@ def test_answered_question_wakes_on_an_attachment_alone(project, fake, launchers
     tick(fake, card["id"])
     run_steps(launcher, 8)
     marker = record_of(project, card["id"]).qa_reassigned
-    assert marker["waiting"] is True and marker["covered"] is not None
+    assert marker["answered"] is True and marker["covered"] is not None
     assert _question_eligibility(project, card) == "awaiting question input"
     attachment = fake.add_attachment(card["id"], "https://example.com/log.txt")
     assert _question_eligibility(project, card) == "eligible"
@@ -765,8 +767,55 @@ def test_follow_up_during_the_answered_turn_stays_an_input(project, fake, launch
     tick(fake, card["id"])
     run_steps(launcher, 8)
     record = record_of(project, card["id"])
-    assert record.holder is None and record.qa_reassigned["waiting"] is False
+    assert record.holder is None and record.qa_reassigned["answered"] is True
     assert _question_eligibility(project, card) == "eligible"
     live, comments = project.board.card_thread(card["id"], limit_reassign.LIVE)
     inputs, _ = qa.first_turn(project, live, comments, record.qa_reassigned["covered"])
     assert follow_up["id"] in inputs.comments
+    # team review finding 6: the only outstanding input deleted before dispatch: the question waits again
+    del fake.state["comments"][follow_up["id"]]
+    assert _question_eligibility(project, card) == "awaiting question input"
+
+
+def test_reassigned_question_marker_stays_until_the_first_turn(project, fake, launchers, monkeypatch):
+    """Team review finding 5: the activation keeps the coverage on the card; the replacement's first turn takes the
+    follow-up as input and only then clears the marker."""
+    from kankan import qa
+    from tests.test_question_cards import held_question
+    launcher = launchers()
+    card, agent = held_question(project, fake, launcher, monkeypatch)
+    follow_up = fake.user_comment(card["id"], "And the other case?")
+    agent.ok("answer", "--turn", agent.ok("task")["turn"], "It works like this.")
+    stall(launcher)
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    marker = record_of(project, card["id"]).qa_reassigned
+    other = launchers("impl-claude-2")
+    set_record(project, card["id"], holder=other.instance, holder_type=CLAUDE, held="active",
+               assignment="1" * 16, session=other.held_lease.session)
+    record = record_of(project, card["id"])
+    assert record.qa_reassigned == marker  # nothing cleared it while held
+    conversation = qa.new_conversation(project, record)
+    set_record(project, card["id"], conversation=conversation)
+    task = {"id": "t1", "card": card["id"], "conversation": conversation, "integration": None, "reflog": 0}
+    other.update(lambda state: setattr(state, "task", dict(task)))
+    qa.first(project, other.held_lease, task)
+    turn = qa.read_turn(project.paths, conversation)
+    assert follow_up["id"] in turn["inputs"]["comments"]
+    assert record_of(project, card["id"]).qa_reassigned is None
+
+
+def test_question_replay_never_purges_another_detached_checkout(project, fake, launchers):
+    """Team review finding 3: a question handover replayed after the checkout moved to another detached commit
+    refuses before any reset or clean; the ignored file stays."""
+    launcher = launchers()
+    held(project, fake, launcher)
+    path = worktree(project, launcher)
+    tip = git(path, "rev-parse", "HEAD")
+    git(path, "commit", "-q", "--allow-empty", "-m", "elsewhere")
+    git(path, "checkout", "-q", "--detach")
+    (path / "keep.txt").write_text("keep\n")
+    data = {"op": "0" * 16, "worktree": str(path), "branch": None, "tip": tip, "disposition": "question"}
+    with pytest.raises(KankanError) as err:
+        limit_reassign.handover(project, "card", data)
+    assert err.value.status is limit_reassign.Status.NEEDS_RECONCILIATION and (path / "keep.txt").exists()

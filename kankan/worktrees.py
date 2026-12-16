@@ -339,8 +339,9 @@ def restore_before_wip(worktree: Path, branch: str, tip: str, wip: str, subject:
         restored = None
     # the files on disk are the WIP's (or already the restoration's): anything else is newer work, never reset away
     combined = _combined_tree(worktree)
+    staged = gitutil.out(worktree, ["write-tree"], timeout=HANDOFF_TIMEOUT)  # the real index on its own
     wip_tree = gitutil.out(worktree, ["rev-parse", f"{wip}^{{tree}}"], timeout=HANDOFF_TIMEOUT)
-    if combined not in (wip_tree, tree):
+    if combined not in (wip_tree, tree) or staged not in (wip_tree, tree):
         raise KankanError(Status.NEEDS_RECONCILIATION,
                           f"{worktree} changed since the WIP commit {wip[:12]}: left for reconciliation")
     if restored is None:
