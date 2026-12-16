@@ -173,7 +173,8 @@ def test_up_shared_list_with_an_override_on_a_fresh_project(project, fake_trello
     shared = {"claude": [OPUS], "codex": [CODEX]}
     assert ticks(fake_trello, project) == {"Analysis Agents": shared, "Implementation Agents": shared,
                                            "Review Agents": shared, "Integration Agents": {"claude": [OPUS_LOW]},
-                                           "Team Review Agents": shared}
+                                           "Team Review Agents": shared,
+                                           "Partner Agents": {"claude": [], "codex": []}}  # never from the shared list
     run_up(project, [])
     assert saved(project) == agents
     assert agents_up.up_command(agents) == f"kankan up integration={OPUS_LOW} analysis={OPUS},{CODEX} " \
@@ -584,3 +585,44 @@ def test_up_closes_owned_hidden_startup_before_clearing_gave_up(project, tmux_se
     assert agents_up.clear_stale(project, tmux_server) == [name]
     assert not tmux_server.has_session(owned) and tmux_server.has_session(foreign)
     assert not instances.read_proc(project, name).get("gave_up")
+
+
+def test_up_partners_seed_clear_and_refusals(project, fake_trello):
+    """strong-weak F§10 test 1: `partners=` seeds `Partner Agents` and clears the other checklists; an empty
+    `partners=` clears every tick; two types of one harness or a maximum are refused with nothing changed; the shared
+    list seeds no partner; an `up` without `partners=` keeps the ticks; the saved command replays them."""
+    run_up(project, [f"{OPUS},{CODEX}"])
+    assert saved(project)["partners"] == []
+    assert ticks(fake_trello, project)["Partner Agents"] == {"claude": [], "codex": []}
+    run_up(project, [f"partners={OPUS_LOW}"])
+    agents = saved(project)
+    assert agents["partners"] == [OPUS_LOW] and agents["teamreview"] == [OPUS, CODEX]
+    assert ticks(fake_trello, project)["Partner Agents"] == {"claude": [OPUS_LOW], "codex": []}
+    assert agents_up.up_command(agents).endswith(f"teamreview={OPUS},{CODEX} partners={OPUS_LOW}")
+    cards = ticks(fake_trello, project)
+    for items, needle in (([f"partners={OPUS_LOW},{OPUS}"], "partners names two types of claude"),
+                          ([f"partners={OPUS_LOW}:2"], "partners takes agent types without a maximum"),
+                          ([f"partners={OPUS}", "partners="], "partners is given twice")):
+        seams = Seams()
+        with pytest.raises(KankanError) as err:
+            run_up(project, items, seams)
+        assert err.value.status == Status.USAGE_ERROR, items
+        assert needle in err.value.message, (items, err.value.message)
+        assert saved(project) == agents and ticks(fake_trello, project) == cards and seams.starts == 0, items
+    run_up(project, [f"review={CODEX}"])  # no `partners=`: the ticks stay
+    assert saved(project)["partners"] == [OPUS_LOW]
+    assert ticks(fake_trello, project)["Partner Agents"] == {"claude": [OPUS_LOW], "codex": []}
+    run_up(project, [OPUS])  # a shared list alone does not seed partners
+    assert saved(project)["partners"] == [OPUS_LOW]
+    run_up(project, [f"partners={CODEX}"])  # a list ticks its types and clears the other checklists
+    assert ticks(fake_trello, project)["Partner Agents"] == {"claude": [], "codex": [CODEX]}
+    run_up(project, ["partners="])
+    assert saved(project)["partners"] == []
+    assert ticks(fake_trello, project)["Partner Agents"] == {"claude": [], "codex": []}
+
+
+def test_up_preflight_covers_the_partners_harnesses():
+    """strong-weak T§2: the partners' harnesses are among those preflight and the autostart `PATH` cover."""
+    agents = {"phases": {phase: [{"type": OPUS, "max": 1}] for phase in agents_up.PHASES}, "teamreview": [],
+              "partners": [CODEX]}
+    assert agents_up.harnesses_of(agents) == ["claude", "codex"]

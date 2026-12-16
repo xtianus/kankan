@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import traceback
 from dataclasses import asdict
 from pathlib import Path
@@ -35,7 +36,7 @@ COMMANDS: dict[str, CommandHandler] = {}
 # ``statusline`` are offline machine commands (``--version`` is answered by the parser, and `adapter check` on a saved
 # screen by ``is_exempt``). Every other command is checked first: a command added later is refused on a board of
 # another version unless it is listed here.
-EXEMPT_COMMANDS = frozenset({"migrate", "doctor", "destroy", "status", "stop", "skill", "statusline"})
+EXEMPT_COMMANDS = frozenset({"migrate", "doctor", "destroy", "status", "stop", "skill", "statusline", "partner-run"})
 # ``init`` binds the clone and reads the registry block of the board it is given itself (operations technical §2.3):
 # there is no binding to check before it runs, and a clone whose board another clone took over must still reach it.
 # The hidden ``dispatcher`` and ``supervisor`` check the board themselves at every cycle and stop with ``FATAL_EXIT``
@@ -100,6 +101,7 @@ def build_parser() -> argparse.ArgumentParser:
     adapter.add_argument("target", metavar="<instance>|<file>")
     adapter.add_argument("--harness", help=messages.ADAPTER_HARNESS_HELP)
     sub.add_parser("statusline", parents=[_common()])  # hidden: Claude Code's status line (agents technical §5.7)
+    sub.add_parser("partner-run", parents=[_common()]).add_argument("directory")  # hidden: strong-weak T§6.3
     sub.add_parser("dispatcher", parents=[_common()])  # hidden: the dispatcher (agents technical §6.1)
     launcher = sub.add_parser("launcher", parents=[_common()])  # hidden: an instance's launcher (agents technical §5)
     launcher.add_argument("--instance", required=True)
@@ -148,6 +150,18 @@ def _agent_parsers(sub: Any) -> None:
     changes.add_argument("--file", required=True, metavar="<path>")
     sub.add_parser("teamreview", parents=[_common()], help=messages.TEAMREVIEW_HELP).add_argument(
         "--file", metavar="<prompt>", type=Path)
+    partner = sub.add_parser("partner", help=messages.PARTNER_HELP)
+    partner_actions = partner.add_subparsers(dest="action", parser_class=_Parser, metavar="<action>",
+                                             required=True)
+    partner_actions.add_parser("list", parents=[_common()], help=messages.PARTNER_LIST_HELP)
+    partner_start = partner_actions.add_parser("start", parents=[_common()], help=messages.PARTNER_START_HELP)
+    partner_start.add_argument("--type", required=True, metavar="<type>", help=messages.PARTNER_START_TYPE_HELP)
+    partner_start.add_argument("--brief", required=True, metavar="<file>", help=messages.PARTNER_START_BRIEF_HELP)
+    partner_wait = partner_actions.add_parser("wait", parents=[_common()], help=messages.PARTNER_WAIT_HELP)
+    partner_wait.add_argument("--id", type=int, nargs="+", default=[], metavar="<n>", help=messages.PARTNER_WAIT_ID_HELP)
+    partner_stop = partner_actions.add_parser("stop", parents=[_common()], help=messages.PARTNER_STOP_HELP)
+    partner_stop.add_argument("--id", type=int, nargs="+", default=[], metavar="<n>", help=messages.PARTNER_STOP_ID_HELP)
+    partner_stop.add_argument("--all", action="store_true", dest="every", help=messages.PARTNER_STOP_ALL_HELP)
     for name, help_text in (("answer", messages.ANSWER_HELP), ("handoff", messages.HANDOFF_HELP)):
         posting = sub.add_parser(name, parents=[_common()], help=help_text)
         posting.add_argument("--turn", required=True, metavar="<turn>")
@@ -163,8 +177,9 @@ def _agent_parsers(sub: Any) -> None:
         "--file", required=True, metavar="<path>")
 
 
-# The keys of the arguments of ``kankan up`` that name a phase or the teammates (agents technical §7.1)
-PHASE_KEYS = frozenset({"analysis", "impl", "implementation", "review", "integration", "teamreview"})
+# The keys of the arguments of ``kankan up`` that name a phase, the teammates or the partners (agents technical §7.1,
+# strong-weak T§3)
+PHASE_KEYS = frozenset({"analysis", "impl", "implementation", "review", "integration", "teamreview", "partners"})
 
 
 def removed_form(argv: list[str]) -> str | None:
@@ -314,8 +329,8 @@ def _confirm(args: argparse.Namespace, command: str) -> Callable[[str], bool]:
 
 
 def _cmd_up(args: argparse.Namespace) -> CommandResult:
-    """``kankan up [<type>[:<max>][,...] ...] [<phase>=<type>[:<max>][,...] ...] [teamreview=[<type>,...]]`` (agents
-    technical §7.1, up-short-syntax technical §1); without a
+    """``kankan up [<type>[:<max>][,...] ...] [<phase>=<type>[:<max>][,...] ...] [teamreview=[<type>,...]]
+    [partners=[<type>,...]]`` (agents technical §7.1, up-short-syntax technical §1, strong-weak T§3); without a
     terminal (in practice at boot, by autostart) a failure posts alert A6."""
     from kankan import agents_up
     project = _user_project(args)
@@ -610,7 +625,8 @@ def _cmd_statusline(args: argparse.Namespace) -> CommandResult:
 # ---------------------------------------------------------------------- agent commands (skills technical §5)
 
 AGENT_COMMANDS = frozenset({"task", "note", "ask", "fail", "block", "yield", "question", "done", "changes", "answer",
-                            "handoff", "make-task", "teamreview", "sync", "verify", "integrate", "tests-failed"})
+                            "handoff", "make-task", "teamreview", "sync", "verify", "integrate", "tests-failed",
+                            "partner"})
 
 
 def _project_of(args: argparse.Namespace) -> Project | None:
@@ -698,6 +714,40 @@ def _cmd_teamreview(args: argparse.Namespace) -> CommandResult:
     return asdict(review), review.text()
 
 
+def _cmd_partner(args: argparse.Namespace) -> CommandResult:
+    """``kankan partner list|start|wait|stop`` (strong-weak T§5)."""
+    from kankan import partners
+    ctx, _ = _agent("partner", args)
+    if args.action == "list":
+        data = partners.list_attempts(ctx)
+        return data, messages.PARTNER_LISTED.format(
+            available=", ".join(entry["type"] for entry in data["available"]) or messages.PARTNER_NONE_AVAILABLE,
+            left_out=", ".join(f"{e['type']} ({e['reason']})" for e in data["left_out"]) or "-",
+            running=", ".join(str(a["id"]) for a in data["attempts"] if a["status"] in partners.ACTIVE) or "-")
+    if args.action == "start":
+        data = partners.start(ctx, args.type, args.brief)
+        return data, messages.PARTNER_STARTED.format(id=data["id"], type=args.type, mode=data["mode"],
+                                                     deadline=time.strftime("%H:%M", time.localtime(data["deadline"])),
+                                                     report=data["report"])
+    if args.action == "wait":
+        data = partners.wait(ctx, args.id)
+        text = messages.PARTNER_WAITED.format(
+            attempts=", ".join(f"{a['id']} {a['status']}" for a in data["attempts"]) or "-",
+            ended=", ".join(map(str, data["ended"])) or "-")
+        if data["attention"]:
+            text += "\n" + messages.PARTNER_WAIT_ATTENTION.format(attention=data["attention"])
+        return data, text
+    data = partners.stop(ctx, args.id, args.every)
+    return data, messages.PARTNER_STOPPED.format(attempts=", ".join(f"{a['id']} {a['status']}"
+                                                                    for a in data["attempts"]) or "-")
+
+
+def _cmd_partner_run(args: argparse.Namespace) -> CommandResult:
+    """``kankan partner-run <attempt dir>``: a partner's runner (strong-weak T§6.3), hidden."""
+    from kankan import partners
+    raise SystemExit(partners.run(args.directory))
+
+
 def _posted_text(args: argparse.Namespace) -> str:
     """The text of ``answer`` or ``handoff``: the argument or the file (``--file``), not both."""
     if (args.text is None) == (args.file is None):
@@ -765,12 +815,14 @@ for _name, _handler in (("task", _cmd_task), ("note", _cmd_note), ("ask", _cmd_a
                         ("done", _cmd_done), ("changes", _cmd_changes), ("answer", _cmd_answer),
                         ("handoff", _cmd_handoff), ("make-task", _cmd_make_task), ("teamreview", _cmd_teamreview),
                         ("sync", _cmd_sync),
-                        ("verify", _cmd_verify), ("integrate", _cmd_integrate), ("tests-failed", _cmd_tests_failed)):
+                        ("verify", _cmd_verify), ("integrate", _cmd_integrate), ("tests-failed", _cmd_tests_failed),
+                        ("partner", _cmd_partner)):
     COMMANDS[_name] = _handler
 
 COMMANDS["dispatcher"] = _cmd_dispatcher
 COMMANDS["launcher"] = _cmd_launcher
 COMMANDS["statusline"] = _cmd_statusline
+COMMANDS["partner-run"] = _cmd_partner_run
 COMMANDS["supervisor"] = _cmd_supervisor
 
 
@@ -810,7 +862,10 @@ def main(argv: list[str] | None = None) -> int:
         if handler is None:
             raise KankanError(Status.USAGE_ERROR, messages.V2_NOT_IMPLEMENTED.format(command=args.command))
         if args.command in AGENT_COMMANDS:  # skills technical §5.1: the code identity is checked first
-            from kankan import agentcmds
+            from kankan import agentcmds, partners
+            attempt = partners.partner_of_this_process()  # strong-weak T§9: before anything that could act
+            if attempt is not None:
+                raise partners.refuse(attempt, args.command)
             agentcmds.check_code_first()
         if command == "up":
             _say(messages.UP_PROGRESS_START)

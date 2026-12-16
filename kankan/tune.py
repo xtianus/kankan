@@ -29,7 +29,7 @@ TUNE_DIR = "kankan.tune"
 COMMITTED_FILE = "config.properties"
 LOCAL_FILE = "config.local.properties"
 SKILLS: tuple[str, ...] = ("kankan-workflow", "kankan-analysis", "kankan-implementation", "kankan-review",
-                           "kankan-integration", "kankan-teamreview")
+                           "kankan-integration", "kankan-teamreview", "kankan-partners")
 OVERRIDE_DIR = "skills-override"
 EXTEND_DIR = "skills-extend"
 SKILL_FILE = "SKILL.md"
@@ -38,7 +38,7 @@ LOADER_FILE = "LOADER.md"
 # names them; a question agent works in ``impl``. Team review is done by analysts and implementers.
 PHASE_SKILLS: dict[str, tuple[str, ...]] = {
     "analysis": ("kankan-analysis", "kankan-teamreview"),
-    "impl": ("kankan-implementation", "kankan-teamreview"),
+    "impl": ("kankan-implementation", "kankan-teamreview", "kankan-partners"),
     "review": ("kankan-review",),
     "integration": ("kankan-integration",),
 }
@@ -103,6 +103,8 @@ SETTINGS: list[Setting] = [
     _setting("Agents", "write_quiet_seconds", "seconds, >= 0", "20", True, kind="int"),
     _setting("Agents", "tail_lines", "count, >= 5", "30", True, kind="int", minimum=5),
     _setting("Agents", "teamreview_timeout_minutes", "minutes, >= 1", "15", kind="int", minimum=1),
+    _setting("Agents", "partner_timeout_minutes", "minutes, >= 1", "20", kind="int", minimum=1),
+    _setting("Agents", "partner_max_parallel", "count, >= 1", "4", kind="int", minimum=1),
     _setting("Login", "login_poll_minutes", "minutes, >= 1", "2", True, kind="int", minimum=1),
     _setting("Login", "login_attempt_minutes", "minutes, >= 1", "15", True, kind="int", minimum=1),
     _setting("Login", "login_probe_seconds", "seconds, >= 1", "20", True, kind="int", minimum=1),

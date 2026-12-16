@@ -28,6 +28,7 @@ WORKFLOW_ITEMS: tuple[str, ...] = (
     "skip full test suite and kankan verify",
     "skip teamreview in analysis",
     "skip teamreview in implementation",
+    "skip strong-weak collaboration in implementation",  # strong-weak F§3
     "automatically approve functional specifications",
     "automatically approve technical specification",
     "automatically approve implementation plan in analysis",

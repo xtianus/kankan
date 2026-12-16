@@ -70,6 +70,22 @@ def pids_in_session(sid: int) -> List[int]:
     return result
 
 
+def pids_with_env(entry: str) -> List[int]:
+    """The processes that are not zombies whose environment holds ``entry`` (``NAME=value``) exactly; processes of
+    other users, whose environment cannot be read, are left out."""
+    wanted = entry.encode()
+    result = []
+    for pid in all_pids():
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as handle:
+                found = wanted in handle.read().split(b"\x00")
+        except OSError:
+            continue
+        if found and not is_zombie(pid):
+            result.append(pid)
+    return result
+
+
 def ancestors(pid: int) -> Set[int]:
     result = set()
     current = parent_pid(pid)
@@ -310,6 +326,11 @@ def _signal_pinned(pid: int, started: Optional[int], sig: int) -> bool:
         return False
     finally:
         os.close(fd)
+
+
+def signal_pinned(pid: int, started: Optional[int], sig: int) -> bool:
+    """``sig`` to ``pid`` only while it is the process started at ``started`` (a partner's runner, strong-weak T§6.4)."""
+    return _signal_pinned(pid, started, sig)
 
 
 def freeze_tree(agent_pid: int, started: Optional[int], *, keep: List[str], own: Set[int], deadline: float

@@ -29,7 +29,7 @@ from kankan.refstore import (CARD_PREFIX, DISPATCHER_REF, INSTANCE_PREFIX, INTEG
                              validate_seat)
 from kankan.tmux import Tmux
 from kankan.trello import TrelloClient
-from kankan import agents_up, config, init, instances, listnames, messages, teamreview, tmux_names, tune
+from kankan import agents_up, config, init, instances, listnames, messages, partners, teamreview, tmux_names, tune
 from kankan.instancestate import INSTANCES_DIR
 from kankan.labels import resume_time
 from kankan.worktrees import worktree_list
@@ -2235,6 +2235,7 @@ def _execute(ctx: Ctx, tmux: Tmux, say: Callable[[str], None], local: LocalPlan,
                             if report["board"] else 0, labels=len(report["board"]["labels_deleted"])
                             if report["board"] else 0, worktrees=len(report["worktrees_removed"]),
                             refs=report["refs_deleted"], state=len(local.state), follow=False)
+            partners.remove_orphans(ctx.paths, [])  # strong-weak T§6.4: no partner process outlives its records
             _remove_state(ctx.paths.kankan_dir)
         except OSError as err:
             raise _Stop(_os_error(ctx.paths.kankan_dir, err), [messages.DESTROY_LEFT_STATE]) from None

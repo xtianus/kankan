@@ -77,6 +77,9 @@ class InstanceState:
     delivery: DeliveryState | None = None
     task_activity: TaskActivity | None = None
     turn_ended_at: Optional[float] = None  # wall time of the agent's last turn end (agents T§5.7)
+    # strong-weak T§7: wall time the last `kankan partner` command of the instance returned, which a request of the
+    # lead's harness follows; it advances the estimated cache expiry during a long turn
+    partner_command_at: Optional[float] = None
     status_last: StatusLast | None = None
     status_silent: bool = False
     status_period: StatusPeriod | None = None

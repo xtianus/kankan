@@ -3,9 +3,9 @@ workflow technical §4.4): it evaluates immutable Trello reads without
 I/O or local time and returns the new state with the feedback to post.
 
 A setting card has one checklist per harness: a phase card one per harness configured for the phase, ``Team Review
-Agents`` one per harness with an adapter. The items are agent type names. The **value in force** of a card is, per
-harness, the type of its last valid judgement (``None`` on ``Team Review Agents``: not a teammate); a harness without
-one uses its seed (agents T§3.5)."""
+Agents`` and ``Partner Agents`` one per harness with an adapter. The items are agent type names. The **value in
+force** of a card is, per harness, the type of its last valid judgement (``None`` on an optional card: not a teammate,
+not a partner); a harness without one uses its seed (agents T§3.5)."""
 
 from __future__ import annotations
 
@@ -25,9 +25,12 @@ from kankan import messages
 
 PHASES: tuple[str, ...] = ("analysis", "impl", "review", "integration")
 TEAMREVIEW = "teamreview"
-KEYS: tuple[str, ...] = PHASES + (TEAMREVIEW,)
+PARTNERS = "partners"  # strong-weak T§2
+KEYS: tuple[str, ...] = PHASES + (TEAMREVIEW, PARTNERS)
+# the cards that allow a checklist without a tick: one type per harness at most, seeded only by their own assignment
+OPTIONAL_KEYS: tuple[str, ...] = (TEAMREVIEW, PARTNERS)
 TITLES = {"analysis": "Analysis Agents", "impl": "Implementation Agents", "review": "Review Agents",
-          "integration": "Integration Agents", TEAMREVIEW: "Team Review Agents"}
+          "integration": "Integration Agents", TEAMREVIEW: "Team Review Agents", PARTNERS: "Partner Agents"}
 BY_TITLE = {title: key for key, title in TITLES.items()}
 # workflow T§4.4: the cards kankan maintains at the top of the list, recognized by name, never settings
 INSTRUCTIONS_TITLE = "Instructions"
@@ -37,13 +40,13 @@ RESERVED = {ALERTS_TITLE: "alerts", INSTRUCTIONS_TITLE: "instructions", LOGIN_TI
 CONTROL_PREFIX = "Integration "  # control cards `Integration <branch>` of the branches kankan owns (workflow T§15.6)
 SETTLE_SECONDS = 10  # a card is judged only when its last activity is at least this old (agents F§4.3)
 
-Values = dict[str, Optional[str]]  # harness -> type name; None on `Team Review Agents`: not a teammate
+Values = dict[str, Optional[str]]  # harness -> type name; None on an optional card: not a teammate or partner
 
 
 @dataclass(frozen=True)
 class CardSpec:
     """What a setting card must hold. ``harnesses`` maps each harness that needs a checklist to the type names its
-    adapter offers, in checklist order; ``optional`` (``Team Review Agents``) allows a checklist without a tick;
+    adapter offers, in checklist order; ``optional`` (``Team Review Agents``, ``Partner Agents``) allows a checklist without a tick;
     ``retiring`` are harnesses removed from the phase whose checklist stays until their holders finish (agents T§3.5):
     it is neither required nor judged. ``seeds`` is what a harness uses before the card was ever valid."""
     key: str

@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NoReturn, Optional, Set
 
-from kankan import build, clock, faults, procutil
+from kankan import build, clock, faults, partners, procutil
 from kankan.agentstatus import Event, OscChannel, match
 from kankan.boardreader import LIVE, max_age
 from kankan.config import atomic_write_json, check_registry, project_lock
@@ -313,6 +313,9 @@ class Launcher:
         # held task resumes or anything checks out
         limit_reassign.recover(self)
         previous = self.load()
+        # strong-weak T§6.4: no partner of an earlier agent survives into this one; a resumed task has a new task id,
+        # so the earlier tasks' attempt directories go (the partners' changes stay in the worktree)
+        partners.end_other_tasks(self.project.paths, self.instance, keep=None)
         # the held task first, so that ``starting`` is written with it (derived ``working``, agents T§5.3): the
         # dispatcher never sees this instance idle while it resumes a card
         self.resume_held(previous)
@@ -364,6 +367,7 @@ class Launcher:
         def fresh(state: InstanceState) -> None:
             state.status_silent = False
             state.turn_ended_at = None  # agents T§5.7: a restarted agent is cold
+            state.partner_command_at = None  # strong-weak T§7: so is the estimate a partner command advanced
         self.update(fresh)
         listening = self.open_status_period("start", self.adapter.start_timeout_seconds + 10)
         self.agent = subprocess.Popen(command, cwd=str(worktree), env=env, preexec_fn=child_setup)
@@ -723,6 +727,9 @@ class Launcher:
             return
         pid = self.agent.pid if self.agent is not None else 0
         started = procutil.start_time(pid) if pid else 0
+        # strong-weak T§6.4: the partners first, so that the tree kill does not reach an adopted runner before it
+        # drains its session and records the stop
+        partners.end_attempts(self.project.paths, self.instance)
         survivors = procutil.terminate_agent_tree(pid, started, grace=instances.KILL_GRACE,
                                                   keep=self.adapter.restart_keep, own=set())
         if self.agent is not None:
@@ -970,6 +977,7 @@ class Launcher:
         if (self.adapter.login_restart or self.prev_state == "starting") and self.agent is not None:
             # agents T§8: each launcher of the harness restarts its agent; one that never became ready always does
             agent = self.agent
+            partners.end_attempts(self.project.paths, self.instance)  # strong-weak T§6.4
             procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=instances.KILL_GRACE,
                                           keep=self.adapter.restart_keep, own=set())
             agent.poll()
@@ -1836,6 +1844,10 @@ class Launcher:
             s.signal = None
             s.harness_prompt = None
         self.update(clear)
+        # strong-weak T§6.4: after the task is cleared from the state, so a `partner start` waiting for the partner
+        # lock finds no task, and every attempt it could have started is ended here
+        partners.end_attempts(self.project.paths, self.instance, str(task["id"]))
+        partners.remove_task(self.project.paths, self.instance, str(task["id"]))
         self.log("task_ended", card=task["card"], task=task["id"])
         self.set_state(state)
 

@@ -153,7 +153,31 @@
       "plan",
       "--disallowedTools",
       "Edit,Write,NotebookEdit"
-    ]
+    ],
+    "partner": [
+      "claude",
+      "-p",
+      "--no-session-persistence",
+      "--dangerously-skip-permissions",
+      "--model",
+      "{model}",
+      "--effort",
+      "{effort}"
+    ],
+    "partner_fork": [
+      "claude",
+      "-p",
+      "--no-session-persistence",
+      "--dangerously-skip-permissions",
+      "--model",
+      "{model}",
+      "--effort",
+      "{effort}",
+      "--resume",
+      "{session}",
+      "--fork-session"
+    ],
+    "session_env": "CLAUDE_CODE_SESSION_ID"
   },
   "codex": {
     "command": [
@@ -362,6 +386,39 @@
       "-c",
       "model_reasoning_effort=\"{effort}\"",
       "-"
-    ]
+    ],
+    "partner": [
+      "codex",
+      "exec",
+      "--ephemeral",
+      "--dangerously-bypass-approvals-and-sandbox",
+      "--skip-git-repo-check",
+      "--color",
+      "never",
+      "--model",
+      "{model}",
+      "-c",
+      "model_reasoning_effort=\"{effort}\"",
+      "--output-last-message",
+      "{report}",
+      "-"
+    ],
+    "partner_fork": [
+      "codex",
+      "exec",
+      "fork",
+      "{session}",
+      "--ephemeral",
+      "--dangerously-bypass-approvals-and-sandbox",
+      "--skip-git-repo-check",
+      "--model",
+      "{model}",
+      "-c",
+      "model_reasoning_effort=\"{effort}\"",
+      "--output-last-message",
+      "{report}",
+      "-"
+    ],
+    "session_env": "CODEX_THREAD_ID"
   }
 }

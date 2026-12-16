@@ -123,6 +123,12 @@ class Adapter:
     label_color: str = ""
     skills_dir: str = ""
     teamreview: List[str] = field(default_factory=list)
+    # strong-weak T§10: the partner commands, brief mode (``{model}``, ``{effort}``, optional ``{report}``) and fork
+    # mode (also ``{session}``; empty: no fork), both with the full-access arguments, and the variable that holds the
+    # lead's conversation id in its tools' environment
+    partner: List[str] = field(default_factory=list)
+    partner_fork: List[str] = field(default_factory=list)
+    session_env: str = ""
 
     if TYPE_CHECKING:
         # A model version probe attaches this observation only after it has finished.
@@ -323,6 +329,47 @@ def _template(argv: object, allowed: Collection[str], required: Iterable[str] = 
         raise ValueError(f"template must contain each of {required} exactly once")
 
 
+def _placeholders(argv: list[str]) -> list[str]:
+    return [name for arg in argv for _, name, _, _ in string.Formatter().parse(arg) if name is not None]
+
+
+_ERROR_LABEL = re.compile(r"^[ \t]*(?:[A-Za-z]+[ \t]+){0,2}error:[ \t]*", re.I | re.M)
+
+
+def _check_partner(adapter: Adapter) -> None:
+    """strong-weak T§10: the partner templates take only their placeholders (``{report}`` at most once), carry the
+    harness's full-access arguments, and a fork template needs a brief one to fall back to."""
+    for key, allowed, required in (("partner", {"model", "effort", "report"}, ["model", "effort"]),
+                                   ("partner_fork", {"model", "effort", "session", "report"},
+                                    ["model", "effort", "session"])):
+        argv = getattr(adapter, key)
+        _template(argv, allowed, required if argv else [])
+        if _placeholders(argv).count("report") > 1:
+            raise ValueError(f"{key} must contain {{report}} at most once")
+        missing = [arg for arg in adapter.full_access if argv and arg not in argv]
+        if missing:
+            raise ValueError(f"{key} must contain the full-access arguments {' '.join(missing)}")
+    if adapter.partner_fork and not adapter.partner:
+        raise ValueError("partner_fork needs a partner template to fall back to")
+    if not isinstance(adapter.session_env, str) or (
+            adapter.session_env and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", adapter.session_env)):
+        raise ValueError("session_env must be an environment variable name")
+
+
+def partner_failure(adapter: Adapter, output: str) -> Optional[str]:
+    """strong-weak T§6.3 step 7: ``usage_limit`` or ``logged_out`` when the end of a partner's output (a non-interactive
+    run that exited non-zero) shows the harness's usage limit (the line-anchored ``limit`` patterns) or a logout (the
+    ``logged_out`` patterns, without the screen layout of an interactive login dialog); otherwise None."""
+    # a non-interactive run prints its errors after a label (``Error:``, ``API Error:``, ``ERROR:``) that the screen's
+    # line prefix does not accept as a word: the label is dropped, the line anchoring kept
+    text = _ERROR_LABEL.sub("", clean(output))
+    if _limit_match(adapter, text) is not None:
+        return "usage_limit"
+    if _first(adapter.logged_out, text) is not None:
+        return "logged_out"
+    return None
+
+
 def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
     """Load the merged configuration and an already prepared catalog; never run discovery here."""
     if harness.lower() == RESERVED_TYPE:
@@ -352,6 +399,7 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         _template(adapter.effort_args, {"effort"}, ["effort"])
         _template(adapter.model_check, {"model", "effort"}, ["model", "effort"])
         _template(adapter.teamreview, {"model", "effort"}, ["model", "effort"] if adapter.teamreview else [])
+        _check_partner(adapter)
         _template(adapter.version_command, set())
         _template(adapter.models_from.get("command", []), set())
         _template([adapter.models_from.get("file", "")], {"CODEX_HOME", "HOME"})
