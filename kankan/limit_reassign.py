@@ -398,8 +398,13 @@ def _integrated(project: Project, record: Record) -> bool:
     if record.stage != "integration":
         return False
     from kankan import integrate
-    branch = record.integration_branch or project.cfg.integration_branch
-    return bool(branch) and integrate.card_merged(project.paths.repo, str(branch), record.short) is not None
+    target = record.integration_branch or project.cfg.integration_branch
+    tip = gitutil.rev(project.paths.repo, f"refs/heads/{record.branch}") if record.branch else None
+    if not target or tip is None:
+        return False
+    # the merge of this tip (an earlier merge of a card integrated again does not count)
+    return any(merge["card"] == record.short and merge["second"] == tip
+               for merge in integrate.merges_on(project.paths.repo, str(target), 10000))
 
 
 def reject(launcher: Launcher, card: Card, record: Record, data: dict[str, Any]) -> None:
@@ -693,7 +698,7 @@ def release(launcher: Launcher, card_id: str, op: str) -> bool:
             return False
         branch = data.get("branch")
         if branch and worktrees.where_checked_out(project.paths.repo, branch) is not None:
-            return False  # the old processes checked the branch out again: the handover is redone first
+            return False  # the old processes checked the branch out again: left for reconciliation
         question = record.kind == "question"
         released = {**data, "state": RELEASED, "labels": _labels_to_remove(project, card, record),
                     "previous": record.holder, "released_at": clock.iso(clock.now())}
@@ -825,6 +830,10 @@ def recover(launcher: Launcher) -> None:
         if data is None or data.get("state") != ACCEPTED or data.get("instance") != launcher.instance:
             continue
         if not _complete(launcher, {**data, "card": record.card}, []):
+            _, fresh = _read(project, record.card)
+            still = payload(fresh)
+            if still is None or still.get("state") != ACCEPTED or still.get("instance") != launcher.instance:
+                continue  # completed or ended meanwhile: nothing pending
             launcher.log("limit_reassign_recovery_failed", card=record.card, op=data["op"])
             raise KankanError(Status.NEEDS_RECONCILIATION, messages.RECONCILE_REASSIGN_PENDING.format(
                 short=record.short, instance=launcher.instance, state=ACCEPTED))
@@ -854,6 +863,8 @@ def _clean_retired(launcher: Launcher, marker: dict[str, Any]) -> None:
 def retire(launcher: Launcher) -> None:
     """The stalled conversation of a card given away resumed (or hit a new limit after resuming): its process tree is
     ended, the old checkout cleaned, team review leftovers removed, and a fresh agent starts without a card."""
+    if pending(launcher) is not None:
+        return  # not released yet: the conversation is retired only once the card has gone (``poll`` completes it)
     current = episode(launcher)
     marker = (current or {}).get("retire")
     launcher.log("limit_reassign_retiring", card=(marker or {}).get("card"))

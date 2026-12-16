@@ -250,16 +250,43 @@ def arguments(pid: int) -> List[str]:
     return [part.decode("utf-8", "replace") for part in raw.split(b"\x00") if part]
 
 
+INTERPRETERS = ("sh", "bash", "dash", "zsh", "env")
+
+
 def busy_command(pid: int) -> bool:
-    """A Git or kankan command: ``argv[0]`` named ``git`` or ``kankan``, or a Python running ``-m kankan``."""
+    """A Git or kankan command: ``argv[0]`` named ``git`` or ``kankan``; for an interpreter (a shell, ``env``,
+    Python), its script named so, ``-m kankan``, or the console-script form of an installed kankan
+    (``python -c '... from kankan.cli import main ...'``)."""
     args = arguments(pid)
     if not args:
         return False
-    if os.path.basename(args[0]) in BUSY_PROGRAMS:
+    program = os.path.basename(args[0])
+    if program in BUSY_PROGRAMS:
         return True
-    return os.path.basename(args[0]).startswith("python") and any(
-        args[index] == "-m" and index + 1 < len(args) and args[index + 1].split(".")[0] == "kankan"
-        for index in range(1, len(args)))
+    if program not in INTERPRETERS and not program.startswith("python"):
+        return False
+    rest = args[1:]
+    for index, arg in enumerate(rest):
+        if arg == "-m" and index + 1 < len(rest):
+            return rest[index + 1].split(".")[0] == "kankan"
+        if arg == "-c" and index + 1 < len(rest):
+            return "from kankan.cli import" in rest[index + 1]
+        if arg.startswith("-") or "=" in arg:  # an option, or an assignment of ``env``
+            continue
+        name = os.path.basename(arg)
+        if program == "env" and name not in BUSY_PROGRAMS:
+            return busy_name(name, rest[index + 1:])
+        return name in BUSY_PROGRAMS
+    return False
+
+
+def busy_name(program: str, rest: List[str]) -> bool:
+    """``env``'s command: a busy program, or an interpreter running one."""
+    if program.startswith("python") or program in INTERPRETERS:
+        return any(os.path.basename(arg) in BUSY_PROGRAMS for arg in rest if not arg.startswith("-")) \
+            or any(arg == "-m" and index + 1 < len(rest) and rest[index + 1].split(".")[0] == "kankan"
+                   for index, arg in enumerate(rest))
+    return False
 
 
 def stopped(pid: int) -> bool:

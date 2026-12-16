@@ -115,3 +115,23 @@ def test_busy_command_is_recognized_by_its_program():
         for process in (plain, module):
             process.kill()
             process.wait(5)
+
+
+def test_busy_command_recognizes_an_installed_kankan(tmp_path):
+    """The console-script wrapper of an installed kankan (``python -c '... from kankan.cli import main ...'``) and a
+    shell running a script named ``kankan`` are kankan commands."""
+    script = tmp_path / "kankan"
+    script.write_text("#!/bin/sh\nsleep 1000\n")
+    script.chmod(0o755)
+    wrapper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1000)  # from kankan.cli import main",
+                                "note", "x"])
+    shell = subprocess.Popen([str(script)])
+    git_child = subprocess.Popen(["env", "LC_ALL=C", "sh", "-c", "sleep 1000"])
+    try:
+        time.sleep(0.2)
+        assert procutil.busy_command(wrapper.pid) and procutil.busy_command(shell.pid)
+        assert not procutil.busy_command(git_child.pid)
+    finally:
+        for process in (wrapper, shell, git_child):
+            process.kill()
+            process.wait(5)

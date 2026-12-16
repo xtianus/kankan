@@ -528,9 +528,19 @@ def test_failed_release_read_is_retried_live(project, fake, launchers, monkeypat
             raise KankanError(limit_reassign.Status.INTERNAL_ERROR, "board unavailable")
         return real_card(card_id, *args, **kwargs)
     monkeypatch.setattr(project.board, "card", flaky_card)
+    for _ in range(10):
+        run_steps(launcher, 1)
+        if failures:
+            break
+    assert failures and record_of(project, card["id"]).limit_reassign["state"] == "accepted"
+    # the old conversation resumes and hits a new limit before the retry: it is not retired while the card is held
+    launcher.tmux.show(RESUMED + "\n  \u23bf  You've hit your session limit \u00b7 resets 11pm\n\n\u276f \n")
+    run_steps(launcher, 1)
+    record = record_of(project, card["id"])
+    assert launcher.state == "limited" and (record.holder is None) == (launcher.task is None)
     run_steps(launcher, 10)
     record = record_of(project, card["id"])
-    assert failures and record.holder is None and record.limit_reassign is None and launcher.task is None
+    assert record.holder is None and record.limit_reassign is None and launcher.task is None
 
 
 def test_start_refuses_to_resume_a_card_whose_handover_cannot_complete(project, fake, launchers, monkeypatch):

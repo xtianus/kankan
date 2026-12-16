@@ -787,8 +787,8 @@ class Launcher:
             self.report_limit_stop(stopping)
             if self.task is not None:
                 limit_reassign.poll(self, cls)
-            if self.task is not None:
-                self.board_check()
+            if self.task is not None and limit_reassign.pending(self) is None:
+                self.board_check()  # limit-reassign T§2: board changes apply after a pending handover's release
             return stopping and self.task is None
         if self.state == "idle":
             return self.idle(cls)
