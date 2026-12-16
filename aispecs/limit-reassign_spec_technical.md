@@ -58,7 +58,7 @@ Use fake-board launcher and dispatcher tests and real Git temporary worktrees fo
 
 ## 7. Known limitations
 
-The implementation differs from §1–§6 in the following points, proposed as limitations for a board member's decision:
+The implementation differs from §1–§6 in the following points, accepted as limitations by a board member on 2026-12-16:
 
 - **Offer creation (§1).** The create substep is not journalled apart from `offering`: a lost add answer is recovered by adopting the one unchecked item with the reserved name, and a crash or lost answer between the add and recording its ID, followed by a member's tick of that item within the same poll interval, deletes the ticked item as stale (the member ticks the fresh offer). Ambiguous duplicates are deleted rather than deferred. A login transition pauses the offer (no acceptance on a logged-out screen) without withdrawing it; a re-login that starts a new harness process ends the episode. A withdrawal whose board write fails keeps the operation `withdrawing`: its tick is never acted on, and the launcher's poll and the dispatcher's pass retry the withdrawal.
 - **Stop barrier (§2).** The stopped PIDs are not written to the instance's recovery state: after a launcher crash while they are stopped, the next launcher's occupation ends the old agent tree as it does for any dead launcher. `instances.occupy` does not rebind an accepted record; the recovering launcher completes the operation under its own lease.
