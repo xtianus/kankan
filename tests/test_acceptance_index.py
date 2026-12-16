@@ -523,9 +523,18 @@ ACCEPTANCE = {
         7: ("approval_wait:signals_holds_moves_and_later_writes_go_before_the_recovery",),
         8: ("agentcmds:a_question_during_an_approval_then_a_new_hand_over",),
     },
+    "claude-model-checks": {
+        1: ("model_check_limits:incident_limit_clears_the_false_rejection_alerts_once_and_recovers_on_the_same_version",
+            "model_check_limits:the_incident_output_is_the_monthly_spend_limit_without_the_other_limits_reset",
+            "choose_type:a_model_check_usage_limit_pauses_its_harness_and_names_the_cause"),
+        2: ("model_check_limits:incident_limit_clears_the_false_rejection_alerts_once_and_recovers_on_the_same_version",),
+        3: ("model_check_limits:explicit_rejection_after_a_version_change_sets_error_with_each_cards_guidance",
+            "model_check_limits:confirmed_logout_goes_to_the_login_handling_and_is_checked_again_after_recovery"),
+    },
 }
 
-SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3}
+SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
+            'claude-model-checks': 3}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check"}
 

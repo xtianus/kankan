@@ -121,6 +121,20 @@ def test_list_reports_available_types_left_out_ones_and_limits(project, fake_tre
     assert code == 41 and envelope["status"] == "usage_error" and "available: none" in envelope["message"]
 
 
+def test_list_gives_the_usage_limit_and_logout_of_a_partners_harness(project, fake_trello, agents, monkeypatch):
+    """claude-model-checks T§2: a model check's usage limit and a logout leave the harness's partner out."""
+    from kankan import boardsettings, login
+    _, lead = implementer(project, fake_trello, agents)
+    monkeypatch.setattr(boardsettings, "limit_blocks", lambda project: {"claude": {"id": "claude-1", "cause": None}})
+    listed = lead.ok("partner", "list")
+    assert [entry["type"] for entry in listed["available"]] == [CODEX_PARTNER]
+    assert listed["left_out"] == [{"type": CLAUDE_PARTNER, "reason": "usage limit"}]
+    monkeypatch.setattr(boardsettings, "limit_blocks", lambda project: {})
+    monkeypatch.setattr(login, "out", lambda paths, data=None: ["codex"])
+    listed = lead.ok("partner", "list")
+    assert listed["left_out"] == [{"type": CODEX_PARTNER, "reason": "logged out"}]
+
+
 def test_start_refuses_a_bad_brief_and_beyond_the_parallel_limit(project, fake_trello, agents, tmp_path):
     """F§10 test 11: with `partner_max_parallel` 2, a third attempt is refused while two run."""
     write_settings(project.paths.repo, {"partner_max_parallel": 2})

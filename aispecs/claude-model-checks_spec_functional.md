@@ -1,4 +1,4 @@
-# Claude model checks — functional specification (not implemented)
+# Claude model checks — functional specification
 
 This change amends [agents F§4.5](workflowagents_spec_functional.md#45-model-checks), [F§6](workflowagents_spec_functional.md#6-capacity-and-dispatch), [F§8](workflowagents_spec_functional.md#8-logged-out-agents-the-login-card) and [F§10](workflowagents_spec_functional.md#10-alerts), and [operations F§4](workflowops_spec_functional.md#4-kankan-doctor), [F§8](workflowops_spec_functional.md#8-errors-and-recovery) and [F§9.1](workflowops_spec_functional.md#91-user-commands).
 
@@ -18,7 +18,7 @@ Both text and JSON forms of `kankan status` show the Claude limit even when ther
 
 Kankan retries the same selection on the same CLI version after a reliable reset or at a bounded interval when no applicable reset is available. Successful verification clears the limit for that combination automatically. When the episode ends, eligible Claude work can resume under the normal dispatch and running-instance rules. A later usage-limit episode gets its own alert.
 
-## 3. Acceptance
+## 3. Acceptance tests
 
 1. After Claude Code moves from 2.1.347 to 2.1.348, a failed probe reports an advance sign-in warning, a monthly spend limit and a separate five-hour reset. Authentication reports signed in. All five settings select the same Claude combination. The project has one alert naming the monthly spend limit, status shows that cause without the five-hour reset, and the Login workflow does not start. All five ticks are retained and Codex remains eligible.
 2. Start with the affected result cached as a rejection and its kankan-owned Error labels already applied. On recheck, the false rejection is cleared on all affected cards without dropping independent Error causes or unrelated labels. A repeated limit response leaves one alert. A successful retry on 2.1.348 clears the verification block with the same ticks.
