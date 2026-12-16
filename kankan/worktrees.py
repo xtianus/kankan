@@ -233,7 +233,7 @@ def _on_branch(worktree: PathLike, branch: str) -> None:
                           "left for reconciliation")
 
 
-def _expect(worktree: PathLike, branch: str, head: str) -> None:
+def expect_checkout(worktree: PathLike, branch: str, head: str) -> None:
     """The worktree has ``branch`` checked out, and the branch and ``HEAD`` are still at ``head`` (a replay never
     overwrites newer work nor touches another checkout)."""
     _on_branch(worktree, branch)
@@ -302,13 +302,22 @@ def save_wip(worktree: Path, branch: str, tip: str, subject: str, op_id: str) ->
     it: the tree of the worktree with its staged, unstaged and untracked non-ignored files, first parent ``tip``, and
     a second parent holding the staged tree when it differs from both ``tip`` and the worktree. The branch moves by
     compare-and-swap from ``tip``, then the index follows it, so the worktree is clean and unchanged on disk. None when
-    there is nothing to save. A branch already at this operation's WIP returns it (a replay)."""
+    there is nothing to save. A branch already at this operation's WIP returns it (a replay); its index must still
+    hold a tree the WIP's history keeps (the one saved, or already the WIP's), or the reset would lose a later staged
+    edit: left for reconciliation."""
     again = applied_wip(worktree, branch, tip, op_id)
     if again is not None:
-        _expect(worktree, branch, again)
+        expect_checkout(worktree, branch, again)
+        kept = {gitutil.out(worktree, ["rev-parse", f"{commit}^{{tree}}"], timeout=HANDOFF_TIMEOUT)
+                for commit in [tip, *_parents(worktree, again)[1:], again]}
+        index = gitutil.run(worktree, ["write-tree"], check=False, timeout=HANDOFF_TIMEOUT)  # fails when unmerged
+        if index.returncode != 0 or index.stdout.strip() not in kept:
+            raise KankanError(Status.NEEDS_RECONCILIATION,
+                              f"the index of {worktree} changed since the WIP commit {again[:12]}: "
+                              "left for reconciliation")
         gitutil.run(worktree, ["reset", "-q"], timeout=HANDOFF_TIMEOUT)  # the index follows; files stay on disk
         return again
-    _expect(worktree, branch, tip)
+    expect_checkout(worktree, branch, tip)
     combined = _combined_tree(worktree)
     staged = gitutil.out(worktree, ["write-tree"], timeout=HANDOFF_TIMEOUT)
     original = gitutil.out(worktree, ["rev-parse", f"{tip}^{{tree}}"], timeout=HANDOFF_TIMEOUT)
@@ -333,9 +342,9 @@ def restore_before_wip(worktree: Path, branch: str, tip: str, wip: str, subject:
     if head is not None and head != wip and _parents(worktree, head)[:1] == [wip] \
             and _trailers(worktree, head).get(RESTORE_TRAILER) == wip:
         restored = head
-        _expect(worktree, branch, restored)
+        expect_checkout(worktree, branch, restored)
     else:
-        _expect(worktree, branch, wip)
+        expect_checkout(worktree, branch, wip)
         restored = None
     # the files on disk are the WIP's (or already the restoration's): anything else is newer work, never reset away
     combined = _combined_tree(worktree)

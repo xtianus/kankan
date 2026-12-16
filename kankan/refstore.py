@@ -263,7 +263,8 @@ class RefStore:
             else:
                 raise KankanError(Status.INTERNAL_ERROR, f"unknown op {op!r}")
         lines += ["prepare", "commit", ""]
-        proc = gitutil.run(self.repo, ["update-ref", "--stdin"], input="\n".join(lines), check=False)
+        with gitutil.deadline(None):  # never cut off half-way: a killed update-ref leaves its ref locked
+            proc = gitutil.run(self.repo, ["update-ref", "--stdin"], input="\n".join(lines), check=False)
         if proc.returncode == 0:
             return True
         if any(marker in proc.stderr for marker in _MISMATCH):

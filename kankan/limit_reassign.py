@@ -16,11 +16,11 @@ operation gates the card: no assignment, stage change or old agent command acts 
 Lock order: the conversation lock of a question card, then the project lock, then the instance-state lock."""
 from __future__ import annotations
 
+import contextlib
 import secrets
 import subprocess
-import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
 
 from kankan import checklists, clock, faults, gitutil, instancestate, messages, prefix, procutil, worktrees
 from kankan.boardreader import LIVE
@@ -42,6 +42,7 @@ WITHDRAWING = "withdrawing"  # an offer whose withdrawal failed: retried by the 
 GATED = (ACCEPTED, RELEASED)
 PHASES = ("analysis", "impl", "review", "integration")
 FREEZE_SECONDS = 10.0  # the bounded stop barrier (limit-reassign T§2)
+WRITE_WINDOW_SECONDS = 60.0  # the bounded write window: from the stop barrier to acceptance, or to the release
 SUBJECT = "WIP: reassign {short}"
 
 
@@ -487,74 +488,107 @@ def accept(launcher: Launcher, cls: Classification, card: Card, record: Record, 
         from kankan import qa
         try:
             with qa.card_conversation_lock(project, card.id, record.conversation, 0):
-                accepted, frozen = _accept_locked(launcher, card, data, worktree, branch, question)
+                accepted, frozen, end = _accept_locked(launcher, card, data, worktree, branch, question)
         except qa.LockBusy:
             launcher.log("limit_reassign_deferred", card=card.id, op=data["op"], reason="conversation busy")
             return
     else:
-        accepted, frozen = _accept_locked(launcher, card, data, worktree, branch, question)
+        accepted, frozen, end = _accept_locked(launcher, card, data, worktree, branch, question)
     if accepted is None:
         return
-    _complete(launcher, {**accepted, "card": card.id}, frozen)
+    _complete(launcher, {**accepted, "card": card.id}, frozen, end)
 
 
-def _freeze(launcher: Launcher, card_id: str, data: dict[str, Any]) -> Optional[list[tuple[int, int | None]]]:
+@contextlib.contextmanager
+def _window(project: Project, end: float) -> Iterator[None]:
+    """The bounded write window (limit-reassign T§2): every Git command and board request in the block stops at the
+    monotonic time ``end`` (a ref transaction is never cut off)."""
+    with gitutil.deadline(end), project.trello.deadline(end):
+        yield
+
+
+def _freeze(launcher: Launcher, card_id: str, data: dict[str, Any], end: float
+            ) -> Optional[list[tuple[int, int | None]]]:
     """The stop barrier on the agent's process tree; None (and a comment) when it cannot be set up now."""
     if launcher.agent is None:
         return []
     frozen, reason = procutil.freeze_tree(launcher.agent.pid, procutil.start_time(launcher.agent.pid),
                                           keep=launcher.adapter.restart_keep, own=launcher.own_children(),
-                                          deadline=time.monotonic() + FREEZE_SECONDS)
+                                          deadline=min(clock.monotonic() + FREEZE_SECONDS, end))
     if reason is not None:
         _obstacle(launcher, card_id, data, reason, "processes")
         return None
     return frozen
 
 
-def _complete(launcher: Launcher, data: dict[str, Any], frozen: Optional[list[tuple[int, int | None]]]) -> bool:
+def _complete(launcher: Launcher, data: dict[str, Any], frozen: Optional[list[tuple[int, int | None]]],
+              end: Optional[float] = None) -> bool:
     """The accepted operation's handover and release, with the old processes stopped until the release is committed
-    (a retry stops them again first). A failure leaves the operation accepted, the card gated and the instance
-    ``limited``: the next poll goes on from the journal. True when released."""
+    (a retry stops them again first), within the write window ending at ``end`` (a new one for a retry). A failure
+    or the window's end leaves the operation accepted, the card gated and the instance ``limited``: the processes
+    continue, then the obstacle is reported, and the next poll goes on from the journal. True when released."""
     card_id = data["card"]
+    if end is None:
+        end = clock.monotonic() + WRITE_WINDOW_SECONDS
     if frozen is None:
-        frozen = _freeze(launcher, card_id, data)
+        frozen = _freeze(launcher, card_id, data, end)
         if frozen is None:
             return False
     released = False
+    problem: Optional[str] = None
     try:
-        done = handover(launcher.project, card_id, data)
+        with _window(launcher.project, end):
+            done = handover(launcher.project, card_id, data)
+            if done is not None:
+                _mark_retirement(launcher, {**done, "card": card_id})
         if done is None:
             return False
-        _mark_retirement(launcher, {**done, "card": card_id})
-        released = release(launcher, card_id, done["op"])
+        released = release(launcher, card_id, done["op"], end)
         if not released:
             launcher.log("limit_reassign_release_deferred", card=card_id, op=data["op"])
     except (KankanError, OSError, subprocess.SubprocessError) as err:
         if isinstance(err, KankanError) and err.status == Status.CONFIG_ERROR:
             raise
-        _obstacle(launcher, card_id, data, getattr(err, "message", None) or str(err), "handover")
+        problem = getattr(err, "message", None) or str(err)
     finally:
         procutil.thaw(frozen)
+    if problem is not None:
+        _obstacle(launcher, card_id, data, problem, "handover")
     return released
 
 
 def _accept_locked(launcher: Launcher, card: Card, data: dict[str, Any], worktree: Path, branch: Optional[str],
-                   question: bool) -> tuple[Optional[dict[str, Any]], list[tuple[int, int | None]]]:
+                   question: bool) -> tuple[Optional[dict[str, Any]], list[tuple[int, int | None]], float]:
+    """Under the project lock: the stop barrier, the live rechecks and the CAS to ``accepted``, all within the write
+    window (a recheck cut off by its end, or one that ends past it, defers the request with the processes continued);
+    the accepted payload, the processes stopped and the window's end."""
     project = launcher.project
     with project_lock(project.paths):
-        frozen = _freeze(launcher, card.id, data)
+        end = clock.monotonic() + WRITE_WINDOW_SECONDS
+        frozen = _freeze(launcher, card.id, data, end)
         if frozen is None:
-            return None, []
+            return None, [], end
         try:
-            cancel = _recheck(launcher, data, worktree, branch)
+            try:
+                with _window(project, end):
+                    cancel = _recheck(launcher, data, worktree, branch)
+                    if cancel is None:
+                        value, record = _read(project, card.id)
+                        assert value is not None and record is not None
+                        tip = gitutil.rev(worktree, "HEAD")
+                        merge = worktrees.merge_in_progress(worktree)
+                if cancel is None and clock.monotonic() >= end:
+                    cancel = "the write window ended"
+            except (subprocess.TimeoutExpired, KankanError) as err:
+                if isinstance(err, KankanError) and err.status != Status.NETWORK_ERROR:
+                    raise
+                cancel = f"the write window ended: {getattr(err, 'message', None) or err}"
             if cancel is not None:
                 procutil.thaw(frozen)
                 launcher.log("limit_reassign_cancelled", card=card.id, op=data["op"], reason=cancel)
-                return None, []
-            value, record = _read(project, card.id)
+                return None, [], end
             assert value is not None and record is not None
-            tip = gitutil.rev(worktree, "HEAD")
-            disposition = "question" if question else "merge" if worktrees.merge_in_progress(worktree) else "save"
+            disposition = "question" if question else "merge" if merge else "save"
             accepted = {**data, "state": ACCEPTED, "tip": tip, "worktree": str(worktree), "branch": branch,
                         "disposition": disposition, "restore": record.stage in ("review", "integration"),
                         "short": record.short, "accepted_at": clock.iso(clock.now())}
@@ -563,13 +597,13 @@ def _accept_locked(launcher: Launcher, card: Card, data: dict[str, Any], worktre
                              Update(card_ref(card.id), project.refs.write_blob(new.to_dict()), value.oid)]
             if not project.refs.transaction(ops):
                 procutil.thaw(frozen)
-                return None, []
+                return None, [], end
         except BaseException:
             procutil.thaw(frozen)
             raise
     faults.point("limit_reassign_after_accept")
     launcher.log("limit_reassign_accepted", card=card.id, op=data["op"], disposition=disposition, tip=tip)
-    return accepted, frozen
+    return accepted, frozen, end
 
 
 def _recheck(launcher: Launcher, data: dict[str, Any], worktree: Path, branch: Optional[str]) -> Optional[str]:
@@ -620,6 +654,7 @@ def handover(project: Project, card_id: str, data: dict[str, Any]) -> Optional[d
     if data.get("detached"):
         if branch is not None and worktrees.where_checked_out(project.paths.repo, branch) is not None:
             raise KankanError(Status.NEEDS_RECONCILIATION, f"{branch} was checked out again after the handover")
+        _check_final(worktree, branch, data, data.get("head"))
         return data
     if data["disposition"] == "question":
         # the accepted question checkout only: detached at the journalled commit (another checkout is never purged)
@@ -648,8 +683,12 @@ def handover(project: Project, card_id: str, data: dict[str, Any]) -> Optional[d
             data = _journal(project, card_id, op, restored=restored) or {}
             if not data:
                 return None
+    expected = final_tip(data)
     if branch is not None and worktrees.current_branch(worktree) == branch:
+        assert expected is not None
+        worktrees.expect_checkout(worktree, branch, expected)  # a commit made since is never handed over
         worktrees.detach(worktree)
+    _check_final(worktree, branch, data, gitutil.rev(worktree, "HEAD"))
     dirty = worktrees.dirty_files(worktree)
     if dirty or worktrees.merge_in_progress(worktree) or not worktrees.detached(worktree):
         raise KankanError(Status.NEEDS_RECONCILIATION,
@@ -657,7 +696,24 @@ def handover(project: Project, card_id: str, data: dict[str, Any]) -> Optional[d
     if branch is not None and worktrees.where_checked_out(project.paths.repo, branch) is not None:
         raise KankanError(Status.NEEDS_RECONCILIATION, f"{branch} is still checked out")
     faults.point("limit_reassign_before_detached_journal")
-    return _journal(project, card_id, op, detached=True, head=gitutil.rev(worktree, "HEAD"))
+    return _journal(project, card_id, op, detached=True, head=expected)
+
+
+def final_tip(data: dict[str, Any]) -> Optional[str]:
+    """The commit the handover leaves the card branch (and the detached checkout) at: the restoration, the WIP, or
+    the tip accepted (nothing saved, a discarded merge, a question checkout)."""
+    return data.get("restored") or data.get("wip") or data.get("tip")
+
+
+def _check_final(worktree: Path, branch: Optional[str], data: dict[str, Any], head: Optional[str]) -> None:
+    """The checkout's ``HEAD`` (``head``) and the card branch are at the operation's final tip: a commit made outside
+    the journal is never released (limit-reassign T§3), it is left for reconciliation."""
+    expected = final_tip(data)
+    found = gitutil.rev(worktree, f"refs/heads/{branch}") if branch is not None else expected
+    if expected is None or head != expected or found != expected:
+        raise KankanError(Status.NEEDS_RECONCILIATION,
+                          f"{branch or worktree} moved to {((found if found != expected else head) or '?')[:12]} "
+                          f"instead of {(expected or '?')[:12]} during the handover: left for reconciliation")
 
 
 def _check_handed_over(worktree: Path, head: Optional[str]) -> None:
@@ -715,17 +771,21 @@ def _type_label(project: Project, name: str) -> bool:
     return True
 
 
-def release(launcher: Launcher, card_id: str, op: str) -> bool:
+def release(launcher: Launcher, card_id: str, op: str, end: Optional[float] = None) -> bool:
     """Release the handed-over card in one ref transaction: the record loses its holder (and in Implementation its
     implementer type), its operation becomes ``released`` with the labels to remove, and the instance ref gets a new
     session (fencing the old conversation's commands; the launcher keeps its lease with the new session). Then the
     launcher drops the task and stays ``limited`` without a card; the board cleanup is the dispatcher's alone (one
-    writer, so it never runs twice at once)."""
+    writer, so it never runs twice at once). Everything before the transaction stays within the write window ending
+    at ``end``."""
     project = launcher.project
     lease = launcher.held_lease
-    card = project.board.card(card_id, LIVE)
+    if end is None:
+        end = clock.monotonic() + WRITE_WINDOW_SECONDS
+    with _window(project, end):
+        card = project.board.card(card_id, LIVE)
     session = new_id() + new_id()
-    with project_lock(project.paths):
+    with project_lock(project.paths, timeout=max(0.0, end - clock.monotonic())), _window(project, end):
         value, record = _read(project, card_id)
         data = payload(record)
         if value is None or record is None or data is None or data["op"] != op or data.get("state") != ACCEPTED \
@@ -738,6 +798,7 @@ def release(launcher: Launcher, card_id: str, op: str) -> bool:
         if branch and worktrees.where_checked_out(project.paths.repo, branch) is not None:
             return False  # the old processes checked the branch out again: left for reconciliation
         _check_handed_over(Path(data["worktree"]), data.get("head"))
+        _check_final(Path(data["worktree"]), branch, data, data.get("head"))
         question = record.kind == "question"
         released = {**data, "state": RELEASED, "labels": _labels_to_remove(project, card, record),
                     "previous": record.holder, "released_at": clock.iso(clock.now())}

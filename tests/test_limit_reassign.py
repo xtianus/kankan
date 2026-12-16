@@ -819,3 +819,199 @@ def test_question_replay_never_purges_another_detached_checkout(project, fake, l
     with pytest.raises(KankanError) as err:
         limit_reassign.handover(project, "card", data)
     assert err.value.status is limit_reassign.Status.NEEDS_RECONCILIATION and (path / "keep.txt").exists()
+
+
+def _fail_once(monkeypatch, module, name, when=lambda *args, **kwargs: True):
+    """``module.name`` raises a Git timeout on its first matching call, then behaves as usual; the calls seen."""
+    real = getattr(module, name)
+    calls = []
+
+    def flaky(*args, **kwargs):
+        if when(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                raise subprocess.TimeoutExpired(["git"], 1)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(module, name, flaky)
+    return calls
+
+
+def test_wip_replay_never_resets_away_a_later_staged_edit(project, fake, launchers, monkeypatch):
+    """Review 2 finding 1: the save times out after the branch moved to the WIP and before the index followed it.
+    Before the retry a different version is staged and the file put back as in the WIP. The replay refuses to reset
+    the index: the staged content stays and the operation stays pending."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    path = worktree(project, launcher)
+    branch = record_of(project, card["id"]).branch
+    tip = git(path, "rev-parse", "HEAD")
+    (path / "README.md").write_text("changed\n")
+    stall(launcher)
+    tick(fake, card["id"])
+    calls = _fail_once(monkeypatch, gitutil, "run", lambda repo, args, *rest, **kwargs: args == ["reset", "-q"])
+    run_steps(launcher, 4)
+    assert calls and git(path, "rev-parse", f"refs/heads/{branch}") != tip  # the WIP is on the branch
+    (path / "README.md").write_text("staged later\n")
+    git(path, "add", "README.md")
+    (path / "README.md").write_text("changed\n")
+    staged = git(path, "write-tree")
+    run_steps(launcher, 6)
+    assert git(path, "write-tree") == staged
+    assert git(path, "show", ":README.md") == "staged later"
+    record = record_of(project, card["id"])
+    assert record.limit_reassign["state"] == "accepted" and record.holder == launcher.instance
+
+
+def test_wip_replay_with_the_saved_index_completes(project, fake, launchers, monkeypatch):
+    """The same interruption with the index untouched: the replay resets it to the WIP and releases the card."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    path = worktree(project, launcher)
+    (path / "README.md").write_text("changed\n")
+    git(path, "add", "README.md")
+    (path / "README.md").write_text("changed again\n")
+    stall(launcher)
+    tick(fake, card["id"])
+    calls = _fail_once(monkeypatch, gitutil, "run", lambda repo, args, *rest, **kwargs: args == ["reset", "-q"])
+    run_steps(launcher, 12)
+    assert len(calls) >= 2
+    record = record_of(project, card["id"])
+    assert record.holder is None and worktrees.detached(path) and worktrees.dirty_files(path) == []
+
+
+def test_commit_before_the_detach_is_never_released(project, fake, launchers, monkeypatch):
+    """Review 2 finding 2, before the detach: the detach times out after the journalled WIP; a commit lands on the
+    card branch before the retry. The retry neither detaches nor releases."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    path = worktree(project, launcher)
+    (path / "notes.txt").write_text("draft\n")
+    stall(launcher)
+    tick(fake, card["id"])
+    calls = _fail_once(monkeypatch, worktrees, "detach")
+    run_steps(launcher, 4)
+    assert calls and record_of(project, card["id"]).limit_reassign.get("wip")
+    (path / "later.txt").write_text("new work\n")
+    git(path, "add", "later.txt")
+    git(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "later")
+    run_steps(launcher, 6)
+    record = record_of(project, card["id"])
+    assert record.limit_reassign["state"] == "accepted" and record.holder == launcher.instance
+    assert not record.limit_reassign.get("detached") and not worktrees.detached(path)
+
+
+def test_branch_moved_after_the_detach_is_never_released(project, fake, launchers, monkeypatch):
+    """Review 2 finding 2, after the detach: the release's live read fails once; the card branch moves before the
+    retry. The retry does not release the card."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    path = worktree(project, launcher)
+    branch = record_of(project, card["id"]).branch
+    (path / "notes.txt").write_text("draft\n")
+    stall(launcher)
+    tick(fake, card["id"])
+    real_card = project.board.card
+    failures = []
+
+    def flaky_card(card_id, *args, **kwargs):
+        data = record_of(project, card["id"]).limit_reassign or {}
+        if data.get("detached") and data.get("state") == "accepted" and not failures:
+            failures.append(1)
+            raise KankanError(limit_reassign.Status.INTERNAL_ERROR, "board unavailable")
+        return real_card(card_id, *args, **kwargs)
+    monkeypatch.setattr(project.board, "card", flaky_card)
+    for _ in range(10):
+        run_steps(launcher, 1)
+        if failures:
+            break
+    assert failures
+    head = record_of(project, card["id"]).limit_reassign["head"]
+    assert git(project.paths.repo, "rev-parse", f"refs/heads/{branch}") == head
+    tree = git(project.paths.repo, "rev-parse", f"{head}^{{tree}}")
+    moved = git(project.paths.repo, "commit-tree", tree, "-p", head, "-m", "elsewhere")
+    git(project.paths.repo, "update-ref", f"refs/heads/{branch}", moved, head)
+    run_steps(launcher, 6)
+    record = record_of(project, card["id"])
+    assert record.limit_reassign["state"] == "accepted" and record.holder == launcher.instance
+    assert git(project.paths.repo, "rev-parse", f"refs/heads/{branch}") == moved
+
+
+def test_slow_acceptance_ends_the_window_and_continues_the_agent(project, fake, launchers, monkeypatch, virtual_time):
+    """Review 2 finding 3, acceptance: rechecks that outlast the write window cancel the request with the agent
+    continued; the operation stays offered and a later poll accepts it."""
+    from kankan import procutil
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    agent = subprocess.Popen(["sleep", "1000"])
+    try:
+        launcher.agent = agent
+        stall(launcher)
+        tick(fake, card["id"])
+        real_recheck = limit_reassign._recheck
+        slow = []
+
+        def slow_recheck(*args, **kwargs):
+            if not slow:
+                slow.append(procutil.stopped(agent.pid))
+                virtual_time[0] += limit_reassign.WRITE_WINDOW_SECONDS + 1
+            return real_recheck(*args, **kwargs)
+        monkeypatch.setattr(limit_reassign, "_recheck", slow_recheck)
+        monkeypatch.setattr(launcher, "spawn_agent", lambda: None)
+        for _ in range(6):
+            run_steps(launcher, 1)
+            if slow:
+                break
+        assert slow == [True]
+        assert not procutil.stopped(agent.pid)
+        assert record_of(project, card["id"]).limit_reassign["state"] == "offered"
+        run_steps(launcher, 8)
+        assert record_of(project, card["id"]).holder is None
+    finally:
+        agent.kill()
+        agent.wait(5)
+
+
+def test_slow_handover_continues_the_agent_before_reporting(project, fake, launchers, monkeypatch, virtual_time):
+    """Review 2 finding 3, handover: a save that outlasts the write window stops at the window's end; the agent is
+    continued before the obstacle comment, the operation stays accepted and the next poll completes it."""
+    from kankan import procutil
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    path = worktree(project, launcher)
+    (path / "notes.txt").write_text("draft\n")
+    agent = subprocess.Popen(["sleep", "1000"])
+    try:
+        launcher.agent = agent
+        stall(launcher)
+        tick(fake, card["id"])
+        real_save = worktrees.save_wip
+        calls = []
+
+        def slow_save(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                virtual_time[0] += limit_reassign.WRITE_WINDOW_SECONDS + 1  # the next Git command is past the end
+            return real_save(*args, **kwargs)
+        monkeypatch.setattr(worktrees, "save_wip", slow_save)
+        real_obstacle = limit_reassign._obstacle
+        at_report = []
+
+        def watching_obstacle(*args, **kwargs):
+            at_report.append(procutil.stopped(agent.pid))
+            return real_obstacle(*args, **kwargs)
+        monkeypatch.setattr(limit_reassign, "_obstacle", watching_obstacle)
+        monkeypatch.setattr(launcher, "spawn_agent", lambda: None)
+        for _ in range(6):
+            run_steps(launcher, 1)
+            if calls:
+                break
+        assert calls == [1] and at_report == [False]
+        record = record_of(project, card["id"])
+        assert record.limit_reassign["state"] == "accepted" and "wip" not in record.limit_reassign
+        assert len(comments_with(fake, card["id"], "keeps the request and tries")) == 1
+        run_steps(launcher, 8)
+        assert len(calls) == 2 and record_of(project, card["id"]).holder is None
+        assert worktrees.detached(path) and worktrees.dirty_files(path) == []
+    finally:
+        agent.kill()
+        agent.wait(5)

@@ -61,12 +61,14 @@ The implementation leaves these points of the technical specification out ([limi
 - kankan/diag.py
 - kankan/dirtyworktree.py
 - kankan/dispatcher.py
+- kankan/gitutil.py
 - kankan/instancestate.py
 - kankan/launcher.py
 - kankan/limit_reassign.py
 - kankan/messages.py
 - kankan/procutil.py
 - kankan/qa.py
+- kankan/refstore.py
 - kankan/skills/kankan-analysis/SKILL.md
 - kankan/skills/kankan-implementation/SKILL.md
 - kankan/skills/kankan-integration/SKILL.md
