@@ -108,7 +108,8 @@ def test_claim_note_lists_the_skills_the_phase_reads(main):
         put(main, f"kankan.tune/skills-extend/{skill}/SKILL.md", "Extra.\n")
     notes = {phase: tune.claim_note(main, phase) for phase in ("analysis", "impl", "review", "integration")}
     assert notes["analysis"] == "(skills: kankan-analysis extended, kankan-teamreview extended, kankan-workflow extended)"
-    assert notes["impl"] == "(skills: kankan-implementation extended, kankan-teamreview extended, kankan-workflow extended)"
+    assert notes["impl"] == ("(skills: kankan-implementation extended, kankan-partners extended, kankan-teamreview extended, "
+                             "kankan-workflow extended)")
     assert notes["review"] == "(skills: kankan-review extended, kankan-workflow extended)"
     assert notes["integration"] == "(skills: kankan-integration extended, kankan-workflow extended)"
     with pytest.raises(ValueError):

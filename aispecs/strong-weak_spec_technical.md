@@ -162,7 +162,7 @@ Shipped values (checked against `--help` when implemented, [§1](#1-overview-evi
    - for the first implementation, after the plan check and any approval of the revised plan;
    - after a review report, once the lead has judged its points;
    - after a test failure, once the lead has found the cause;
-   - for a merge request, after `kankan sync` when conflicts or edits remain;
+   - for a merge request, after `git merge` when conflicts or edits remain (merge requests merge with Git, not `kankan sync`);
    - never in a plain merge.
    With `skipped` set (the `Workflow` item), the lead works alone and posts no partner note. With no `available` type, it works alone and posts `Partner outcome: no partner available` with the reasons before `done` (F§8).
 2. Split the work as it unfolds and delegate most of it (F§4). For each subtask, write a brief outside the worktree and run `partner start`. The brief gives the goal, the files the partner may change, the decisions and user answers that matter, the card instructions that apply, the tests to run and the report wanted.

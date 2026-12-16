@@ -432,7 +432,7 @@ def test_write_value_on_a_file_without_the_key_documentation_adds_it_and_refuses
 # ------------------------------------------------------------------------------------------------ the folder
 
 SKILLS = ["kankan-workflow", "kankan-analysis", "kankan-implementation", "kankan-review", "kankan-integration",
-          "kankan-teamreview"]
+          "kankan-teamreview", "kankan-partners"]
 
 
 def test_ensure_structure_creates_gitignore_properties_and_all_readmes(main):
