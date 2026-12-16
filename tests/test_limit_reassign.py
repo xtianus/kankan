@@ -953,7 +953,7 @@ def test_slow_acceptance_ends_the_window_and_continues_the_agent(project, fake, 
         def slow_recheck(*args, **kwargs):
             if not slow:
                 slow.append(procutil.stopped(agent.pid))
-                virtual_time[0] += limit_reassign.WRITE_WINDOW_SECONDS + 1
+                virtual_time[0] += project.settings.get("reassign_window_seconds") + 1
             return real_recheck(*args, **kwargs)
         monkeypatch.setattr(limit_reassign, "_recheck", slow_recheck)
         monkeypatch.setattr(launcher, "spawn_agent", lambda: None)
@@ -990,7 +990,7 @@ def test_slow_handover_continues_the_agent_before_reporting(project, fake, launc
         def slow_save(*args, **kwargs):
             calls.append(1)
             if len(calls) == 1:
-                virtual_time[0] += limit_reassign.WRITE_WINDOW_SECONDS + 1  # the next Git command is past the end
+                virtual_time[0] += project.settings.get("reassign_window_seconds") + 1  # the next Git command is past the end
             return real_save(*args, **kwargs)
         monkeypatch.setattr(worktrees, "save_wip", slow_save)
         real_obstacle = limit_reassign._obstacle
@@ -1015,3 +1015,57 @@ def test_slow_handover_continues_the_agent_before_reporting(project, fake, launc
     finally:
         agent.kill()
         agent.wait(5)
+
+
+def test_branch_moved_during_the_release_is_never_released(project, fake, launchers, monkeypatch):
+    """Team review of review 2, finding 2: the card branch moves after the release's checks and before its
+    transaction (here during the label read); the transaction verifies the branch and does not release."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    path = worktree(project, launcher)
+    branch = record_of(project, card["id"]).branch
+    (path / "notes.txt").write_text("draft\n")
+    stall(launcher)
+    tick(fake, card["id"])
+    real_labels = limit_reassign._labels_to_remove
+    moved = []
+
+    def moving_labels(*args, **kwargs):
+        if not moved:
+            head = git(project.paths.repo, "rev-parse", f"refs/heads/{branch}")
+            tree = git(project.paths.repo, "rev-parse", f"{head}^{{tree}}")
+            moved.append(git(project.paths.repo, "commit-tree", tree, "-p", head, "-m", "elsewhere"))
+            git(project.paths.repo, "update-ref", f"refs/heads/{branch}", moved[0], head)
+        return real_labels(*args, **kwargs)
+    monkeypatch.setattr(limit_reassign, "_labels_to_remove", moving_labels)
+    run_steps(launcher, 10)
+    assert moved
+    record = record_of(project, card["id"])
+    assert record.limit_reassign["state"] == "accepted" and record.holder == launcher.instance
+    assert git(project.paths.repo, "rev-parse", f"refs/heads/{branch}") == moved[0]
+
+
+def test_git_writes_are_refused_after_the_window_and_never_cut_off(project, virtual_time, monkeypatch):
+    """A Git write starts only within the window and then runs without its deadline; a bounded read takes no
+    optional lock (a killed ``git status`` leaves no ``index.lock``)."""
+    end = gitutil.clock.monotonic() + 30
+    seen = []
+    real_run = subprocess.run
+
+    def recording_run(*args, **kwargs):
+        seen.append((kwargs.get("timeout"), (kwargs.get("env") or {}).get("GIT_OPTIONAL_LOCKS")))
+        return real_run(*args, **kwargs)
+    monkeypatch.setattr(gitutil.subprocess, "run", recording_run)
+    with gitutil.deadline(end):
+        gitutil.run(project.paths.repo, ["status", "--porcelain"])
+        with gitutil.uninterrupted():
+            gitutil.run(project.paths.repo, ["status", "--porcelain"])
+        virtual_time[0] += 31
+        with pytest.raises(subprocess.TimeoutExpired):
+            with gitutil.uninterrupted():
+                gitutil.run(project.paths.repo, ["status", "--porcelain"])
+        with pytest.raises(subprocess.TimeoutExpired):
+            gitutil.run(project.paths.repo, ["status", "--porcelain"])
+    (bounded_timeout, bounded_locks), (write_timeout, write_locks) = seen
+    assert bounded_timeout is not None and bounded_timeout <= 30 and bounded_locks == "0"
+    assert write_timeout is None and write_locks is None

@@ -134,7 +134,14 @@ class Integration:
     old: Optional[str] = None
 
 
-Op = Union[Verify, Create, Update, Delete, Main, Integration]
+@dataclass
+class VerifyBranch:
+    """``refs/heads/<branch>`` must be at ``oid`` (a card branch the transaction depends on, limit-reassign T§4)."""
+    branch: str
+    oid: str
+
+
+Op = Union[Verify, Create, Update, Delete, Main, Integration, VerifyBranch]
 
 
 def _check_ref(ref: str) -> str:
@@ -257,13 +264,15 @@ class RefStore:
                 lines.append(f"delete {_check_ref(op.ref)} {op.old}")
             elif isinstance(op, Main):
                 lines.append(f"update refs/heads/{self.integration_branch} {op.new} {op.old}")
+            elif isinstance(op, VerifyBranch):
+                lines.append(f"verify refs/heads/{validate_branch(op.branch)} {op.oid}")
             elif isinstance(op, Integration):
                 head = f"refs/heads/{validate_branch(op.branch)}"  # the name comes from a label: never trusted
                 lines.append(f"create {head} {op.new}" if op.old is None else f"update {head} {op.new} {op.old}")
             else:
                 raise KankanError(Status.INTERNAL_ERROR, f"unknown op {op!r}")
         lines += ["prepare", "commit", ""]
-        with gitutil.deadline(None):  # never cut off half-way: a killed update-ref leaves its ref locked
+        with gitutil.uninterrupted():  # never cut off half-way: a killed update-ref leaves its ref locked
             proc = gitutil.run(self.repo, ["update-ref", "--stdin"], input="\n".join(lines), check=False)
         if proc.returncode == 0:
             return True

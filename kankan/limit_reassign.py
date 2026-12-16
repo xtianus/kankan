@@ -27,7 +27,7 @@ from kankan.boardreader import LIVE
 from kankan.cards import Record, reassigning
 from kankan.config import project_lock
 from kankan.errors import KankanError, Status
-from kankan.refstore import Op, Update, Verify, card_ref, instance_ref
+from kankan.refstore import Op, Update, Verify, VerifyBranch, card_ref, instance_ref
 from kankan.trello import Card, CheckItem
 
 if TYPE_CHECKING:
@@ -42,7 +42,6 @@ WITHDRAWING = "withdrawing"  # an offer whose withdrawal failed: retried by the 
 GATED = (ACCEPTED, RELEASED)
 PHASES = ("analysis", "impl", "review", "integration")
 FREEZE_SECONDS = 10.0  # the bounded stop barrier (limit-reassign T§2)
-WRITE_WINDOW_SECONDS = 60.0  # the bounded write window: from the stop barrier to acceptance, or to the release
 SUBJECT = "WIP: reassign {short}"
 
 
@@ -499,10 +498,15 @@ def accept(launcher: Launcher, cls: Classification, card: Card, record: Record, 
     _complete(launcher, {**accepted, "card": card.id}, frozen, end)
 
 
+def _window_end(launcher: Launcher) -> float:
+    """The end of a write window starting now (``reassign_window_seconds``, limit-reassign T§2)."""
+    return clock.monotonic() + float(launcher.setting("reassign_window_seconds"))
+
+
 @contextlib.contextmanager
 def _window(project: Project, end: float) -> Iterator[None]:
-    """The bounded write window (limit-reassign T§2): every Git command and board request in the block stops at the
-    monotonic time ``end`` (a ref transaction is never cut off)."""
+    """The bounded write window (limit-reassign T§2): every Git read and board request in the block stops at the
+    monotonic time ``end``; a Git write is only refused once it has passed, never cut off once started."""
     with gitutil.deadline(end), project.trello.deadline(end):
         yield
 
@@ -529,7 +533,7 @@ def _complete(launcher: Launcher, data: dict[str, Any], frozen: Optional[list[tu
     continue, then the obstacle is reported, and the next poll goes on from the journal. True when released."""
     card_id = data["card"]
     if end is None:
-        end = clock.monotonic() + WRITE_WINDOW_SECONDS
+        end = _window_end(launcher)
     if frozen is None:
         frozen = _freeze(launcher, card_id, data, end)
         if frozen is None:
@@ -543,7 +547,8 @@ def _complete(launcher: Launcher, data: dict[str, Any], frozen: Optional[list[tu
                 _mark_retirement(launcher, {**done, "card": card_id})
         if done is None:
             return False
-        released = release(launcher, card_id, done["op"], end)
+        stopped = frozen
+        released = release(launcher, card_id, done["op"], end, on_commit=lambda: procutil.thaw(stopped))
         if not released:
             launcher.log("limit_reassign_release_deferred", card=card_id, op=data["op"])
     except (KankanError, OSError, subprocess.SubprocessError) as err:
@@ -564,7 +569,7 @@ def _accept_locked(launcher: Launcher, card: Card, data: dict[str, Any], worktre
     the accepted payload, the processes stopped and the window's end."""
     project = launcher.project
     with project_lock(project.paths):
-        end = clock.monotonic() + WRITE_WINDOW_SECONDS
+        end = _window_end(launcher)
         frozen = _freeze(launcher, card.id, data, end)
         if frozen is None:
             return None, [], end
@@ -595,6 +600,10 @@ def _accept_locked(launcher: Launcher, card: Card, data: dict[str, Any], worktre
             new = record.evolve(limit_reassign=accepted)
             ops: list[Op] = [Verify(instance_ref(launcher.instance), launcher.held_lease.ref_oid),
                              Update(card_ref(card.id), project.refs.write_blob(new.to_dict()), value.oid)]
+            if clock.monotonic() >= end:  # the acceptance never commits past the window
+                procutil.thaw(frozen)
+                launcher.log("limit_reassign_cancelled", card=card.id, op=data["op"], reason="the write window ended")
+                return None, [], end
             if not project.refs.transaction(ops):
                 procutil.thaw(frozen)
                 return None, [], end
@@ -771,17 +780,19 @@ def _type_label(project: Project, name: str) -> bool:
     return True
 
 
-def release(launcher: Launcher, card_id: str, op: str, end: Optional[float] = None) -> bool:
+def release(launcher: Launcher, card_id: str, op: str, end: Optional[float] = None,
+            on_commit: Optional[Callable[[], None]] = None) -> bool:
     """Release the handed-over card in one ref transaction: the record loses its holder (and in Implementation its
     implementer type), its operation becomes ``released`` with the labels to remove, and the instance ref gets a new
     session (fencing the old conversation's commands; the launcher keeps its lease with the new session). Then the
     launcher drops the task and stays ``limited`` without a card; the board cleanup is the dispatcher's alone (one
     writer, so it never runs twice at once). Everything before the transaction stays within the write window ending
-    at ``end``."""
+    at ``end``, and the transaction also verifies the card branch at the handover's final commit; ``on_commit`` runs
+    as soon as it is committed (the old processes continue before the cleanup that follows)."""
     project = launcher.project
     lease = launcher.held_lease
     if end is None:
-        end = clock.monotonic() + WRITE_WINDOW_SECONDS
+        end = _window_end(launcher)
     with _window(project, end):
         card = project.board.card(card_id, LIVE)
     session = new_id() + new_id()
@@ -821,9 +832,13 @@ def release(launcher: Launcher, card_id: str, op: str, end: Optional[float] = No
         instance_oid = project.refs.write_blob(meta)
         ops: list[Op] = [Update(card_ref(card_id), project.refs.write_blob(new.to_dict()), value.oid),
                          Update(instance_ref(launcher.instance), instance_oid, ref.oid)]
-        if not project.refs.transaction(ops):
+        if branch:
+            ops.append(VerifyBranch(branch, data["head"]))  # a branch moved since the check is never released
+        if clock.monotonic() >= end or not project.refs.transaction(ops):
             return False
         lease.session, lease.ref_oid = session, instance_oid
+    if on_commit is not None:
+        on_commit()
     if question and record.conversation:
         from kankan import qa
         qa.discard_conversation(project.paths, record.conversation)

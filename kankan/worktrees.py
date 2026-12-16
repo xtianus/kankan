@@ -82,7 +82,8 @@ def dirty_files(worktree: PathLike) -> List[str]:
 
 
 def detach(worktree: PathLike) -> None:
-    gitutil.run(worktree, ["checkout", "-q", "--detach"])
+    with gitutil.uninterrupted():
+        gitutil.run(worktree, ["checkout", "-q", "--detach"])
 
 
 def worktree_list(repo: PathLike) -> list[dict[str, Any]]:
@@ -171,9 +172,10 @@ def reset_detached(worktree: PathLike, commit: str) -> Tuple[str, int]:
     """Discard everything in a worktree that holds no user work (the question checkout of workflow T§11.2): reset
     tracked files, remove untracked and ignored files, and detach ``HEAD`` at ``commit``. Returns the commit and the
     length of the ``HEAD`` reflog afterwards."""
-    gitutil.run(worktree, ["reset", "-q", "--hard"])
-    gitutil.run(worktree, ["clean", "-q", "-ffdx"])  # -ff: also nested repositories
-    gitutil.run(worktree, ["checkout", "-q", "--detach", commit])
+    with gitutil.uninterrupted():
+        gitutil.run(worktree, ["reset", "-q", "--hard"])
+        gitutil.run(worktree, ["clean", "-q", "-ffdx"])  # -ff: also nested repositories
+        gitutil.run(worktree, ["checkout", "-q", "--detach", commit])
     return gitutil.out(worktree, ["rev-parse", "HEAD"]), reflog_length(worktree)
 
 
@@ -279,9 +281,15 @@ def _parents(worktree: PathLike, commit: str) -> List[str]:
     return gitutil.out(worktree, ["rev-list", "--parents", "-n1", commit], timeout=HANDOFF_TIMEOUT).split()[1:]
 
 
+def _write(worktree: PathLike, args: List[str]) -> str:
+    """A Git command of the handover that writes the index, the worktree or a ref: started only within the write
+    window, and never cut off by it once started (limit-reassign T§2)."""
+    with gitutil.uninterrupted():
+        return gitutil.out(worktree, args, timeout=HANDOFF_TIMEOUT)
+
+
 def _cas_branch(worktree: PathLike, branch: str, new: str, old: str) -> None:
-    gitutil.run(worktree, ["update-ref", "-m", "kankan: reassign", f"refs/heads/{branch}", new, old],
-                timeout=HANDOFF_TIMEOUT)
+    _write(worktree, ["update-ref", "-m", "kankan: reassign", f"refs/heads/{branch}", new, old])
 
 
 def applied_wip(worktree: PathLike, branch: str, tip: str, op_id: str) -> Optional[str]:
@@ -310,16 +318,17 @@ def save_wip(worktree: Path, branch: str, tip: str, subject: str, op_id: str) ->
         expect_checkout(worktree, branch, again)
         kept = {gitutil.out(worktree, ["rev-parse", f"{commit}^{{tree}}"], timeout=HANDOFF_TIMEOUT)
                 for commit in [tip, *_parents(worktree, again)[1:], again]}
-        index = gitutil.run(worktree, ["write-tree"], check=False, timeout=HANDOFF_TIMEOUT)  # fails when unmerged
+        with gitutil.uninterrupted():  # write-tree may rewrite the index (its cache tree)
+            index = gitutil.run(worktree, ["write-tree"], check=False, timeout=HANDOFF_TIMEOUT)  # fails if unmerged
         if index.returncode != 0 or index.stdout.strip() not in kept:
             raise KankanError(Status.NEEDS_RECONCILIATION,
                               f"the index of {worktree} changed since the WIP commit {again[:12]}: "
                               "left for reconciliation")
-        gitutil.run(worktree, ["reset", "-q"], timeout=HANDOFF_TIMEOUT)  # the index follows; files stay on disk
+        _write(worktree, ["reset", "-q"])  # the index follows; files stay on disk
         return again
     expect_checkout(worktree, branch, tip)
     combined = _combined_tree(worktree)
-    staged = gitutil.out(worktree, ["write-tree"], timeout=HANDOFF_TIMEOUT)
+    staged = _write(worktree, ["write-tree"])
     original = gitutil.out(worktree, ["rev-parse", f"{tip}^{{tree}}"], timeout=HANDOFF_TIMEOUT)
     if combined == original and staged == original:
         return None
@@ -328,7 +337,7 @@ def save_wip(worktree: Path, branch: str, tip: str, subject: str, op_id: str) ->
         parents.append(_commit(worktree, staged, [tip], f"index on {subject}\n\n{REASSIGN_TRAILER}: {op_id}-index\n"))
     wip = _commit(worktree, combined, parents, f"{subject}\n\n{REASSIGN_TRAILER}: {op_id}\n")
     _cas_branch(worktree, branch, wip, tip)
-    gitutil.run(worktree, ["reset", "-q"], timeout=HANDOFF_TIMEOUT)
+    _write(worktree, ["reset", "-q"])
     return wip
 
 
@@ -348,7 +357,7 @@ def restore_before_wip(worktree: Path, branch: str, tip: str, wip: str, subject:
         restored = None
     # the files on disk are the WIP's (or already the restoration's): anything else is newer work, never reset away
     combined = _combined_tree(worktree)
-    staged = gitutil.out(worktree, ["write-tree"], timeout=HANDOFF_TIMEOUT)  # the real index on its own
+    staged = _write(worktree, ["write-tree"])  # the real index on its own
     wip_tree = gitutil.out(worktree, ["rev-parse", f"{wip}^{{tree}}"], timeout=HANDOFF_TIMEOUT)
     if combined not in (wip_tree, tree) or staged not in (wip_tree, tree):
         raise KankanError(Status.NEEDS_RECONCILIATION,
@@ -357,7 +366,7 @@ def restore_before_wip(worktree: Path, branch: str, tip: str, wip: str, subject:
         restored = _commit(worktree, tree, [wip],
                            f"{subject}\n\n{REASSIGN_TRAILER}: {op_id}\n{RESTORE_TRAILER}: {wip}\n")
         _cas_branch(worktree, branch, restored, wip)
-    gitutil.run(worktree, ["reset", "-q", "--hard"], timeout=HANDOFF_TIMEOUT)
+    _write(worktree, ["reset", "-q", "--hard"])
     return restored
 
 
@@ -369,8 +378,8 @@ def discard_merge(worktree: Path, branch: str, tip: str) -> None:
     _on_branch(worktree, branch)
     if gitutil.rev(worktree, "HEAD") != tip:
         raise KankanError(Status.NEEDS_RECONCILIATION, f"{worktree} moved away from {tip[:12]}: not discarded")
-    gitutil.run(worktree, ["reset", "-q", "--hard", tip], timeout=HANDOFF_TIMEOUT)
-    gitutil.run(worktree, ["clean", "-q", "-fd"], timeout=HANDOFF_TIMEOUT)
+    _write(worktree, ["reset", "-q", "--hard", tip])
+    _write(worktree, ["clean", "-q", "-fd"])
     if merge_in_progress(worktree):
         raise KankanError(Status.NEEDS_RECONCILIATION, f"the merge in {worktree} could not be discarded")
 
@@ -380,5 +389,5 @@ def clean_detached(worktree: Path) -> None:
     non-ignored files removed (ignored files and nested repositories stay)."""
     if not detached(worktree):
         raise KankanError(Status.NEEDS_RECONCILIATION, f"{worktree} is not detached")
-    gitutil.run(worktree, ["reset", "-q", "--hard"], timeout=HANDOFF_TIMEOUT)
-    gitutil.run(worktree, ["clean", "-q", "-fd"], timeout=HANDOFF_TIMEOUT)
+    _write(worktree, ["reset", "-q", "--hard"])
+    _write(worktree, ["clean", "-q", "-fd"])
