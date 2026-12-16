@@ -262,6 +262,7 @@ Then run `.venv/bin/mypy` (exit 0) and the full test suite in parallel.
 - `tests/test_checklists.py`
 - `tests/test_doctor.py`
 - `tests/test_effective_skills.py`
+- `tests/test_instances.py`
 - `tests/test_launcher_resume.py`
 - `tests/test_normalize.py`
 - `tests/test_packaging.py`
