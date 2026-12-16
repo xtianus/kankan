@@ -69,3 +69,15 @@ def test_reconcile_fix_reports_the_partner_cleanup(project):
     assert ended(process)
     assert any(issue.kind == "partner_attempts_removed" and issue.subject == "impl-claude-9" and issue.fixed
                for issue in issues), issues
+
+
+def test_end_task_clears_the_task_before_ending_its_attempts(project, launcher, monkeypatch):
+    """A `partner start` waiting for the partner lock while the task ends finds no task: the state is cleared first."""
+    from kankan import instancestate
+    seen = []
+    monkeypatch.setattr(partners, "end_attempts", lambda paths, instance, *a, **k: seen.append(
+        instancestate.load_state(paths, instance).task) or {})
+    launcher.task = {"id": "t-0", "card": "c0", "phase": "impl"}
+    instancestate.update_state(project.paths, "impl-claude-1", lambda s: setattr(s, "task", dict(launcher.task)))
+    launcher.end_task(clear_prefix=False)
+    assert seen == [None]

@@ -742,7 +742,8 @@ def _fix(project: Project, snap: Snapshot, raw: Dict[str, Any], liveness: Mappin
     for name in dispatcher.repair_teamreview_worktrees(project, wait=True):
         fixed.append(Issue("teamreview_worktree_removed", name, messages.RECONCILE_TEAMREVIEW, True))
     from kankan import partners
-    for name in partners.remove_orphans(project.paths, list(liveness)):
+    existing = [ref[len(INSTANCE_PREFIX):] for ref in project.refs.list_raw(INSTANCE_PREFIX)]  # read now, not before
+    for name in partners.remove_orphans(project.paths, existing):
         fixed.append(Issue("partner_attempts_removed", name, messages.RECONCILE_PARTNERS, True))
     project.log("reconcile_fix", fixed=len(fixed))
     return fixed

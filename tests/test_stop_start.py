@@ -286,3 +286,14 @@ def test_stop_immediate_ends_the_partners_of_every_instance(project, fake_trello
     stopall.stop_all(project, confirm=yes, say=lambda text: None, tmux=tmux_server)
     assert ended(held) and ended(free)
     assert partners.read_attempt(held_folder)["status"] == partners.read_attempt(free_folder)["status"] == "stopped"
+
+
+def test_stop_immediate_with_only_a_partner_left_ends_it(project, holders, tmux_server):
+    """A partner that outlived its launcher is reason enough to stop: `nothing_to_stop` counts active attempts."""
+    from kankan import partners
+    from tests.partner_helpers import ended, fake_attempt
+    instances.create(project, "impl-claude-2", OPUS)
+    orphan, folder = fake_attempt(project.paths, "impl-claude-2", "t-9")
+    report = stopall.stop_all(project, confirm=yes, say=lambda text: None, tmux=tmux_server)
+    assert not report.get("nothing_to_stop") and ended(orphan)
+    assert partners.read_attempt(folder)["status"] == "stopped"

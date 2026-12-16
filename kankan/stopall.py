@@ -40,10 +40,11 @@ class Inventory:
     dispatcher: bool  # a dispatcher holds dispatcher.lock
     unit: bool  # the autostart unit is installed
     alive: List[str] = field(default_factory=list)
+    partners: bool = False  # strong-weak T§6.4: a partner attempt is still active (its launcher may be gone)
 
     def nothing_to_stop(self) -> bool:
         return not self.alive and not self.sessions and not self.unit and not self.dispatcher \
-            and "unavailable" not in self.liveness.values()
+            and "unavailable" not in self.liveness.values() and not self.partners
 
 
 def _sessions(tmux: Tmux, repo: Path) -> List[str]:
@@ -60,7 +61,8 @@ def inventory(project: Project, tmux: Tmux) -> Inventory:
     return Inventory(liveness=liveness, sessions=[name for name in _sessions(tmux, project.paths.repo)
                                                   if resolve not in name],
                      dispatcher=login.dispatcher_alive(project.paths), unit=agents_up.unit_path(project.paths).exists(),
-                     alive=[name for name, state in liveness.items() if state == "alive"])
+                     alive=[name for name, state in liveness.items() if state == "alive"],
+                     partners=partners.any_active(project.paths))
 
 
 def _other_code_error(others: List[Dict[str, Any]], key: str) -> KankanError:

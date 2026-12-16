@@ -100,7 +100,7 @@ def test_workflow_skill_keeps_the_turn_while_processes_run():
     assert "Run commands in the foreground" in section and "repeated bounded waits" in section
     assert 'echo "exit $?"' in section and "tail --pid=<pid>" in section
     assert "Between two waits, run `kankan task --json`" in section
-    assert "other than `task`, `note`, `teamreview` and `card add`" in section
+    assert "other than `task`, `note`, `teamreview`, `partner` and `card add`" in section
     suspension = text.split("## Suspension\n", 1)[1].split("\n## ", 1)[0]
     assert "Stop the processes you started instead of waiting for them" in suspension
     assert "say so with `kankan note` before `kankan yield`" in suspension

@@ -105,15 +105,17 @@ The runner handles `SIGTERM` by ending the partner as at the deadline and record
 
 It is called:
 - by `partner stop`;
-- by the launcher's `end_task` ([agents T§5](workflowagents_spec_technical.md#5-the-launcher)) for the ending task, after which the task's directory is deleted, as the team review snapshot is removed;
+- by the launcher's `end_task` ([agents T§5](workflowagents_spec_technical.md#5-the-launcher)) for the ending task, once the task is cleared from the instance state (a `start` waiting for the partner lock then finds no task), after which the task's directory is deleted, as the team review snapshot is removed;
 - by the launcher at start, for every task of the instance, whose directories are then deleted;
 - on every path that ends an instance's agent: the launcher ending its agent at shutdown and at a login restart (`terminate_agent_tree`, called **after** `end_attempts`, so the tree kill does not reach the adopted runner first and the runner drains its session and records `stopped`), the immediate `kankan stop` ([agents T§7.3](workflowagents_spec_technical.md#73-kankan-stop), for every instance, a free one included), `kankan instance recover --kill` and the dispatcher's reaping of a dead launcher, each **before** the instance's worktree can be resumed by a new agent. The records are kept (only the processes end); a resumed task has a new task id (its restart counter), so the restarted launcher deletes them with the earlier task's directory, and the partners' changes remain in the worktree as work in progress;
-- by `reconcile --fix` and `destroy`, for the attempt directories of instances that no longer exist, which are then deleted;
+- by `reconcile --fix` and `destroy`, for the attempt directories of instances that no longer exist (read when the step runs), which are then deleted under the instance's partner lock, whose file stays;
 - by `limit_reassign.retire`, beside `remove_teamreview`, before the old agent tree is ended; the retired task's attempt directory is then deleted.
 
 **Reassignment of a stalled lead** ([limit-reassign T](limit-reassign_spec_technical.md)). While an attempt is active, the stop barrier refuses (the runner is a busy kankan command in the launcher's tree, [§1](#1-overview-evidence-and-unknowns)) and acceptance is deferred with the existing obstacle comment until the attempts have ended, at the latest at their deadline, as F§7 lets the partners of a stalled lead go on. Once accepted, the partners' changes are part of the saved WIP. `partner` is an agent command and is blocked by the accepted-operation gate like the others. The release clears the old task state, and with it `partners_enabled`, which lives in the task; `partner_command_at` is reset wherever `turn_ended_at` is ([§7](#7-waits-and-the-leads-cache)).
 
-A descendant that creates its own session leaves the attempt's session and is not ended; this is accepted as a limitation and documented in the developer manual.
+An immediate stop counts an active attempt as something to stop, so a partner that outlived its launcher is ended. A handshake published after `start` gave up loses: the session is ended and the attempt fails with `launch_failed`.
+
+A descendant that creates its own session leaves the attempt's session and is not ended; this is accepted as a limitation and documented in the developer manual. Also accepted as improbable: a releasing command and a `start` of the same lead racing each other (the lead runs its commands one at a time), a `start` racing the launcher's shutdown, a session id reused within the same boot by a later session, processes surviving `SIGKILL` (uninterruptible sleep), and a partner left by a runner killed outright, whose deadline then waits for the next ending path (the stop barrier still freezes it, as an adopted orphan, while the WIP is saved).
 
 ## 7. Waits and the lead's cache
 

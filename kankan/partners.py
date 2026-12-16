@@ -168,6 +168,11 @@ def _settled(directory: Path, record: dict[str, Any]) -> dict[str, Any]:
     return change_attempt(directory, lambda r: r.get("status") in ACTIVE and _finish(r, "lost")) or record
 
 
+def any_active(paths: Paths) -> bool:
+    """Whether any attempt of the project is still active (an immediate stop has partners left to end)."""
+    return any(_settled(directory, record).get("status") in ACTIVE for _, directory, record in every_attempt(paths))
+
+
 def active(paths: Paths, instance: str, task_id: str) -> list[int]:
     """The ids of the task's attempts still active, each checked against its session."""
     return [int(record["id"]) for directory, record in attempts(paths, instance, task_id)
@@ -459,7 +464,8 @@ def _launch(directory: Path, record: dict[str, Any], env: Mapping[str, str], wor
         time.sleep(0.05)
     procutil.terminate_session(process.pid, set(), grace=KILL_GRACE)
     process.poll()
-    return change_attempt(directory, lambda r: r.get("status") == "starting"
+    # a handshake published after the last read lost the race: the session is ended, so the attempt failed
+    return change_attempt(directory, lambda r: r.get("status") in ACTIVE
                           and _finish(r, "failed", failure="launch_failed")) or record
 
 
@@ -510,7 +516,8 @@ def wait(ctx: AgentContext, ids: Sequence[int] = (), *, sleep: Callable[[float],
         while True:
             instances.verify_owner(ctx.project, ctx.instance, ctx.session)
             current = {int(r["id"]): _settled(d, r) for d, r in attempts(paths, ctx.instance, task_id)}
-            ended = sorted(n for n in watched if current[n].get("status") in FINAL)
+            # an attempt whose record went (its task ended meanwhile) has ended too
+            ended = sorted(n for n in watched if current.get(n, {"status": "lost"}).get("status") in FINAL)
             if ended or not watched:
                 break
             if time.monotonic() >= next_hold:
@@ -610,9 +617,8 @@ def remove_orphans(paths: Paths, existing: Sequence[str]) -> list[str]:
     for folder in sorted(base.iterdir()) if base.is_dir() else []:
         if folder.is_dir() and folder.name not in existing:
             end_attempts(paths, folder.name)
-            shutil.rmtree(folder, ignore_errors=True)
-            with contextlib.suppress(OSError):
-                (base / f"{folder.name}.lock").unlink()
+            with partner_lock(paths, folder.name):  # the lock file stays: a waiter on it must keep the same lock
+                shutil.rmtree(folder, ignore_errors=True)
             cleaned.append(folder.name)
     return cleaned
 

@@ -1831,8 +1831,6 @@ class Launcher:
         if clear_prefix:
             self.clear_prefix(task["card"])
         self.remove_teamreview()
-        partners.end_attempts(self.project.paths, self.instance, str(task["id"]))  # strong-weak T§6.4
-        partners.remove_task(self.project.paths, self.instance, str(task["id"]))
         self.writes.clear()
         self.reset_delivery()
         self.harness_episode = None
@@ -1846,6 +1844,10 @@ class Launcher:
             s.signal = None
             s.harness_prompt = None
         self.update(clear)
+        # strong-weak T§6.4: after the task is cleared from the state, so a `partner start` waiting for the partner
+        # lock finds no task, and every attempt it could have started is ended here
+        partners.end_attempts(self.project.paths, self.instance, str(task["id"]))
+        partners.remove_task(self.project.paths, self.instance, str(task["id"]))
         self.log("task_ended", card=task["card"], task=task["id"])
         self.set_state(state)
 
