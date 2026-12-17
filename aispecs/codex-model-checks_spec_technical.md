@@ -1,4 +1,4 @@
-# Codex model checks — technical specification (not implemented)
+# Codex model checks — technical specification
 
 Implements the [functional specification](codex-model-checks_spec_functional.md). It amends [agents T§3.6](workflowagents_spec_technical.md#36-model-checks) and [operations T§4](workflowops_spec_technical.md#4-kankan-doctor). It reuses the [Claude model-check amendment](claude-model-checks_spec_technical.md) without changing it.
 

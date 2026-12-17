@@ -108,6 +108,14 @@ def main() -> int:
                 handle.write('auth\n')
         print(json.dumps({"loggedIn": logged_in, "authMethod": "claude.ai"}))
         return 0 if logged_in else 1
+    if 'login' in sys.argv and 'status' in sys.argv:
+        # `codex login status`: the output and the exit code follow ``logged_in`` (default true); ``auth_calls`` counts
+        logged_in = bool(scenario.get('logged_in', True))
+        if scenario.get('auth_calls'):
+            with open(scenario['auth_calls'], 'a') as handle:
+                handle.write('auth\n')
+        print('Logged in using ChatGPT' if logged_in else 'Not logged in')
+        return 0 if logged_in else 1
     if '-p' in sys.argv or 'exec' in sys.argv:
         time.sleep(float(scenario.get('probe_sleep', 0)))
         if scenario.get('probe_calls'):

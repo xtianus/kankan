@@ -127,7 +127,7 @@ Without a terminal, every needed phrase must be given on the command line, each 
 
 ## 8. Errors and recovery
 
-See the [Claude model-check amendment](claude-model-checks_spec_functional.md) for how model checks handle usage limits, confirmed logouts and explicit rejections.
+See the [Claude model-check amendment](claude-model-checks_spec_functional.md) and the [Codex model-check amendment](codex-model-checks_spec_functional.md) for how model checks handle usage limits, confirmed logouts and explicit rejections.
 
 | Situation | Behaviour |
 |---|---|

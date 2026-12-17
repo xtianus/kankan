@@ -1,4 +1,4 @@
-# Codex model checks — functional specification (not implemented)
+# Codex model checks — functional specification
 
 This change extends the [Claude model-check amendment](claude-model-checks_spec_functional.md) to Codex. It amends [agents F§4.5](workflowagents_spec_functional.md#45-model-checks) and [operations F§4](workflowops_spec_functional.md#4-kankan-doctor).
 
