@@ -22,6 +22,8 @@ Implement the revision of [fast-poll F§3, F§5, F§6 and F§9](../aispecs/fast-
 
 - kankan/fastpoll.py
 - kankan/VERSION
+- kankan/messages.py
+- kankan.tune/config.properties
 - tests/test_fastpoll.py
 - tests/test_fastpoll_step.py
 - tests/test_status.py
