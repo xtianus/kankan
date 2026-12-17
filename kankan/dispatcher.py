@@ -1213,6 +1213,7 @@ def remove_instance(project: Project, actor: cards.DispatcherActor, name: str, t
             if original is None:
                 return False
         worktree = project.paths.worktree_root / name
+        limit_reassign.drop_retirement(project, name)  # limit-reassign T§4: no launcher is left to retire it
         if dirtyworktree.check(project, name, removing=True):  # agents T§4.5: keep uncommitted changes
             project.log("instance_removal_refused", instance=name, reason="dirty_worktree")
             return False

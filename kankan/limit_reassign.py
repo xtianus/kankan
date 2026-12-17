@@ -982,6 +982,28 @@ def instance_pending(project: Project, instance: str) -> bool:
                for record in activation.assigned_to(project, instance, ("active", "assigned")))
 
 
+def drop_retirement(project: Project, instance: str) -> bool:
+    """The dispatcher's removal of an instance with no launcher left (limit-reassign T§4, agents T§6.6): nothing
+    restarts a cardless instance, so its retirement marker would keep it forever. The marker is cleared under the
+    state lock unless an accepted operation names the instance; the old checkout is neither detached nor cleaned, and
+    is then judged as any worktree. True when a marker was dropped."""
+    from kankan import activation
+    if any((payload(record) or {}).get("state") == ACCEPTED and (payload(record) or {}).get("instance") == instance
+           for record in activation.assigned_to(project, instance, ("active", "assigned"))):
+        return False
+
+    def drop(state: instancestate.InstanceState) -> Optional[dict[str, Any]]:
+        current = state.limit_episode
+        if not isinstance(current, dict) or current.get("retire") is None:
+            return None
+        state.limit_episode = None
+        return current
+    dropped = instancestate.update_state(project.paths, instance, drop)
+    if dropped is not None:
+        project.log("limit_reassign_retirement_dropped", instance=instance, marker=dropped.get("retire"))
+    return dropped is not None
+
+
 def recover(launcher: Launcher) -> None:
     """At the launcher's start, before the held task resumes: an accepted operation of a card this instance holds is
     completed (its old processes were ended by the occupation), and an old checkout marked for retirement is

@@ -7,14 +7,13 @@ builds in ``construction`` so that the judgement does not evaluate a half-built 
 from __future__ import annotations
 
 import dataclasses
-import functools
 from typing import TYPE_CHECKING, Any, Callable, Collection, ContextManager, Mapping, Optional
 
 from kankan.boardreader import LIVE
 from kankan.config import file_lock, project_lock
 from kankan.errors import KankanError, Status
 from kankan.trello import Card, CheckItem, Checklist
-from kankan import boardconfig, boardsettings, messages
+from kankan import boardconfig, boardsettings, messages, settingtree
 from kankan.boardconfig import KEYS, OPTIONAL_KEYS, PARTNERS, PHASES, TEAMREVIEW, TITLES, CardSpec
 from kankan.adapters import adapter_types
 from kankan.model_catalog import AgentType
@@ -29,10 +28,14 @@ def _quiet(_text: str) -> None:
     pass
 
 
-def construction_lock(project: Project) -> ContextManager[None]:
+def construction_lock(project: Project, *, blocking: bool = True) -> ContextManager[None]:
     """``settings-construction.lock``, reentrant within one process: ``kankan up`` holds it from the save of its
-    configuration to the end of the construction, so that an overlapping ``up`` cannot save between the two."""
-    return file_lock(project.paths.kankan_dir / "settings-construction.lock", what="settings construction lock")
+    configuration to the end of the construction, so that an overlapping ``up`` cannot save between the two. Without
+    ``blocking`` (the tree step, setting-tree T§4) a busy lock raises ``FileLockTimeout`` at once."""
+    path = project.paths.kankan_dir / "settings-construction.lock"
+    if blocking:
+        return file_lock(path, what="settings construction lock")
+    return file_lock(path, timeout=0, what="settings construction lock")
 
 
 def ensure(project: Project, *, say: Callable[[str], None] = _quiet) -> list[str]:
@@ -105,6 +108,7 @@ def _construct(project: Project, named: Collection[str], optional: Mapping[str, 
                    supplied=supplied)
         read = project.board.settings_cards(list_id, LIVE)
         boardsettings.apply_read(project, read)
+        boardsettings.tree_step(project, read)  # converts the flat checklists (setting-tree T§6)
         boardsettings.ensure_list_members(project, read)
         boardsettings.drain_actions(project)
     return reports
@@ -131,6 +135,11 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
                           if c.name == spec.title and not c.closed), None))
     else:
         card = existing
+        from kankan import cardsections
+        # setting-tree T§5: older boards get the tree's help text
+        if cardsections.normalize_help(existing.desc) != cardsections.normalize_help(_help(key)):
+            project.trello.set_card_desc(card.id, _help(key))
+    wrote = False
     with project_lock(project.paths):
         state = boardsettings.load(project)
         state.construction[key] = {"card_id": card.id, "creating": creating}
@@ -145,8 +154,10 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
             progress(messages.SETTINGS_PROGRESS_CHECKLIST.format(harness=harness, title=spec.title))
         checklist = checklists[0] if checklists else project.trello.create_checklist(card.id, harness)
         target = wanted.get(harness)
-        for text in _sync_checklist(project, card.id, checklist, offered, current.get(harness), spec.seeds.get(harness),
-                                    target, creating=new):
+        texts, synced = _sync_checklist(project, card.id, checklist, offered, current.get(harness),
+                                        spec.seeds.get(harness), target, creating=new)
+        wrote = wrote or synced
+        for text in texts:
             report(text)
         if not new and (supplied or target != current.get(harness)):
             def announce(target: Optional[str] = target, harness: str = harness) -> None:
@@ -154,7 +165,9 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
                     progress(messages.SETTINGS_PROGRESS_UNTICKING.format(harness=harness, title=spec.title))
                 else:
                     progress(messages.SETTINGS_PROGRESS_TICKING.format(item=target, title=spec.title))
-            if _tick(project, card.id, checklist, offered, target, announce) or target != current.get(harness):
+            written = _tick(project, card.id, checklist, offered, target, announce)
+            wrote = wrote or written
+            if written or target != current.get(harness):
                 ticked[harness] = target
     with project_lock(project.paths):
         state = boardsettings.load(project)
@@ -176,6 +189,8 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
                     ident, "comment", card.id, record.get("revision", 0), applied)))
         state.construction.pop(key, None)
         boardsettings._save(project, state)
+    if wrote:
+        boardsettings.record_tree(project, card.id, existing.last_activity if existing else _now_activity(project, card.id))
     shown = boardconfig.display({h: wanted.get(h) for h in spec.harnesses})
     if existing is None:
         report(messages.SETTINGS_CREATED.format(title=spec.title, values=shown))
@@ -188,80 +203,76 @@ def _help(key: str) -> str:
         key, messages.SETTINGS_HELP)
 
 
-def _items(checklist: Checklist) -> dict[str, list[CheckItem]]:
-    by_name: dict[str, list[CheckItem]] = {}
-    for item in checklist.items:
-        by_name.setdefault(boardconfig.item_name(item.name), []).append(item)
-    return by_name
+def _now_activity(project: Project, card_id: str) -> str:
+    """The activity of a card kankan just created: nobody else has touched it."""
+    card = project.board.card(card_id, LIVE)
+    return card.last_activity if card else ""
+
+
+def _fresh(project: Project, card_id: str, checklist: Checklist) -> Checklist:
+    card = project.board.card(card_id, LIVE)
+    return next((c for c in card.checklists if c.id == checklist.id), checklist) if card else checklist
 
 
 def _tick(project: Project, card_id: str, checklist: Checklist, offered: tuple[str, ...], target: Optional[str],
           announce: Callable[[], None] = lambda: None) -> bool:
-    """Tick ``target`` (created when missing) and untick every other item of the checklist; ``None`` unticks all.
-    The checklist is read again first, so items added by ``_sync_checklist`` are seen. ``announce`` runs once before
-    the first write; returns whether anything was written."""
-    card = project.board.card(card_id, LIVE)
-    fresh = next((c for c in card.checklists if c.id == checklist.id), checklist) if card else checklist
-    by_name = _items(fresh)
-    writes: list[Callable[[], object]] = []
-    if target is not None:
-        matches = by_name.get(target)
-        if matches:
-            if matches[0].state != "complete":
-                writes.append(lambda: project.trello.set_check_item(card_id, matches[0].id, True))
-        else:
-            position = (offered.index(target) + 1) * POS_STEP if target in offered else None
-            writes.append(lambda: project.trello.create_check_item(checklist.id, target, True, position,
-                                                                   card_id=card_id))
-    for name, items in by_name.items():
-        for index, item in enumerate(items):
-            if item.state == "complete" and (name != target or index > 0):
-                writes.append(functools.partial(project.trello.set_check_item, card_id, item.id, False))
-    if writes:
+    """Setting-tree T§7 "Seeds": write the complete path of ``target`` ticked, or the empty tree for ``None``; the
+    other items are deleted. The checklist is read again first, so items added by ``_sync_checklist`` are seen.
+    ``announce`` runs once before the first write; returns whether anything was written."""
+    fresh = _fresh(project, card_id, checklist)
+    tree = settingtree.Tree.of(offered)
+    if target is not None and target not in tree.offered:
+        target = None
+    ops = settingtree.edits(fresh.items, boardsettings.tree_layout(tree, target), tick_path=True)
+    if ops:
         announce()
-    for write in writes:
-        write()
-    return bool(writes)
+        boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
+    return bool(ops)
 
 
 def _sync_checklist(project: Project, card_id: str, checklist: Checklist, offered: tuple[str, ...],
-                    current: Optional[str], seed: Optional[str], wanted: Optional[str], *, creating: bool) -> list[str]:
-    """Agents F§4.6: add new items unticked (``wanted`` ticked on a new checklist), delete the items no longer
-    offered and restore the order. A deleted ticked item with no other tick is replaced first by the value in force
-    when still offered, otherwise the seed, and commented without mentions; the tick comes before the delete, so an
-    interrupted run resumes."""
-    positions = {name: index * POS_STEP for index, name in enumerate(offered, 1)}
-    by_name = _items(checklist)
-    obsolete = [item for name, items in by_name.items() if name not in positions for item in items]
-    withdrawn = [item for item in obsolete if item.state == "complete"]
-    kept = any(item.state == "complete" for name, items in by_name.items() if name in positions for item in items)
-    reports: list[str] = []
-    if withdrawn and not kept:
-        use_seed = current not in positions
-        target = seed if use_seed else current
-        if target is not None and target in positions:
-            matches = by_name.get(target)
-            if matches:
-                project.trello.set_check_item(card_id, matches[0].id, True)
-            else:
-                by_name[target] = [project.trello.create_check_item(checklist.id, target, True, positions[target],
-                                                                    card_id=card_id)]
-            template = messages.SETTINGS_RETICKED_SEED if use_seed else messages.SETTINGS_RETICKED
-            for item in withdrawn:
-                text = template.format(harness=checklist.name, withdrawn=item.name.strip(), target=target)
-                project.trello.comment_once(card_id, text, f"retick-{card_id}-{checklist.id}-{item.id}")
-                reports.append(text)
-    for item in obsolete:
-        project.trello.delete_check_item(checklist.id, item.id, card_id=card_id)
-    for name, pos in positions.items():
-        matches = by_name.get(name)
-        if not matches:
-            project.trello.create_check_item(checklist.id, name, creating and wanted == name, pos, card_id=card_id)
-        else:
-            for item in matches:
-                if item.pos != pos:
-                    project.trello.move_check_item(card_id, item.id, pos)
-    return reports
+                    current: Optional[str], seed: Optional[str], wanted: Optional[str], *,
+                    creating: bool) -> tuple[list[str], bool]:
+    """Agents F§4.6 with setting-tree T§7: a new checklist gets the complete path of ``wanted`` (the empty tree for
+    ``None``); a complete path whose type is no longer offered is replaced by the path of the value in force when
+    still offered, otherwise the seed's, and commented without mentions (the new path's items are ticked before the
+    old ones are deleted, so an interrupted run resumes); an incomplete or empty one is brought to its layout, which
+    drops withdrawn options and shows new ones. A flat checklist is left to the tree step (T§6) and an invalid one
+    alone. Returns the reports and whether anything was written."""
+    tree = settingtree.Tree.of(offered)
+    items = [(i.name, i.state == "complete", i.pos) for i in checklist.items]
+    if creating:
+        target = wanted if wanted in tree.offered else None
+        ops = settingtree.edits(checklist.items, boardsettings.tree_layout(tree, target), tick_path=True)
+        boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
+        return [], bool(ops)
+    read = settingtree.read(tree, items, checklist.name)
+    if read.kind in ("complete", "incomplete", "empty"):
+        ops = settingtree.edits(checklist.items, read.layout)
+        boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
+        return [], bool(ops)
+    if read.kind != "invalid":
+        return [], False
+    withdrawn = next((t for t in (current, seed) if t and t not in offered
+                      and settingtree.names_path(t, [name for name, ticked, _ in sorted(items, key=lambda i: i[2])
+                                                     if ticked])), None)
+    if withdrawn is None:
+        path = settingtree.truncated(tree, items)
+        if path is None:
+            return [], False  # a user's error: left to the user
+        ops = settingtree.edits(checklist.items, tree.layout(path))
+        boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
+        return [], bool(ops)
+    use_seed = current not in offered
+    target = seed if use_seed and seed in offered else (current if not use_seed else None)
+    ops = settingtree.edits(checklist.items, boardsettings.tree_layout(tree, target), tick_path=True)
+    boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
+    if target is None:  # neither is offered: the empty tree leaves the choice to the user
+        return [], bool(ops)
+    template = messages.SETTINGS_RETICKED_SEED if use_seed else messages.SETTINGS_RETICKED
+    text = template.format(harness=checklist.name, withdrawn=withdrawn, target=target)
+    project.trello.comment_once(card_id, text, f"retick-{card_id}-{checklist.id}-{boardconfig.name_hash(withdrawn)}")
+    return [text], True
 
 
 def instructions_text(project: Project) -> str:

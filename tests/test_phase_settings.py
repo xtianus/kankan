@@ -10,7 +10,9 @@ from pathlib import Path
 import pytest
 
 from kankan.refstore import card_ref, integration_ref
-from kankan import boardconfig, boardsettings, messages, settings_setup
+from kankan import boardconfig, boardsettings, messages, settings_setup, settingtree
+from kankan.adapters import load_adapter
+from kankan.model_catalog import offered_types
 from kankan.adapters import _shipped
 from kankan.cards import Record
 from kankan.config import save_config
@@ -76,21 +78,63 @@ def checklists(fake, card_id, name):
     return [c for c in fake.state["checklists"].values() if c["idCard"] == card_id and c["name"] == name]
 
 
+def tree_of(harness):
+    """The choice tree of ``harness``: the adapter's offered types (the user's model list included)."""
+    return settingtree.Tree.of(t.name for t in offered_types(load_adapter(None, harness)))
+
+
+def tree_read(fake, card_id, harness):
+    [checklist] = checklists(fake, card_id, harness)
+    return settingtree.read(tree_of(harness), [(i["name"], i["state"] == "complete", i["pos"])
+                                               for i in checklist["checkItems"]], harness)
+
+
 def ticked(fake, card_id, name):
+    """The type a checklist names: ``[type]`` for a complete path, ``[]`` for an empty or incomplete one, and the
+    ticked item names of a flat or invalid one."""
     [checklist] = checklists(fake, card_id, name)
+    read = tree_read(fake, card_id, name)
+    if read.kind == "complete":
+        return [read.type]
+    if read.kind in ("empty", "incomplete"):
+        return []
     return [item["name"] for item in checklist["checkItems"] if item["state"] == "complete"]
 
 
 def tick(fake, card_id, harness, type_name, on=True):
+    """The user ticks ``type_name``: in a flat checklist its item; in a tree, the path of ``type_name`` when nothing
+    complete is chosen, otherwise the item of its first differing level next to the ticked one (two ticks at that
+    level). ``on`` False unticks the first ticked item of the path (the checklist reads empty)."""
     [checklist] = checklists(fake, card_id, harness)
-    [item] = [i for i in checklist["checkItems"] if i["name"] == type_name]
-    fake.user_tick_check_item(card_id, item["id"], on)
+    flat = [i for i in checklist["checkItems"] if i["name"] == type_name]
+    if flat:
+        fake.user_tick_check_item(card_id, flat[0]["id"], on)
+        return
+    items = sorted(checklist["checkItems"], key=lambda i: i["pos"])
+    if not on:
+        first = next(i for i in items if i["state"] == "complete")
+        fake.user_tick_check_item(card_id, first["id"], False)
+        return
+    tree = tree_of(harness)
+    read = tree_read(fake, card_id, harness)
+    path = tree.path_of(type_name)
+    if read.kind == "complete":
+        level = next(i for i, (step, other) in enumerate(zip(path, read.path)) if step != other)
+        [sibling] = [i for i in items if i["state"] == "complete" and i["name"] == read.path[level][1]]
+        item = {"id": fake.new_id(), "name": path[level][1], "state": "incomplete", "pos": sibling["pos"] + 1}
+        checklist["checkItems"].append(item)
+    else:
+        checklist["checkItems"] = [{"id": fake.new_id(), "name": value, "state": "complete", "pos": (i + 1) * 1024}
+                                   for i, (_, value) in enumerate(path)]
+        item = checklist["checkItems"][-1]
+        item["state"] = "incomplete"
+    fake.user_tick_check_item(card_id, item["id"])
 
 
 def choose(fake, card_id, harness, type_name):
-    """The user unticks the ticked item and ticks ``type_name``."""
-    for name in ticked(fake, card_id, harness):
-        tick(fake, card_id, harness, name, False)
+    """The user unticks the ticked path and ticks the one of ``type_name``."""
+    if ticked(fake, card_id, harness):
+        tick(fake, card_id, harness, None, False)
     tick(fake, card_id, harness, type_name)
 
 
@@ -135,11 +179,13 @@ def test_up_creates_the_cards_with_the_seeds_ticked(project, fake_trello):
     assert sorted(c["name"] for c in fake_trello.state["checklists"].values() if c["idCard"] == team["id"]) == ["claude", "codex"]
     assert ticked(fake_trello, team["id"], "claude") == [] and ticked(fake_trello, team["id"], "codex") == []
     assert any(r.startswith("Implementation Agents: created with") for r in reports)
-    # the items are full type names, most powerful family first, newest version first, highest effort first
+    # setting-tree F§8 test 10: the seed's complete path, ticked; an optional harness without a type is empty
     [claude] = checklists(fake_trello, impl["id"], "claude")
-    names = [i["name"] for i in sorted(claude["checkItems"], key=lambda i: i["pos"])]
-    assert names[:6] == ["claude-fable52-max", "claude-fable52-xhigh", "claude-fable52-high", "claude-fable52-medium",
-                         "claude-fable52-low", "claude-fable51-max"]
+    names = [(i["name"], i["state"]) for i in sorted(claude["checkItems"], key=lambda i: i["pos"])]
+    assert names == [("opus", "complete"), ("55", "complete"), ("medium", "complete")]
+    [team_claude] = checklists(fake_trello, team["id"], "claude")
+    assert [i["name"] for i in sorted(team_claude["checkItems"], key=lambda i: i["pos"])] == [
+        "fable", "opus", "sonnet", "haiku"]
     assert effective_name(project, "impl", "claude") == ("claude-opus55-medium", "seed")
     assert [t.name for t in boardsettings.phase_types(project, "impl")] == ["claude-opus55-medium", "codex-gpt61sol-high"]
 
@@ -176,7 +222,7 @@ def test_change_applies_from_next_card_comment(project, fake_trello):
     judge(project, fake_trello)
     assert has_error(project, fake_trello, impl)
     [invalid] = kankan_comments(fake_trello, impl, "two items ticked")
-    assert invalid.startswith("kankan: claude: two items ticked; still using `claude-opus5-medium`, `codex-gpt61sol-high`")
+    assert invalid.startswith("kankan: claude: two items ticked among version options; still using `claude-opus5-medium`, `codex-gpt61sol-high`")
     assert effective_name(project, "impl", "claude") == ("claude-opus5-medium", "card")
     tick(fake_trello, impl, "claude", "claude-opus55-medium", False)
     judge(project, fake_trello)
@@ -218,7 +264,7 @@ def test_feedback_written_outside_the_project_lock(project, fake_trello, monkeyp
     assert all(free for _, free in seen), seen
 
 
-@pytest.mark.parametrize("form", ["two_ticks", "unknown_item", "missing", "duplicate", "unknown_harness", "no_tick"])
+@pytest.mark.parametrize("form", ["two_ticks", "unknown_item", "missing", "duplicate", "unknown_harness"])
 def test_every_invalid_form_sets_error_once(project, fake_trello, form):
     up(project)
     judge(project, fake_trello)
@@ -228,8 +274,8 @@ def test_every_invalid_form_sets_error_once(project, fake_trello, form):
         tick(fake_trello, impl, "claude", "claude-opus5-medium")
         problem = "claude: two items ticked"
     elif form == "unknown_item":
-        [item] = [i for i in claude["checkItems"] if i["state"] == "complete"]
-        item["name"] = "claude-opus99-medium"
+        item = next(i for i in claude["checkItems"] if i["state"] == "complete")
+        item["name"] = "claude-opus99-medium"  # a full-type item: the checklist reads flat
         problem = "claude: `claude-opus99-medium` is not offered"
     elif form == "missing":
         del fake_trello.state["checklists"][claude["id"]]
@@ -240,9 +286,6 @@ def test_every_invalid_form_sets_error_once(project, fake_trello, form):
     elif form == "unknown_harness":
         project.trello.create_checklist(impl, "gemini")
         problem = "unknown checklist `gemini`"
-    else:
-        tick(fake_trello, impl, "claude", "claude-opus55-medium", False)
-        problem = "claude: no item ticked"
     for _ in range(3):
         judge(project, fake_trello)
     assert has_error(project, fake_trello, impl)
@@ -277,7 +320,7 @@ def test_optional_card_zero_or_one_tick_valid(project, fake_trello, key, title, 
     tick(fake_trello, team, "claude", "claude-opus55-high")
     judge(project, fake_trello)
     assert has_error(project, fake_trello, team)
-    assert kankan_comments(fake_trello, team, "claude: two items ticked; still using `codex-gpt61sol-high`")
+    assert kankan_comments(fake_trello, team, "claude: two items ticked among effort options; still using `codex-gpt61sol-high`")
     assert [t.name for t in in_force(project)] == ["codex-gpt61sol-high"]
 
 
@@ -470,7 +513,7 @@ def test_catalog_hash_change_rejudges_at_once(project, fake_trello, isolated_hom
     override_models(isolated_home, "claude", {"claude-opus-5-5"})
     boardsettings.refresh(project)  # no card edit: the changed catalog alone makes the card judged again
     assert has_error(project, fake_trello, impl)
-    assert kankan_comments(fake_trello, impl, "claude: `claude-opus55-medium` is not offered")
+    assert kankan_comments(fake_trello, impl, "claude: `55` is not offered")  # the path's first withdrawn item
     # the withdrawn value in force (also the seed) no longer names a type: claude has no type in implementation, and
     # the dispatcher's reads do not raise
     assert [t.name for t in boardsettings.phase_types(project, "impl")] == ["codex-gpt61sol-high"]

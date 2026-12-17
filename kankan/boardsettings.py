@@ -10,6 +10,7 @@ next ``poll`` or ``refresh`` (``record_checks``)."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import json
@@ -22,12 +23,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional
 
 from kankan.boardreader import LIVE, max_age
-from kankan.config import atomic_write_json, file_lock, project_lock, read_json
+from kankan.config import FileLockTimeout, atomic_write_json, file_lock, project_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.modelcheck import CheckSandbox, PolledCommand, check_sandbox, classify, confirm_logged_out, tail
 from kankan.refstore import INTEGRATION_PREFIX
-from kankan.trello import SettingsRead, marker
-from kankan import boardconfig, messages, notify
+from kankan.trello import Card, Checklist, SettingsRead, marker
+from kankan import boardconfig, messages, notify, settingtree
 from kankan.adapters import Adapter, adapter_types, expand, load_adapter
 from kankan.boardconfig import KEYS, OPTIONAL_KEYS, PARTNERS, PHASES, TEAMREVIEW, CardSpec, SettingsState
 from kankan.model_catalog import AgentType, offered_types, parse_type
@@ -157,8 +158,8 @@ def apply_read(project: Project, read: SettingsRead, *, write: bool = True) -> b
 def _prune(project: Project, card_id: str) -> None:
     comments = project.board.thread(card_id, LIVE)
     me = notify.kankan_member_id(project)
-    # Alerts own their pruning (agents T§10); the repair notices of withdrawn ticks are kept.
-    eligible = [c for c in comments if c.member_id == me and re.search(r"`kankan:(?!help`|alert-|retick-)[^`]+`\s*$", c.text)]
+    # Alerts own their pruning (agents T§10); the repair notices of withdrawn ticks and flat conversions are kept.
+    eligible = [c for c in comments if c.member_id == me and re.search(r"`kankan:(?!help`|alert-|retick-|tree-)[^`]+`\s*$", c.text)]
     for comment in eligible[:-KEEP_COMMENTS]:
         project.trello.delete_comment(card_id, comment.id)
 
@@ -303,11 +304,132 @@ def poll(project: Project, interval: Optional[int] = None) -> Optional[KankanErr
     try:
         read = project.board.settings_cards(kankan_list(project), max_age(interval))
         _judge(project, read)
+        tree_step(project, read)
         fastpoll.observe(project, read.cards)
     except KankanError as err:
         project.log("settings_read_failed", error=err.message)
         return err
     return None
+
+
+# ---------------------------------------------------------------------- choice trees (setting-tree T§4, T§6)
+
+def apply_tree_ops(project: Project, card_id: str, checklist_id: str, ops: list[settingtree.Op]) -> None:
+    """The writes of ``settingtree.edits`` (C8), in their order."""
+    for op in ops:
+        if op.kind == "create":
+            project.trello.create_check_item(checklist_id, op.name, op.ticked, op.pos, card_id=card_id)
+        elif op.kind == "tick":
+            project.trello.set_check_item(card_id, op.item_id, op.ticked)
+        elif op.kind == "move":
+            project.trello.move_check_item(card_id, op.item_id, op.pos)
+        else:
+            project.trello.delete_check_item(checklist_id, op.item_id, card_id=card_id)
+
+
+def record_tree(project: Project, card_id: str, user_activity: str) -> None:
+    """Setting-tree T§3, T§4 step 5: read the card back after kankan's tree writes and keep the activity they left,
+    so that the judgement waits for the user's last activity, not for kankan's."""
+    card = project.board.card(card_id, LIVE)
+    if card is None or card.closed or boardconfig.activity(user_activity) is None:
+        return
+    with project_lock(project.paths):
+        state = load(project)
+        state.trees[card_id] = {"user_activity": user_activity, "own_activity": card.last_activity,
+                                "own_fp": boardconfig.inputs_fingerprint(card)}
+        _save(project, state)
+
+
+def tree_target(spec: CardSpec, in_force: Optional[str], harness: str, tree: settingtree.Tree) -> Optional[str]:
+    """The type of a path kankan writes in place of an unusable choice: the value in force when still offered,
+    otherwise the seed when offered, otherwise none (the empty tree)."""
+    for candidate in (in_force, spec.seeds.get(harness)):
+        if candidate is not None and candidate in tree.offered:
+            return candidate
+    return None
+
+
+def tree_layout(tree: settingtree.Tree, target: Optional[str]) -> settingtree.Layout:
+    return tree.layout(tree.path_of(target) if target is not None else ())
+
+
+def _tree_plan(card: Card, spec: CardSpec, values: boardconfig.Values) -> list[tuple[Checklist, list[settingtree.Op],
+                                                                                       Optional[str]]]:
+    """For each checklist of ``card``: the writes that bring it to its layout, and the conversion comment of a flat
+    checklist with an unusable tick (setting-tree T§4 step 2, T§6). Invalid checklists are left alone."""
+    plan: list[tuple[Checklist, list[settingtree.Op], Optional[str]]] = []
+    for harness, offered in spec.harnesses.items():
+        matches = [c for c in card.checklists if c.name == harness]
+        if len(matches) != 1:
+            continue
+        checklist = matches[0]
+        tree = settingtree.Tree.of(offered)
+        read = settingtree.read(tree, [(i.name, i.state == "complete", i.pos) for i in checklist.items], harness)
+        comment: Optional[str] = None
+        if read.kind == "flat":
+            ticked = [boardconfig.item_name(i.name) for i in checklist.items
+                      if i.state == "complete" and "-" in boardconfig.item_name(i.name)]
+            if len(ticked) == 1 and ticked[0] in offered:
+                target: Optional[str] = ticked[0]
+            elif not ticked:
+                target = None
+            else:
+                in_force = values.get(harness)
+                # A value in force of none is a real value (a harness that is no teammate or partner): keep it.
+                target = None if in_force is None else tree_target(spec, in_force, harness, tree)
+                comment = messages.SETTINGS_TREE_CONVERTED.format(
+                    harness=harness, target=boardconfig.display({harness: target}))
+            ops = settingtree.edits(checklist.items, tree_layout(tree, target), tick_path=True)
+        elif read.kind == "invalid":
+            continue
+        else:
+            ops = settingtree.edits(checklist.items, read.layout)
+        if ops:
+            plan.append((checklist, ops, comment))
+    return plan
+
+
+def tree_step(project: Project, read: SettingsRead) -> None:
+    """Setting-tree T§4: bring the checklists of the setting cards of ``read`` to their layout, and convert the flat
+    ones (T§6). Skipped while ``up`` or ``doctor`` holds the construction lock. Each card is read live before the
+    writes; the user's activity of that read is kept for the judgement (``record_tree``)."""
+    from kankan import settings_setup
+    if not read.list_available:
+        return
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(settings_setup.construction_lock(project, blocking=False))
+        except FileLockTimeout:
+            return  # `up` or `doctor` is building: the next poll steps
+        state = load(project)
+        all_specs = specs(project, state, adapters_for(project))
+        building = {intent.get("card_id") for intent in state.construction.values()}
+        titles: dict[str, int] = {}
+        for card in read.cards:
+            if not card.closed:
+                titles[card.name] = titles.get(card.name, 0) + 1
+        for card in read.cards:
+            key = boardconfig.BY_TITLE.get(card.name)
+            if key is None or key not in all_specs or card.closed or titles[card.name] > 1 \
+                    or card.id in building or key in state.construction:
+                continue
+            spec = all_specs[key]
+            if _tree_plan(card, spec, boardconfig.in_force(state, spec)):
+                _tree_card(project, card.id, spec)
+
+
+def _tree_card(project: Project, card_id: str, spec: CardSpec) -> None:
+    live = project.board.card(card_id, LIVE)
+    if live is None or live.closed:
+        return
+    plan = _tree_plan(live, spec, boardconfig.in_force(load(project), spec))
+    if not plan:
+        return
+    for checklist, ops, comment in plan:
+        apply_tree_ops(project, card_id, checklist.id, ops)
+        if comment:
+            project.trello.comment_once(card_id, comment, f"tree-{card_id}-{checklist.id}")
+    record_tree(project, card_id, live.last_activity)
 
 
 def refresh(project: Project) -> SettingsRead:

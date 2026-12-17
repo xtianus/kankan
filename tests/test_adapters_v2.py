@@ -878,3 +878,10 @@ def test_partner_keys_survive_an_adapter_copy(shipped):
 ])
 def test_partner_failure_classifies_non_interactive_output(shipped, harness, output, failure):
     assert adapters.partner_failure(load_adapter(None, harness), output) == failure
+
+
+def test_variant_base_is_reserved_for_setting_cards() -> None:
+    """setting-tree T§1: ``base`` is the item of a model without a variant."""
+    from kankan.adapters import normalize_models
+    with pytest.raises(ValueError, match="base is reserved"):
+        normalize_models({"gpt-6-base": {"family": "gpt", "version": "6", "variant": "base", "efforts": ["low"]}})

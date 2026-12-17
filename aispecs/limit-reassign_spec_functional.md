@@ -42,6 +42,8 @@ Dispatch applies the usual eligibility, ordering and capacity rules. The stalled
 
 For an analysis artifact or revised implementation plan already awaiting approval, keep its attachment, approval item and tick state. The queued card waits without an agent until approval or a qualifying revision request, under the existing rules. An unfinished revision request remains pending even if it was already delivered to the previous holder. The next agent resumes it using any saved draft. Approval ticks and member comments made while the handoff is pending are still considered under the usual rules. Reassignment alone does not reopen a completed approval or approve a pending one.
 
+If the stalled instance is stopped or its launcher crashes after the release and before its former conversation resumes, it holds no card and is not started again. The dispatcher removes it like any idle instance: its old worktree is removed when clean, and kept with alert A8 naming its files otherwise. `kankan reconcile` does not keep reporting it as dead.
+
 ## 5. Acceptance tests
 
 1. A usage-limit stall with a held card adds the label and one unticked command item. A later reset estimate leaves the same item. Passing the estimate while still stalled leaves the offer available. Resuming removes the label and unticked item. A login stall adds neither.
@@ -51,6 +53,7 @@ For an analysis artifact or revised implementation plan already awaiting approva
 5. The tick is read after the agent resumed, or after a move, archival, deletion or `HOLD`. The stale offer cannot force a release. Normal move and suspension handling applies. Removing `HOLD` during the same eligible stall presents a fresh unticked offer. If an agent resumes just before handover begins, its worktree remains with it. If a move or `HOLD` arrives after handover begins, the release completes and the card follows the new board state.
 6. Reassign each card kind in §4. The replacement uses the documented starting point, preserves existing approvals and counters, and posts a new artifact, report or answer only for the current work. An approval with no pending revision leaves the card waiting. An unfinished revision requested before the stall dispatches a replacement even if the original agent had already received the request. A tick after integration has merged the card results in normal closeout without another merge.
 7. Interrupt reassignment during worktree cleanup or board updates, then let kankan retry. Saved changes survive, and there is at most one WIP commit for the request and one success comment. Dispatch can claim the card only when the old worktree is free and the board cleanup and comment are complete.
+8. After a release, stop all instances before the stalled conversation resumes. The dispatcher removes the stalled instance and its clean old worktree, and `kankan reconcile` reports no dead instance. With a file left in the old worktree, the worktree is kept and alert A8 names the file; once it is removed, the instance is removed.
 
 ## 6. Scope and specification links
 

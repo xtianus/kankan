@@ -17,7 +17,7 @@ from kankan.config import discover, file_lock, load_config
 from kankan.project import Project
 from tests.helpers import NoTmux
 from tests.launcher_helpers import wait_for
-from tests.helpers import bind_project, write_settings
+from tests.helpers import bind_project, checklist_types, write_settings
 
 OPUS_HIGH = "claude-opus55-high"
 OPUS = "claude-opus55-medium"
@@ -142,7 +142,7 @@ OPUS_LOW = "claude-opus55-low"
 
 def ticks(fake, project):
     """The ticked items of every setting card, by card title and checklist name."""
-    return {title: {checklist["name"]: [item["name"] for item in checklist["checkItems"] if item["state"] == "complete"]
+    return {title: {checklist["name"]: checklist_types(checklist)
                     for checklist in fake.state["checklists"].values() if checklist["idCard"] == card["id"]}
             for title, card in setting_cards(fake, project).items()}
 

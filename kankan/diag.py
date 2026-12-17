@@ -249,7 +249,25 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
         "integration": integration_branches(project),
         "settings_problems": project.settings.problems(),
         "fast_poll": fast_poll_windows(project),
+        "settings_in_progress": settings_in_progress(project, settings_state) if not adapter_error else [],
     }
+
+
+def settings_in_progress(project: Project, state: Any) -> List[Dict[str, Any]]:
+    """Setting-tree T§8: the harnesses whose setting checklist is a choice in progress, with the value in force, from
+    ``board-settings.json`` (no Trello read)."""
+    from kankan import boardconfig
+    found: List[Dict[str, Any]] = []
+    all_specs = boardsettings.specs(project, state, boardsettings.adapters_for(project))
+    for key, record in state.settings.items():
+        spec = all_specs.get(key)
+        progress = record.get("progress") if isinstance(record, dict) else None
+        if spec is None or not isinstance(progress, list):
+            continue
+        values = boardconfig.in_force(state, spec)
+        found += [{"card": spec.title, "harness": harness, "value": values.get(harness)}
+                  for harness in progress if harness in spec.harnesses]
+    return found
 
 
 def fast_poll_windows(project: Project) -> List[Dict[str, Any]]:
@@ -356,6 +374,9 @@ def status_text(data: Dict[str, Any]) -> str:
         lines += [f"  {line}" for line in branch_lines]
     for problem in data["settings_problems"]:
         lines.append(messages.STATUS_SETTINGS_PROBLEM.format(problem=problem))
+    for entry in data.get("settings_in_progress") or []:
+        lines.append(messages.STATUS_SETTINGS_PROGRESS.format(harness=entry["harness"], card=entry["card"],
+                                                              value=entry["value"] or "none"))
     windows = data.get("fast_poll") or []
     if windows:
         lines.append(messages.STATUS_FAST_POLL.format(windows=", ".join(
