@@ -4,7 +4,7 @@ Implements [reconcile-fix functional](../aispecs/reconcile-fix_spec_functional.m
 
 ## 1. Messages
 
-In `kankan/messages.py`, next to the `RECONCILE_*` constants: the `RECONCILE_REMEDY_*` texts of technical §3 (worded as functional §2), `RECONCILE_NOTHING_REPAIRED`, `RECONCILE_NONE_REMAIN`; next to `DOCTOR_RECONCILE_STEP`: `DOCTOR_RECONCILE_START_STEP`.
+In `kankan/messages.py`, next to the `RECONCILE_*` constants: the `RECONCILE_REMEDY_*` texts of technical §3 (worded as functional §2), `RECONCILE_REASON_*` texts of technical §2, `RECONCILE_NOTHING_REPAIRED`, `RECONCILE_NONE_REMAIN`; next to `DOCTOR_RECONCILE_STEP`: `DOCTOR_RECONCILE_START_STEP`.
 
 Tests: none of their own (covered by steps 2–4).
 
@@ -13,9 +13,10 @@ Tests: none of their own (covered by steps 2–4).
 - Add `remedy` and `instance` to `Issue` (technical §1), with defaults.
 - Move the detection body of `reconcile` into `_detect(project)`, filling `instance` for the holder-related kinds; keep what it finds unchanged.
 - `reconcile(project, fix)`: without `fix`, `_detect` then `_remedies`; with `fix`, read the inputs of `_fix`, run it, then `_detect` and `_remedies(fix=True)`, returning the `fixed` issues followed by the remaining ones (technical §2).
-- `_remedies(project, issues, fix)` as in technical §3 (`login.dispatcher_alive`, `stopall.load_record`, `instances.liveness`, `instances.read_proc` for `gave_up`), each liveness and process record read once per instance.
+- `_fix` and `_fix_stranded` also return the `failures` map of technical §2 (skip and Trello-refusal reasons of `_fix_stranded`, `read_failed` events of `cards.converge`).
+- `_remedies(project, issues, fix, failures)` as in technical §3, including the stranded-card precedence and the release remedy for a holder with no instance ref (`login.dispatcher_alive`, `stopall.load_record`, `instances.liveness`, `instances.read_proc` for `gave_up`), each liveness and process record read once per instance.
 
-Tests (`tests/test_reconcile.py`): dead holder grouped remedies for not running with and without `stop.json`, running, running and given up, and a second `--fix` that repeats the same text; `unavailable` instance; every emitted kind has an explicit remedy. Adapt existing tests that expected pre-repair issues in a `fix=True` result.
+Tests (`tests/test_reconcile.py`): dead holder grouped remedies for not running with and without `stop.json`, running, running and given up, and a second `--fix` that repeats the same text; `unavailable` instance; holder with no instance ref; dead holder with missing worktree; a `_fix_stranded` skip and a Trello refusal with their reasons; every emitted kind has an explicit remedy. Adapt existing tests that expected pre-repair issues in a `fix=True` result.
 
 ## 3. Output (`kankan/diag.py`, `kankan/cli.py`)
 
