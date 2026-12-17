@@ -218,7 +218,8 @@ def settled_activity(card: Card, trees: Mapping[str, Any]) -> Optional[datetime]
     own = activity(entry.get("own_activity"))
     if own is None or timestamp > own or entry.get("own_fp") != inputs_fingerprint(card):
         return timestamp
-    return activity(entry.get("user_activity")) or timestamp
+    user = activity(entry.get("user_activity"))
+    return min(user, timestamp) if user is not None else timestamp
 
 
 def _schema(spec: CardSpec) -> list[Any]:

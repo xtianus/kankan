@@ -127,6 +127,26 @@ class Tree:
             tuple((item, False) for item in (options.values if options else ()))
 
 
+def names_path(type_name: str, ticked: Sequence[str]) -> bool:
+    """Whether the ticked item names, in position order, are a complete shown path of ``type_name`` in some tree: its
+    values in level order, ending with its effort. It recognizes the path of a type the adapter no longer offers
+    (setting-tree T§7), whose tree is gone."""
+    found = _TYPE.fullmatch(type_name)
+    if found is None or not ticked:
+        return False
+    _, family, digits, variant, effort = found.groups()
+    values = [family, digits, variant or BASE, effort]
+    names = [_normal(name) for name in ticked]
+    position = 0
+    for name in names:
+        while position < len(values) and values[position] != name:
+            position += 1
+        if position == len(values):
+            return False
+        position += 1
+    return names[-1] == effort
+
+
 @dataclass(frozen=True)
 class TreeRead:
     """What a checklist holds. ``kind``: ``flat`` (full-type items of the earlier layout), ``complete``,

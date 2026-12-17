@@ -367,16 +367,20 @@ SESSION_OWNER_NOBODY = "no kankan clone"
 # ---------------------------------------------------------------------- phase setting cards (agents F§4, T§3)
 # Comments on setting cards start with `kankan:` (workflow T§20.2) and then quote the texts of agents F§4.2–F§4.6.
 
-SETTINGS_HELP = ("Tick exactly one agent type per harness checklist: it is the model version and effort that harness runs "
-                 "in this phase. A change applies from the next card an agent of this phase takes; an invalid card keeps "
-                 "the last valid value with `Error` until it is fixed. `kankan up` ticks the types it is given.")
-SETTINGS_TEAMREVIEW_HELP = ("Tick at most one agent type per harness checklist: the teammates team review asks. A "
-                            "checklist without a tick: that harness is not a teammate. A change applies from the next "
-                            "team review; an invalid card keeps the last valid value with `Error` until it is fixed.")
-SETTINGS_PARTNERS_HELP = ("Tick at most one agent type per harness checklist: the partners an implementer may hand "
-                          "subtasks to, its own harness included. A checklist without a tick: that harness offers no "
-                          "partner. A change applies from the next partner started; an invalid card keeps the last "
-                          "valid value with `Error` until it is fixed.")
+_TREE_HELP = ("Each harness checklist is a choice tree: its ticked items are the levels of the agent type, family, "
+              "version, variant and effort (a level with a single option is chosen for you). Untick an item to see "
+              "its alternatives, tick one alternative per level, and the type applies once the effort is ticked. ")
+SETTINGS_HELP = (_TREE_HELP + "It is the model version and effort that harness runs in this phase; until a choice is "
+                 "complete the harness keeps the value in force. A change applies from the next card an agent of this "
+                 "phase takes; an invalid card keeps the last valid value with `Error` until it is fixed. `kankan up` "
+                 "ticks the types it is given.")
+SETTINGS_TEAMREVIEW_HELP = (_TREE_HELP + "The types are the teammates team review asks. An empty checklist: that "
+                            "harness is not a teammate. A change applies from the next team review; an invalid card "
+                            "keeps the last valid value with `Error` until it is fixed.")
+SETTINGS_PARTNERS_HELP = (_TREE_HELP + "The types are the partners an implementer may hand subtasks to, its own "
+                          "harness included. An empty checklist: that harness offers no partner. A change applies "
+                          "from the next partner started; an invalid card keeps the last valid value with `Error` "
+                          "until it is fixed.")
 SETTINGS_APPLIED = "kankan: applied: {changes}, from the next task"
 SETTINGS_CHANGE = "{old} → {new}"
 SETTINGS_INVALID = "kankan: {problem}; still using {current}"
@@ -408,6 +412,8 @@ MODEL_CHECK_LIMIT_ALERT = ("{reason}. The model check of {harness} met this limi
 MODEL_CHECK_LOGGED_OUT = "a model check found the harness logged out"
 SETTINGS_RETICKED = "kankan: {harness}: `{withdrawn}` is no longer offered; ticked `{target}`, the value in force"
 SETTINGS_RETICKED_SEED = "kankan: {harness}: `{withdrawn}` is no longer offered; ticked the seed `{target}`"
+SETTINGS_TREE_CONVERTED = ("kankan: {harness}: several items were ticked; the list became a choice tree showing "
+                           "{target}, the value in force")
 SETTINGS_LIST_UNAVAILABLE = "the `kankan` list is missing or archived: run `kankan doctor`"
 SETTINGS_CREATED = "{title}: created with {values}"
 SETTINGS_TICKED = "{title}: ticked {values}"
