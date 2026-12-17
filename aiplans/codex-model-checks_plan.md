@@ -36,13 +36,15 @@ New file `tests/test_codex_model_checks.py`. It holds the three measured outputs
 
 In the same file, reusing the helpers of `tests/test_model_check_limits.py` and `tests/test_phase_settings.py` (`up`, `judge`, `card`, `has_error`, `kankan_comments`, `write_user_adapters`, `retry_interval_passes`). The Codex user override sets only the fake's `version_command` and a `model_check` stand-in, and the scenario file is keyed `codex`:
 
+The probe path calls `classify` with the real clock, and a reset that is not ahead is dropped. The probe-path limit output therefore builds its `try again at <date>` from the current time (for example tomorrow at 09:01, in Codex's `Dec 19th, 2026 9:01 AM` format). The literal measured date stays only in the fixed-`now` unit test of Step 3, compared in local time.
+
 1. Limit: `run_checks` gives `limit` for the Codex type, Claude stays `ok`; `limit_blocks` holds Codex only; one `model_check_limit` alert on the Alerts card; no rejection comment and no `Error`; after the reset (`retry_interval_passes`) a passing check gives `ok` and the block clears; the ticks are unchanged.
 2. Rejection: an unknown-model output gives `rejected`; after `judge`, the setting card has the rejection comment and `Error`.
 3. Logout: the logout output, the fake `login status` failing (`logged_in: false`) → `logged_out` and `login.out` lists `codex`; with `logged_in: true` → `failed`, retried after the interval.
 4. Other failure: an unrecognised output with exit 1 → `failed`, no comment and no `Error`, retried.
 5. Migration: write a cache entry for the Codex type with status `rejected` and no `format` (as the old reading stored it), plus the `Error` label and pending comment kankan added for it. `check_status` reports `needed`; a passing check removes the label and cancels the comment; the ticks stay. A Codex `ok` entry without `format` stays valid.
 
-Remove `test_codex_keeps_its_reading_of_a_failed_check` from `tests/test_model_check_limits.py` (it asserts the old reading).
+The other tests that mention Codex results (`tests/test_phase_settings.py` with a Codex probe exiting 0, and `tests/test_teamreview.py` and `tests/test_partners.py`, which monkeypatch `check_status`) do not depend on the old reading. Remove `test_codex_keeps_its_reading_of_a_failed_check` from `tests/test_model_check_limits.py` (it asserts the old reading).
 
 ## Step 5 — Doctor (T§4)
 

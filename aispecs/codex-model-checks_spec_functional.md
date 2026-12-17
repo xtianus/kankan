@@ -15,9 +15,9 @@ A Codex model check gives the same outcomes as a Claude one, with the same effec
 3. **Rejected.** Only Codex's explicit refusal of the selected model or effort is a rejection. One example is "The '…' model is not supported when using Codex with a ChatGPT account." In that case the setting card gets its rejection comment and the `Error` label, and `kankan doctor` keeps its advice to tick another model or effort.
 4. **Other failures.** Any other failed check, for example a network error, is temporary. The combination stays unverified, kankan checks it again later, and `kankan doctor` shows `model check: failed, retried later`.
 
-5. **Partner runs.** When a Codex partner run stops with Codex's "Not logged in" message, kankan reports it as logged out, as it already does for Codex's other logout messages. That partner type is then left out for the rest of the task.
-
 A passing check and a check that gets no answer behave as they do today.
+
+The same message also counts outside model checks. When a Codex partner run fails with Codex's "Not logged in" message, kankan reports the failure as logged out, as it already does for Codex's other logout messages. That partner type is then left out for the rest of the task. A partner run that succeeds is not affected.
 
 ## 3. Earlier results
 
