@@ -191,3 +191,13 @@ def test_board_activity_since_is_exclusive_limit_applies_and_refusal_answers_400
     with pytest.raises(KankanError):
         _activity(client, board["id"])
     assert len(_board_actions(client, board["id"])) == 3  # the single-filter read is unchanged
+
+
+def test_deleting_a_check_item_moves_the_card_activity(setup):
+    """setting-tree T§10: the fake takes the worst case, kankan's own deletions move ``dateLastActivity``."""
+    fake, client, _, card, _ = setup
+    checklist = client.create_checklist(card["id"], "codex")
+    item = client.create_check_item(checklist.id, "62", False, card_id=card["id"])
+    fake.state["cards"][card["id"]]["dateLastActivity"] = "2020-01-01T00:00:00.000Z"
+    client.delete_check_item(checklist.id, item.id, card_id=card["id"])
+    assert fake.state["cards"][card["id"]]["dateLastActivity"] > "2020-01-01T00:00:00.000Z"

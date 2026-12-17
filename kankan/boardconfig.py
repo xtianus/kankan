@@ -5,7 +5,12 @@ I/O or local time and returns the new state with the feedback to post.
 A setting card has one checklist per harness: a phase card one per harness configured for the phase, ``Team Review
 Agents`` and ``Partner Agents`` one per harness with an adapter. The items are agent type names. The **value in
 force** of a card is, per harness, the type of its last valid judgement (``None`` on an optional card: not a teammate,
-not a partner); a harness without one uses its seed (agents T§3.5)."""
+not a partner); a harness without one uses its seed (agents T§3.5).
+
+Each checklist is a choice tree (setting-tree T§2, ``kankan.settingtree``): a complete path names the type, an
+incomplete or empty one is a choice in progress that keeps the value in force (``none`` for an empty checklist on an
+optional card). A ``flat`` checklist, with the full-type items of the earlier layout, keeps the one-tick rules on
+those items until the tree step converts it (setting-tree T§6)."""
 
 from __future__ import annotations
 
@@ -21,7 +26,7 @@ from typing import Any, Mapping, Optional
 
 from kankan import clock
 from kankan.trello import Card, SettingsRead
-from kankan import messages
+from kankan import messages, settingtree
 
 PHASES: tuple[str, ...] = ("analysis", "impl", "review", "integration")
 TEAMREVIEW = "teamreview"
@@ -39,6 +44,8 @@ LOGIN_TITLE = "Login"
 RESERVED = {ALERTS_TITLE: "alerts", INSTRUCTIONS_TITLE: "instructions", LOGIN_TITLE: "login"}
 CONTROL_PREFIX = "Integration "  # control cards `Integration <branch>` of the branches kankan owns (workflow T§15.6)
 SETTLE_SECONDS = 10  # a card is judged only when its last activity is at least this old (agents F§4.3)
+
+TREE_FIELDS = ("user_activity", "own_activity", "own_fp")
 
 Values = dict[str, Optional[str]]  # harness -> type name; None on an optional card: not a teammate or partner
 
@@ -78,7 +85,8 @@ class SettingsState:
     problems, ``probes``: rejected model checks per harness, ``invalid``) and who set its ``Error``. ``retiring``: per
     phase, the harnesses whose checklist is deleted once no holder of theirs remains. ``limit_episodes``: per harness,
 the active usage-limit episode of the model checks (claude-model-checks T§3: ``id``, ``contributors``, ``cause``,
-``reset``, ``alert``), numbered by ``limit_counter``."""
+``reset``, ``alert``), numbered by ``limit_counter``. ``trees``: per card, the activity left by kankan's own tree
+writes (setting-tree T§3: ``user_activity``, ``own_activity``, ``own_fp``), so they never delay the judgement."""
     settings: dict[str, Any] = field(default_factory=dict)
     cards: dict[str, Any] = field(default_factory=dict)
     pending: list[dict[str, Any]] = field(default_factory=list)
@@ -90,6 +98,7 @@ the active usage-limit episode of the model checks (claude-model-checks T§3: ``
     retiring: dict[str, list[str]] = field(default_factory=dict)
     limit_episodes: dict[str, Any] = field(default_factory=dict)
     limit_counter: int = 0
+    trees: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -107,6 +116,12 @@ the active usage-limit episode of the model checks (claude-model-checks T§3: ``
                                 and isinstance(e.get("contributors"), list)}
         if type(state.limit_counter) is not int or state.limit_counter < 0:
             state.limit_counter = 0
+        # a malformed tree record is only dropped: the card is then judged by its own date (setting-tree T§3)
+        if not isinstance(state.trees, dict):
+            state.trees = {}
+        state.trees = {card_id: entry for card_id, entry in state.trees.items()
+                       if isinstance(entry, dict) and all(isinstance(entry.get(k), str) for k in TREE_FIELDS)
+                       and activity(entry["user_activity"]) is not None and activity(entry["own_activity"]) is not None}
         for name in ("settings", "cards", "construction", "retiring"):
             if not isinstance(getattr(state, name), dict):
                 raise ValueError(f"invalid {name}")
@@ -188,14 +203,35 @@ def _inputs(card: Card) -> list[Any]:
                                  for c in sorted(card.checklists, key=lambda c: c.pos)]]
 
 
+def inputs_fingerprint(card: Card) -> str:
+    """The fingerprint of what the judgement reads of ``card``: ``own_fp`` of setting-tree T§3."""
+    return fingerprint(_inputs(card))
+
+
+def settled_activity(card: Card, trees: Mapping[str, Any]) -> Optional[datetime]:
+    """The activity ``card`` is judged by (setting-tree T§3): its ``last_activity``, or the user's activity before
+    kankan's last tree writes when the card is unchanged since them (not later than ``own_activity``, same inputs)."""
+    timestamp = activity(card.last_activity)
+    entry = trees.get(card.id)
+    if timestamp is None or not isinstance(entry, dict):
+        return timestamp
+    own = activity(entry.get("own_activity"))
+    if own is None or timestamp > own or entry.get("own_fp") != inputs_fingerprint(card):
+        return timestamp
+    user = activity(entry.get("user_activity"))
+    return min(user, timestamp) if user is not None else timestamp
+
+
 def _schema(spec: CardSpec) -> list[Any]:
     return [spec.optional, sorted(spec.retiring), [[name, list(types)] for name, types in sorted(spec.harnesses.items())]]
 
 
-def _validate(card: Card, spec: CardSpec) -> tuple[Values, list[str]]:
-    """Agents F§4.2: the chosen type per harness, or the problems."""
+def _validate(card: Card, spec: CardSpec) -> tuple[Values, list[str], list[str]]:
+    """Agents F§4.2 with setting-tree T§3: the chosen type per harness, the problems, and the harnesses whose
+    checklist is a choice in progress (no entry in the chosen values: the value in force stays)."""
     problems: list[str] = []
     chosen: Values = {}
+    progress: list[str] = []
     groups: dict[str, list[Any]] = {}
     for checklist in card.checklists:
         groups.setdefault(checklist.name, []).append(checklist)
@@ -208,19 +244,38 @@ def _validate(card: Card, spec: CardSpec) -> tuple[Values, list[str]]:
             template = messages.SETTINGS_MISSING_CHECKLIST if not matches else messages.SETTINGS_DUPLICATE_CHECKLIST
             problems.append(template.format(harness=harness))
             continue
-        ticked = [item for item in matches[0].items if item.state == "complete"]
-        if len(ticked) > 1:
-            problems.append(messages.SETTINGS_TWO_TICKS.format(harness=harness))
-        elif not ticked:
-            if spec.optional:
-                chosen[harness] = None
-            else:
-                problems.append(messages.SETTINGS_NO_TICK.format(harness=harness))
-        elif item_name(ticked[0].name) not in offered:
-            problems.append(messages.SETTINGS_NOT_OFFERED.format(harness=harness, item=ticked[0].name.strip()))
+        items = matches[0].items
+        tree = settingtree.read(settingtree.Tree.of(offered),
+                                [(item.name, item.state == "complete", item.pos) for item in items], harness)
+        if tree.kind == "flat":
+            _validate_flat(harness, [item for item in items if "-" in item_name(item.name)], spec, offered, chosen,
+                           problems)
+        elif tree.kind == "invalid":
+            problems.append(tree.problem or messages.SETTINGS_TWO_TICKS.format(harness=harness))
+        elif tree.kind == "complete":
+            chosen[harness] = tree.type
+        elif tree.kind == "empty" and spec.optional:
+            chosen[harness] = None
         else:
-            chosen[harness] = item_name(ticked[0].name)
-    return chosen, problems
+            progress.append(harness)
+    return chosen, problems, sorted(progress)
+
+
+def _validate_flat(harness: str, items: list[Any], spec: CardSpec, offered: tuple[str, ...], chosen: Values,
+                   problems: list[str]) -> None:
+    """The one-tick rules of agents F§4.2 on the full-type items of a checklist not converted yet (setting-tree T§6)."""
+    ticked = [item for item in items if item.state == "complete"]
+    if len(ticked) > 1:
+        problems.append(messages.SETTINGS_TWO_TICKS.format(harness=harness))
+    elif not ticked:
+        if spec.optional:
+            chosen[harness] = None
+        else:
+            problems.append(messages.SETTINGS_NO_TICK.format(harness=harness))
+    elif item_name(ticked[0].name) not in offered:
+        problems.append(messages.SETTINGS_NOT_OFFERED.format(harness=harness, item=ticked[0].name.strip()))
+    else:
+        chosen[harness] = item_name(ticked[0].name)
 
 
 def applied_text(old: Mapping[str, Optional[str]], new: Mapping[str, Optional[str]]) -> Optional[str]:
@@ -258,7 +313,7 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
     for card in read.cards:
         if card.closed or card.name in controls:
             continue
-        timestamp = activity(card.last_activity)
+        timestamp = settled_activity(card, state.trees)
         fresh = timestamp is None or (date - timestamp).total_seconds() < SETTLE_SECONDS
         if card.name in RESERVED:
             reserved[card.name].append(card)
@@ -322,6 +377,7 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
         revision = record.get("revision", 0) + 1
         old = in_force(state, spec)
         record.update(fingerprint=fp, revision=revision, card_id=matches[0].id if len(matches) == 1 else None)
+        record.pop("progress", None)
         if not matches:
             record["invalid"] = False  # a missing card keeps its value in force (agents T§3.3)
             continue
@@ -332,8 +388,10 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
                            f"duplicate-{card.id}-{name_hash(spec.title)}")
             continue
         card = matches[0]
-        new, problems = _validate(card, spec)
+        new, problems, progress = _validate(card, spec)
         record["invalid"] = bool(problems)
+        if progress and not problems:
+            record["progress"] = progress
         if problems:
             feedback: Optional[str] = messages.SETTINGS_INVALID.format(problem="; ".join(problems), current=display(old))
         else:
@@ -376,6 +434,7 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
             card_error(card, name, [name], fp, record.get("revision", 0) + int(record.get("fingerprint") != fp),
                        messages.SETTINGS_UNKNOWN.format(name=name), f"unknown-{card.id}-{name_hash(name)}")
     present = {c.id for c in read.cards if not c.closed and c.name not in controls}
+    state.trees = {card_id: entry for card_id, entry in state.trees.items() if card_id in present}
     for ident, record in state.cards.items():
         if ident not in present and record.get("key") not in unsettled:
             record["structural"] = []

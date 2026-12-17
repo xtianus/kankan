@@ -7,10 +7,12 @@ import pytest
 from kankan import __version__, cli, faults, gitutil
 from kankan.config import atomic_write_json, file_lock, read_json, registry_block, write_registry_block
 from kankan.refstore import CARD_PREFIX, SEAT_PREFIX, RefStore, card_ref
-from kankan import init, settings_setup, tune
+from kankan import boardsettings, init, settings_setup, tune
+from kankan.boardreader import LIVE
 from kankan.config import LIST_NAMES, load_config
 from kankan.project import Project
 from tests.fixtures.v1_board import build_v1_board
+from tests.helpers import checklist_types
 from tests.fixtures.v1_board import put_card_ref
 
 
@@ -157,6 +159,16 @@ def test_migrate_full(v1, fake_trello, capsys):
         "PUT", f"/1/boards/{old.board_id}")
     assert invoke("migrate") == 0
     assert "nothing to migrate" in capsys.readouterr().out
+    # setting-tree T§6: migrate writes full-type ticks; the first poll turns them into complete paths
+    project = Project.open(paths.repo)
+    project.cfg.agents = {"phases": {phase: [{"type": "claude-sonnet55-medium", "max": 1}]
+                                     for phase in ("analysis", "impl", "review", "integration")}}  # as `kankan up` saves
+    boardsettings.tree_step(project, project.board.settings_cards(cfg.lists["kankan"], LIVE))
+    for title, agent_type in expected.items():
+        [checklist] = [c for c in fake.state["checklists"].values()
+                       if c["idCard"] == settings[title].id and c["name"] == "claude"]
+        assert checklist_types(checklist) == [agent_type]
+        assert not any("-" in item["name"] for item in checklist["checkItems"])
 
 
 def test_migrate_board_list_limit_preserves_cards_and_reuses_first_list(v1, fake_trello, capsys):

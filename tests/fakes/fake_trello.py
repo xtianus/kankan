@@ -741,6 +741,8 @@ class FakeTrello:
                 return 200, item
             if len(parts) == 4 and method == "DELETE":
                 checklist["checkItems"] = [item for item in checklist["checkItems"] if item["id"] != parts[3]]
+                # the worst case of setting-tree T§3: kankan's own deletions move the card's activity too
+                st["cards"][checklist["idCard"]]["dateLastActivity"] = self._now()
                 return 200, {}
         if parts[0] == "cards":
             if len(parts) == 1 and method == "POST":

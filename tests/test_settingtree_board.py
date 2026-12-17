@@ -1,0 +1,320 @@
+"""Choice trees on the board (setting-tree T§4, T§6, T§10 "Integration"): the tree step after a user's tick or untick,
+the flat conversion of an existing board, the construction lock, a racing user tick and the fast pace."""
+
+import threading
+import types
+
+import pytest
+
+from kankan import boardsettings, fastpoll, messages, settings_setup, settingtree
+from kankan.boardreader import LIVE
+from tests.helpers import bind_project, dispatcher_actor
+from tests.test_phase_settings import (IMPL, TEAM, card, override_models, tree_read, checklists, effective_name, has_error, judge,
+                                       kankan_comments, tree_of, up)
+
+WINDOW = 30
+FAST = 3
+
+
+@pytest.fixture
+def project(git_repo, fake_trello, monkeypatch):
+    project = bind_project(git_repo, fake_trello, monkeypatch, fast_poll_seconds=FAST, fast_window_seconds=WINDOW)
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    return project
+
+
+def step(project):
+    """One tree step on a live read of the `kankan` list, as ``poll`` runs it."""
+    boardsettings.tree_step(project, project.board.settings_cards(boardsettings.kankan_list(project), LIVE))
+
+
+def shown(fake, card_id, harness):
+    [checklist] = checklists(fake, card_id, harness)
+    return [(i["name"], i["state"] == "complete") for i in sorted(checklist["checkItems"], key=lambda i: i["pos"])]
+
+
+def user_tick(fake, card_id, harness, name, on=True):
+    [checklist] = checklists(fake, card_id, harness)
+    [item] = [i for i in checklist["checkItems"] if i["name"] == name]
+    fake.user_tick_check_item(card_id, item["id"], on)
+
+
+def started(project, fake):
+    """`kankan up` judged: Implementation Agents holds `61` `sol` `high` for codex."""
+    up(project)
+    judge(project, fake)
+    impl = card(project, fake, IMPL)["id"]
+    assert shown(fake, impl, "codex") == [("61", True), ("sol", True), ("high", True)]
+    return impl
+
+
+def variants_of_61(project):
+    return [name for name in tree_of("codex").options((("version", "61"),)).values]
+
+
+def test_untick_tick_and_effort_lead_to_a_new_type(project, fake_trello):  # F§8 tests 2, 3
+    impl = started(project, fake_trello)
+    user_tick(fake_trello, impl, "codex", "sol", False)
+    step(project)
+    assert shown(fake_trello, impl, "codex") == [("61", True)] + [(v, False) for v in variants_of_61(project)]
+    judge(project, fake_trello)
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61sol-high", "card")
+    assert not has_error(project, fake_trello, impl) and not kankan_comments(fake_trello, impl, "applied")
+    user_tick(fake_trello, impl, "codex", "terra")
+    step(project)
+    efforts = tree_of("codex").options((("version", "61"), ("variant", "terra"))).values
+    assert shown(fake_trello, impl, "codex") == [("61", True), ("terra", True)] + [(e, False) for e in efforts]
+    user_tick(fake_trello, impl, "codex", "medium")
+    step(project)
+    assert shown(fake_trello, impl, "codex") == [("61", True), ("terra", True), ("medium", True)]
+    judge(project, fake_trello)
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61terra-medium", "card")
+    assert kankan_comments(fake_trello, impl, "applied: `codex-gpt61sol-high` → `codex-gpt61terra-medium`")
+
+
+def test_orphans_below_an_untick_are_deleted(project, fake_trello):
+    impl = started(project, fake_trello)
+    user_tick(fake_trello, impl, "codex", "61", False)  # `sol` and `high` stay ticked below: orphans
+    step(project)
+    assert shown(fake_trello, impl, "codex") == [(v, False) for v in tree_of("codex").options(()).values]
+    judge(project, fake_trello)
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61sol-high", "card")
+    assert not has_error(project, fake_trello, impl)
+
+
+def test_the_step_records_the_user_activity_before_its_writes(project, fake_trello):
+    impl = started(project, fake_trello)
+    user_tick(fake_trello, impl, "codex", "sol", False)
+    before = fake_trello.state["cards"][impl]["dateLastActivity"]
+    step(project)
+    entry = boardsettings.load(project).trees[impl]
+    assert entry["user_activity"] == before
+    assert entry["own_activity"] == fake_trello.state["cards"][impl]["dateLastActivity"]
+
+
+def test_two_ticks_are_left_alone_until_one_is_unticked(project, fake_trello):  # F§8 test 8
+    impl = started(project, fake_trello)
+    user_tick(fake_trello, impl, "codex", "sol", False)
+    step(project)
+    user_tick(fake_trello, impl, "codex", "sol")
+    user_tick(fake_trello, impl, "codex", "terra")
+    before = shown(fake_trello, impl, "codex")
+    step(project)
+    assert shown(fake_trello, impl, "codex") == before
+    judge(project, fake_trello)
+    assert has_error(project, fake_trello, impl)
+    user_tick(fake_trello, impl, "codex", "sol", False)
+    step(project)
+    assert [name for name, on in shown(fake_trello, impl, "codex") if on] == ["61", "terra"]
+    judge(project, fake_trello)
+    assert not has_error(project, fake_trello, impl)
+
+
+def test_the_step_is_skipped_under_the_construction_lock(project, fake_trello):
+    impl = started(project, fake_trello)
+    user_tick(fake_trello, impl, "codex", "sol", False)
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with settings_setup.construction_lock(project):
+            held.set()
+            release.wait(10)
+    thread = threading.Thread(target=hold)
+    thread.start()
+    held.wait(10)
+    try:
+        step(project)
+        assert shown(fake_trello, impl, "codex") == [("61", True), ("sol", False), ("high", True)]
+    finally:
+        release.set()
+        thread.join()
+    step(project)
+    assert shown(fake_trello, impl, "codex") == [("61", True)] + [(v, False) for v in variants_of_61(project)]
+
+
+def test_a_user_tick_during_the_writes_converges_at_the_next_step(project, fake_trello, monkeypatch):
+    impl = started(project, fake_trello)
+    user_tick(fake_trello, impl, "codex", "sol", False)
+    real = boardsettings.apply_tree_ops
+
+    def racing(project_, card_id, checklist_id, ops):
+        monkeypatch.setattr(boardsettings, "apply_tree_ops", real)
+        user_tick(fake_trello, impl, "codex", "sol")  # the user changes their mind meanwhile
+        real(project_, card_id, checklist_id, ops)
+    monkeypatch.setattr(boardsettings, "apply_tree_ops", racing)
+    step(project)
+    step(project)
+    efforts = tree_of("codex").options((("version", "61"), ("variant", "sol"))).values
+    assert shown(fake_trello, impl, "codex") == [("61", True), ("sol", True)] + [(e, False) for e in efforts]
+
+
+# ---------------------------------------------------------------------- flat boards (setting-tree T§6, F§8 test 12)
+
+def make_flat(project, fake, card_id, harness, ticks):
+    """The checklist of the earlier layout: every offered type, with ``ticks`` ticked."""
+    [checklist] = checklists(fake, card_id, harness)
+    checklist["checkItems"] = [{"id": fake.new_id(), "name": name, "state": "complete" if name in ticks else "incomplete",
+                                "pos": (i + 1) * 1024} for i, name in enumerate(tree_of(harness).offered)]
+
+
+def test_flat_board_with_one_tick_becomes_its_path_without_comment(project, fake_trello):
+    impl = started(project, fake_trello)
+    make_flat(project, fake_trello, impl, "codex", {"codex-gpt61sol-high"})
+    judge(project, fake_trello)
+    step(project)
+    assert shown(fake_trello, impl, "codex") == [("61", True), ("sol", True), ("high", True)]
+    judge(project, fake_trello)
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61sol-high", "card")
+    assert not kankan_comments(fake_trello, impl, "applied") and not has_error(project, fake_trello, impl)
+
+
+def test_flat_board_with_several_ticks_takes_the_value_in_force(project, fake_trello):
+    impl = started(project, fake_trello)
+    make_flat(project, fake_trello, impl, "codex", {"codex-gpt61terra-medium", "codex-gpt6astra-high"})
+    step(project)
+    assert shown(fake_trello, impl, "codex") == [("61", True), ("sol", True), ("high", True)]
+    text = messages.SETTINGS_TREE_CONVERTED.format(harness="codex", target="`codex-gpt61sol-high`")
+    assert kankan_comments(fake_trello, impl, text)
+    judge(project, fake_trello)
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61sol-high", "card")
+    assert not kankan_comments(fake_trello, impl, "applied")
+
+
+def test_flat_phase_checklist_without_tick_becomes_the_empty_tree(project, fake_trello):
+    impl = started(project, fake_trello)
+    make_flat(project, fake_trello, impl, "codex", set())
+    step(project)
+    assert shown(fake_trello, impl, "codex") == [(v, False) for v in tree_of("codex").options(()).values]
+    judge(project, fake_trello)
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61sol-high", "card")
+    assert not has_error(project, fake_trello, impl)
+
+
+def test_flat_team_review_with_one_tick_keeps_the_teammate(project, fake_trello):
+    up(project, teamreview=["codex-gpt61sol-high"])
+    judge(project, fake_trello)
+    team = card(project, fake_trello, TEAM)["id"]
+    make_flat(project, fake_trello, team, "codex", {"codex-gpt61sol-high"})
+    make_flat(project, fake_trello, team, "claude", set())
+    step(project)
+    judge(project, fake_trello)
+    assert [t.name for t in boardsettings.teammates(project)] == ["codex-gpt61sol-high"]
+    assert shown(fake_trello, team, "claude") == [(v, False) for v in tree_of("claude").options(()).values]
+
+
+def test_flat_team_review_with_several_ticks_and_no_teammate_becomes_the_empty_tree(project, fake_trello):
+    # The seed is a Codex teammate; the card's value in force (none) must win over it.
+    up(project, teamreview=["codex-gpt61sol-high"])
+    judge(project, fake_trello)
+    team = card(project, fake_trello, TEAM)["id"]
+    make_flat(project, fake_trello, team, "codex", set())
+    judge(project, fake_trello)
+    assert boardsettings.teammates(project) == []
+    applied = len(kankan_comments(fake_trello, team, "applied"))
+    make_flat(project, fake_trello, team, "codex", {"codex-gpt61sol-high", "codex-gpt61terra-medium"})
+    step(project)
+    assert shown(fake_trello, team, "codex") == [(v, False) for v in tree_of("codex").options(()).values]
+    text = messages.SETTINGS_TREE_CONVERTED.format(harness="codex", target=messages.SETTINGS_NONE)
+    assert kankan_comments(fake_trello, team, text)
+    judge(project, fake_trello)
+    assert boardsettings.teammates(project) == []
+    assert len(kankan_comments(fake_trello, team, "applied")) == applied
+
+
+def test_interrupted_conversion_is_judged_flat_and_completed_next(project, fake_trello, monkeypatch):
+    impl = started(project, fake_trello)
+    make_flat(project, fake_trello, impl, "codex", {"codex-gpt61sol-high"})
+    real = settingtree.edits
+
+    def first_writes(items, layout, **kwargs):
+        ops = real(items, layout, **kwargs)
+        return [op for op in ops if op.kind == "create"] + [op for op in ops if op.kind == "delete"][:3]
+    monkeypatch.setattr(settingtree, "edits", first_writes)
+    step(project)
+    monkeypatch.setattr(settingtree, "edits", real)
+    names = [name for name, _ in shown(fake_trello, impl, "codex")]
+    assert "61" in names and any("-" in name for name in names)
+    judge(project, fake_trello)
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61sol-high", "card")
+    assert not has_error(project, fake_trello, impl)
+    step(project)
+    assert shown(fake_trello, impl, "codex") == [("61", True), ("sol", True), ("high", True)]
+
+
+# ---------------------------------------------------------------------- the fast pace (F§8 tests 2, 9)
+
+def test_fast_step_answers_and_kankan_writes_do_not_extend_the_window(project, fake_trello, monkeypatch):
+    offset = {"s": 0.0}
+    import time
+    real_time = time.time
+    fake_clock = types.SimpleNamespace(time=lambda: real_time() + offset["s"])
+    monkeypatch.setattr(fastpoll, "time", fake_clock)
+    impl = started(project, fake_trello)
+    snap = project.board.snapshot(LIVE)
+    fastpoll.observe(project, [c for c in snap.cards.values() if c.list_id == project.cfg.lists["kankan"]])
+    user_tick(fake_trello, impl, "codex", "sol", False)
+    offset["s"] += FAST + 1
+    snap = project.board.snapshot(LIVE)
+    fastpoll.observe(project, [c for c in snap.cards.values() if c.list_id == project.cfg.lists["kankan"]])
+    [window] = fastpoll.windows(project)
+    assert window.card_id == impl
+    offset["s"] += FAST + 1
+    fastpoll.step(project, dispatcher_actor(project))
+    assert shown(fake_trello, impl, "codex")[1:] == [(v, False) for v in variants_of_61(project)]
+    offset["s"] += FAST + 1
+    snap = project.board.snapshot(LIVE)
+    fastpoll.observe(project, [c for c in snap.cards.values() if c.list_id == project.cfg.lists["kankan"]])
+    assert fastpoll.windows(project) == [window]  # kankan's rewrite is not activity
+    offset["s"] += WINDOW
+    assert fastpoll.windows(project) == []
+
+
+def test_doctor_drops_a_withdrawn_option_of_the_open_level(project, fake_trello, isolated_home):  # F§8 test 11
+    impl = started(project, fake_trello)
+    user_tick(fake_trello, impl, "codex", "sol", False)
+    step(project)
+    assert "terra" in [name for name, _ in shown(fake_trello, impl, "codex")]
+    override_models(isolated_home, "codex", {"gpt-6.1-terra"})
+    settings_setup.ensure(project)
+    names = [name for name, _ in shown(fake_trello, impl, "codex")]
+    assert "terra" not in names and names[0] == "61"
+    assert tree_read(fake_trello, impl, "codex").kind in ("incomplete", "complete")
+
+
+def test_doctor_cuts_an_incomplete_path_at_a_withdrawn_value(project, fake_trello, isolated_home):  # F§7
+    impl = started(project, fake_trello)
+    user_tick(fake_trello, impl, "codex", "high", False)
+    step(project)  # `61` `sol` ticked, the efforts open
+    override_models(isolated_home, "codex", {"gpt-6.1-sol"})
+    settings_setup.ensure(project)
+    read = tree_read(fake_trello, impl, "codex")
+    assert read.kind in ("incomplete", "complete") and ("variant", "sol") not in read.path
+    assert "sol" not in [name for name, _ in shown(fake_trello, impl, "codex")]
+
+
+def test_kankans_rewrite_does_not_delay_the_judgement_of_the_users_effort(project, fake_trello):  # F§8 test 3
+    """The user ticked the effort 11 s ago; kankan's deletion of its siblings just now moves the card's activity, yet
+    the card is judged by the user's tick (``trees``), and would not be without the record."""
+    from datetime import datetime, timedelta, timezone
+    impl = started(project, fake_trello)
+    user_tick(fake_trello, impl, "codex", "sol", False)
+    step(project)
+    user_tick(fake_trello, impl, "codex", "terra")
+    step(project)
+    user_tick(fake_trello, impl, "codex", "medium")
+    earlier = datetime.now(timezone.utc) - timedelta(seconds=11)
+    fake_trello.state["cards"][impl]["dateLastActivity"] = earlier.strftime("%Y-%m-%dT%H:%M:%S.") + "000Z"
+    step(project)  # deletes the other efforts: the card's activity is now
+    assert shown(fake_trello, impl, "codex") == [("61", True), ("terra", True), ("medium", True)]
+    path = project.paths.kankan_dir / "board-settings.json"
+    import json
+    saved = json.loads(path.read_text())
+    assert impl in saved["trees"]
+    path.write_text(json.dumps({**saved, "trees": {}}))  # control: without the record the card is not settled
+    boardsettings.refresh(project)
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61sol-high", "card")
+    current = json.loads(path.read_text())
+    path.write_text(json.dumps({**current, "trees": saved["trees"]}))
+    boardsettings.refresh(project)
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61terra-medium", "card")
+    assert kankan_comments(fake_trello, impl, "applied: `codex-gpt61sol-high` → `codex-gpt61terra-medium`")
