@@ -211,14 +211,21 @@ def test_f9_10_all_windows_cost_one_snapshot_and_one_activity_read(project, fake
         fake.user_comment(card_id, "hello")
     observe(project)
     assert len(fastpoll.windows(project)) == 2 + len(setting_ids)
-    monkeypatch.setattr(boardsettings, "poll", lambda project, interval=None: None)  # judged elsewhere: costs here
+    # the board reader's cache, which the tests switch off, is what shares one snapshot between the step and the
+    # settings read at the fast interval
+    monkeypatch.delenv("KANKAN_TEST_NO_CACHE", raising=False)
+    polls = []
+    real_poll = boardsettings.poll
+    monkeypatch.setattr(boardsettings, "poll", lambda project, interval=None: polls.append(interval) or real_poll(
+        project, interval=interval))
     clock.advance(FAST + 1)
     before_activity = len(activity_reads(fake))
     before = len(fake.requests)
     fastpoll.step(project, actor)
     new = [path for _, path in fake.requests[before:]]
     boards = [p for p in new if p == f"/1/boards/{project.cfg.board_id}"]
-    assert len(boards) == 1
+    assert polls == [FAST]  # the settings read ran, at the fast interval
+    assert len(boards) <= 1  # one snapshot (none when the cache is fresh enough) for the step and the settings read
     assert len(activity_reads(fake)) - before_activity == 1
 
 

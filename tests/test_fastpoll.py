@@ -6,11 +6,11 @@ import time as real_time
 
 import pytest
 
-from kankan import boardsettings, fastpoll
+from kankan import boardsettings, fastpoll, messages
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError, Status
 from tests.helpers import write_settings
-from tests.test_phase_settings import AGENTS, IMPL, age, card, choose, kankan_comments, tick, up  # noqa: F401
+from tests.test_phase_settings import AGENTS, IMPL, age, card, choose, kankan_comments, tick, ticked, up  # noqa: F401
 from tests.test_phase_settings import project  # noqa: F401  (the fixture)
 
 
@@ -141,6 +141,9 @@ def test_f9_8_other_cards_never_have_a_window(board, fake_trello, clock):
     fake_trello.user_comment(other["id"], "hello")
     alerts = fake_trello.add_card(kankan_list, "Alerts")
     fake_trello.user_comment(alerts["id"], "hello")
+    question = fake_trello.add_card(board.cfg.lists["analysis"], "a question")
+    fake_trello.state["cards"][question["id"]]["idLabels"].append(board.cfg.labels["question"])
+    fake_trello.user_comment(question["id"], "why?")
     observe(board, clock)
     assert fastpoll.windows(board) == []
 
@@ -282,10 +285,18 @@ def test_f9_1_a_run_of_changes_is_judged_at_the_fast_interval(board, fake_trello
     clock.offset += 31
     boardsettings.poll(board)  # noticed at the usual pace: the window opens
     assert IMPL in names(board)
+    impl = card(board, fake_trello, IMPL)["id"]
+    applied = messages.SETTINGS_APPLIED.split("{", 1)[0]
+    reads = len(fake_trello.requests)
+    clock.offset += 3.1
+    boardsettings.poll(board)  # due after the fast interval, but the change is not 10 s old: not judged yet
+    assert len(fake_trello.requests) > reads  # a settings read well inside settings_poll_seconds
+    assert 3.1 < board.settings.get("settings_poll_seconds")
+    assert not kankan_comments(fake_trello, impl, applied)
     settle(fake_trello)
     clock.offset += 3.1
-    boardsettings.poll(board)  # inside the window: due after the fast interval, judged after the 10 s age
-    assert any("applied" in c or "claude-opus55-high" in c for c in kankan_comments(fake_trello, card(board, fake_trello, IMPL)["id"]))
+    boardsettings.poll(board)  # one fast interval later, the change is 10 s old: judged and applied
+    assert [c for c in kankan_comments(fake_trello, impl, applied) if "claude-opus55-high" in c]
 
 
 def test_f9_1_outside_a_window_the_usual_interval_holds(board, fake_trello, clock):
@@ -347,6 +358,24 @@ def test_f9_4_kankans_own_changes_open_no_window(board, fake_trello, clock):
     clock.offset += 31
     boardsettings.poll(board)
     assert fastpoll.windows(board) == []
+
+
+def test_f9_4_a_doctor_retick_of_a_withdrawn_item_opens_no_window(project, fake_trello, clock, isolated_home):
+    from kankan import settings_setup
+    from tests.test_phase_settings import judge, override_models
+    up(project)
+    judge(project, fake_trello)
+    impl = card(project, fake_trello, IMPL)["id"]
+    choose(fake_trello, impl, "claude", "claude-sonnet5-medium")
+    judge(project, fake_trello)
+    choose(fake_trello, impl, "claude", "claude-opus55-medium")  # ticked, not judged yet
+    (project.paths.kankan_dir / "fast-poll.json").unlink(missing_ok=True)
+    prime(project, clock)  # the member's ticks are history
+    override_models(isolated_home, "claude", {"claude-opus-5-5"})
+    settings_setup.ensure(project)  # kankan re-ticks the value in force and comments
+    assert ticked(fake_trello, impl, "claude") == ["claude-sonnet5-medium"]
+    observe(project, clock)
+    assert fastpoll.windows(project) == []
 
 
 def test_f9_7_description_label_and_comment_edits_open_nothing(board, fake_trello, clock):

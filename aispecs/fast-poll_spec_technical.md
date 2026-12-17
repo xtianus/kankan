@@ -28,7 +28,7 @@ Both are read through `project.settings` at each use (cached by modification tim
 - `cursor`: the date of the newest action read, or empty before the first read;
 - `read_at`: wall-clock time of the last activity read, which rate-limits reads to one per `fast_poll_seconds` across processes;
 - `windows`: per card ID, `kind` (`settings` or `control`), `name` (the card's title when last seen) and `activity_at` (the wall-clock time of the last activity: the local time of the read minus the action's age, the age being the response `Date` minus the action `date`, both from Trello's clock, never below 0);
-- `backoff_until`: wall-clock time before which no fast check runs;
+- `backoff_until`: wall-clock time before which no fast check runs, and `failing`, set from a failed read to the next successful one, so that `fast_poll_failed` is logged once per episode;
 - `unsupported`: the time of a refused read, or null.
 
 A window's expiry is `activity_at + fast_window_seconds`, computed at each use so a changed duration applies at once. `fastpoll.windows(project)` returns the windows not yet expired and is empty when `fast_window_seconds` is 0. The state file is never required: a missing or malformed file reads as empty state (logged once), and deleting it only closes the windows. Naming avoids "fast" in `board-settings.json`, whose `last_fast_read` is the settings reservation and is unrelated.
@@ -40,8 +40,8 @@ A window's expiry is `activity_at + fast_window_seconds`, computed at each use s
 1. With `fast_window_seconds` 0: the windows are cleared and nothing is read.
 2. Windows whose card is not among `kankan_cards` (moved, archived, deleted) or that expired are dropped.
 3. When `read_at` is less than `fast_poll_seconds` old, or `backoff_until` or `unsupported` is in force, it stops here.
-4. The watched cards are those of `kankan_cards` whose ID is a setting card's (`board-settings.json`, every key of `boardconfig.KEYS`, so `Partner Agents` and `Team Review Agents` included) or a control card's (`control-cards.json`). With no watched card, the cursor still advances.
-5. The activity read since `cursor` ([§2](#2-the-activity-read)). The first read of a state without a cursor only sets the cursor to the newest action's date (or the response date) and opens nothing, so history never opens a window.
+4. The watched cards are those of `kankan_cards` whose ID is a control card's (`control-cards.json`), or a setting card's: its title is one of `boardconfig.TITLES` (every key of `boardconfig.KEYS`, so `Partner Agents` and `Team Review Agents` included) or its ID is the card a key's judgement recorded in `board-settings.json`, so a card is watched from its creation, before its first judgement. With no watched card, the cursor still advances.
+5. The activity read since `cursor` ([§2](#2-the-activity-read)). The first read of a state without a cursor asks for one action and only sets the cursor to the newest action's date (or the response date) and opens nothing, so history never opens a window.
 6. Each action on a watched card whose `idMemberCreator` is in `notify.input_members(project, max_age(poll_seconds))` (board members other than kankan's account) counts. A comment carrying a kankan op-id marker does not count, with the same rule as forwarding ([workflow T§20.3](workflow_spec_technical.md#203-forwarding-comments)). An action whose age is at least the window duration opens nothing. Otherwise the card's window is opened or its `activity_at` moved forward, never back.
 7. `cursor` advances to the newest action date and `read_at` is set. A window opened or closed is logged (`fast_poll_open`, `fast_poll_close`) and never written to the board.
 

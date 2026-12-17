@@ -221,7 +221,7 @@ def observe(project: Project, kankan_cards: Iterable[Card]) -> None:
         cursor = state["cursor"]
     watched = _watched(project, cards)
     try:
-        read = project.board.board_activity(cursor or None)
+        read = project.board.board_activity(cursor or None, 1000 if cursor else 1)  # the first read only places the cursor
         read_at = time.time()
         actions = [a for a in read.actions if a.type in ACTIVITY_TYPES]
         relevant = [a for a in actions if (a.data.get("card") or {}).get("id") in watched]
