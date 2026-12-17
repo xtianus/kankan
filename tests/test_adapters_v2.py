@@ -442,6 +442,24 @@ def test_codex_limit_above_padded_composer():
     assert classify(codex, resumed, 30, now, rome).state == "ready"
 
 
+def test_monthly_spend_limit_does_not_use_the_weekly_reset():
+    screen = "  ⎿  You've hit your monthly spend limit · your weekly limit resets 11am (Europe/Rome)"
+    now = datetime(2026, 12, 17, 9, 54, tzinfo=timezone.utc)
+    result = classify(load_adapter(None, "claude"), screen, 30, now, timezone.utc)
+    assert (result.state, result.resume_at, result.resume_window) == ("limit", None, None)
+
+
+def test_resume_time_requires_a_whole_weekday_name_or_abbreviation():
+    assert parse_resume("monthly spend limit · resets 4pm", NOW, timezone.utc) == datetime(
+        2026, 11, 8, 16, tzinfo=timezone.utc)
+    assert parse_resume("resets Monday 4pm", NOW, timezone.utc) == datetime(
+        2026, 11, 9, 16, tzinfo=timezone.utc)
+    assert parse_resume("resets Tues 4pm", NOW, timezone.utc) == datetime(
+        2026, 11, 10, 16, tzinfo=timezone.utc)
+    assert parse_resume("resets Thurs 4pm", NOW, timezone.utc) == datetime(
+        2026, 11, 12, 16, tzinfo=timezone.utc)
+
+
 def test_resume_past_time_rolls_to_tomorrow():
     result = parse_resume("resets 1pm", NOW, timezone.utc)
     assert result == datetime(2026, 11, 9, 13, 0, tzinfo=timezone.utc)
