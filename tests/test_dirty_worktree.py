@@ -375,7 +375,7 @@ def retired(project, name):
 
 
 def test_removal_drops_the_retirement_marker_of_an_instance_whose_launcher_ended(project, posted):
-    """Limit-reassign T§4, agents T§6.6: nothing restarts a cardless instance stopped before its former conversation
+    """Limit-reassign F§5 test 8, T§4, agents T§6.6: nothing restarts a cardless instance stopped before its former conversation
     resumed, so the dispatcher's removal drops the marker and removes the clean old checkout."""
     worktree = retired(project, "impl-claude-3")
     actor = dispatcher.occupy_lease(project)
@@ -387,7 +387,7 @@ def test_removal_drops_the_retirement_marker_of_an_instance_whose_launcher_ended
 
 
 def test_removal_after_dropping_the_marker_keeps_a_dirty_old_checkout(project, posted):
-    """The removal neither detaches nor cleans the retired checkout: a file left there keeps it, A8 names that file
+    """Limit-reassign F§5 test 8: the removal neither detaches nor cleans the retired checkout: a file left there keeps it, A8 names that file
     (not the pending handover), and the instance goes once the file is gone."""
     worktree = retired(project, "impl-claude-3")
     (worktree / "left.txt").write_text("x")
