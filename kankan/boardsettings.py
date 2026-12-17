@@ -10,6 +10,7 @@ next ``poll`` or ``refresh`` (``record_checks``)."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import json
@@ -393,25 +394,26 @@ def tree_step(project: Project, read: SettingsRead) -> None:
     from kankan import settings_setup
     if not read.list_available:
         return
-    try:
-        with settings_setup.construction_lock(project, blocking=False):
-            state = load(project)
-            all_specs = specs(project, state, adapters_for(project))
-            building = {intent.get("card_id") for intent in state.construction.values()}
-            titles: dict[str, int] = {}
-            for card in read.cards:
-                if not card.closed:
-                    titles[card.name] = titles.get(card.name, 0) + 1
-            for card in read.cards:
-                key = boardconfig.BY_TITLE.get(card.name)
-                if key is None or key not in all_specs or card.closed or titles[card.name] > 1 \
-                        or card.id in building or key in state.construction:
-                    continue
-                spec = all_specs[key]
-                if _tree_plan(card, spec, boardconfig.in_force(state, spec)):
-                    _tree_card(project, card.id, spec)
-    except FileLockTimeout:
-        return
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(settings_setup.construction_lock(project, blocking=False))
+        except FileLockTimeout:
+            return  # `up` or `doctor` is building: the next poll steps
+        state = load(project)
+        all_specs = specs(project, state, adapters_for(project))
+        building = {intent.get("card_id") for intent in state.construction.values()}
+        titles: dict[str, int] = {}
+        for card in read.cards:
+            if not card.closed:
+                titles[card.name] = titles.get(card.name, 0) + 1
+        for card in read.cards:
+            key = boardconfig.BY_TITLE.get(card.name)
+            if key is None or key not in all_specs or card.closed or titles[card.name] > 1 \
+                    or card.id in building or key in state.construction:
+                continue
+            spec = all_specs[key]
+            if _tree_plan(card, spec, boardconfig.in_force(state, spec)):
+                _tree_card(project, card.id, spec)
 
 
 def _tree_card(project: Project, card_id: str, spec: CardSpec) -> None:

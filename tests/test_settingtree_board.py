@@ -271,3 +271,31 @@ def test_doctor_cuts_an_incomplete_path_at_a_withdrawn_value(project, fake_trell
     read = tree_read(fake_trello, impl, "codex")
     assert read.kind in ("incomplete", "complete") and ("variant", "sol") not in read.path
     assert "sol" not in [name for name, _ in shown(fake_trello, impl, "codex")]
+
+
+def test_kankans_rewrite_does_not_delay_the_judgement_of_the_users_effort(project, fake_trello):  # F§8 test 3
+    """The user ticked the effort 11 s ago; kankan's deletion of its siblings just now moves the card's activity, yet
+    the card is judged by the user's tick (``trees``), and would not be without the record."""
+    from datetime import datetime, timedelta, timezone
+    impl = started(project, fake_trello)
+    user_tick(fake_trello, impl, "codex", "sol", False)
+    step(project)
+    user_tick(fake_trello, impl, "codex", "terra")
+    step(project)
+    user_tick(fake_trello, impl, "codex", "medium")
+    earlier = datetime.now(timezone.utc) - timedelta(seconds=11)
+    fake_trello.state["cards"][impl]["dateLastActivity"] = earlier.strftime("%Y-%m-%dT%H:%M:%S.") + "000Z"
+    step(project)  # deletes the other efforts: the card's activity is now
+    assert shown(fake_trello, impl, "codex") == [("61", True), ("terra", True), ("medium", True)]
+    path = project.paths.kankan_dir / "board-settings.json"
+    import json
+    saved = json.loads(path.read_text())
+    assert impl in saved["trees"]
+    path.write_text(json.dumps({**saved, "trees": {}}))  # control: without the record the card is not settled
+    boardsettings.refresh(project)
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61sol-high", "card")
+    current = json.loads(path.read_text())
+    path.write_text(json.dumps({**current, "trees": saved["trees"]}))
+    boardsettings.refresh(project)
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61terra-medium", "card")
+    assert kankan_comments(fake_trello, impl, "applied: `codex-gpt61sol-high` → `codex-gpt61terra-medium`")

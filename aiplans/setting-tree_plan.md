@@ -93,6 +93,7 @@ Run the tests of each step serially while working. Run the full suite once at th
 - tests/test_doctor.py
 - tests/test_model_check_limits.py
 - tests/test_fake_trello_actions.py
+- tests/test_migrate.py
 - tests/test_acceptance_index.py
 - tests/test_adapters_v2.py
 - tests/test_status.py
