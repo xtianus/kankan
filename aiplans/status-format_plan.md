@@ -20,7 +20,7 @@ In `tests/test_status.py`, add the tests of [technical §4](../aispecs/status-fo
 
 - `docs/user-manual.md`: in the troubleshooting item about `kankan status --verbose`, say that each phase line starts with the assignment `kankan up` accepts, so it can be copied to restart a phase as it runs.
 - Drop "(not implemented)" from the titles of both `aispecs/status-format_spec_*.md` files.
-- Increment `kankan/VERSION` (0.2.68 → next).
+- Increment `kankan/VERSION` (0.2.69 on `kankan-agents` → 0.2.70).
 
 ## Step 5. Full suite
 
