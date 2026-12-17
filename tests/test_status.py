@@ -241,7 +241,7 @@ def test_f9_12_status_lists_an_open_fast_poll_window_until_it_closes(project, fa
     path = project.paths.kankan_dir / "fast-poll.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"cursor": "", "windows": {card["id"]: {
-        "kind": "settings", "name": "Analysis Agents", "activity_at": now - 11.5}}}))
+        "kind": "settings", "name": "Analysis Agents", "noticed_at": now - 11.5}}}))
     window_seconds = project.settings.get("fast_window_seconds")
     data = diag.status(project)
     assert data["fast_poll"] == [{"card": card["id"], "name": "Analysis Agents",

@@ -552,6 +552,10 @@ ACCEPTANCE = {
         11: ("fastpoll:f9_11_window_seconds_zero_clears_windows_and_reads_nothing",
              "fastpoll:f9_11_fast_poll_seconds_sets_the_interval_and_the_feature_returns"),
         12: ("status:f9_12_status_lists_an_open_fast_poll_window_until_it_closes",),
+        13: ("fastpoll:f9_13_a_first_change_noticed_late_still_opens_a_window_that_catches_the_next_tick",
+             "fastpoll:activity_older_than_the_window_still_opens_a_window_counted_from_noticing"),
+        14: ("fastpoll:f9_14_an_activity_older_than_the_horizon_opens_no_window_and_is_judged_by_the_usual_poll",
+             "fastpoll:activity_older_than_the_opening_horizon_opens_nothing"),
     },
     "setting-tree": {
         1: ("settingtree:read_complete_shows_only_the_path",

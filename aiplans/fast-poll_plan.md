@@ -1,59 +1,38 @@
-# Implementation plan for the fast-poll window on setting and control cards
+# Implementation plan for the fast-poll window measured from noticing
 
-Implement [fast-poll F§1–§10](../aispecs/fast-poll_spec_functional.md) and [fast-poll T§1–§7](../aispecs/fast-poll_spec_technical.md). Each step keeps the suite green. Run the focused tests named in a step while working on it, then `.venv/bin/mypy` and the full parallel suite at the end.
+Implement the revision of [fast-poll F§3, F§5, F§6 and F§9](../aispecs/fast-poll_spec_functional.md) and [fast-poll T§3, T§4, T§6 and T§7](../aispecs/fast-poll_spec_technical.md) (card QTpn3kkn, "Fast-poll window bug"). The first implementation of the feature is in Git history (commit 93740e4 and the plan before this one). Run the focused tests named in each step while working on it, then `.venv/bin/mypy` and the full parallel suite at the end.
 
-1. **Settings.** Add `fast_poll_seconds` (int, ≥ 1, default 3, local) and `fast_window_seconds` (int, ≥ 0, default 30, local) to `SETTINGS` in [tune.py](../kankan/tune.py) under `Board polling`, with their descriptions in [messages.py](../kankan/messages.py). Add both rows to the settings table and a short paragraph on the window next to the polling keys in [user-manual.md](../docs/user-manual.md). Run the layout maintenance on [kankan.tune/config.properties](../kankan.tune/config.properties) so it lists both keys commented out. Tests: `tests/test_tune_settings.py`, `tests/test_properties.py`, `tests/test_acceptance_index.py::test_config_reference_matches_settings`.
+1. **Window state counted from noticing.** In [fastpoll.py](../kankan/fastpoll.py), replace the window record's `activity_at` with `noticed_at` (T§3): `_load` keeps only records with a numeric `noticed_at`, so a file written by the previous version loads with no window, and `_open` computes the expiry from `noticed_at`. In `observe` (T§4 step 6), compute the opening horizon `fast_window_seconds + settings_poll_seconds + wait_poll_seconds` from `project.settings` at the call. Skip actions whose age is at or above the horizon, not the duration. Set or move `noticed_at` to `read_at` (the local time taken when the read returned), never back. Keep the age measured from the response `Date`, and 0 without one. Update the docstrings that mention the activity time, including the module docstring and `failed`. Tests in `tests/test_fastpoll.py`: rewrite `test_activity_older_than_the_window_opens_nothing` as two tests, an action backdated 40 s that opens a window with about 30 s left and an action backdated past the horizon that opens nothing. Add a case showing the horizon follows the three settings. Rewrite `test_activity_age_comes_from_the_response_date` so the age decides whether the action counts (just under the horizon opens) while the expiry is `noticed_at + duration`. Add an extension that moves `noticed_at` to the later read, and a state file with `activity_at` records loading with no window. Run `tests/test_fastpoll.py` and `tests/test_fastpoll_step.py`, and check that no other existing case relied on the old expiry.
 
-2. **Activity read and fake.** Add `TrelloClient.read_board_activity` (T§2) in [trello.py](../kankan/trello.py), returning the actions and the response date, and the always-live `BoardReader.board_activity` delegate in [boardreader.py](../kankan/boardreader.py). In [fake_trello.py](../tests/fakes/fake_trello.py), serve the board-wide read with the combined filter (`since`, `limit`, newest first, both action kinds with `idMemberCreator`, `data.card.id`, `data.checkItem`) and add a switch that answers 400. Add the SHOULD row and the endpoint mapping to [kanban_requirements.md](../aispecs/kanban_requirements.md) in the same commit as the client call. Add the shape check to [test_trello_live.py](../tests/live/test_trello_live.py). Tests: new cases in `tests/test_trello_v02.py` and `tests/test_fake_trello_actions.py`.
+2. **Status.** [diag.py](../kankan/diag.py) reads the windows through `fastpoll.windows`, so its code is unchanged. In `tests/test_status.py`, write `noticed_at` instead of `activity_at` in the hand-made state file. Tests: `tests/test_status.py`.
 
-3. **Window state and observation.** Create [fastpoll.py](../kankan/fastpoll.py) with the state file and its flock, `windows`, `observe`, `settings_interval`, the back-off and the `unsupported` handling (T§3, T§4). Keep it fully annotated and under the global mypy checks. Tests: new `tests/test_fastpoll.py` with the unit cases of T§7.
+3. **The card's scenario and the stale activity (F§9 tests 13 and 14).** In `tests/test_fastpoll.py`, with `settings_poll_seconds=30` written through `write_settings`, test 13 does three things. A member's untick on `Analysis Agents` is backdated 40 s. `boardsettings.poll` answers and judges it and opens the window with about 30 s left. A second member tick 2 s later is read by `fastpoll.step` within one fast interval, and its `tree_step` answer is written in that step. Use the fixtures of `tests/test_settingtree_board.py` for a choice-tree card if the plain setting card has no tree answer to observe. Test 14: a member's tick backdated 120 s opens no window and is still judged by the usual poll. Add both tests to the `fast-poll` entry of [test_acceptance_index.py](../tests/test_acceptance_index.py). Tests: `tests/test_fastpoll.py`, `tests/test_acceptance_index.py`.
 
-4. **Settings poll.** In [boardsettings.py](../kankan/boardsettings.py), let `poll` take an optional `interval` (default `fastpoll.settings_interval(project)`), return whether its read succeeded, and call `fastpoll.observe` with the read's cards after a successful read. Callers that ignored the result keep doing so. Tests: `tests/test_phase_settings.py` (unchanged behaviour outside a window) and new integration cases in `tests/test_fastpoll.py` for F§9 tests 1–4, 7 and 11.
+4. **Live test on the test board.** Add `test_live_fast_poll_window_opens_after_a_late_notice` to [test_trello_live.py](../tests/live/test_trello_live.py) as T§7 Live describes. It uses the `live_board` fixture and a temporary git repository with a `kankan.tune` holding the short settings. Build a `Project` directly from the live client and a `BoardReader` on the test board (see `Project.open` for the fields). Create a `kt-` list and an `Analysis Agents` card with a two-item checklist, recorded for cleanup. Patch `notify.input_members` to return the bot's ID (`client.me()`). Follow the steps: cursor, tick, 9 s, open with 5 to 6 s left, second tick, extended expiry after 1.5 s, closed after 7 s. Run it with `.venv/bin/python -m pytest -q -m trello_live -k fast_poll tests/live/test_trello_live.py`. The card asks for this test on the test board, so run it, report the outcome in a `kankan note`, and say so if no test board is configured.
 
-5. **Control-card ticks.** Give `controlcards.ticks` an optional `only: frozenset[str] | None` restricting the cards handled (T§5 step 4). Nothing else changes. Tests: `tests/test_controlcards.py`.
-
-6. **Fast step and its callers.** Add `fastpoll.step` (T§5). In [dispatcher.py](../kankan/dispatcher.py), run it from the sleep loop of `main` every `fast_poll_seconds` while windows are open, catching `NETWORK_ERROR` and `TRELLO_ERROR` like the cycle and keeping the stop-request check. In [launcher.py](../kankan/launcher.py), shorten `next_duties` in `fallback_duties` while a settings window is open and no back-off is in force. Tests: dispatcher-loop cases in `tests/test_fastpoll.py` for F§9 tests 5, 6, 8, 9 and 10 (requests counted on the fake's log), and `tests/test_dispatcher_cycle.py` and `tests/test_launcher_process.py` unchanged.
-
-7. **Status.** Add the `fast_poll` data and text line to `diag.status` in [diag.py](../kankan/diag.py) (T§6). Tests: `tests/test_status.py` for F§9 test 12.
-
-8. **Index, documents, version.** Add the `fast-poll` entry (section 9, tests 1–12, naming the test functions) to [test_acceptance_index.py](../tests/test_acceptance_index.py). Update [workflow.md](../aiknowledge/workflow.md) or [architecture.md](../aiknowledge/architecture.md) with the window state and the fast step, and [trello.md](../aiknowledge/trello.md) once the live shape is observed. Note the live check of a real window in the [developer manual's live release check](../docs/developer-manual.md#35-live-run-with-real-agents). Increment [kankan/VERSION](../kankan/VERSION). Drop "(not implemented)" from both specification titles once done.
-
-9. **Verification.** `.venv/bin/mypy` exits 0. Run `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal` and get a green run. If a tmux e2e test times out under load, rerun it alone and on the base before calling it a regression.
-
-## Plan check
-
-Checked against `kankan-agents` at `37a3eb7` (unchanged since the analysis, VERSION 0.2.65). The anchors hold: `boardsettings.poll` takes its interval from `settings_poll_seconds` in one place and logs `settings_read_failed` instead of raising, so step 4 replaces that line and turns the log into a returned failure; `BoardReader.settings_cards` returns every open card of the `kankan` list, control cards included, so its cards are the `kankan_cards` that `observe` needs; `dispatcher.main` sleeps in 1-second slices until `wait_poll_seconds` with the stop-request check, which is where step 6 runs the fast step; `Launcher.fallback_duties` sets `next_duties` from `settings_poll_seconds` in one place; `controlcards.ticks(project, snapshot, actor)` and `notify.input_members(project, fresh)` have the signatures the plan assumes.
+5. **Documents and version.**
+   - [user-manual.md](../docs/user-manual.md) §fast-poll paragraph: the first change is noticed at the usual pace and the window closes `fast_window_seconds` after kankan noticed the last activity. An activity noticed later than the window plus the usual pace opens no window.
+   - [developer-manual.md](../docs/developer-manual.md) §3.5: rewrite the fast-poll release step as F§9 test 13 done through the Trello UI with `settings_poll_seconds=30`, and name the new live test.
+   - [architecture.md](../aiknowledge/architecture.md): describe `fastpoll` with `noticed_at` and the opening horizon. Add to [live-tests.md](../aiknowledge/live-tests.md) that a live test of member activity treats the bot as a member by patching `notify.input_members`.
+   - Increment [kankan/VERSION](../kankan/VERSION) to 0.2.69.
+   - Drop the "(revision … not implemented)" marks from both specification titles, and drop the specs' revision paragraphs only if the user asks.
+   - No Trello call changes, so [kanban_requirements.md](../aispecs/kanban_requirements.md) is unchanged.
 
 ## Affected files
 
-- kankan/tune.py
-- kankan/messages.py
-- kankan/trello.py
-- kankan/boardreader.py
 - kankan/fastpoll.py
-- kankan/boardsettings.py
-- kankan/controlcards.py
-- kankan/dispatcher.py
-- kankan/launcher.py
-- kankan/diag.py
 - kankan/VERSION
+- kankan/messages.py
 - kankan.tune/config.properties
-- tests/fakes/fake_trello.py
-- tests/live/test_trello_live.py
 - tests/test_fastpoll.py
 - tests/test_fastpoll_step.py
-- tests/test_trello_v02.py
-- tests/test_fake_trello_actions.py
-- tests/test_phase_settings.py
-- tests/test_controlcards.py
 - tests/test_status.py
-- tests/test_tune_settings.py
-- tests/test_properties.py
 - tests/test_acceptance_index.py
+- tests/live/test_trello_live.py
 - aispecs/fast-poll_spec_functional.md
 - aispecs/fast-poll_spec_technical.md
-- aispecs/kanban_requirements.md
 - aiplans/fast-poll_plan.md
-- aiknowledge/*.md
+- aiknowledge/architecture.md
+- aiknowledge/live-tests.md
 - docs/user-manual.md
 - docs/developer-manual.md

@@ -333,3 +333,63 @@ def test_live_board_activity_has_both_action_types(live_board, run_prefix):
     assert {a.type for a in mine} == {"commentCard", "updateCheckItemStateOnCard"}
     assert all(a.member_id and a.date for a in mine)
     assert [a.date for a in read.actions] == sorted((a.date for a in read.actions), reverse=True)
+
+
+def test_live_fast_poll_window_opens_after_a_late_notice(live_board, run_prefix, tmp_path, monkeypatch):
+    """Fast-poll T§7 Live: a member's tick noticed after the window's own duration (but within the opening horizon)
+    still opens a full window, counted from the read that noticed it; a second tick extends it and silence closes it.
+    Only the bot's credentials are configured, so the bot stands for the board member (`notify.input_members`); the
+    rest is the production path, with real Trello reads, dates and `Date` headers."""
+    import time
+
+    from kankan import fastpoll, gitutil, notify, tune
+    from kankan.boardreader import LIVE, BoardReader
+    from kankan.config import Config, Paths
+    from kankan.project import Project
+    from kankan.refstore import RefStore
+    from tests.helpers import write_settings
+
+    client, board, created = live_board
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    gitutil.out(repo, ["init", "-q", "-b", "main"])
+    tune.ensure_structure(repo)
+    # a horizon of 6 + 5 + 5 = 16 s
+    write_settings(repo, {"fast_window_seconds": 6, "fast_poll_seconds": 1, "settings_poll_seconds": 5,
+                          "wait_poll_seconds": 5})
+    paths = Paths.discover(repo, raw={})
+    paths.kankan_dir.mkdir(parents=True, exist_ok=True)
+    me = client.me()["id"]
+    cfg = Config(board_id=board["id"], board_short=board.get("shortLink", ""), registry_id="live", lists={},
+                 labels={}, kankan_member_id=me)
+    reader = BoardReader(paths.kankan_dir, client, board["id"])
+    client.on_write = reader.on_write
+    project = Project(paths=paths, cfg=cfg, main_checkout=repo, refs=RefStore(repo, "kankan-agents", schema=2),
+                      trello=client, board=reader)
+    monkeypatch.setattr(notify, "input_members", lambda project, fresh=None: {me})
+
+    lst = client.create_list(board["id"], f"{run_prefix} fastpoll")
+    created["lists"].append(lst.id)
+    card = client.create_card(lst.id, "Analysis Agents")
+    created["cards"].append(card.id)
+    checklist = client.create_checklist(card.id, "claude")
+    first = client.create_check_item(checklist.id, "item one", False, 1024)
+    second = client.create_check_item(checklist.id, "item two", False, 2048)
+
+    def observe() -> list[fastpoll.Window]:
+        watched = reader.snapshot(LIVE).cards[card.id]
+        fastpoll.observe(project, [watched])
+        return fastpoll.windows(project)
+
+    assert observe() == []  # the first read only places the cursor
+    client.set_check_item(card.id, first.id, True)
+    time.sleep(9)  # past the window's 6 s, within the 16 s horizon
+    opened = observe()
+    assert [w.card_id for w in opened] == [card.id]
+    assert 5 <= opened[0].expires_at - time.time() <= 6.1  # counted from the read that noticed the tick
+    client.set_check_item(card.id, second.id, True)
+    time.sleep(1.5)
+    extended = observe()
+    assert [w.card_id for w in extended] == [card.id] and extended[0].expires_at > opened[0].expires_at
+    time.sleep(7)
+    assert observe() == []  # closed 6 s after the last notice
