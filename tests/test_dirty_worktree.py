@@ -2,6 +2,8 @@
 the card (agents T§5.9, alert A8; workflow T§19.3), so the card never loops back to it; the card branch's Git
 conditions make the card wait with their reason, reported once, and eligible again once fixed (workflow T§5.4
 rule 8). In-process launchers with a fake tmux and virtual time."""
+import json
+
 import pytest
 
 from kankan import gitutil
@@ -358,3 +360,42 @@ def test_stale_question_marker_on_writable_branch_preserves_changes(project, pos
     actor = dispatcher.occupy_lease(project)
     assert not dispatcher.remove_instance(project, actor, name)
     assert (path / "report.md").read_text() == "keep this"
+
+
+def retired(project, name):
+    """A cardless instance whose launcher ended after giving its card away (limit-reassign T§4): its state keeps the
+    retirement marker of the old checkout."""
+    instances.create(project, name, CLAUDE)
+    worktree = instances.ensure_worktree(project, name)
+    marker = {"branch": "26kankan-abcdefgh", "card": "c" * 24, "head": gitutil.rev(worktree, "HEAD"), "op": "0" * 16,
+              "reflog": worktrees.reflog_length(worktree), "worktree": str(worktree)}
+    instancestate.update_state(project.paths, name, lambda state: setattr(
+        state, "limit_episode", {"id": "1" * 16, "retire": marker}))
+    return worktree
+
+
+def test_removal_drops_the_retirement_marker_of_an_instance_whose_launcher_ended(project, posted):
+    """Limit-reassign F§5 test 8, T§4, agents T§6.6: nothing restarts a cardless instance stopped before its former conversation
+    resumed, so the dispatcher's removal drops the marker and removes the clean old checkout."""
+    worktree = retired(project, "impl-claude-3")
+    actor = dispatcher.occupy_lease(project)
+    assert dispatcher.remove_instance(project, actor, "impl-claude-3") is True
+    assert not worktree.exists() and project.refs.read("refs/agent-instances/impl-claude-3") is None
+    assert posted == []
+    log = (project.paths.kankan_dir / "log.jsonl").read_text().splitlines()
+    assert any(json.loads(line)["event"] == "limit_reassign_retirement_dropped" for line in log)
+
+
+def test_removal_after_dropping_the_marker_keeps_a_dirty_old_checkout(project, posted):
+    """Limit-reassign F§5 test 8: the removal neither detaches nor cleans the retired checkout: a file left there keeps it, A8 names that file
+    (not the pending handover), and the instance goes once the file is gone."""
+    worktree = retired(project, "impl-claude-3")
+    (worktree / "left.txt").write_text("x")
+    actor = dispatcher.occupy_lease(project)
+    assert dispatcher.remove_instance(project, actor, "impl-claude-3") is False
+    assert (worktree / "left.txt").exists()
+    assert instancestate.load_state(project.paths, "impl-claude-3").limit_episode is None
+    assert [(kind, instance) for kind, instance, _ in posted] == [("worktree_dirty", "impl-claude-3")]
+    assert "left.txt" in posted[0][2]
+    (worktree / "left.txt").unlink()
+    assert dispatcher.remove_instance(project, actor, "impl-claude-3") is True
