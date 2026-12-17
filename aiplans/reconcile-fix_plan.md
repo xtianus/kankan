@@ -2,6 +2,8 @@
 
 Implements [reconcile-fix functional](../aispecs/reconcile-fix_spec_functional.md) and [technical](../aispecs/reconcile-fix_spec_technical.md). No Trello call changes, so [`kanban_requirements.md`](../aispecs/kanban_requirements.md) stays as it is. Runtime code uses the standard library only; mypy must stay clean.
 
+Checked against `kankan-agents` at `ae728c6` (the branch's base, unchanged since the analysis): the functions named below exist with the signatures assumed, and `kankan/VERSION` there is 0.2.70.
+
 ## 1. Messages
 
 In `kankan/messages.py`, next to the `RECONCILE_*` constants: the `RECONCILE_REMEDY_*` texts of technical §3 (worded as functional §2), `RECONCILE_REASON_*` texts of technical §2, `RECONCILE_NOTHING_REPAIRED`, `RECONCILE_NONE_REMAIN`; next to `DOCTOR_RECONCILE_STEP`: `DOCTOR_RECONCILE_START_STEP`.
@@ -36,7 +38,7 @@ Tests (`tests/test_doctor.py`): the step with and without a held dispatcher floc
 - `tests/test_acceptance_index.py`: `"reconcile-fix": 5` in `SECTIONS` and the seven scenarios mapped to the tests of steps 2–4.
 - `docs/user-manual.md`: the troubleshooting bullet on `kankan reconcile` says that each issue it leaves is followed by why and what to do, and that `doctor` suggests starting kankan first when it is not running.
 - Drop "(not implemented)" from the titles of both reconcile-fix specification files.
-- `kankan/VERSION`: increment (0.2.70 → 0.2.71, or the next free number on the integration branch).
+- `kankan/VERSION`: increment 0.2.70 → 0.2.71.
 
 ## 6. Verification
 
