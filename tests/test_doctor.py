@@ -13,7 +13,7 @@ import pytest
 from kankan import cli, gitutil
 from kankan import agents_up, boardsettings, build, config, doctor, messages, settings_setup, tune
 from kankan.config import save_config
-from tests.helpers import bind_project
+from tests.helpers import bind_project, checklist_types
 
 OPUS = "claude-opus55-medium"
 CODEX = "codex-gpt61sol-high"
@@ -114,7 +114,7 @@ def test_doctor_recreates_archived_list_setting_card_instructions(project, fake_
 
 def ticked(fake, card_id):
     """The ticked items of a card, by checklist name."""
-    return {checklist["name"]: sorted(item["name"] for item in checklist["checkItems"] if item["state"] == "complete")
+    return {checklist["name"]: sorted(checklist_types(checklist))
             for checklist in fake.state["checklists"].values() if checklist["idCard"] == card_id}
 
 
@@ -509,10 +509,16 @@ def checklist_items(fake, card_id, name):
 
 
 def tick_only(fake, card_id, name, type_name):
+    """The user chooses the complete path of ``type_name`` (setting-tree F§4), its effort ticked last."""
+    from kankan import settingtree
+    from kankan.adapters import load_adapter
+    from kankan.model_catalog import offered_types
     [checklist] = [c for c in fake.state["checklists"].values() if c["idCard"] == card_id and c["name"] == name]
-    for item in checklist["checkItems"]:
-        if (item["state"] == "complete") != (item["name"] == type_name):
-            fake.user_tick_check_item(card_id, item["id"], item["name"] == type_name)
+    tree = settingtree.Tree.of(t.name for t in offered_types(load_adapter(None, name)))
+    checklist["checkItems"] = [{"id": fake.new_id(), "name": value, "state": "complete", "pos": (i + 1) * 1024}
+                               for i, (_, value) in enumerate(tree.path_of(type_name))]
+    checklist["checkItems"][-1]["state"] = "incomplete"
+    fake.user_tick_check_item(card_id, checklist["checkItems"][-1]["id"])
 
 
 def test_doctor_refresh_updates_the_setting_cards_in_the_same_run(project, fake_trello, tmp_path, isolated_home):
@@ -525,9 +531,10 @@ def test_doctor_refresh_updates_the_setting_cards_in_the_same_run(project, fake_
     assert [(c.status, c.detail) for c in by_name(checks, "catalog:codex")] == [
         (doctor.OK, messages.DOCTOR_CATALOG_REFRESHED.format(harness="codex"))]
     assert {"name": "catalog:codex", "status": doctor.OK} .items() <= doctor.checks_data(by_name(checks, "catalog:codex"))[0].items()
-    items = checklist_items(fake_trello, review["id"], "codex")
-    assert "codex-gpt9sol-high" in items and not [name for name in items if name.startswith("codex-gpt6astra")]
-    assert [name for name, on in items.items() if on] == ["codex-gpt61sol-high"]  # the seed, re-ticked
+    [checklist] = [c for c in fake_trello.state["checklists"].values()
+                   if c["idCard"] == review["id"] and c["name"] == "codex"]
+    assert checklist_types(checklist) == ["codex-gpt61sol-high"]  # the seed's complete path
+    assert checklist_items(fake_trello, review["id"], "codex") == {"61": True, "high": True}
     assert not [check for check in checks if check.status == doctor.MANUAL]
 
 
@@ -537,7 +544,7 @@ def test_doctor_refresh_withdrawing_the_value_and_the_seed_leaves_the_choice_to_
     stub_catalog(tmp_path, isolated_home, "codex", "gpt-9-sol")
     doctor.run(project.paths.repo, fix=True, online=True)
     items = checklist_items(fake_trello, review["id"], "codex")
-    assert set(items) == {"codex-gpt9sol-high", "codex-gpt9sol-low"} and not any(items.values())
+    assert items == {"high": False, "low": False}  # the empty tree of the only model left
 
 
 @pytest.mark.parametrize("fix, online", [(False, True), (True, False), (False, False)])
@@ -598,7 +605,7 @@ def test_a_harness_offered_only_on_team_review_is_refreshed(project, fake_trello
     checks = doctor.run(project.paths.repo, fix=True, online=True)
     assert statuses(checks, "catalog:codex") == [doctor.OK]
     [team] = board_cards(fake_trello, project, "Team Review Agents")
-    assert "codex-gpt9sol-high" in checklist_items(fake_trello, team["id"], "codex")
+    assert checklist_items(fake_trello, team["id"], "codex") == {"high": False, "low": False}
 
 
 @pytest.mark.parametrize("fix, online", [(True, True), (False, True), (True, False)])

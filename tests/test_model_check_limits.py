@@ -13,7 +13,7 @@ from kankan.adapters import load_adapter
 from kankan.model_catalog import parse_type
 from kankan.modelcheck import classify
 from tests.helpers import bind_project
-from tests.test_phase_settings import (REJECTED_MODEL, card, has_error, judge, kankan_comments, scenario, ticked,
+from tests.test_phase_settings import (REJECTED_MODEL, card, has_error, judge, kankan_comments, scenario, tick, ticked,
                                        up, write_user_adapters)
 
 OPUS = "claude-opus55-medium"
@@ -131,9 +131,7 @@ def test_incident_limit_clears_the_false_rejection_alerts_once_and_recovers_on_t
     impl, review = cards[1], cards[2]
     unrelated = fake.add_label(project.cfg.board_id, "customer", "green")
     fake.user_label(impl, unrelated["id"])
-    [codex_list] = [c for c in fake.state["checklists"].values() if c["idCard"] == review and c["name"] == "codex"]
-    for item in codex_list["checkItems"]:
-        fake.user_tick_check_item(review, item["id"], True)
+    tick(fake, review, "codex", "codex-gpt61terra-medium")  # a sibling ticked beside the path: two ticks
     judge(project, fake)
     # the classified reading checks the legacy rejection again: one probe for the shared combination
     write_user_adapters(isolated_home, {"claude": {"model_rejected": claude.model_rejected}})

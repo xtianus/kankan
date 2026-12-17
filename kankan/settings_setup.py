@@ -260,10 +260,10 @@ def _sync_checklist(project: Project, card_id: str, checklist: Checklist, offere
         return [], False
     use_seed = current not in offered
     target = seed if use_seed and seed in offered else (current if not use_seed else None)
-    if target is None:
-        return [], False
     ops = settingtree.edits(checklist.items, boardsettings.tree_layout(tree, target), tick_path=True)
     boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
+    if target is None:  # neither is offered: the empty tree leaves the choice to the user
+        return [], bool(ops)
     template = messages.SETTINGS_RETICKED_SEED if use_seed else messages.SETTINGS_RETICKED
     text = template.format(harness=checklist.name, withdrawn=withdrawn, target=target)
     project.trello.comment_once(card_id, text, f"retick-{card_id}-{checklist.id}-{boardconfig.name_hash(withdrawn)}")
