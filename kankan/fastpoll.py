@@ -2,7 +2,10 @@
 
 A board member's tick, untick or comment on a setting card or a control card of the ``kankan`` list opens a window
 on that card. While it is open the card is checked every ``fast_poll_seconds``; it closes ``fast_window_seconds``
-after the last activity, or once the card leaves the list. The state lives in ``<gcd>/kankan/fast-poll.json`` under
+after kankan noticed the last activity (``noticed_at``, the local time of the read that found it), or once the card
+leaves the list. An activity opens or extends a window only while it is younger than the opening horizon,
+``fast_window_seconds + settings_poll_seconds + wait_poll_seconds``, so a first activity noticed at the usual pace
+still opens a full window while one left over from a stopped kankan opens none. The state lives in ``<gcd>/kankan/fast-poll.json`` under
 the short flock ``fast-poll.lock``, never held during a Trello request. The file is never required: a missing or
 malformed one is empty state, and deleting it only closes the windows. Nothing is ever written to the board."""
 
@@ -79,9 +82,9 @@ def _load(project: Project) -> dict[str, Any]:
             raise ValueError("windows is not an object")
         for card_id, record in windows.items():
             if (isinstance(record, dict) and record.get("kind") in (SETTINGS, CONTROL)
-                    and _number(record.get("activity_at")) is not None):
+                    and _number(record.get("noticed_at")) is not None):  # earlier versions' ``activity_at`` is dropped
                 state["windows"][card_id] = {"kind": record["kind"], "name": str(record.get("name") or ""),
-                                             "activity_at": float(record["activity_at"])}
+                                             "noticed_at": float(record["noticed_at"])}
         return state
     except (OSError, ValueError, TypeError) as err:
         if str(path) not in _malformed_logged:
@@ -105,7 +108,7 @@ def _interval(project: Project) -> int:
 def _open(state: dict[str, Any], duration: int, now: float) -> list[Window]:
     if duration <= 0:
         return []
-    result = [Window(card_id, record["kind"], record["name"], record["activity_at"] + duration)
+    result = [Window(card_id, record["kind"], record["name"], record["noticed_at"] + duration)
               for card_id, record in state["windows"].items()]
     return sorted((w for w in result if w.expires_at > now), key=lambda w: (w.expires_at, w.card_id))
 
@@ -141,7 +144,7 @@ def _close(project: Project, state: dict[str, Any], card_ids: Iterable[str], why
 
 def failed(project: Project, err: KankanError) -> None:
     """A fast check failed: no fast check runs for ``max(settings_poll_seconds, wait_poll_seconds)``. Logged once per
-    episode; the windows' activity times stay, so they still expire on time."""
+    episode; the windows' ``noticed_at`` times stay, so they still expire on time."""
     pause = max(int(project.settings.get("settings_poll_seconds")), int(project.settings.get("wait_poll_seconds")))
     with _lock(project):
         state = _load(project)
@@ -190,11 +193,18 @@ def _counts(action: Action, watched: dict[str, tuple[str, str]], members: set[st
     return card_id
 
 
+def _horizon(project: Project, duration: int) -> int:
+    """The opening horizon (fast-poll T§4 step 6): an activity at least this old opens and extends nothing."""
+    return (duration + int(project.settings.get("settings_poll_seconds"))
+            + int(project.settings.get("wait_poll_seconds")))
+
+
 def observe(project: Project, kankan_cards: Iterable[Card]) -> None:
     """Fast-poll T§4: drop the windows whose card left the ``kankan`` list or that expired, then, at most once per
     ``fast_poll_seconds`` across processes, read the board's ticks, unticks and comments since the cursor and open or
-    extend the windows of the setting and control cards a board member acted on. Never raises a Trello error: a
-    failed read starts the back-off."""
+    extend the windows of the setting and control cards a board member acted on younger than the opening horizon,
+    setting their ``noticed_at`` to the time of this read. Never raises a Trello error: a failed read starts the
+    back-off."""
     cards = [card for card in kankan_cards if not card.closed]
     present = {card.id for card in cards}
     duration, now = _duration(project), time.time()
@@ -248,22 +258,22 @@ def observe(project: Project, kankan_cards: Iterable[Card]) -> None:
             _save(project, state)
             return
         server_now = read.response_date
+        horizon = _horizon(project, duration)
         for action in sorted(actions, key=lambda a: (a.date, a.id)):
             card_id = _counts(action, watched, members)
             when = _parse(action.date)
             if card_id is None or when is None:
                 continue
             age = max(0.0, (server_now - when).total_seconds()) if server_now is not None else 0.0
-            if age >= duration:
+            if age >= horizon:
                 continue
-            activity_at = read_at - age
             kind, name = watched[card_id]
             record = state["windows"].get(card_id)
             if record is None:
-                state["windows"][card_id] = {"kind": kind, "name": name, "activity_at": activity_at}
+                state["windows"][card_id] = {"kind": kind, "name": name, "noticed_at": read_at}
                 project.log("fast_poll_open", card=card_id, name=name, kind=kind)
             else:
-                record["activity_at"] = max(record["activity_at"], activity_at)
+                record["noticed_at"] = max(record["noticed_at"], read_at)
                 record["name"] = name
         if newest > state["cursor"]:
             state["cursor"] = newest
