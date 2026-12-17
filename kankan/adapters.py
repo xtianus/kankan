@@ -302,6 +302,8 @@ def normalize_models(raw: object) -> dict[str, ModelDefinition]:
             raise ValueError(f"{slug}: version must be digits with optional dots, such as 5.5")
         if not isinstance(variant, str) or not _VARIANT.fullmatch(variant):
             raise ValueError(f"{slug}: variant must be lowercase letters or empty")
+        if variant == "base":
+            raise ValueError(f"{slug}: variant base is reserved for setting cards, use another name")
         efforts = value.get("efforts")
         if not isinstance(efforts, list) or not efforts or len(efforts) != len(set(map(str, efforts))) \
                 or not all(isinstance(effort, str) and _EFFORT.fullmatch(effort) for effort in efforts):
