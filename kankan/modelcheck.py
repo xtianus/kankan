@@ -19,7 +19,6 @@ if TYPE_CHECKING:
 
 TAIL_BYTES = 8192  # the end of a probe's output that is read, in memory
 LOGIN_CHECK_SECONDS = 15.0  # the bound of the login check that confirms a probe's authentication diagnostic
-_WORD_LIMIT = re.compile(r"\blimits?\b", re.I)
 
 
 _RETIRED: list[subprocess.Popen[bytes]] = []
@@ -225,19 +224,10 @@ def _reset(adapter: Adapter, line: str, pattern: str, now: datetime) -> Optional
     """The reset of the limit that ``pattern`` names on ``line``: stated in the cause's own ``·`` segment or in a
     later one that names no other limit (``your 5-hour limit resets ...`` after a monthly spend limit is another
     limit's reset), and still ahead of ``now``."""
-    from kankan.adapters import _compile, _first, parse_resume
-    segments = line.split("\u00b7")
-    start = next((index for index, segment in enumerate(segments) if _compile(pattern).search(segment)), None)
-    if start is None:
-        return None  # the cause spans segments: no reset is tied to it
-    for index in range(start, len(segments)):
-        segment = segments[index]
-        if index > start and _WORD_LIMIT.search(segment):
-            return None
-        if _first(adapter.limit_reset, segment):
-            resume = parse_resume(segment, now)
-            return resume if resume is not None and resume > now else None
-    return None
+    from kankan.adapters import limit_reset_text, parse_resume
+    reset_text = limit_reset_text(adapter, line, pattern)
+    resume = parse_resume(reset_text, now) if reset_text is not None else None
+    return resume if resume is not None and resume > now else None
 
 
 def confirm_logged_out(argv: Sequence[str], patterns: Sequence[str], *, cwd: str | os.PathLike[str] | None = None,
