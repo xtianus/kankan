@@ -2,7 +2,7 @@
 
 Implements [setting-tree functional](../aispecs/setting-tree_spec_functional.md) and [technical](../aispecs/setting-tree_spec_technical.md).
 
-**Prerequisite:** the fast-poll window (card `7XnIwKPz`, branch `26kankan-7XnIwKPz`) is integrated into the integration branch first. Step 5 relies on its `boardsettings.poll(project, interval=...)` and on `fastpoll`. Synchronize with the integration branch before step 5. When it is still missing, `kankan block` and name it.
+**Prerequisite:** the fast-poll window (card `7XnIwKPz`) is integrated into `kankan-agents` and merged into the card branch (commit `46e3624`). Step 5 relies on its `boardsettings.poll(project, interval=...)`, which `fastpoll.step` calls, and on `fastpoll.observe`, which counts only `updateCheckItemStateOnCard` and comments by board members other than kankan's account.
 
 Run the tests of each step serially while working. Run the full suite once at the end, in parallel. Keep `.venv/bin/mypy` at exit 0 after every step.
 
@@ -65,7 +65,7 @@ Run the tests of each step serially while working. Run the full suite once at th
 
 ## Step 6 — status, documents, version
 
-- `kankan/diag.py`: `settings_in_progress` and its text line. `kankan/messages.py`: `STATUS_SETTINGS_PROGRESS`. Test: F§8 test 6.
+- `kankan/diag.py`: `settings_in_progress` and its text line, next to the `fast_poll` windows of the status data. `kankan/messages.py`: `STATUS_SETTINGS_PROGRESS`. Test: F§8 test 6.
 - `tests/test_acceptance_index.py`: the `setting-tree` entry (section 8, 13 tests).
 - `aispecs/kanban_requirements.md`: the C8 usage text ([T§9](../aispecs/setting-tree_spec_technical.md#9-board-requirements)), in the commit that adds the tree writes.
 - `docs/user-manual.md` §4.2: describe the choice tree in place of "tick exactly one type", and the empty checklist of the optional cards.
