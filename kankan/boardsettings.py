@@ -281,25 +281,33 @@ def _judge(project: Project, read: SettingsRead) -> None:
     drain_actions(project)
 
 
-def poll(project: Project) -> None:
-    """The settings read of the dispatcher (and of a launcher while no dispatcher runs): at most one per
-    ``settings_poll_seconds`` for the project, reserved under the project lock (agents T§3.2). Never raises a Trello
-    or configuration error: it is logged."""
-    interval = project.settings.get("settings_poll_seconds")
+def poll(project: Project, interval: Optional[int] = None) -> Optional[KankanError]:
+    """The settings read of the dispatcher (and of a launcher while no dispatcher runs): at most one per ``interval``
+    for the project, reserved under the project lock (agents T§3.2). The interval is ``settings_poll_seconds``, or
+    ``fast_poll_seconds`` while a setting card's fast-poll window is open (fast-poll T§5). After a successful read,
+    the read's cards feed the fast-poll windows (``fastpoll.observe``). Never raises a Trello or configuration error:
+    it is logged and returned (None when the read succeeded or was not due)."""
+    from kankan import fastpoll
+    if interval is None:
+        interval = fastpoll.settings_interval(project)
     last = load(project).last_fast_read  # lock-free pre-check: callers poll often, the reservation is rarely due
     if last is not None and time.time() - last < interval:
-        return
+        return None
     now = time.time()
     with project_lock(project.paths):
         state = load(project)
         if state.last_fast_read is not None and now - state.last_fast_read < interval:
-            return
+            return None
         state.last_fast_read = now
         _save(project, state)
     try:
-        _judge(project, project.board.settings_cards(kankan_list(project), max_age(interval)))
+        read = project.board.settings_cards(kankan_list(project), max_age(interval))
+        _judge(project, read)
+        fastpoll.observe(project, read.cards)
     except KankanError as err:
         project.log("settings_read_failed", error=err.message)
+        return err
+    return None
 
 
 def refresh(project: Project) -> SettingsRead:

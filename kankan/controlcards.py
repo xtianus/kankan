@@ -177,18 +177,22 @@ def _tick_action(project: Project, card_id: str, item: CheckItem) -> Optional[st
     return None
 
 
-def ticks(project: Project, snapshot: Snapshot, actor: Actor) -> list[tuple[str, str]]:
+def ticks(project: Project, snapshot: Snapshot, actor: Actor,
+          only: Optional[frozenset[str]] = None) -> list[tuple[str, str]]:
     """Workflow T§15.6: each ticked item of a control card is handled once. Only when an item is ticked is the card's
     check-state history read (live) to name the tick by its action ID; a new tick runs the merge request (`Update from
     <default>`: into the branch from the default integration branch; `Merge into <default>`: the branch into the
     default one) with op-id ``ctl-<action id>``, or comments its refusal with that op-id; then the action is recorded
     as handled (the last 200 kept) and the item unticked. A crash before the record leaves the tick: the next cycle
-    finds the request's card again by its description line, or the comment by its op-id, and only unticks."""
+    finds the request's card again by its description line, or the comment by its op-id, and only unticks. With
+    ``only`` (the fast step, fast-poll T§5), only those cards are handled."""
     from kankan import integrate  # integrate imports the agent commands, which the dispatcher does not need
     default = project.cfg.integration_branch
     update, merge = items(default)
     changes: list[tuple[str, str]] = []
     for branch, card_id in sorted(load(project.paths)["cards"].items()):
+        if only is not None and card_id not in only:
+            continue
         card = snapshot.cards.get(card_id)
         if card is None or card.closed:
             continue

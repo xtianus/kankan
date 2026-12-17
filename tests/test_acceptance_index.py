@@ -531,10 +531,32 @@ ACCEPTANCE = {
         3: ("model_check_limits:explicit_rejection_after_a_version_change_sets_error_with_each_cards_guidance",
             "model_check_limits:confirmed_logout_goes_to_the_login_handling_and_is_checked_again_after_recovery"),
     },
+    "fast-poll": {
+        1: ("fastpoll:f9_1_a_run_of_changes_is_judged_at_the_fast_interval",
+            "fastpoll:f9_1_outside_a_window_the_usual_interval_holds"),
+        2: ("fastpoll:f9_2_a_comment_opens_a_window_on_a_setting_card",
+            "fastpoll:f9_2_a_tick_on_partner_agents_opens_a_window_and_a_later_tick_is_judged_fast"),
+        3: ("fastpoll:f9_3_the_window_closes_without_activity",),
+        4: ("fastpoll:f9_4_kankans_own_changes_open_no_window",
+            "fastpoll:kankan_account_and_marked_comments_open_nothing",
+            "fastpoll:f9_4_a_doctor_retick_of_a_withdrawn_item_opens_no_window"),
+        5: ("fastpoll_step:f9_5_control_tick_handled_within_one_fast_step_and_untick_does_not_extend",
+            "fastpoll_step:dispatcher_loop_runs_the_fast_step_every_interval_and_stops_at_once"),
+        6: ("fastpoll_step:f9_6_control_card_moved_to_done_closes_its_window",
+            "fastpoll_step:f9_6_card_leaving_the_kankan_list_loses_its_window"),
+        7: ("fastpoll:f9_7_description_label_and_comment_edits_open_nothing",),
+        8: ("fastpoll:f9_8_other_cards_never_have_a_window",),
+        9: ("fastpoll_step:f9_9_failure_backs_off_and_the_window_still_expires",
+            "fastpoll_step:f9_9_a_429_waits_and_sends_no_fast_check_meanwhile"),
+        10: ("fastpoll_step:f9_10_all_windows_cost_one_snapshot_and_one_activity_read",),
+        11: ("fastpoll:f9_11_window_seconds_zero_clears_windows_and_reads_nothing",
+             "fastpoll:f9_11_fast_poll_seconds_sets_the_interval_and_the_feature_returns"),
+        12: ("status:f9_12_status_lists_an_open_fast_poll_window_until_it_closes",),
+    },
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
-            'claude-model-checks': 3}
+            'claude-model-checks': 3, 'fast-poll': 9}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check"}
 

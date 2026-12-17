@@ -156,6 +156,8 @@ TUNE_DESCRIPTIONS = {
     "poll_seconds": "Seconds between polls of the board for new cards.",
     "wait_poll_seconds": "Seconds between polls of the cards that agents hold and of the replies to waiting agents.",
     "settings_poll_seconds": "Seconds between polls of the setting cards.",
+    "fast_poll_seconds": "Seconds between checks of a setting or control card while its fast-poll window is open.",
+    "fast_window_seconds": "Seconds without activity after which a fast-poll window closes; 0 turns the window off.",
     "trello_timeout": "Seconds before a request to Trello times out (decimal).",
     "alert_min_interval_minutes": "Minutes between two alerts of the same kind; 0 posts every occurrence.",
     "attachment_max_bytes": "Largest attachment kankan downloads for an agent, in bytes; a larger file is not downloaded.",
@@ -1233,6 +1235,8 @@ STATUS_IBRANCH_NO_DEFAULT = "{branch}: {default} does not exist"
 STATUS_IBRANCH_DELETED = "{branch}: deleted (the next card labelled with it creates it again)"
 STATUS_IBRANCH_CHECKED_OUT = "warning: {branch} is checked out in {path}: only kankan may move it"
 STATUS_SETTINGS_PROBLEM = "Settings: {problem}"
+STATUS_FAST_POLL = "fast-poll windows: {windows}"
+STATUS_FAST_POLL_WINDOW = "{name} ({left} s left)"
 ADAPTER_NEEDS_HARNESS = "a saved screen needs --harness <harness>"
 ADAPTER_NO_PROJECT = "not inside a kankan project: give a saved screen file"
 ADAPTER_HARNESS_MISMATCH = "{instance} runs {harness}"

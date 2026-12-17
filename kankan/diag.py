@@ -4,6 +4,7 @@ technical §5.1) and ``kankan adapter check`` (agents technical §2.4)."""
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -247,7 +248,17 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
                                for harness, episode in sorted(boardsettings.limit_blocks(project).items())},
         "integration": integration_branches(project),
         "settings_problems": project.settings.problems(),
+        "fast_poll": fast_poll_windows(project),
     }
+
+
+def fast_poll_windows(project: Project) -> List[Dict[str, Any]]:
+    """Fast-poll T§6: the open fast-poll windows, from ``fast-poll.json`` (no Trello read), with the seconds left
+    before each closes, rounded up."""
+    from kankan import fastpoll
+    now = time.time()
+    return [{"card": w.card_id, "name": w.name, "seconds_left": max(0, math.ceil(w.expires_at - now))}
+            for w in fastpoll.windows(project)]
 
 
 def _screen_tail(project: Project, name: str, tmux: Optional[Tmux]) -> List[str]:
@@ -345,6 +356,11 @@ def status_text(data: Dict[str, Any]) -> str:
         lines += [f"  {line}" for line in branch_lines]
     for problem in data["settings_problems"]:
         lines.append(messages.STATUS_SETTINGS_PROBLEM.format(problem=problem))
+    windows = data.get("fast_poll") or []
+    if windows:
+        lines.append(messages.STATUS_FAST_POLL.format(windows=", ".join(
+            messages.STATUS_FAST_POLL_WINDOW.format(name=w["name"] or w["card"], left=w["seconds_left"])
+            for w in windows)))
     return "\n".join(lines)
 
 

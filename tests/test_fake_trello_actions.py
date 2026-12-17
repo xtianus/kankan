@@ -161,3 +161,33 @@ def test_card_read_nests_up_to_1000_comments_with_full_fields(setup):
     read = client.read_card(card["id"], comments=True)
     assert not read.refused and len(read.payload["actions"]) == 3
     assert "checklists" in read.payload and "attachments" in read.payload and "idMembers" in read.payload
+
+
+def _activity(client, board_id, **params):
+    return client._ok("GET", f"/1/boards/{board_id}/actions",
+                      {"filter": "commentCard,updateCheckItemStateOnCard", **{k: str(v) for k, v in params.items()}})
+
+
+def test_board_activity_serves_comments_and_check_item_changes_newest_first(setup):
+    fake, client, board, card, other = setup
+    checklist = client.create_checklist(card["id"], "Workflow")
+    item = client.create_check_item(checklist.id, "skip all tests", False, 1)
+    c1 = fake.user_comment(card["id"], "a")
+    fake.user_tick_check_item(card["id"], item.id)
+    c2 = fake.user_comment(other["id"], "b")
+    rows = _activity(client, board["id"])
+    assert [r["type"] for r in rows] == ["commentCard", "updateCheckItemStateOnCard", "commentCard"]
+    assert [r["id"] for r in rows][0] == c2["id"] and rows[2]["id"] == c1["id"]
+    assert all(r["idMemberCreator"] and r["date"] and r["data"]["card"]["id"] for r in rows)
+    assert [r["date"] for r in rows] == sorted((r["date"] for r in rows), reverse=True)
+
+
+def test_board_activity_since_is_exclusive_limit_applies_and_refusal_answers_400(setup):
+    fake, client, board, card, _ = setup
+    made = _comments(fake, card["id"], 3)
+    assert [r["id"] for r in _activity(client, board["id"], since=made[0]["date"])] == [made[2]["id"], made[1]["id"]]
+    assert len(_activity(client, board["id"], limit=2)) == 2
+    fake.refuse_board_activity = True
+    with pytest.raises(KankanError):
+        _activity(client, board["id"])
+    assert len(_board_actions(client, board["id"])) == 3  # the single-filter read is unchanged

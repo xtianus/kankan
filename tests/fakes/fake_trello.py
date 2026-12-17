@@ -62,6 +62,8 @@ class FakeTrello:
         # C1 with nested comment actions (alerts T§30.2 step 4): "serve" as Trello does, "refuse" (400) or "ignore"
         # (answered without ``actions``), for the client's fallback
         self.nested_comments = "serve"
+        # the board-wide read of comments and check-item changes (fast-poll T§2): True answers 400
+        self.refuse_board_activity = False
         # B3 with nested memberships (board-reads T§5.1): "serve", "refuse" (400) or "ignore" (answered without them)
         self.board_memberships = "serve"
         self.workspace_board_limit = None
@@ -631,6 +633,16 @@ class FakeTrello:
                 if "desc" in p:
                     board["desc"] = p["desc"]
                 return 200, board
+            if (len(parts) == 3 and parts[2] == "actions" and method == "GET"
+                    and set(p.get("filter", "").split(",")) == {"commentCard", "updateCheckItemStateOnCard"}):
+                if self.refuse_board_activity:
+                    return 400, "invalid value for filter"
+                ids = {c["id"] for c in st["cards"].values() if c["idBoard"] == board["id"]}
+                rows = [c for c in st["comments"].values() if c["data"]["card"]["id"] in ids]
+                for card_id in ids:
+                    rows += [a for a in st.get("card_actions", {}).get(card_id, [])
+                             if a["type"] == "updateCheckItemStateOnCard"]
+                return self._action_page(rows, p)
             if len(parts) == 3 and parts[2] == "actions" and method == "GET" and p.get("filter") == "commentCard":
                 return self._comment_actions({c["id"] for c in st["cards"].values() if c["idBoard"] == board["id"]}, p)
             if len(parts) == 3 and parts[2] == "memberships" and method == "GET":
