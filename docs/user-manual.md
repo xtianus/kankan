@@ -304,6 +304,8 @@ kankan merges adapter settings from the installed defaults, `~/.config/kankan/ag
 
 Use `poll_seconds` for new board activity, `wait_poll_seconds` for replies to a waiting agent, and `settings_poll_seconds` for phase setting cards. The defaults are listed below.
 
+When a board member ticks or unticks an item or comments on a setting card (`Analysis Agents` and the others in the `kankan` list, including `Partner Agents`) or on a control card, kankan opens a fast-poll window on that card and checks it every `fast_poll_seconds` (3 by default) instead of at the usual pace, so a run of changes gets quick feedback. The first change is noticed at the usual pace. The window closes `fast_window_seconds` (30 by default) after the last activity, or when the card leaves the `kankan` list; ticks and comments made by kankan itself never open or extend it, and `fast_window_seconds=0` turns the feature off. `kankan status` lists the open windows with the seconds left.
+
 ## Appendix A. Command reference
 
 | Command | Use |
@@ -382,6 +384,8 @@ Set values as `key=value` in `kankan.tune/config.properties` or `kankan.tune/con
 | Board polling | `poll_seconds` | seconds, >= 5 | `60` | `config.local.properties` | Seconds between polls of the board for new cards. |
 | Board polling | `wait_poll_seconds` | seconds, >= 5 | `20` | `config.local.properties` | Seconds between polls of the cards that agents hold and of the replies to waiting agents. |
 | Board polling | `settings_poll_seconds` | seconds, >= 5 | `20` | `config.local.properties` | Seconds between polls of the setting cards. |
+| Board polling | `fast_poll_seconds` | seconds, >= 1 | `3` | `config.local.properties` | Seconds between checks of a setting or control card while its fast-poll window is open. |
+| Board polling | `fast_window_seconds` | seconds, >= 0; 0 turns the fast-poll window off | `30` | `config.local.properties` | Seconds without activity after which a fast-poll window closes; 0 turns the window off. |
 | Board polling | `trello_timeout` | seconds, decimal, > 0 | `5.0` | `config.local.properties` | Seconds before a request to Trello times out (decimal). |
 | Alerts | `alert_min_interval_minutes` | minutes, >= 0; 0 posts every occurrence | `5` | `config.local.properties` | Minutes between two alerts of the same kind; 0 posts every occurrence. |
 | Attachments | `attachment_max_bytes` | bytes, >= 0 | `26214400` | `config.properties` | Largest attachment kankan downloads for an agent, in bytes; a larger file is not downloaded. |

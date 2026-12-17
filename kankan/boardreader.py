@@ -20,7 +20,7 @@ from typing import Any, Callable, Collection, Dict, List, Optional, Set, Tuple, 
 
 from kankan.config import atomic_write_json, file_lock
 from kankan.errors import KankanError, Status
-from kankan.trello import (NESTED_COMMENTS_MAX, Action, Card, Comment, Read, SettingsRead, Snapshot, TList,
+from kankan.trello import (NESTED_COMMENTS_MAX, Action, ActivityRead, Card, Comment, Read, SettingsRead, Snapshot, TList,
                            TrelloClient, WriteEffect, comment_order, decode_card, decode_comment, decode_snapshot,
                            just_after)
 
@@ -715,6 +715,11 @@ class BoardReader:
     def check_item_actions(self, card_id: str, limit: int = 50) -> List[Action]:
         """The card's check-item state changes, newest first (workflow technical §15.6): read live, never stored."""
         return self.client.check_item_actions(card_id, limit)
+
+    def board_activity(self, since: Optional[str], limit: int = 1000) -> ActivityRead:
+        """The board's check-item state changes and comments after ``since``, newest first (fast-poll T§2): read
+        live, never stored, and unrelated to the comment log's unit and cursor."""
+        return self.client.read_board_activity(self._bound_board_id, since, limit)
 
     def list_move_actions(self, card_id: str, limit: int = 50) -> List[Action]:
         """The card's moves between lists, newest first (operations technical §5.1): read live, never stored."""
