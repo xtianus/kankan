@@ -257,7 +257,12 @@ def _sync_checklist(project: Project, card_id: str, checklist: Checklist, offere
                       and settingtree.names_path(t, [name for name, ticked, _ in sorted(items, key=lambda i: i[2])
                                                      if ticked])), None)
     if withdrawn is None:
-        return [], False
+        path = settingtree.truncated(tree, items)
+        if path is None:
+            return [], False  # a user's error: left to the user
+        ops = settingtree.edits(checklist.items, tree.layout(path))
+        boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
+        return [], bool(ops)
     use_seed = current not in offered
     target = seed if use_seed and seed in offered else (current if not use_seed else None)
     ops = settingtree.edits(checklist.items, boardsettings.tree_layout(tree, target), tick_path=True)

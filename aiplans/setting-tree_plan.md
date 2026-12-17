@@ -24,7 +24,7 @@ Run the tests of each step serially while working. Run the full suite once at th
   - the record's `progress` is written for valid cards and cleared on invalid or missing ones;
   - `SettingsState.trees`, with validation in `from_dict` and removal with the card's records;
   - `evaluate` uses `user_activity` when the card's date and fingerprint match `own_activity` and `own_fp`.
-- Tests: the evaluator cases of T§10 in `tests/test_phase_settings.py`.
+- Tests: the evaluator cases of T§10 in `tests/test_settingtree.py` (pure, no fake Trello).
 
 ## Step 3 — kankan's own writes in construction
 
@@ -87,6 +87,12 @@ Run the tests of each step serially while working. Run the full suite once at th
 - tests/test_settingtree.py
 - tests/fakes/fake_trello.py
 - tests/test_phase_settings.py
+- tests/test_settingtree_board.py
+- tests/helpers.py
+- tests/test_up.py
+- tests/test_doctor.py
+- tests/test_model_check_limits.py
+- tests/test_fake_trello_actions.py
 - tests/test_acceptance_index.py
 - tests/test_adapters_v2.py
 - tests/test_status.py

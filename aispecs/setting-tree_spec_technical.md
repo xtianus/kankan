@@ -1,4 +1,4 @@
-# Setting cards as choice trees — technical specification (not implemented)
+# Setting cards as choice trees — technical specification
 
 Implements [setting-tree F§1–§9](setting-tree_spec_functional.md). It changes [agents T§2.2](workflowagents_spec_technical.md#22-keys) (adapter validation), [agents T§3.1–§3.4](workflowagents_spec_technical.md#3-phase-setting-cards) (items, judgement, construction, seeds), [agents T§3.6](workflowagents_spec_technical.md#36-model-checks) (withdrawn combinations) and [ops T§9.1](workflowops_spec_technical.md#91-kankan-status) (`kankan status`). It builds on the fast-poll window ([fast-poll T§1–§7](fast-poll_spec_technical.md), card `7XnIwKPz`, implemented first).
 
@@ -105,7 +105,7 @@ The judgement of a `flat` checklist keeps the earlier one-tick rules on its full
 
 - `_build` on a new checklist: the items are `Tree.path_of(wanted)` ticked, or the empty layout for `None` on an optional card.
 - `_tick` (seeds, F§7 "Seeds"): the layout of `path_of(target)` with every path item ticked, or the empty layout for `None`. Here the path items are created or ticked by kankan, and items outside the layout are deleted. It keeps its contract of reading the checklist again first and returning whether anything was written.
-- `_sync_checklist` (withdrawn types, [agents T§3.6](workflowagents_spec_technical.md#36-model-checks)), for a `complete` path whose type is no longer offered: the path of the value in force when still offered, otherwise the seed, ticked. The comment is the existing `SETTINGS_RETICKED`/`SETTINGS_RETICKED_SEED`, with the withdrawn type's name in place of the item. The tick-before-delete order is kept: the new path's items are created ticked before the old ones are deleted. An `incomplete` or `empty` checklist is brought to its layout, with the path truncated before its first value that is no longer offered. New options appear in the open level by construction. An `invalid` checklist is left alone, as today.
+- `_sync_checklist` (withdrawn types, [agents T§3.6](workflowagents_spec_technical.md#36-model-checks)), for a `complete` path whose type is no longer offered: the path of the value in force when still offered, otherwise the seed, ticked. The comment is the existing `SETTINGS_RETICKED`/`SETTINGS_RETICKED_SEED`, with the withdrawn type's name in place of the item. The tick-before-delete order is kept: the new path's items are created ticked before the old ones are deleted. An `incomplete` or `empty` checklist is brought to its layout. New options appear in the open level by construction. A path whose ticked items are a complete path of the value in force or the seed that is no longer offered is recognized by `settingtree.names_path`, since its tree is gone. When neither the value in force nor the seed is offered, the checklist becomes the empty tree, which leaves the choice to the user. Any other `invalid` checklist is cut before its first ticked item that is not an option of its position (`settingtree.truncated`): a withdrawn version, variant or effort of an incomplete path, and also an item added by hand. Two ticked options of one level are left alone, for the user to fix.
 
 After any of these writes, `trees[card_id]` is updated as in [§4](#4-the-tree-step), step 5.
 
@@ -131,12 +131,12 @@ After any of these writes, `trees[card_id]` is updated as in [§4](#4-the-tree-s
   - `edits`: minimal writes, preserved ticks, no tick writes without `tick_path`;
   - `path_of` for every shipped type;
   - adapter refusal of the variant `base`.
-- **Evaluator** (`tests/test_phase_settings.py`, the pure `evaluate`):
+- **Evaluator** (`tests/test_settingtree.py`, the pure `evaluate`):
   - incomplete and empty on a phase card keep the value in force, with no problem, no comment and `progress` set;
   - empty on an optional card gives "none" with an "applied" comment (F§8 tests 6, 7);
   - two ticks give `Error` (test 8);
   - the `trees` rule: a card whose only change is kankan's rewrite is judged by `user_activity`, and a user change after it by its own date.
-- **Integration** (`tests/test_phase_settings.py`, fake Trello, controllable clock, with the fast-poll window):
+- **Integration** (`tests/test_settingtree_board.py`, `tests/test_phase_settings.py`, `tests/test_doctor.py`, `tests/test_status.py`, fake Trello, controllable clock, with the fast-poll window):
   - untick, tick and tick an effort, each answered at the fast pace, with the "applied" comment 10–13 s after the last tick (tests 2, 3);
   - kankan's rewrites neither open nor extend a window (test 9);
   - `up` seeds and creation write complete paths, and an optional harness without a type gets an empty checklist (test 10);

@@ -253,3 +253,17 @@ def test_f9_12_status_lists_an_open_fast_poll_window_until_it_closes(project, fa
     assert diag.status(project)["fast_poll"] == []
     code, out, err = run(capsys, ["status"])
     assert "fast-poll" not in out
+
+
+def test_setting_tree_status_shows_a_choice_in_progress(project, fake_trello, capsys):
+    """Setting-tree F§8 test 6: the value in force with ``choice in progress on <card>``, from the saved judgement."""
+    path = project.paths.kankan_dir / "board-settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"settings": {"teamreview": {
+        "value": {"codex": "codex-gpt61sol-high"}, "progress": ["codex"], "revision": 1}}}))
+    data = diag.status(project)
+    assert data["settings_in_progress"] == [{"card": "Team Review Agents", "harness": "codex",
+                                             "value": "codex-gpt61sol-high"}]
+    code, out, err = run(capsys, ["status"])
+    assert code == 0, err
+    assert "codex: `codex-gpt61sol-high` in force, choice in progress on Team Review Agents" in out

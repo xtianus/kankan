@@ -1,4 +1,4 @@
-# Setting cards as choice trees — functional specification (not implemented)
+# Setting cards as choice trees — functional specification
 
 ## 1. Purpose and scope
 

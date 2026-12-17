@@ -1243,6 +1243,7 @@ STATUS_IBRANCH_DELETED = "{branch}: deleted (the next card labelled with it crea
 STATUS_IBRANCH_CHECKED_OUT = "warning: {branch} is checked out in {path}: only kankan may move it"
 STATUS_SETTINGS_PROBLEM = "Settings: {problem}"
 STATUS_FAST_POLL = "fast-poll windows: {windows}"
+STATUS_SETTINGS_PROGRESS = "{harness}: `{value}` in force, choice in progress on {card}"
 STATUS_FAST_POLL_WINDOW = "{name} ({left} s left)"
 ADAPTER_NEEDS_HARNESS = "a saved screen needs --harness <harness>"
 ADAPTER_NO_PROJECT = "not inside a kankan project: give a saved screen file"

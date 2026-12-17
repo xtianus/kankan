@@ -127,6 +127,27 @@ class Tree:
             tuple((item, False) for item in (options.values if options else ()))
 
 
+def truncated(tree: Tree, items: Iterable[tuple[str, bool, float]]) -> Optional[Path]:
+    """Setting-tree T§7 (``doctor``): the path of a checklist cut before its first ticked item that is not an option
+    of its position, a withdrawn value or an item added by hand; None when there is none, or when that item is an
+    option of a level already chosen (two ticks at one level, left to the user)."""
+    path: Path = ()
+    earlier: list[Options] = []
+    for raw, ticked, _ in sorted(items, key=lambda item: item[2]):
+        name = _normal(raw)
+        if not ticked:
+            continue
+        options = tree.options(path)
+        if options is not None and name in options.values:
+            path = path + ((options.level, name),)
+            earlier.append(options)
+        elif any(name in o.values for o in earlier):
+            return None
+        else:
+            return path
+    return None
+
+
 def names_path(type_name: str, ticked: Sequence[str]) -> bool:
     """Whether the ticked item names, in position order, are a complete shown path of ``type_name`` in some tree: its
     values in level order, ending with its effort. It recognizes the path of a type the adapter no longer offers
