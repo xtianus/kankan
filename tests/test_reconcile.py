@@ -504,3 +504,17 @@ def test_every_reported_kind_has_an_explicit_remedy():
     emitted = {kind for kind in emitted if kind not in fixed and "{" not in kind}
     assert emitted - set(diag.REMEDY_KINDS) == set(), emitted - set(diag.REMEDY_KINDS)
     assert set(diag.REMEDY_KINDS) <= emitted | {"holder_not_alive"}
+
+
+@pytest.mark.parametrize("fix", [False, True])
+def test_remedies_word_every_listed_kind(project, fix):
+    """Reconcile-fix T§3: `_remedies` words every kind of `REMEDY_KINDS` itself, none falling to the unknown remedy,
+    in report mode and after `--fix`."""
+    holder_kinds = {"holder_not_alive", "record_list_mismatch", "record_of_gone_card", "reassignment_pending",
+                    "instance_dead", "instance_unavailable"}
+    issues = [diag.Issue(kind, "c1", "detail", instance="impl-claude-1" if kind in holder_kinds else None)
+              for kind in sorted(diag.REMEDY_KINDS)]
+    liveness = {"impl-claude-1": "dead"}
+    diag._remedies(project, diag._Detected(issues, {"c1": "short1"}, liveness), fix, {})
+    for issue in issues:
+        assert issue.remedy and issue.remedy != messages.RECONCILE_REMEDY_UNKNOWN, issue

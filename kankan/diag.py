@@ -905,6 +905,7 @@ REMEDY_KINDS = frozenset({
     "integration_branch_checked_out", "foreign_commit", "binding_invalid", "malformed_record"})
 _HOLDER_KINDS = frozenset({"holder_not_alive", "record_list_mismatch", "record_of_gone_card"})
 _FIXABLE_KINDS = frozenset({"stale_prefix", "stranded_card", "attachment_dir_without_record"})
+_UNREASONED_KINDS = frozenset({"stale_prefix", "attachment_dir_without_record"})
 
 
 def _remedies(project: Project, detected: _Detected, fix: bool, failures: Mapping[str, Tuple[str, str]]) -> None:
@@ -921,10 +922,12 @@ def _remedies(project: Project, detected: _Detected, fix: bool, failures: Mappin
             gave_up[name] = bool((instances.read_proc(project, name) or {}).get("gave_up"))
         return gave_up[name]
 
-    def repair(subject: str) -> str:
+    def repair(issue: Issue) -> str:
         if not fix:
             return messages.RECONCILE_REMEDY_FIX
-        how, reason = failures.get(subject, (messages.RECONCILE_REMEDY_FAILED, messages.RECONCILE_REMEDY_SEE_AUDIT))
+        unknown = (messages.RECONCILE_REMEDY_FAILED, messages.RECONCILE_REMEDY_SEE_AUDIT)
+        # prefix removal and attachment directories record no reason (reconcile-fix T§2)
+        how, reason = unknown if issue.kind in _UNREASONED_KINDS else failures.get(issue.subject, unknown)
         return messages.RECONCILE_REMEDY_FIX_FAILED.format(how=how, reason=reason)
 
     def of_instance(name: str, card: Optional[str]) -> str:
@@ -945,9 +948,9 @@ def _remedies(project: Project, detected: _Detected, fix: bool, failures: Mappin
         if issue.fixed:
             continue
         if kind in _FIXABLE_KINDS or (kind in _HOLDER_KINDS and name is None):
-            text = repair(issue.subject)
+            text = repair(issue)
         elif kind == "holder_not_alive" and issue.subject in stranded:
-            text = repair(issue.subject)
+            text = repair(issue)
         elif kind in _HOLDER_KINDS and name is not None and detected.liveness.get(name) == "alive":
             text = messages.RECONCILE_REMEDY_HELD_RUNNING
         elif kind in _HOLDER_KINDS and name is not None:
