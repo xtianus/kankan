@@ -202,6 +202,25 @@ def test_flat_team_review_with_one_tick_keeps_the_teammate(project, fake_trello)
     assert shown(fake_trello, team, "claude") == [(v, False) for v in tree_of("claude").options(()).values]
 
 
+def test_flat_team_review_with_several_ticks_and_no_teammate_becomes_the_empty_tree(project, fake_trello):
+    # The seed is a Codex teammate; the card's value in force (none) must win over it.
+    up(project, teamreview=["codex-gpt61sol-high"])
+    judge(project, fake_trello)
+    team = card(project, fake_trello, TEAM)["id"]
+    make_flat(project, fake_trello, team, "codex", set())
+    judge(project, fake_trello)
+    assert boardsettings.teammates(project) == []
+    applied = len(kankan_comments(fake_trello, team, "applied"))
+    make_flat(project, fake_trello, team, "codex", {"codex-gpt61sol-high", "codex-gpt61terra-medium"})
+    step(project)
+    assert shown(fake_trello, team, "codex") == [(v, False) for v in tree_of("codex").options(()).values]
+    text = messages.SETTINGS_TREE_CONVERTED.format(harness="codex", target=messages.SETTINGS_NONE)
+    assert kankan_comments(fake_trello, team, text)
+    judge(project, fake_trello)
+    assert boardsettings.teammates(project) == []
+    assert len(kankan_comments(fake_trello, team, "applied")) == applied
+
+
 def test_interrupted_conversion_is_judged_flat_and_completed_next(project, fake_trello, monkeypatch):
     impl = started(project, fake_trello)
     make_flat(project, fake_trello, impl, "codex", {"codex-gpt61sol-high"})

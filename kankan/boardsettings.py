@@ -374,7 +374,9 @@ def _tree_plan(card: Card, spec: CardSpec, values: boardconfig.Values) -> list[t
             elif not ticked:
                 target = None
             else:
-                target = tree_target(spec, values.get(harness), harness, tree)
+                in_force = values.get(harness)
+                # A value in force of none is a real value (a harness that is no teammate or partner): keep it.
+                target = None if in_force is None else tree_target(spec, in_force, harness, tree)
                 comment = messages.SETTINGS_TREE_CONVERTED.format(
                     harness=harness, target=boardconfig.display({harness: target}))
             ops = settingtree.edits(checklist.items, tree_layout(tree, target), tick_path=True)
