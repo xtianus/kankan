@@ -700,20 +700,39 @@ def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[dat
     """Use the latest limit line for both freshness and resume time (agents T§5.8)."""
     lines = text.split("\n")
     for index in range(len(lines) - 1, -1, -1):
-        if not _limit_match(adapter, lines[index]):
+        line_pattern = _limit_match(adapter, lines[index])
+        if line_pattern is None:
             continue
         below = lines[index + 1:]
         prompts = sum(1 for line in below if _first(adapter.prompt_line, line))
         if prompts >= 2 or _first(adapter.working, "\n".join(below)) is not None:
             return None
         resumes = _resumes_above(adapter, lines[:index])
-        window = " ".join(lines[index:index + 8])
-        if _first(adapter.limit_reset, window):
+        window = limit_reset_text(adapter, " ".join(lines[index:index + 8]), line_pattern)
+        if window is not None:
             resume_at = parse_resume(window, now or datetime.now(timezone.utc), tz)
             return Classification("limit", pattern, resume_at=resume_at, resume_window=window,
                                   limit_resumes=resumes)
         return Classification("limit", pattern, limit_resumes=resumes)
     return Classification("limit", pattern)
+
+
+def limit_reset_text(adapter: Adapter, message: str, pattern: str) -> Optional[str]:
+    """Find a reset in the matched limit's segment or a continuation before another limit."""
+    segments = message.split("·")
+    start = next((index for index, segment in enumerate(segments) if _compile(pattern).search(segment)), None)
+    if start is None:
+        return None
+    for index in range(start, len(segments)):
+        segment = segments[index]
+        reset_pattern = _first(adapter.limit_reset, segment)
+        reset = _compile(reset_pattern).search(segment) if reset_pattern is not None else None
+        prefix = segment[:reset.start()] if reset is not None else segment
+        if index > start and re.search(r"\blimits?\b", prefix, re.I):
+            return None
+        if reset is not None:
+            return segment
+    return None
 
 
 def _resumes_above(adapter: Adapter, lines: List[str]) -> int:
@@ -822,9 +841,12 @@ def parse_resume(text: str, now: datetime, tz: Optional[tzinfo] = None) -> Optio
         except ValueError:
             return None
     candidate = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    day_match = re.search(r"\b(mon|tue|wed|thu|fri|sat|sun)[a-z]*\b", text, re.I)
+    day_match = re.search(
+        r"\b(mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b",
+        text, re.I,
+    )
     if day_match:
-        target = "mon tue wed thu fri sat sun".split().index(day_match.group(1).lower())
+        target = "mon tue wed thu fri sat sun".split().index(day_match.group(1)[:3].lower())
         candidate += timedelta(days=(target - local_now.weekday()) % 7)
         if candidate <= local_now:
             candidate += timedelta(days=7)
