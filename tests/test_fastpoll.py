@@ -3,6 +3,7 @@ member's activity, the window state and its closing, the back-off, and the setti
 
 import json
 import time as real_time
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -148,21 +149,81 @@ def test_f9_8_other_cards_never_have_a_window(board, fake_trello, clock):
     assert fastpoll.windows(board) == []
 
 
-def test_activity_older_than_the_window_opens_nothing(board, fake_trello, clock):
+def test_activity_older_than_the_window_still_opens_a_window_counted_from_noticing(board, fake_trello, clock):
     prime(board, clock)
     tick_by_member(fake_trello, board)
-    backdate(fake_trello, 60, board)  # noticed 60 s after it happened, with a window of 30 s
+    backdate(fake_trello, 40, board)  # noticed 40 s after it happened, with a window of 30 s: it is the usual pace
+    observe(board, clock)
+    left = names(board)[IMPL].expires_at - clock.time()
+    assert 28 < left <= 30.5  # the window counts its 30 s from the read that noticed the activity
+
+
+def test_activity_older_than_the_opening_horizon_opens_nothing(board, fake_trello, clock):
+    assert board.settings.get("fast_window_seconds") + board.settings.get("settings_poll_seconds") \
+        + board.settings.get("wait_poll_seconds") == 70  # the horizon of the default settings
+    prime(board, clock)
+    tick_by_member(fake_trello, board)
+    backdate(fake_trello, 120, board)  # left over from a stopped kankan: far past the horizon
     observe(board, clock)
     assert fastpoll.windows(board) == []
 
 
-def test_activity_age_comes_from_the_response_date(board, fake_trello, clock):
+def test_the_opening_horizon_follows_the_three_settings(board, fake_trello, clock):
+    write_settings(board.main_checkout, {"fast_window_seconds": 10, "settings_poll_seconds": 5, "wait_poll_seconds": 5})
     prime(board, clock)
     tick_by_member(fake_trello, board)
-    backdate(fake_trello, 10, board)
+    backdate(fake_trello, 25, board)  # past the horizon of 10 + 5 + 5 = 20 s
+    observe(board, clock)
+    assert fastpoll.windows(board) == []
+    tick_by_member(fake_trello, board)
+    backdate(fake_trello, 14, board)  # inside it, though older than the window of 10 s
     observe(board, clock)
     left = names(board)[IMPL].expires_at - clock.time()
-    assert 17 < left < 21.5  # 30 s from the activity, which was 10 s old (the Date header has whole seconds)
+    assert 8 < left <= 10.5
+    write_settings(board.main_checkout, {"wait_poll_seconds": 50})  # a longer pace widens the horizon again
+    clock.offset += 20
+    fastpoll.observe(board, kankan_cards(board))  # the first window expired meanwhile
+    tick_by_member(fake_trello, board)
+    backdate(fake_trello, 40, board)  # 10 + 5 + 50 = 65 s now
+    observe(board, clock)
+    assert IMPL in names(board)
+
+
+@pytest.mark.parametrize("seconds, opens", [(66, True), (76, False)])
+def test_activity_age_comes_from_the_response_date(board, fake_trello, clock, seconds, opens):
+    prime(board, clock)
+    tick_by_member(fake_trello, board)
+    backdate(fake_trello, seconds, board)  # the horizon of the default settings is 70 s (the Date header has whole seconds)
+    observe(board, clock)
+    if not opens:
+        assert fastpoll.windows(board) == []
+        return
+    left = names(board)[IMPL].expires_at - clock.time()
+    assert 28 < left <= 30.5  # the age decides whether it counts; the expiry is noticed_at plus the duration
+
+
+def test_an_extension_moves_noticed_at_to_the_later_read(board, fake_trello, clock):
+    path = board.paths.kankan_dir / "fast-poll.json"
+    prime(board, clock)
+    target = tick_by_member(fake_trello, board)
+    observe(board, clock)
+    first = json.loads(path.read_text())["windows"][target["id"]]["noticed_at"]
+    assert abs(first - clock.time()) < 2
+    clock.offset += 10
+    tick_by_member(fake_trello, board)
+    observe(board, clock)
+    second = json.loads(path.read_text())["windows"][target["id"]]["noticed_at"]
+    assert second - first > 9.5
+    assert abs(names(board)[IMPL].expires_at - (second + board.settings.get("fast_window_seconds"))) < 0.001
+
+
+def test_a_state_file_with_activity_at_records_loads_with_no_window(board, fake_trello, clock):
+    target = card(board, fake_trello, IMPL)
+    path = board.paths.kankan_dir / "fast-poll.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"cursor": "", "windows": {target["id"]: {
+        "kind": "settings", "name": IMPL, "activity_at": clock.time()}}}))  # what earlier versions wrote
+    assert fastpoll.windows(board) == []
 
 
 def test_leaving_the_list_archiving_and_expiry_close_the_window(board, fake_trello, clock):
@@ -414,3 +475,55 @@ def test_f9_11_fast_poll_seconds_sets_the_interval_and_the_feature_returns(board
     boardsettings.poll(board)
     assert IMPL in names(board)
     assert fastpoll.settings_interval(board) == 5
+
+
+# ------------------------------------------------------------------------------- the card's scenario (F§9 tests 13, 14)
+
+ANALYSIS = "Analysis Agents"
+
+
+def shown(fake, card_id, harness):
+    [checklist] = [c for c in fake.state["checklists"].values() if c["idCard"] == card_id and c["name"] == harness]
+    return [(i["name"], i["state"] == "complete") for i in sorted(checklist["checkItems"], key=lambda i: i["pos"])]
+
+
+def test_f9_13_a_first_change_noticed_late_still_opens_a_window_that_catches_the_next_tick(board, fake_trello, clock):
+    """The card's scenario: with the usual pace of 30 s, a member's first change is noticed after the window's own
+    duration; the window counts from noticing, so a second tick a moment later is answered within one fast interval."""
+    write_settings(board.main_checkout, {"settings_poll_seconds": 30})
+    boardsettings.poll(board)  # the usual read places the cursor
+    clock.offset += 31
+    boardsettings.poll(board)
+    target = card(board, fake_trello, ANALYSIS)["id"]
+    tick(fake_trello, target, "claude", None, False)  # the member unticks `opus`
+    backdate(fake_trello, 40, board)  # noticed 40 s later, as the usual pace does
+    settle(fake_trello)
+    clock.offset += 31
+    assert boardsettings.poll(board) is None  # judged and answered: the families are offered
+    assert ("fable", False) in shown(fake_trello, target, "claude")
+    [window] = fastpoll.windows(board)
+    assert window.card_id == target and 28 < window.expires_at - clock.time() <= 30.5
+    [checklist] = [c for c in fake_trello.state["checklists"].values() if c["idCard"] == target and c["name"] == "claude"]
+    [item] = [i for i in checklist["checkItems"] if i["name"] == "sonnet"]
+    fake_trello.user_tick_check_item(target, item["id"], True)  # the second tick, 2 s later
+    clock.offset += board.settings.get("fast_poll_seconds") + 0.1  # one fast interval
+    fastpoll.step(board)
+    assert shown(fake_trello, target, "claude")[:2] == [("sonnet", True), ("55", False)]  # its tree_step answer
+
+
+def test_f9_14_an_activity_older_than_the_horizon_opens_no_window_and_is_judged_by_the_usual_poll(board, fake_trello, clock):
+    boardsettings.poll(board)
+    clock.offset += 31
+    boardsettings.poll(board)
+    impl = card(board, fake_trello, IMPL)["id"]
+    choose(fake_trello, impl, "claude", "claude-opus55-high")
+    stamp = datetime.now(timezone.utc) - timedelta(seconds=120)
+    for actions in fake_trello.state["card_actions"].values():
+        for action in actions:
+            action["date"] = stamp.strftime("%Y-%m-%dT%H:%M:%S.") + f"{stamp.microsecond // 1000:03d}Z"
+    settle(fake_trello)
+    clock.offset += 31
+    boardsettings.poll(board)
+    assert fastpoll.windows(board) == []  # 120 s old: past the 70 s horizon of the default settings
+    applied = messages.SETTINGS_APPLIED.split("{", 1)[0]
+    assert [c for c in kankan_comments(fake_trello, impl, applied) if "claude-opus55-high" in c]
