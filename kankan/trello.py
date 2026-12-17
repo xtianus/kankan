@@ -157,6 +157,15 @@ class Action:
 
 
 @dataclass(frozen=True)
+class ActivityRead:
+    """The board's check-item state changes and comments after a date (fast-poll T§2), newest first, with Trello's
+    ``Date`` header. ``refused`` is set when Trello answered 400 or 404: ``actions`` is then empty."""
+    actions: list[Action]
+    response_date: Optional[datetime]
+    refused: bool = False
+
+
+@dataclass(frozen=True)
 class Read:
     """A raw read for the board reader: the undecoded payload (None when the object is gone), the local time taken
     just before the request was first sent, and Trello's ``Date`` header (operations technical §6)."""
@@ -1208,6 +1217,28 @@ class TrelloClient:
         """M11: the card's check-item state changes (``updateCheckItemStateOnCard``: ``data.checkItem`` has the item's
         ``id`` and new ``state``), newest first by date, at most ``limit`` (at most 1000)."""
         return self._actions(card_id, "updateCheckItemStateOnCard", "updateCheckItemStateOnCard", limit)
+
+    def read_board_activity(self, board_id: str, since: Optional[str], limit: int = 1000) -> ActivityRead:
+        """M13 (fast-poll T§2): the check-item state changes and comments of the whole board after ``since``
+        (exclusive; no lower bound when None), newest first by date, at most ``limit`` (at most 1000), with the
+        response's ``Date``. A 400 or 404 answer is a refusal, not an error."""
+        params = {"filter": "commentCard,updateCheckItemStateOnCard", "fields": "idMemberCreator,data,date,type",
+                  "memberCreator_fields": "username", "limit": str(limit)}
+        if since is not None:
+            params["since"] = since
+        response = self._request("GET", f"/1/boards/{board_id}/actions", params)
+        if response.status in (400, 404):
+            return ActivityRead([], response.response_date, refused=True)
+        if response.status != 200:
+            raise KankanError(Status.TRELLO_ERROR,
+                              f"Trello GET /1/boards/{board_id}/actions: HTTP {response.status}: "
+                              f"{str(response.payload)[:120]}", {"status": response.status})
+        if not isinstance(response.payload, list):
+            raise KankanError(Status.TRELLO_ERROR, "Trello board activity: a malformed answer")
+        kinds = ("commentCard", "updateCheckItemStateOnCard")
+        found = [action for action in (_action(row) for row in response.payload) if action.type in kinds]
+        return ActivityRead(sorted(found, key=lambda action: (action.date, action.id), reverse=True),
+                            response.response_date)
 
     def list_move_actions(self, card_id: str, limit: int = 50) -> List[Action]:
         """M12: the card's moves between lists (``updateCard:idList``: ``data.listBefore`` and ``data.listAfter``),

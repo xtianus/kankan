@@ -313,3 +313,23 @@ def test_live_comment_page_of_1000_and_before(live_board, run_prefix):
                            dict(_COMMENT_PARAMS, limit=str(COMMENT_PAGE), before=just_after(middle)))
     assert page[30]["id"] in {a["id"] for a in including}
     assert [c["id"] for c in client.read_comments(card.id).payload] == [c.id for c in posted]
+
+
+def test_live_board_activity_has_both_action_types(live_board, run_prefix):
+    """Fast-poll T§2 (M13): one board-wide read with the combined filter returns the comments and the check-item
+    state changes, each with its author, its date and `data.card.id`."""
+    client, board, created = live_board
+    lst = client.create_list(board["id"], f"{run_prefix} m13")
+    created["lists"].append(lst.id)
+    card = client.create_card(lst.id, f"{run_prefix} m13")
+    created["cards"].append(card.id)
+    checklist = client.create_checklist(card.id, "Workflow")
+    item = client.create_check_item(checklist.id, "skip all tests", False, 1024)
+    client.set_check_item(card.id, item.id, True)
+    client.add_comment(card.id, "m13", f"{run_prefix}-m13")
+    read = client.read_board_activity(board["id"], None)
+    assert not read.refused and read.response_date is not None
+    mine = [a for a in read.actions if a.data.get("card", {}).get("id") == card.id]
+    assert {a.type for a in mine} == {"commentCard", "updateCheckItemStateOnCard"}
+    assert all(a.member_id and a.date for a in mine)
+    assert [a.date for a in read.actions] == sorted((a.date for a in read.actions), reverse=True)

@@ -41,6 +41,7 @@ Checked against `kankan-agents` at `37a3eb7` (unchanged since the analysis, VERS
 - tests/fakes/fake_trello.py
 - tests/live/test_trello_live.py
 - tests/test_fastpoll.py
+- tests/test_fastpoll_step.py
 - tests/test_trello_v02.py
 - tests/test_fake_trello_actions.py
 - tests/test_phase_settings.py

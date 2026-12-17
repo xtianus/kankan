@@ -282,6 +282,34 @@ def test_check_item_actions_newest_first_with_the_member_and_the_item(fake, boar
     assert [a.id for a in trello.check_item_actions(card["id"], limit=1)] == [actions[0].id]
 
 
+def test_board_activity_has_comments_and_ticks_newest_first_with_the_response_date(fake, board):
+    card = board[3]
+    trello, _, item = checklist_with_item(fake, card, checked=False)
+    first = fake.user_comment(card["id"], "hello")
+    fake.user_tick_check_item(card["id"], item.id)
+    read = trello.read_board_activity(card["idBoard"], None)
+    assert not read.refused and read.response_date is not None
+    assert [a.type for a in read.actions] == ["updateCheckItemStateOnCard", "commentCard"]
+    assert [a.date for a in read.actions] == sorted((a.date for a in read.actions), reverse=True)
+    assert all(a.member_id == fake.owner["id"] and a.data["card"]["id"] == card["id"] for a in read.actions)
+    assert read.actions[1].id == first["id"] and read.actions[0].data["checkItem"]["id"] == item.id
+
+
+def test_board_activity_since_is_exclusive_and_limit_applies(fake, board):
+    card = board[3]
+    trello = client(fake)
+    comments = [fake.user_comment(card["id"], f"m{i}") for i in range(3)]
+    read = trello.read_board_activity(card["idBoard"], comments[0]["date"])
+    assert [a.id for a in read.actions] == [comments[2]["id"], comments[1]["id"]]
+    assert [a.id for a in trello.read_board_activity(card["idBoard"], None, limit=1).actions] == [comments[2]["id"]]
+
+
+def test_board_activity_400_is_a_refusal_not_an_error(fake, board):
+    fake.refuse_board_activity = True
+    read = client(fake).read_board_activity(board[3]["idBoard"], None)
+    assert read.refused and read.actions == []
+
+
 def test_a_position_change_or_a_comment_is_no_check_item_action(fake, board):
     card = board[3]
     trello, _, item = checklist_with_item(fake, card, checked=False)

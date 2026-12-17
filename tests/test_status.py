@@ -224,3 +224,32 @@ def test_adapter_check_of_an_instance_reads_its_pane(project, capsys):
                                     tmux=FakeTmux())
     assert data["instance"] == "impl-claude-1" and data["harness"] == "claude" and data["state"] == "ready"
     assert project.refs.read(instance_ref("impl-claude-1")) is not None
+
+
+def test_f9_12_status_lists_an_open_fast_poll_window_until_it_closes(project, fake_trello, capsys, monkeypatch):
+    """Fast-poll F§8, F§9 test 12: the card's name and the seconds left (rounded up), in data and text; nothing once
+    the window closes."""
+    import time as real_time
+    from types import SimpleNamespace
+    from kankan import fastpoll
+    now = real_time.time()
+    clock = {"now": now}
+    monkeypatch.setattr(fastpoll, "time", SimpleNamespace(time=lambda: clock["now"]))
+    monkeypatch.setattr(diag, "time", SimpleNamespace(time=lambda: clock["now"], localtime=real_time.localtime,
+                                                      strftime=real_time.strftime))
+    card = fake_trello.add_card(project.cfg.lists["kankan"], "Analysis Agents")
+    path = project.paths.kankan_dir / "fast-poll.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"cursor": "", "windows": {card["id"]: {
+        "kind": "settings", "name": "Analysis Agents", "activity_at": now - 11.5}}}))
+    window_seconds = project.settings.get("fast_window_seconds")
+    data = diag.status(project)
+    assert data["fast_poll"] == [{"card": card["id"], "name": "Analysis Agents",
+                                  "seconds_left": window_seconds - 11}]  # 18.5 s left, rounded up
+    code, out, err = run(capsys, ["status"])
+    assert code == 0, err
+    assert "fast-poll windows: Analysis Agents (" in out and " s left)" in out
+    clock["now"] = now + window_seconds  # past the expiry
+    assert diag.status(project)["fast_poll"] == []
+    code, out, err = run(capsys, ["status"])
+    assert "fast-poll" not in out

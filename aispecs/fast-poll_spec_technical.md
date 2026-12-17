@@ -1,4 +1,4 @@
-# Fast-poll window on setting and control cards — technical specification (not implemented)
+# Fast-poll window on setting and control cards — technical specification
 
 Implements [fast-poll F§1–§10](fast-poll_spec_functional.md). Changes [agents T§3.2](workflowagents_spec_technical.md#32-reading-and-judging) (setting-card reads), [agents T§5.2](workflowagents_spec_technical.md#52-the-step) (the launcher's fallback duties), [agents T§6.1–§6.2](workflowagents_spec_technical.md#62-the-dispatch-cycle) (the dispatcher's loop), [workflow T§15.6](workflow_spec_technical.md#156-control-cards) (control-card ticks), [ops T§2.5](workflowops_spec_technical.md#25-settings) (settings), [ops T§6](workflowops_spec_technical.md#6-board-reader) (who reads what) and [ops T§9.1](workflowops_spec_technical.md#91-kankan-status) (`kankan status`). New: `kankan/fastpoll.py`.
 

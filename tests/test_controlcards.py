@@ -224,3 +224,26 @@ def test_tick_after_the_earlier_request_is_done_is_refused(project, fake, monkey
     assert _ticked(project, card_id) == [] and len(controlcards.load(project.paths)["handled"]) == 2
     from tests.agent_helpers import record_of
     assert record_of(project, request["id"]) is None
+
+
+def test_ticks_only_handles_the_named_cards(project, fake):
+    """Fast-poll T§5: ``ticks(only=...)`` leaves the ticks of the other control cards for the usual cycle."""
+    from tests.helpers import dispatcher_actor
+    repo = project.paths.repo
+    default = project.cfg.integration_branch
+    update, merge = controlcards.items(default)
+    actor = dispatcher_actor(project)
+    cards = {}
+    for branch in ("cms", "cms2"):
+        assert ibranches.create(project.refs, branch, gitutil.rev(repo, f"refs/heads/{default}"), [])
+        commit_on(repo, branch, f"{branch} work", "Kankan-Card: Ab12Cd34")
+    controlcards.run(project, project.board.snapshot(LIVE), actor)
+    cards = controlcards.load(project.paths)["cards"]
+    for card_id in cards.values():
+        _tick(project, card_id, merge)
+    handled = controlcards.ticks(project, project.board.snapshot(LIVE), actor, only=frozenset({cards["cms"]}))
+    assert handled == [("cms", "merge_request")]
+    assert _ticked(project, cards["cms"]) == [] and _ticked(project, cards["cms2"]) == [merge]
+    assert controlcards.ticks(project, project.board.snapshot(LIVE), actor, only=frozenset()) == []
+    assert _ticked(project, cards["cms2"]) == [merge]
+    assert controlcards.ticks(project, project.board.snapshot(LIVE), actor) == [("cms2", "merge_request")]

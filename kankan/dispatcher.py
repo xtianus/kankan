@@ -26,7 +26,7 @@ from kankan.refstore import (INSTANCE_PREFIX, Create, Delete, Op, RefValue, Upda
                              instance_ref)
 from kankan.tmux import Tmux
 from kankan.trello import Card, Snapshot
-from kankan import (alerts, boardsettings, cards, cardsections, cardsections_feedback, config,
+from kankan import (alerts, boardsettings, cards, fastpoll, cardsections, cardsections_feedback, config,
                        controlcards, deps, dirtyworktree, dispatcherstate, ibranches, instances, instancestate, labels,
                        limit_reassign, login, messages, normalize, notify, overlap, prefix, teamreview, tmux_names,
                        unheld, workflow, worktrees)
@@ -1120,6 +1120,17 @@ def _settings(cycle: Cycle) -> None:
     login.coordinate(project, is_dispatcher=True, tmux=cycle.tmux)
 
 
+def _fast_step(project: Project, actor: cards.Actor) -> None:
+    """Fast-poll T§5: between cycles, the checks of the cards with an open fast-poll window. The board being
+    unreachable is logged like a failed cycle; the window state's back-off keeps the fast step quiet meanwhile."""
+    try:
+        fastpoll.step(project, actor)
+    except KankanError as err:
+        if err.status not in (Status.NETWORK_ERROR, Status.TRELLO_ERROR):
+            raise
+        project.log("fast_poll_step_failed", status=err.status.value, error=err.message)
+
+
 def _request_stop(project: Project, name: str, why: str) -> None:
     def stop(state: instancestate.InstanceState) -> None:
         state.stop_requested = True
@@ -1382,8 +1393,12 @@ def main(cwd: Optional[str] = None) -> int:
                 # unreachable is retried at the next poll (an exit would make the supervisor give up in a minute)
                 project.log("dispatcher_cycle_failed", status=err.status.value, error=err.message)
             deadline = time.monotonic() + project.settings.get("wait_poll_seconds")
+            next_fast = time.monotonic() + project.settings.get("fast_poll_seconds")
             while time.monotonic() < deadline and not dispatcherstate.load(project.paths).stop_requested:
                 time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+                if time.monotonic() >= next_fast and time.monotonic() < deadline:
+                    next_fast = time.monotonic() + project.settings.get("fast_poll_seconds")
+                    _fast_step(project, actor)
     except KankanError as err:
         project.log("dispatcher_error", status=err.status.value, error=err.message)
         print(messages.DISPATCHER_STOPPED.format(status=err.status.value, error=err.message), flush=True)

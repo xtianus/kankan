@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NoReturn, Optional, Set
 
-from kankan import build, clock, faults, partners, procutil
+from kankan import build, clock, fastpoll, faults, partners, procutil
 from kankan.agentstatus import Event, OscChannel, match
 from kankan.boardreader import LIVE, max_age
 from kankan.config import atomic_write_json, check_registry, project_lock
@@ -921,10 +921,11 @@ class Launcher:
     # ------------------------------------------------------------------ the dispatcher's duties as a fallback
     def fallback_duties(self) -> None:
         """While no dispatcher is alive, a launcher reads the setting cards (agents T§3.2) and may be elected login
-        coordinator (agents T§8); with a dispatcher alive both are the dispatcher's."""
+        coordinator (agents T§8); with a dispatcher alive both are the dispatcher's. While a setting card's fast-poll
+        window is open, the settings read runs every ``fast_poll_seconds`` (fast-poll T§5)."""
         now = clock.monotonic()
         if now >= self.next_duties:
-            self.next_duties = now + self.setting("settings_poll_seconds")
+            self.next_duties = now + fastpoll.settings_interval(self.project)
             try:
                 if not login.dispatcher_alive(self.project.paths):
                     boardsettings.poll(self.project)

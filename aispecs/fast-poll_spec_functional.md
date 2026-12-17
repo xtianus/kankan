@@ -1,4 +1,4 @@
-# Fast-poll window on setting and control cards — functional specification (not implemented)
+# Fast-poll window on setting and control cards — functional specification
 
 ## 1. Purpose
 
