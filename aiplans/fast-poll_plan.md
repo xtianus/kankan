@@ -20,6 +20,10 @@ Implement [fast-poll F§1–§10](../aispecs/fast-poll_spec_functional.md) and [
 
 9. **Verification.** `.venv/bin/mypy` exits 0. Run `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal` and get a green run. If a tmux e2e test times out under load, rerun it alone and on the base before calling it a regression.
 
+## Plan check
+
+Checked against `kankan-agents` at `37a3eb7` (unchanged since the analysis, VERSION 0.2.65). The anchors hold: `boardsettings.poll` takes its interval from `settings_poll_seconds` in one place and logs `settings_read_failed` instead of raising, so step 4 replaces that line and turns the log into a returned failure; `BoardReader.settings_cards` returns every open card of the `kankan` list, control cards included, so its cards are the `kankan_cards` that `observe` needs; `dispatcher.main` sleeps in 1-second slices until `wait_poll_seconds` with the stop-request check, which is where step 6 runs the fast step; `Launcher.fallback_duties` sets `next_duties` from `settings_poll_seconds` in one place; `controlcards.ticks(project, snapshot, actor)` and `notify.input_members(project, fresh)` have the signatures the plan assumes.
+
 ## Affected files
 
 - kankan/tune.py
