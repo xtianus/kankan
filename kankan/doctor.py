@@ -734,8 +734,19 @@ def online_checks(project: Project, fix: bool) -> List[Check]:
     checks += _control_cards_in_phases(project, fix)
     issues = diag.reconcile(project)
     checks.append(Check("reconcile", WARN, messages.DOCTOR_RECONCILE.format(count=len(issues)),
-                        messages.DOCTOR_RECONCILE_STEP) if issues else Check("reconcile", OK, messages.DOCTOR_CONSISTENT))
+                        _reconcile_step(project)) if issues else Check("reconcile", OK, messages.DOCTOR_CONSISTENT))
     return checks
+
+
+def _reconcile_step(project: Project) -> str:
+    """The step of the ``reconcile`` check (reconcile-fix T§5): start kankan first when its dispatcher is not running
+    (``kankan start`` when the last ``kankan stop`` is still recorded, else ``kankan up``), since only a running
+    kankan restarts its instances."""
+    from kankan import login, stopall
+    if login.dispatcher_alive(project.paths):
+        return messages.DOCTOR_RECONCILE_STEP
+    start = "kankan start" if stopall.load_record(project.paths) is not None else "kankan up"
+    return messages.DOCTOR_RECONCILE_START_STEP.format(start=start)
 
 
 # ---------------------------------------------------------------------- entry point

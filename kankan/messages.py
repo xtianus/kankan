@@ -1289,6 +1289,48 @@ RECONCILE_STRANDED_MOVED = ("kankan: this card was moved from {list} back to the
 RECONCILE_STRANDED_LOST = ("kankan: this card was moved from {list} back to the top of Analysis: the instance that held "
                            "it died and its worktree is gone, so its uncommitted work is lost (the card branch stays).")
 RECONCILE_BLOCK_MARK = " blocked this card during "
+# reconcile remedies (reconcile-fix T§2–§4): the line printed after the issues they concern
+RECONCILE_NOTHING_REPAIRED = "Nothing was repaired."
+RECONCILE_NONE_REMAIN = "No issues remain."
+RECONCILE_REMEDY_PREFIX = "  → "
+RECONCILE_REMEDY_START = ("kankan is not running, and only a running kankan restarts its instances; they keep their "
+                          "cards and worktrees: run `{start}`, which restarts each instance so that it resumes its card "
+                          "(an instance holding no card is removed)")
+RECONCILE_REMEDY_DISPATCHER_RESTARTS = ("nothing to do: the dispatcher restarts {instance} at its next cycle (or "
+                                        "removes it when it holds no card)")
+RECONCILE_REMEDY_GAVE_UP = "kankan gave up restarting {instance}: run `kankan up`, which clears the give-up"
+RECONCILE_REMEDY_RELEASE = ("no instance {instance} exists, so nothing restarts it: run `kankan release {short} "
+                            "--force`; the card stays in its list and is taken again")
+RECONCILE_REMEDY_RECOVER = ("processes of {instance} still run, so kankan does not restart it: run "
+                            "`kankan instance recover {instance} --kill`")
+RECONCILE_REMEDY_AND_START = ", then `{start}` since kankan is not running"
+RECONCILE_REMEDY_REASSIGN_RUNNING = "nothing to do: the launcher or the dispatcher completes it"
+RECONCILE_REMEDY_HELD_RUNNING = ("nothing to do: a running instance holds it, and the dispatcher's record update "
+                                 "follows the card once the instance lets it go")
+RECONCILE_REMEDY_FIX = "`kankan reconcile --fix` repairs it"
+RECONCILE_REMEDY_FIX_FAILED = "the repair {how}: {reason}; run `kankan reconcile --fix` again"
+RECONCILE_REMEDY_SKIPPED = "was skipped"
+RECONCILE_REMEDY_FAILED = "failed"
+RECONCILE_REMEDY_SEE_AUDIT = "see the audit log"
+RECONCILE_REMEDY_DONE_WITHOUT_MERGE = ("kankan never merges or moves a card on its own: move the card back to "
+                                       "Integration to integrate it, or, when it needs no merge, move it into Done "
+                                       "yourself, and reconcile no longer reports it")
+RECONCILE_REMEDY_DEPENDENCY = "edit the card's dependencies: the card waits until then"
+RECONCILE_REMEDY_SEVERAL_BRANCHES = "kankan cannot tell which branch is the card's: delete the ones that are not"
+RECONCILE_REMEDY_STALE_BLOCKED = ("it may hold unsaved work: remove it with Git once its work is saved or no longer "
+                                  "needed")
+RECONCILE_REMEDY_OLD_LABEL = "answer the question or deal with the error on the card, as its comments say"
+RECONCILE_REMEDY_PUSH_FAILED = ("kankan pushes {branch} again with the next card it integrates; to publish it now, "
+                                "push it with Git")
+RECONCILE_REMEDY_CHECKED_OUT = "check out another branch in {path}"
+RECONCILE_REMEDY_FOREIGN_COMMIT = "kankan never rewrites it: check that the commit belongs there"
+RECONCILE_REMEDY_DOCTOR = "run `kankan doctor`, which gives the manual step"
+RECONCILE_REMEDY_MALFORMED = "kankan never changes a record it cannot read: report it with the audit log"
+RECONCILE_REMEDY_UNKNOWN = "no automatic repair: see `kankan reconcile` in the user manual"
+RECONCILE_REASON_TAKEN = "a running instance took the card meanwhile"
+RECONCILE_REASON_MOVED = "the card moved meanwhile"
+RECONCILE_REASON_REFUSED = "Trello refused: {error}"
+RECONCILE_REASON_UNREAD = "kankan could not read the card"
 # kankan doctor (operations T§4)
 DOCTOR_NOT_FOUND = "{tool} not found"
 DOCTOR_TOO_OLD = "{tool} {version} is too old"
@@ -1401,6 +1443,7 @@ DOCTOR_CONTROL_CARD = "control card of {branch}: {what}"
 DOCTOR_CONTROL_CARD_IN_PHASE = "the control card of {branch} is in a phase list (it is never dispatched)"
 DOCTOR_RECONCILE = "{count} issue(s)"
 DOCTOR_RECONCILE_STEP = "kankan reconcile, then kankan reconcile --fix if appropriate"
+DOCTOR_RECONCILE_START_STEP = "start kankan with {start}, then run kankan reconcile to see what remains"
 DOCTOR_CONSISTENT = "consistent"
 DOCTOR_NOT_A_CLONE = "{cwd} is not inside a Git clone: machine checks only"
 DOCTOR_NOT_BOUND = "{repo} is not bound to a board"

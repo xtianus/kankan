@@ -1,4 +1,4 @@
-# Reconcile remedies — technical specification (not implemented)
+# Reconcile remedies — technical specification
 
 Implements [reconcile-fix F§1–§6](reconcile-fix_spec_functional.md). Changes [ops T§5.1](workflowops_spec_technical.md#51-kankan-reconcile) (`diag.reconcile`, `issues_text`, `issues_data`) and [ops T§4](workflowops_spec_technical.md#4-kankan-doctor) (the `reconcile` check of `doctor`). No Trello call is added or changed: [`kanban_requirements.md`](kanban_requirements.md) is unchanged.
 

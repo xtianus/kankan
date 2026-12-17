@@ -1,4 +1,4 @@
-# Reconcile remedies — functional specification (not implemented)
+# Reconcile remedies — functional specification
 
 ## 1. Purpose
 
