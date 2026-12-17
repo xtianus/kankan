@@ -246,7 +246,7 @@ The request pins the source commit when it creates the card. Use `--remote` to t
 
 ## 7. Diagnostics
 
-- Run `kankan status --verbose` to see the dispatcher, phase settings, instances, held cards, waiting reasons and branch divergence.
+- Run `kankan status --verbose` to see the dispatcher, phase settings, instances, held cards, waiting reasons and branch divergence. Each phase line starts with the assignment `kankan up` accepts (for example `impl=claude-opus55-medium:8,codex-gpt62sol-medium:8`), so you can copy it to restart that phase with the types and maxima it runs; `max default:` shows the maximum given to an entry written without one.
 - Run `kankan claims` to see the state kankan recorded for individual cards.
 - Run `kankan doctor` to check installed tools and repair missing board items and skill loaders. Use `--no-fix` for a report or `--offline` to check the machine without reading Trello.
 - **Too many lists in board** means Trello has reached its list limit, which includes archived lists. To free room, use lists outside kankan's workflow. Use the board menu → **Archived items** → **Switch to lists** → **Delete** on an archived list whose cards you can discard. Deleting a list permanently deletes all its cards, including archived cards. To keep the cards, move the list to another board. Once there is room, run the command again.

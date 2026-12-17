@@ -1,4 +1,4 @@
-# Phase lines of `kankan status` — technical specification (not implemented)
+# Phase lines of `kankan status` — technical specification
 
 Implements [status-format F§1–§6](status-format_spec_functional.md), card `VTtlKApP`. It changes [ops T§9.1](workflowops_spec_technical.md#91-kankan-status) (the per-phase part of the text and JSON of `kankan status`). Nothing else changes: the dispatcher, `kankan up` and the saved configuration are read as today.
 

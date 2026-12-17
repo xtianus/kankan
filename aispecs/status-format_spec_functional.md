@@ -1,4 +1,4 @@
-# Phase lines of `kankan status` — functional specification (not implemented)
+# Phase lines of `kankan status` — functional specification
 
 Card `VTtlKApP`. It changes [ops F§9.1](workflowops_spec_functional.md#91-user-commands) (what `kankan status` shows per phase), [agents F§3](workflowagents_spec_functional.md#3-agent-types) ("the version in use is shown by `kankan status`") and [agents F§5.2](workflowagents_spec_functional.md#52-states) (each instance with its type and running model version): the phase lines show the agent types as `kankan up` accepts them, with the effort in the spelled-out model description.
 

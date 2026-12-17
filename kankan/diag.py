@@ -181,7 +181,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
         adapter_error = None
     except KankanError as err:
         loaded, adapter_error = {}, err.message
-    from kankan import dispatcher
+    from kankan import agents_up, dispatcher
     maxima = dispatcher.maxima(cfg.agents)
     reasons = dispatcherstate.load(project.paths).reasons
     names = sorted(ref[len(INSTANCE_PREFIX):] for ref in project.refs.list_raw(INSTANCE_PREFIX))
@@ -193,7 +193,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
         except KankanError:
             phase_types = []
         for agent_type in phase_types:
-            types.append({"type": agent_type.name, "display": agent_type.display,
+            types.append({"type": agent_type.name, "display": agent_type.display, "effort": agent_type.effort,
                           "max": maxima.get((phase, agent_type.harness), 1)})
         rows = []
         for name in names:
@@ -230,6 +230,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
     return {
         "board": board,
         "dispatcher": _dispatcher(project),
+        "max_default": agents_up.DEFAULT_MAX,
         "phases": phases,
         "settings": {
             "effective": boardsettings.effective_lines(project) if not adapter_error else [],
@@ -328,6 +329,16 @@ def _instance_text(row: Dict[str, Any]) -> List[str]:
     return lines
 
 
+def _phase_line(phase: str, types: List[Dict[str, Any]], default: int) -> str:
+    """Status-format technical §2: the phase's assignment as `kankan up` accepts it (``:<max>`` unless the maximum is
+    the default), then the spelled-out description of each type."""
+    if not types:
+        return messages.STATUS_PHASE_EMPTY.format(phase=phase)
+    entries = ",".join(item["type"] if item["max"] == default else f"{item['type']}:{item['max']}" for item in types)
+    descriptions = ",".join(messages.STATUS_TYPE.format(**item) for item in types)
+    return messages.STATUS_PHASE.format(phase=phase, entries=entries, descriptions=descriptions)
+
+
 def status_text(data: Dict[str, Any]) -> str:
     lines: List[str] = []
     board = data["board"]
@@ -340,9 +351,9 @@ def status_text(data: Dict[str, Any]) -> str:
                                                                age="-" if age is None else f"{age}s"))
     else:
         lines.append(messages.STATUS_DISPATCHER_GAVE_UP if dispatcher["gave_up"] else messages.STATUS_DISPATCHER_STOPPED)
+    lines.append(messages.STATUS_MAX_DEFAULT.format(max=data["max_default"]))
     for phase in data["phases"]:
-        types = ", ".join(messages.STATUS_TYPE.format(**item) for item in phase["types"]) or "-"
-        lines.append(messages.STATUS_PHASE.format(phase=phase["phase"], types=types))
+        lines.append(_phase_line(phase["phase"], phase["types"], data["max_default"]))
         for row in phase["instances"]:
             lines += _instance_text(row)
         for row in phase["waiting"]:
