@@ -9,7 +9,7 @@ Extends [agents F§4.3](workflowagents_spec_functional.md#43-when-a-change-appli
 ## 2. Cards with a window
 
 A window can open on:
-- the **setting cards** of the `kankan` list: `Analysis Agents`, `Implementation Agents`, `Review Agents`, `Integration Agents` and `Team Review Agents` ([agents F§4.1](workflowagents_spec_functional.md#41-the-cards));
+- the **setting cards** of the `kankan` list: `Analysis Agents`, `Implementation Agents`, `Review Agents`, `Integration Agents`, `Team Review Agents` ([agents F§4.1](workflowagents_spec_functional.md#41-the-cards)) and `Partner Agents` ([strong-weak F§2](strong-weak_spec_functional.md#2-choosing-the-partners));
 - the **control cards** `Integration <branch>` of the `integration:` branches, while they are in the `kankan` list ([workflow F§9.8.5](workflow_spec_functional.md#985-the-control-card)).
 
 Each card has its own window. Windows on several cards may be open at the same time. No other card has a window: task cards, question cards, merge requests and the `Alerts`, `Instructions` and `Login` cards keep their usual pace.
@@ -66,7 +66,7 @@ A changed value applies from kankan's next check, without restarting kankan.
 ## 9. Acceptance tests
 
 1. With agents running, a board member unticks the ticked item of a harness on `Review Agents` and ticks another one. The first change is noticed at the usual pace and opens the window. The "applied" comment arrives about 10 to 13 seconds after the member's last change. A second change made 15 seconds later gets its "applied" comment about 10 to 13 seconds after it.
-2. A board member comments on `Analysis Agents`. A window opens on that card at the usual pace. A tick made 20 seconds after the comment is judged at the fast pace.
+2. A board member comments on `Analysis Agents`, or ticks an item on `Partner Agents`. A window opens on that card at the usual pace. A tick made 20 seconds after the comment is judged at the fast pace.
 3. No activity follows a member's tick on a setting card for 30 seconds: the window closes, and a later tick is again noticed at the usual pace and opens a new window.
 4. `kankan up` names another type for a harness and ticks it on the phase card. `kankan doctor` replaces a withdrawn ticked item. kankan posts its "applied" comment. None of these opens a window or extends an open one.
 5. A board member ticks `Update from <default>` on a control card. kankan creates the merge request and unticks the item at the usual pace, and a window opens. The member ticks `Merge into <default>` 10 seconds later: kankan handles it within about 3 seconds of noticing it, then unticks it. kankan's untick does not extend the window, which closes 30 seconds after the member's last tick.
@@ -74,7 +74,7 @@ A changed value applies from kankan's next check, without restarting kankan.
 7. A member edits the description of a setting card, edits one of its comments, or adds a label: no window opens.
 8. Activity on a task card, a question card or the `Alerts` card never opens a window, and those cards keep their usual pace.
 9. Trello answers a fast check with a request to slow down: kankan waits as asked and sends no fast check meanwhile. The window closes 30 seconds after the last activity even if no check succeeded since.
-10. Windows are open on all five setting cards and on two control cards at the same time. kankan stays within Trello's request limits.
+10. Windows are open on all six setting cards and on two control cards at the same time. kankan stays within Trello's request limits.
 11. `fast_window_seconds` set to `0`: activity on setting and control cards never opens a window and every reaction keeps its usual pace. Set back to `30`, the next activity opens a window again. `fast_poll_seconds` set to `5`: the checks within a window run every 5 seconds.
 12. `kankan status` lists an open window with its card and the seconds left, and stops listing it once it closes.
 
