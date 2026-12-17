@@ -11,7 +11,8 @@ Run the tests of each step serially while working. Run the full suite once at th
 - New `kankan/settingtree.py` ([T§1](../aispecs/setting-tree_spec_technical.md#1-the-tree-of-a-harness), [T§2](../aispecs/setting-tree_spec_technical.md#2-reading-a-checklist)):
   - `Tree.of`, `options`, `complete` and `path_of`, with automatic levels and `BASE`;
   - `read`, which returns a `TreeRead` with `kind`, `path`, `type`, `problem` and `layout`;
-  - `edits(items, layout, *, tick_path=False)`, which returns creates, moves and deletes (and ticks only with `tick_path`, used by `settings_setup`).
+  - `edits(items, layout, *, tick_path=False)`, which returns creates, moves and deletes. It also ticks the path only with `tick_path`, which the writes of `settings_setup` and the flat conversion use;
+  - the orphan rule of T§2: ticked items below an unticked path item are dropped from the layout, and a hand-made ticked item is `invalid`.
 - `kankan/adapters.py`: refuse the variant `base`.
 - `kankan/messages.py`: `SETTINGS_TREE_TWO_TICKS`.
 - Tests: new `tests/test_settingtree.py` with the unit cases of [T§10](../aispecs/setting-tree_spec_technical.md#10-test-strategy), plus an adapter-validation case in the existing adapters tests.
@@ -45,7 +46,17 @@ Run the tests of each step serially while working. Run the full suite once at th
   - live read before and after the writes;
   - `edits` without ticks, then `trees` recorded under the project lock.
   `poll` and `_construct` call it, and `refresh` does not.
-- Tests: the untick, tick and effort sequence at the usual pace; the step skipped under the construction lock; a user tick racing the writes; incomplete paths with a withdrawn option.
+  - It converts flat checklists with `tick_path=True` in the order of T§6, and judges a flat checklist by its full-type items only.
+  - `user_activity` comes from the live read just before the writes.
+- `tests/fakes/fake_trello.py`: deleting a check item moves the card's `dateLastActivity`.
+- Tests:
+  - the untick, tick and effort sequence at the usual pace, including the orphans left below an untick;
+  - the step skipped under the construction lock;
+  - a user tick racing the writes;
+  - incomplete paths with a withdrawn option;
+  - flat conversion on `Team Review Agents` with one tick, which keeps the teammate;
+  - an interrupted conversion.
+- `kankan/migrate.py` is unchanged: it keeps writing full-type ticks, which the next tree step converts. Test that a migrated board ends with complete paths after the first poll.
 
 ## Step 5 — the fast pace
 
@@ -74,6 +85,7 @@ Run the tests of each step serially while working. Run the full suite once at th
 - kankan/messages.py
 - kankan/VERSION
 - tests/test_settingtree.py
+- tests/fakes/fake_trello.py
 - tests/test_phase_settings.py
 - tests/test_acceptance_index.py
 - tests/test_adapters_v2.py
