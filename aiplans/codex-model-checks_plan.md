@@ -2,6 +2,8 @@
 
 Implements [codex-model-checks F](../aispecs/codex-model-checks_spec_functional.md) and [T](../aispecs/codex-model-checks_spec_technical.md). The classification code (`modelcheck.classify`, `boardsettings._probe`, `record_checks`, limit episodes, the rejection migration in `boardsettings._result`) already works for any adapter with `model_rejected`. The change is configuration, one test fake and tests. No new runtime code is expected. If a step shows that runtime code is needed, stop and say why in a card note before changing it.
 
+Checked against `kankan-agents` at ae728c6 (2026-12-18): the integration branch has not moved since the analysis, the Codex entry still lacks `model_rejected`, `login_check_out` and `limit_causes`, and the fake answers only `claude auth status`. The plan stands unchanged.
+
 Preparation: build the worktree's own `.venv` before running tests (the borrowed main venv breaks `tests/test_build.py`).
 
 ## Step 1 — Codex adapter entry (T§2)
