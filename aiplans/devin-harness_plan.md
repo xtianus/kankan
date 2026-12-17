@@ -10,11 +10,12 @@ Run the tests of each step serially while working, and the full suite once at th
 
 - New `tests/fixtures/models/devin-models-full.json`: a copy of `devin models list --format json` (3000.17.20), and `devin-models.json` trimmed to the models listed in [T§12](../aispecs/devin-harness_spec_technical.md#12-test-strategy).
 - New `kankan/devin_catalog.py` ([T§4](../aispecs/devin-harness_spec_technical.md#4-models-and-types) "Parsing the catalog"): tokens, single and fusion naming, levels, `cost`, `display`, `skipped`, `ValueError` on malformed input.
-- Tests: new `tests/test_devin_catalog.py`: the F§4 examples, fusion names, the 12 free models, skipped and duplicates, malformed input; on the full copy, 1,375 models named uniquely, open levels ≤ 15, paths ≤ 8.
+- `devin_catalog.validate` ([T§4](../aispecs/devin-harness_spec_technical.md#4-models-and-types) "Validation").
+- Tests: new `tests/test_devin_catalog.py`: the F§4 examples, `validate`, fusion names, the 12 free models, skipped and duplicates, malformed input; on the full copy, 1,375 models named uniquely, open levels ≤ 15, paths ≤ 8.
 
 ## Step 2 — types and model definitions
 
-- `kankan/adapters.py`: `ModelDefinition` optional keys (`name`, `levels`, `cost`, `kind`, `maker`, `lead`); `normalize_models` accepts them; `MAX_COMBINATIONS` only for `models` lists.
+- `kankan/adapters.py`: `ModelDefinition` optional keys (`name`, `levels`, `cost`, `kind`, `maker`, `lead`); Devin definitions validated by `devin_catalog.validate`, never by `normalize_models`; empty list allowed for `devin-json`; `MAX_COMBINATIONS` only for `models` lists.
 - `kankan/model_catalog.py`: `AgentType.model_name`; the new type regex; `parse_type` by name map for catalog adapters with names, today's path otherwise; `offered_types` from per-UID models.
 - `kankan/settingtree.py`, `kankan/cardsections.py`: drop their regex copies for the shared one; `cardsections.type_key` and Devin targets ([T§4](../aispecs/devin-harness_spec_technical.md#4-models-and-types)).
 - `kankan/messages.py`: `DEVIN_CATALOG_UNREAD`, `HARNESS_NOT_INSTALLED`.
@@ -30,18 +31,19 @@ Run the tests of each step serially while working, and the full suite once at th
 
 ## Step 4 — setting trees with adapter levels
 
-- `kankan/settingtree.py`: `Tree.of(offered, parts, levels)`, `DEVIN_LEVELS`, the shown values `base`, `standard`, `none`, the sidekick level, `path_of`, `deeper`, `names_path`, `truncated` over `self.levels` ([T§6](../aispecs/devin-harness_spec_technical.md#6-setting-trees)).
+- `kankan/settingtree.py`: `Tree.of(offered, parts, levels)`, `DEVIN_LEVELS`, the per-level order, the shown values `base`, `standard`, `noversion`, the sidekick level, `path_of`, `deeper`, `names_path`, `truncated` over `self.levels` ([T§6](../aispecs/devin-harness_spec_technical.md#6-setting-trees)).
 - `kankan/boardconfig.py`: `CardSpec` carries parts and levels; `SettingsState.trees[...].paths`.
 - `kankan/settings_setup.py`, `kankan/messages.py`: `SETTINGS_HELP_DEVIN` in the help text.
-- Tests: `tests/test_settingtree.py` (Devin trees: `free` → `21` → `medium`, paid single and fusion paths, reads, edits; the four-level cases unchanged).
+- Tests: `tests/test_settingtree.py` (Devin trees: the per-level order (Opus versions 55, 5, 48, 47, 46; efforts highest first), `free` → `21` → `medium`, paid single and fusion paths, reads, edits; the four-level cases unchanged).
 
 ## Step 5 — renames, catalog changes and the daily reading
 
 - `kankan/boardsettings.py`, `kankan/boardconfig.py`, `kankan/config.py` (seeds): stored model UIDs, renames with `SETTINGS_RENAMED` ([T§5](../aispecs/devin-harness_spec_technical.md#5-the-devin-list)).
 - `kankan/settings_setup.py`: `sync_catalog` (moved path, withdrawn, open levels; non-blocking construction lock) ([T§6](../aispecs/devin-harness_spec_technical.md#catalog-changes)).
 - `kankan/dispatcher.py`: the `catalog_refresh` duty and the call to `sync_catalog` after a hash change.
+- `kankan/instancestate.py`, `kankan/launcher.py`: the model UID stored at activation and used for restarts during the task.
 - `kankan/doctor.py`: Devin catalog refresh, `DEVIN_CATALOG_STALE`, `DEVIN_NAME_UNLISTED`, `DEVIN_MODEL_SKIPPED`, `sync_catalog` for every harness.
-- Tests: `tests/test_phase_settings.py` (renames of value in force and seed), `tests/test_settingtree_board.py` (moved and withdrawn paths, new models in open levels), `tests/test_dispatcher_cycle.py` (daily refresh cadence, failure backoff), `tests/test_doctor.py`.
+- Tests: `tests/test_phase_settings.py` (renames of value in force and seed), `tests/test_launcher_activation.py` (a remapped name keeps the started UID until the task ends), `tests/test_settingtree_board.py` (moved and withdrawn paths, new models in open levels), `tests/test_dispatcher_cycle.py` (daily refresh cadence, failure backoff), `tests/test_doctor.py`.
 
 ## Step 6 — free models
 
@@ -67,7 +69,7 @@ Run the tests of each step serially while working, and the full suite once at th
 
 ## Step 9 — board scenarios and documents
 
-- Board tests with `FakeTrello` and the fake `devin` on `PATH`: F§12 tests 1–6 and 10–13 in new `tests/test_devin_board.py`; `tests/test_acceptance_index.py` lists them.
+- Board tests with `FakeTrello` and the fake `devin` on `PATH`: F§12 tests 1–6, 10, 11 and 13 in new `tests/test_devin_board.py`, test 12 in `tests/test_login.py`; `tests/test_acceptance_index.py` lists them.
 - `aispecs/kanban_requirements.md`: T1 (purple implementer labels), C8 (Devin open levels up to about 15 items).
 - `docs/user-manual.md`: the Devin harness, the tree's first levels, free models, the Devin list, `kankan adapter models`, terminal login. `docs/developer-manual.md`: the fake `devin` and the live check with Devin. `docs/adapter-notes.md`: the evidence of T§1. `aiknowledge/boardsettings.md`, `aiknowledge/architecture.md`, `aiknowledge/login.md`: Devin catalog, trees with adapter levels, terminal-only login.
 - `kankan/VERSION`: increment.
@@ -90,6 +92,8 @@ Run the tests of each step serially while working, and the full suite once at th
 - kankan/settings_setup.py
 - kankan/config.py
 - kankan/dispatcher.py
+- kankan/instancestate.py
+- kankan/launcher.py
 - kankan/doctor.py
 - kankan/agents_up.py
 - kankan/teamreview.py
@@ -120,6 +124,7 @@ Run the tests of each step serially while working, and the full suite once at th
 - tests/test_teamreview.py
 - tests/test_partners.py
 - tests/test_login.py
+- tests/test_launcher_activation.py
 - tests/test_agentstatus.py
 - tests/test_model_check_limits.py
 - tests/test_acceptance_index.py

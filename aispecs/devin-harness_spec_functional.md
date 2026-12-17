@@ -48,7 +48,7 @@ The card's author accepted these decisions:
 | `nemotron-3-ultra-high` (family `nemotron-3-ultra`) | `devin-nemotron3ultra-high` |
 | `glm-5-2-max-1m` (family `glm-5.2`) | `devin-glm521m-max` |
 | `fusion-claude-opus-5-5-medium-sidekick-swe-2-1-medium` | `devin-fopus55swe21medium-medium` |
-| `fusion-gpt-6-3-astra-xhigh-fast-sidekick-gpt-6-2-sol-high` | `devin-fgpt63astrafastgpt62solhigh-xhigh` |
+| `fusion-gpt-6-3-astra-xhigh-fast-sidekick-swe-2-1-medium` | `devin-fgpt63astrafastswe21medium-xhigh` |
 
 Every model of the catalog attached to the card gets a distinct name this way. A model that a later catalog brings and that kankan cannot name, or two models that would get the same name, are not offered until a list entry names them, and `kankan doctor` names them.
 
