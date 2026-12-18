@@ -626,3 +626,18 @@ def test_up_preflight_covers_the_partners_harnesses():
     agents = {"phases": {phase: [{"type": OPUS, "max": 1}] for phase in agents_up.PHASES}, "teamreview": [],
               "partners": [CODEX]}
     assert agents_up.harnesses_of(agents) == ["claude", "codex"]
+
+
+def test_up_text_marks_the_free_devin_types(project, agent_path):  # devin-harness T§8 "Marks", F§12 test 2
+    from tests.helpers import enable_devin
+    enable_devin(agent_path)
+    adapters = boardsettings.adapters_for(project)
+    wanted = agents_up.parse_wanted(["impl=devin-swe21-medium:1", "review=devin-opus55-medium:1"])
+    phases, teamreview, partners = agents_up.validate(wanted, adapters)
+    free = agents_up.free_types(adapters, [t for types in phases.values() for t in types])
+    assert free == ["devin-swe21-medium"]
+    report = {"agents": {"phases": {}}, "dispatcher_started": True, "started": [], "given_up_cleared": [], "free": free}
+    assert "free models: devin-swe21-medium (free)" in agents_up.up_text(report)
+    only_others = agents_up.validate(agents_up.parse_wanted([f"impl={OPUS}:1,{CODEX}:1"]), adapters)[0]
+    assert agents_up.free_types(adapters, [t for types in only_others.values() for t in types]) == []
+    assert "free models" not in agents_up.up_text({**report, "free": []})

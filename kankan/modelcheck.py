@@ -134,14 +134,17 @@ class CheckSandbox:
 
 
 def check_sandbox(model_check_home: Mapping[str, Any] | None) -> CheckSandbox:
-    """Prepare a model check's sandbox for an adapter's ``model_check_home`` (``{"env": ..., "files": [...]}``)."""
+    """Prepare a model check's sandbox for an adapter's ``model_check_home`` (``{"env": ..., "files": [...], "from": ...}``)."""
     work = _isolated_directory('kankan-model-check-')
     home = _isolated_directory('kankan-model-home-')
     env = dict(os.environ)
     secrets: set[str] = set()
     if model_check_home:
         variable = model_check_home['env']
-        source = Path(env.get(variable, str(Path.home()/'.codex')))
+        # devin-harness T§9: ``from`` names the directory the files are linked from (``~`` expanded), whatever the
+        # variable holds; without it the variable's own value (``~/.codex`` when unset)
+        origin = model_check_home.get('from')
+        source = Path(os.path.expanduser(origin)) if origin else Path(env.get(variable, str(Path.home()/'.codex')))
         for name in model_check_home.get('files', []):
             original = source / name
             if original.is_file():

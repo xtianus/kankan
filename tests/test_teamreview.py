@@ -128,6 +128,54 @@ def test_teammates_exclude_own_harness_missing_and_rejected(agents, tmp_path, mo
     assert any("codex" in note and "not installed" in note for note in absent.notes)
 
 
+def test_a_teammate_running_the_callers_model_is_skipped_with_a_note(agents, agent_path, tmp_path, monkeypatch):
+    """devin-harness F§12 test 8: same model (maker, family, version; a fusion model's is its lead's) in another
+    harness is skipped; a different model is asked."""
+    from kankan.model_catalog import parse_type
+    from tests.helpers import enable_devin
+    fake_codex(tmp_path, monkeypatch)
+    enable_devin(agent_path)
+    project = agents.project
+    adapters = boardsettings.adapters_for(project)
+    fusion = parse_type("devin-fopus55swe21medium-medium", adapters)
+    other = parse_type("devin-gpt63astra-medium", adapters)
+    codex = parse_type("codex-gpt61sol-high", adapters)
+    monkeypatch.setattr(boardsettings, "teammates", lambda project: [fusion, other, codex])
+    result = teamreview.teammates(project, "claude", caller_type=CLAUDE)
+    assert [t.type for t in result.teammates] == ["devin-gpt63astra-medium", "codex-gpt61sol-high"]
+    assert "`devin-fopus55swe21medium-medium`: same model as the caller" in result.notes
+    # the single Opus 5.5 model of Devin (fast) is the same model too; without a caller type nothing is skipped
+    single = parse_type("devin-opus55fast-high", adapters)
+    monkeypatch.setattr(boardsettings, "teammates", lambda project: [single])
+    assert teamreview.teammates(project, "claude", caller_type=CLAUDE).teammates == []
+    assert [t.type for t in teamreview.teammates(project, "claude").teammates] == ["devin-opus55fast-high"]
+
+
+def test_a_teammate_no_longer_free_is_skipped_with_a_note(agents, agent_path, tmp_path, monkeypatch):
+    """devin-harness F§6: a teammate whose type was accepted as free and no longer is, is skipped with a note."""
+    from kankan import messages
+    from kankan.model_catalog import parse_type
+    from tests.helpers import enable_devin
+    fake_codex(tmp_path, monkeypatch)
+    enable_devin(agent_path)
+    project = agents.project
+    adapters = boardsettings.adapters_for(project)
+    refused = parse_type("devin-gpt63astra-medium", adapters)
+    codex = parse_type("codex-gpt61sol-high", adapters)
+    monkeypatch.setattr(boardsettings, "teammates", lambda project: [refused, codex])
+    asked: list[tuple[str, str]] = []
+
+    def cost_refused(project, key, agent_type):
+        asked.append((key, agent_type.name))
+        return agent_type.name == refused.name
+
+    monkeypatch.setattr(boardsettings, "cost_refused", cost_refused)
+    result = teamreview.teammates(project, "claude", caller_type=CLAUDE)
+    assert [t.type for t in result.teammates] == ["codex-gpt61sol-high"]
+    assert messages.TEAMREVIEW_NOT_FREE.format(type="devin-gpt63astra-medium") in result.notes
+    assert (boardsettings.TEAMREVIEW, "devin-gpt63astra-medium") in asked
+
+
 @pytest.mark.parametrize("skipped_phase", ["analysis", "impl"])
 @pytest.mark.parametrize("use_default", [True, False])
 def test_skip_option_per_phase(agents, skipped_phase, use_default, tmp_path, monkeypatch):

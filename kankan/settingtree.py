@@ -10,14 +10,18 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Iterable, Optional, Protocol, Sequence
+from typing import Iterable, Mapping, Optional, Protocol, Sequence
 
 from kankan import messages
+from kankan.devin_catalog import LEVELS as DEVIN_LEVELS
+from kankan.model_catalog import MODEL_PARTS, TYPE_PATTERN
 
 BASE = "base"  # the shown variant of a model without one, in a version that mixes both
+STANDARD = "standard"  # the shown speed of a model without one (devin-harness T§6)
+NOVERSION = "noversion"  # the shown version of a model without one (``none`` is an effort)
 LEVELS: tuple[str, ...] = ("family", "version", "variant", "effort")
-# agents T§2.3: harness, family, version digits, variant, effort
-_TYPE = re.compile(r"([a-z][a-z0-9]*)-([a-z]+)(\d*)([a-z]*)-([a-z]+)")
+# the shown value of an empty value, per level
+_EMPTY_SHOWN = {"variant": BASE, "speed": STANDARD, "version": NOVERSION}
 
 Step = tuple[str, str]  # (level, item name)
 Path = tuple[Step, ...]
@@ -43,23 +47,35 @@ class _Entry:
 
 
 class Tree:
-    """The tree of the types one checklist offers, in the adapter's order (first appearance at every level)."""
+    """The tree of the types one checklist offers, in the adapter's order (first appearance at every level), over the
+    ``levels`` of its adapter: the four of ``LEVELS``, or ``DEVIN_LEVELS`` (devin-harness T§6)."""
 
-    def __init__(self, offered: tuple[str, ...], entries: tuple[_Entry, ...]) -> None:
+    def __init__(self, offered: tuple[str, ...], entries: tuple[_Entry, ...],
+                 levels: tuple[str, ...] = LEVELS) -> None:
         self.offered = offered
         self._entries = entries
+        self.levels = levels
 
     @classmethod
-    def of(cls, offered: Iterable[str]) -> Tree:
+    def of(cls, offered: Iterable[str], parts: Mapping[str, Sequence[str]] | None = None,
+           levels: tuple[str, ...] = LEVELS) -> Tree:
+        """With ``parts`` (type name -> its raw value at each of ``levels``) each offered name comes with its values;
+        without, the name is split as before into family, version digits, variant and effort."""
         names = tuple(offered)
         entries = []
         for name in names:
-            found = _TYPE.fullmatch(name)
-            if found is not None:
-                _, family, digits, variant, effort = found.groups()
+            if parts is not None:
+                values = parts.get(name)
+                if values is not None and len(values) == len(levels):
+                    entries.append(_Entry(name, dict(zip(levels, values))))
+                continue
+            found = TYPE_PATTERN.fullmatch(name)
+            split = MODEL_PARTS.fullmatch(found.group(2)) if found is not None else None
+            if found is not None and split is not None:
+                family, digits, variant = split.groups()
                 entries.append(_Entry(name, {"family": family, "version": digits, "variant": variant,
-                                             "effort": effort}))
-        return cls(names, tuple(entries))
+                                             "effort": found.group(3)}))
+        return cls(names, tuple(entries), levels)
 
     @staticmethod
     def _values(entries: Sequence[_Entry], level: str) -> list[str]:
@@ -67,13 +83,13 @@ class Tree:
 
     @staticmethod
     def _shown(level: str, value: str) -> str:
-        return BASE if level == "variant" and value == "" else value
+        return _EMPTY_SHOWN.get(level, value) if value == "" and level in _EMPTY_SHOWN else value
 
     def _walk(self, path: Path) -> tuple[bool, list[_Entry], Optional[Options]]:
         """Whether ``path`` is a valid shown path, the types it leaves, and the options of the next shown level."""
         entries = list(self._entries)
         index = 0
-        for level in LEVELS:
+        for level in self.levels:
             values = self._values(entries, level)
             if len(values) <= 1:
                 continue  # chosen automatically
@@ -108,7 +124,7 @@ class Tree:
             raise ValueError(f"{type_name} is not offered")
         entries = list(self._entries)
         path: list[Step] = []
-        for level in LEVELS:
+        for level in self.levels:
             if len(self._values(entries, level)) > 1:
                 path.append((level, self._shown(level, entry.parts[level])))
             entries = [e for e in entries if e.parts[level] == entry.parts[level]]
@@ -117,7 +133,7 @@ class Tree:
     def deeper(self, path: Path, level: str) -> set[str]:
         """The item names the tree shows at some level below ``level`` among the types that ``path`` leaves."""
         _, entries, _ = self._walk(path)
-        below = LEVELS[LEVELS.index(level) + 1:]
+        below = self.levels[self.levels.index(level) + 1:]
         return {self._shown(lv, entry.parts[lv]) for entry in entries for lv in below}
 
     def layout(self, path: Path) -> Layout:
@@ -148,15 +164,28 @@ def truncated(tree: Tree, items: Iterable[tuple[str, bool, float]]) -> Optional[
     return None
 
 
-def names_path(type_name: str, ticked: Sequence[str]) -> bool:
+def names_path(type_name: str, ticked: Sequence[str], parts: Sequence[str] | None = None,
+               levels: tuple[str, ...] = LEVELS) -> bool:
     """Whether the ticked item names, in position order, are a complete shown path of ``type_name`` in some tree: its
-    values in level order, ending with its effort. It recognizes the path of a type the adapter no longer offers
-    (setting-tree T§7), whose tree is gone."""
-    found = _TYPE.fullmatch(type_name)
-    if found is None or not ticked:
+    values in level order, ending with its effort (a fusion model's sidekick). It recognizes the path of a type the adapter no longer offers
+    (setting-tree T§7), whose tree is gone. ``parts`` are the type's raw values at ``levels`` when it has some (a
+    named catalog's type); without them the name is split as before, which a name of another kind never satisfies."""
+    if not ticked:
         return False
-    _, family, digits, variant, effort = found.groups()
-    values = [family, digits, variant or BASE, effort]
+    if parts is not None:
+        if len(parts) != len(levels):
+            return False
+        values = [Tree._shown(level, value) for level, value in zip(levels, parts)]
+        # the path ends with its last non-empty value: the sidekick of a fusion model, else the effort
+        effort = next((value for value in reversed(parts) if value), values[-1])
+    else:
+        found = TYPE_PATTERN.fullmatch(type_name)
+        split = MODEL_PARTS.fullmatch(found.group(2)) if found is not None else None
+        if found is None or split is None:
+            return False
+        family, digits, variant = split.groups()
+        effort = found.group(3)
+        values = [family, digits, variant or BASE, effort]
     names = [_normal(name) for name in ticked]
     position = 0
     for name in names:

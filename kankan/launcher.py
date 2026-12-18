@@ -361,8 +361,19 @@ class Launcher:
         self.spawn_agent()
 
     def agent_command(self) -> List[str]:
-        agent_type = parse_type(self.held_lease.type, boardsettings.adapters_for(self.project))
-        command = start_command(self.adapter, agent_type.model, agent_type.effort)
+        # devin-harness T§5: while the task lasts the agent restarts with the model UID it started with, also after
+        # the Devin list renamed its type (the old name no longer parses) or pointed the name at another model
+        started = (self.load().task or {}).get("model")
+        try:
+            agent_type = parse_type(self.held_lease.type, boardsettings.adapters_for(self.project))
+            model, effort = agent_type.model, agent_type.effort
+        except KankanError:
+            if not isinstance(started, str) or not started:
+                raise
+            model, effort = started, self.held_lease.type.rsplit("-", 1)[-1]
+        if isinstance(started, str) and started:
+            model = started
+        command = start_command(self.adapter, model, effort)
         if self.adapter.prompt_cache.get("reporter") == "claude_status_line":
             command += ["--settings", '{"statusLine": {"type": "command", "command": "kankan statusline"}}']
         return command

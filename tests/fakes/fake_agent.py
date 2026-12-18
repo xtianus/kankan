@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Scripted stand-in for Claude Code / Codex: a line-oriented TUI driven by a JSON scenario.
 
-Usage: fake_agent.py --type=<claude|codex> --scenario <file.json>
-(installed for tests as executables named ``claude`` and ``codex``).
+Usage: fake_agent.py --type=<claude|codex|devin> --scenario <file.json>
+(installed for tests as executables named ``claude`` and ``codex``, and ``devin`` by ``tests.helpers.enable_devin``).
+As ``devin``, ``models list`` prints the JSON catalog of the scenario's ``devin_catalog`` file (default: the trimmed
+fixture ``tests/fixtures/models/devin-models.json``) or fails with ``catalog_fail``; ``-p`` also appends the ``HOME`` it
+sees to the scenario's ``probe_homes`` file.
 
 Scenario: {"trust": bool, "log": path, "steps": [step, ...]}. Every received prompt (any line that
 is not a new-conversation command) consumes the next step:
@@ -74,7 +77,20 @@ SCREENS = {
         "retirement": (" GPT-5.6 Sol retires on December 23, 2026. Switch to GPT-6.2 Sol to continue working in Codex."
                        "\n\n › 1. Try new model\n   2. Use existing model\n\n Press enter to confirm"),
     },
+    # Devin 3000.17.20 (docs/adapter-notes.md): the composer between two rules, the usage banner always on screen
+    "devin": {
+        "ready": ("  Pro · 100% remaining (resets in 9h 24m)\n" + "─" * 40 +
+                  "\n❭ Ask Devin to build features, fix bugs, or work on your code\n" + "─" * 40 +
+                  "\n  SWE-2.1 Medium · bypass"),
+        "working": ("  Pro · 100% remaining (resets in 9h 24m)\n⠋ Thinking · {n}s (esc twice to interrupt)\n" + "─" * 40 +
+                    "\n❭ Guide Devin while it works\n" + "─" * 40),
+        "trust": "Refusing to run in an untrusted workspace",
+        "limit": "  You've hit your usage limit · resets 11pm",
+        "unknown": "Press any key to continue...",
+    },
 }
+DEVIN_CATALOG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fixtures", "models",
+                             "devin-models.json")
 
 
 def main() -> int:
@@ -116,8 +132,18 @@ def main() -> int:
                 handle.write('auth\n')
         print('Logged in using ChatGPT' if logged_in else 'Not logged in')
         return 0 if logged_in else 1
+    if agent_type == 'devin' and 'models' in sys.argv and 'list' in sys.argv:
+        if scenario.get('catalog_fail'):
+            print('Not logged in. Run devin auth login', file=sys.stderr)
+            return 1
+        with open(scenario.get('devin_catalog') or DEVIN_CATALOG) as handle:
+            sys.stdout.write(handle.read())
+        return 0
     if '-p' in sys.argv or 'exec' in sys.argv:
         time.sleep(float(scenario.get('probe_sleep', 0)))
+        if scenario.get('probe_homes'):
+            with open(scenario['probe_homes'], 'a') as handle:
+                handle.write(os.environ.get('HOME', '') + '\n')
         if scenario.get('probe_calls'):
             with open(scenario['probe_calls'], 'a') as handle:
                 handle.write(' '.join(sys.argv[1:]) + '\n')

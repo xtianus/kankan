@@ -1278,7 +1278,7 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
         desc, instructions, problems = card.desc, None, None
     else:
         harnesses, types = cardsections_feedback.targets(project)
-        parsed = cardsections.parse(card.desc, harnesses, types)
+        parsed = cardsections.parse(card.desc, harnesses, types, cardsections_feedback.named(project))
         desc = parsed.spec
         if parsed.valid:
             instructions = cardsections.for_instance(parsed, phase, str(current.get("type") or ""))

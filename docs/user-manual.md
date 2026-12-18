@@ -25,6 +25,8 @@ curl -fsSL https://claude.ai/install.sh | bash
 curl -fsSL https://chatgpt.com/codex/install.sh | sh
 ```
 
+Devin CLI is an optional harness: install and sign in to `devin` if you want to use it. kankan knows the Devin harness only on machines where the command is installed.
+
 Open a new terminal, then check the installed system tools:
 
 ```bash
@@ -163,6 +165,14 @@ Use combinations offered by your installed harness adapters. The dispatcher watc
 
 `kankan up` prints its progress on stderr, including a line every 15 seconds while it waits for the dispatcher or agents.
 
+Devin offers its catalog as types `devin-<name>-<effort>`, for example `devin-swe21-medium`, `devin-opus55fast-high` and the fusion type `devin-fopus55swe21medium-medium`. Run `kankan adapter models devin [--free] [--json]` to see the catalog, costs and type names. No Devin type is offered until the catalog has been read successfully.
+
+You can give models shorter names in the Devin `names` list in `~/.config/kankan/agents.json` or `kankan.tune/agents.json`. Entries have the form `{ "<model UID>": {"name": "jackmodel", "effort": "medium", "maker": "cognition"} }`; effort and maker are optional. Names start with a lowercase letter and contain only lowercase letters and digits. A given name replaces the derived name.
+
+The Devin checklist first asks for `free` or `paid`, then `single` or `fusion`, then the model; fusion chooses the sidekick last. Single-option levels are chosen automatically. Free types carry ` (free)` in `kankan up`, `doctor`, `status` and `adapter models`. kankan reads the catalog daily. If a type chosen while free stops being free, its setting card gets an error and Devin takes no new work in that phase until you choose another type or name the same type again in `kankan up` to accept its cost. Work already started can finish.
+
+Review prefers a model from a different maker, then a different harness. Team review skips a teammate running the caller's model. A Devin partner always receives a brief. Devin prompt-cache expiry is estimated.
+
 ### 4.2 Model, effort, team review and partners
 
 In the `kankan` list, the four phase setting cards have one checklist per serving harness. Each checklist is a choice tree: its ticked items are the levels of the agent type, family, version, variant and effort, and a level with a single option is chosen for you and not shown (Codex starts at the version, and Claude never shows a variant). To change the type, untick one item: the items below it disappear and its alternatives appear. Tick one alternative per level; within a few seconds kankan shows the options of the next level. A version that mixes a model without a variant with variants shows `base` for the former. While a choice is incomplete, or the checklist is empty, the harness keeps the type in force without `Error`, and `kankan status` shows `choice in progress on <card>`. Ticking two options of one level before kankan answers is an error: untick one. A board created by an earlier kankan, whose checklists list every type, is converted to choice trees the first time kankan reads it, keeping the ticked types. The type applies once its effort is ticked: kankan judges the card once you have left it untouched for about 10 seconds and comments `kankan: applied: <old> → <new>, from the next task`. The new value applies to the next card. Instances holding cards finish with the type they started with. An invalid selection gets `Error` and a comment. If the harness rejects a combination, that type pauses until the selection is fixed. If the check meets a usage limit instead, kankan keeps your selection, posts one `Usage limit` alert, gives that harness no new work in the project and checks again until the limit ends; other harnesses keep working. A check that finds the harness logged out uses the `Login` card. `kankan status` shows the effective type, the model-check state and any such usage limit.
@@ -221,6 +231,8 @@ Targets can be `all`, a phase (`analysis`, `impl`, `review`, `integration`), a h
 Read the block comment. For a decision, reply on the card and move it to the phase that should continue. Moving it out of `Blocked` resets its test and review counters. For a blocked merge, run `kankan resolve <shortLink>` to open the blocked worktree, finish and commit the resolution there, then run `kankan resolve <shortLink> --done` to return the card to `Integration`.
 
 ### 5.6 Logins, alerts, unrecognized screens and usage limits
+
+For Devin, log in on the host terminal with `devin auth login`; on a machine without a browser use `devin auth login --force-manual-token-flow`. Devin login cannot be completed through the board.
 
 When a harness loses its login, its instances retain their cards and wait. Other harnesses can keep working. On the `Login` card, reply `login claude` or `login codex` (or `login` alone when only one harness is concerned) from a board administrator account and follow the sign-in instructions. Anyone who can read the card while the attempt runs could complete it with their own account, so on a board that people you do not trust can read, sign in from a terminal instead. For Claude Code, reply `code: <code>` if the login page displays one. You can sign in directly on the machine with the harness's login command instead. After a successful login kankan restarts the affected instances and archives the `Login` card. Reply `resume` if kankan asks you to retry the current login.
 
@@ -334,6 +346,8 @@ Agents run their own commands, which you never need: among them, `kankan partner
 
 Most commands also accept `--json` to print their result as JSON for scripts.
 
+- `kankan adapter models devin [--free] [--json]` — list Devin catalog models, optionally only free models or as JSON.
+
 ## Appendix B. Configuration reference
 
 Set values as `key=value` in `kankan.tune/config.properties` or `kankan.tune/config.local.properties`. The file column indicates the usual location. Both files accept the same keys, and the local one wins. Commented lines begin with `#`. Most invalid settings take their defaults and appear in `kankan doctor`. Invalid `project_name`, `worktree_root` and `session_prefix` must be corrected before the commands that use them can proceed.
@@ -350,7 +364,7 @@ Set values as `key=value` in `kankan.tune/config.properties` or `kankan.tune/con
 | Workflow | `workflow.skip-full-test-suite-and-kankan-verify` | yes, no | `no` | `config.properties` | Tick `skip full test suite and kankan verify` on new cards. |
 | Workflow | `workflow.skip-teamreview-in-analysis` | yes, no | `no` | `config.properties` | Tick `skip teamreview in analysis` on new cards. |
 | Workflow | `workflow.skip-teamreview-in-implementation` | yes, no | `no` | `config.properties` | Tick `skip teamreview in implementation` on new cards. |
-| Workflow | `workflow.skip-partner-in-implementation` | yes, no | `no` | `config.properties` | Tick `skip partner in implementation` on new cards. The former key `workflow.skip-strong-weak-collaboration-in-implementation` is still read when the new key is unset, and `kankan doctor` and `kankan status` ask you to rename it. |
+| Workflow | `workflow.skip-partner-in-implementation` | yes, no | `no` | `config.properties` | Tick `skip partner in implementation` on new cards. |
 | Workflow | `workflow.automatically-approve-functional-specifications` | yes, no | `no` | `config.properties` | Tick `automatically approve functional specifications` on new cards. |
 | Workflow | `workflow.automatically-approve-technical-specification` | yes, no | `no` | `config.properties` | Tick `automatically approve technical specification` on new cards. |
 | Workflow | `workflow.automatically-approve-implementation-plan-in-analysis` | yes, no | `no` | `config.properties` | Tick `automatically approve implementation plan in analysis` on new cards. |
@@ -392,3 +406,5 @@ Set values as `key=value` in `kankan.tune/config.properties` or `kankan.tune/con
 | Alerts | `alert_min_interval_minutes` | minutes, >= 0; 0 posts every occurrence | `5` | `config.local.properties` | Minutes between two alerts of the same kind; 0 posts every occurrence. |
 | Attachments | `attachment_max_bytes` | bytes, >= 0 | `26214400` | `config.properties` | Largest attachment kankan downloads for an agent, in bytes; a larger file is not downloaded. |
 <!-- END CONFIG REFERENCE -->
+
+The former key `workflow.skip-strong-weak-collaboration-in-implementation` is still read when `workflow.skip-partner-in-implementation` is unset, and `kankan doctor` and `kankan status` ask you to rename it.

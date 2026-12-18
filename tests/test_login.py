@@ -293,3 +293,23 @@ def test_orphan_card_and_status(project, fake_trello):
     assert login.card_orphan(project) is None
     state = login.status_lines(project)
     assert list(state["logged_out"]) == ["claude"] and state["logged_out"]["claude"]
+
+
+def test_devin_terminal_only_login(coord, project, fake_trello, agent_path, tmp_path, monkeypatch):
+    from tests.helpers import enable_devin
+    enable_devin(agent_path)
+    scenario = tmp_path / 'devin-scenario.json'
+    scenario.write_text(json.dumps({'devin': {'logged_in': False}}))
+    monkeypatch.setenv('FAKE_AGENT_SCENARIO', str(scenario))
+    login.mark_out(project, 'devin', 'impl-devin-1')
+    text = messages.LOGIN_DESC_TERMINAL_ONLY.format(host=login.host(), login='devin auth login', harness='devin')
+    assert text in login.card_desc(project, login.load(project.paths))
+    assert '--force-manual-token-flow' in text
+    assert run(coord, lambda: login_cards(project, fake_trello))
+    card = login_cards(project, fake_trello)[0]
+    assert text in card['desc']
+    assert '`login devin`' not in card['desc']
+    fake_trello.user_comment(card['id'], 'login devin')
+    assert run(coord, lambda: any(comment.startswith('kankan: ' + text)
+                                  for comment in fake_trello.card_comments(card['id'])))
+    assert not login.load(project.paths).get('attempts')

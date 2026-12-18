@@ -38,7 +38,8 @@ def test_up_announces_before_board_check_and_keeps_stdout_json(git_repo, fake_tr
     assert "updating the setting cards on the board...\n" in err
     result = json.loads(out)
     assert result["ok"] and result["status"] == "success"
-    assert set(result["data"]) == {"agents", "dispatcher_started", "started", "not_started", "given_up_cleared", "settings"}
+    assert set(result["data"]) == {"agents", "dispatcher_started", "started", "not_started", "given_up_cleared", "settings",
+                                   "cost_accepted", "free"}
     assert all(": created with " in line for line in result["data"]["settings"])
 
 

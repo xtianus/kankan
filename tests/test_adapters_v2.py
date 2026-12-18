@@ -187,7 +187,8 @@ def test_new_keys_are_validated(tmp_path):
 
 def test_shipped_defaults_are_versioned_and_carry_the_new_keys(shipped):
     data = json.loads(resources.files("kankan").joinpath("adapters_default.json").read_text())
-    assert [key for key in data if not key.startswith("_")] == ["claude", "codex"]
+    assert [key for key in data if not key.startswith("_")] == ["claude", "codex", "devin"]
+    assert (data["devin"]["optional"], data["devin"]["label_color"]) == (True, "purple")
     claude, codex = load_adapter(None, "claude"), load_adapter(None, "codex")
     assert (claude.label_color, codex.label_color) == ("orange", "green")
     assert (claude.skills_dir, codex.skills_dir) == ("~/.claude/skills", "~/.codex/skills")
@@ -238,7 +239,7 @@ def test_codex_retirement_notice_classified_as_known_and_model_check_disables_bu
 @pytest.mark.parametrize("path", sorted(SCREENS.glob("*.txt")), ids=lambda p: p.stem)
 def test_every_v1_screen_classifies_the_same_with_the_v2_adapters(path):
     state = path.stem.split("__")[0]
-    harnesses = [name for name in ("claude", "codex") if name in path.stem] or ["claude", "codex"]
+    harnesses = [name for name in ("claude", "codex", "devin") if name in path.stem] or ["claude", "codex"]
     for harness in harnesses:
         result = classify(load_adapter(None, harness), path.read_text(), 30, NOW, timezone.utc)
         assert result.state == state, (harness, result)
@@ -246,6 +247,7 @@ def test_every_v1_screen_classifies_the_same_with_the_v2_adapters(path):
 
 @pytest.mark.parametrize("name,harness", [
     ("working__claude_limit_resumed_working", "claude"), ("working__codex_limit_resumed_working", "codex"),
+    ("working__devin_thinking", "devin"),
     ("working__claude_resume_while_waiting", "claude"), ("working__codex_resume_while_waiting", "codex")])
 def test_last_submitted_prompt_reads_the_resume_prompt(name, harness):
     adapter = load_adapter(None, harness)
@@ -901,3 +903,57 @@ def test_variant_base_is_reserved_for_setting_cards() -> None:
     from kankan.adapters import normalize_models
     with pytest.raises(ValueError, match="base is reserved"):
         normalize_models({"gpt-6-base": {"family": "gpt", "version": "6", "variant": "base", "efforts": ["low"]}})
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "devin"])
+def test_devin_banner_is_not_a_limit(harness):
+    banner = "Pro · 100% remaining (resets in 9h 24m)"
+    assert classify(load_adapter(None, harness), banner, 30, NOW, timezone.utc).state != "limit"
+
+
+def test_devin_adapter_templates(agent_path):
+    from tests.helpers import enable_devin
+    enable_devin(agent_path)
+    devin = load_adapter(None, "devin")
+    assert expand(devin.model_check, model="swe-2-1-low")[-4:] == ["--model", "swe-2-1-low", "-p", "Reply OK"]
+    for template in (devin.model_args, devin.teamreview, devin.partner):
+        assert all("{effort}" not in part for part in template)
+
+
+def _merge_user_override(home, harness, keys):
+    path = home / '.config' / 'kankan' / 'agents.json'
+    data = json.loads(path.read_text()) if path.exists() else {}
+    data.setdefault(harness, {}).update(keys)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize('harness,keys', [
+    ('devin', {'models': {}}),
+    ('devin', {'names': {'swe-2-1-medium': {'name': 'Bad-Name'}}}),
+    ('devin', {'names': {'swe-2-1-medium': {'name': 'x', 'effort': 'medium'},
+                         'swe-2-1-high': {'name': 'x', 'effort': 'medium'}}}),
+    ('claude', {'names': {'something': {'name': 'x'}}}),
+])
+def test_devin_override_refusals(agent_path, isolated_home, harness, keys):
+    from tests.helpers import enable_devin
+    enable_devin(agent_path)
+    _merge_user_override(isolated_home, harness, keys)
+    with pytest.raises(KankanError) as error:
+        load_adapter(None, harness)
+    assert error.value.status == Status.CONFIG_ERROR
+    if 'models' in keys:
+        assert adapters.NAMED_MODELS_REFUSED in str(error.value)
+
+
+def test_devin_names_override(agent_path, isolated_home):
+    from tests.helpers import enable_devin
+    enable_devin(agent_path)
+    uid = 'fusion-claude-opus-5-5-medium-sidekick-swe-2-1-medium'
+    _merge_user_override(isolated_home, 'devin', {'names': {uid: {'name': 'fopus55swe21'},
+                                                               'unknown-uid': {'name': 'unknown'}}})
+    adapter = load_adapter(None, 'devin')
+    names = [item.name for item in model_catalog.offered_types(adapter)]
+    assert 'devin-fopus55swe21-medium' in names
+    assert 'devin-fopus55swe21medium-medium' not in names
+    assert 'unknown-uid' in adapter.unlisted_names

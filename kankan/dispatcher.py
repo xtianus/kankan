@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import json
 import os
 import secrets
 import socket
+import threading
 import time
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
@@ -28,8 +30,9 @@ from kankan.tmux import Tmux
 from kankan.trello import Card, Snapshot
 from kankan import (alerts, boardsettings, cards, fastpoll, cardsections, cardsections_feedback, config,
                        controlcards, deps, dirtyworktree, dispatcherstate, ibranches, instances, instancestate, labels,
-                       limit_reassign, login, messages, normalize, notify, overlap, prefix, teamreview, tmux_names,
-                       unheld, workflow, worktrees)
+                       limit_reassign, login, messages, model_catalog, normalize, notify, overlap, prefix, teamreview,
+                       tmux_names, unheld, workflow, worktrees)
+from kankan.adapters import Adapter, adapter_types, load_adapter, maker, named_catalog
 from kankan.model_catalog import AgentType, offered_types, parse_type
 from kankan.workflow import Context, InstanceView
 
@@ -41,12 +44,20 @@ UNAVAILABLE = "workflow agent unavailable"
 BUSY = "type {type} busy"
 MAX_REACHED = "max reached"
 NOT_VERIFIED = "not verified"
+NO_LONGER_FREE = "no longer free"  # devin-harness T§8: a type chosen while free whose model is now paid
 LOGGED_OUT = "harness logged out"
 NOT_STARTING = "type {type} not starting"
 
 
 def _harness_of(name: str) -> str:
     return name.split("-", 1)[0]
+
+
+def _maker(adapters: Mapping[str, Adapter], agent_type: AgentType) -> str:
+    """devin-harness T§7: the maker of a type's model, its harness when the adapter no longer lists the model."""
+    adapter = adapters.get(agent_type.harness)
+    model = adapter.models.get(agent_type.model) if adapter is not None else None
+    return maker(adapter, model) if adapter is not None and model is not None else agent_type.harness
 
 
 def label_types(card: Card, ctx: Context) -> list[AgentType]:
@@ -123,13 +134,13 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
     """The type that takes ``card`` in ``phase`` (agents T§6.3), or the reason none does: rule 1 (allowed), rule 2
     (can take: no `working` instance of its harness in the phase, none `limited`, none of the type not starting,
     harness logged in and not paused by a model check's usage limit, check `ok`), rule 3 (room: an idle unblocked instance of the type, or fewer instances of its harness in the phase than its
-    maximum), rule 4 (preference: in review another harness than the implementer label's, then fewest instances in the
-    phase, then the order of `up`)."""
+    maximum), rule 4 (preference: in review another maker than the implementer label's type's, then another harness
+    (devin-harness T§7), then fewest instances in the phase, then the order of `up`)."""
     allowed = _allowed(card, phase, ctx)
     if isinstance(allowed, str):
         return allowed
     takers = []
-    logged_out = unverified = False
+    logged_out = unverified = refused = False
     limited: Optional[str] = None  # claude-model-checks T§2: the usage limit that paused a harness's new work
     paused: Optional[AgentType] = None
     for agent_type in allowed:
@@ -139,6 +150,8 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
             limited = limited or ctx.check_limits[agent_type.harness]
         elif ctx.check(agent_type) != "ok":
             unverified = True
+        elif ctx.cost_refused(phase, agent_type):
+            refused = True
         elif any(view.not_starting and view.type == agent_type.name
                  for view in _in_phase(ctx, phase, agent_type.harness)):
             paused = paused or agent_type  # assignment fallback T§4, before `working`: it may hold its kept card
@@ -154,6 +167,8 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
             return limited
         if unverified:
             return NOT_VERIFIED
+        if refused:
+            return NO_LONGER_FREE
         if paused is not None:
             return UNAVAILABLE if workflow.only_use(card, phase) else NOT_STARTING.format(type=paused.name)
         return UNAVAILABLE if workflow.only_use(card, phase) else BUSY.format(type=allowed[0].name)
@@ -162,11 +177,17 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
     if not roomy:
         return MAX_REACHED
     implementer = label_types(card, ctx) if phase == "review" else []
+    # a label whose type is no longer offered contributes its harness only (devin-harness T§7)
+    label_harness = implementer[0].harness if implementer else next(
+        (_harness_of(text) for text in (labels.implementer_label_type(name) for name in ctx.label_names(card))
+         if text is not None), None) if phase == "review" else None
+    label_maker = ctx.maker(implementer[0]) if implementer else None
     order = [agent_type.name for agent_type in ctx.phase_types.get(phase, [])]
 
-    def preference(agent_type: AgentType) -> tuple[int, int, int]:
-        same = int(bool(implementer) and implementer[0].harness == agent_type.harness)
-        return same, len(_in_phase(ctx, phase, agent_type.harness)), order.index(agent_type.name)
+    def preference(agent_type: AgentType) -> tuple[int, int, int, int]:
+        same_maker = int(label_maker is not None and label_maker == ctx.maker(agent_type))
+        same = int(label_harness == agent_type.harness)
+        return same_maker, same, len(_in_phase(ctx, phase, agent_type.harness)), order.index(agent_type.name)
     return min(roomy, key=preference)
 
 
@@ -302,7 +323,7 @@ def context(project: Project, snapshot: Snapshot, raw: Optional[Mapping[str, Uni
 
     return Context(
         project=project, snapshot=snapshot, records=records, oids=oids, members=members, harnesses=harnesses,
-        offered=offered, control_cards=controlcards.card_ids(project.paths),
+        offered=offered, named=[h for h, a in adapters.items() if named_catalog(a)], control_cards=controlcards.card_ids(project.paths),
         overlaps=workflow.overlaps(project, snapshot, records, label_branch),
         comments=lambda card_id: notify.answers(project, project.board.thread(card_id, wait), wait),
         phase_types={phase: boardsettings.phase_types(project, phase) for phase in instances.PHASES},
@@ -310,7 +331,8 @@ def context(project: Project, snapshot: Snapshot, raw: Optional[Mapping[str, Uni
         logged_out=set(login.out(project.paths)), check=lambda agent_type: boardsettings.check_status(project, agent_type),
         check_limits={harness: boardsettings.limit_text(episode, harness)
                       for harness, episode in boardsettings.limit_blocks(project).items()},
-        label_type=label_type)
+        label_type=label_type, maker=lambda agent_type: _maker(adapters, agent_type),
+        cost_refused=lambda phase, agent_type: boardsettings.cost_refused(project, phase, agent_type))
 
 
 # ---------------------------------------------------------------------- assignment (agents T§6.4)
@@ -980,13 +1002,14 @@ def _heading_reports(cycle: Cycle) -> None:
     given first, then `Error` and the comment, ``cardsections_feedback``); a fixed card's report is cleared."""
     project = cycle.project
     harnesses, types = cardsections_feedback.targets(project)
+    named = cardsections_feedback.named(project)
     question = project.cfg.labels["question"]
     for card in _phase_cards(cycle):
         record = cycle.records.get(card.id)
         if (record is not None and (record.holder or record.kind != "task")) or question in card.label_ids \
                 or workflow.MERGE_REQUEST_MARKER.search(card.desc):
             continue
-        parsed = cardsections.parse(card.desc, harnesses, types)
+        parsed = cardsections.parse(card.desc, harnesses, types, named)
         if parsed.valid:
             continue
         with project_lock(project.paths):
@@ -1118,7 +1141,63 @@ def _settings(cycle: Cycle) -> None:
     if removed:
         project.log("retired_checklists_removed", checklists=removed)
     boardsettings.run_needed_checks(project)
+    catalog_refresh(project)
     login.coordinate(project, is_dispatcher=True, tmux=cycle.tmux)
+
+
+CATALOG_DAY_SECONDS = 24 * 3600  # devin-harness T§4: a named catalog is read at least once a day
+CATALOG_RETRY_SECONDS = 3600  # and at most once an hour per harness after a failed reading
+_CATALOG_TRIED: dict[tuple[str, str], float] = {}  # (project, harness) -> monotonic time of the last attempt
+_CATALOG_RUNNING: dict[str, threading.Thread] = {}
+
+
+def _models_hash(harness: str) -> str:
+    catalog = model_catalog.cached(harness)
+    models = catalog["models"] if catalog else {}
+    return hashlib.sha256(json.dumps(models, sort_keys=True).encode()).hexdigest()
+
+
+def catalog_refresh(project: Project) -> Optional[threading.Thread]:
+    """devin-harness T§4 "The daily reading": in a background thread, outside every lock, read again each installed
+    named catalog (Devin's) whose last successful reading is older than a day, at most once an hour per harness;
+    after a reading that changes the models, bring the setting checklists of that harness to the catalog
+    (``settings_setup.sync_catalog``). The thread never raises; it logs."""
+    key = str(project.paths.kankan_dir)
+    running = _CATALOG_RUNNING.get(key)
+    if running is not None and running.is_alive():
+        return running
+    due = []
+    for harness in adapter_types(project.main_checkout):
+        try:
+            adapter = load_adapter(project.main_checkout, harness)
+        except KankanError:
+            continue
+        if not named_catalog(adapter):
+            continue
+        age = model_catalog.catalog_age_seconds(harness)
+        tried = _CATALOG_TRIED.get((key, harness))
+        if (age is None or age >= CATALOG_DAY_SECONDS) and (tried is None or clock.monotonic() - tried >= CATALOG_RETRY_SECONDS):
+            due.append(harness)
+    if not due:
+        return None
+
+    def body() -> None:
+        from kankan import settings_setup
+        for harness in due:
+            _CATALOG_TRIED[(key, harness)] = clock.monotonic()
+            try:
+                before = _models_hash(harness)
+                model_catalog.refresh(project.main_checkout, harness, force=True)
+                changed = _models_hash(harness) != before
+                project.log("catalog_refreshed", harness=harness, changed=changed)
+                if changed:
+                    settings_setup.sync_catalog(project, harness)
+            except Exception as err:  # noqa: BLE001 - a background reading never ends its process
+                project.log("catalog_refresh_failed", harness=harness, error=f"{type(err).__name__}: {err}")
+    thread = threading.Thread(target=body, name="kankan-catalog-refresh", daemon=True)
+    _CATALOG_RUNNING[key] = thread
+    thread.start()
+    return thread
 
 
 def _fast_step(project: Project, actor: cards.Actor) -> None:

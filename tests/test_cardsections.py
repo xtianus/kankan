@@ -146,6 +146,71 @@ def test_invalid_description_keeps_spec_and_lists_problems():
     assert [problem.line for problem in parsed.problems] == [2, 4]
 
 
+# ---------------------------------------------------------------------- Devin targets (devin-harness T§4)
+
+DEVIN_TYPES = ["devin-swe21-medium", "devin-swe21-default", "devin-swe21lightning-medium", "devin-opus55fast-high",
+               "devin-opus55-high", "devin-fopus55swe21medium-medium", "devin-fopus55swe21medium-high"]
+ALL_TYPES = TYPES + DEVIN_TYPES
+
+
+def devin_parse(desc):
+    return parse(desc, HARNESSES + ["devin"], ALL_TYPES, named=["devin"])
+
+
+def devin_reached(desc, phase, agent_type):
+    parsed = devin_parse(desc)
+    assert parsed.valid, parsed.problems
+    return [section.target for section in parsed.sections if cardsections.reaches(section, phase, agent_type)]
+
+
+def test_type_key_keeps_the_whole_model_name_of_a_named_harness():
+    assert cardsections.type_key("codex-gpt61sol-high") == ("codex", "gpt", "61", "sol", "high")
+    assert cardsections.type_key("devin-opus55fast-high", ["devin"]) == ("devin", "opus55fast", "", "", "high")
+    # a model name that is not <family><digits><variant> keeps it whatever the harness
+    assert cardsections.type_key("devin-fopus55swe21medium-medium") == ("devin", "fopus55swe21medium", "", "", "medium")
+    assert cardsections.type_key("devin-fopus55swe21medium") is None
+
+
+@pytest.mark.parametrize("heading, target", [
+    ("## agent: devin-swe21-medium", "devin-swe21-medium"),
+    ("## agent: devin-swe21", "devin-swe21"),
+    ("## agent: devin-opus55fast", "devin-opus55fast"),
+    ("## agent: devin-fopus55swe21medium-medium", "devin-fopus55swe21medium-medium"),
+    ("## agent: devin-fopus55swe21medium", "devin-fopus55swe21medium"),
+    ("## agent: devin", "devin"),
+    ("## agent: impl devin", "impl-devin"),
+])
+def test_devin_targets(heading, target):
+    parsed = devin_parse(heading + "\nText.")
+    assert parsed.valid, parsed.problems
+    assert [section.target for section in parsed.sections] == [target]
+
+
+def test_a_devin_model_name_is_matched_exactly_not_as_a_prefix():
+    desc = "## agent: devin-opus55\nExact.\n\n## agent: devin-fopus55swe21medium\nFusion."
+    assert devin_reached(desc, "impl", "devin-opus55-high") == ["devin-opus55"]
+    assert devin_reached(desc, "impl", "devin-opus55fast-high") == []  # not the model opus55fast
+    assert devin_reached(desc, "impl", "devin-fopus55swe21medium-high") == ["devin-fopus55swe21medium"]
+    assert devin_reached(desc, "impl", "devin-swe21-medium") == []
+    with_effort = "## agent: devin-fopus55swe21medium-medium\nOne type."
+    assert devin_reached(with_effort, "review", "devin-fopus55swe21medium-medium") == [
+        "devin-fopus55swe21medium-medium"]
+    assert devin_reached(with_effort, "review", "devin-fopus55swe21medium-high") == []
+
+
+@pytest.mark.parametrize("heading", ["## agent: devin-swe99", "## agent: devin-swe21-ultra", "## agent: devin-opus5"])
+def test_an_unoffered_devin_model_is_not_a_target(heading):
+    parsed = devin_parse(heading + "\nx")
+    assert not parsed.valid and "is not an agent type devin offers" in cardsections.problems_text(parsed.problems)
+
+
+def test_without_named_harnesses_devin_names_are_read_like_the_others():
+    """The compatibility default: nothing changes for a caller that passes no ``named``."""
+    parsed = parse("## agent: devin-opus55\nx", HARNESSES + ["devin"], ALL_TYPES)
+    assert parsed.valid
+    assert cardsections.reaches(parsed.sections[0], "impl", "devin-opus55fast-high")  # a prefix match: family and digits
+
+
 # ---------------------------------------------------------------------- the `Instructions` card (T§18.5)
 
 def test_help_text():

@@ -20,7 +20,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Mapping, Optional
 
 from kankan.boardreader import LIVE, max_age
 from kankan.config import FileLockTimeout, atomic_write_json, file_lock, project_lock, read_json
@@ -29,7 +29,7 @@ from kankan.modelcheck import CheckSandbox, PolledCommand, check_sandbox, classi
 from kankan.refstore import INTEGRATION_PREFIX
 from kankan.trello import Card, Checklist, SettingsRead, marker
 from kankan import boardconfig, messages, notify, settingtree
-from kankan.adapters import Adapter, adapter_types, expand, load_adapter
+from kankan.adapters import Adapter, adapter_types, expand, load_adapter, named_catalog
 from kankan.boardconfig import KEYS, OPTIONAL_KEYS, PARTNERS, PHASES, TEAMREVIEW, CardSpec, SettingsState
 from kankan.model_catalog import AgentType, offered_types, parse_type
 
@@ -92,16 +92,25 @@ def specs(project: Project, state: SettingsState, adapters: Mapping[str, Adapter
         adapter = adapters.get(harness)
         return tuple(t.name for t in offered_types(adapter)) if adapter else ()
 
+    def levels(names: Iterable[str]) -> dict[str, Any]:
+        """``parts`` and ``levels`` of the harnesses whose adapter names its models (devin-harness T§6)."""
+        found: dict[str, dict[str, tuple[str, ...]]] = {}
+        for harness in names:
+            adapter = adapters.get(harness)
+            if adapter is not None and named_catalog(adapter):
+                found[harness] = {t.name: tuple(adapter.models[t.model].get("levels", ())) for t in offered_types(adapter)}
+        return {"parts": found, "levels": {harness: settingtree.DEVIN_LEVELS for harness in found}}
+
     result: dict[str, CardSpec] = {}
     for phase in PHASES:
         types = configured(agents, phase)
         harnesses = {harness: offered(harness) for harness, _ in types}
         retiring = tuple(h for h in state.retiring.get(phase, []) if h not in harnesses)
-        result[phase] = CardSpec(phase, harnesses, dict(types), retiring=retiring)
+        result[phase] = CardSpec(phase, harnesses, dict(types), retiring=retiring, **levels(harnesses))
     for key in OPTIONAL_KEYS:
         seeds = {name.split("-", 1)[0]: name for name in saved_optional(agents, key)}
         result[key] = CardSpec(key, {harness: offered(harness) for harness in adapters},
-                               {harness: seeds.get(harness) for harness in adapters}, optional=True)
+                               {harness: seeds.get(harness) for harness in adapters}, optional=True, **levels(adapters))
     return result
 
 
@@ -145,7 +154,12 @@ def apply_read(project: Project, read: SettingsRead, *, write: bool = True) -> b
         if trusted:
             for card in read.cards:
                 state.cards.setdefault(card.id, {})["observed_error"] = error in card.label_ids
-        result = boardconfig.evaluate(read, state, specs(project, state, adapters), branches)
+        all_specs = specs(project, state, adapters)
+        if write:
+            # devin-harness T§5: a type renamed by the Devin list is renamed before the judgement, which then reads
+            # the unchanged path as the value in force rather than as the user's choice
+            _renames(project, state, all_specs, adapters)
+        result = boardconfig.evaluate(read, state, all_specs, branches)
         if write:
             _save(project, result.state)
         return result
@@ -340,6 +354,25 @@ def record_tree(project: Project, card_id: str, user_activity: str) -> None:
         _save(project, state)
 
 
+def stored_path(project: Project, card_id: str, harness: str) -> Optional[tuple[str, list[str]]]:
+    """devin-harness T§6: the type in force of ``harness`` on the card and its shown path, as kankan last wrote or
+    judged it complete; None when unknown."""
+    entry = load(project).paths.get(card_id, {}).get(harness)
+    if not isinstance(entry, dict) or not isinstance(entry.get("type"), str) or not isinstance(entry.get("path"), list):
+        return None
+    return entry["type"], [str(item) for item in entry["path"]]
+
+
+def remember_path(project: Project, card_id: str, harness: str, type_name: str, path: list[str]) -> None:
+    """Record ``type_name`` and its ``path`` as the card's for ``harness`` (``stored_path``), under the project lock."""
+    entry = {"type": type_name, "path": list(path)}
+    with project_lock(project.paths):
+        state = load(project)
+        if state.paths.get(card_id, {}).get(harness) != entry:
+            state.paths.setdefault(card_id, {})[harness] = entry
+            _save(project, state)
+
+
 def tree_target(spec: CardSpec, in_force: Optional[str], harness: str, tree: settingtree.Tree) -> Optional[str]:
     """The type of a path kankan writes in place of an unusable choice: the value in force when still offered,
     otherwise the seed when offered, otherwise none (the empty tree)."""
@@ -363,7 +396,7 @@ def _tree_plan(card: Card, spec: CardSpec, values: boardconfig.Values) -> list[t
         if len(matches) != 1:
             continue
         checklist = matches[0]
-        tree = settingtree.Tree.of(offered)
+        tree = spec.tree(harness)
         read = settingtree.read(tree, [(i.name, i.state == "complete", i.pos) for i in checklist.items], harness)
         comment: Optional[str] = None
         if read.kind == "flat":
@@ -414,8 +447,24 @@ def tree_step(project: Project, read: SettingsRead) -> None:
                     or card.id in building or key in state.construction:
                 continue
             spec = all_specs[key]
+            _remember_complete(project, state, card, spec)
             if _tree_plan(card, spec, boardconfig.in_force(state, spec)):
                 _tree_card(project, card.id, spec)
+
+
+def _remember_complete(project: Project, state: SettingsState, card: Card, spec: CardSpec) -> None:
+    """devin-harness T§6 "Catalog changes": the complete paths of a named catalog's checklists, as judged, recorded
+    (``stored_path``) so that a path the catalog later moves or withdraws is still recognized."""
+    for harness in spec.parts:
+        matches = [c for c in card.checklists if c.name == harness]
+        if len(matches) != 1:
+            continue
+        read = settingtree.read(spec.tree(harness), [(i.name, i.state == "complete", i.pos) for i in matches[0].items],
+                                harness)
+        path = [item for _, item in read.path]
+        if read.kind == "complete" and read.type is not None and \
+                state.paths.get(card.id, {}).get(harness) != {"type": read.type, "path": path}:
+            remember_path(project, card.id, harness, read.type, path)
 
 
 def _tree_card(project: Project, card_id: str, spec: CardSpec) -> None:
@@ -817,9 +866,12 @@ def record_checks(project: Project) -> None:
         all_specs = specs(project, state, adapters)
         results: dict[str, dict[str, Optional[dict[str, Any]]]] = {}  # harness -> type name -> result
         changed = False
+        renamed = _renames(project, state, all_specs, adapters)
+        changed |= bool(renamed)
         for key, spec in all_specs.items():
             card_id = state.settings.get(key, {}).get("card_id")
             entries: dict[str, tuple[str, Optional[dict[str, Any]]]] = {}
+            costs: dict[str, str] = {}
             for harness, name in boardconfig.in_force(state, spec).items():
                 adapter = adapters.get(harness)
                 agent_type = None
@@ -830,10 +882,14 @@ def record_checks(project: Project) -> None:
                         agent_type = None
                 if adapter is None or agent_type is None or name is None:
                     continue
+                changed |= _remember(state, key, harness, agent_type, adapter)
+                if _refused(state, key, harness, agent_type, adapter):
+                    costs[harness] = name
                 entry = _result(adapter, agent_type, data)
                 results.setdefault(harness, {})[name] = entry
                 entries[harness] = (name, entry)
             if card_id:
+                changed |= _record_costs(state, key, card_id, costs)
                 changed |= _record_probes(state, key, card_id, entries)
         changed |= _converge_episodes(state, results, adapters)
         due_alerts = []
@@ -855,6 +911,158 @@ def record_checks(project: Project) -> None:
         harness = str(episode["id"]).rsplit("-", 1)[0]
         alerts.post(project, "model_check_limit", messages.MODEL_CHECK_LIMIT_ALERT.format(
             reason=limit_text(episode), harness=messages.HARNESS_CLI.get(harness, harness)), episode=episode["id"])
+
+
+# ---------------------------------------------------------------------- Devin: renames and free models (devin-harness)
+
+def _remember(state: SettingsState, key: str, harness: str, agent_type: AgentType, adapter: Adapter) -> bool:
+    """devin-harness T§5, T§8: record the model UID of the type in force of a named catalog and, the first time kankan
+    sees that type in force, whether its model was free then (``chosen_free``)."""
+    if not named_catalog(adapter):
+        return False
+    changed = False
+    models = state.models.setdefault(key, {})
+    if models.get(harness) != agent_type.model:
+        models[harness] = agent_type.model
+        changed = True
+    chosen = state.chosen_free.setdefault(key, {})
+    if chosen.get(harness, {}).get("type") != agent_type.name:
+        model = adapter.models.get(agent_type.model)
+        chosen[harness] = {"type": agent_type.name, "free": bool(model and model.get("cost") == "free")}
+        changed = True
+    return changed
+
+
+def _refused(state: SettingsState, key: str, harness: str, agent_type: AgentType, adapter: Adapter) -> bool:
+    """devin-harness T§8: the type in force was chosen while free and its model is no longer free."""
+    chosen = state.chosen_free.get(key, {}).get(harness, {})
+    model = adapter.models.get(agent_type.model)
+    return bool(chosen.get("type") == agent_type.name and chosen.get("free") and model is not None
+                and model.get("cost") == "paid")
+
+
+def cost_refused(project: Project, key: str, agent_type: AgentType) -> bool:
+    """devin-harness T§8: ``agent_type`` is the type in force of card ``key`` and refused for its cost: the harness
+    takes no new card there (no teammate or partner attempt on an optional card)."""
+    state = load(project)
+    card_id = state.settings.get(key, {}).get("card_id")
+    costs = state.cards.get(card_id, {}).get("costs", {}) if card_id else {}
+    return costs.get(agent_type.harness) == agent_type.name
+
+
+def _record_costs(state: SettingsState, key: str, card_id: str, costs: Mapping[str, str]) -> bool:
+    """devin-harness T§8: the cost refusals of one setting card (``costs``: harness -> type), a comment for each new
+    one (the card is invalid, so the comment mentions its members), `Error` with the card's validity."""
+    record = state.cards.setdefault(card_id, {})
+    before = dict(record.get("costs", {}))
+    if before == dict(costs):
+        return False
+    record["costs"] = dict(costs)
+    record["invalid"] = bool(record.get("structural") or record.get("probes") or costs)
+    revision = state.settings.get(key, {}).get("revision", 0)
+    for harness, name in costs.items():
+        if before.get(harness) != name:
+            ident = boardconfig.fingerprint([card_id, harness, name, "no-longer-free"])
+            text = messages.SETTINGS_NO_LONGER_FREE.format(harness=harness, type=name)
+            state.pending.append(dataclasses.asdict(boardconfig.SettingsAction(ident, "comment", card_id, revision, text)))
+    _converge_error(state, card_id, record, revision, costs)
+    return True
+
+
+def _converge_error(state: SettingsState, card_id: str, record: dict[str, Any], revision: int, cause: Any) -> None:
+    kind = None
+    if record["invalid"] and not record.get("observed_error"):
+        record["owned_error"] = True
+        kind = "add_error"
+    elif not record["invalid"] and record.get("owned_error"):
+        kind = "remove_error"
+    if kind:
+        state.pending = [a for a in state.pending
+                         if a["card_id"] != card_id or a["kind"] not in ("add_error", "remove_error")]
+        ident = boardconfig.fingerprint([card_id, revision, kind, cause])
+        state.pending.append(dataclasses.asdict(boardconfig.SettingsAction(ident, kind, card_id, revision)))
+
+
+def accept_cost(project: Project, key: str, agent_type: AgentType) -> bool:
+    """devin-harness T§8 "End": ``kankan up`` names ``agent_type`` for card ``key`` while its cost refusal is active:
+    record that the user accepts the cost, end the refusal (`Error` removed when nothing else holds) and comment
+    ``SETTINGS_COST_ACCEPTED``. False when no refusal of that type is active. Under the project lock."""
+    with project_lock(project.paths):
+        state = load(project)
+        card_id = state.settings.get(key, {}).get("card_id")
+        record = state.cards.get(card_id, {}) if card_id else {}
+        costs = dict(record.get("costs", {}))
+        if not card_id or costs.get(agent_type.harness) != agent_type.name:
+            return False
+        state.chosen_free.setdefault(key, {})[agent_type.harness] = {"type": agent_type.name, "free": False}
+        costs.pop(agent_type.harness)
+        _record_costs(state, key, card_id, costs)
+        revision = state.settings.get(key, {}).get("revision", 0)
+        ident = boardconfig.fingerprint([card_id, agent_type.name, "cost-accepted", time.time_ns()])
+        state.pending.append(dataclasses.asdict(boardconfig.SettingsAction(
+            ident, "comment", card_id, revision, messages.SETTINGS_COST_ACCEPTED.format(type=agent_type.name))))
+        _save(project, state)
+    return True
+
+
+def _renames(project: Project, state: SettingsState, all_specs: Mapping[str, CardSpec],
+             adapters: Mapping[str, Adapter]) -> list[tuple[str, str, str]]:
+    """devin-harness T§5 "Renames": a type in force (card value or seed) of a named catalog that no longer parses but
+    whose recorded model UID is offered under another name is replaced by that name, in ``board-settings.json`` and
+    in ``config.json``'s saved types, with the comment ``SETTINGS_RENAMED`` on the card. Under the project lock.
+    Returns ``(key, old, new)`` for each rename."""
+    renamed: list[tuple[str, str, str]] = []
+    for key, spec in all_specs.items():
+        for harness, name in boardconfig.in_force(state, spec).items():
+            adapter = adapters.get(harness)
+            uid = state.models.get(key, {}).get(harness)
+            if adapter is None or not named_catalog(adapter) or not name or not uid or uid not in adapter.models:
+                continue
+            try:
+                parse_type(name, adapters)
+                continue
+            except KankanError:
+                pass
+            new = next((t.name for t in offered_types(adapter) if t.model == uid), None)
+            if new is None or new == name:
+                continue
+            value = state.settings.get(key, {}).get("value", {})
+            if value.get(harness) == name:
+                value[harness] = new
+            chosen = state.chosen_free.get(key, {}).get(harness)
+            if chosen and chosen.get("type") == name:
+                chosen["type"] = new
+            _rename_saved(project, key, name, new)
+            card_id = state.settings.get(key, {}).get("card_id")
+            if card_id:
+                ident = f"rename-{card_id}-{boardconfig.name_hash(uid)}-{new}"
+                revision = state.settings.get(key, {}).get("revision", 0)
+                state.pending.append(dataclasses.asdict(boardconfig.SettingsAction(
+                    ident, "comment", card_id, revision, messages.SETTINGS_RENAMED.format(harness=harness, old=name, new=new))))
+            project.log("settings_renamed", key=key, harness=harness, old=name, new=new, model=uid)
+            renamed.append((key, name, new))
+    return renamed
+
+
+def _rename_saved(project: Project, key: str, old: str, new: str) -> None:
+    """The saved types of ``kankan up`` (``config.json`` ``agents``: the seeds) renamed ``old`` -> ``new`` for card
+    ``key``. The caller holds the project lock."""
+    from kankan.config import save_config
+    cfg = project.reload_config()
+    agents = cfg.agents if isinstance(cfg.agents, dict) else {}
+    changed = False
+    if key in PHASES:
+        for entry in (agents.get("phases") or {}).get(key) or []:
+            if isinstance(entry, dict) and entry.get("type") == old:
+                entry["type"] = new
+                changed = True
+    elif isinstance(agents.get(key), list):
+        agents[key] = [new if name == old else name for name in agents[key]]
+        changed = new in agents[key]
+    if changed:
+        cfg.agents = agents
+        save_config(project.paths, cfg)
+        project.cfg.agents = agents
 
 
 def _rejection_id(card_id: str, harness: str, probe: Mapping[str, Any]) -> str:
@@ -881,7 +1089,7 @@ def _record_probes(state: SettingsState, key: str, card_id: str,
     if probes == before:
         return False
     record["probes"] = probes
-    record["invalid"] = bool(record.get("structural") or probes)
+    record["invalid"] = bool(record.get("structural") or probes or record.get("costs"))
     revision = state.settings.get(key, {}).get("revision", 0)
     obsolete = {_rejection_id(card_id, harness, probe)
                 for harness, probe in before.items() if probes.get(harness) != probe}

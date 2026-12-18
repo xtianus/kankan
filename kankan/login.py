@@ -361,6 +361,10 @@ def card_desc(project: Project, data: Dict[str, Any], now: Optional[float] = Non
     concerned = logged_out + warned
     for name in concerned:
         adapter = _adapter(project, name)
+        if adapter and not adapter.login_command and adapter.login_terminal:
+            lines += ["", messages.LOGIN_DESC_HOW.format(harness=name),
+                      messages.LOGIN_DESC_TERMINAL_ONLY.format(host=host(), login=adapter.login_terminal, harness=name)]
+            continue
         command = "login" if len(concerned) == 1 else f"login {name}"
         login = " ".join(adapter.login_command) if adapter and adapter.login_command else f"{name} /login"
         instances = _instances(project, name)
@@ -843,7 +847,10 @@ class Coordinator:
             return
         adapter = _adapter(self.project, chosen)
         if adapter is None or not adapter.login_command:
-            self.post(messages.LOGIN_NO_COMMAND.format(harness=chosen, host=host()), reply)
+            text = ("kankan: " + messages.LOGIN_DESC_TERMINAL_ONLY.format(
+                host=host(), login=adapter.login_terminal, harness=chosen)
+                if adapter and adapter.login_terminal else messages.LOGIN_NO_COMMAND.format(harness=chosen, host=host()))
+            self.post(text, reply)
             return
         self.start_attempt(chosen, adapter)
 

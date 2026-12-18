@@ -318,3 +318,23 @@ def test_kankans_rewrite_does_not_delay_the_judgement_of_the_users_effort(projec
     boardsettings.refresh(project)
     assert effective_name(project, "impl", "codex") == ("codex-gpt61terra-medium", "card")
     assert kankan_comments(fake_trello, impl, "applied: `codex-gpt61sol-high` → `codex-gpt61terra-medium`")
+
+
+# ---------------------------------------------------------------------- the devin checklist (devin-harness T§6, F§8)
+
+def test_a_devin_checklist_is_a_tree_of_its_own_levels_with_a_help_line(project, fake_trello, agent_path):
+    from tests.helpers import DEVIN_FULL_FIXTURE, enable_devin
+    enable_devin(agent_path, catalog=DEVIN_FULL_FIXTURE)
+    up(project, teamreview=["claude-opus55-medium"])
+    team = card(project, fake_trello, TEAM)
+    assert messages.SETTINGS_HELP_DEVIN in team["desc"]
+    assert shown(fake_trello, team["id"], "devin") == [("free", False), ("paid", False)]
+    impl = card(project, fake_trello, IMPL)
+    assert messages.SETTINGS_HELP_DEVIN not in impl["desc"]  # no devin checklist on a phase not served by devin
+    user_tick(fake_trello, team["id"], "devin", "paid")
+    step(project)
+    assert shown(fake_trello, team["id"], "devin") == [("paid", True), ("single", False), ("fusion", False)]
+    user_tick(fake_trello, team["id"], "devin", "fusion")
+    step(project)
+    [(first, _), (second, _), *rest] = shown(fake_trello, team["id"], "devin")
+    assert (first, second) == ("paid", "fusion") and rest and all(not ticked for _, ticked in rest)

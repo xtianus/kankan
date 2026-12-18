@@ -163,3 +163,28 @@ def checklist_types(checklist):
     if read.kind in ("empty", "incomplete"):
         return []
     return [i["name"] for i in sorted(checklist["checkItems"], key=lambda i: i["pos"]) if i["state"] == "complete"]
+
+
+DEVIN_FIXTURE = "tests/fixtures/models/devin-models.json"
+DEVIN_FULL_FIXTURE = "tests/fixtures/models/devin-models-full.json"
+
+
+def enable_devin(bindir, *, catalog: str | None = DEVIN_FIXTURE) -> None:
+    """Install the fake ``devin`` (tests/fakes/fake_agent.py as Devin) in ``bindir`` (the ``agent_path`` directory, on
+    PATH), so the optional harness is installed (devin-harness T§3), and save ``catalog`` (a fixture path relative to
+    the checkout; None: never read) as the catalog kankan read last, as ``model_catalog.refresh`` does."""
+    import json
+    import sys
+    import time
+    from pathlib import Path
+    from kankan import devin_catalog, model_catalog
+    root = Path(__file__).resolve().parent.parent
+    script = Path(bindir) / "devin"
+    script.write_text(f"#!{sys.executable}\nimport runpy, sys\nsys.argv.insert(1, '--type=devin')\n"
+                      f"runpy.run_path({str(root / 'tests' / 'fakes' / 'fake_agent.py')!r}, run_name='__main__')\n")
+    script.chmod(0o755)
+    if catalog is not None:
+        models, skipped = devin_catalog.parse(json.loads((root / catalog).read_text()))
+        model_catalog._save("devin", {"version": "fake-v1", "source": "command", "models": models,
+                                      "observed_at": time.time_ns(), "protocol": "devin-json",
+                                      "skipped": [list(item) for item in skipped], "ok_at": time.time_ns()})

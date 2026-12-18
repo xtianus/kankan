@@ -202,6 +202,7 @@ class Context:
     members: Optional[set[str]] = None  # input members (`notify.input_members`), None: every link counts
     harnesses: list[str] = field(default_factory=list)  # configured harnesses (heading targets)
     offered: list[str] = field(default_factory=list)  # type names their adapters offer (heading targets)
+    named: list[str] = field(default_factory=list)  # harnesses whose adapter names its models (devin-harness T§4)
     control_cards: frozenset[str] = frozenset()
     overlaps: dict[str, overlap.Wait] = field(default_factory=dict)
     comments: Optional[Callable[[str], Sequence[Comment]]] = None  # card ID -> board members' comments
@@ -215,6 +216,9 @@ class Context:
     check_limits: dict[str, str] = field(default_factory=dict)
     # an implementer label's type (`impl: <type>` or bare)
     label_type: Callable[[str], Optional[AgentType]] = lambda name: None
+    # devin-harness T§7: a type's model maker (its harness when unknown); T§8: whether a type is refused for its cost
+    maker: Callable[[AgentType], str] = lambda agent_type: agent_type.harness
+    cost_refused: Callable[[str, AgentType], bool] = lambda phase, agent_type: False
     own_worktree: Optional[Path] = None  # an activation recheck: the activating instance's worktree (rule 8)
     _deps: dict[str, deps.DepStatus] = field(default_factory=dict)
     _branches: Optional[BranchView] = None
@@ -354,7 +358,7 @@ def eligibility(card: Card, record: Optional[Record], phase: str, snapshot: Snap
     if not card.desc.strip() and not (record is not None and (record.handoff or
                                                               (kind == "question" and record.conversation))):
         return NO_DESCRIPTION
-    if kind == "task" and not cardsections.parse(card.desc, ctx.harnesses, ctx.offered).valid:
+    if kind == "task" and not cardsections.parse(card.desc, ctx.harnesses, ctx.offered, ctx.named).valid:
         return INVALID_HEADINGS
     if ctx.label_problems(card, record):
         return INTEGRATION_LABEL

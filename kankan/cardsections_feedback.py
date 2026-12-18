@@ -83,13 +83,19 @@ def targets(project: Project) -> tuple[list[str], list[str]]:
     return harnesses, [t.name for harness in harnesses if harness in adapters for t in offered_types(adapters[harness])]
 
 
+def named(project: Project) -> list[str]:
+    """The harnesses whose adapter names its models (Devin's): their type targets match exactly (devin-harness T§4)."""
+    from kankan.adapters import named_catalog
+    return [harness for harness, adapter in boardsettings.adapters_for(project).items() if named_catalog(adapter)]
+
+
 def _types(project: Project) -> list[str]:
     return targets(project)[1]
 
 
 def _valid(project: Project, desc: str) -> bool:
     harnesses, types = targets(project)
-    return parse(desc, harnesses, types).valid
+    return parse(desc, harnesses, types, named(project)).valid
 
 
 def _question(project: Project, card: Card) -> bool:

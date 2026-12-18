@@ -101,6 +101,66 @@ def test_a_partner_of_another_harness_gets_the_brief_and_the_context_file(projec
     assert str(folder / "context.md") in (folder / "prompt.md").read_text()
 
 
+def test_a_devin_partner_gets_the_brief_without_an_effort_and_its_output_is_the_report(
+        project, fake_trello, agents, agent_path, tmp_path, monkeypatch):
+    """devin-harness F§12 test 9: a Devin partner (effort in the model UID, no `{effort}`, no `{report}`, no fork
+    template) runs in brief mode, receives the brief and the context file, and the end of its output is its report;
+    a Devin lead's Devin partner does too."""
+    import sys
+    from kankan import tune
+    from kankan.config import save_config
+    from tests.helpers import enable_devin
+    from tests.partner_helpers import FAKE, templates
+    enable_devin(agent_path)
+    devin_partner = "devin-swe21-medium"
+    project.cfg.agents["partners"] = [devin_partner, CLAUDE_PARTNER]
+    save_config(project.paths, project.cfg)
+    data = templates()
+    data["devin"] = {"partner": [sys.executable, FAKE, "--permission-mode", "dangerous", "--model", "{model}"]}
+    (project.paths.repo / tune.TUNE_DIR / "agents.json").write_text(json.dumps(data))
+    _, lead = implementer(project, fake_trello, agents)
+    assert devin_partner in [entry["type"] for entry in lead.ok("partner", "list")["available"]]
+    argv_file = tmp_path / "argv.json"
+    started = lead.ok("partner", "start", "--type", devin_partner, "--brief",
+                      brief(tmp_path, "say devin did it", f"argv {argv_file}"))
+    assert started["mode"] == "brief"
+    final = wait_final(project, lead)
+    assert final["status"] == "done" and final["mode_reason"] == "other harness"
+    assert open(started["report"]).read() == "devin did it\n"
+    argv = json.loads(argv_file.read_text())
+    assert argv[argv.index("--model") + 1] == "swe-2-1-medium" and "--effort" not in argv
+    folder = partners.task_dir(project.paths, lead.instance, lead.state().task["id"]) / "1"
+    assert str(folder / "context.md") in (folder / "prompt.md").read_text()
+
+
+def test_a_partner_no_longer_free_is_left_out_with_that_reason(project, fake_trello, agents, agent_path, monkeypatch):
+    """devin-harness F§6: a partner type refused for its cost is left out of the list and cannot be started."""
+    from kankan import boardsettings
+    from kankan.config import save_config
+    from tests.helpers import enable_devin
+    enable_devin(agent_path)
+    devin_partner = "devin-swe21-medium"
+    project.cfg.agents["partners"] = [devin_partner, CLAUDE_PARTNER]
+    save_config(project.paths, project.cfg)
+    _, lead = implementer(project, fake_trello, agents)
+    monkeypatch.setattr(boardsettings, "cost_refused",
+                        lambda project, key, agent_type: key == boardsettings.PARTNERS
+                        and agent_type.name == devin_partner)
+    listed = lead.ok("partner", "list")
+    assert {"type": devin_partner, "reason": "no longer free"} in listed["left_out"]
+    assert devin_partner not in [entry["type"] for entry in listed["available"]]
+    assert CLAUDE_PARTNER in [entry["type"] for entry in listed["available"]]
+    code, envelope = lead.run("partner", "start", "--type", devin_partner, "--brief", "/nonexistent")
+    assert code == 41 and envelope["status"] == "usage_error"
+
+
+def test_a_devin_lead_gives_its_devin_partner_a_brief_for_want_of_a_fork_template(monkeypatch):
+    class Devin:
+        partner_fork: list[str] = []
+        session_env = ""
+    assert partners.choose_mode("devin", "devin", Devin(), {}) == ("brief", "no fork template", None)
+
+
 # ---------------------------------------------------------------------- availability and checks of start (T§5)
 
 def test_list_reports_available_types_left_out_ones_and_limits(project, fake_trello, agents, monkeypatch):

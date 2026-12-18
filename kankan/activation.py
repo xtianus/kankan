@@ -374,7 +374,8 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
             steps = [step for step in AFTER_LOCK_STEPS if step != "label" or set_implementer]
             task = {"id": ident, "card": card_id, "short": record.short, "phase": phase,
                     "kind": record.kind, "assignment": assignment, "branch": new.branch,
-                    "worktree": str(worktree), "type": record.holder_type, "after_lock": steps, **extra}
+                    "worktree": str(worktree), "type": record.holder_type, "after_lock": steps,
+                    "model": _model_of(project, record.holder_type), **extra}
             if new.kind == "question":
                 task.update(conversation=new.conversation, turn=None, **task_fields)
 
@@ -427,6 +428,15 @@ def _give_back(project: Project, lease: Lease, card_id: str, assignment: str, re
     released = dispatcher.release_unsent(project, lease.actor(), card_id, assignment)
     project.log("activation_released", instance=lease.instance, card=card_id, assignment=assignment, reason=reason,
                 released=released)
+
+
+def _model_of(project: Project, type_name: str | None) -> str | None:
+    """devin-harness T§5: the model UID the type names at activation, kept in the task so that the agent restarts
+    with it while the task lasts, even when the Devin list renames or remaps the type meanwhile."""
+    try:
+        return parse_type(type_name or "", boardsettings.adapters_for(project)).model
+    except KankanError:
+        return None
 
 
 def claim_text(project: Project, instance: str, record: Record) -> str:

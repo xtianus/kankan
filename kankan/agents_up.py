@@ -405,7 +405,7 @@ def up(project: Project, items: List[str], *, tmux: Optional[Tmux] = None, say: 
     tmux = tmux or Tmux()
     wanted = parse_wanted(items)
     adapters = boardsettings.adapters_for(project)
-    _, teamreview, partners = validate(wanted, adapters)
+    named_types, teamreview, partners = validate(wanted, adapters)
     with project_lock(project.paths):
         cfg = project.reload_config()
         saved = cfg.agents if isinstance(cfg.agents, dict) else {}
@@ -428,6 +428,7 @@ def up(project: Project, items: List[str], *, tmux: Optional[Tmux] = None, say: 
         say(messages.UP_PROGRESS_BOARD)
         reports = settings_setup.apply_seeds(project, agents, teamreview, partners=partners,
                                              named=list(wanted.phases), say=say, progress=say)
+    accepted = _accept_costs(project, named_types, teamreview, partners)
     alerts.reset(project)
     given_up = clear_stale(project, tmux)
     before = dispatcherstate.load(project.paths).cycle
@@ -436,7 +437,9 @@ def up(project: Project, items: List[str], *, tmux: Optional[Tmux] = None, say: 
     project.log("up", agents=agents, dispatcher_started=started_session, started=ready, failed=failed,
                 given_up=given_up)
     report = {"agents": agents, "dispatcher_started": started_session, "started": ready, "not_started": failed,
-              "given_up_cleared": given_up, "settings": reports}
+              "given_up_cleared": given_up, "settings": reports, "cost_accepted": accepted,
+              "free": free_types(adapters, [t for types in named_types.values() for t in types]
+                                 + (teamreview or []) + (partners or []))}
     if failed:
         raise KankanError(Status.NEEDS_ACTION, messages.UP_NOT_STARTED.format(instances=", ".join(failed)), report)
     return report
@@ -449,7 +452,32 @@ def up_text(report: Dict[str, Any]) -> str:
         lines.append(messages.UP_STARTED.format(instances=", ".join(report["started"])))
     if report["given_up_cleared"]:
         lines.append(messages.UP_GAVE_UP_CLEARED.format(instances=", ".join(report["given_up_cleared"])))
+    if report.get("free"):
+        lines.append(messages.UP_FREE.format(types=", ".join(name + messages.FREE_MARK for name in report["free"])))
+    if report.get("cost_accepted"):
+        lines.append(messages.UP_COST_ACCEPTED.format(types=", ".join(report["cost_accepted"])))
     return "\n".join(lines)
+
+
+def free_types(adapters: Mapping[str, Adapter], types: List[AgentType]) -> List[str]:
+    """devin-harness T§8 "Marks": the names among ``types`` whose model the catalog says is free, each once."""
+    found: List[str] = []
+    for agent_type in types:
+        adapter = adapters.get(agent_type.harness)
+        model = adapter.models.get(agent_type.model) if adapter is not None else None
+        if model is not None and model.get("cost") == "free" and agent_type.name not in found:
+            found.append(agent_type.name)
+    return found
+
+
+def _accept_costs(project: Project, phases: Mapping[str, List[AgentType]], teamreview: Optional[List[AgentType]],
+                  partners: Optional[List[AgentType]]) -> List[str]:
+    """devin-harness T§8 "End": a type this ``up`` names for a card whose cost refusal of that type is active is
+    accepted with its cost (``boardsettings.accept_cost``). Returns ``<card key>=<type>`` for each acceptance."""
+    named: List[Tuple[str, AgentType]] = [(phase, t) for phase, types in phases.items() for t in types]
+    named += [(TEAMREVIEW, t) for t in teamreview or []] + [(PARTNERS, t) for t in partners or []]
+    return [f"{key}={agent_type.name}" for key, agent_type in named
+            if boardsettings.cost_refused(project, key, agent_type) and boardsettings.accept_cost(project, key, agent_type)]
 
 
 def start_help(cwd: Path, intro: str) -> str:

@@ -97,9 +97,10 @@ def build_parser() -> argparse.ArgumentParser:
     destroy = sub.add_parser("destroy", parents=[_common()], help=messages.DESTROY_HELP)
     destroy.add_argument("--confirm", action="append", default=[], metavar="PHRASE", help=messages.DESTROY_CONFIRM_HELP)
     adapter = sub.add_parser("adapter", parents=[_common()], help=messages.ADAPTER_HELP)
-    adapter.add_argument("action", choices=["check"])
+    adapter.add_argument("action", choices=["check", "models"])
     adapter.add_argument("target", metavar="<instance>|<file>")
     adapter.add_argument("--harness", help=messages.ADAPTER_HARNESS_HELP)
+    adapter.add_argument("--free", action="store_true", help=messages.MODELS_FREE_HELP)
     sub.add_parser("statusline", parents=[_common()])  # hidden: Claude Code's status line (agents technical §5.7)
     sub.add_parser("partner-run", parents=[_common()]).add_argument("directory")  # hidden: strong-weak T§6.3
     sub.add_parser("dispatcher", parents=[_common()])  # hidden: the dispatcher (agents technical §6.1)
@@ -220,7 +221,7 @@ def is_exempt(args: argparse.Namespace) -> bool:
     """Whether the parsed command runs without the board version check (operations technical §1)."""
     if args.command in EXEMPT_COMMANDS or args.command in SELF_CHECKING_COMMANDS:
         return True
-    return args.command == "adapter" and args.action == "check" and is_saved_screen(args.target)
+    return args.command == "adapter" and (args.action == "models" or (args.action == "check" and is_saved_screen(args.target)))
 
 
 def check_board_version() -> Project:
@@ -532,6 +533,10 @@ def _cmd_adapter(args: argparse.Namespace) -> CommandResult:
     """``kankan adapter check <instance>|<file> [--harness <harness>]`` (agents technical §2.4): a saved screen is
     classified offline, without any binding (operations technical §1)."""
     from kankan import diag
+    if args.action == "models":
+        from kankan import models_cmd
+        paths = _project_paths()
+        return models_cmd.models(paths.repo if paths else None, args.target, args.free)
     if is_saved_screen(args.target):
         return diag.adapter_check(args.target, args.harness, _project_paths(), saved=True)
     project = _user_project(args)

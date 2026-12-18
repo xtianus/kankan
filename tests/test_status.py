@@ -377,3 +377,46 @@ def test_status_json_reports_the_default_maximum_and_the_effort(seeded, capsys):
     assert len(types) == 8
     assert all(item["effort"] == "medium" and {"type", "display", "max"} <= set(item) for item in types)
     assert {item["max"] for phase in data["phases"] if phase["phase"] == "impl" for item in phase["types"]} == {8}
+
+
+# ---------------------------------------------------------------------- free models (devin-harness T§8 "Marks")
+
+def devin_phases(*types):
+    return {phase: [{"type": name, "max": 5} for name in types] for phase in instances.PHASES}
+
+
+def test_a_free_devin_type_is_marked_after_its_description_not_in_the_assignment(seeded, agent_path):
+    from tests.helpers import enable_devin
+    enable_devin(agent_path)
+    configure(seeded, devin_phases("devin-swe21-medium", OPUS))
+    text = diag.status_text(diag.status(seeded))
+    line = f"analysis=devin-swe21-medium,{OPUS} (SWE-2.1 Medium medium, max 5) (free),(opus 5.5 medium, max 5)"
+    assert line in text.splitlines()
+    assert "devin-swe21-medium (free)" not in text
+    # the assignment, the first word, still parses with `kankan up`
+    from kankan import agents_up
+    words = [row.split()[0] for row in phase_lines(text)]
+    assert agents_up.parse_wanted(words).phases["analysis"] == [("devin-swe21-medium", 5), (OPUS, 5)]
+
+
+def test_a_paid_devin_type_carries_no_mark(seeded, agent_path):
+    from tests.helpers import enable_devin
+    enable_devin(agent_path)
+    configure(seeded, devin_phases("devin-opus55fast-high"))
+    text = diag.status_text(diag.status(seeded))
+    assert "(free)" not in text
+    assert "analysis=devin-opus55fast-high (" in text
+
+
+def test_status_json_gives_each_type_its_cost(seeded, agent_path, capsys):
+    from tests.helpers import enable_devin
+    enable_devin(agent_path)
+    phases = devin_phases("devin-swe21-medium", OPUS)  # one type per harness in a phase
+    phases["impl"] = [{"type": "devin-opus55fast-high", "max": 5}]
+    configure(seeded, phases)
+    code, out, err = run(capsys, ["status", "--json"])
+    assert code == 0, err
+    found = {phase["phase"]: {item["type"]: item["cost"] for item in phase["types"]}
+             for phase in json.loads(out)["data"]["phases"]}
+    assert found["analysis"] == {"devin-swe21-medium": "free", OPUS: None}
+    assert found["impl"] == {"devin-opus55fast-high": "paid"}
