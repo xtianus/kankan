@@ -288,3 +288,27 @@ def test_validate_refuses_the_same_name_and_effort_twice(good):
     raw["twin"] = copy.deepcopy(raw["swe-2-1-medium"])
     with pytest.raises(ValueError, match="swe-2-1-medium and twin have the same type devin-swe21-medium"):
         devin_catalog.validate(raw)
+
+
+def test_cost_details_survive_validation_and_old_cache():
+    data = catalog(("swe-2.1", [("swe-2-1-medium", "Free")]))
+    variant = data["families"][0]["variants"][0]
+    variant["cost_summary"] = "$4 / 1M Input · Sidekick: Free"
+    models, _ = devin_catalog.parse(data)
+    model = models["swe-2-1-medium"]
+    assert model["cost_tier"] == "Free"
+    assert model["cost_summary"] == variant["cost_summary"]
+    assert devin_catalog.validate(models) == models
+    del model["cost_tier"]
+    del model["cost_summary"]
+    assert devin_catalog.validate(models) == models
+
+
+def test_invalid_cost_details_are_omitted():
+    data = catalog(("swe-2.1", [("swe-2-1-medium", "Free")]))
+    variant = data["families"][0]["variants"][0]
+    variant["cost_tier"] = "Free\npaid"
+    variant["cost_summary"] = 42
+    models, _ = devin_catalog.parse(data)
+    assert "cost_tier" not in models["swe-2-1-medium"]
+    assert "cost_summary" not in models["swe-2-1-medium"]

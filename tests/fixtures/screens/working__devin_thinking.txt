@@ -1,4 +1,21 @@
-Pro · 100% remaining (resets in 9h 24m)
-❭ resume
-⠋ Thinking · 1s (esc twice to interrupt)
+
+⠀⣴⣾⣶⡄⠀⠀⠀⠀
+⠀⠛⠿⠟⠻⣶⣾⣶⡄  Devin CLI
+⠀⣤⣶⣦⣴⠿⢿⠿⠃  v3000.17.20
+⠀⠻⢿⠿⠃⠀⠀⠀⠀
+
+ Pro · 100% remaining (resets in 18h 22m)
+
+│ Run the shell command ls -la, then say DONE.
+
+ ✓ Listed ./
+
+ DONE
+
+│ resume
+
+⠀⢰ Thinking · 1s (esc twice to interrupt)
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────── List directory contents and confirm com… ─
 ❭ Guide Devin while it works
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+SWE-2.1 Medium · bypass                                                                                            Use /help to see all available slash commands

@@ -960,11 +960,25 @@ def _refused(state: SettingsState, key: str, harness: str, agent_type: AgentType
 
 def cost_refused(project: Project, key: str, agent_type: AgentType) -> bool:
     """devin-harness T§8: ``agent_type`` is the type in force of card ``key`` and refused for its cost: the harness
-    takes no new card there (no teammate or partner attempt on an optional card)."""
+    takes no new card there (no teammate or partner attempt on an optional card). Besides the refusal the judgement
+    of the setting card recorded, the current catalog is read: a reading that found the model paid refuses it before
+    the next judgement records it."""
     state = load(project)
     card_id = state.settings.get(key, {}).get("card_id")
     costs = state.cards.get(card_id, {}).get("costs", {}) if card_id else {}
-    return costs.get(agent_type.harness) == agent_type.name
+    return costs.get(agent_type.harness) == agent_type.name or _refused_now(project, state, key, agent_type)
+
+
+def _refused_now(project: Project, state: SettingsState, key: str, agent_type: AgentType) -> bool:
+    """devin-harness T§8: the refusal judged from the cached catalog, read only for a type chosen while free."""
+    chosen = state.chosen_free.get(key, {}).get(agent_type.harness, {})
+    if chosen.get("type") != agent_type.name or not chosen.get("free"):
+        return False
+    try:
+        adapter = load_adapter(project.main_checkout, agent_type.harness)
+    except KankanError:
+        return False
+    return _refused(state, key, agent_type.harness, agent_type, adapter)
 
 
 def _record_costs(state: SettingsState, key: str, card_id: str, costs: Mapping[str, str]) -> bool:
@@ -1009,10 +1023,11 @@ def accept_cost(project: Project, key: str, agent_type: AgentType) -> bool:
         card_id = state.settings.get(key, {}).get("card_id")
         record = state.cards.get(card_id, {}) if card_id else {}
         costs = dict(record.get("costs", {}))
-        if not card_id or costs.get(agent_type.harness) != agent_type.name:
+        if not card_id or (costs.get(agent_type.harness) != agent_type.name
+                           and not _refused_now(project, state, key, agent_type)):
             return False
         state.chosen_free.setdefault(key, {})[agent_type.harness] = {"type": agent_type.name, "free": False}
-        costs.pop(agent_type.harness)
+        costs.pop(agent_type.harness, None)
         _record_costs(state, key, card_id, costs)
         revision = state.settings.get(key, {}).get("revision", 0)
         ident = boardconfig.fingerprint([card_id, agent_type.name, "cost-accepted", time.time_ns()])

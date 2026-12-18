@@ -120,6 +120,7 @@ Run the tests of each step serially while working, and the full suite once at th
 - tests/fakes/fake_agent.py
 - tests/fixtures/models/devin-models-full.json
 - tests/fixtures/models/devin-models.json
+- tests/fixtures/screens/logged_out__devin_login_method.txt
 - tests/fixtures/screens/ready__devin_composer.txt
 - tests/fixtures/screens/working__devin_thinking.txt
 - tests/helpers.py
@@ -133,6 +134,7 @@ Run the tests of each step serially while working, and the full suite once at th
 - tests/test_devin_settings.py
 - tests/test_doctor.py
 - tests/test_launcher_activation.py
+- tests/test_launcher_model_switch.py
 - tests/test_login.py
 - tests/test_models_cmd.py
 - tests/test_partners.py

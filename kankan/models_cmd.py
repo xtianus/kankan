@@ -21,10 +21,13 @@ def models(main_checkout: Path | None, harness: str, free: bool) -> tuple[list[d
         if free and cost != "free":
             continue
         rows.append({"uid": item.model, "type": item.name, "display": item.display,
-                     "cost": cost, "kind": definition.get("kind", "-")})
-        lines.append(f"{item.model}  {item.name}  {cost}")
+                     "cost": cost, "kind": definition.get("kind", "-"),
+                     "cost_tier": definition.get("cost_tier"), "cost_summary": definition.get("cost_summary")})
+        lines.append("  ".join([item.model, item.name, cost] +
+                               [definition[key] for key in ("cost_tier", "cost_summary") if key in definition]))
     if not free:
         for uid, reason in adapter.catalog_skipped:
-            rows.append({"uid": uid, "type": None, "display": None, "cost": None, "kind": None, "reason": reason})
+            rows.append({"uid": uid, "type": None, "display": None, "cost": None, "kind": None, "cost_tier": None,
+                         "cost_summary": None, "reason": reason})
             lines.append(f"{uid}  needs a name: {reason}")
     return rows, "\n".join(lines)

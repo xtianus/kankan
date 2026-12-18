@@ -115,6 +115,7 @@ class Launcher:
         self.writes: List[Write] = []
         self.prompt_sent = False
         self.fresh_agent = False
+        self.launched_model: Optional[str] = None  # the model UID the running agent process was started with
         self.awaiting: Optional[AwaitingWrite] = None
         self.delivery: Optional[DeliveryState] = None
         self.delivery_failures = 0
@@ -374,6 +375,7 @@ class Launcher:
         if isinstance(started, str) and started:
             model = started
         command = start_command(self.adapter, model, effort)
+        self.launched_model = model
         if self.adapter.prompt_cache.get("reporter") == "claude_status_line":
             command += ["--settings", '{"statusLine": {"type": "command", "command": "kankan statusline"}}']
         return command
@@ -1105,8 +1107,29 @@ class Launcher:
         self.begin_task(done.task)
         return True
 
+    def restart_for_model(self, task: Dict[str, Any]) -> bool:
+        """devin-harness T§5: an idle agent process started with another model UID than the one the activation
+        recorded for ``task`` (a Devin name pointed at another model) is ended and started again with the new
+        model, so that the next card does not run on the old one. The card stays held; the new process is a fresh
+        agent, which gets the prompt alone."""
+        model = task.get("model")
+        agent = self.agent
+        if agent is None or agent.poll() is not None or not isinstance(model, str) or not model \
+                or self.launched_model in (None, model):
+            return False
+        self.log("agent_restarted_for_model", old=self.launched_model, new=model)
+        partners.end_attempts(self.project.paths, self.instance)
+        procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=instances.KILL_GRACE,
+                                      keep=self.adapter.restart_keep, own=set())
+        agent.poll()
+        self.resume_state = "working"
+        self.set_state("starting")
+        self.spawn_agent()
+        return True
+
     def begin_task(self, task: Dict[str, Any]) -> None:
         self.forget_turn()
+        restarted = self.restart_for_model(task)
         self.task = task
         self.ready_since = None
         self.inactivity_reported = False
@@ -1117,7 +1140,8 @@ class Launcher:
         prompt = Write("prompt", activation.task_prompt(task["phase"]))
         self.writes = [prompt] if self.fresh_agent else [Write("new_conversation", self.adapter.new_conversation),
                                                          prompt]
-        self.set_state("working")
+        if not restarted:
+            self.set_state("working")
         self.refresh_prefix()
 
     # ------------------------------------------------------------------ writes and confirmed delivery (agents T§5.5)

@@ -460,9 +460,9 @@
       "dangerous"
     ],
     "login_check": [
-      "devin",
-      "auth",
-      "status"
+      "sh",
+      "-c",
+      "! devin auth status 2>&1 | grep -qi 'not logged in'"
     ],
     "login_check_confirms": true,
     "login_check_out": [],
@@ -470,7 +470,8 @@
     "login_terminal": "devin auth login",
     "logged_out": [
       "not logged in",
-      "devin auth login"
+      "devin auth login",
+      "how would you like to log in\\?"
     ],
     "new_conversation": "/clear",
     "prompt_cache": {
@@ -499,7 +500,8 @@
       "out of[^.:;!?\\n]{0,30}usage"
     ],
     "prompt_line": [
-      "^\\s*❭(\\s|$)"
+      "^\\s*❭(\\s|$)",
+      "^│\\s"
     ],
     "background": [],
     "limit_reset": [

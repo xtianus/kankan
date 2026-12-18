@@ -280,3 +280,34 @@ def test_a_level_that_appears_keeps_the_type_in_force_complete(project, fake_tre
     assert len(fake_trello.card_comments(impl)) == comments
     judge(project, fake_trello)
     assert effective_name(project, "impl", "devin")[0] == FREE
+
+
+def test_a_paid_catalog_refuses_before_the_setting_card_is_judged(project, fake_trello):
+    """Review 1 point 1: the background reading publishes a catalog where the model is paid; until the next judgement
+    records the refusal, the dispatcher, team review and partners still refuse the type from the cached catalog."""
+    up(project, devin_agents(FREE), named=("impl",))
+    judge(project, fake_trello)
+    impl = impl_card(project, fake_trello)
+    set_cost(SWE, "High cost")  # read, not yet judged
+    assert refused(project)
+    assert not has_error(project, fake_trello, impl)
+    new_card = fake_trello.add_card(project.cfg.lists["impl"], "A task")
+    snapshot = project.board.snapshot(dispatcher.LIVE)
+    ctx = dispatcher.context(project, snapshot)
+    assert dispatcher.choose_type(snapshot.cards[new_card["id"]], "impl", ctx) == dispatcher.NO_LONGER_FREE
+    # `kankan up` accepts the cost also before the judgement
+    wanted = agents_up.parse_wanted([f"impl={FREE}:1"])
+    types, teamreview, partners = agents_up.validate(wanted, boardsettings.adapters_for(project))
+    assert agents_up._accept_costs(project, types, teamreview, partners) == [f"impl={FREE}"]
+    assert not refused(project)
+    assert settings_setup.sync_catalog(project, "devin")  # the checklists follow the reading, as catalog_refresh does
+    judge(project, fake_trello)
+    judge(project, fake_trello)
+    assert not refused(project) and not has_error(project, fake_trello, impl)
+
+
+def test_a_type_chosen_while_paid_is_never_refused_by_the_catalog(project, fake_trello):
+    set_cost(SWE, "High cost")
+    up(project, devin_agents(FREE), named=("impl",))
+    judge(project, fake_trello)
+    assert not refused(project)

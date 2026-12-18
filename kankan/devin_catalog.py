@@ -96,12 +96,13 @@ def _definition(label: str, cost: str, kind: str, lead: _Single, name: str, effo
     }
 
 
-def _entries(data: object) -> list[tuple[str, str, str, str]]:
-    """``(UID, family slug, label, cost)`` of each listed model, in the catalog's order. Raises ValueError for an
+def _entries(data: object) -> list[tuple[str, str, str, str, dict[str, str]]]:
+    """``(UID, family slug, label, cost, details)`` of each listed model, in the catalog's order, ``details`` holding
+    Devin's own ``cost_tier`` and ``cost_summary`` when they are one line of text. Raises ValueError for an
     answer that is not ``{"families": [{"slug", "variants": [{"model_uid"}]}]}``."""
     if not isinstance(data, dict) or not isinstance(data.get("families"), list):
         raise ValueError("missing families array")
-    entries: list[tuple[str, str, str, str]] = []
+    entries: list[tuple[str, str, str, str, dict[str, str]]] = []
     for family in data["families"]:
         if not isinstance(family, dict) or not isinstance(family.get("slug"), str) or not family["slug"].strip() \
                 or not isinstance(family.get("variants"), list):
@@ -112,7 +113,9 @@ def _entries(data: object) -> list[tuple[str, str, str, str]]:
                 raise ValueError("invalid model_uid")
             label = variant.get("label")
             shown = label.strip() if isinstance(label, str) and _LINE.fullmatch(label.strip()) else uid
-            entries.append((uid, family["slug"], shown, "free" if variant.get("cost_tier") == "Free" else "paid"))
+            details = {key: value for key in ("cost_tier", "cost_summary")
+                       if isinstance((value := variant.get(key)), str) and _LINE.fullmatch(value)}
+            entries.append((uid, family["slug"], shown, "free" if variant.get("cost_tier") == "Free" else "paid", details))
     return entries
 
 
@@ -121,19 +124,19 @@ def parse(data: object) -> tuple[dict[str, ModelDefinition], list[tuple[str, str
     (not nameable, a reserved name, a name another model has, failing ``validate``), in the catalog's order.
     Raises ValueError for a malformed answer (devin-harness T§4 "Parsing the catalog")."""
     entries = _entries(data)
-    count = Counter(uid for uid, _, _, _ in entries)
+    count = Counter(uid for uid, _, _, _, _ in entries)
     reasons: dict[str, str] = {uid: "listed more than once" for uid, n in count.items() if n > 1}
     singles = [entry for entry in entries if entry[1] != FUSION and entry[0] not in reasons]
-    families = [tokens(slug) for slug in dict.fromkeys(slug for _, slug, _, _ in entries if slug != FUSION)]
+    families = [tokens(slug) for slug in dict.fromkeys(slug for _, slug, _, _, _ in entries if slug != FUSION)]
     read: dict[str, _Single] = {}
-    for uid, slug, _, _ in singles:
+    for uid, slug, _, _, _ in singles:
         found = _single(tokens(slug), tokens(uid))
         if isinstance(found, str):
             reasons[uid] = found
         else:
             read[uid] = found
     built: dict[str, ModelDefinition] = {}
-    for uid, slug, label, cost in entries:
+    for uid, slug, label, cost, details in entries:
         if uid in reasons:
             continue
         if slug != FUSION:
@@ -159,6 +162,12 @@ def parse(data: object) -> tuple[dict[str, ModelDefinition], list[tuple[str, str
                 tail = "" if sidekick.effort == DEFAULT_EFFORT else sidekick.effort
                 built[uid] = _definition(label, cost, "fusion", lead, "f" + lead.name + sidekick.name + tail,
                                          lead.effort, "+" + sidekick.name + tail)
+    for uid, _, _, _, details in entries:
+        if uid in built:
+            if "cost_tier" in details:
+                built[uid]["cost_tier"] = details["cost_tier"]
+            if "cost_summary" in details:
+                built[uid]["cost_summary"] = details["cost_summary"]
     checked: dict[str, ModelDefinition] = {}
     for uid, model in built.items():
         try:
@@ -174,8 +183,8 @@ def parse(data: object) -> tuple[dict[str, ModelDefinition], list[tuple[str, str
             reasons[uid] = f"another model has the type devin-{model['name']}-{model['efforts'][0]}"
         else:
             models[uid] = model
-    ordered = {uid: models[uid] for uid, _, _, _ in entries if uid in models}
-    return ordered, [(uid, reasons[uid]) for uid in dict.fromkeys(uid for uid, _, _, _ in entries)
+    ordered = {uid: models[uid] for uid, _, _, _, _ in entries if uid in models}
+    return ordered, [(uid, reasons[uid]) for uid in dict.fromkeys(uid for uid, _, _, _, _ in entries)
                      if uid in reasons and uid not in models]
 
 
@@ -220,6 +229,12 @@ def _checked(uid: str, value: object) -> ModelDefinition:
             "name": _text(value.get("name"), _NAME, "name"),
             "levels": list(levels), "version_key": list(key), "cost": cost, "kind": kind,
         }
+        for field in ("cost_tier", "cost_summary"):
+            if field in value:
+                detail = value[field]
+                if not isinstance(detail, str) or not _LINE.fullmatch(detail):
+                    raise ValueError(f"{field} must be one line of text")
+                model[field] = detail
         if "maker" in value:
             model["maker"] = _text(value["maker"], _NAME, "maker")
     except ValueError as err:

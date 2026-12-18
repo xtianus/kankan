@@ -60,6 +60,8 @@ class ModelDefinition(_ModelRequired, total=False):
     levels: list[str]
     version_key: list[int]
     cost: str
+    cost_tier: str
+    cost_summary: str
     kind: str
     maker: str
 

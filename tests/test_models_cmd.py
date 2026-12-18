@@ -10,7 +10,7 @@ def test_free_catalog(agent_path):
     rows, text = models_cmd.models(None, "devin", True)
     assert rows and all(row["cost"] == "free" for row in rows)
     assert all(row["type"] in text for row in rows)
-    assert set(rows[0]) == {"uid", "type", "display", "cost", "kind"}
+    assert set(rows[0]) == {"uid", "type", "display", "cost", "kind", "cost_tier", "cost_summary"}
 
 
 def test_unread_catalog(agent_path):
@@ -39,3 +39,11 @@ def test_cli_free_catalog_excludes_skipped(agent_path, capsys):
     assert cli.main(['adapter', 'models', 'devin', '--free', '--json']) == 0
     envelope = json.loads(capsys.readouterr().out)
     assert envelope['data'] and all(row['cost'] == 'free' for row in envelope['data'])
+
+
+def test_cost_details_in_text_and_json(agent_path):
+    enable_devin(agent_path)
+    rows, text = models_cmd.models(None, "devin", False)
+    row = next(row for row in rows if row["cost_summary"] and row["cost_tier"])
+    assert row["cost_tier"]
+    assert "  ".join((row["uid"], row["type"], row["cost"], row["cost_tier"], row["cost_summary"])) in text
