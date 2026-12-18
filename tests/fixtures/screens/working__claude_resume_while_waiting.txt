@@ -1,0 +1,14 @@
+  Waiting for your answer on the plan.
+
+  ⎿  Teammate output:
+       ERROR: You've hit your usage limit. Upgrade to Pro, or try again at Dec 19th, 2026 9:01 AM.
+
+❯ resume
+
+✶ Proofing… (2s · ↓ 175 tokens)
+
+
+────────────────────────────────
+❯ 
+────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

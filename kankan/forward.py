@@ -19,6 +19,24 @@ if TYPE_CHECKING:
     from kankan.launcher import Launcher
 
 
+# resume-prompt T§1: the text `airesumer.sh` types (its RESUME_TEXT) and the word of the user manual
+RESUME_PROMPT = "resume"
+
+
+def is_resume_prompt(text: Optional[str]) -> bool:
+    """A submitted prompt whose whole text, stripped and in any letter case, is the resume word (resume-prompt F§2)."""
+    return text is not None and text.strip().casefold() == RESUME_PROMPT.casefold()
+
+
+def resume_not_answer(launcher: Launcher, reason: str) -> None:
+    """A working screen of a waiting instance that is no answer typed in the terminal (resume-prompt T§3): the wait
+    stays as it is, and the next ready screen arms the check again."""
+    task = launcher.held_task
+    launcher.log("resume_not_answer", card=task["card"], task=task["id"], reason=reason)
+    launcher.waiting_saw_ready = False
+    launcher.ready_since = None
+
+
 def _clear_waiting_labels(launcher: Launcher) -> None:
     """The `Answer needed` of a question (cause ``ask``) and the `Error` of a failure (cause ``fail``)."""
     launcher.clear_card_label("answer_needed", "ask")
@@ -255,12 +273,22 @@ def step(launcher: Launcher, cls: Classification) -> None:
         launcher.flush(cls)
         return
     from kankan import approvalwait
+    from kankan.adapters import last_submitted_prompt
+    # resume-prompt T§3: a resume prompt is no answer, nor the classifier's reversal of a recovered approval wait
+    if cls.state == "working" and (launcher.waiting_saw_ready or launcher.recovered is not None) \
+            and is_resume_prompt(last_submitted_prompt(launcher.adapter, launcher.last_screen)):
+        launcher.recovered = None
+        resume_not_answer(launcher, "resume_prompt")
+        return
     if approvalwait.reverted(launcher, cls):  # approval-wait T§2.4: the screen took the recovery back
         return
     if cls.state == "ready":
         launcher.waiting_saw_ready = True
     # an answer typed in the terminal: the agent stopped (ready) after asking and now works again
     if cls.state == "working" and launcher.waiting_saw_ready:
+        if not launcher.client_input_since(launcher.waiting_since_wall):  # only a person attached can answer
+            resume_not_answer(launcher, "no_client_input")
+            return
         _clear_waiting_labels(launcher)
         try:
             launcher.project.trello.comment_once(task["card"], messages.RESUMED,
@@ -276,4 +304,5 @@ def card_of(launcher: Launcher) -> Optional[Card]:
     return launcher.project.board.card(launcher.held_task["card"], LIVE)
 
 
-__all__ = ["approval", "has_new_input", "poll", "step", "labels"]
+__all__ = ["RESUME_PROMPT", "approval", "has_new_input", "is_resume_prompt", "poll", "resume_not_answer", "step",
+           "labels"]

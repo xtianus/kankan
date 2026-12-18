@@ -139,3 +139,15 @@ def test_approval_steps_name_the_three_endings_of_a_reply(skill, steps):
     assert "`kankan note \"<explanation>\" --json` then `kankan wait --json`" in text
     assert "never end your turn otherwise" in text
     assert "Otherwise wait." not in text
+
+
+def test_skills_say_a_resume_prompt_is_never_an_answer():
+    """Resume-prompt T§5: the workflow skill names the rule; the approval-step sentences no longer read a resume as a
+    reason to wait again."""
+    workflow = skill_text("kankan-workflow")
+    assert "A prompt that is only `resume`" in workflow and "It is never an answer" in workflow
+    assert "end the turn with one line saying you still wait, and run no command" in workflow
+    for skill in ("kankan-analysis", "kankan-implementation"):
+        text = skill_text(skill)
+        assert "Resumed at" not in text, skill
+        assert "(a new conversation or the task prompt, not a resume prompt), run `kankan wait --json`" in text, skill

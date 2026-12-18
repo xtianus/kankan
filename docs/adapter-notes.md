@@ -43,7 +43,7 @@ Checked on 2026-11-08 with `kankan up` against a fake Trello board, a scratch re
 ## Not verified
 
 - Real Claude Code usage-limit screens: none has been captured, so its limit fixtures (`limit__claude_*.txt`) are synthetic, built from the airesumer patterns. Codex has one real capture (`limit__codex_limit_padded_composer.txt`, see [below](#codex-usage-limit-under-a-padded-composer-2026-12-13)); its other limit fixtures are synthetic. Check a new limit screen with `kankan adapter check <seat>` the first time it happens and add an override if needed, keeping in mind that the limit wording must start its line (see [Limit sentences in the agent's reply](#limit-sentences-in-the-agents-reply-2026-12-15)).
-- The screens after a resumed limit (`ready__*_limit_resumed.txt`, `working__*_limit_resumed_working.txt`, `limit__*_limit_after_resume.txt`) are synthetic too: they assume that both agents echo a submitted message with the same marker as their input line (`❯` for Claude Code, as in the working fixture; `›` for Codex, as in the limit fixture), which is what the `prompt_line` patterns match. On 2026-12-04 `codex-1` stayed `limited` after `airesumer.sh` resumed it because its old limit message was still in the last 30 lines; the pane was not captured.
+- The screens after a resumed limit (`ready__*_limit_resumed.txt`, `working__*_limit_resumed_working.txt`, `limit__*_limit_after_resume.txt`) are synthetic too, like `working__*_resume_while_waiting.txt` (a waiting agent that quotes a limit line in a tool output and then gets `resume`): they assume that both agents echo a submitted message with the same marker as their input line (`❯` for Claude Code, as in the working fixture; `›` for Codex, as in the limit fixture), which is what the `prompt_line` patterns match. On 2026-12-04 `codex-1` stayed `limited` after `airesumer.sh` resumed it because its old limit message was still in the last 30 lines; the pane was not captured.
 - The Codex model-switch dialog (fixture built from the airesumer patterns).
 - The Claude Code limit menu row `❯ 1. Stop and wait for limit to reset` alone is no limit since the line rule (the `1.` ends the prefix's words); a screen with the limit message above it still is. Whether Claude Code ever shows the menu without the message is unknown until a real limit screen is captured.
 
@@ -55,6 +55,11 @@ Observed with Claude Code 2.1.348 and the shipped `model_check` template:
 - Unknown effort: exit 0 and the answer, after `Warning: Unknown --effort value '<effort>' — ignoring it and using the default effort. Valid values: low, medium, high, xhigh, max.` The selection does not take effect, so it counts as a rejection.
 - Usage limit (15 Dec 2026, copied onto the setting cards): `You've hit your monthly spend limit · raise it at https://claude.ai/settings/usage?from=cc_cli_limit_message · your 5-hour limit resets 12:10am (Europe/Rome)`, after an advance warning `Warning: this sign-in ends between 2026-12-22 and 2026-12-25 (in 7 days at the earliest). … Run claude auth login before then…`. The reset on that line belongs to the 5-hour limit, not the monthly one. `claude auth status` reported logged in.
 - `claude auth status` prints `"loggedIn": false` and exits 1 when logged out (see below); a failed exit without it does not confirm a logout.
+- Codex CLI 0.178.0 (observed on 2026-12-17 with the shipped `model_check` template; all failures exit 1, and `codex login status` reads only the local credentials):
+  - Usage limit: `ERROR: You’ve hit your usage limit. Upgrade to Pro (…), visit … or try again at Dec 19th, 2026 9:01 AM.`, printed twice. It is a usage limit with a reset, not a rejection.
+  - Unknown model: `warning: Model metadata for `<model>` not found. …`, then `ERROR: The '<model>' model is not supported when using Codex with a ChatGPT account.`, printed twice. The metadata warning alone is no rejection; the `ERROR:` line, which names the model, is.
+  - Logged out (empty `CODEX_HOME`): `Error: Not logged in. Run `codex login` or set CODEX_API_KEY.`
+  - `codex login status` when logged out: `Not logged in`.
 
 ## Login checks (`login_check`, used by `kankan doctor`)
 

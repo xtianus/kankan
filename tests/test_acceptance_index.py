@@ -592,10 +592,35 @@ ACCEPTANCE = {
              "settingtree_board:interrupted_conversion_is_judged_flat_and_completed_next"),
         13: ("settingtree:base_in_a_mixed_version",),
     },
+    "reconcile-fix": {
+        1: ("reconcile:remedy_start_kankan_groups_the_stopped_instances",),
+        2: ("reconcile:remedy_with_the_dispatcher_running_and_given_up",),
+        3: ("reconcile:remedy_recover_release_and_stranded",),
+        4: ("reconcile:fix_prints_what_remains_and_ends_clean",),
+        5: ("reconcile:report_mode_remedies",),
+        6: ("reconcile:json_gives_every_issue_a_remedy",),
+        7: ("doctor:reconcile_step_starts_kankan_first_when_it_is_not_running",),
+    },
+    "resume-prompt": {
+        1: ("resume_prompt:resume_with_nobody_attached_is_not_an_answer",
+            "resume_prompt:a_turn_with_no_typing_since_the_wait_is_not_an_answer"),
+        2: ("resume_prompt:resume_typed_by_an_attached_user_is_not_an_answer_either",),
+        3: ("resume_prompt:another_prompt_typed_by_an_attached_user_answers_as_today",
+            "resume_prompt:a_forwarded_paste_is_not_a_resume_prompt"),
+        4: ("resume_prompt:a_resume_prompt_at_an_approval_wait_accepts_nothing",
+            "resume_prompt:a_resume_prompt_after_an_approval_wait_recovery_keeps_the_wait"),
+        5: ("resume_prompt:a_limit_after_ask_then_resume_keeps_the_question_open",
+            "resume_prompt:a_limit_with_the_ask_turn_ended_then_resume_is_no_answer"),
+        6: ("resume_prompt:a_limit_before_any_question_resumes_the_work_as_today",),
+        7: ("resume_prompt:a_resume_prompt_on_a_question_card_starts_no_turn",),
+        8: ("resume_prompt:resume_with_nobody_attached_is_not_an_answer",),
+        9: ("resume_prompt:a_comment_posted_during_the_resume_turn_is_forwarded_when_ready",),
+    },
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
-            'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8}
+            'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8,
+            'reconcile-fix': 5, 'resume-prompt': 5}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check"}
 

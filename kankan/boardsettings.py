@@ -857,6 +857,12 @@ def record_checks(project: Project) -> None:
             reason=limit_text(episode), harness=messages.HARNESS_CLI.get(harness, harness)), episode=episode["id"])
 
 
+def _rejection_id(card_id: str, harness: str, probe: Mapping[str, Any]) -> str:
+    """The op-id of a rejection comment: the probe with sorted keys, as ``board-settings.json`` stores it, so the id of
+    a probe read back matches the id it was queued with."""
+    return boardconfig.fingerprint([card_id, harness, dict(sorted(probe.items())), "rejected"])
+
+
 def _record_probes(state: SettingsState, key: str, card_id: str,
                    entries: Mapping[str, tuple[str, Optional[dict[str, Any]]]]) -> bool:
     """The rejections of one setting card (``key``): its ``probes``, a comment for each new one, the pending comment
@@ -877,13 +883,13 @@ def _record_probes(state: SettingsState, key: str, card_id: str,
     record["probes"] = probes
     record["invalid"] = bool(record.get("structural") or probes)
     revision = state.settings.get(key, {}).get("revision", 0)
-    obsolete = {boardconfig.fingerprint([card_id, harness, probe, "rejected"])
+    obsolete = {_rejection_id(card_id, harness, probe)
                 for harness, probe in before.items() if probes.get(harness) != probe}
     state.pending = [a for a in state.pending if not (a["kind"] == "comment" and a["id"] in obsolete)]
     template = messages.SETTINGS_REJECTED_BY_KEY.get(key, messages.SETTINGS_REJECTED)
     for harness, probe in probes.items():
         if before.get(harness) != probe:
-            ident = boardconfig.fingerprint([card_id, harness, probe, "rejected"])
+            ident = _rejection_id(card_id, harness, probe)
             text = template.format(harness=harness, type=probe["type"], message=probe["message"])
             state.pending.append(dataclasses.asdict(boardconfig.SettingsAction(ident, "comment", card_id, revision, text)))
     kind = None

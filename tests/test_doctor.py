@@ -692,3 +692,32 @@ def test_kankan_path_survives_undecodable_startup_output(monkeypatch, tmp_path, 
     monkeypatch.setenv("HOME", str(home))
     check = doctor.check_kankan_path()
     assert (check.status, check.detail) == (doctor.OK, str(stub))
+
+
+@pytest.mark.parametrize("state", ["not_running", "stopped", "running"])
+def test_reconcile_step_starts_kankan_first_when_it_is_not_running(project, monkeypatch, state):
+    """Reconcile-fix F§5 test 7, T§5: with reconcile issues, the step of the `reconcile` check starts with starting
+    kankan (`kankan up`, or `kankan start` while the last `kankan stop` is recorded) when no dispatcher runs, and
+    names `kankan reconcile` as before when one runs."""
+    import fcntl
+
+    from kankan import diag, stopall
+    monkeypatch.setattr(diag, "reconcile", lambda project, fix=False: [diag.Issue("stale_prefix", "c1", "x")])
+    paths = project.paths
+    if state == "stopped":
+        config.atomic_write_json(stopall.record_path(paths), {"autostart": False})
+    lock = os.open(paths.kankan_dir / "dispatcher.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if state == "running":
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        checks = doctor.online_checks(project, fix=False)
+    finally:
+        os.close(lock)
+    [check] = by_name(checks, "reconcile")
+    assert check.status == doctor.WARN
+    if state == "running":
+        assert check.action == messages.DOCTOR_RECONCILE_STEP
+    else:
+        start = "kankan start" if state == "stopped" else "kankan up"
+        assert check.action == messages.DOCTOR_RECONCILE_START_STEP.format(start=start)
+        assert check.action.startswith(f"start kankan with {start}, then")

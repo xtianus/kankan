@@ -1,0 +1,12 @@
+› Fix the tests
+
+• I still wait for your answer on the plan.
+
+    ERROR: You've hit your usage limit. Upgrade to Pro, or try again at 7:05 PM.
+
+› resume
+
+• Working (12s • esc to interrupt)
+
+› Ask Codex to do anything
+  ← for agents · ? for shortcuts
