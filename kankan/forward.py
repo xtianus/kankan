@@ -150,7 +150,7 @@ def approval(launcher: Launcher) -> bool:
     if card is None or launcher.input_block(card, record.stage) or not unheld._ticked(card, waiting[0]):
         return False
     found = unheld.dependencies(project, project.board.snapshot(max_age(launcher.setting("poll_seconds"))),
-                                card.id) if record.stage == "analysis" else None
+                                card) if record.stage == "analysis" else None
     actor = launcher.held_lease.actor()
     item = waiting[0]
     with project_lock(project.paths):

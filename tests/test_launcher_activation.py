@@ -146,6 +146,19 @@ def test_record_scan_finds_an_assignment_without_a_hint(project, fake, leases):
     assert [r.card for r in activation.assigned_to(project, lease.instance, ("active",))] == [card["id"]]
 
 
+def test_activation_rechecks_dependency_that_became_blocked_after_assignment(project, fake, leases):
+    source = fake.add_card(project.cfg.lists["impl"], "Assigned while clear")
+    target = fake.add_card(project.cfg.lists["done"], "Dependency")
+    fake.add_attachment(source["id"], f"https://trello.com/c/{target['shortLink']}")
+    dispatcher.cycle(project, start=lambda project, name: True)
+    record = record_of(project, source["id"])
+    assert record.held == "assigned"
+    fake.user_move(target["id"], project.cfg.lists["review"])
+    lease = leases(record.holder)
+    assert activation.activate(project, lease, source["id"], record.assignment) is None
+    assert record_of(project, source["id"]).holder is None
+
+
 def test_members_added_at_first_analyst_activation(project, fake, leases):
     """WF§15 test 23: a card without members gets the board's admins and normal members at its first analyst
     activation, before the claim comment."""

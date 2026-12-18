@@ -34,6 +34,29 @@ def set_reasons(project, reasons):
     dispatcherstate.update(project.paths, lambda state: setattr(state, "reasons", reasons))
 
 
+def test_dependency_details_match_the_saved_reason_and_phase(project, fake_trello):
+    lists = project.cfg.lists
+    names = ("Waiting", "Moved", "Held", "State from an older release")
+    waiting, moved, held, old = [fake_trello.add_card(lists["impl"], name)["id"] for name in names]
+    target = fake_trello.add_card(lists["review"], "Pending target")
+    detail = {"short": target["shortLink"], "title": target["name"], "state": "pending", "problems": [], "cycle": []}
+
+    def save(state):
+        state.reasons = {waiting: workflow.DEPENDENCY, moved: workflow.DEPENDENCY, held: workflow.HOLD,
+                         old: workflow.DEPENDENCY}
+        state.dependency_details = {ident: {"phase": "impl", "dependencies": [detail]}
+                                    for ident in (waiting, moved, held)}
+
+    dispatcherstate.update(project.paths, save)
+    fake_trello.user_move(moved, lists["review"])
+    data = diag.status(project)
+    rows = {row["card"]: row for phase in data["phases"] for row in phase["waiting"]}
+    assert rows[waiting]["dependencies"] == [detail]
+    assert all("dependencies" not in rows[ident] for ident in (moved, held, old))
+    line, = [line for line in diag.status_text(data).splitlines() if target["shortLink"] in line]
+    assert "Pending target" in line and "pending" in line
+
+
 def owned_branch(project, branch, *, ahead=0):
     """An owned `integration:` branch created at the default integration branch's tip, with ``ahead`` commits."""
     repo = project.paths.repo

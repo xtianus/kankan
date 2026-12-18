@@ -771,7 +771,7 @@ class Launcher:
         started = procutil.start_time(pid) if pid else 0
         # strong-weak T§6.4: the partners first, so that the tree kill does not reach an adopted runner before it
         # drains its session and records the stop
-        partners.end_attempts(self.project.paths, self.instance)
+        partners.end_attempts(self.project.paths, self.instance, delete_sessions=True)
         survivors = procutil.terminate_agent_tree(pid, started, grace=instances.KILL_GRACE,
                                                   keep=self.adapter.restart_keep, own=set())
         if self.agent is not None:
@@ -1023,10 +1023,12 @@ class Launcher:
         if (self.adapter.login_restart or self.prev_state == "starting") and self.agent is not None:
             # agents T§8: each launcher of the harness restarts its agent; one that never became ready always does
             agent = self.agent
-            partners.end_attempts(self.project.paths, self.instance)  # strong-weak T§6.4
-            procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=instances.KILL_GRACE,
-                                          keep=self.adapter.restart_keep, own=set())
+            partners.end_attempts(self.project.paths, self.instance, delete_sessions=True)
+            survivors = procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=instances.KILL_GRACE,
+                                                      keep=self.adapter.restart_keep, own=set())
             agent.poll()
+            if not survivors and self.task is not None:
+                partners.reopen_task(self.project.paths, self.instance, str(self.task["id"]))
             if self.task is not None:
                 self.resume_state = "waiting_human" if self.reconcile is not None else self.resume_state \
                     if self.prev_state == "starting" and self.resume_state else "working"
@@ -1118,11 +1120,13 @@ class Launcher:
                 or self.launched_model in (None, model):
             return False
         self.log("agent_restarted_for_model", old=self.launched_model, new=model)
-        partners.end_attempts(self.project.paths, self.instance)
+        partners.end_attempts(self.project.paths, self.instance, delete_sessions=True)
         # the launcher's own probes (login checks of the coordinator) are not part of the agent's tree
-        procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=instances.KILL_GRACE,
-                                      keep=self.adapter.restart_keep, own=self.own_children())
+        survivors = procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=instances.KILL_GRACE,
+                                                  keep=self.adapter.restart_keep, own=self.own_children())
         agent.poll()
+        if not survivors:
+            partners.reopen_task(self.project.paths, self.instance, str(task["id"]))
         self.resume_state = "working"
         self.set_state("starting")
         self.spawn_agent()
@@ -1927,7 +1931,6 @@ class Launcher:
         self.update(clear)
         # strong-weak T§6.4: after the task is cleared from the state, so a `partner start` waiting for the partner
         # lock finds no task, and every attempt it could have started is ended here
-        partners.end_attempts(self.project.paths, self.instance, str(task["id"]))
         partners.remove_task(self.project.paths, self.instance, str(task["id"]))
         self.log("task_ended", card=task["card"], task=task["id"])
         self.set_state(state)

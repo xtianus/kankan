@@ -172,17 +172,17 @@
     "partner": [
       "claude",
       "-p",
-      "--no-session-persistence",
       "--dangerously-skip-permissions",
       "--model",
       "{model}",
       "--effort",
-      "{effort}"
+      "{effort}",
+      "--session-id",
+      "{partner_session}"
     ],
     "partner_fork": [
       "claude",
       "-p",
-      "--no-session-persistence",
       "--dangerously-skip-permissions",
       "--model",
       "{model}",
@@ -190,7 +190,20 @@
       "{effort}",
       "--resume",
       "{session}",
-      "--fork-session"
+      "--fork-session",
+      "--session-id",
+      "{partner_session}"
+    ],
+    "partner_continue": [
+      "claude",
+      "-p",
+      "--dangerously-skip-permissions",
+      "--model",
+      "{model}",
+      "--effort",
+      "{effort}",
+      "--resume",
+      "{session}"
     ],
     "session_env": "CLAUDE_CODE_SESSION_ID"
   },
@@ -413,7 +426,6 @@
     "partner": [
       "codex",
       "exec",
-      "--ephemeral",
       "--dangerously-bypass-approvals-and-sandbox",
       "--skip-git-repo-check",
       "--color",
@@ -422,6 +434,7 @@
       "{model}",
       "-c",
       "model_reasoning_effort=\"{effort}\"",
+      "--json",
       "--output-last-message",
       "{report}",
       "-"
@@ -431,13 +444,29 @@
       "exec",
       "fork",
       "{session}",
-      "--ephemeral",
       "--dangerously-bypass-approvals-and-sandbox",
       "--skip-git-repo-check",
       "--model",
       "{model}",
       "-c",
       "model_reasoning_effort=\"{effort}\"",
+      "--json",
+      "--output-last-message",
+      "{report}",
+      "-"
+    ],
+    "partner_continue": [
+      "codex",
+      "exec",
+      "resume",
+      "{session}",
+      "--dangerously-bypass-approvals-and-sandbox",
+      "--skip-git-repo-check",
+      "--model",
+      "{model}",
+      "-c",
+      "model_reasoning_effort=\"{effort}\"",
+      "--json",
       "--output-last-message",
       "{report}",
       "-"
@@ -580,9 +609,27 @@
       "dangerous",
       "--model",
       "{model}",
+      "--export",
+      "{export}",
       "-p"
     ],
     "partner_fork": [],
+    "partner_continue": [
+      "devin",
+      "--process-model",
+      "in-process",
+      "--respect-workspace-trust",
+      "false",
+      "--permission-mode",
+      "dangerous",
+      "--model",
+      "{model}",
+      "-r",
+      "{session}",
+      "--export",
+      "{export}",
+      "-p"
+    ],
     "session_env": "",
     "maker": "",
     "makers": {

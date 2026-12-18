@@ -165,11 +165,11 @@ Use combinations offered by your installed harness adapters. The dispatcher watc
 
 `kankan up` prints its progress on stderr, including a line every 15 seconds while it waits for the dispatcher or agents.
 
-Devin offers its catalog as types `devin-<name>-<effort>`, for example `devin-swe21-medium`, `devin-opus55fast-high` and the fusion type `devin-fopus55swe21medium-medium`. Run `kankan adapter models devin [--free] [--json]` to see the catalog, costs and type names. No Devin type is offered until the catalog has been read successfully.
+Devin offers its catalog as types `devin-<name>-<effort>`, for example `devin-swe21-medium`, `devin-opus55fast-high` and the fusion type `devin-fopus55swe21medium-medium`. Run `kankan adapter models devin [--free] [--json]` to see the catalog, costs and type names: in plain text, each line starts with the type name to pass to `kankan up` (blank for models that need a name), with the model IDs aligned in the next column. No Devin type is offered until the catalog has been read successfully.
 
 You can give models shorter names in the Devin `names` list in `~/.config/kankan/agents.json` or `kankan.tune/agents.json`. Entries have the form `{ "<model UID>": {"name": "jackmodel", "effort": "medium", "maker": "cognition"} }`; effort and maker are optional. Names start with a lowercase letter and contain only lowercase letters and digits. A given name replaces the derived name.
 
-The Devin checklist first asks for `free` or `paid`, then `single` or `fusion`, then the model; fusion chooses the sidekick last. Single-option levels are chosen automatically. Free types carry ` (free)` in `kankan up`, `doctor`, `status` and `adapter models`. kankan reads the catalog daily. If a type chosen while free stops being free, its setting card gets an error and Devin takes no new work in that phase until you choose another type or name the same type again in `kankan up` to accept its cost. Work already started can finish.
+The Devin checklist first asks for `free` or `paid`, then `single` or `fusion`, then the model; fusion chooses the sidekick last. Single-option levels are chosen automatically. Free types carry ` (free)` in `kankan up`, `doctor` and `status` (and `free` in `adapter models`). kankan reads the catalog daily. If a type chosen while free stops being free, its setting card gets an error and Devin takes no new work in that phase until you choose another type or name the same type again in `kankan up` to accept its cost. Work already started can finish.
 
 Review prefers a model from a different maker, then a different harness. Team review skips a teammate running the caller's model. A Devin partner always receives a brief. Devin prompt-cache expiry is estimated.
 
@@ -179,7 +179,13 @@ In the `kankan` list, the four phase setting cards have one checklist per servin
 
 `Team Review Agents` allows one type or none per harness: an empty checklist means that harness is not a teammate. Analysts and implementers ask the selected teammates of other harnesses for independent feedback before handing over their work. Their card comment reports the outcome for each teammate. Use the phase's `skip teamreview` option on a card to skip that consultation. The later `Review` phase has its own option.
 
-`Partner Agents` also allows one type or none per harness (an empty checklist offers no partner), and works like `Team Review Agents`. An implementer may hand subtasks of its card to the ticked partners, of its own harness or another, and stays responsible for the card: partners work in its worktree, never commit and run no kankan command. A partner of the implementer's own harness starts from a copy of its conversation; one of another harness gets a written brief and the card's context. Before `done`, the implementer comments `Partner outcome:` with the attempts per partner type, the failures, the subtasks it took over and the partners left out. A partner's usage limit fails only that attempt. `partner_timeout_minutes` and `partner_max_parallel` bound the attempts. Tick `skip partner in implementation` in a card's `Workflow` checklist to keep its implementer working alone; a card that carries the former item `skip strong-weak collaboration in implementation` keeps working with it.
+`Partner Agents` also allows one type or none per harness. An implementer can hand subtasks to the selected partners and stays responsible for the card. Partners work in the implementer's worktree without committing or running kankan commands. Claude Code and Codex partners can start from a copy of the implementer's conversation when they share its harness and kankan knows the session id. Otherwise the partner gets a written brief and the card's context.
+
+Claude Code, Codex and Devin partner attempts keep their own session while the implementer's task runs. When a partner's result is wrong, inaccurate or incomplete, the implementer may continue a finished attempt with a short follow-up brief instead of briefing a new partner from scratch. The continuation is a new attempt on the same partner type, model, effort and harness; it has its own report and time limit, uses a parallel slot while running, and counts as an attempt in `Partner outcome:`. Only the most recent attempt in a series of continuations can be continued next; the partner list and wait results show whether each attempt can be continued and the reason when it cannot. If the harness refuses to resume the session, the continuation fails clearly and never silently starts a fresh conversation; the implementer can then fall back to a fresh attempt.
+
+Claude Code and Codex partner sessions can appear in the harness's own session list while the task runs. When the task or its instance is cleaned up, kankan deletes only the partner sessions it recorded, never the implementer's conversation or your unrelated sessions. Devin's print-mode sessions are hidden from its own session list. Devin records the session identity in an export written as the process finishes, so a timed-out or stopped Devin attempt cannot be continued; because Devin refuses to remove those hidden sessions, kankan leaves them in Devin's local session store.
+
+Before `done`, the implementer comments `Partner outcome:` with the attempts per partner type, the failures, the subtasks it took over and the partners left out. Every continuation counts as an attempt; wrong, inaccurate or incomplete results and resume refusals count as failures. A partner's usage limit fails that attempt and makes the type unavailable for the rest of the task, without failing the card. `partner_timeout_minutes` and `partner_max_parallel` bound every attempt, continuations included. Tick `skip partner in implementation` in a card's `Workflow` checklist to keep its implementer working alone; a card that carries the former item `skip strong-weak collaboration in implementation` keeps working with it.
 
 ### 4.3 Pausing and resuming
 
@@ -191,7 +197,11 @@ Add `HOLD` to pause one card. Its instance saves work in progress and gives the 
 
 ### 5.1 Preparing a task
 
-Give the card a descriptive title and a description with the desired result and any constraints. A card with an empty description waits in its list, without a label or comment, until you write one, so you can create a card and fill it in later. Attach another Trello card to declare a dependency. Analysis can prepare the files while the dependency is open, but the card waits for that dependency to reach `Done` before implementation. In implementation, an earlier started card with overlapping paths on the same integration branch can make yours wait. `kankan status` shows the reason. The waiting card gets a comment naming the earlier card and the shared entries from your plan. Set `overlap_ignore` to skip paths or globs, or adjust `overlap_small_bytes` to control which files are skipped by size. The size check applies to literal paths on the integration branch, with a default of 100 bytes. Set it to 0 to turn off the size check.
+Give the card a descriptive title and a description with the desired result and any constraints. A card with an empty description waits in its list, without a label or comment, until you write one, so you can create a card and fill it in later.
+
+Attach another Trello card from your board account to declare a dependency. Analysis can finish while dependencies are outstanding. Before moving a completed analysis to Implementation, or starting or resuming work there, kankan checks the attached cards. A card in `Done` or a user list such as `Released` satisfies the dependency, even if archived. A card in any other kankan list keeps the task waiting, as does a deleted, inaccessible or foreign-board card. kankan comments when a wait starts and when the confirmed blockers change. `kankan status` shows blockers and pending checks, and `kankan reconcile` reports dependency problems and cycles.
+
+In implementation, an earlier started card with overlapping paths on the same integration branch can make yours wait. `kankan status` shows the reason. The waiting card gets a comment naming the earlier card and the shared entries from your plan. Set `overlap_ignore` to skip paths or globs, or adjust `overlap_small_bytes` to control which files are skipped by size. The size check applies to literal paths on the integration branch, with a default of 100 bytes. Set it to 0 to turn off the size check.
 
 In `Normalization`, kankan adds `HOLD`, a `Workflow` checklist and `✅` to the title. Choose the options, then remove `HOLD`. The card goes to `Analysis`, or to `Implementation` when you ticked `skip analysis phase`. Create a card directly in `Analysis` to use the project defaults without preparing a checklist. You can also add a `Workflow` checklist by hand. A missing item uses the project default in force when that step reads it.
 
@@ -342,11 +352,11 @@ When a board member ticks or unticks an item or comments on a setting card (`Ana
 | `kankan purge-remote [--remote <name>]` | Delete kankan's internal refs accidentally pushed to a remote. |
 | `kankan destroy [--confirm <phrase> ...]` | Remove the project's kankan state and board cards. |
 
-Agents run their own commands, which you never need: among them, `kankan partner list|start|wait|stop` is how implementers delegate to partners.
+Agents run their own commands, which you never need: among them, `kankan partner list|start|continue|wait|stop` is how implementers delegate to partners and steer finished partner sessions.
 
 Most commands also accept `--json` to print their result as JSON for scripts.
 
-- `kankan adapter models devin [--free] [--json]` — list Devin catalog models, optionally only free models or as JSON.
+- `kankan adapter models devin [--free] [--json]` — list Devin catalog models, optionally only free models or as JSON; in plain text, each line starts with the type name to pass to `kankan up` (blank for models that need a name), with the model IDs aligned in the next column.
 
 ## Appendix B. Configuration reference
 

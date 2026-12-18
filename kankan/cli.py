@@ -159,6 +159,9 @@ def _agent_parsers(sub: Any) -> None:
     partner_start = partner_actions.add_parser("start", parents=[_common()], help=messages.PARTNER_START_HELP)
     partner_start.add_argument("--type", required=True, metavar="<type>", help=messages.PARTNER_START_TYPE_HELP)
     partner_start.add_argument("--brief", required=True, metavar="<file>", help=messages.PARTNER_START_BRIEF_HELP)
+    partner_continue = partner_actions.add_parser("continue", parents=[_common()], help=messages.PARTNER_CONTINUE_HELP)
+    partner_continue.add_argument("--id", type=int, required=True, metavar="<n>", help=messages.PARTNER_CONTINUE_ID_HELP)
+    partner_continue.add_argument("--brief", required=True, metavar="<file>", help=messages.PARTNER_START_BRIEF_HELP)
     partner_wait = partner_actions.add_parser("wait", parents=[_common()], help=messages.PARTNER_WAIT_HELP)
     partner_wait.add_argument("--id", type=int, nargs="+", default=[], metavar="<n>", help=messages.PARTNER_WAIT_ID_HELP)
     partner_stop = partner_actions.add_parser("stop", parents=[_common()], help=messages.PARTNER_STOP_HELP)
@@ -726,8 +729,19 @@ def _cmd_teamreview(args: argparse.Namespace) -> CommandResult:
     return asdict(review), review.text()
 
 
+def _partner_attempt_text(attempt: dict[str, Any]) -> str:
+    text = f"{attempt['id']} {attempt['status']}"
+    if attempt["continues"] is not None:
+        text += messages.PARTNER_CONTINUES.format(id=attempt["continues"])
+    if attempt["can_continue"]:
+        return text + messages.PARTNER_CONTINUABLE
+    if attempt["continue_reason"]:
+        return text + messages.PARTNER_NOT_CONTINUABLE.format(reason=attempt["continue_reason"])
+    return text
+
+
 def _cmd_partner(args: argparse.Namespace) -> CommandResult:
-    """``kankan partner list|start|wait|stop`` (strong-weak T§5)."""
+    """``kankan partner list|start|continue|wait|stop`` (strong-weak T§5)."""
     from kankan import partners
     ctx, _ = _agent("partner", args)
     if args.action == "list":
@@ -735,16 +749,23 @@ def _cmd_partner(args: argparse.Namespace) -> CommandResult:
         return data, messages.PARTNER_LISTED.format(
             available=", ".join(entry["type"] for entry in data["available"]) or messages.PARTNER_NONE_AVAILABLE,
             left_out=", ".join(f"{e['type']} ({e['reason']})" for e in data["left_out"]) or "-",
-            running=", ".join(str(a["id"]) for a in data["attempts"] if a["status"] in partners.ACTIVE) or "-")
+            running=", ".join(str(a["id"]) for a in data["attempts"] if a["status"] in partners.ACTIVE) or "-",
+            finished=", ".join(_partner_attempt_text(a) for a in data["attempts"] if a["status"] in partners.FINAL)
+            or "-")
     if args.action == "start":
         data = partners.start(ctx, args.type, args.brief)
         return data, messages.PARTNER_STARTED.format(id=data["id"], type=args.type, mode=data["mode"],
                                                      deadline=time.strftime("%H:%M", time.localtime(data["deadline"])),
                                                      report=data["report"])
+    if args.action == "continue":
+        data = partners.continue_attempt(ctx, args.id, args.brief)
+        return data, messages.PARTNER_CONTINUED.format(
+            id=data["id"], parent=data["continues"],
+            deadline=time.strftime("%H:%M", time.localtime(data["deadline"])), report=data["report"])
     if args.action == "wait":
         data = partners.wait(ctx, args.id)
         text = messages.PARTNER_WAITED.format(
-            attempts=", ".join(f"{a['id']} {a['status']}" for a in data["attempts"]) or "-",
+            attempts=", ".join(_partner_attempt_text(a) for a in data["attempts"]) or "-",
             ended=", ".join(map(str, data["ended"])) or "-")
         if data["attention"]:
             text += "\n" + messages.PARTNER_WAIT_ATTENTION.format(attention=data["attention"])
