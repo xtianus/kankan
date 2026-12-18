@@ -65,15 +65,22 @@ def main() -> int:
             print("Error: You've hit your session limit · resets 3pm (Europe/Rome)", flush=True)
             return 1
         elif action == "logout":
-            print("API Error: Invalid API key · Please run /login", flush=True)
+            message = ("error: your access token has expired; please sign in again" if structured
+                       else "API Error: Invalid API key · Please run /login")
+            print(message, flush=True)
             return 1
         elif action == "refuse-resume" and resume and not forked:
             print("No conversation found with session ID: " + resume, file=sys.stderr, flush=True)
             return 1
-        elif action in ("json-limit", "json-logout"):
-            message = ("Error: You've hit your session limit · resets 3pm (Europe/Rome)" if action == "json-limit"
-                       else "API Error: Invalid API key · Please run /login")
+        elif action == "json-limit":
+            message = "Error: You've hit your session limit · resets 3pm (Europe/Rome)"
             print(json.dumps({"type": "error", "message": message}), flush=True)
+            print(json.dumps({"type": "item.completed",
+                              "item": {"type": "agent_message", "text": "x" * (1024 * 1024)}}), flush=True)
+            return 1
+        elif action == "json-logout":
+            message = "your access token has expired; please sign in again"
+            print(json.dumps({"type": "turn.failed", "error": {"message": message}}), flush=True)
             return 1
         elif action == "turn-then-exit":
             print(json.dumps({"type": "turn.started"}), flush=True)

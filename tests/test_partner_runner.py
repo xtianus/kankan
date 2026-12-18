@@ -252,7 +252,7 @@ def test_refused_continuation_does_not_fall_back_to_a_new_session(project, fake_
 
 
 @pytest.mark.parametrize("action,failure", [
-    ("limit", "usage_limit"), ("json-limit", "usage_limit"), ("json-logout", "logged_out"),
+    ("limit", "usage_limit"), ("json-limit", "usage_limit"), ("logout", "logged_out"), ("json-logout", "logged_out"),
     ("turn-then-exit", "exit")])
 def test_codex_continuation_classifies_real_diagnostics_before_resume_refusal(
         project, fake_trello, agents, tmp_path, action, failure):

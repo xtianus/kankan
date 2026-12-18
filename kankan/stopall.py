@@ -204,14 +204,14 @@ def _wait_graceful(project: Project, names: List[str], say: Say, poll: float, re
     try:
         while True:
             alive = [name for name in names if instances.liveness(project, name) == "alive"]
-            for name in alive:
-                _request_stop(project, name)
             if not alive:
                 return []
             if clock.monotonic() >= next_report:
                 next_report = clock.monotonic() + report_every
                 for name in alive:
                     say(_state_line(project, name))
+            for name in alive:
+                _request_stop(project, name)
             clock.sleep(poll)
     except KeyboardInterrupt:
         say("")
@@ -251,8 +251,6 @@ def stop_all(project: Project, *, graceful: bool = False, confirm: Confirm, say:
     names = sorted(inv.liveness)
     resolve = _resolve_marker(project.paths)
     if graceful:
-        for name in inv.alive:
-            _request_stop(project, name)
         if inv.alive:
             say(messages.STOP_WAITING)
         still = _wait_graceful(project, names, say, poll, report_every)
