@@ -2,6 +2,7 @@
 
 import re
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -107,6 +108,42 @@ def test_reviewer_skill_limits_testing():
     text = skill_text("kankan-review")
     assert "Run only the tests `workflow.tests` allows" in text
     assert "Run the full suite only if a card instruction asks for it" in text
+
+
+def test_reviewer_skill_reports_every_problem():
+    text = skill_text("kankan-review")
+    assert "The review covers the whole change." in text
+    assert ("List every problem you find in the change, minor ones included, in this report: "
+            "never stop after a few objections to leave the others for a later review.") in text
+    assert "Number the objections from most severe to least severe" in text
+    assert "do not report it again" in text
+
+
+def test_reviewer_skill_opens_each_objection_with_a_summary():
+    text = skill_text("kankan-review")
+    step = text.split("\n5. ", 1)[1].split("\n6. ", 1)[0]
+    before, template, after = step.split("```", 2)
+    lines = dedent(template.split("\n", 1)[1]).rstrip().splitlines()
+    assert re.match(r"^\d+\. \S", lines[0])
+    assert lines[1] == "> **Summary**"
+    for line, label in zip(lines[2:6], ("When it happens", "Likelihood", "Effects", "Fix effort")):
+        assert line.startswith(f"> - {label}:")
+    assert lines[6] == ""
+    assert len(lines) > 7 and lines[7] and not lines[7].startswith(">")
+    guidance = before + after
+    for label, values in (("Likelihood:", ("very unlikely", "unlikely", "possible", "likely", "certain")),
+                          ("Effects:", ("minor", "moderate", "serious", "critical")),
+                          ("Fix effort:", ("trivial", "small", "medium", "large"))):
+        line = next(line for line in guidance.splitlines() if f"- `{label}`" in line)
+        assert tuple(re.findall(r"`([^`]+)`", line)[1:1 + len(values)]) == values
+
+
+def test_user_manual_describes_thorough_review_reports():
+    text = (Path(__file__).resolve().parents[1] / "docs/user-manual.md").read_text(encoding="utf-8")
+    paragraph = next(part for part in text.split("\n\n") if "Review overflow" in part)
+    assert "reports every problem it finds in the change in one report, minor ones included" in paragraph
+    for item in ("when it happens", "likelihood", "effects", "fix effort"):
+        assert item in paragraph
 
 
 def test_teamreview_outcome_format():

@@ -1,4 +1,4 @@
-# Thorough review reports (not implemented) — functional specification
+# Thorough review reports — functional specification
 
 A reviewer reports every problem of the change in its first report, and each problem in its report opens with a short plain-language summary that a board member can read without going into the code.
 

@@ -670,13 +670,24 @@ ACCEPTANCE = {
         13: ("devin_model_check:the_sandbox_links_only_the_credentials_into_a_private_home",
              "devin_model_check:the_check_runs_devin_in_that_home_with_the_model_uid_and_no_effort"),
     },
+    "thorough-review": {
+        1: ("skill_texts:reviewer_skill_reports_every_problem",
+            "effective_skills:skill_show_header_comment_format_and_outside_any_project_prints_default"),
+        2: ("skill_texts:reviewer_skill_opens_each_objection_with_a_summary",
+            "effective_skills:skill_show_header_comment_format_and_outside_any_project_prints_default"),
+        3: (),
+        4: ("agentcmds:review_changes_header_and_fourth_report_to_integration",
+            "effective_skills:override_replaces_and_keeps_shipped_front_matter_when_missing"),
+        5: ("skill_texts:user_manual_describes_thorough_review_reports",),
+    },
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
             'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8,
-            'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7}
+            'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
-               ("strong-weak", 8): "Partner cache check"}
+               ("strong-weak", 8): "Partner cache check",
+               ("thorough-review", 3): "Thorough review report"}
 
 @cache
 def _test_functions(module: str) -> set[str]:

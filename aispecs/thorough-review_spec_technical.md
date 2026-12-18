@@ -1,4 +1,4 @@
-# Thorough review reports (not implemented) — technical specification
+# Thorough review reports — technical specification
 
 Implements [thorough-review F](thorough-review_spec_functional.md). It revises the default review skill described in [skills T§4.4](workflowskills_spec_technical.md#44-kankan-review); `kankan changes` ([skills T§5.2](workflowskills_spec_technical.md#52-commands)) and the routing of [review loops](review-loops_spec_technical.md) are unchanged.
 
