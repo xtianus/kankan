@@ -258,18 +258,6 @@ def test_an_authentication_diagnostic_the_login_check_does_not_confirm_is_retrie
     assert len(probes(calls)) == 2
 
 
-def test_codex_keeps_its_reading_of_a_failed_check(project, fake_trello, agent_path, tmp_path, monkeypatch,
-                                                    isolated_home):
-    """T§1: a harness without ``model_rejected`` keeps reading any failed exit as a rejection."""
-    up(project, agents=SHARED, teamreview=[OPUS])
-    write_user_adapters(isolated_home, {"codex": {"model_check": ["codex", "exec", "{model}", "{effort}"],
-                                                  "version_command": ["codex", "--version"]}})
-    path = tmp_path / "codex-scenario.json"
-    path.write_text(json.dumps({"codex": {"probe_exit": 1, "probe_message": INCIDENT}}))
-    monkeypatch.setenv("FAKE_AGENT_SCENARIO", str(path))
-    assert boardsettings.run_checks(project)[CODEX] == "rejected"
-
-
 def test_a_damaged_episode_record_is_dropped_not_the_settings(project, fake_trello):
     up(project)
     judge(project, fake_trello)

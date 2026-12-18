@@ -1,10 +1,16 @@
 """``kankan reconcile`` of version 0.2 (operations technical §5.1; operations functional §10 tests 2, 6, 7 and 10;
 workflow functional §15 test 33)."""
+import contextlib
+import fcntl
 import json
+import os
+import re
+import subprocess
+from pathlib import Path
 
 import pytest
 
-from kankan import clock, gitutil
+from kankan import clock, gitutil, messages, procutil, stopall
 from kankan.boardreader import LIVE, max_age
 from kankan.config import atomic_write_json
 from kankan.refstore import card_ref, instance_ref
@@ -279,3 +285,236 @@ def test_next_command_sees_user_and_kankan_moves(project, fake_trello, monkeypat
     project.trello.move_card(card["id"], lists["integration"])  # kankan's own move marks the cache
     assert project.board.snapshot(poll).cards[card["id"]].list_id == lists["integration"]
     assert project.board.card(card["id"], LIVE).list_id == lists["integration"]
+
+
+# ---------------------------------------------------------------------- remedies (reconcile-fix T§2–§4)
+
+REMEDY_PREFIX = "  → "
+
+
+def dead_holder(project, fake, name, title, stage="impl", worktree=True):
+    """A card in the ``stage`` list held by the dead instance ``name`` (a session whose launcher is gone); its worktree
+    directory exists unless ``worktree`` is false, which makes the card stranded."""
+    card = fake.add_card(project.cfg.lists[stage], title)
+    instances.create(project, name, OPUS)
+    lease_ref(project, instance_ref(name))
+    if worktree:
+        (project.paths.worktree_root / name).mkdir(parents=True, exist_ok=True)
+    record(project, card, stage=stage, holder=name, held="active", holder_type=OPUS, assignment="a" * 16)
+    return card
+
+
+@contextlib.contextmanager
+def dispatcher_running(project):
+    """The project's dispatcher flock held: ``login.dispatcher_alive`` is true."""
+    project.paths.kankan_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(project.paths.kankan_dir / "dispatcher.lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        yield
+    finally:
+        os.close(fd)
+
+
+def stop_recorded(project):
+    stopall.record_path(project.paths).parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(stopall.record_path(project.paths), {"autostart": False, "at": OLD})
+
+
+def remedy_of(issues, kind, subject):
+    return next(issue.remedy for issue in issues if issue.kind == kind and issue.subject == subject)
+
+
+def test_remedy_start_kankan_groups_the_stopped_instances(project, fake_trello):
+    """Reconcile-fix F§5 test 1: with kankan not running, two instances stopped by `kankan stop`, each holding a card,
+    are printed together with their cards, followed once by a remedy that says to run `kankan start`; without a
+    recorded stop it says `kankan up`; a second `--fix` repeats the same text and repairs nothing."""
+    first = dead_holder(project, fake_trello, "impl-claude-1", "First held")
+    second = dead_holder(project, fake_trello, "review-claude-1", "Second held", stage="review")
+    stop_recorded(project)
+    issues = diag.reconcile(project, fix=True)
+    assert not [issue for issue in issues if issue.fixed]
+    text = diag.issues_text(issues, fix=True)
+    assert text.startswith("Nothing was repaired.")
+    lines = text.splitlines()
+    remedy_lines = [line for line in lines if line.startswith(REMEDY_PREFIX)]
+    assert len(remedy_lines) == 1 and "kankan is not running" in remedy_lines[0] and "`kankan start`" in remedy_lines[0]
+    assert lines.index(remedy_lines[0]) == len(lines) - 1  # one group: the remedy follows all four issues
+    assert {issue.subject for issue in issues if issue.kind == "holder_not_alive"} == {first["id"], second["id"]}
+    assert {issue.subject for issue in issues if issue.kind == "instance_dead"} == {"impl-claude-1", "review-claude-1"}
+    assert diag.issues_text(diag.reconcile(project, fix=True), fix=True) == text  # forever the same, nothing changed
+    stopall.record_path(project.paths).unlink()
+    again = diag.issues_text(diag.reconcile(project), fix=False)
+    assert "`kankan up`" in again and "`kankan start`" not in again
+
+
+def test_remedy_with_the_dispatcher_running_and_given_up(project, fake_trello):
+    """Reconcile-fix F§5 test 2: with the dispatcher running, a dead instance holding a card needs nothing; when the
+    instance was given up after repeated failed starts, the remedy says to run `kankan up`."""
+    card = dead_holder(project, fake_trello, "impl-claude-1", "Held")
+    with dispatcher_running(project):
+        issues = diag.reconcile(project)
+        assert "nothing to do" in remedy_of(issues, "holder_not_alive", card["id"])
+        assert "nothing to do" in remedy_of(issues, "instance_dead", "impl-claude-1")
+        instances.write_proc(project, "impl-claude-1", reset=True, gave_up=True)
+        issues = diag.reconcile(project)
+        for kind, subject in (("holder_not_alive", card["id"]), ("instance_dead", "impl-claude-1")):
+            remedy = remedy_of(issues, kind, subject)
+            assert "gave up restarting impl-claude-1" in remedy and "`kankan up`" in remedy
+
+
+def test_remedy_recover_release_and_stranded(project, fake_trello):
+    """Reconcile-fix F§5 test 3: an `unavailable` instance names `kankan instance recover <instance> --kill` (and
+    starting kankan when it is not running); a card held by an instance that no longer exists names `kankan release
+    <short> --force`; a card held by a dead instance whose worktree is gone gets the repair remedy on both of its
+    lines in report mode."""
+    held = dead_holder(project, fake_trello, "impl-claude-1", "Held by a survivor's instance")
+    survivor = subprocess.Popen(["sleep", "1000"])
+    try:
+        instances.write_proc(project, "impl-claude-1", reset=True)
+        data = instances.read_proc(project, "impl-claude-1")
+        data["unavailable"] = [{"pid": survivor.pid, "start": procutil.start_time(survivor.pid)}]
+        instances.proc_path(project.paths, "impl-claude-1").write_text(json.dumps(data))
+        gone = fake_trello.add_card(project.cfg.lists["impl"], "Held by nobody")
+        (project.paths.worktree_root / "impl-claude-5").mkdir(parents=True, exist_ok=True)
+        record(project, gone, stage="impl", holder="impl-claude-5", held="active", holder_type=OPUS,
+               assignment="b" * 16)
+        lost = dead_holder(project, fake_trello, "review-claude-1", "Worktree lost", stage="review", worktree=False)
+        issues = diag.reconcile(project)
+        recover = remedy_of(issues, "holder_not_alive", held["id"])
+        assert "`kankan instance recover impl-claude-1 --kill`" in recover and "`kankan up`" in recover
+        assert remedy_of(issues, "instance_unavailable", "impl-claude-1") == recover
+        release = remedy_of(issues, "holder_not_alive", gone["id"])
+        assert f"`kankan release {gone['shortLink']} --force`" in release and "no instance impl-claude-5" in release
+        assert remedy_of(issues, "holder_not_alive", lost["id"]) == messages.RECONCILE_REMEDY_FIX
+        assert remedy_of(issues, "stranded_card", lost["id"]) == messages.RECONCILE_REMEDY_FIX
+        with dispatcher_running(project):
+            assert "`kankan up`" not in remedy_of(diag.reconcile(project), "instance_unavailable", "impl-claude-1")
+    finally:
+        survivor.kill()
+        survivor.wait()
+
+
+def test_fix_prints_what_remains_and_ends_clean(project, fake_trello):
+    """Reconcile-fix F§5 test 4: `--fix` removing a stale title prefix prints the `fixed` line and does not list the
+    stale prefix again; with nothing remaining it ends with "No issues remain."; having repaired nothing it says
+    "Nothing was repaired."."""
+    card = fake_trello.add_card(project.cfg.lists["review"], "\U0001F477 Left by a stopped reviewer")
+    record(project, card, stage="review")
+    issues = diag.reconcile(project, fix=True)
+    text = diag.issues_text(issues, fix=True)
+    assert text.splitlines() == [f"fixed stale_prefix_removed: {card['id']} — instance prefix removed",
+                                 "No issues remain."]
+    held = dead_holder(project, fake_trello, "impl-claude-1", "Held")
+    text = diag.issues_text(diag.reconcile(project, fix=True), fix=True)
+    assert text.startswith("Nothing was repaired.\nholder_not_alive: " + held["id"])
+    assert "fixed " not in text and "No issues remain." not in text
+
+
+def test_report_mode_remedies(project, fake_trello):
+    """Reconcile-fix F§5 test 5: report mode prints the repair remedy under a stale title prefix, and a `Done` card
+    without a merge gets the remedy that says to move it back to `Integration` or into `Done` by hand."""
+    lists = project.cfg.lists
+    stale = fake_trello.add_card(lists["review"], "\U0001F477 Left by a stopped reviewer")
+    record(project, stale, stage="review")
+    unmerged = fake_trello.add_card(lists["review"], "No merge")
+    project.trello.move_card(unmerged["id"], lists["done"])
+    issues = diag.reconcile(project)
+    assert remedy_of(issues, "stale_prefix", stale["id"]) == messages.RECONCILE_REMEDY_FIX
+    assert remedy_of(issues, "done_without_merge", unmerged["id"]) == messages.RECONCILE_REMEDY_DONE_WITHOUT_MERGE
+    assert "`kankan reconcile --fix` repairs it" in diag.issues_text(issues)
+    assert "move the card back to Integration" in diag.issues_text(issues)
+
+
+def test_json_gives_every_issue_a_remedy(project, fake_trello, capsys):
+    """Reconcile-fix F§5 test 6: `kankan reconcile --json` gives every issue a remedy and keeps `kind`, `subject`,
+    `detail` and `fixed`."""
+    dead_holder(project, fake_trello, "impl-claude-1", "Held")
+    stale = fake_trello.add_card(project.cfg.lists["review"], "\U0001F477 Left by a stopped reviewer")
+    record(project, stale, stage="review")
+    code = v2_cli.main(["reconcile", "--json"])
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    data = json.loads(out)["data"]
+    assert len(data) >= 3
+    for issue in data:
+        assert {"kind", "subject", "detail", "fixed", "remedy"} <= set(issue) and issue["fixed"] is False
+        assert issue["remedy"]
+    capsys.readouterr()
+    code = v2_cli.main(["reconcile", "--fix"])
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    assert "fixed stale_prefix_removed" in out and REMEDY_PREFIX in out
+
+
+def stranded_card(project, fake):
+    return dead_holder(project, fake, "review-claude-1", "Worktree lost", stage="review", worktree=False)
+
+
+def test_failed_repair_skipped_because_the_card_moved(project, fake_trello, monkeypatch):
+    """Reconcile-fix T§2, F§2 last row: a stranded card the user moved while `--fix` ran is skipped, and the remaining
+    issues say why."""
+    card = stranded_card(project, fake_trello)
+    original = project.board.card
+    calls = []
+
+    def moved_meanwhile(card_id, *args, **kwargs):
+        if not calls:
+            calls.append(card_id)
+            fake_trello.user_move(card_id, project.cfg.lists["impl"])  # still a phase list
+        return original(card_id, *args, **kwargs)
+
+    monkeypatch.setattr(project.board, "card", moved_meanwhile)
+    issues = diag.reconcile(project, fix=True)
+    assert calls and not [issue for issue in issues if issue.kind == "stranded_card_moved"]
+    remedies = {issue.remedy for issue in issues if issue.subject == card["id"] and not issue.fixed}
+    assert remedies == {"the repair was skipped: the card moved meanwhile; run `kankan reconcile --fix` again"}
+
+
+def test_failed_repair_refused_by_trello(project, fake_trello):
+    """Reconcile-fix T§2, F§2 last row: a move Trello refuses leaves the stranded card with a remedy that gives
+    Trello's refusal."""
+    card = stranded_card(project, fake_trello)
+    fake_trello.inject("PUT", f"^/1/cards/{card['id']}$", "400", times=10)
+    issues = diag.reconcile(project, fix=True)
+    remedies = {issue.remedy for issue in issues if issue.subject == card["id"] and not issue.fixed}
+    assert remedies and all(remedy.startswith("the repair failed: Trello refused:") for remedy in remedies)
+    assert all(remedy.endswith("run `kankan reconcile --fix` again") for remedy in remedies)
+
+
+def test_a_repair_without_a_known_reason_points_to_the_audit_log(project, fake_trello, monkeypatch):
+    """Reconcile-fix F§2 last row: a repair that leaves its issue with no reason known says to see the audit log."""
+    from kankan import dispatcher
+    card = fake_trello.add_card(project.cfg.lists["review"], "\U0001F477 Left by a stopped reviewer")
+    record(project, card, stage="review")
+    monkeypatch.setattr(dispatcher, "remove_stale_prefixes", lambda *args, **kwargs: [])
+    issues = diag.reconcile(project, fix=True)
+    assert remedy_of(issues, "stale_prefix", card["id"]) == \
+        "the repair failed: see the audit log; run `kankan reconcile --fix` again"
+
+
+def test_every_reported_kind_has_an_explicit_remedy():
+    """Reconcile-fix T§3: every kind of issue `_detect` can emit is worded by `_remedies` (no kind falls to the
+    unknown remedy)."""
+    source = Path(diag.__file__).read_text()
+    emitted = set(re.findall(r'Issue\("([a-z_]+)", [^\n]*', source))
+    emitted |= {"instance_dead", "instance_unavailable"}  # Issue(f"instance_{state}", ...)
+    fixed = set(re.findall(r'Issue\(f?"([a-z_{}]+)"[^\n]*True\)', source))
+    fixed |= {"stranded_card_moved", "record_{event.kind}"}
+    emitted = {kind for kind in emitted if kind not in fixed and "{" not in kind}
+    assert emitted - set(diag.REMEDY_KINDS) == set(), emitted - set(diag.REMEDY_KINDS)
+    assert set(diag.REMEDY_KINDS) <= emitted | {"holder_not_alive"}
+
+
+@pytest.mark.parametrize("fix", [False, True])
+def test_remedies_word_every_listed_kind(project, fix):
+    """Reconcile-fix T§3: `_remedies` words every kind of `REMEDY_KINDS` itself, none falling to the unknown remedy,
+    in report mode and after `--fix`."""
+    holder_kinds = {"holder_not_alive", "record_list_mismatch", "record_of_gone_card", "reassignment_pending",
+                    "instance_dead", "instance_unavailable"}
+    issues = [diag.Issue(kind, "c1", "detail", instance="impl-claude-1" if kind in holder_kinds else None)
+              for kind in sorted(diag.REMEDY_KINDS)]
+    liveness = {"impl-claude-1": "dead"}
+    diag._remedies(project, diag._Detected(issues, {"c1": "short1"}, liveness), fix, {})
+    for issue in issues:
+        assert issue.remedy and issue.remedy != messages.RECONCILE_REMEDY_UNKNOWN, issue

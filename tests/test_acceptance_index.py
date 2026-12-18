@@ -592,10 +592,20 @@ ACCEPTANCE = {
              "settingtree_board:interrupted_conversion_is_judged_flat_and_completed_next"),
         13: ("settingtree:base_in_a_mixed_version",),
     },
+    "reconcile-fix": {
+        1: ("reconcile:remedy_start_kankan_groups_the_stopped_instances",),
+        2: ("reconcile:remedy_with_the_dispatcher_running_and_given_up",),
+        3: ("reconcile:remedy_recover_release_and_stranded",),
+        4: ("reconcile:fix_prints_what_remains_and_ends_clean",),
+        5: ("reconcile:report_mode_remedies",),
+        6: ("reconcile:json_gives_every_issue_a_remedy",),
+        7: ("doctor:reconcile_step_starts_kankan_first_when_it_is_not_running",),
+    },
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
-            'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8}
+            'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8,
+            'reconcile-fix': 5}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check"}
 

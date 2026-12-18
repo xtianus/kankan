@@ -367,13 +367,20 @@
       "finish signing in via your browser",
       "please (sign|log) in again",
       "you.?ve been signed out",
-      "(access|refresh) token.{0,30}(expired|revoked|invalid)"
+      "(access|refresh) token.{0,30}(expired|revoked|invalid)",
+      "not logged in\\. run .?codex login"
     ],
     "logged_out_layout": [
       "welcome to codex",
       "^\\s*press (enter to continue|esc to cancel)\\s*$"
     ],
     "login_check_confirms": false,
+    "login_check_out": [
+      "^\\s*not logged in"
+    ],
+    "model_rejected": [
+      "model is not supported"
+    ],
     "login_command": [
       "codex",
       "login",
