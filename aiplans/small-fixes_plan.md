@@ -42,7 +42,7 @@ Revise the implemented specification so it describes the three changes, linking 
 - `kankan/tune.py`: the alias of the former key (read as the new key when the new one is unset, in each file, before the committed/local precedence); not counted as unknown; reported by `problems()`. Check `_maintain` (the file-layout maintenance): it adds the new key's documentation; the former key's commented documentation line, when present, is left or replaced, whichever `_maintain` already does for obsolete documentation, without failing.
 - `kankan/agentcmds.py` (around line 1086, the partners option of a frozen task): fall back to the former name.
 - `kankan.tune/config.properties`: the comment and commented default line use the new item and key.
-- Tests: `tests/test_checklists.py` (the tuple; former-name fallback: card with only the former item ticked → option on; card with both → the new item wins; card with neither → default), `tests/test_partners.py` lines 185 and 200 (message wording), `tests/test_normalize.py` (the new item is added), `tests/test_tune_settings.py` (former key accepted as the new one and reported; new key wins when both are set), a frozen-options test where one exists for the partners option.
+- Tests: `tests/test_checklists.py` (the tuple; former-name fallback: card with only the former item ticked → option on; card with both → the new item wins; card with neither → default), `tests/test_partners.py` lines 185 and 200 (message wording), `tests/test_normalize.py` (the new item is added), `tests/test_tune_settings.py` (former key accepted as the new one and reported; new key wins when both are set), `tests/test_task_json.py` (lines 277 and 297: the item and the settings key; a task frozen with the former item name still reads it), a frozen-options test where one exists for the partners option.
 
 ### 3. `impl: <type>` implementer label
 
@@ -63,9 +63,9 @@ Revise the implemented specification so it describes the three changes, linking 
 
 ### 5. User manual and knowledge
 
-- `docs/user-manual.md`: line 172 and the settings table at line 351 (item and key, mention of the former key); line 196 (the label reads `impl: <type>`; the `Review overflow` label after the fourth report, which you remove once you have handled the report).
+- `docs/user-manual.md`: line 172 and the settings table at line 353 (item and key, mention of the former key); line 196 (the label reads `impl: <type>`; the `Review overflow` label after the fourth report, which you remove once you have handled the report).
 - `aiknowledge/workflow.md` (or `trello.md`) only if it names the label forms.
-- `kankan/VERSION`: 0.2.70 → 0.2.71.
+- `kankan/VERSION`: 0.2.72 → 0.2.73.
 
 ### 6. Tests and type check
 
