@@ -116,7 +116,8 @@ def test_a_devin_partner_gets_the_brief_without_an_effort_and_its_output_is_the_
     project.cfg.agents["partners"] = [devin_partner, CLAUDE_PARTNER]
     save_config(project.paths, project.cfg)
     data = templates()
-    data["devin"] = {"partner": [sys.executable, FAKE, "--permission-mode", "dangerous", "--model", "{model}"]}
+    devin = [sys.executable, FAKE, "--permission-mode", "dangerous", "--model", "{model}", "--export", "{export}"]
+    data["devin"] = {"partner": devin, "partner_continue": devin + ["-r", "{session}"]}
     (project.paths.repo / tune.TUNE_DIR / "agents.json").write_text(json.dumps(data))
     _, lead = implementer(project, fake_trello, agents)
     assert devin_partner in [entry["type"] for entry in lead.ok("partner", "list")["available"]]
@@ -131,6 +132,19 @@ def test_a_devin_partner_gets_the_brief_without_an_effort_and_its_output_is_the_
     assert argv[argv.index("--model") + 1] == "swe-2-1-medium" and "--effort" not in argv
     folder = partners.task_dir(project.paths, lead.instance, lead.state().task["id"]) / "1"
     assert str(folder / "context.md") in (folder / "prompt.md").read_text()
+    assert final["partner_session"] and not (folder / "export.json").exists()
+    latest = lead.ok("partner", "continue", "--id", "1",
+                     "--brief", brief(tmp_path, "say revised", name="devin-followup.md"))
+    assert wait_final(project, lead, 2)["partner_session"] == final["partner_session"]
+    assert open(latest["report"]).read() == "revised\n"
+    lead.ok("partner", "continue", "--id", "2",
+            "--brief", brief(tmp_path, "sleep 15", name="devin-slow.md"))
+    partners.change_attempt(folder.parent / "3", lambda r: r.update(deadline=time.time()) is None)
+    timed_out = wait_final(project, lead, 3)
+    assert timed_out["status"] == "timeout" and timed_out["partner_session"] is None
+    entries = {item["id"]: item for item in lead.ok("partner", "list")["attempts"]}
+    assert entries[2]["continue_reason"] == "superseded by 3"
+    assert entries[3]["continue_reason"] == "session not kept"
 
 
 def test_a_partner_no_longer_free_is_left_out_with_that_reason(project, fake_trello, agents, agent_path, monkeypatch):
@@ -480,3 +494,114 @@ def test_a_record_deleted_before_it_is_settled_is_not_active_and_not_recreated(p
     shutil.rmtree(folder.parent)
     assert partners._settled(folder, record)["status"] not in partners.ACTIVE
     assert not folder.exists()
+
+
+@pytest.mark.parametrize("partner_type", [CLAUDE_PARTNER, CODEX_PARTNER])
+def test_continue_preserves_reports_and_exposes_chain_in_wait(
+        project, fake_trello, agents, tmp_path, monkeypatch, partner_type):
+    _, lead = implementer(project, fake_trello, agents)
+    home_key = "CLAUDE_CONFIG_DIR" if partner_type == CLAUDE_PARTNER else "CODEX_HOME"
+    original_store = tmp_path / "session-store"
+    monkeypatch.setenv(home_key, str(original_store))
+    started = lead.ok("partner", "start", "--type", partner_type, "--brief",
+                      brief(tmp_path, "say first", name="first.md"))
+    first = wait_final(project, lead)
+    assert first["partner_session"]
+    monkeypatch.setenv(home_key, str(tmp_path / "alternate-store"))
+    env_file = tmp_path / "continued-env.json"
+    continued = lead.ok("partner", "continue", "--id", "1", "--brief",
+                        brief(tmp_path, "say second", f"env {env_file}", name="second.md"))
+    assert continued["id"] == 2 and continued["continues"] == 1
+    waited = lead.ok("partner", "wait", "--id", "2")
+    second = wait_final(project, lead, 2)
+    assert second["partner_session"] == first["partner_session"]
+    assert json.loads(env_file.read_text())[home_key] == str(original_store)
+    assert open(started["report"]).read() == "first\n"
+    assert open(continued["report"]).read() == "second\n"
+    entries = {item["id"]: item for item in waited["attempts"]}
+    assert entries[2]["can_continue"] is True
+    listed = {item["id"]: item for item in lead.ok("partner", "list")["attempts"]}
+    assert listed[1]["can_continue"] is False
+    assert "superseded" in listed[1]["continue_reason"]
+    assert lead.run("partner", "continue", "--id", "1", "--brief",
+                    brief(tmp_path, "say old", name="old.md"))[1]["status"] == "needs_action"
+    assert lead.run("partner", "continue", "--id", "999", "--brief",
+                    brief(tmp_path, "say unknown", name="unknown.md"))[1]["status"] == "usage_error"
+
+
+def test_continue_obeys_hold_parallel_limit_and_partner_command_refusal(project, fake_trello, agents, tmp_path):
+    write_settings(project.paths.repo, {"partner_max_parallel": 1})
+    card, lead = implementer(project, fake_trello, agents)
+    lead.ok("partner", "start", "--type", CLAUDE_PARTNER, "--brief", brief(tmp_path, "say first"))
+    wait_final(project, lead)
+    followup = brief(tmp_path, "say second", name="next.md")
+    fake_trello.user_label(card["id"], project.cfg.labels["hold"])
+    assert lead.run("partner", "continue", "--id", "1", "--brief", followup)[1]["status"] == "on_hold"
+    fake_trello.user_label(card["id"], project.cfg.labels["hold"], add=False)
+    active = lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief",
+                     brief(tmp_path, "sleep 15", name="running.md"))
+    _, envelope = lead.run("partner", "continue", "--id", "1", "--brief", followup)
+    assert envelope["status"] == "needs_action" and "partner_max_parallel" in envelope["message"]
+    lead.ok("partner", "stop", "--id", str(active["id"]))
+    refused = tmp_path / "partner-command.json"
+    resumed = lead.ok("partner", "continue", "--id", "1", "--brief",
+                      brief(tmp_path, f"kankan {refused} task", name="partner-command.md"))
+    assert wait_final(project, lead, resumed["id"])["status"] == "done"
+    assert json.loads(json.loads(refused.read_text())["out"])["status"] == "not_owner"
+
+
+@pytest.mark.parametrize("harness,partner_type,session_env", [
+    ("claude", CLAUDE_PARTNER, "CLAUDE_CODE_SESSION_ID"), ("codex", CODEX_PARTNER, "CODEX_THREAD_ID")])
+def test_fork_continuation_reuses_only_the_partner_session(project, fake_trello, agents, tmp_path, monkeypatch,
+                                                         harness, partner_type, session_env):
+    from kankan import tune
+    from tests.agent_helpers import CLAUDE, CODEX
+    from tests.partner_helpers import templates
+    data = templates()
+    data["codex"]["partner_fork"] = data["codex"]["partner_continue"] + ["--fork"]
+    (project.paths.repo / tune.TUNE_DIR / "agents.json").write_text(json.dumps(data))
+    card = fake_trello.add_card(project.cfg.lists["impl"], "Use a fork")
+    lead = agents.activate(card, "impl", agent_type=CLAUDE if harness == "claude" else CODEX)
+    monkeypatch.setenv(session_env, SESSION)
+    started = lead.ok("partner", "start", "--type", partner_type, "--brief", brief(tmp_path, "say start"))
+    assert started["mode"] == "fork"
+    original = wait_final(project, lead)
+    assert original["partner_session"] and original["partner_session"] != SESSION
+    lead.ok("partner", "continue", "--id", "1", "--brief", brief(tmp_path, "say continued", name="c.md"))
+    assert wait_final(project, lead, 2)["partner_session"] == original["partner_session"]
+
+
+def test_continue_serializes_the_chain_before_checking_parallel_slots(project, fake_trello, agents, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from kankan import agentcmds
+    from kankan.errors import KankanError, Status
+    write_settings(project.paths.repo, {"partner_max_parallel": 1})
+    _, lead = implementer(project, fake_trello, agents)
+    lead.ok("partner", "start", "--type", CLAUDE_PARTNER, "--brief", brief(tmp_path, "say done"))
+    wait_final(project, lead)
+    followup = brief(tmp_path, "sleep 15", name="slow.md")
+    ctx = agentcmds.context("partner")
+
+    def continue_once(_):
+        try:
+            return partners.continue_attempt(ctx, 1, followup)["id"]
+        except KankanError as err:
+            return err
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(continue_once, range(2)))
+    assert 2 in replies
+    refusal = next(reply for reply in replies if isinstance(reply, KankanError))
+    assert refusal.status == Status.NEEDS_ACTION and "active" in refusal.message
+    listed = lead.ok("partner", "stop", "--id", "2")["attempts"]
+    assert len(listed) == 1 and listed[0]["status"] == "stopped" and listed[0]["can_continue"] is True
+    child = lead.ok("partner", "continue", "--id", "2", "--brief", brief(tmp_path, "say third", name="third.md"))
+    assert child["id"] == 3 and child["continues"] == 2
+    wait_final(project, lead, 3)
+
+
+def test_teardown_fences_new_attempts_even_before_the_first_partner(project, fake_trello, agents, tmp_path):
+    _, lead = implementer(project, fake_trello, agents)
+    partners.end_attempts(project.paths, lead.instance, delete_sessions=True)
+    _, refused = lead.run("partner", "start", "--type", CLAUDE_PARTNER, "--brief", brief(tmp_path, "say no"))
+    assert refused["status"] == "not_owner"

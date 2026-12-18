@@ -1,4 +1,4 @@
-# kankan partner session continuation — functional specification (not implemented)
+# kankan partner session continuation — functional specification
 
 **Date:** 2026-12-18
 **Base:** the implemented specification, in particular [strong-weak F§4](strong-weak_spec_functional.md#4-when-the-lead-delegates), [F§5](strong-weak_spec_functional.md#5-the-hand-off), [F§7](strong-weak_spec_functional.md#7-suspension-hold-stops-and-limits) and [F§8](strong-weak_spec_functional.md#8-what-the-user-sees), [devin-harness F§5](devin-harness_spec_functional.md#5-fusion-models-and-kankan-partners), [agents F§2](workflowagents_spec_functional.md#2-harnesses-and-adapters), [F§7.3](workflowagents_spec_functional.md#73-kankan-stop) and [F§7.5](workflowagents_spec_functional.md#75-kankan-instance-recover), and [skills F§2](workflowskills_spec_functional.md#2-skills) and [F§3.3](workflowskills_spec_functional.md#33-kankan-implementation); this feature changes them as listed in [§8](#8-changes-to-the-current-specification).

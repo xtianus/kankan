@@ -1,4 +1,4 @@
-# kankan partner session continuation — technical specification (not implemented)
+# kankan partner session continuation — technical specification
 
 **Date:** 2026-12-18
 **Companion:** [`partner-continue_spec_functional.md`](partner-continue_spec_functional.md) — what users observe.
@@ -130,7 +130,7 @@ Added fields (built via `_new_record`):
    - Runner passes `export=str(directory / "export.json")` to `expand`.
    - After exit, if `export.json` exists and parses with a non-empty string `"session_id"`, the runner records `partner_session = data["session_id"]` and unlinks `export.json`. If the Devin attempt timed out or was stopped before writing `export.json`, `partner_session` stays `None` (so that attempt is not continuable, F§3).
 4. **Claude/Codex `mode == "continue"`:**
-   - `partner_session` and `session_store` are inherited from the parent attempt when `attempt.json` is created.
+   - `partner_session`, the lead's session id and `session_store` are inherited from the parent attempt when `attempt.json` is created. The runner uses that store for the resumed process.
 
 ### 5.4 Failure classification on `mode == "continue"`
 
@@ -140,7 +140,7 @@ When `mode == "continue"` finishes with `status is None and code != 0`:
    - If `not turn_started` and `_has_resume_refused_diagnostic(output)` (matching `no conversation found with session id`, `no rollout found for thread`, `thread/resume failed`, or `no session found matching` in startup/stderr/error-event lines), OR (`fast` (`time.monotonic() - began < FORK_START_SECONDS`) and `not turn_started`), return `{"status": "failed", "exit_code": code, "failure": "resume_refused"}`.
 3. Otherwise return `{"status": "failed", "exit_code": code, "failure": "exit"}`.
 
-`mode == "continue"` **never** falls back to `brief` mode, and `resume_refused` is **not** in `FAILURES_EXCLUDING`. `OSError` from `subprocess.Popen` returns `failure: "launch_failed"`. When Codex exits without creating `{report}`, `_copy_report` writes a readable diagnostic (preferring extracted error-event text when present, otherwise the tail of `output.log`).
+`mode == "continue"` **never** falls back to `brief` mode, and `resume_refused` is **not** in `FAILURES_EXCLUDING`. `OSError` from `subprocess.Popen` returns `failure: "launch_failed"`. When Codex exits without creating `{report}`, `_copy_report` uses the extracted diagnostics or the completed reply text when either is available, then falls back to the tail of `output.log`.
 
 ## 6. Session cleanup and teardown fencing
 
@@ -160,18 +160,17 @@ When `mode == "continue"` finishes with `status is None and code != 0`:
 
 `partners.delete_task_sessions(paths, instance, task_id)` (caller holds `partner_lock`, run after `end_attempts`):
 - Scans `attempts(paths, instance, task_id)`.
-- For any record whose `members(record)` is still non-empty (surviving process), skips deletion and leaves `session_deleted = False`.
+- If `members(record)` is non-empty on any attempt, defers deletion for the task because earlier attempts may share a transcript with a surviving continuation.
 - For a Codex record where `partner_session` is still `None` and `(directory / "output.log").is_file()`, extracts `thread_id` from `output.log` (guarded against `!= lead_session`) so a hard-killed runner's rollout file is still cleaned up.
 - Deletes each unique `(harness, sid, worktree, lead_session, session_store)` across `partner_session` and `abandoned_sessions` (where `lead_session = record["session"] if record.get("mode") == "fork" else None`).
 - Marks `session_deleted = True` via `_mark_session_deleted(directory)` (updating only `session_deleted` under `_attempt_lock`, without modifying `status` or any other final field) **only** when every session of that record returned `True` from `delete_session`, so transient I/O errors are retried on the next cleanup pass.
 
-**Teardown fence:** When `end_attempts(..., delete_sessions=True)` finishes ending a task's attempts under `partner_lock`, it creates `task_dir / ".ended"` before releasing `partner_lock`. Both `start` and `continue_attempt` check for `.ended` under `partner_lock` and raise `Status.NOT_OWNER` if present, closing the race between `end_attempts` and lease invalidation during shutdown, login restart or recovery. `partner stop` passes `delete_sessions=False` and never writes `.ended`.
+**Teardown fence:** `end_attempts(..., delete_sessions=True)` creates `task_dir / ".ended"` under `partner_lock` before ending processes and deleting sessions. It fences the currently assigned task even when no partner has run yet. Both `start` and `continue_attempt` check the fence under the same lock and raise `Status.NOT_OWNER` while it exists. After replacing the lead process for a held task, the launcher can reopen that task for fresh attempts. `partner stop` leaves the task open and preserves its sessions.
 
 **Ending paths and immediate stop inventory:**
 - `end_attempts(paths, instance, task_id=None, ids=None, *, delete_sessions: bool = False)`: when `delete_sessions=True` and `ids is None`, calls `delete_task_sessions` and writes `.ended` for each task under `partner_lock`.
-- `remove_task(paths, instance, task_id)`: acquires `partner_lock`, calls `delete_task_sessions`, writes `.ended`, then `shutil.rmtree(task_dir, ignore_errors=True)`.
-- `end_other_tasks(paths, instance, keep)`: ends and removes every other task in one `end_attempts(..., delete_sessions=True)` + `remove_task` sequence.
-- `remove_orphans(paths, existing)`: calls `end_attempts(paths, folder.name, delete_sessions=True)` then under `partner_lock` removes `folder`.
+- `remove_task(paths, instance, task_id)`: under `partner_lock`, writes `.ended`, ends the attempts and calls `delete_task_sessions`. It removes the task directory after successful cleanup. A cleanup failure leaves the records available for retry.
+- `end_other_tasks(paths, instance, keep)` and `remove_orphans(paths, existing)` use the same locked teardown and removal for each affected task. `destroy` keeps the local records when partner cleanup needs a retry.
 - `instances_with_sessions(paths) -> list[str]`: returns instances that have any attempt with an undeleted cleanable partner session (`claude` or `codex`). `stopall.py` includes `instances_with_sessions(project.paths)` alongside `active_instances(project.paths)` in its inventory so immediate `kankan stop` cleans up kept sessions even when all partner attempts already finished (`nothing_to_stop` does not skip session cleanup).
 - Call sites passing `delete_sessions=True`: `stopall.py`, `instances.py` (`recover --kill` and dead-launcher reaping), and `launcher.py` (shutdown, login restart, dead agent). `launcher.end_task`, launcher start, `limit_reassign.retire`, `diag.reconcile --fix` and `destroy.destroy` clean up via `remove_task` / `end_other_tasks` / `remove_orphans`.
 

@@ -156,6 +156,7 @@ class Adapter:
     # lead's conversation id in its tools' environment
     partner: List[str] = field(default_factory=list)
     partner_fork: List[str] = field(default_factory=list)
+    partner_continue: List[str] = field(default_factory=list)
     session_env: str = ""
     # devin-harness T§3: a harness known only where its command is installed
     optional: bool = False
@@ -243,6 +244,12 @@ def _overrides(main_checkout: Path | None) -> list[dict[str, Any]]:
 def _merged(overrides: list[dict[str, Any]]) -> dict[str, Any]:
     data = _shipped()
     for override in overrides:
+        for harness, entry in override.items():
+            if isinstance(entry, dict) and entry.get("partner") == []:
+                entry = dict(entry)
+                entry.setdefault("partner_fork", [])
+                entry.setdefault("partner_continue", [])
+                override = {**override, harness: entry}
         data = _deep_merge(data, override)
     return data
 
@@ -435,20 +442,25 @@ def _required(adapter: Adapter, *names: str) -> list[str]:
 
 
 def _check_partner(adapter: Adapter) -> None:
-    """strong-weak T§10: the partner templates take only their placeholders (``{report}`` at most once), carry the
-    harness's full-access arguments, and a fork template needs a brief one to fall back to."""
-    for key, allowed, required in (("partner", {"model", "effort", "report"}, _required(adapter, "model", "effort")),
-                                   ("partner_fork", {"model", "effort", "session", "report"},
-                                    _required(adapter, "model", "effort", "session"))):
+    """Validate placeholders, the full-access argument sequence and template dependencies (partner-continue T§2)."""
+    for key, allowed, required in (
+            ("partner", {"model", "effort", "report", "partner_session", "export"},
+             _required(adapter, "model", "effort")),
+            ("partner_fork", {"model", "effort", "session", "report", "partner_session", "export"},
+             _required(adapter, "model", "effort", "session")),
+            ("partner_continue", {"model", "effort", "session", "report", "export"},
+             _required(adapter, "model", "effort", "session"))):
         argv = getattr(adapter, key)
         _template(argv, allowed, required if argv else [])
-        if _placeholders(argv).count("report") > 1:
-            raise ValueError(f"{key} must contain {{report}} at most once")
-        missing = [arg for arg in adapter.full_access if argv and arg not in argv]
-        if missing:
-            raise ValueError(f"{key} must contain the full-access arguments {' '.join(missing)}")
-    if adapter.partner_fork and not adapter.partner:
-        raise ValueError("partner_fork needs a partner template to fall back to")
+        placeholders = _placeholders(argv)
+        for name in ("report", "partner_session", "export"):
+            if placeholders.count(name) > 1:
+                raise ValueError(f"{key} must contain {{{name}}} at most once")
+        access = adapter.full_access
+        if argv and access and not any(argv[i:i + len(access)] == access for i in range(len(argv))):
+            raise ValueError(f"{key} must contain the full-access arguments {' '.join(access)}")
+        if key != "partner" and argv and not adapter.partner:
+            raise ValueError(f"{key} needs a partner template")
     if not isinstance(adapter.session_env, str) or (
             adapter.session_env and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", adapter.session_env)):
         raise ValueError("session_env must be an environment variable name")

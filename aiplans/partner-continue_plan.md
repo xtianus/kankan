@@ -33,7 +33,7 @@ Checked against `kankan-agents` at `bbe0aaf`. The intervening adapter-models dis
 - Implement `delete_task_sessions(...)` (including Codex `output.log` recovery extraction when `partner_session` is `None`), teardown `.ended` fence, and `instances_with_sessions(paths)`.
 - Wire `delete_sessions: bool = False` into `end_attempts` (passing `delete_sessions=True` from `stopall.py`, `instances.py` and `launcher.py` shutdown/login-restart/dead-agent paths, keeping `False` for `partner stop`), update `remove_task`, `end_other_tasks` and `remove_orphans`, and include `instances_with_sessions` in `stopall.py`'s inventory so immediate `kankan stop` cleans up final-only kept sessions.
 - Preserve the existing task-state invalidation before normal launcher task cleanup. Include Codex recovery from `output.log` in the final-only inventory case.
-- **Files:** `kankan/partners.py`, `kankan/launcher.py`, `kankan/stopall.py`, `kankan/instances.py`.
+- **Files:** `kankan/partners.py`, `kankan/launcher.py`, `kankan/stopall.py`, `kankan/instances.py`, `kankan/destroy.py`.
 - **Tests:** `tests/test_partner_ending.py` in step 5 (also exercising `diag.reconcile --fix`, `destroy.destroy` and `limit_reassign.retire` via shared helpers).
 
 ### 4. Skill, documentation and version
@@ -50,6 +50,8 @@ Checked against `kankan-agents` at `bbe0aaf`. The intervening adapter-models dis
 - Run `.venv/bin/mypy`. After committing, refresh `kankan task --json` and apply its test policy. For `full`, run `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`. For `focused`, run the affected tests.
 
 ## Affected files
+- `aiknowledge/architecture.md`
+- `aiplans/partner-continue_plan.md`
 - `kankan/adapters.py`
 - `kankan/adapters_default.json`
 - `kankan/partners.py`
@@ -58,6 +60,7 @@ Checked against `kankan-agents` at `bbe0aaf`. The intervening adapter-models dis
 - `kankan/launcher.py`
 - `kankan/stopall.py`
 - `kankan/instances.py`
+- `kankan/destroy.py`
 - `kankan/skills/kankan-partners/SKILL.md`
 - `kankan/VERSION`
 - `aispecs/partner-continue_spec_functional.md`
