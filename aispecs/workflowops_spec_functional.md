@@ -183,6 +183,7 @@ Each command is named here without its parameters; its options are described in 
 | `kankan doctor` | Checks and repairs ([§4](#4-kankan-doctor)). |
 | `kankan merge-request` | Creates a merge-request card, into the default integration branch or into a target `integration:` branch ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)). |
 | `kankan adapter check` | Screen classification ([agents §2](workflowagents_spec_functional.md#2-harnesses-and-adapters)). |
+| `kankan adapter models` | Lists a harness's models in plain text (no header line, type name first — blank for models that need a name — and model IDs aligned in one column) or JSON ([devin-harness F§3](devin-harness_spec_functional.md#3-the-offered-models)). |
 | `kankan skill install`, `kankan skill show` | [skills §2](workflowskills_spec_functional.md#2-skills). |
 | `kankan release`, `kankan purge-remote` | [§5.2](#52-administration-commands). |
 | `kankan destroy` | [§7](#7-kankan-destroy). |
