@@ -11,7 +11,7 @@ def models(main_checkout: Path | None, harness: str, free: bool) -> tuple[list[d
     if harness not in adapters.adapter_types(main_checkout, installed_only=False):
         raise KankanError(Status.USAGE_ERROR, f"unknown harness: {harness}")
     adapter = adapters.load_adapter(main_checkout, harness)
-    if adapters.named_catalog(adapter) and not adapter.models:
+    if adapters.named_catalog(adapter) and not adapter.models and not adapter.catalog_skipped:
         raise KankanError(Status.CONFIG_ERROR, messages.DEVIN_CATALOG_UNREAD.format(harness=harness))
     rows: list[dict[str, Any]] = []
     offered: list[tuple[str, list[str]]] = []

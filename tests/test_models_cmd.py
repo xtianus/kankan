@@ -76,10 +76,13 @@ def test_skipped_alignment_and_json(agent_path, monkeypatch, capsys):
     assert all(set(row) == keys for row in offered)
     assert rows[-1] == {"uid": "unknown-model", "type": None, "display": None, "cost": None,
                         "kind": None, "cost_tier": None, "cost_summary": None, "reason": "unknown family"}
+    assert cli.main(["adapter", "models", "devin"]) == 0
+    assert capsys.readouterr().out.rstrip("\n") == text
     assert cli.main(["adapter", "models", "devin", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["data"] == rows
     free_rows, free_text = models_cmd.models(None, "devin", True)
     free_width = max(len(row["type"]) for row in free_rows)
+    assert max(len(row["type"]) for row in offered if row["cost"] != "free") > free_width
     assert free_width < width
     assert len(free_text.splitlines()) == len(free_rows)
     for row, line in zip(free_rows, free_text.splitlines()):
@@ -88,17 +91,19 @@ def test_skipped_alignment_and_json(agent_path, monkeypatch, capsys):
     assert "unknown-model" not in free_text
 
 
-def test_skipped_only_alignment(agent_path, monkeypatch):
-    from kankan import adapters, model_catalog
+def test_skipped_only_alignment(agent_path, capsys):
+    import time
+    from kankan import cli, model_catalog
 
-    enable_devin(agent_path)
-    adapter = adapters.load_adapter(None, "devin")
-    adapter.catalog_skipped = [["unknown-model", "unknown family"]]
-    monkeypatch.setattr(adapters, "load_adapter", lambda *args: adapter)
-    monkeypatch.setattr(model_catalog, "offered_types", lambda adapter: [])
+    enable_devin(agent_path, catalog=None)
+    model_catalog._save("devin", {"version": "fake-v1", "source": "command", "models": {},
+                                  "observed_at": time.time_ns(), "protocol": "devin-json",
+                                  "skipped": [["unknown-model", "unknown family"]], "ok_at": time.time_ns()})
     rows, text = models_cmd.models(None, "devin", False)
     assert len(rows) == 1
     assert text == "unknown-model  needs a name: unknown family"
+    assert cli.main(["adapter", "models", "devin"]) == 0
+    assert capsys.readouterr().out.rstrip("\n") == text
 
 
 def test_non_catalog_alignment(agent_path):
