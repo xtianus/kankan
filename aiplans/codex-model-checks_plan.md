@@ -66,6 +66,7 @@ Test that `doctor._check_lines` shows `model check: usage limit` (with "kankan c
 ## Affected files
 
 - `kankan/adapters_default.json`
+- `kankan/boardsettings.py` (found in implementation: the op-id of a queued rejection comment did not survive the sorted save of `board-settings.json`, so F§3 could not cancel it; see technical §1)
 - `kankan/VERSION`
 - `tests/fakes/fake_agent.py`
 - `tests/test_codex_model_checks.py`

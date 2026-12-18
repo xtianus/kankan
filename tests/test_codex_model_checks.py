@@ -309,3 +309,25 @@ def test_doctor_reports_the_codex_limit_read_only(project, fake_trello, agent_pa
     judge(project, fake_trello)
     [line] = [c for c in doctor._setting_cards(project, fix=False) if c.name == f"model:{CODEX}"]
     assert "usage limit" in line.detail and line.action == messages.DOCTOR_MODEL_RETRY
+
+
+def test_an_old_rejection_comment_not_posted_yet_is_cancelled_when_the_check_passes(
+        project, fake_trello, agent_path, tmp_path, monkeypatch, isolated_home, codex):
+    """F§3: the comment kankan queued for an old rejection is cancelled, not posted, once the new check passes."""
+    fake = fake_trello
+    cards, calls, _ = setup_codex(project, fake, tmp_path, monkeypatch, probe_exit=1, probe_message=LIMIT)
+    write_user_adapters(isolated_home, {"codex": {"model_rejected": []}})
+    assert boardsettings.run_checks(project)[CODEX] == "rejected"
+    # the judgement records the old rejection, but its feedback is not posted yet
+    with monkeypatch.context() as held:
+        held.setattr(boardsettings, "drain_actions", lambda project: None)
+        judge(project, fake)
+    assert [a for a in boardsettings.load(project).pending if a["kind"] == "comment"]
+    write_user_adapters(isolated_home, {"codex": {"model_rejected": codex.model_rejected}})
+    scenario_codex(tmp_path, monkeypatch, version="codex-cli 0.178.0", probe_calls=str(calls))
+    assert boardsettings.run_checks(project)[CODEX] == "ok"
+    judge(project, fake)
+    assert [a for a in boardsettings.load(project).pending if a["kind"] == "comment"] == []
+    assert not any(kankan_comments(fake, card_id, "rejected") for card_id in cards)
+    assert not any(has_error(project, fake, card_id) for card_id in cards)
+    assert all(ticked(fake, card_id, "codex") == [CODEX] for card_id in cards)
