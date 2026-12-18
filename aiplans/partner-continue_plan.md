@@ -4,6 +4,10 @@
 - Functional: [`aispecs/partner-continue_spec_functional.md`](../aispecs/partner-continue_spec_functional.md)
 - Technical: [`aispecs/partner-continue_spec_technical.md`](../aispecs/partner-continue_spec_technical.md)
 
+## Integration branch check
+
+Checked against `kankan-agents` at `bbe0aaf`. The intervening adapter-models display change leaves the partner runtime and adapter templates untouched. Add the user manual changes to the partner section and keep the integration branch's model catalog guidance when integrating. Use 0.2.81 as the version baseline, and check the integration branch again before choosing the implementation version.
+
 ## Steps
 
 ### 1. Adapters and JSONL diagnostic detection
@@ -28,6 +32,7 @@
 - Implement `delete_session(...)` in `kankan/partners.py` with strict session-id validation, `partner_session != lead_session` guard, persisted `session_store` resolution, path-containment checks, exact Codex `rollout-YYYY-MM-DDTHH-MM-SS-<id>.jsonl` filename matching, Devin no-op, and retry-safe `session_deleted` marking (`_mark_session_deleted` only when all deletions succeed and no process in `members(record)` survives).
 - Implement `delete_task_sessions(...)` (including Codex `output.log` recovery extraction when `partner_session` is `None`), teardown `.ended` fence, and `instances_with_sessions(paths)`.
 - Wire `delete_sessions: bool = False` into `end_attempts` (passing `delete_sessions=True` from `stopall.py`, `instances.py` and `launcher.py` shutdown/login-restart/dead-agent paths, keeping `False` for `partner stop`), update `remove_task`, `end_other_tasks` and `remove_orphans`, and include `instances_with_sessions` in `stopall.py`'s inventory so immediate `kankan stop` cleans up final-only kept sessions.
+- Preserve the existing task-state invalidation before normal launcher task cleanup. Include Codex recovery from `output.log` in the final-only inventory case.
 - **Files:** `kankan/partners.py`, `kankan/launcher.py`, `kankan/stopall.py`, `kankan/instances.py`.
 - **Tests:** `tests/test_partner_ending.py` in step 5 (also exercising `diag.reconcile --fix`, `destroy.destroy` and `limit_reassign.retire` via shared helpers).
 
@@ -42,7 +47,7 @@
 - Ensure the worktree's own `.venv` exists per developer manual §1 before running mypy or pytest.
 - Extend `tests/fakes/fake_partner.py` and `tests/partner_helpers.py` for `partner_continue`, `--session-id`, `--export`, `--json` (`thread.started`/`turn.started`), simulated Claude/Codex session files under isolated `CLAUDE_CONFIG_DIR`/`CODEX_HOME`, and `refuse-resume`/`json-limit`/`json-logout`/`turn-then-exit` actions.
 - Add tests to `tests/test_partners.py`, `tests/test_partner_runner.py`, `tests/test_partner_ending.py`, `tests/test_partners_e2e.py`, `tests/test_skill_texts.py` and `tests/test_acceptance_index.py` covering every acceptance test in `aispecs/partner-continue_spec_functional.md` §7.
-- Run `.venv/bin/mypy` and the full parallel suite `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`.
+- Run `.venv/bin/mypy`. After committing, refresh `kankan task --json` and apply its test policy. For `full`, run `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`. For `focused`, run the affected tests.
 
 ## Affected files
 - `kankan/adapters.py`
