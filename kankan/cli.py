@@ -522,7 +522,7 @@ def _cmd_reconcile(args: argparse.Namespace) -> CommandResult:
     """``kankan reconcile [--fix]`` (operations technical §5.1)."""
     from kankan import diag
     issues = diag.reconcile(_user_project(args), fix=args.fix)
-    return diag.issues_data(issues), diag.issues_text(issues)
+    return diag.issues_data(issues), diag.issues_text(issues, fix=args.fix)
 
 
 COMMANDS["reconcile"] = _cmd_reconcile
