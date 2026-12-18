@@ -161,7 +161,7 @@ def test_make_task_keeps_instance_and_conversation(project, fake, agents):
     assert project.cfg.labels["question"] not in raw["idLabels"]
     assert checklists.find(project.board.card(card["id"], LIVE), checklists.USER_COMMANDS,
                            checklists.QUESTION_DONE) is None
-    type_label = next(label["id"] for label in fake.state["labels"].values() if label["name"] == agent.lease.type)
+    type_label = next(label["id"] for label in fake.state["labels"].values() if label["name"] == f"impl: {agent.lease.type}")
     assert type_label in raw["idLabels"]
     assert conversation not in qa.conversations(project.paths)
     assert agent.ok("task")["kind"] == "task"

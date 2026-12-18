@@ -14,6 +14,7 @@ from kankan.model_catalog import parse_type
 from tests.helpers import bind_project
 
 CLAUDE = "claude-opus55-medium"
+IMPL_CLAUDE = "impl: claude-opus55-medium"  # the implementer label (workflow T§8.1)
 OTHER = "claude-opus55-high"
 
 
@@ -165,24 +166,37 @@ def test_members_added_at_first_analyst_activation(project, fake, leases):
 
 def test_implementer_label_added_at_activation(project, fake, leases):
     """WF§15 test 6 (ruling R4): the activation of an implementation task without ``implementer_type`` adds the
-    type's label (created on demand) and records ``implementer_type``; an analysis activation adds none."""
+    type's label `impl: <type>` (created on demand) and records ``implementer_type``; an analysis activation adds none."""
     cfg = project.cfg
     analysed = fake.add_card(cfg.lists["analysis"], "Analysis")
     analyst = leases("analysis-claude-1")
     reserve(project, analysed, "analysis", analyst.instance, "3" * 16)
     assert activation.activate(project, analyst, analysed["id"], "3" * 16) is not None
-    assert not any(fake.state["labels"][l]["name"] == CLAUDE for l in fake.state["cards"][analysed["id"]]["idLabels"])
+    assert not any(fake.state["labels"][l]["name"] == IMPL_CLAUDE for l in fake.state["cards"][analysed["id"]]["idLabels"])
 
     card = fake.add_card(cfg.lists["impl"], "Implement")
     lease = leases("impl-claude-1")
     reserve(project, card, "impl", lease.instance, "4" * 16)
     assert activation.activate(project, lease, card["id"], "4" * 16) is not None
     names = [fake.state["labels"][l]["name"] for l in fake.state["cards"][card["id"]]["idLabels"]]
-    assert names.count(CLAUDE) == 1
+    assert names.count(IMPL_CLAUDE) == 1
     colour = boardsettings.adapters_for(project)["claude"].label_color
     assert colour and [fake.state["labels"][l]["color"] for l in fake.state["cards"][card["id"]]["idLabels"]
-                       if fake.state["labels"][l]["name"] == CLAUDE] == [colour]  # the harness's colour
+                       if fake.state["labels"][l]["name"] == IMPL_CLAUDE] == [colour]  # the harness's colour
     assert record_of(project, card["id"]).implementer_type == CLAUDE
+
+
+def test_existing_implementer_label_is_adopted_not_duplicated(project, fake, leases):
+    """Workflow T§8.1: an `impl: <type>` label already on the board is found by exact name and added to the card; no
+    second label is created, and no bare type label is ever created."""
+    existing = fake.add_label(project.cfg.board_id, IMPL_CLAUDE, "green")
+    card = fake.add_card(project.cfg.lists["impl"], "Implement")
+    lease = leases("impl-claude-1")
+    reserve(project, card, "impl", lease.instance, "5" * 16)
+    assert activation.activate(project, lease, card["id"], "5" * 16) is not None
+    assert existing["id"] in fake.state["cards"][card["id"]]["idLabels"]
+    names = [label["name"] for label in fake.state["labels"].values()]
+    assert names.count(IMPL_CLAUDE) == 1 and CLAUDE not in names
 
 
 def test_labelled_task_creates_its_integration_branch_and_card_branch_from_it(project, fake, leases):

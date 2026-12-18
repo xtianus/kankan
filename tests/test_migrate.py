@@ -124,7 +124,7 @@ def test_migrate_full(v1, fake_trello, capsys):
     assert implemented["schema"] == 2 and implemented["stage"] == "review" and implemented["kind"] == "task"
     assert implemented["branch"] == v1.branches["implemented"] and implemented.get("analysis") is None
     assert implemented["implementer_type"] == "claude-sonnet55-medium"
-    assert "claude-sonnet55-medium" in [fake.state["labels"][ident]["name"]
+    assert "impl: claude-sonnet55-medium" in [fake.state["labels"][ident]["name"]
                                        for ident in fake.state["cards"][v1.cards["implemented"]]["idLabels"]]
 
     settings = {card.name: card for card in project.trello.settings_cards(cfg.lists["kankan"]).cards}

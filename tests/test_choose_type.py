@@ -6,7 +6,7 @@ import pytest
 
 from kankan.boardreader import LIVE
 from kankan.refstore import card_ref
-from kankan import boardsettings, checklists, dispatcher
+from kankan import boardsettings, checklists, dispatcher, labels
 from kankan.cards import Record
 from kankan.model_catalog import parse_type
 from kankan.workflow import Context, InstanceView
@@ -43,7 +43,7 @@ def ctx_for(project, types, phase_types, views=(), maxima=None, logged_out=(), c
 
     def label_type(name):
         try:
-            return types(name)
+            return types(labels.implementer_label_type(name) or "")
         except Exception:
             return None
     return Context(project=project, snapshot=snap, records=records,
@@ -100,6 +100,15 @@ def test_choose_type_every_rule(project, fake, types):
     assert choose(project, types, card(project, fake, labels=[CLAUDE], ticks=["only use codex for implementation"]),
                   phase_types=both, maxima=room) == dispatcher.CONFLICT
     assert choose(project, types, card(project, fake, labels=[CLAUDE, CODEX]), phase_types=both,
+                  maxima=room) == dispatcher.CONFLICT
+    # `impl: <type>` binds like the bare type of an earlier version; one of each for a type is no conflict
+    assert choose(project, types, card(project, fake, labels=[f"impl: {CLAUDE}"]), phase_types=both, maxima=room,
+                  views=[view("impl-codex-1", CODEX, "waitinguser")]) == CLAUDE
+    assert choose(project, types, card(project, fake, labels=[f"impl: {CLAUDE}", CLAUDE]), phase_types=both,
+                  maxima=room) == CLAUDE
+    assert choose(project, types, card(project, fake, labels=[f"impl: {CLAUDE}", f"impl: {CODEX}"]),
+                  phase_types=both, maxima=room) == dispatcher.CONFLICT
+    assert choose(project, types, card(project, fake, labels=[f"impl: {CLAUDE}", CODEX]), phase_types=both,
                   maxima=room) == dispatcher.CONFLICT
     assert choose(project, types, card(project, fake, labels=[CLAUDE], question=True), phase_types=both, maxima=room,
                   views=[view("impl-claude-1", CLAUDE)]) == CODEX

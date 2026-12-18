@@ -93,7 +93,6 @@ Focused tests of the files above, then `.venv/bin/mypy` (exit 0). The card ticks
 - kankan/VERSION
 - kankan.tune/config.properties
 - docs/user-manual.md
-- aiknowledge/workflow.md
 - tests/test_checklists.py
 - tests/test_partners.py
 - tests/test_normalize.py
@@ -104,6 +103,6 @@ Focused tests of the files above, then `.venv/bin/mypy` (exit 0). The card ticks
 - tests/test_task_json.py
 - tests/test_migrate.py
 - tests/test_launcher_resume.py
-- tests/test_transitions.py
 - tests/test_limit_reassign.py
+- tests/test_question_cards.py
 - tests/test_agentcmds.py
