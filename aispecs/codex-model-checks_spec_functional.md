@@ -1,4 +1,4 @@
-# Codex model checks — functional specification (not implemented)
+# Codex model checks — functional specification
 
 This change extends the [Claude model-check amendment](claude-model-checks_spec_functional.md) to Codex. It amends [agents F§4.5](workflowagents_spec_functional.md#45-model-checks) and [operations F§4](workflowops_spec_functional.md#4-kankan-doctor).
 
@@ -16,6 +16,8 @@ A Codex model check gives the same outcomes as a Claude one, with the same effec
 4. **Other failures.** Any other failed check, for example a network error, is temporary. The combination stays unverified, kankan checks it again later, and `kankan doctor` shows `model check: failed, retried later`.
 
 A passing check and a check that gets no answer behave as they do today.
+
+The same message also counts outside model checks. When a Codex partner run fails with Codex's "Not logged in" message, kankan reports the failure as logged out, as it already does for Codex's other logout messages. That partner type is then left out for the rest of the task. A partner run that succeeds is not affected.
 
 ## 3. Earlier results
 

@@ -55,6 +55,11 @@ Observed with Claude Code 2.1.348 and the shipped `model_check` template:
 - Unknown effort: exit 0 and the answer, after `Warning: Unknown --effort value '<effort>' — ignoring it and using the default effort. Valid values: low, medium, high, xhigh, max.` The selection does not take effect, so it counts as a rejection.
 - Usage limit (15 Dec 2026, copied onto the setting cards): `You've hit your monthly spend limit · raise it at https://claude.ai/settings/usage?from=cc_cli_limit_message · your 5-hour limit resets 12:10am (Europe/Rome)`, after an advance warning `Warning: this sign-in ends between 2026-12-22 and 2026-12-25 (in 7 days at the earliest). … Run claude auth login before then…`. The reset on that line belongs to the 5-hour limit, not the monthly one. `claude auth status` reported logged in.
 - `claude auth status` prints `"loggedIn": false` and exits 1 when logged out (see below); a failed exit without it does not confirm a logout.
+- Codex CLI 0.178.0 (observed on 2026-12-17 with the shipped `model_check` template; all failures exit 1, and `codex login status` reads only the local credentials):
+  - Usage limit: `ERROR: You’ve hit your usage limit. Upgrade to Pro (…), visit … or try again at Dec 19th, 2026 9:01 AM.`, printed twice. It is a usage limit with a reset, not a rejection.
+  - Unknown model: `warning: Model metadata for `<model>` not found. …`, then `ERROR: The '<model>' model is not supported when using Codex with a ChatGPT account.`, printed twice. The metadata warning alone is no rejection; the `ERROR:` line, which names the model, is.
+  - Logged out (empty `CODEX_HOME`): `Error: Not logged in. Run `codex login` or set CODEX_API_KEY.`
+  - `codex login status` when logged out: `Not logged in`.
 
 ## Login checks (`login_check`, used by `kankan doctor`)
 
