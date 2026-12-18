@@ -172,3 +172,22 @@ def test_the_models_hash_follows_the_unnamed_models(unnamed_catalog):
     unnamed_catalog["unnamed"][UNNAMED] = dict(unnamed_catalog["unnamed"][UNNAMED], cost_summary="changed")
     model_catalog._save("devin", unnamed_catalog)
     assert dispatcher._models_hash("devin") != before
+
+
+def test_a_type_clash_names_the_entry_that_gave_the_type_not_a_maker_only_one(saved_catalog, git_repo):
+    write_user_adapters(Path.home(), {"devin": {"names": {FIRST: {"maker": "demo"}, SECOND: {"name": "jack"},
+                                                         OTHER: {"name": "demo1abc"}}}})
+    with pytest.raises(KankanError) as error:
+        load_adapter(git_repo, "devin")
+    assert error.value.status == Status.CONFIG_ERROR
+    assert f"names entry {OTHER}:" in error.value.message
+
+
+def test_an_entry_for_a_skipped_uid_is_not_reported_unlisted(saved_catalog, git_repo):
+    del saved_catalog["unnamed"]  # an older cache: the skipped model has no placeholder yet
+    saved_catalog["skipped"].append(["demo-1-high-medium", "the model names two speeds or two efforts"])
+    model_catalog._save("devin", saved_catalog)
+    write_user_adapters(Path.home(), {"devin": {"names": {"demo-1-high-medium": {"name": "rescue"},
+                                                         "demo-9-absent": {"name": "absent"}}}})
+    adapter = load_adapter(git_repo, "devin")
+    assert adapter.unlisted_names == ["demo-9-absent"]

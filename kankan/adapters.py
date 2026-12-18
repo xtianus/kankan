@@ -657,6 +657,9 @@ def _apply_names(adapter: Adapter, colliding: Optional[Mapping[str, ModelDefinit
     models = {uid: cast(ModelDefinition, dict(model))
               for uid, model in {**adapter.models, **candidates, **rescued_unnamed}.items()}
     unlisted: list[str] = []
+    listed = {item[0] for item in adapter.catalog_skipped}
+    renamed = {uid for uid, entry in adapter.names.items()
+               if isinstance(entry, dict) and (entry.get("name") or entry.get("effort"))}
     for uid, entry in adapter.names.items():
         if not isinstance(entry, dict) or not set(entry) <= {"name", "effort", "maker"}:
             raise ValueError(f"names entry {uid}: give an object with name, effort or maker")
@@ -669,7 +672,8 @@ def _apply_names(adapter: Adapter, colliding: Optional[Mapping[str, ModelDefinit
             raise ValueError(f"names entry {uid}: a maker is lowercase letters and digits")
         model = models.get(uid)
         if model is None:
-            unlisted.append(uid)
+            if uid not in listed:  # a UID the catalog lists but left out is doctor's skipped model, not unlisted
+                unlisted.append(uid)
             continue
         if uid in rescued_unnamed:
             if not name:
@@ -704,7 +708,7 @@ def _apply_names(adapter: Adapter, colliding: Optional[Mapping[str, ModelDefinit
     for uid, model in models.items():
         key = (model_name(model), model["efforts"][0])
         if key in owners:
-            given = uid if uid in adapter.names else owners[key]
+            given = uid if uid in renamed else owners[key]  # the entry that gave the pair, not a maker-only one
             raise ValueError(f"names entry {given}: the type {adapter.type}-{key[0]}-{key[1]} is already "
                              f"{owners[key] if given == uid else uid}'s")
         owners[key] = uid
