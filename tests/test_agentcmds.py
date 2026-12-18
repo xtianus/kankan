@@ -400,11 +400,10 @@ def test_dependent_card_analysed_then_waits(project, fake, agents):
     released = fake.add_list(project.cfg.board_id, "Released")
     fake.user_move(other["id"], released["id"])
     fake.user_label(card["id"], project.cfg.labels["hold"])
-    assert (card["id"], "completion_moved") not in cycle()
-    fake.user_label(card["id"], project.cfg.labels["hold"], add=False)
     assert (card["id"], "completion_moved") in cycle()
     assert fake.card_list(card["id"]) == project.cfg.lists["impl"]
     assert last_in(fake, project.cfg.lists["impl"]) == card["id"]  # the bottom
+    fake.user_label(card["id"], project.cfg.labels["hold"], add=False)
     implementer = agents.activate(card, "impl", name="impl-codex-1", agent_type=CODEX)
     assert implementer.ok("task")["step"] == "check_plan"
     assert implementer.run("done")[1]["status"] == "needs_action"

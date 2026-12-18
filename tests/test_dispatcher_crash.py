@@ -598,7 +598,8 @@ def test_a_failed_post_is_retried_with_the_same_operation(project, fake, monkeyp
     assert calls == [f"dep-{pending['op']}-1"]
 
 
-def test_a_delivered_but_unacknowledged_publication_can_be_superseded(project, fake, monkeypatch):
+@pytest.mark.parametrize("failed_replacement", [False, True])
+def test_a_delivered_but_unacknowledged_publication_can_be_superseded(project, fake, monkeypatch, failed_replacement):
     raw, (first,) = waiting_on(project, fake)
     actor = dispatcher.occupy_lease(project)
     dispatcher.cycle(project, actor, start=Starts())
@@ -609,6 +610,21 @@ def test_a_delivered_but_unacknowledged_publication_can_be_superseded(project, f
         dispatcher.cycle(project, actor, start=Starts())
     monkeypatch.delenv("KANKAN_FAULT")
     fake.remove_attachment(raw["id"], attachment["id"])
+    if failed_replacement:
+        third = fake.add_card(project.cfg.lists["blocked"], "Replacement blocker")
+        replacement = fake.add_attachment(raw["id"], third["url"])
+        original_post = type(project.trello).comment_once
+
+        def fail_replacement(self, card_id, text, op_id):
+            if card_id == raw["id"]:
+                raise KankanError(Status.NETWORK_ERROR, "replacement could not be posted")
+            return original_post(self, card_id, text, op_id)
+
+        monkeypatch.setattr(type(project.trello), "comment_once", fail_replacement)
+        dispatcher.cycle(project, actor, start=Starts())
+        assert len(dependency_comments(fake, raw)) == 2
+        fake.remove_attachment(raw["id"], replacement["id"])
+        monkeypatch.setattr(type(project.trello), "comment_once", original_post)
     dispatcher.cycle(project, actor, start=Starts())
     original, changed, restored = dependency_comments(fake, raw)
     assert first["shortLink"] in original and second["shortLink"] in changed

@@ -1473,6 +1473,11 @@ def _publish_dependency(cycle: Cycle, wait: GatedWait) -> None:
     pending = journal.get("pending") if isinstance(journal.get("pending"), dict) else None
     published = journal.get("signature") if isinstance(journal.get("signature"), dict) else None
     signature = dependency_signature(wait.status, (pending or {}).get("signature") if pending else published)
+    if pending is None and signature == published:
+        return
+    if not _dependency_unchanged(cycle, wait):
+        project.log("dependency_comment_deferred", card=card_id)
+        return
     if pending is not None and pending.get("signature") != signature:
         delivered = bool(pending.get("posted"))
         if not delivered:
@@ -1483,15 +1488,12 @@ def _publish_dependency(cycle: Cycle, wait: GatedWait) -> None:
             except KankanError as err:
                 project.log("dependency_comment_lookup_failed", card=card_id, error=err.message)
                 return
-        if not delivered and signature == published:
+        if delivered:
+            published = pending["signature"]
+        elif signature == published:
             dispatcherstate.update(project.paths, lambda state: state.dependency_waits.get(card_id, {}).update(pending=None))
             return
         pending = None  # superseded: the parts already delivered stay in the history, a new operation begins
-    elif pending is None and signature == published:
-        return
-    if not _dependency_unchanged(cycle, wait):
-        project.log("dependency_comment_deferred", card=card_id)
-        return
     if pending is None:
         parts = messages.dependency_wait_parts(targets,
                                                trello.COMMENT_MAX - len(trello.marker("x" * 48)) - 2)
@@ -1501,6 +1503,7 @@ def _publish_dependency(cycle: Cycle, wait: GatedWait) -> None:
             if not isinstance(entry, dict) or not entry.get("id"):
                 entry = {"id": secrets.token_hex(8), "seq": 0, "signature": None, "pending": None}
             entry["seq"] = int(entry.get("seq") or 0) + 1
+            entry["signature"] = published
             entry["pending"] = {"op": f"{entry['id']}-{entry['seq']}", "signature": signature, "parts": parts,
                                 "posted": 0}
             state.dependency_waits[card_id] = entry

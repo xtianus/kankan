@@ -149,9 +149,6 @@ class Unheld:
         record = self.records.get(card.id)
         return record is None or record.holder is None
 
-    def _held_by_label(self, card: Card) -> bool:
-        return self.project.cfg.labels["hold"] in card.label_ids
-
     def _question(self, card: Card) -> bool:
         return self.project.cfg.labels["question"] in card.label_ids
 
@@ -292,8 +289,7 @@ class Unheld:
         read again live: unticked meanwhile, nothing happens."""
         project = self.project
         fresh, value, record = _live(project, card.id)
-        if fresh is None or value is None or record is None or record.holder or fresh.list_id != card.list_id \
-                or self._held_by_label(fresh):
+        if fresh is None or value is None or record is None or record.holder or fresh.list_id != card.list_id:
             return None
         phase = record.stage
         waiting = workflow.approval_waiting(record, phase)
@@ -324,7 +320,7 @@ class Unheld:
         project = self.project
         fresh, value, record = _live(project, card.id)
         if fresh is None or value is None or record is None or record.holder or fresh.list_id != card.list_id \
-                or self._held_by_label(fresh) or (record.analysis or {}).get("step") != analysis.COMPLETE:
+                or (record.analysis or {}).get("step") != analysis.COMPLETE:
             return None
         if found is None or not found.still(fresh, record) or not found.status.ok:
             return None
