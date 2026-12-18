@@ -116,6 +116,13 @@ def main() -> int:
     if '--version' in sys.argv:
         print(scenario.get('version', 'fake-v1'))
         return 0
+    if agent_type == 'devin' and 'auth' in sys.argv and 'status' in sys.argv:
+        # `devin auth status` (devin-harness T§1): exit 0 logged in or not, only the output tells
+        logged_in = bool(scenario.get('logged_in', True))
+        print('Logged in (via Devin).' if logged_in else
+              'Not logged in.\n  Credentials path: ~/.local/share/devin/credentials.toml\n'
+              'Run `devin auth login` to authenticate.')
+        return 0
     if 'auth' in sys.argv and 'status' in sys.argv:
         # `claude auth status`: "loggedIn" and the exit code follow ``logged_in`` (default true); ``auth_calls`` counts
         logged_in = bool(scenario.get('logged_in', True))

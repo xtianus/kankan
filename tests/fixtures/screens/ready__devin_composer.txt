@@ -14,10 +14,6 @@
 
 │ resume
 
- ✓ cat ~/.config/devin/AGENTS-CORE.md 2>/dev/null || cat ~/.claude/AGENTS-CORE.md 2>/dev/null || echo "no AGENTS-CORE.md found"
-
- Global AGENTS-CORE.md read
-
  There's nothing pending to resume — the previous task ( ls -la , then DONE) completed successfully. What would you like me to do next?
 
  ● ~/work/project

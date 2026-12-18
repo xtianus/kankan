@@ -313,3 +313,21 @@ def test_devin_terminal_only_login(coord, project, fake_trello, agent_path, tmp_
     assert run(coord, lambda: any(comment.startswith('kankan: ' + text)
                                   for comment in fake_trello.card_comments(card['id'])))
     assert not login.load(project.paths).get('attempts')
+
+
+@pytest.mark.parametrize("logged_in, expected", [(True, "in"), (False, "out")])
+def test_devin_login_check_reads_the_output_since_auth_status_exits_0(agent_path, tmp_path, monkeypatch, logged_in,
+                                                                     expected):
+    """devin-harness T§2: `devin auth status` exits 0 also when logged out; the shipped check fails only then."""
+    import time
+    from kankan.adapters import load_adapter
+    from tests.helpers import enable_devin
+    enable_devin(agent_path)
+    scenario = tmp_path / 'devin-scenario.json'
+    scenario.write_text(json.dumps({'devin': {'logged_in': logged_in}}))
+    monkeypatch.setenv('FAKE_AGENT_SCENARIO', str(scenario))
+    check = login.Check(list(load_adapter(None, "devin").login_check))
+    deadline = time.monotonic() + 20
+    while (result := check.poll()) is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert result == expected
