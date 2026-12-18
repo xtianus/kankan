@@ -157,7 +157,7 @@ TUNE_DESCRIPTIONS = {
     "wait_poll_seconds": "Seconds between polls of the cards that agents hold and of the replies to waiting agents.",
     "settings_poll_seconds": "Seconds between polls of the setting cards.",
     "fast_poll_seconds": "Seconds between checks of a setting or control card while its fast-poll window is open.",
-    "fast_window_seconds": "Seconds without activity after which a fast-poll window closes; 0 turns the window off.",
+    "fast_window_seconds": "Seconds after kankan noticed the last activity at which a fast-poll window closes; 0 turns the window off.",
     "trello_timeout": "Seconds before a request to Trello times out (decimal).",
     "alert_min_interval_minutes": "Minutes between two alerts of the same kind; 0 posts every occurrence.",
     "attachment_max_bytes": "Largest attachment kankan downloads for an agent, in bytes; a larger file is not downloaded.",
@@ -167,6 +167,8 @@ TUNE_DESCRIPTIONS = {
 TUNE_UNREADABLE = "{file}: cannot be read ({reason}); its settings are ignored"
 TUNE_NOT_KEY_VALUE = "{file}: line {line} is not `key=value`; ignored"
 TUNE_UNKNOWN_KEY = "{file}: unknown key `{key}` (line {line}); ignored"
+TUNE_RENAMED_KEY = ("{file}: `{key}` (line {line}) is the former name of `{new}`; its value applies when the file does "
+                    "not set `{new}`: rename it")
 TUNE_DUPLICATE_KEY = "{file}: `{key}` is set {count} times; the last line wins"
 TUNE_INVALID_VALUE = "{file}: `{key}` is `{value}`, which is not valid ({values}); {consequence}"
 TUNE_CONSEQUENCE_DEFAULT = "the default `{default}` applies"
@@ -889,7 +891,7 @@ DONE_HELP = "hand over an analysis file, or declare the phase's work done (agent
 CHANGES_HELP = "attach a review report and send the card back (agent command)"
 TEAMREVIEW_HELP = "prepare a snapshot and teammate commands for team review (agent command)"
 TEAMREVIEW_SKIP_OPTION = "skip teamreview in {phase}"
-PARTNERS_SKIP_OPTION = "skip strong-weak collaboration in implementation"  # strong-weak T§4
+PARTNERS_SKIP_OPTION = "skip partner in implementation"  # strong-weak T§4
 # strong-weak T§5–§9: the `kankan partner` command, its refusals and the partner's prompt
 PARTNER_HELP = "start, wait for and stop partners that take subtasks of an implementation (agent command)"
 PARTNER_LIST_HELP = "the partner types available in this task, the limits and the attempts so far"
@@ -902,9 +904,9 @@ PARTNER_STOP_HELP = "stop attempts and every process they started"
 PARTNER_STOP_ID_HELP = "the attempts to stop"
 PARTNER_STOP_ALL_HELP = "stop every running attempt of the task"
 PARTNER_COMMAND_REFUSED = "partners run no kankan agent command; report to your lead instead"
-PARTNER_SKIPPED = ("strong-weak collaboration is off in this task (`skip strong-weak collaboration in "
-                   "implementation`): work alone")
-PARTNER_SKIPPED_REASON = "`skip strong-weak collaboration in implementation` is ticked or is the workflow default"
+PARTNER_SKIPPED = ("strong-weak collaboration is off in this task (`skip partner in implementation`): "
+                   "work alone")
+PARTNER_SKIPPED_REASON = "`skip partner in implementation` is ticked or is the workflow default"
 PARTNER_TYPE_UNAVAILABLE = "{type} is not an available partner type; available: {available}"
 PARTNER_NONE_AVAILABLE = "none"
 PARTNER_BRIEF_INVALID = "the brief {path} must be a readable regular file of at most {limit} bytes"
@@ -1218,8 +1220,10 @@ STATUS_BOARD = "Board: version {version}"
 STATUS_DISPATCHER_RUNNING = "Dispatcher: running, cycle {cycle} ({age} ago)"
 STATUS_DISPATCHER_STOPPED = "Dispatcher: not running"
 STATUS_DISPATCHER_GAVE_UP = "Dispatcher: given up after repeated failures (`kankan up` starts it again)"
-STATUS_PHASE = "{phase}: {types}"
-STATUS_TYPE = "{type} ({display}, max {max})"
+STATUS_MAX_DEFAULT = "max default: {max}"
+STATUS_PHASE = "{phase}={entries} {descriptions}"
+STATUS_PHASE_EMPTY = "{phase}=-"
+STATUS_TYPE = "({display} {effort}, max {max})"
 STATUS_CACHE_WARM = "cache warm until {time}"
 STATUS_CACHE_COLD = "cache cold"
 STATUS_CHANNEL_SILENT = "(status: silent)"
@@ -1287,6 +1291,48 @@ RECONCILE_STRANDED_MOVED = ("kankan: this card was moved from {list} back to the
 RECONCILE_STRANDED_LOST = ("kankan: this card was moved from {list} back to the top of Analysis: the instance that held "
                            "it died and its worktree is gone, so its uncommitted work is lost (the card branch stays).")
 RECONCILE_BLOCK_MARK = " blocked this card during "
+# reconcile remedies (reconcile-fix T§2–§4): the line printed after the issues they concern
+RECONCILE_NOTHING_REPAIRED = "Nothing was repaired."
+RECONCILE_NONE_REMAIN = "No issues remain."
+RECONCILE_REMEDY_PREFIX = "  → "
+RECONCILE_REMEDY_START = ("kankan is not running, and only a running kankan restarts its instances; they keep their "
+                          "cards and worktrees: run `{start}`, which restarts each instance so that it resumes its card "
+                          "(an instance holding no card is removed)")
+RECONCILE_REMEDY_DISPATCHER_RESTARTS = ("nothing to do: the dispatcher restarts {instance} at its next cycle (or "
+                                        "removes it when it holds no card)")
+RECONCILE_REMEDY_GAVE_UP = "kankan gave up restarting {instance}: run `kankan up`, which clears the give-up"
+RECONCILE_REMEDY_RELEASE = ("no instance {instance} exists, so nothing restarts it: run `kankan release {short} "
+                            "--force`; the card stays in its list and is taken again")
+RECONCILE_REMEDY_RECOVER = ("processes of {instance} still run, so kankan does not restart it: run "
+                            "`kankan instance recover {instance} --kill`")
+RECONCILE_REMEDY_AND_START = ", then `{start}` since kankan is not running"
+RECONCILE_REMEDY_REASSIGN_RUNNING = "nothing to do: the launcher or the dispatcher completes it"
+RECONCILE_REMEDY_HELD_RUNNING = ("nothing to do: a running instance holds it, and the dispatcher's record update "
+                                 "follows the card once the instance lets it go")
+RECONCILE_REMEDY_FIX = "`kankan reconcile --fix` repairs it"
+RECONCILE_REMEDY_FIX_FAILED = "the repair {how}: {reason}; run `kankan reconcile --fix` again"
+RECONCILE_REMEDY_SKIPPED = "was skipped"
+RECONCILE_REMEDY_FAILED = "failed"
+RECONCILE_REMEDY_SEE_AUDIT = "see the audit log"
+RECONCILE_REMEDY_DONE_WITHOUT_MERGE = ("kankan never merges or moves a card on its own: move the card back to "
+                                       "Integration to integrate it, or, when it needs no merge, move it into Done "
+                                       "yourself, and reconcile no longer reports it")
+RECONCILE_REMEDY_DEPENDENCY = "edit the card's dependencies: the card waits until then"
+RECONCILE_REMEDY_SEVERAL_BRANCHES = "kankan cannot tell which branch is the card's: delete the ones that are not"
+RECONCILE_REMEDY_STALE_BLOCKED = ("it may hold unsaved work: remove it with Git once its work is saved or no longer "
+                                  "needed")
+RECONCILE_REMEDY_OLD_LABEL = "answer the question or deal with the error on the card, as its comments say"
+RECONCILE_REMEDY_PUSH_FAILED = ("kankan pushes {branch} again with the next card it integrates; to publish it now, "
+                                "push it with Git")
+RECONCILE_REMEDY_CHECKED_OUT = "check out another branch in {path}"
+RECONCILE_REMEDY_FOREIGN_COMMIT = "kankan never rewrites it: check that the commit belongs there"
+RECONCILE_REMEDY_DOCTOR = "run `kankan doctor`, which gives the manual step"
+RECONCILE_REMEDY_MALFORMED = "kankan never changes a record it cannot read: report it with the audit log"
+RECONCILE_REMEDY_UNKNOWN = "no automatic repair: see `kankan reconcile` in the user manual"
+RECONCILE_REASON_TAKEN = "a running instance took the card meanwhile"
+RECONCILE_REASON_MOVED = "the card moved meanwhile"
+RECONCILE_REASON_REFUSED = "Trello refused: {error}"
+RECONCILE_REASON_UNREAD = "kankan could not read the card"
 # kankan doctor (operations T§4)
 DOCTOR_NOT_FOUND = "{tool} not found"
 DOCTOR_TOO_OLD = "{tool} {version} is too old"
@@ -1399,6 +1445,7 @@ DOCTOR_CONTROL_CARD = "control card of {branch}: {what}"
 DOCTOR_CONTROL_CARD_IN_PHASE = "the control card of {branch} is in a phase list (it is never dispatched)"
 DOCTOR_RECONCILE = "{count} issue(s)"
 DOCTOR_RECONCILE_STEP = "kankan reconcile, then kankan reconcile --fix if appropriate"
+DOCTOR_RECONCILE_START_STEP = "start kankan with {start}, then run kankan reconcile to see what remains"
 DOCTOR_CONSISTENT = "consistent"
 DOCTOR_NOT_A_CLONE = "{cwd} is not inside a Git clone: machine checks only"
 DOCTOR_NOT_BOUND = "{repo} is not bound to a board"

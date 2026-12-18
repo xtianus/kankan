@@ -9,7 +9,7 @@ import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
 
 from kankan import gitutil
 from kankan.boardreader import LIVE, max_age
@@ -181,7 +181,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
         adapter_error = None
     except KankanError as err:
         loaded, adapter_error = {}, err.message
-    from kankan import dispatcher
+    from kankan import agents_up, dispatcher
     maxima = dispatcher.maxima(cfg.agents)
     reasons = dispatcherstate.load(project.paths).reasons
     names = sorted(ref[len(INSTANCE_PREFIX):] for ref in project.refs.list_raw(INSTANCE_PREFIX))
@@ -193,7 +193,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
         except KankanError:
             phase_types = []
         for agent_type in phase_types:
-            types.append({"type": agent_type.name, "display": agent_type.display,
+            types.append({"type": agent_type.name, "display": agent_type.display, "effort": agent_type.effort,
                           "max": maxima.get((phase, agent_type.harness), 1)})
         rows = []
         for name in names:
@@ -230,6 +230,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
     return {
         "board": board,
         "dispatcher": _dispatcher(project),
+        "max_default": agents_up.DEFAULT_MAX,
         "phases": phases,
         "settings": {
             "effective": boardsettings.effective_lines(project) if not adapter_error else [],
@@ -328,6 +329,16 @@ def _instance_text(row: Dict[str, Any]) -> List[str]:
     return lines
 
 
+def _phase_line(phase: str, types: List[Dict[str, Any]], default: int) -> str:
+    """Status-format technical §2: the phase's assignment as `kankan up` accepts it (``:<max>`` unless the maximum is
+    the default), then the spelled-out description of each type."""
+    if not types:
+        return messages.STATUS_PHASE_EMPTY.format(phase=phase)
+    entries = ",".join(item["type"] if item["max"] == default else f"{item['type']}:{item['max']}" for item in types)
+    descriptions = ",".join(messages.STATUS_TYPE.format(**item) for item in types)
+    return messages.STATUS_PHASE.format(phase=phase, entries=entries, descriptions=descriptions)
+
+
 def status_text(data: Dict[str, Any]) -> str:
     lines: List[str] = []
     board = data["board"]
@@ -340,9 +351,9 @@ def status_text(data: Dict[str, Any]) -> str:
                                                                age="-" if age is None else f"{age}s"))
     else:
         lines.append(messages.STATUS_DISPATCHER_GAVE_UP if dispatcher["gave_up"] else messages.STATUS_DISPATCHER_STOPPED)
+    lines.append(messages.STATUS_MAX_DEFAULT.format(max=data["max_default"]))
     for phase in data["phases"]:
-        types = ", ".join(messages.STATUS_TYPE.format(**item) for item in phase["types"]) or "-"
-        lines.append(messages.STATUS_PHASE.format(phase=phase["phase"], types=types))
+        lines.append(_phase_line(phase["phase"], phase["types"], data["max_default"]))
         for row in phase["instances"]:
             lines += _instance_text(row)
         for row in phase["waiting"]:
@@ -458,6 +469,8 @@ class Issue:
     subject: str
     detail: str
     fixed: bool = False
+    remedy: Optional[str] = None
+    instance: Optional[str] = None
 
 
 def _age_seconds(value: Any) -> Optional[float]:
@@ -650,25 +663,36 @@ def _stranded(project: Project, snap: Snapshot, records: Dict[str, Any], livenes
     return result
 
 
-def reconcile(project: Project, fix: bool = False) -> List[Issue]:
-    """Operations T§5.1: report the inconsistencies from every record, instance, worktree and a live board read; with
-    ``fix``, repair the certain cases, skipping cards a live instance holds."""
+@dataclass
+class _Detected:
+    """What ``_detect`` found, with what ``_remedies`` needs: the card short links by card ID and the liveness of the
+    instances that have a ref (an instance named by an issue and absent here does not exist)."""
+    issues: List[Issue]
+    shorts: Dict[str, str]
+    liveness: Dict[str, str]
+
+
+def _instance_liveness(project: Project) -> Dict[str, str]:
+    """Instance name -> liveness, for the instance names that have a ref."""
+    names = sorted(ref[len(INSTANCE_PREFIX):] for ref in project.refs.list_raw(INSTANCE_PREFIX))
+    return {name: instances.liveness(project, name) for name in names if instances.NAME_RE.match(name)}
+
+
+def _detect(project: Project, snap: Snapshot, raw: Dict[str, Any], liveness: Dict[str, str]) -> _Detected:
+    """The detection of operations T§5.1 (reconcile-fix T§2): every inconsistency, read from the records, the
+    instances, the worktrees and the live board snapshot."""
     from kankan import cards, deps as deps_module
-    cfg = project.reload_config()
-    snap = project.board.snapshot(LIVE)
+    cfg = project.cfg
     issues: List[Issue] = []
     try:
         config.check_registry(cfg, snap.desc)
     except KankanError as err:
         issues.append(Issue("binding_invalid", cfg.board_short, err.message))
-    raw = cards.parse_records(project)
     records = workflow.parse_records(raw)[0]
     for card_id, value in raw.items():
         if isinstance(value, KankanError) or card_id not in records:
             issues.append(Issue("malformed_record", card_id, value.message if isinstance(value, KankanError)
                                 else messages.RECONCILE_MALFORMED))
-    names = sorted(ref[len(INSTANCE_PREFIX):] for ref in project.refs.list_raw(INSTANCE_PREFIX))
-    liveness = {name: instances.liveness(project, name) for name in names if instances.NAME_RE.match(name)}
     poll = project.settings.get("poll_seconds")
     for card_id, record in sorted(records.items()):
         card = snap.cards.get(card_id)
@@ -681,20 +705,23 @@ def reconcile(project: Project, fix: bool = False) -> List[Issue]:
         if card is None or card.closed or card.board_id != cfg.board_id:
             why = "deleted" if card is None else "archived" if card.closed else "on another board"
             issues.append(Issue("record_of_gone_card", card_id, messages.RECONCILE_GONE.format(
-                short=record.short, why=why)))
+                short=record.short, why=why), instance=record.holder))
             continue
         expected = cfg.lists.get(record.stage)
         age = _age_seconds(record.updated)
         if expected and card.list_id != expected and (age is None or age > 2 * poll):
             issues.append(Issue("record_list_mismatch", card_id, messages.RECONCILE_LIST_MISMATCH.format(
-                short=record.short, stage=record.stage, list=_list_name(snap, card.list_id))))
+                short=record.short, stage=record.stage, list=_list_name(snap, card.list_id)),
+                                instance=record.holder))
         if record.holder and liveness.get(record.holder, "dead") != "alive":
             issues.append(Issue("holder_not_alive", card_id, messages.RECONCILE_HOLDER_NOT_ALIVE.format(
-                short=record.short, holder=record.holder, state=liveness.get(record.holder, "unknown"))))
+                short=record.short, holder=record.holder, state=liveness.get(record.holder, "unknown")),
+                                instance=record.holder))
         if cards.reassigning(record) and (age is None or age > 2 * poll):
             data = record.limit_reassign or {}
             issues.append(Issue("reassignment_pending", card_id, messages.RECONCILE_REASSIGN_PENDING.format(
-                short=record.short, state=data.get("state"), instance=data.get("instance"))))
+                short=record.short, state=data.get("state"), instance=data.get("instance")),
+                                instance=data.get("instance")))
     phase_lists = {cfg.lists[phase] for phase in instances.PHASES}
     for card in sorted(snap.cards.values(), key=lambda c: c.pos):
         held = records.get(card.id)
@@ -708,7 +735,8 @@ def reconcile(project: Project, fix: bool = False) -> List[Issue]:
     for name, state in sorted(liveness.items()):
         if state in ("dead", "unavailable"):
             issues.append(Issue(f"instance_{state}", name, messages.RECONCILE_INSTANCE.format(instance=name,
-                                                                                            state=state)))
+                                                                                            state=state),
+                                instance=name))
     for card in sorted(snap.cards.values(), key=lambda c: c.pos):
         if card.list_id not in phase_lists or card.closed or not deps_module.dependencies(card):
             continue
@@ -741,9 +769,31 @@ def reconcile(project: Project, fix: bool = False) -> List[Issue]:
     for name in attachments.directories(project.paths):
         if name not in record_shorts:
             issues.append(Issue("attachment_dir_without_record", name, messages.RECONCILE_ATTACHMENTS))
+    by_card = {card.id: card.short for card in snap.cards.values()}
+    by_card.update({card_id: record.short for card_id, record in records.items()})
+    return _Detected(issues, by_card, liveness)
+
+
+def reconcile(project: Project, fix: bool = False) -> List[Issue]:
+    """Operations T§5.1, reconcile-fix T§2: report the inconsistencies from every record, instance, worktree and a
+    live board read, each with its remedy; with ``fix``, repair the certain cases (skipping cards a live instance
+    holds), then report again what remains, so that the result is the ``fixed`` issues followed by the remaining ones."""
+    from kankan import cards
+    cfg = project.reload_config()
+    snap = project.board.snapshot(LIVE)
+    raw = cards.parse_records(project)
+    liveness = _instance_liveness(project)
+    fixed: List[Issue] = []
+    failures: Dict[str, Tuple[str, str]] = {}
     if fix:
-        issues += _fix(project, snap, raw, liveness)
-    return issues
+        fixed, failures = _fix(project, snap, raw, liveness)
+        cfg = project.reload_config()
+        snap = project.board.snapshot(LIVE)
+        raw = cards.parse_records(project)
+        liveness = _instance_liveness(project)
+    detected = _detect(project, snap, raw, liveness)
+    _remedies(project, detected, fix, failures)
+    return fixed + detected.issues
 
 
 def _list_name(snap: Snapshot, list_id: Optional[str]) -> str:
@@ -751,24 +801,32 @@ def _list_name(snap: Snapshot, list_id: Optional[str]) -> str:
     return found.name if found is not None else str(list_id)
 
 
-def _fix(project: Project, snap: Snapshot, raw: Dict[str, Any], liveness: Mapping[str, str]) -> List[Issue]:
+def _fix(project: Project, snap: Snapshot, raw: Dict[str, Any], liveness: Mapping[str, str]
+         ) -> Tuple[List[Issue], Dict[str, Tuple[str, str]]]:
     """``reconcile --fix``: convergence of the records no live instance holds (records of integrated cards in `Done`
     and of cards archived, deleted or on another board deleted), the stranded cards moved to the top of `Analysis`, the
     `Resume` labels collected, kankan's labels removed from `Done` cards, stale prefixes removed, orphan attachment
     directories, leftover `teamreview-*` worktrees and the partner attempts of instances that no longer exist (ended
     first, strong-weak T§6.4) deleted. Each step takes the project lock for its own short
-    critical sections (workflow T§3.4)."""
+    critical sections (workflow T§3.4). Also returns the reasons a repair of a card was skipped or failed (reconcile-fix
+    T§2): card ID -> (``RECONCILE_REMEDY_SKIPPED`` or ``RECONCILE_REMEDY_FAILED``, reason)."""
     from kankan import cards, dispatcher, labels
     fixed: List[Issue] = []
+    failures: Dict[str, Tuple[str, str]] = {}
     actor = cards.AdminActor()
     store = dispatcherstate.Store(project.paths)
     alive = instances.liveness_of(project)
     for event in cards.converge(project, actor, raw, snap, liveness=alive, state=store):
         if event.kind in ("out", "closed", "followed", "moved", "done"):
             fixed.append(Issue(f"record_{event.kind}", event.card, messages.RECONCILE_CONVERGED, True))
+        elif event.kind == "read_failed":
+            failures[event.card] = (messages.RECONCILE_REMEDY_FAILED, messages.RECONCILE_REASON_UNREAD)
     snap = project.board.snapshot(LIVE)
     records = workflow.parse_records(cards.parse_records(project))[0]
-    fixed += _fix_stranded(project, snap, records, {name: instances.liveness(project, name) for name in liveness})
+    stranded, stranded_failures = _fix_stranded(
+        project, snap, records, {name: instances.liveness(project, name) for name in liveness})
+    fixed += stranded
+    failures.update(stranded_failures)
     snap = project.board.snapshot(LIVE)
     records = workflow.parse_records(cards.parse_records(project))[0]
     for label_id in labels.gc_resume_labels(project):
@@ -790,25 +848,30 @@ def _fix(project: Project, snap: Snapshot, raw: Dict[str, Any], liveness: Mappin
     for name in partners.remove_orphans(project.paths, existing):
         fixed.append(Issue("partner_attempts_removed", name, messages.RECONCILE_PARTNERS, True))
     project.log("reconcile_fix", fixed=len(fixed))
-    return fixed
+    return fixed, failures
 
 
-def _fix_stranded(project: Project, snap: Snapshot, records: Dict[str, Any], liveness: Mapping[str, str]) -> List[Issue]:
+def _fix_stranded(project: Project, snap: Snapshot, records: Dict[str, Any], liveness: Mapping[str, str]
+                  ) -> Tuple[List[Issue], Dict[str, Tuple[str, str]]]:
     """The stranded cards moved to the top of `Analysis` with a comment saying their work was in another clone or
     lost, each checked again live under the project lock; the move releases a local record's holder (convergence then
-    follows the move, workflow T§19.2) and the instance prefix is removed."""
+    follows the move, workflow T§19.2) and the instance prefix is removed. Also returns why a card was skipped or
+    refused (reconcile-fix T§2): card ID -> (how, reason)."""
     from kankan import cards
     cfg = project.cfg
     fixed: List[Issue] = []
+    failures: Dict[str, Tuple[str, str]] = {}
     analysis = cfg.lists["analysis"]
     for card, why in _stranded(project, snap, records, liveness):
         with project_lock(project.paths):
             fresh = project.board.card(card.id, LIVE)
             value = project.refs.read(card_ref(card.id))
             if fresh is None or fresh.closed or fresh.list_id != card.list_id:
+                failures[card.id] = (messages.RECONCILE_REMEDY_SKIPPED, messages.RECONCILE_REASON_MOVED)
                 continue
             holder = value.meta.get("holder") if value is not None else None
             if isinstance(holder, str) and instances.liveness(project, holder) == "alive":
+                failures[card.id] = (messages.RECONCILE_REMEDY_SKIPPED, messages.RECONCILE_REASON_TAKEN)
                 continue
             text = messages.RECONCILE_STRANDED_LOST if why == "worktree_lost" else messages.RECONCILE_STRANDED_MOVED
             try:
@@ -820,6 +883,8 @@ def _fix_stranded(project: Project, snap: Snapshot, records: Dict[str, Any], liv
                     project.trello.set_card_name(card.id, plain)
             except KankanError as err:
                 project.log("stranded_move_failed", card=card.id, error=err.message)
+                failures[card.id] = (messages.RECONCILE_REMEDY_FAILED,
+                                     messages.RECONCILE_REASON_REFUSED.format(error=err.message))
                 continue
             project.log("stranded_card_moved", card=card.id, list=card.list_id, why=why)
         fixed.append(Issue("stranded_card_moved", card.id, messages.RECONCILE_STRANDED_FIXED.format(
@@ -828,14 +893,117 @@ def _fix_stranded(project: Project, snap: Snapshot, records: Dict[str, Any], liv
         raw = cards.parse_records(project)
         cards.converge(project, cards.AdminActor(), raw, project.board.snapshot(LIVE),
                        liveness=instances.liveness_of(project), state=dispatcherstate.Store(project.paths))
-    return fixed
+    return fixed, failures
 
 
-def issues_text(issues: List[Issue]) -> str:
+# The kinds `_detect` can emit that `_remedies` words explicitly (reconcile-fix T§3): a test checks the kinds of
+# `Issue(...)` in this module against them.
+REMEDY_KINDS = frozenset({
+    "holder_not_alive", "instance_dead", "instance_unavailable", "reassignment_pending", "record_list_mismatch",
+    "record_of_gone_card", "stale_prefix", "stranded_card", "attachment_dir_without_record", "done_without_merge",
+    "unsatisfiable_dependency", "several_branches", "stale_blocked_worktree", "old_label", "push_failed",
+    "integration_branch_checked_out", "foreign_commit", "binding_invalid", "malformed_record"})
+_HOLDER_KINDS = frozenset({"holder_not_alive", "record_list_mismatch", "record_of_gone_card"})
+_FIXABLE_KINDS = frozenset({"stale_prefix", "stranded_card", "attachment_dir_without_record"})
+_UNREASONED_KINDS = frozenset({"stale_prefix", "attachment_dir_without_record"})
+
+
+def _remedies(project: Project, detected: _Detected, fix: bool, failures: Mapping[str, Tuple[str, str]]) -> None:
+    """Reconcile-fix T§3: set the ``remedy`` of every issue of ``detected`` (the repaired ones have none). The
+    dispatcher, the stop record and the process record of each instance are read once."""
+    from kankan import stopall
+    running = login.dispatcher_alive(project.paths)
+    start = "kankan start" if stopall.load_record(project.paths) is not None else "kankan up"
+    gave_up: Dict[str, bool] = {}
+    stranded = {issue.subject for issue in detected.issues if issue.kind == "stranded_card"}
+
+    def given_up(name: str) -> bool:
+        if name not in gave_up:
+            gave_up[name] = bool((instances.read_proc(project, name) or {}).get("gave_up"))
+        return gave_up[name]
+
+    def repair(issue: Issue) -> str:
+        if not fix:
+            return messages.RECONCILE_REMEDY_FIX
+        unknown = (messages.RECONCILE_REMEDY_FAILED, messages.RECONCILE_REMEDY_SEE_AUDIT)
+        # prefix removal and attachment directories record no reason (reconcile-fix T§2)
+        how, reason = unknown if issue.kind in _UNREASONED_KINDS else failures.get(issue.subject, unknown)
+        return messages.RECONCILE_REMEDY_FIX_FAILED.format(how=how, reason=reason)
+
+    def of_instance(name: str, card: Optional[str]) -> str:
+        state = detected.liveness.get(name)
+        if state is None:
+            return messages.RECONCILE_REMEDY_RELEASE.format(instance=name, short=detected.shorts.get(card or "", card))
+        if state == "unavailable":
+            text = messages.RECONCILE_REMEDY_RECOVER.format(instance=name)
+            return text if running else text + messages.RECONCILE_REMEDY_AND_START.format(start=start)
+        if not running:
+            return messages.RECONCILE_REMEDY_START.format(start=start)
+        if given_up(name):
+            return messages.RECONCILE_REMEDY_GAVE_UP.format(instance=name)
+        return messages.RECONCILE_REMEDY_DISPATCHER_RESTARTS.format(instance=name)
+
+    for issue in detected.issues:
+        kind, name = issue.kind, issue.instance
+        if issue.fixed:
+            continue
+        if kind in _FIXABLE_KINDS or (kind in _HOLDER_KINDS and name is None):
+            text = repair(issue)
+        elif kind == "holder_not_alive" and issue.subject in stranded:
+            text = repair(issue)
+        elif kind in _HOLDER_KINDS and name is not None and detected.liveness.get(name) == "alive":
+            text = messages.RECONCILE_REMEDY_HELD_RUNNING
+        elif kind in _HOLDER_KINDS and name is not None:
+            text = of_instance(name, issue.subject)
+        elif kind in ("instance_dead", "instance_unavailable") and name is not None:
+            text = of_instance(name, None)
+        elif kind == "reassignment_pending":
+            text = messages.RECONCILE_REMEDY_REASSIGN_RUNNING if running \
+                else messages.RECONCILE_REMEDY_START.format(start=start)
+        elif kind == "done_without_merge":
+            text = messages.RECONCILE_REMEDY_DONE_WITHOUT_MERGE
+        elif kind == "unsatisfiable_dependency":
+            text = messages.RECONCILE_REMEDY_DEPENDENCY
+        elif kind == "several_branches":
+            text = messages.RECONCILE_REMEDY_SEVERAL_BRANCHES
+        elif kind == "stale_blocked_worktree":
+            text = messages.RECONCILE_REMEDY_STALE_BLOCKED
+        elif kind == "old_label":
+            text = messages.RECONCILE_REMEDY_OLD_LABEL
+        elif kind == "push_failed":
+            text = messages.RECONCILE_REMEDY_PUSH_FAILED.format(branch=issue.subject)
+        elif kind == "integration_branch_checked_out":
+            text = messages.RECONCILE_REMEDY_CHECKED_OUT.format(path=issue.detail)
+        elif kind == "foreign_commit":
+            text = messages.RECONCILE_REMEDY_FOREIGN_COMMIT
+        elif kind == "binding_invalid":
+            text = messages.RECONCILE_REMEDY_DOCTOR
+        elif kind == "malformed_record":
+            text = messages.RECONCILE_REMEDY_MALFORMED
+        else:
+            text = messages.RECONCILE_REMEDY_UNKNOWN
+        issue.remedy = text
+
+
+def issues_text(issues: List[Issue], fix: bool = False) -> str:
+    """Reconcile-fix T§4: the repairs first, then the remaining issues grouped by remedy, each group followed by its
+    remedy once."""
     if not issues:
         return messages.RECONCILE_NONE
-    return "\n".join(f"{'fixed ' if issue.fixed else ''}{issue.kind}: {issue.subject} — {issue.detail}"
-                     for issue in issues)
+    lines = [f"fixed {issue.kind}: {issue.subject} — {issue.detail}" for issue in issues if issue.fixed]
+    remaining = [issue for issue in issues if not issue.fixed]
+    if fix and not lines:
+        lines.append(messages.RECONCILE_NOTHING_REPAIRED)
+    groups: Dict[str, List[Issue]] = {}
+    for issue in remaining:
+        groups.setdefault(issue.remedy or "", []).append(issue)
+    for remedy, members in groups.items():
+        lines += [f"{issue.kind}: {issue.subject} — {issue.detail}" for issue in members]
+        if remedy:
+            lines.append(messages.RECONCILE_REMEDY_PREFIX + remedy)
+    if fix and not remaining:
+        lines.append(messages.RECONCILE_NONE_REMAIN)
+    return "\n".join(lines)
 
 
 def issues_data(issues: List[Issue]) -> List[Dict[str, Any]]:

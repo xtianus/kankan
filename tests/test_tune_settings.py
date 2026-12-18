@@ -123,6 +123,30 @@ def test_test_command_preserves_backslashes_and_colons(main):
     assert f"test_command={command}" in read(main, COMMITTED).splitlines()
 
 
+def test_the_former_workflow_key_is_an_alias_of_the_new_one_and_reported(main):
+    """strong-weak F§3: the former key applies when its file does not set the new one, and `problems()` asks to
+    rename it; the new key wins when both are set in a file."""
+    former, new = "workflow.skip-strong-weak-collaboration-in-implementation", "workflow.skip-partner-in-implementation"
+    put(main, COMMITTED, f"{former}=yes\n")
+    settings = tune.Settings.load(main)
+    assert settings.workflow_default("skip partner in implementation") is True
+    assert len(settings.problems()) == 1 and "unknown" not in settings.problems()[0]
+    assert former in settings.problems()[0] and new in settings.problems()[0]
+    put(main, COMMITTED, f"{former}=yes\n{new}=no\n")
+    assert tune.Settings.load(main).workflow_default("skip partner in implementation") is False
+    put(main, COMMITTED, f"{new}=no\n")
+    put(main, LOCAL, f"{former}=yes\n")  # a file's alias overrides the other file's value, like its new key would
+    assert tune.Settings.load(main).workflow_default("skip partner in implementation") is True
+
+
+def test_maintain_keeps_a_former_key_line_and_documents_the_new_key(main):
+    former = "workflow.skip-strong-weak-collaboration-in-implementation=yes"
+    put(main, COMMITTED, former + "\n")
+    tune.maintain_file(main / "kankan.tune" / COMMITTED, False)
+    text = read(main, COMMITTED)
+    assert text.splitlines().count(former) == 1 and "#workflow.skip-partner-in-implementation=no" in text
+
+
 def test_local_overrides_committed_and_duplicate_key_reported(main):
     put(main, COMMITTED, "test_timeout=10\npoll_seconds=30\npoll_seconds=45\nspec_dir=a\n")
     put(main, LOCAL, "test_timeout=20\ntest_timeout=25\n")

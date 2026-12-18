@@ -15,12 +15,14 @@ from kankan import clock
 from kankan.boardreader import LIVE
 from kankan.config import project_lock
 from kankan.errors import KankanError
-from kankan.trello import Card, Label
+from kankan.trello import Card, Label, Snapshot
 
 if TYPE_CHECKING:
     from kankan.project import Project
 
 RESUME_PREFIX = "Resume "
+IMPL_LABEL_PREFIX = "impl: "
+REVIEW_OVERFLOW = "Review overflow"
 
 # ``label_causes`` of a state: card ID -> label ID -> {"cause": ..., "at": ...}
 Causes = MutableMapping[str, Any]
@@ -74,9 +76,43 @@ def clear_label(project: Project, card_id: str, label_id: str, cause: str | None
     return True
 
 
+def implementer_label_name(agent_type: str) -> str:
+    """The name of the implementer label of an agent type (workflow T§8.1): ``impl: <type>``."""
+    return f"{IMPL_LABEL_PREFIX}{agent_type}"
+
+
+def implementer_label_type(name: str) -> str | None:
+    """The agent type a label name may stand for (workflow T§8.1): the text after ``impl: `` (stripped), or the whole
+    name for a bare type label set by an earlier version; None for an empty text. The caller still validates the
+    result as an agent type."""
+    text = name[len(IMPL_LABEL_PREFIX):].strip() if name.startswith(IMPL_LABEL_PREFIX) else name
+    return text or None
+
+
+def find_or_create_label(project: Project, name: str, color: str | None, snapshot: Snapshot | None = None) -> str:
+    """The ID of the board label named exactly ``name`` (whatever its colour), created with ``color`` when absent."""
+    snap = snapshot if snapshot is not None else project.board.snapshot(LIVE)
+    for label in snap.labels.values():
+        if label.name == name:
+            return label.id
+    return project.trello.create_label(project.cfg.board_id, name, color).id
+
+
+def add_review_overflow(project: Project, card_id: str) -> None:
+    """Add the red ``Review overflow`` label (workflow T§4.2) to a card whose review cycle reached its maximum, found
+    or created by exact name, once: a card that has it keeps it. kankan never removes it."""
+    label_id = find_or_create_label(project, REVIEW_OVERFLOW, "red")
+    card = project.board.card(card_id, LIVE)
+    if card is not None and label_id in card.label_ids:
+        return
+    project.trello.add_label(card_id, label_id)
+    project.log("label_set", card=card_id, label=label_id, cause="review_overflow")
+
+
 def kankan_label_ids(project: Project, card: Card, board_labels: Mapping[str, Label] | None = None) -> list[str]:
     """The labels of ``card`` that kankan removes when it reaches ``Done`` (workflow T§4.2): ``Answer needed``,
-    ``Error`` and ``Resume`` labels; never ``HOLD``, ``question``, ``integration:`` or agent type labels."""
+    ``Error`` and ``Resume`` labels; never ``HOLD``, ``question``, ``integration:``, ``Review overflow`` or implementer
+    labels."""
     if board_labels is None:
         board_labels = project.board.snapshot(LIVE).labels
     own = {project.cfg.labels["answer_needed"], project.cfg.labels["error"]}

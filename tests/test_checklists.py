@@ -25,7 +25,7 @@ def test_workflow_items_are_the_fourteen_of_the_specification_in_order():
         "skip functional specification", "skip technical specification", "skip implementation plan",
         "skip analysis phase", "skip review phase", "skip all tests", "skip full test suite and kankan verify",
         "skip teamreview in analysis", "skip teamreview in implementation",
-        "skip strong-weak collaboration in implementation",  # strong-weak F§3
+        "skip partner in implementation",  # strong-weak F§3
         "automatically approve functional specifications", "automatically approve technical specification",
         "automatically approve implementation plan in analysis",
         "automatically approve implementation plan in implementation")
@@ -75,6 +75,21 @@ def test_option_falls_back_to_workflow_default_with_dashes(tmp_path):
     assert checklists.option(card_with(), "only use claude for analysis", settings) is False  # no default
     ticked_off = card_with(("Workflow", 1, [("skip review phase", "incomplete", 1)]))
     assert checklists.option(ticked_off, "skip review phase", settings) is False  # the card's own item wins
+
+
+def test_option_reads_the_former_name_of_a_renamed_item(tmp_path):
+    """strong-weak F§3: a card normalized before the rename keeps working; the new name wins when both are there."""
+    folder = tmp_path / "kankan.tune"
+    folder.mkdir()
+    (folder / "config.properties").write_text("workflow.skip-partner-in-implementation=yes\n")
+    settings = tune.Settings.load(tmp_path)
+    new, former = "skip partner in implementation", "skip strong-weak collaboration in implementation"
+    assert checklists.FORMER_NAMES[new] == former
+    assert checklists.option(card_with(("Workflow", 1, [(former, "incomplete", 1)])), new, settings) is False
+    assert checklists.option(card_with(("Workflow", 1, [(former, "complete", 1)])), new, settings) is True
+    both = card_with(("Workflow", 1, [(former, "complete", 1), (new, "incomplete", 2)]))
+    assert checklists.option(both, new, settings) is False  # the new name wins
+    assert checklists.option(card_with(("Workflow", 1, [])), new, settings) is True  # neither: the default
 
 
 def test_only_use_items_order_and_implementation_phase_name():

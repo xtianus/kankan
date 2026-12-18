@@ -50,8 +50,8 @@ def _harness_of(name: str) -> str:
 
 
 def label_types(card: Card, ctx: Context) -> list[AgentType]:
-    """The agent types of the card's agent type labels (workflow T§8.1): every label whose name parses as a type of a
-    known harness, each once."""
+    """The agent types of the card's implementer labels (workflow T§8.1): every label named ``impl: <type>`` or, set by
+    an earlier version, ``<type>``, whose type is one of a known harness, each type once."""
     found: dict[str, AgentType] = {}
     for name in ctx.label_names(card):
         agent_type = ctx.label_type(name)
@@ -287,10 +287,11 @@ def context(project: Project, snapshot: Snapshot, raw: Optional[Mapping[str, Uni
     cfg = project.cfg
 
     def label_type(name: str) -> Optional[AgentType]:
-        if _harness_of(name) not in adapters:
+        text = labels.implementer_label_type(name)
+        if text is None or _harness_of(text) not in adapters:
             return None
         try:
-            return parse_type(name, adapters)
+            return parse_type(text, adapters)
         except KankanError:
             return None
 
@@ -1031,7 +1032,7 @@ def _implementer_labels(cycle: Cycle) -> None:
                     project.log("implementer_label_kept", card=card.id, reason="record_changed")
                     continue
             ids = [label for label in fresh.label_ids if label in ctx.snapshot.labels
-                   and ctx.snapshot.labels[label].name == labelled[0].name]
+                   and labels.implementer_label_type(ctx.snapshot.labels[label].name) == labelled[0].name]
             for label in ids:
                 project.trello.remove_label(card.id, label)
         project.log("implementer_label_removed", card=card.id, type=labelled[0].name)

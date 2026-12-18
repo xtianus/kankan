@@ -292,6 +292,35 @@ def test_label_type_no_longer_serving_removed_when_unheld(project, fake):
     assert record.implementer_type is None and record.holder_type == CLAUDE
 
 
+def test_removal_of_a_type_no_longer_serving_takes_both_label_forms(project, fake):
+    """Workflow T§8.1: `impl: <type>` and a bare `<type>` label of an earlier version bind the same type; when it no
+    longer serves the phase both are removed, other labels stay."""
+    raw = fake.add_card(project.cfg.lists["impl"], "Back")
+    other = fake.add_label(project.cfg.board_id, "Unrelated", "green")
+    forms = [fake.add_label(project.cfg.board_id, name, "orange") for name in
+             ("impl: claude-opus48-medium", "claude-opus48-medium")]
+    for label in forms + [other]:
+        fake.user_label(raw["id"], label["id"])
+    store(project, Record(card=raw["id"], short=raw["shortLink"], stage="impl",
+                          implementer_type="claude-opus48-medium"))
+    report = run(project)
+    assert (raw["id"], "implementer_label_removed") in report.unheld
+    assert fake.state["cards"][raw["id"]]["idLabels"] == [other["id"]]
+    assert record_of(project, raw["id"]).implementer_type is None
+
+
+def test_legacy_bare_label_still_binds_the_implementer_type(project, fake):
+    """Workflow T§8.1: a card labelled with the bare type by an earlier version stays bound to it: a type that still
+    serves the phase keeps its label."""
+    raw = fake.add_card(project.cfg.lists["impl"], "Legacy")
+    label = fake.add_label(project.cfg.board_id, CLAUDE, "orange")
+    fake.user_label(raw["id"], label["id"])
+    store(project, Record(card=raw["id"], short=raw["shortLink"], stage="impl", implementer_type=CLAUDE))
+    report = run(project)
+    assert (raw["id"], "implementer_label_removed") not in report.unheld
+    assert label["id"] in fake.state["cards"][raw["id"]]["idLabels"]
+
+
 def test_cycle_runs_the_steps_in_order(project):
     report = run(project)
     assert report.steps == ["read", "recovery", "limit_reassign", "convergence", "stale_prefixes", "normalization", "unheld",

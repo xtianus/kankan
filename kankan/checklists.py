@@ -28,12 +28,16 @@ WORKFLOW_ITEMS: tuple[str, ...] = (
     "skip full test suite and kankan verify",
     "skip teamreview in analysis",
     "skip teamreview in implementation",
-    "skip strong-weak collaboration in implementation",  # strong-weak F§3
+    "skip partner in implementation",  # strong-weak F§3
     "automatically approve functional specifications",
     "automatically approve technical specification",
     "automatically approve implementation plan in analysis",
     "automatically approve implementation plan in implementation",
 )
+
+# The former name of an item that was renamed: a card normalized before the rename keeps working (``option``), and the
+# workflow default's former key stays an alias (settings).
+FORMER_NAMES: dict[str, str] = {"skip partner in implementation": "skip strong-weak collaboration in implementation"}
 
 _PHASES = ("analysis", "impl", "review")  # the phases that have ``only use`` items, in the order they are offered
 _PHASE_NAMES = {"analysis": "analysis", "impl": "implementation", "review": "review"}
@@ -71,8 +75,11 @@ def find(card: Card, checklist_name: str, item_name: str) -> CheckItem | None:
 
 def option(card: Card, item: str, settings: Settings) -> bool:
     """Whether a ``Workflow`` option is on: the tick of the card's item when the card has it, otherwise the workflow
-    default of the settings read now (workflow technical §4.3)."""
+    default of the settings read now (workflow technical §4.3). An item renamed since the card was normalized is read
+    under its former name when the card lacks the new one."""
     found = find(card, WORKFLOW, item)
+    if found is None and item in FORMER_NAMES:
+        found = find(card, WORKFLOW, FORMER_NAMES[item])
     if found is not None:
         return found.state == "complete"
     return settings.workflow_default(item)

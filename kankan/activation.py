@@ -28,8 +28,8 @@ from kankan.config import check_registry, project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import Update, card_ref, instance_ref
 from kankan.trello import Card, Snapshot
-from kankan import (boardsettings, cards, deps, dirtyworktree, dispatcher, ibranches, instancestate, messages, notify, qa,
-                       tune, workflow, worktrees)
+from kankan import (boardsettings, cards, deps, dirtyworktree, dispatcher, ibranches, instancestate, labels, messages,
+                    notify, qa, tune, workflow, worktrees)
 from kankan.cards import Record
 from kankan.instances import Lease, parse_name
 from kankan.model_catalog import parse_type
@@ -450,17 +450,17 @@ def claim_text(project: Project, instance: str, record: Record) -> str:
 
 
 def implementer_label(project: Project, card_id: str, holder_type: str, *, snapshot: Snapshot | None = None) -> None:
-    """The implementer label (workflow T§8.1): the board label named after the type, created on demand with the
-    harness's colour, added to the card. Migration supplies the live snapshot whose binding it checked."""
+    """The implementer label (workflow T§8.1): the board label ``impl: <type>``, created on demand with the harness's
+    colour, added to the card. Migration supplies the live snapshot whose binding it checked."""
     snap = snapshot if snapshot is not None else project.board.snapshot(LIVE)
-    label_id = next((label.id for label in snap.labels.values() if label.name == holder_type), None)
-    if label_id is None:
-        color: Optional[str] = None
+    name = labels.implementer_label_name(holder_type)
+    color: Optional[str] = None
+    if not any(label.name == name for label in snap.labels.values()):
         try:
             color = boardsettings.adapters_for(project)[holder_type.split("-", 1)[0]].label_color or None
         except KeyError:
             pass
-        label_id = project.trello.create_label(project.cfg.board_id, holder_type, color).id
+    label_id = labels.find_or_create_label(project, name, color, snap)
     card = project.board.card(card_id, LIVE)
     if card is not None and label_id not in card.label_ids:
         project.trello.add_label(card_id, label_id)

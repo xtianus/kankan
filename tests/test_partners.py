@@ -182,7 +182,7 @@ def test_a_skipped_item_refuses_start_and_list_reports_it(project, fake_trello, 
     assert lead.ok("task")["workflow"]["partners"] is False
     assert lead.ok("partner", "list")["skipped"] == messages.PARTNER_SKIPPED_REASON
     code, envelope = lead.run("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say x"))
-    assert envelope["status"] == "needs_action" and "skip strong-weak collaboration" in envelope["message"]
+    assert envelope["status"] == "needs_action" and "skip partner in implementation" in envelope["message"]
 
 
 def test_a_first_list_freezes_the_skip_item_for_the_task(project, fake_trello, agents, tmp_path):
@@ -197,7 +197,7 @@ def test_a_first_list_freezes_the_skip_item_for_the_task(project, fake_trello, a
     workflow_item(fake_trello, card, messages.PARTNERS_SKIP_OPTION, ticked=False)
     assert lead.ok("partner", "list")["skipped"] == messages.PARTNER_SKIPPED_REASON
     code, envelope = lead.run("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say x"))
-    assert envelope["status"] == "needs_action" and "skip strong-weak collaboration" in envelope["message"]
+    assert envelope["status"] == "needs_action" and "skip partner in implementation" in envelope["message"]
 
 
 def test_a_choice_frozen_by_an_overlapping_command_wins(project, fake_trello, agents):

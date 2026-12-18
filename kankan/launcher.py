@@ -185,6 +185,8 @@ class Launcher:
         self.recovery_since: Optional[float] = None
         self.next_recovery_check = 0.0
         self.recovered: Optional[Dict[str, Any]] = None
+        # resume-prompt T§3: the wall time of the last entry to ``waiting_human`` (in memory only; the start before any)
+        self.waiting_since_wall = _wall()
         self.reassign_reported: Set[str] = set()  # obstacles to a reassignment already commented
 
     # ------------------------------------------------------------------ helpers
@@ -229,6 +231,8 @@ class Launcher:
         old = self.derived()
         if state != self.state:
             self.log("launcher_state", old=self.state, new=state)
+            if state == "waiting_human":
+                self.waiting_since_wall = _wall()  # resume-prompt T§3
         self.state = state
         derived = self.derived()
 
@@ -255,6 +259,14 @@ class Launcher:
             return True
         activity = self.tmux.client_activity(self.session)
         return activity is None or _wall() - activity >= self.setting("write_quiet_seconds")
+
+    def client_input_since(self, wall: float) -> bool:
+        """An attached tmux client typed after ``wall`` (the activity the quiet check reads); ``tmux send-keys`` and
+        kankan's own writes set none (approval-wait T§2.4, resume-prompt T§3)."""
+        if not self.session:
+            return False
+        activity = self.tmux.client_activity(self.session)
+        return activity is not None and activity > wall
 
     def can_write(self, cls: Classification, queue: bool = False) -> bool:
         """A write is allowed on a ready screen (or a queued one while working, when the adapter allows it), with no

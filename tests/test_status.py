@@ -241,7 +241,7 @@ def test_f9_12_status_lists_an_open_fast_poll_window_until_it_closes(project, fa
     path = project.paths.kankan_dir / "fast-poll.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"cursor": "", "windows": {card["id"]: {
-        "kind": "settings", "name": "Analysis Agents", "activity_at": now - 11.5}}}))
+        "kind": "settings", "name": "Analysis Agents", "noticed_at": now - 11.5}}}))
     window_seconds = project.settings.get("fast_window_seconds")
     data = diag.status(project)
     assert data["fast_poll"] == [{"card": card["id"], "name": "Analysis Agents",
@@ -267,3 +267,113 @@ def test_setting_tree_status_shows_a_choice_in_progress(project, fake_trello, ca
     code, out, err = run(capsys, ["status"])
     assert code == 0, err
     assert "codex: `codex-gpt61sol-high` in force, choice in progress on Team Review Agents" in out
+
+
+# ---------------------------------------------------------------------- phase lines (status-format F§3, F§6)
+CODEX = "codex-gpt61sol-medium"
+DEFAULT_MAX = 5
+PHASE_LINE_IMPL_8 = f"impl={OPUS}:8,{CODEX}:8 (opus 5.5 medium, max 8),(gpt 6.1 sol medium, max 8)"
+PHASE_LINE_DEFAULT = "{phase}=" + f"{OPUS},{CODEX} (opus 5.5 medium, max 5),(gpt 6.1 sol medium, max 5)"
+
+
+@pytest.fixture
+def seeded(git_repo, fake_trello, monkeypatch):
+    """A bound project with the setting cards, as after `kankan up`: ``configure`` saves the phase lists and applies the
+    seeds the way `up` does."""
+    project = bind_project(git_repo, fake_trello, monkeypatch)
+    monkeypatch.chdir(git_repo)
+    return project
+
+
+def configure(project, phases):
+    from kankan import settings_setup
+    from kankan.config import save_config
+    cfg = {"phases": phases}
+    project.cfg.agents = cfg
+    save_config(project.paths, project.cfg)
+    settings_setup.apply_seeds(project, cfg, None)
+
+
+def entries(max_by_phase):
+    return {phase: [{"type": OPUS, "max": maximum}, {"type": CODEX, "max": maximum}]
+            for phase, maximum in max_by_phase.items()}
+
+
+def phase_lines(text):
+    return [line for line in text.splitlines() if line.partition("=")[0] in instances.PHASES and "=" in line.split()[0]]
+
+
+def test_phase_lines_show_up_assignments_and_the_default_maximum(seeded):
+    """Status-format F§6 test 1: `max default: 5` after the dispatcher line, then per phase the `kankan up` assignment
+    and the spelled-out descriptions with the effort; `:<max>` only where the maximum differs from the default."""
+    configure(seeded, entries({"analysis": 5, "impl": 8, "review": 5, "integration": 5}))
+    lines = diag.status_text(diag.status(seeded)).splitlines()
+    assert lines[0] == "Board: version 2"
+    assert lines[1] == "Dispatcher: not running"
+    assert lines[2] == "max default: 5"
+    assert phase_lines("\n".join(lines)) == [
+        PHASE_LINE_DEFAULT.format(phase="analysis"), PHASE_LINE_IMPL_8,
+        PHASE_LINE_DEFAULT.format(phase="review"), PHASE_LINE_DEFAULT.format(phase="integration")]
+
+
+def test_phase_line_first_word_round_trips_through_up(seeded):
+    """Status-format F§6 test 2: the first word of each phase line parses with `kankan up`'s parser into the saved
+    (type, max) lists."""
+    from kankan import agents_up
+    saved = entries({"analysis": 5, "impl": 8, "review": 5, "integration": 5})
+    configure(seeded, saved)
+    words = [line.split()[0] for line in phase_lines(diag.status_text(diag.status(seeded)))]
+    assert len(words) == 4
+    wanted = agents_up.parse_wanted(words)
+    assert wanted.phases == {phase: [(entry["type"], entry["max"]) for entry in saved[phase]] for phase in saved}
+
+
+def test_phase_line_names_the_type_in_force_not_the_saved_one(seeded):
+    """Status-format F§6 test 3: the type ticked and applied on the setting card is shown with its effort, while the
+    saved configuration keeps the type `kankan up` wrote."""
+    configure(seeded, entries({"analysis": 5, "impl": 5, "review": 5, "integration": 5}))
+    path = seeded.paths.kankan_dir / "board-settings.json"
+    state = json.loads(path.read_text())
+    state["settings"]["review"]["value"] = {"claude": "claude-opus55-high", "codex": CODEX}
+    path.write_text(json.dumps(state))
+    text = diag.status_text(diag.status(seeded))
+    assert f"review=claude-opus55-high,{CODEX} (opus 5.5 high, max 5),(gpt 6.1 sol medium, max 5)" in text
+    assert seeded.cfg.agents["phases"]["review"][0]["type"] == OPUS
+
+
+def test_phase_line_shows_a_legacy_entry_without_maximum_as_one(seeded):
+    """Status-format F§6 test 4: a saved entry without `max` is read as 1: `:1` and `max 1`."""
+    configure(seeded, {phase: [{"type": OPUS, "max": 5}] for phase in instances.PHASES})
+    seeded.cfg.agents["phases"]["analysis"] = [{"type": OPUS}]
+    from kankan.config import save_config
+    save_config(seeded.paths, seeded.cfg)
+    text = diag.status_text(diag.status(seeded))
+    assert f"analysis={OPUS}:1 (opus 5.5 medium, max 1)" in text.splitlines()
+    assert f"review={OPUS} (opus 5.5 medium, max 5)" in text.splitlines()
+
+
+def test_phase_lines_without_adapters_show_a_dash(seeded, monkeypatch):
+    """Status-format F§6 test 5: harness definitions that cannot be loaded give `<phase>=-`, with no descriptions."""
+    from kankan import boardsettings
+    from kankan.errors import KankanError, Status
+    configure(seeded, entries({"analysis": 5, "impl": 5, "review": 5, "integration": 5}))
+
+    def broken(project):
+        raise KankanError(Status.CONFIG_ERROR, "no harness definitions")
+
+    monkeypatch.setattr(boardsettings, "adapters_for", broken)
+    text = diag.status_text(diag.status(seeded))
+    assert phase_lines(text) == [f"{phase}=-" for phase in instances.PHASES]
+
+
+def test_status_json_reports_the_default_maximum_and_the_effort(seeded, capsys):
+    """Status-format F§6 test 6: `max_default` at the top and an `effort` on every type, next to what was reported."""
+    configure(seeded, entries({"analysis": 5, "impl": 8, "review": 5, "integration": 5}))
+    code, out, err = run(capsys, ["status", "--json"])
+    assert code == 0, err
+    data = json.loads(out)["data"]
+    assert data["max_default"] == DEFAULT_MAX
+    types = [item for phase in data["phases"] for item in phase["types"]]
+    assert len(types) == 8
+    assert all(item["effort"] == "medium" and {"type", "display", "max"} <= set(item) for item in types)
+    assert {item["max"] for phase in data["phases"] if phase["phase"] == "impl" for item in phase["types"]} == {8}
