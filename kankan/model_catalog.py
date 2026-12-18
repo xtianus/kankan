@@ -191,10 +191,12 @@ class _CatalogObservation(TypedDict, total=False):
 class _NamedObservation(_CatalogObservation, total=False):
     # devin-harness T§4: a named catalog's protocol, the models it left out (``[uid, reason]``) and the time of the
     # last successful reading (nanoseconds); ``colliding``: the definitions of the models left out only because
-    # another model derives the same type, which a Devin list entry can still name (devin-harness T§5)
+    # another model derives the same type and ``unnamed``: the placeholders of the others left out (not listed twice),
+    # which a Devin list entry can still name (devin-harness T§5)
     protocol: str
     skipped: list[list[str]]
     colliding: dict[str, ModelDefinition]
+    unnamed: dict[str, ModelDefinition]
     ok_at: int
 
 
@@ -205,8 +207,8 @@ class Catalog(_NamedObservation):
 
 
 # devin-harness T§4, T§5: a named catalog's reading: its models, the ``[uid, reason]`` it left out, and the colliding
-# definitions
-_Named = tuple[dict[str, ModelDefinition], list[list[str]], dict[str, ModelDefinition]]
+# and unnamed definitions
+_Named = tuple[dict[str, ModelDefinition], list[list[str]], dict[str, ModelDefinition], dict[str, ModelDefinition]]
 
 
 def cache_path(harness: str) -> Path:
@@ -256,6 +258,7 @@ def cached(harness: str) -> Catalog | None:
             from kankan import devin_catalog
             data['models'] = devin_catalog.validate(data['models'])
             data['colliding'] = devin_catalog.validate(data.get('colliding', {}), unique=False)
+            data['unnamed'] = devin_catalog.validate(data.get('unnamed', {}), unique=False)
             skipped = data.get('skipped', [])
             if not isinstance(skipped, list) or not all(isinstance(item, list) and len(item) == 2 and
                                                         all(isinstance(part, str) for part in item) for item in skipped):
@@ -362,16 +365,17 @@ def _probe_named(adapter: Adapter, timeout: float) -> _Named | None:
                               stdin=subprocess.DEVNULL, timeout=timeout)
         if proc.returncode != 0:
             return None
-        models, skipped, colliding = devin_catalog.parse_all(json.loads(proc.stdout))
+        models, skipped, colliding, unnamed = devin_catalog.parse_all(json.loads(proc.stdout))
         return devin_catalog.validate(models), [list(item) for item in skipped], \
-            devin_catalog.validate(colliding, unique=False)
+            devin_catalog.validate(colliding, unique=False), devin_catalog.validate(unnamed, unique=False)
     except (OSError, ValueError, OverflowError, RecursionError, subprocess.TimeoutExpired):
         return None
 
 
 def _named_entry(version: str, found: _Named, observed_at: int) -> Catalog:
     return {'version': version, 'source': 'command', 'models': found[0], 'observed_at': observed_at,
-            'protocol': NAMED_CATALOG, 'skipped': found[1], 'colliding': found[2], 'ok_at': time.time_ns()}
+            'protocol': NAMED_CATALOG, 'skipped': found[1], 'colliding': found[2], 'unnamed': found[3],
+            'ok_at': time.time_ns()}
 
 
 def _refresh_named(adapter: Adapter, harness: str, force: bool, observed_at: int) -> Catalog:

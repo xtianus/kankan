@@ -19,6 +19,8 @@ SPEEDS = ("fast", "lightning", "priority")
 EFFORTS = ("max", "xhigh", "high", "medium", "low", "minimal", "none", "ultra")
 DEFAULT_EFFORT = "default"  # the effort of a model whose UID names none
 FUSION = "fusion"
+UNNAMED = "unnamed"  # the model name of a placeholder definition
+LISTED_TWICE = "listed more than once"
 SIDEKICK = "-sidekick-"
 
 _TOKEN = re.compile(r"[a-z0-9]+")
@@ -123,16 +125,19 @@ def parse(data: object) -> tuple[dict[str, ModelDefinition], list[tuple[str, str
     """The models of Devin's catalog by model UID in the catalog's order, and the ``(UID, reason)`` of those left out
     (not nameable, a reserved name, a name another model has, failing ``validate``), in the catalog's order.
     Raises ValueError for a malformed answer (devin-harness T§4 "Parsing the catalog")."""
-    models, skipped, _ = parse_all(data)
+    models, skipped, _, _ = parse_all(data)
     return models, skipped
 
 
-def parse_all(data: object) -> tuple[dict[str, ModelDefinition], list[tuple[str, str]], dict[str, ModelDefinition]]:
-    """``parse``, plus the definitions of the models left out only because another model derives the same type, by
-    UID in the catalog's order: a Devin list entry can still name them (devin-harness T§5)."""
+def parse_all(data: object) -> tuple[dict[str, ModelDefinition], list[tuple[str, str]], dict[str, ModelDefinition],
+                                     dict[str, ModelDefinition]]:
+    """``parse``, plus the definitions of the models left out only because another model derives the same type
+    (``colliding``) and the placeholder definitions of the other models left out except those listed more than once
+    (``unnamed``, see ``_placeholder``), each by UID in the catalog's order: a Devin list entry can still name them
+    (devin-harness T§4 step 5, T§5)."""
     entries = _entries(data)
     count = Counter(uid for uid, _, _, _, _ in entries)
-    reasons: dict[str, str] = {uid: "listed more than once" for uid, n in count.items() if n > 1}
+    reasons: dict[str, str] = {uid: LISTED_TWICE for uid, n in count.items() if n > 1}
     singles = [entry for entry in entries if entry[1] != FUSION and entry[0] not in reasons]
     families = [tokens(slug) for slug in dict.fromkeys(slug for _, slug, _, _, _ in entries if slug != FUSION)]
     read: dict[str, _Single] = {}
@@ -193,9 +198,47 @@ def parse_all(data: object) -> tuple[dict[str, ModelDefinition], list[tuple[str,
         else:
             models[uid] = model
     ordered = {uid: models[uid] for uid, _, _, _, _ in entries if uid in models}
+    unnamed: dict[str, ModelDefinition] = {}
+    for uid, slug, label, cost, details in entries:
+        if uid in reasons and uid not in models and uid not in colliding and uid not in unnamed \
+                and reasons[uid] != LISTED_TWICE:
+            try:
+                unnamed[uid] = _checked(uid, _placeholder(uid, slug, label, cost, details, families))
+            except ValueError:
+                continue  # nothing a list entry could build on
     return ordered, [(uid, reasons[uid]) for uid in dict.fromkeys(uid for uid, _, _, _, _ in entries)
                      if uid in reasons and uid not in models], \
-        {uid: colliding[uid] for uid, _, _, _, _ in entries if uid in colliding}
+        {uid: colliding[uid] for uid, _, _, _, _ in entries if uid in colliding}, unnamed
+
+
+def _placeholder(uid: str, slug: str, label: str, cost: str, details: dict[str, str],
+                 families: list[list[str]]) -> ModelDefinition:
+    """The definition a model that kankan cannot name gets (devin-harness T§4 step 5): the name ``unnamed``, the effort
+    ``default`` and, when its family slug (its lead's for a fusion model) can be read, that family and version, otherwise
+    the family ``other`` and no version. A Devin list entry gives it a name (and an effort) in ``_apply_names``."""
+    fusion = slug == FUSION
+    family_tokens: list[str] | None
+    if not fusion:
+        family_tokens = tokens(slug)
+    elif uid.startswith(FUSION + "-"):
+        family_tokens = _lead_family(tokens(uid[len(FUSION) + 1:].partition(SIDEKICK)[0]), families)
+    else:
+        family_tokens = None
+    family, version, key = "other", "", []
+    found = _single(family_tokens, family_tokens) if family_tokens else None
+    if isinstance(found, _Single) and _FAMILY.fullmatch(found.family) and _PLAIN.fullmatch(found.version):
+        family, version, key = found.family, found.version, list(found.key)
+    kind = "fusion" if fusion else "single"
+    model: ModelDefinition = {
+        "family": family, "version": version, "variant": "", "display": label, "efforts": [DEFAULT_EFFORT],
+        "name": UNNAMED, "version_key": key, "cost": cost, "kind": kind,
+        "levels": [cost, kind, family, version, "", "", DEFAULT_EFFORT, "+" if fusion else ""],
+    }
+    if "cost_tier" in details:
+        model["cost_tier"] = details["cost_tier"]
+    if "cost_summary" in details:
+        model["cost_summary"] = details["cost_summary"]
+    return model
 
 
 def _pair(model: ModelDefinition) -> tuple[str, str]:

@@ -498,6 +498,7 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         merged["status"] = _status_config(merged.get("status"))
         skipped: list[list[str]] = []
         colliding: dict[str, ModelDefinition] = {}
+        unnamed: dict[str, ModelDefinition] = {}
         if named:
             if _models_overridden(overrides, harness) or "models" in merged:
                 raise ValueError(NAMED_MODELS_REFUSED)
@@ -506,6 +507,7 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
             from kankan import devin_catalog
             merged["models"] = devin_catalog.validate(catalog["models"] if catalog else {})
             colliding = catalog.get("colliding", {}) if catalog else {}
+            unnamed = catalog.get("unnamed", {}) if catalog else {}
             skipped = [list(item) for item in catalog.get("skipped", [])] if catalog else []
         else:
             merged["models"] = normalize_models(merged.get("models"))
@@ -548,7 +550,7 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         _check_background(adapter)
         _check_makers(adapter)
         if named:
-            adapter.models, adapter.unlisted_names = _apply_names(adapter, colliding)
+            adapter.models, adapter.unlisted_names = _apply_names(adapter, colliding, unnamed)
             adapter.catalog_skipped = [item for item in skipped if item[0] not in adapter.models]
         elif adapter.names:
             raise ValueError("names apply to a harness whose catalog names its models")
@@ -635,16 +637,25 @@ def _check_makers(adapter: Adapter) -> None:
         raise ValueError("names must map model UIDs to entries")
 
 
-def _apply_names(adapter: Adapter, colliding: Optional[Mapping[str, ModelDefinition]] = None) \
+def _apply_names(adapter: Adapter, colliding: Optional[Mapping[str, ModelDefinition]] = None,
+                 unnamed: Optional[Mapping[str, ModelDefinition]] = None) \
         -> tuple[dict[str, ModelDefinition], list[str]]:
-    """devin-harness T§5: the Devin list applied to the catalog's models and to the ``colliding`` ones (left out because
-    another model derives the same type): a given name, effort or maker replaces the derived one (the tree levels
-    stay). Colliding models without an entry whose type is still shared only among them stay out; a colliding
-    model with an entry whose tree levels another model also has takes its name as its variant level. Returns the models and
-    the entries whose model the catalog does not list. Raises ValueError naming the entry
-    for an invalid one or one whose type another model already has."""
+    """devin-harness T§5: the Devin list applied to the catalog's models, to the ``colliding`` ones (left out because
+    another model derives the same type) and to the ``unnamed`` ones (left out because kankan cannot name them): a given
+    name, effort or maker replaces the derived one (the tree levels stay). Colliding models without an entry whose
+    type is still shared only among them stay out, and so do unnamed models without an entry; a colliding model with
+    an entry whose tree levels another model also has takes its name as its variant level; an unnamed model takes its
+    name as its variant level, its effort as its effort level and, for a fusion model, ``+<name>`` as its sidekick
+    level. Returns the models and the entries whose model the catalog does not list. Raises ValueError naming the
+    entry for an invalid one, one whose type another model already has, an unnamed model given no name, and a rescued
+    model whose setting path another model has or is made of the shown words ``base`` or ``noversion``."""
+    from kankan.devin_catalog import LEVELS
+    variant_at, effort_at, sidekick_at, version_at = (LEVELS.index(level) for level in
+                                                      ("variant", "effort", "sidekick", "version"))
     candidates = dict(colliding or {})
-    models = {uid: cast(ModelDefinition, dict(model)) for uid, model in {**adapter.models, **candidates}.items()}
+    rescued_unnamed = {uid: model for uid, model in (unnamed or {}).items() if uid in adapter.names}
+    models = {uid: cast(ModelDefinition, dict(model))
+              for uid, model in {**adapter.models, **candidates, **rescued_unnamed}.items()}
     unlisted: list[str] = []
     for uid, entry in adapter.names.items():
         if not isinstance(entry, dict) or not set(entry) <= {"name", "effort", "maker"}:
@@ -660,6 +671,15 @@ def _apply_names(adapter: Adapter, colliding: Optional[Mapping[str, ModelDefinit
         if model is None:
             unlisted.append(uid)
             continue
+        if uid in rescued_unnamed:
+            if not name:
+                raise ValueError(f"names entry {uid}: kankan cannot name this model: give a name")
+            levels = list(model["levels"])
+            levels[variant_at] = name
+            levels[effort_at] = effort or model["efforts"][0]
+            if model["kind"] == "fusion":
+                levels[sidekick_at] = "+" + name
+            model["levels"] = levels
         if name:
             model["name"] = name
         if effort:
@@ -673,13 +693,12 @@ def _apply_names(adapter: Adapter, colliding: Optional[Mapping[str, ModelDefinit
         if len(group) > 1 and all(uid in candidates and uid not in adapter.names for uid in group):
             for uid in group:  # an unresolved collision: offered once an entry names one of them
                 del models[uid]
-    from kankan.devin_catalog import LEVELS
     paths = Counter(tuple(model["levels"]) for model in models.values())
     for uid in candidates:
         model = models.get(uid)
         if model is not None and uid in adapter.names and paths[tuple(model["levels"])] > 1:
             levels = list(model["levels"])  # a rescued model gets its own setting path: its name as its variant
-            levels[LEVELS.index("variant")] = model_name(model)
+            levels[variant_at] = model_name(model)
             model["levels"] = levels
     owners: dict[tuple[str, str], str] = {}
     for uid, model in models.items():
@@ -689,6 +708,18 @@ def _apply_names(adapter: Adapter, colliding: Optional[Mapping[str, ModelDefinit
             raise ValueError(f"names entry {given}: the type {adapter.type}-{key[0]}-{key[1]} is already "
                              f"{owners[key] if given == uid else uid}'s")
         owners[key] = uid
+    final = Counter(tuple(model["levels"]) for model in models.values())
+    for uid in [*candidates, *rescued_unnamed]:
+        model = models.get(uid)
+        if model is None or uid not in adapter.names:
+            continue
+        levels = model["levels"]
+        if levels[variant_at] == "base" or levels[version_at] == "noversion":
+            raise ValueError(f"names entry {uid}: the name {model_name(model)} is a word the setting cards show; "
+                             f"give another name")
+        if final[tuple(levels)] > 1:
+            raise ValueError(f"names entry {uid}: the setting path of {adapter.type}-{model_name(model)} is another "
+                             f"model's; give another name")
     return models, unlisted
 
 

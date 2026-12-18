@@ -1154,7 +1154,7 @@ _CATALOG_SYNCED: dict[tuple[str, str], str] = {}  # (project, harness) -> models
 
 def _models_hash(harness: str) -> str:
     catalog = model_catalog.cached(harness)
-    models = [catalog["models"], catalog.get("colliding", {})] if catalog else [{}, {}]
+    models = [catalog["models"], catalog.get("colliding", {}), catalog.get("unnamed", {})] if catalog else [{}, {}, {}]
     return hashlib.sha256(json.dumps(models, sort_keys=True).encode()).hexdigest()
 
 

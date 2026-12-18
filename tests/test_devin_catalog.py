@@ -317,7 +317,7 @@ def test_invalid_cost_details_are_omitted():
 def test_parse_all_retains_colliding_definitions():
     uids = ("demo-1-ab-c-medium", "demo-1-a-bc-medium")
     data = catalog(("demo-1", [(uid, None) for uid in uids]))
-    models, skipped, colliding = devin_catalog.parse_all(data)
+    models, skipped, colliding, _ = devin_catalog.parse_all(data)
     assert not set(uids) & models.keys()
     assert set(dict(skipped)) == set(uids)
     assert all("devin-demo1abc-medium" in reason for _, reason in skipped)
@@ -328,7 +328,7 @@ def test_parse_all_retains_colliding_definitions():
 
 def test_validate_can_allow_duplicate_types():
     data = catalog(("demo-1", [("demo-1-ab-c-medium", None), ("demo-1-a-bc-medium", None)]))
-    _, _, colliding = devin_catalog.parse_all(data)
+    _, _, colliding, _ = devin_catalog.parse_all(data)
     assert devin_catalog.validate(colliding, unique=False) == colliding
     with pytest.raises(ValueError):
         devin_catalog.validate(colliding)
