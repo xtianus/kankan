@@ -3,8 +3,10 @@ own Unix session and its grandchildren, a refused fork, both ways of producing t
 and ``end_attempts`` after its runner died."""
 import json
 import os
+import re
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
@@ -129,6 +131,11 @@ def test_a_refused_fork_falls_back_to_brief_mode(project, fake_trello, agents, t
     folder = partners.task_dir(project.paths, lead.instance, lead.state().task["id"]) / "1"
     assert "context.md" in (folder / "prompt.md").read_text()
     assert open(final["report"]).read() == "briefed\n"
+    abandoned, = final["abandoned_sessions"]
+    assert abandoned not in (final["partner_session"], SESSION)
+    store = Path(final["session_store"]) / "projects" / re.sub(r"[^A-Za-z0-9-]", "-", str(lead.worktree))
+    assert (store / f"{final['partner_session']}.jsonl").is_file()
+    assert not (store / f"{abandoned}.jsonl").exists()
 
 
 def test_a_fork_stopped_at_once_by_a_usage_limit_does_not_fall_back(project, fake_trello, agents, tmp_path,
@@ -228,3 +235,79 @@ def test_a_record_of_another_boot_is_lost_and_its_session_never_signalled(projec
     assert not ended(process, 0.3)
     process.kill()
     process.wait(5)
+
+
+def test_refused_continuation_does_not_fall_back_to_a_new_session(project, fake_trello, agents, tmp_path):
+    _, lead = implementer(project, fake_trello, agents)
+    lead.ok("partner", "start", "--type", CLAUDE_PARTNER, "--brief", brief(tmp_path, "say first"))
+    wait_final(project, lead)
+    lead.ok("partner", "continue", "--id", "1", "--brief",
+            brief(tmp_path, "refuse-resume", "say should not run", name="continue.md"))
+    result = wait_final(project, lead, 2)
+    assert (result["status"], result["failure"], result["mode"]) == ("failed", "resume_refused", "continue")
+    listed = {item["id"]: item for item in lead.ok("partner", "list")["attempts"]}
+    assert listed[2]["can_continue"] is False
+    assert listed[1]["continue_reason"] == listed[2]["continue_reason"] == "resume refused"
+    assert CLAUDE_PARTNER in {item["type"] for item in lead.ok("partner", "list")["available"]}
+
+
+@pytest.mark.parametrize("action,failure", [
+    ("limit", "usage_limit"), ("json-limit", "usage_limit"), ("logout", "logged_out"), ("json-logout", "logged_out"),
+    ("turn-then-exit", "exit")])
+def test_codex_continuation_classifies_real_diagnostics_before_resume_refusal(
+        project, fake_trello, agents, tmp_path, action, failure):
+    _, lead = implementer(project, fake_trello, agents)
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say start"))
+    wait_final(project, lead)
+    lead.ok("partner", "continue", "--id", "1", "--brief", brief(tmp_path, action, name="next.md"))
+    assert wait_final(project, lead, 2)["failure"] == failure
+    listed = lead.ok("partner", "list")
+    if failure == "exit":
+        assert listed["attempts"][1]["can_continue"]
+        lead.ok("partner", "continue", "--id", "2", "--brief", brief(tmp_path, "say retried", name="retry.md"))
+        assert wait_final(project, lead, 3)["status"] == "done"
+    else:
+        assert {item["continue_reason"] for item in listed["attempts"]} == {"type unavailable"}
+
+
+def test_timed_out_kept_session_can_be_continued(project, fake_trello, agents, tmp_path):
+    _, lead = implementer(project, fake_trello, agents)
+    ready = tmp_path / "ready"
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief",
+            brief(tmp_path, f"argv {ready}", "sleep 20"))
+    end = time.monotonic() + 10
+    while not ready.exists() and time.monotonic() < end:
+        time.sleep(0.05)
+    assert ready.exists()
+    folder = Path(record(project, lead)["directory"])
+    partners.change_attempt(folder, lambda r: r.update(deadline=time.time()) is None)
+    timed_out = wait_final(project, lead)
+    assert timed_out["status"] == "timeout" and timed_out["partner_session"]
+    lead.ok("partner", "continue", "--id", "1", "--brief", brief(tmp_path, "say recovered", name="next.md"))
+    assert wait_final(project, lead, 2)["partner_session"] == timed_out["partner_session"]
+
+
+def test_codex_cleanup_recovers_the_thread_id_and_only_deletes_its_exact_rollout(project, tmp_path, monkeypatch):
+    instance, task = "impl-codex-1", "task-1"
+    directory = partners.task_dir(project.paths, instance, task) / "1"
+    directory.mkdir(parents=True)
+    store = tmp_path / "captured"
+    wrong_store = tmp_path / "current"
+    monkeypatch.setenv("CODEX_HOME", str(wrong_store))
+    for root in (store, wrong_store):
+        sessions = root / "sessions" / "2026" / "12" / "18"
+        sessions.mkdir(parents=True)
+        for suffix in ("partner.jsonl", "not-partner.jsonl", "lead.jsonl"):
+            (sessions / f"rollout-2026-12-18T12-00-00-{suffix}").write_text(suffix)
+    (directory / "output.log").write_text('{"type":"thread.started","thread_id":"partner"}\n')
+    (directory / "attempt.json").write_text(json.dumps({
+        "id": 1, "status": "lost", "harness": "codex", "mode": "fork", "session": "lead",
+        "partner_session": None, "session_store": str(store), "worktree": str(project.paths.repo),
+    }))
+    assert partners.instances_with_sessions(project.paths) == [instance]
+    partners.end_attempts(project.paths, instance, delete_sessions=True)
+    assert partners.read_attempt(directory)["session_deleted"]
+    assert {p.name for p in (store / "sessions").rglob("*.jsonl")} == {
+        "rollout-2026-12-18T12-00-00-not-partner.jsonl", "rollout-2026-12-18T12-00-00-lead.jsonl",
+    }
+    assert len(list((wrong_store / "sessions").rglob("*.jsonl"))) == 3

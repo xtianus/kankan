@@ -40,7 +40,7 @@ class Inventory:
     dispatcher: bool  # a dispatcher holds dispatcher.lock
     unit: bool  # the autostart unit is installed
     alive: List[str] = field(default_factory=list)
-    partners: List[str] = field(default_factory=list)  # strong-weak T§6.4: instances with an active partner attempt
+    partners: List[str] = field(default_factory=list)  # instances with partner processes or sessions left to clean up
 
     def nothing_to_stop(self) -> bool:
         return not self.alive and not self.sessions and not self.unit and not self.dispatcher \
@@ -62,7 +62,8 @@ def inventory(project: Project, tmux: Tmux) -> Inventory:
                                                   if resolve not in name],
                      dispatcher=login.dispatcher_alive(project.paths), unit=agents_up.unit_path(project.paths).exists(),
                      alive=[name for name, state in liveness.items() if state == "alive"],
-                     partners=partners.active_instances(project.paths))
+                     partners=sorted(set(partners.active_instances(project.paths))
+                                     | set(partners.instances_with_sessions(project.paths))))
 
 
 def _other_code_error(others: List[Dict[str, Any]], key: str) -> KankanError:
@@ -203,14 +204,14 @@ def _wait_graceful(project: Project, names: List[str], say: Say, poll: float, re
     try:
         while True:
             alive = [name for name in names if instances.liveness(project, name) == "alive"]
-            for name in alive:
-                _request_stop(project, name)
             if not alive:
                 return []
             if clock.monotonic() >= next_report:
                 next_report = clock.monotonic() + report_every
                 for name in alive:
                     say(_state_line(project, name))
+            for name in alive:
+                _request_stop(project, name)
             clock.sleep(poll)
     except KeyboardInterrupt:
         say("")
@@ -250,8 +251,6 @@ def stop_all(project: Project, *, graceful: bool = False, confirm: Confirm, say:
     names = sorted(inv.liveness)
     resolve = _resolve_marker(project.paths)
     if graceful:
-        for name in inv.alive:
-            _request_stop(project, name)
         if inv.alive:
             say(messages.STOP_WAITING)
         still = _wait_graceful(project, names, say, poll, report_every)
@@ -261,6 +260,8 @@ def stop_all(project: Project, *, graceful: bool = False, confirm: Confirm, say:
                                         "remedy": messages.STOP_REMEDY_INTERRUPTED})
         else:
             _settle(tmux, project.paths.repo, lambda name: resolve in name)
+            for name in inv.partners:
+                partners.end_attempts(project.paths, name, delete_sessions=True)
     else:
         for name in inv.alive:
             _comment_stopped(project, name)
@@ -274,7 +275,7 @@ def stop_all(project: Project, *, graceful: bool = False, confirm: Confirm, say:
             # strong-weak T§6.4: every instance's partners end, also a free instance's (its launcher died without
             # ending them), one that becomes free meanwhile, whose recovery is then skipped, and those of an instance
             # that no longer exists (orphan attempts, which `reconcile --fix` deletes)
-            partners.end_attempts(project.paths, name)
+            partners.end_attempts(project.paths, name, delete_sessions=True)
             if inv.liveness.get(name, "free") == "free":
                 continue
             _settle_instance(project, name)

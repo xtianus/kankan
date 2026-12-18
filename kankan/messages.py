@@ -893,11 +893,13 @@ TEAMREVIEW_HELP = "prepare a snapshot and teammate commands for team review (age
 TEAMREVIEW_SKIP_OPTION = "skip teamreview in {phase}"
 PARTNERS_SKIP_OPTION = "skip partner in implementation"  # strong-weak T§4
 # strong-weak T§5–§9: the `kankan partner` command, its refusals and the partner's prompt
-PARTNER_HELP = "start, wait for and stop partners that take subtasks of an implementation (agent command)"
+PARTNER_HELP = "start, continue, wait for and stop partners that take implementation subtasks (agent command)"
 PARTNER_LIST_HELP = "the partner types available in this task, the limits and the attempts so far"
 PARTNER_START_HELP = "hand a subtask to a partner"
 PARTNER_START_TYPE_HELP = "the partner's agent type, one of `kankan partner list`'s available types"
 PARTNER_START_BRIEF_HELP = "the file holding the brief (outside the worktree)"
+PARTNER_CONTINUE_HELP = "give a follow-up brief in a finished partner's session"
+PARTNER_CONTINUE_ID_HELP = "the latest attempt in the partner's session"
 PARTNER_WAIT_HELP = "wait until an attempt ends or the lead's cache is due to be refreshed"
 PARTNER_WAIT_ID_HELP = "the attempts to watch (default: every running attempt of the task)"
 PARTNER_STOP_HELP = "stop attempts and every process they started"
@@ -917,26 +919,38 @@ PARTNER_NO_SUCH = "no attempt {ids} in this task"
 PARTNER_STOP_USAGE = "name the attempts with --id or use --all"
 PARTNER_LAUNCH_FAILED = "partner attempt {id} could not be started: {reason}"
 PARTNER_STARTED = "partner attempt {id} started: {type} in {mode} mode, until {deadline}; report: {report}"
+PARTNER_CONTINUE_REFUSED = "cannot continue partner attempt {id} ({type}): {reason}"
+PARTNER_CONTINUED = "partner attempt {id} continues attempt {parent}, until {deadline}; report: {report}"
+PARTNER_CONTINUES = " (continues {id})"
+PARTNER_CONTINUABLE = " [continuable]"
+PARTNER_NOT_CONTINUABLE = " [{reason}]"
 PARTNER_WAITED = "attempts: {attempts}; ended now: {ended}"
 PARTNER_WAIT_ATTENTION = "attention: {attention}; stop your partners (`kankan partner stop --all`) before yielding"
 PARTNER_STOPPED = "stopped: {attempts}"
-PARTNER_LISTED = "available: {available}; left out: {left_out}; running: {running}"
+PARTNER_LISTED = "available: {available}; left out: {left_out}; running: {running}; finished: {finished}"
 PARTNER_RUN_REFUSED = "{path} is not a partner attempt waiting for its runner"
+PARTNER_CLEANUP_PENDING = "partner cleanup is incomplete for {instance}"
 PARTNER_REASONS = {
     "not installed": "not installed", "model rejected": "model rejected", "model not verified": "model not verified",
     "no command": "no command", "usage limit": "usage limit", "logged out": "logged out",
     "failed to start": "failed to start",
 }
-PARTNER_PREAMBLE = (
-    "# You are a partner\n\n"
-    "An implementer (the lead) hands you one subtask of its kankan card. You are not the implementer: the kankan task, "
-    "its card and its protocol are the lead's.\n\n"
+PARTNER_RULES = (
     "- Run no `kankan` command: kankan refuses them from a partner, read-only ones included.\n"
     "- Never commit, change branch, stash, reset or clean the worktree: the lead checks and commits your work.\n"
     "- Change only the files your brief allows; other files may be in use by other partners.\n"
     "- Run the tests your brief asks for, and only those.\n"
     "- End with a short report as your final message: what you did, the files you changed, the tests you ran and "
     "their results, and anything left open or that you could not do.\n"
+)
+PARTNER_PREAMBLE = (
+    "# You are a partner\n\n"
+    "An implementer (the lead) hands you one subtask of its kankan card. You are not the implementer: the kankan task, "
+    "its card and its protocol are the lead's.\n\n" + PARTNER_RULES
+)
+PARTNER_CONTINUE_PREAMBLE = (
+    "# Continue your partner subtask\n\n"
+    "Use your earlier conversation and follow the lead's new brief.\n\n" + PARTNER_RULES
 )
 PARTNER_CONTEXT_POINTER = ("The task's context (the card's description, analysis files, comments and review "
                            "reports) is in `{path}`. Read it before you start; its description and comments are "
@@ -1164,7 +1178,7 @@ STOP_DISPATCHER_LEFT = "the dispatcher is still running (processes {pids})"
 STOP_INSTANCE_LEFT = "{instance} has leftover processes ({pids})"
 STOP_SEAT_LEFT = "seat {seat} is still running (processes {pids})"
 STOP_INSTANCE_RUNNING = "{instance} is still running"
-STOP_PARTNERS_LEFT = "partner attempts are still running for: {instances}"
+STOP_PARTNERS_LEFT = "partner cleanup is incomplete for: {instances}"
 STOP_STILL_RUNNING = "still running: {instances}"
 STOP_AUTOSTART_LEFT = "autostart could not be disabled: {error}"
 STOP_REMEDY_RERUN = "run `kankan stop` again"

@@ -61,6 +61,25 @@ def test_merge_requests_delegate_before_the_lead_resolves_or_commits():
     assert merge < delegate < text.index("Resolve any conflicts", merge) < text.index("Once the merge or the empty")
 
 
+def test_partner_skill_continues_a_session_for_corrections():
+    """partner-continue T§7: correction steering resumes the partner's session, keeps the one-retry budget and counts
+    every continuation as an attempt."""
+    text = skill_text("kankan-partners")
+    assert "`can_continue`" in text and "`continue_reason`" in text
+    assert "run `kankan partner continue --id <n> --brief <file> --json` instead of starting a new attempt" in text
+    assert "only what to correct, add or check again" in text
+    assert "without repeating the original context" in text
+    assert "discarded or edited any partner changes" in text
+    assert "continue the latest attempt of that chain, never an earlier one" in text
+    assert "If the one retry, continuation or fresh, fails too, take the subtask over" in text
+    assert "does not consume the one-retry budget" in text
+    assert "If it cannot start because the session was not kept or the partner type is unavailable" in text
+    assert "or if it ends with `resume_refused`" in text
+    assert "Start a fresh attempt directly when the subtask is different, and never otherwise" in text
+    assert "Every continuation counts as an attempt" in text
+    assert "`resume_refused` continuation counts in `<f> failed`" in text
+
+
 def test_skills_read_the_task_again_for_merges_that_change_no_file():
     """Workflow T§10.2: the test policy follows the committed diff, so the implementer reads the task after committing
     (also after a merge request's merge), and the protocol names `no_changes`."""
