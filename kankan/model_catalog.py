@@ -17,14 +17,17 @@ from typing import Literal, Mapping, TypedDict, cast
 from kankan.config import atomic_write_json, file_lock
 from kankan.errors import KankanError, Status
 from kankan import messages
-from kankan.adapters import (Adapter, ModelDefinition, compact, display, expand, load_adapter, models_overridden, normalize_models,
-                                version_key)
+from kankan.adapters import (NAMED_CATALOG, Adapter, ModelDefinition, absent_harness, adapter_types, compact, display,
+                             expand, load_adapter, model_name, models_overridden, named_catalog, normalize_models,
+                             optional_harness, version_key)
 
 __all__ = ["AgentType", "Catalog", "DoctorRefresh", "cache_path", "cached", "compact", "display", "offered_types",
            "parse_catalog", "parse_claude_catalog", "parse_type", "refresh", "refresh_for_doctor", "resolve_alias"]
 
-# ``<harness>-<family><version digits>-<effort>`` (agents T§2.3); empty digits parse but are never a type.
-_TYPE = re.compile(r"([a-z][a-z0-9]*)-([a-z]+)(\d*)([a-z]*)-([a-z]+)")
+# ``<harness>-<model name>-<effort>`` (devin-harness T§4); a harness without a named catalog splits the model name into
+# ``<family><version digits><variant>`` (agents T§2.3), where empty digits parse but are never a type.
+TYPE_PATTERN = re.compile(r"([a-z][a-z0-9]*)-([a-z][a-z0-9]*)-([a-z]+)")
+MODEL_PARTS = re.compile(r"([a-z]+)(\d*)([a-z]*)")
 # A Codex catalog slug: ``gpt-6.1-sol``, ``gpt-6-astra``, ``gpt-7``: family, version, optional variant.
 _SLUG = re.compile(r"([a-z]+)-([0-9]+(?:\.[0-9]+)*)(?:-([a-z]+))?")
 
@@ -41,28 +44,63 @@ class AgentType:
     effort: str
     model: str
     display: str = field(default="", compare=False)
+    # devin-harness T§4: the model name of a named catalog's model; empty for the compact name
+    model_name: str = field(default="", compare=False)
 
     @property
     def name(self) -> str:
         """The full type name, as ticked on a setting card and written to ``kankan up``."""
-        return f"{self.harness}-{self.family}{self.version.replace('.', '')}{self.variant}-{self.effort}"
+        middle = self.model_name or f"{self.family}{self.version.replace('.', '')}{self.variant}"
+        return f"{self.harness}-{middle}-{self.effort}"
 
 
 def _type_of(harness: str, slug: str, model: ModelDefinition, effort: str) -> AgentType:
-    return AgentType(harness, model["family"], model["version"], model["variant"], effort, slug, display(model))
+    return AgentType(harness, model["family"], model["version"], model["variant"], effort, slug, display(model),
+                     model.get("name", ""))
+
+
+_NAME_MAPS: dict[int, tuple[dict[str, ModelDefinition], dict[tuple[str, str], str]]] = {}
+
+
+def _name_map(adapter: Adapter) -> dict[tuple[str, str], str]:
+    """``(model name, effort) -> model UID`` of a named catalog (devin-harness T§4), built once per loaded model list."""
+    found = _NAME_MAPS.get(id(adapter.models))
+    if found is not None and found[0] is adapter.models:
+        return found[1]
+    mapping = {(model_name(model), model["efforts"][0]): slug for slug, model in adapter.models.items()}
+    if len(_NAME_MAPS) > 16:
+        _NAME_MAPS.clear()
+    _NAME_MAPS[id(adapter.models)] = (adapter.models, mapping)
+    return mapping
 
 
 def parse_type(text: str, adapters: Mapping[str, Adapter]) -> AgentType:
     """The agent type named by ``text``, or a ``usage_error`` that says why it is not one. ``adapters`` maps each known
     harness to its adapter. A model alias without a version (``claude-sonnet-medium``) is never a type."""
-    found = _TYPE.fullmatch(text)
+    found = TYPE_PATTERN.fullmatch(text)
     if found is None:
         raise KankanError(Status.USAGE_ERROR, messages.TYPE_FORMAT.format(text=text))
-    harness, family, digits, variant, effort = found.groups()
+    harness, name, effort = found.groups()
     adapter = adapters.get(harness)
     if adapter is None:
+        if absent_harness(None, harness):
+            raise KankanError(Status.CONFIG_ERROR, messages.HARNESS_NOT_INSTALLED.format(harness=harness))
+        if optional_harness(harness) and harness in adapter_types(None):
+            load_adapter(None, harness)  # left out by `adapters_for` for its error: raise that config_error
         raise KankanError(Status.USAGE_ERROR, messages.TYPE_UNKNOWN_HARNESS.format(
             text=text, harness=harness, known=", ".join(sorted(adapters)) or "none"))
+    if named_catalog(adapter):
+        if not adapter.models:
+            raise KankanError(Status.CONFIG_ERROR, messages.DEVIN_CATALOG_UNREAD.format(harness=harness))
+        slug = _name_map(adapter).get((name, effort))
+        if slug is None:
+            raise KankanError(Status.USAGE_ERROR, messages.TYPE_UNKNOWN_MODEL.format(
+                text=text, harness=harness, model=name, names=messages.TYPE_NAMES_HINT.format(harness=harness)))
+        return _type_of(harness, slug, adapter.models[slug], effort)
+    parts = MODEL_PARTS.fullmatch(name)
+    if parts is None:
+        raise KankanError(Status.USAGE_ERROR, messages.TYPE_FORMAT.format(text=text))
+    family, digits, variant = parts.groups()
     of_family = [(slug, model) for slug, model in adapter.models.items() if model["family"] == family]
     if not of_family:
         families = ", ".join(dict.fromkeys(model["family"] for model in adapter.models.values()))
@@ -93,10 +131,42 @@ def _ordered(adapter: Adapter) -> list[tuple[str, ModelDefinition]]:
     return [(slug, model) for _, slug, model in rows]
 
 
+# devin-harness T§6: the order of a named catalog's levels that is not the catalog's first appearance
+_COSTS = ("free", "paid")
+_KINDS = ("single", "fusion")
+EFFORT_ORDER = ("ultra", "max", "xhigh", "high", "medium", "low", "minimal", "none", "default")
+
+
+def _tree_ordered(adapter: Adapter) -> list[tuple[str, ModelDefinition]]:
+    """A named catalog's models in tree order (devin-harness T§6): cost free first, kind single first, family, variant
+    and sidekick by first appearance, version newest first (none last), speed standard first then by first appearance,
+    effort highest first then ``default``. A version sorts as its negated numbers then 1, so ``21`` comes before
+    ``2`` (``(-2, -1, 1) < (-2, 1)``) as ``(2, 1) > (2,)``. Every level's order holds within each subtree, so a tree built from this
+    list by first appearance shows each level in its order."""
+    seen: dict[tuple[int, str], int] = {}
+
+    def first(level: int, value: str) -> int:
+        return seen.setdefault((level, value), len(seen))
+
+    rows = []
+    for slug, model in adapter.models.items():
+        levels = model.get("levels") or [""] * 8
+        cost, kind, family, _, variant, speed, effort, sidekick = levels
+        version = model.get("version_key") or []
+        rows.append(((_COSTS.index(cost) if cost in _COSTS else 2, _KINDS.index(kind) if kind in _KINDS else 2,
+                      first(2, family), 0 if version else 1, (*(-part for part in version), 1), first(4, variant),
+                      0 if not speed else 1, first(5, speed),
+                      EFFORT_ORDER.index(effort) if effort in EFFORT_ORDER else len(EFFORT_ORDER), first(7, sidekick)),
+                     slug, model))
+    rows.sort(key=lambda row: row[0])
+    return [(slug, model) for _, slug, model in rows]
+
+
 def offered_types(adapter: Adapter) -> list[AgentType]:
     """Every type the adapter offers, in the order of a setting card's checklist (agents T§3.1): family order, then
-    version descending, then effort in the adapter's order (highest first)."""
-    return [_type_of(adapter.type, slug, model, effort) for slug, model in _ordered(adapter) for effort in model["efforts"]]
+    version descending, then effort in the adapter's order (highest first); a named catalog's in tree order."""
+    ordered = _tree_ordered(adapter) if named_catalog(adapter) else _ordered(adapter)
+    return [_type_of(adapter.type, slug, model, effort) for slug, model in ordered for effort in model["efforts"]]
 
 
 def resolve_alias(adapter: Adapter, alias: str) -> str | None:
@@ -118,10 +188,27 @@ class _CatalogObservation(TypedDict, total=False):
     observed_at: int
 
 
-class Catalog(_CatalogObservation):
+class _NamedObservation(_CatalogObservation, total=False):
+    # devin-harness T§4: a named catalog's protocol, the models it left out (``[uid, reason]``) and the time of the
+    # last successful reading (nanoseconds); ``colliding``: the definitions of the models left out only because
+    # another model derives the same type and ``unnamed``: the placeholders of the others left out (not listed twice),
+    # which a Devin list entry can still name (devin-harness T§5)
+    protocol: str
+    skipped: list[list[str]]
+    colliding: dict[str, ModelDefinition]
+    unnamed: dict[str, ModelDefinition]
+    ok_at: int
+
+
+class Catalog(_NamedObservation):
     version: str
     source: str
     models: dict[str, ModelDefinition]
+
+
+# devin-harness T§4, T§5: a named catalog's reading: its models, the ``[uid, reason]`` it left out, and the colliding
+# and unnamed definitions
+_Named = tuple[dict[str, ModelDefinition], list[list[str]], dict[str, ModelDefinition], dict[str, ModelDefinition]]
 
 
 def cache_path(harness: str) -> Path:
@@ -167,7 +254,19 @@ def cached(harness: str) -> Catalog | None:
     try:
         data: Catalog = json.loads(cache_path(harness).read_text())
         # Validate cached normalized models through the same strict parser.
-        data['models'] = normalize_models(data['models'])
+        if data.get('protocol') == NAMED_CATALOG:
+            from kankan import devin_catalog
+            data['models'] = devin_catalog.validate(data['models'])
+            data['colliding'] = devin_catalog.validate(data.get('colliding', {}), unique=False)
+            data['unnamed'] = devin_catalog.validate(data.get('unnamed', {}), unique=False)
+            skipped = data.get('skipped', [])
+            if not isinstance(skipped, list) or not all(isinstance(item, list) and len(item) == 2 and
+                                                        all(isinstance(part, str) for part in item) for item in skipped):
+                return None
+            if type(data.get('ok_at', 0)) is not int:
+                return None
+        else:
+            data['models'] = normalize_models(data['models'])
         observed = data.get('observed_at', 0)
         return data if isinstance(data['version'], str) and data.get('source') in ('command', 'file', 'shipped') and type(observed) is int and observed >= 0 else None
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
@@ -236,6 +335,8 @@ def refresh(main_checkout: Path | None, harness: str, *, force: bool = False) ->
     adapter = load_adapter(main_checkout, harness)
     if not adapter.models_from or models_overridden(main_checkout, harness):
         return {'version': '', 'source': 'override', 'models': adapter.models}
+    if _protocol(adapter) == NAMED_CATALOG:
+        return _refresh_named(adapter, harness, force, observed_at)
     if _protocol(adapter) != 'json':
         return cached(harness) or {'version': '', 'source': 'shipped', 'models': adapter.models}
     version = _probe_version(adapter, adapter.model_check_timeout_seconds)
@@ -252,6 +353,52 @@ def refresh(main_checkout: Path | None, harness: str, *, force: bool = False) ->
     return _save(harness, {'version': version, 'source': source, 'models': models, 'observed_at': observed_at})
 
 
+def _probe_named(adapter: Adapter, timeout: float) -> _Named | None:
+    """A named catalog's models, the models it leaves out and the definitions of those left out by a collision
+    (devin-harness T§4, T§5), from its command run with standard
+    input closed; ``None`` on any failure. The output is never printed."""
+    if timeout <= 0:
+        return None
+    from kankan import devin_catalog
+    try:
+        proc = subprocess.run(expand(adapter.models_from['command']), capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, timeout=timeout)
+        if proc.returncode != 0:
+            return None
+        models, skipped, colliding, unnamed = devin_catalog.parse_all(json.loads(proc.stdout))
+        return devin_catalog.validate(models), [list(item) for item in skipped], \
+            devin_catalog.validate(colliding, unique=False), devin_catalog.validate(unnamed, unique=False)
+    except (OSError, ValueError, OverflowError, RecursionError, subprocess.TimeoutExpired):
+        return None
+
+
+def _named_entry(version: str, found: _Named, observed_at: int) -> Catalog:
+    return {'version': version, 'source': 'command', 'models': found[0], 'observed_at': observed_at,
+            'protocol': NAMED_CATALOG, 'skipped': found[1], 'colliding': found[2], 'unnamed': found[3],
+            'ok_at': time.time_ns()}
+
+
+def _refresh_named(adapter: Adapter, harness: str, force: bool, observed_at: int) -> Catalog:
+    """devin-harness T§4: a named catalog has no shipped list and no catalog file. A failed reading keeps the cache;
+    without one the catalog is empty and nothing is saved."""
+    version = _probe_version(adapter, adapter.model_check_timeout_seconds)
+    old = cached(harness)
+    if old and version and old['version'] == version and not force:
+        return old
+    found = _probe_named(adapter, adapter.model_check_timeout_seconds)
+    if found is None:
+        return old or {'version': '', 'source': 'shipped', 'models': {}, 'protocol': NAMED_CATALOG}
+    return _save(harness, _named_entry(version, found, observed_at))
+
+
+def catalog_age_seconds(harness: str) -> float | None:
+    """devin-harness T§4: the seconds since the last successful reading of a named catalog; ``None`` when never read."""
+    old = cached(harness)
+    if old is None or not old.get('ok_at'):
+        return None
+    return max(0.0, (time.time_ns() - old.get('ok_at', 0)) / 1e9)
+
+
 # ---------------------------------------------------------------------- the refresh of kankan doctor
 
 DOCTOR_CATALOG_SECONDS = 3.0  # for all the discovery commands of one harness (doctor-model-refresh F§3)
@@ -260,9 +407,10 @@ DOCTOR_CATALOG_SECONDS = 3.0  # for all the discovery commands of one harness (d
 @dataclass(frozen=True)
 class DoctorRefresh:
     """Where the catalog a doctor refresh left in force comes from: the harness's command, the catalog saved earlier
-    (``kankan-cache``), the harness's catalog file or the shipped list (``defaults``). Report-only values: the cache keeps
-    its own ``source`` (``command``, ``file``, ``shipped``)."""
-    source: Literal['command', 'kankan-cache', 'file', 'defaults']
+    (``kankan-cache``), the harness's catalog file or the shipped list (``defaults``); ``none`` for a named catalog
+    never read (devin-harness T§4). Report-only values: the cache keeps its own ``source`` (``command``, ``file``,
+    ``shipped``)."""
+    source: Literal['command', 'kankan-cache', 'file', 'defaults', 'none']
 
 
 def _now() -> float:
@@ -279,6 +427,13 @@ def refresh_for_doctor(main_checkout: Path, harness: str) -> DoctorRefresh | Non
         return None
     observed_at = time.time_ns()
     deadline = _now() + DOCTOR_CATALOG_SECONDS
+    if _protocol(adapter) == NAMED_CATALOG:
+        found = _probe_named(adapter, deadline - _now())
+        version = _probe_version(adapter, deadline - _now())
+        if found is not None:
+            _save(harness, _named_entry(version, found, observed_at))
+            return DoctorRefresh('command')
+        return DoctorRefresh('kankan-cache' if cached(harness) else 'none')
     models = _probe_catalog(adapter, harness, deadline - _now())
     version = _probe_version(adapter, deadline - _now())
     if models is not None:

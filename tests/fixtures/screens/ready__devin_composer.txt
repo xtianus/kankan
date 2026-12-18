@@ -1,0 +1,23 @@
+
+⠀⣴⣾⣶⡄⠀⠀⠀⠀
+⠀⠛⠿⠟⠻⣶⣾⣶⡄  Devin CLI
+⠀⣤⣶⣦⣴⠿⢿⠿⠃  v3000.17.20
+⠀⠻⢿⠿⠃⠀⠀⠀⠀
+
+ Pro · 100% remaining (resets in 18h 22m)
+
+│ Run the shell command ls -la, then say DONE.
+
+ ✓ Listed ./
+
+ DONE
+
+│ resume
+
+ There's nothing pending to resume — the previous task ( ls -la , then DONE) completed successfully. What would you like me to do next?
+
+ ● ~/work/project
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────── List directory contents and confirm com… ─
+❭ Ask Devin to build features, fix bugs, or work on your code
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+SWE-2.1 Medium · bypass                                                                                                                                 17k (6%)

@@ -115,6 +115,7 @@ class Launcher:
         self.writes: List[Write] = []
         self.prompt_sent = False
         self.fresh_agent = False
+        self.launched_model: Optional[str] = None  # the model UID the running agent process was started with
         self.awaiting: Optional[AwaitingWrite] = None
         self.delivery: Optional[DeliveryState] = None
         self.delivery_failures = 0
@@ -361,8 +362,20 @@ class Launcher:
         self.spawn_agent()
 
     def agent_command(self) -> List[str]:
-        agent_type = parse_type(self.held_lease.type, boardsettings.adapters_for(self.project))
-        command = start_command(self.adapter, agent_type.model, agent_type.effort)
+        # devin-harness T§5: while the task lasts the agent restarts with the model UID it started with, also after
+        # the Devin list renamed its type (the old name no longer parses) or pointed the name at another model
+        started = (self.load().task or {}).get("model")
+        try:
+            agent_type = parse_type(self.held_lease.type, boardsettings.adapters_for(self.project))
+            model, effort = agent_type.model, agent_type.effort
+        except KankanError:
+            if not isinstance(started, str) or not started:
+                raise
+            model, effort = started, self.held_lease.type.rsplit("-", 1)[-1]
+        if isinstance(started, str) and started:
+            model = started
+        command = start_command(self.adapter, model, effort)
+        self.launched_model = model
         if self.adapter.prompt_cache.get("reporter") == "claude_status_line":
             command += ["--settings", '{"statusLine": {"type": "command", "command": "kankan statusline"}}']
         return command
@@ -1064,7 +1077,7 @@ class Launcher:
         if hint:
             self.update(lambda state: setattr(state, "assignment_hint", None)
                         if state.assignment_hint == hint else None)
-        if self.task is not None:
+        if self.task is not None and self.state != "starting":  # a restarted agent writes once its new screen is ready
             return self.flush(cls)
         return False
 
@@ -1094,9 +1107,31 @@ class Launcher:
         self.begin_task(done.task)
         return True
 
+    def restart_for_model(self, task: Dict[str, Any]) -> bool:
+        """devin-harness T§5: an idle agent process started with another model UID than the one the activation
+        recorded for ``task`` (a Devin name pointed at another model) is ended and started again with the new
+        model, so that the next card does not run on the old one. The card stays held; the new process is a fresh
+        agent, which gets the prompt alone."""
+        model = task.get("model")
+        agent = self.agent
+        if agent is None or agent.poll() is not None or not isinstance(model, str) or not model \
+                or self.launched_model in (None, model):
+            return False
+        self.log("agent_restarted_for_model", old=self.launched_model, new=model)
+        partners.end_attempts(self.project.paths, self.instance)
+        # the launcher's own probes (login checks of the coordinator) are not part of the agent's tree
+        procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=instances.KILL_GRACE,
+                                      keep=self.adapter.restart_keep, own=self.own_children())
+        agent.poll()
+        self.resume_state = "working"
+        self.set_state("starting")
+        self.spawn_agent()
+        return True
+
     def begin_task(self, task: Dict[str, Any]) -> None:
         self.forget_turn()
-        self.task = task
+        self.task = task  # before a restart, so that `starting` is published with the card held
+        restarted = self.restart_for_model(task)
         self.ready_since = None
         self.inactivity_reported = False
         self.harness_episode = None
@@ -1106,7 +1141,8 @@ class Launcher:
         prompt = Write("prompt", activation.task_prompt(task["phase"]))
         self.writes = [prompt] if self.fresh_agent else [Write("new_conversation", self.adapter.new_conversation),
                                                          prompt]
-        self.set_state("working")
+        if not restarted:
+            self.set_state("working")
         self.refresh_prefix()
 
     # ------------------------------------------------------------------ writes and confirmed delivery (agents T§5.5)

@@ -259,3 +259,117 @@ def test_malformed_tree_records_are_dropped_and_left_cards_forgotten() -> None:
         "user_activity": NOW.isoformat(), "own_activity": NOW.isoformat(), "own_fp": "x"}}})
     assert list(state.trees) == ["b"]
     assert evaluate(setting_card("impl", "62+", "sol+", "medium+"), state).state.trees == {}
+
+
+# ---------------------------------------------------------------------- Devin trees (devin-harness T§6, F§8)
+
+@pytest.fixture
+def devin(agent_path, git_repo):
+    """The Devin tree of the full catalog (tests/fixtures/models/devin-models-full.json) and its offered type names."""
+    from tests.helpers import DEVIN_FULL_FIXTURE, enable_devin
+    enable_devin(agent_path, catalog=DEVIN_FULL_FIXTURE)
+    adapter = load_adapter(git_repo, "devin")
+    types = offered_types(adapter)
+    parts = {t.name: tuple(adapter.models[t.model]["levels"]) for t in types}
+    return st.Tree.of([t.name for t in types], parts, st.DEVIN_LEVELS)
+
+
+def devin_path(tree, *shown):
+    """The complete type of a path given as shown item names, each at the level the tree offers next."""
+    path: st.Path = ()
+    for name in shown:
+        options = tree.options(path)
+        assert options is not None and name in options.values, (path, name, options)
+        path += ((options.level, name),)
+    return path
+
+
+def test_devin_levels_come_from_the_catalog_and_first_levels_split_by_cost_and_kind(devin):
+    assert devin.levels == st.DEVIN_LEVELS == ("cost", "kind", "family", "version", "variant", "speed", "effort",
+                                                "sidekick")
+    assert devin.options(()) == st.Options("cost", ("free", "paid"))
+    assert devin.options(devin_path(devin, "paid")) == st.Options("kind", ("single", "fusion"))
+
+
+def test_under_free_the_kind_and_family_are_chosen_automatically(devin):
+    """The 12 free models are single SWE ones (F§8): free leads straight to the SWE versions."""
+    assert devin.path_of("devin-swe21-medium") == (("cost", "free"), ("version", "21"), ("effort", "medium"))
+    options = devin.options(devin_path(devin, "free"))
+    assert options is not None and (options.level, options.values[:2]) == ("version", ("21", "2"))
+    path = devin_path(devin, "free", "21", "medium")
+    assert devin.complete(path) == "devin-swe21-medium"
+    assert devin.complete(devin_path(devin, "free", "21", "default")) == "devin-swe21-default"
+
+
+def test_a_fusion_path_ends_with_its_sidekick_and_a_single_path_never_has_one(devin):
+    fusion = devin.path_of("devin-fopus55swe21medium-medium")
+    assert [name for _, name in fusion] == ["paid", "fusion", "opus", "55", "standard", "medium", "+swe21medium"]
+    assert devin.complete(fusion) == "devin-fopus55swe21medium-medium"
+    single = devin.path_of("devin-opus55-medium")
+    assert single[:3] == (("cost", "paid"), ("kind", "single"), ("family", "opus"))
+    assert ("speed", "standard") in single and single[-1] == ("effort", "medium")
+    assert all(level != "sidekick" for level, _ in single)
+    assert devin.complete(single) == "devin-opus55-medium"
+    for name in devin.offered:
+        assert devin.complete(devin.path_of(name)) == name
+
+
+def test_the_open_levels_show_the_word_for_an_empty_value_and_the_per_level_order(devin):
+    opus = devin_path(devin, "paid", "single", "opus")
+    versions = devin.options(opus)
+    assert versions is not None and versions.level == "version"
+    assert versions.values[:5] == ("55", "5", "48", "47", "46")  # newest first, whatever the catalog's order
+    speeds = devin.options(devin_path(devin, "paid", "single", "opus", "55"))
+    assert speeds is not None and speeds.level == "speed" and speeds.values[0] == "standard"
+    efforts = devin.options(devin_path(devin, "paid", "single", "opus", "55", "standard"))
+    assert efforts is not None and efforts.level == "effort"
+    assert efforts.values.index("max") < efforts.values.index("high") < efforts.values.index("medium") \
+        < efforts.values.index("low")
+    assert (st.Tree._shown("version", ""), st.Tree._shown("speed", ""), st.Tree._shown("variant", "")) == (
+        st.NOVERSION, st.STANDARD, st.BASE)
+    assert st.Tree._shown("effort", "") == "" and st.Tree._shown("family", "opus") == "opus"
+
+
+def test_paid_swe_21_shows_lightning_and_priority_never_standard(devin):
+    """Standard SWE-2.1 models are free, so under paid, single, swe, 21 the speed level has no standard item (F§12 6)."""
+    speeds = devin.options(devin_path(devin, "paid", "single", "swe", "21"))
+    assert speeds is not None and speeds.level == "speed"
+    assert "standard" not in speeds.values and {"lightning", "priority"} <= set(speeds.values)
+
+
+def test_a_devin_checklist_is_read_and_edited_like_any_other(devin):
+    path = devin_path(devin, "paid", "fusion", "opus")
+    read = st.read(devin, items("paid+", "single", "fusion+", "opus+"), "devin")
+    assert read.kind == "incomplete" and read.path == path
+    assert [name for name, _ in devin.layout(read.path)] == ["paid", "fusion", "opus", "55", "5"]
+    done = st.read(devin, items("paid+", "fusion+", "opus+", "55+", "standard+", "medium+", "+swe21medium+"), "devin")
+    assert (done.kind, done.type) == ("complete", "devin-fopus55swe21medium-medium")
+    # unticking an item shows the alternatives again: the path stops there
+    again = st.read(devin, items("paid+", "single", "fusion"), "devin")
+    assert again.kind == "incomplete" and again.path == (("cost", "paid"),)
+    # a layout is written like any other: the missing items are created, the stale ones deleted
+    ops = st.edits(checklist("free", "paid+"), [("paid", True), ("single", False), ("fusion", False)])
+    assert sorted(op.kind for op in ops) == ["create", "create", "delete", "move"]
+
+
+def test_names_path_with_parts_recognizes_a_path_of_a_type_no_longer_offered(devin):
+    parts = ("paid", "fusion", "opus", "55", "", "", "medium", "+swe21medium")
+    shown = ["paid", "fusion", "opus", "55", st.BASE, st.STANDARD, "medium", "+swe21medium"]
+    assert st.names_path("devin-fopus55swe21medium-medium", ["paid", "fusion", "opus", "+swe21medium"], parts,
+                         st.DEVIN_LEVELS)
+    assert not st.names_path("devin-fopus55swe21medium-medium", ["paid", "single", "opus"], parts, st.DEVIN_LEVELS)
+    assert not st.names_path("devin-fopus55swe21medium-medium", shown[:3], parts, st.DEVIN_LEVELS)  # not ended by its tail
+    assert not st.names_path("devin-fopus55swe21medium-medium", ["paid"])  # no parts: a Devin name has no such split
+
+
+def test_a_card_spec_builds_the_tree_of_each_harness_from_its_levels(devin, git_repo):
+    """``CardSpec.tree`` uses ``parts`` and ``levels`` for a named catalog's harness only (devin-harness T§6)."""
+    from kankan.boardconfig import CardSpec, TEAMREVIEW
+    adapters = {harness: load_adapter(git_repo, harness) for harness in ("claude", "devin")}
+    offered = {harness: tuple(t.name for t in offered_types(adapter)) for harness, adapter in adapters.items()}
+    parts = {t.name: tuple(adapters["devin"].models[t.model]["levels"]) for t in offered_types(adapters["devin"])}
+    spec = CardSpec(TEAMREVIEW, offered, {}, optional=True, parts={"devin": parts}, levels={"devin": st.DEVIN_LEVELS})
+    assert spec.tree("claude").levels == st.LEVELS and spec.tree("devin").levels == st.DEVIN_LEVELS
+    assert spec.tree("devin").options(()) == st.Options("cost", ("free", "paid"))
+    claude_options = spec.tree("claude").options(())
+    assert claude_options is not None and claude_options.level == "family"

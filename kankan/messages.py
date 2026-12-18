@@ -1721,3 +1721,28 @@ INTERNAL_STATE = "internal error: {what}"
 
 TOO_MANY_ARCHIVED_CARDS = ("the board has too many archived cards to inventory safely ({limit} or more); nothing changed: "
                            "delete or restore some archived cards in Trello and run kankan destroy again")
+
+# ---------------------------------------------------------------- the devin harness (devin-harness T§11)
+HARNESS_NOT_INSTALLED = "the {harness} harness is not installed"
+DEVIN_CATALOG_UNREAD = "{harness}'s catalog has not been read yet"
+TYPE_NAMES_HINT = "run `kankan adapter models {harness}` to list them"
+DEVIN_CATALOG_STALE = ("{harness}: the catalog was last read {age} ago; kankan keeps that reading and retries (check that "
+                       "`{harness}` is logged in)")
+DEVIN_NAME_UNLISTED = "{harness}: the names entry `{uid}` has no effect: the catalog does not list that model"
+DEVIN_MODEL_SKIPPED = "{harness}: model `{uid}` is not offered ({reason}); give it a name in the names list"
+SETTINGS_RENAMED = "kankan: {harness}: `{old}` renamed `{new}`"
+SETTINGS_NO_LONGER_FREE = ("kankan: {harness}: `{type}` is no longer free; choose another type, or name it again in "
+                           "`kankan up` to accept its cost")
+SETTINGS_COST_ACCEPTED = "kankan: applied: `{type}`, cost accepted, from the next task"
+SETTINGS_HELP_DEVIN = "devin: choose free or paid models first, then a single model or a fusion of a lead and a sidekick."
+TEAMREVIEW_SAME_MODEL = "`{type}`: same model as the caller"
+TEAMREVIEW_NOT_FREE = "`{type}`: no longer free"
+LOGIN_DESC_TERMINAL_ONLY = ("- in a terminal of `{host}`: run `{login}`; add `--force-manual-token-flow` on a machine "
+                            "without a browser. kankan offers no login from the board for {harness}, since its token "
+                            "would be readable on the board.")
+FREE_MARK = " (free)"
+
+# models command
+MODELS_FREE_HELP = "list only free models"
+UP_FREE = "free models: {types}"
+UP_COST_ACCEPTED = "cost accepted: {types}"

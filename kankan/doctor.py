@@ -684,9 +684,39 @@ def _refresh_model_catalogs(project: Project) -> List[Check]:
             continue
         if result.source == "command":
             checks.append(Check(name, OK, messages.DOCTOR_CATALOG_REFRESHED.format(harness=harness)))
+        elif result.source == "none":
+            checks.append(Check(name, WARN, messages.DEVIN_CATALOG_UNREAD.format(harness=harness)))
         else:
             fallback = fallbacks[result.source].format(harness=harness)
             checks.append(Check(name, WARN, messages.DOCTOR_CATALOG_FALLBACK.format(harness=harness, fallback=fallback)))
+        checks += _named_catalog_checks(project.main_checkout, harness)
+    return checks
+
+
+CATALOG_STALE_SECONDS = 48 * 3600  # devin-harness F§7: doctor warns after two days without a successful reading
+
+
+def _named_catalog_checks(main_checkout: Path, harness: str) -> List[Check]:
+    """devin-harness T§4, T§5: for a named catalog (Devin's), a warning when its last successful reading is older than
+    two days, one per model the catalog lists but kankan cannot name, and one per Devin list entry whose model the
+    catalog does not list."""
+    from kankan import model_catalog
+    try:
+        adapter = adapters.load_adapter(main_checkout, harness)
+    except KankanError:
+        return []  # the adapter checks report it
+    if not adapters.named_catalog(adapter):
+        return []
+    name = f"catalog:{harness}"
+    checks: List[Check] = []
+    age = model_catalog.catalog_age_seconds(harness)
+    if age is not None and age > CATALOG_STALE_SECONDS:
+        checks.append(Check(name, WARN, messages.DEVIN_CATALOG_STALE.format(
+            harness=harness, age=f"{int(age // 86400)} days")))
+    checks += [Check(name, WARN, messages.DEVIN_MODEL_SKIPPED.format(harness=harness, uid=uid, reason=reason))
+               for uid, reason in adapter.catalog_skipped]
+    checks += [Check(name, WARN, messages.DEVIN_NAME_UNLISTED.format(harness=harness, uid=uid))
+               for uid in adapter.unlisted_names]
     return checks
 
 

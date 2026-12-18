@@ -616,11 +616,37 @@ ACCEPTANCE = {
         8: ("resume_prompt:resume_with_nobody_attached_is_not_an_answer",),
         9: ("resume_prompt:a_comment_posted_during_the_resume_turn_is_forwarded_when_ready",),
     },
+    "devin-harness": {
+        1: ("devin_board:without_devin_nothing_changes_and_its_types_are_refused",
+            "doctor:doctor_has_no_devin_catalog_check_where_devin_is_not_installed"),
+        2: ("devin_board:installed_devin_gets_its_checklists_and_a_free_path",
+            "devin_catalog:names_of_the_functional_examples"),
+        3: ("devin_board:a_fusion_path_and_a_single_path_on_the_implementation_card",),
+        4: ("devin_settings:a_given_name_renames_the_type_in_force_once",
+            "devin_settings:an_invalid_name_stops_devin_and_nothing_else"),
+        5: ("models_cmd:free_catalog", "devin_board:an_unread_catalog_offers_no_devin_type",
+            "doctor:doctor_warns_when_devin_s_catalog_was_never_read"),
+        6: ("devin_settings:a_model_that_changes_cost_moves_to_its_new_path",
+            "devin_settings:a_moved_path_is_written_without_a_comment",
+            "devin_settings:a_model_gone_from_the_catalog_is_withdrawn"),
+        7: ("devin_catalog_refresh:review_prefers_another_maker_then_another_harness",),
+        8: ("teamreview:a_teammate_running_the_callers_model_is_skipped_with_a_note",),
+        9: ("partners:a_devin_partner_gets_the_brief_without_an_effort_and_its_output_is_the_report",
+            "partners:a_devin_lead_gives_its_devin_partner_a_brief_for_want_of_a_fork_template"),
+        10: ("devin_settings:a_type_chosen_while_free_is_refused_once_paid_and_accepted_by_up",
+             "devin_catalog_refresh:a_type_refused_for_its_cost_takes_no_card",
+             "status:a_free_devin_type_is_marked_after_its_description_not_in_the_assignment"),
+        11: ("devin_catalog_refresh:a_failed_reading_keeps_the_catalog_and_is_not_retried_within_an_hour",
+             "doctor:doctor_warns_when_the_last_reading_is_older_than_two_days"),
+        12: ("login:devin_terminal_only_login",),
+        13: ("devin_model_check:the_sandbox_links_only_the_credentials_into_a_private_home",
+             "devin_model_check:the_check_runs_devin_in_that_home_with_the_model_uid_and_no_effort"),
+    },
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
             'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8,
-            'reconcile-fix': 5, 'resume-prompt': 5}
+            'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check"}
 

@@ -32,6 +32,7 @@ from kankan import (boardsettings, cards, deps, dirtyworktree, dispatcher, ibran
                     notify, qa, tune, workflow, worktrees)
 from kankan.cards import Record
 from kankan.instances import Lease, parse_name
+from kankan.adapters import named_catalog, optional_harness
 from kankan.model_catalog import parse_type
 
 if TYPE_CHECKING:
@@ -345,7 +346,8 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
         else:
             fresh_ctx = replace(dispatcher._fresh_context(project, ctx, fresh, {card_id: status}),
                                 own_worktree=worktree)
-            reason = recheck(fresh, record, phase, fresh_ctx)
+            model, unverified = _verified_model(project, record, fresh_ctx)
+            reason = recheck(fresh, record, phase, fresh_ctx) or unverified
         if reason is not None:
             _give_back(project, lease, card_id, assignment, reason)
             return None
@@ -374,7 +376,8 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
             steps = [step for step in AFTER_LOCK_STEPS if step != "label" or set_implementer]
             task = {"id": ident, "card": card_id, "short": record.short, "phase": phase,
                     "kind": record.kind, "assignment": assignment, "branch": new.branch,
-                    "worktree": str(worktree), "type": record.holder_type, "after_lock": steps, **extra}
+                    "worktree": str(worktree), "type": record.holder_type, "after_lock": steps,
+                    "model": model, **extra}
             if new.kind == "question":
                 task.update(conversation=new.conversation, turn=None, **task_fields)
 
@@ -427,6 +430,24 @@ def _give_back(project: Project, lease: Lease, card_id: str, assignment: str, re
     released = dispatcher.release_unsent(project, lease.actor(), card_id, assignment)
     project.log("activation_released", instance=lease.instance, card=card_id, assignment=assignment, reason=reason,
                 released=released)
+
+
+def _verified_model(project: Project, record: Record, ctx: workflow.Context) -> tuple[Optional[str], Optional[str]]:
+    """devin-harness T§5: the model UID the holder's type names at activation, kept in the task so that the agent
+    restarts with it while the task lasts, even when the Devin list renames or remaps the type meanwhile; and None, or
+    ``not verified`` when that model is a Devin one that has not passed its model check: a Devin list entry pointed
+    the name at another model after the reservation, and the card goes back until the new model is checked. Another
+    harness's names always mean the model checked at the reservation."""
+    try:
+        adapters = boardsettings.adapters_for(project)
+        agent_type = parse_type(record.holder_type or "", adapters)
+    except KankanError:
+        # a Devin type that no longer resolves (or a Devin list made invalid) names no checked model
+        return None, dispatcher.NOT_VERIFIED if optional_harness((record.holder_type or "").split("-", 1)[0]) else None
+    adapter = adapters.get(agent_type.harness)
+    if adapter is not None and named_catalog(adapter) and ctx.check(agent_type) != "ok":
+        return agent_type.model, dispatcher.NOT_VERIFIED
+    return agent_type.model, None
 
 
 def claim_text(project: Project, instance: str, record: Record) -> str:

@@ -10,7 +10,7 @@ import dataclasses
 from typing import TYPE_CHECKING, Any, Callable, Collection, ContextManager, Mapping, Optional
 
 from kankan.boardreader import LIVE
-from kankan.config import file_lock, project_lock
+from kankan.config import FileLockTimeout, file_lock, project_lock
 from kankan.errors import KankanError, Status
 from kankan.trello import Card, CheckItem, Checklist
 from kankan import boardconfig, boardsettings, messages, settingtree
@@ -130,22 +130,22 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
     if existing is None:
         progress(messages.SETTINGS_PROGRESS_CREATING.format(title=spec.title))
         card = project.trello._write_once(
-            lambda: project.trello.create_card(list_id, spec.title, _help(key), pos="bottom"),
+            lambda: project.trello.create_card(list_id, spec.title, _help(spec), pos="bottom"),
             lambda: next((c for c in project.board.settings_cards(list_id, LIVE).cards
                           if c.name == spec.title and not c.closed), None))
     else:
         card = existing
         from kankan import cardsections
         # setting-tree T§5: older boards get the tree's help text
-        if cardsections.normalize_help(existing.desc) != cardsections.normalize_help(_help(key)):
-            project.trello.set_card_desc(card.id, _help(key))
+        if cardsections.normalize_help(existing.desc) != cardsections.normalize_help(_help(spec)):
+            project.trello.set_card_desc(card.id, _help(spec))
     wrote = False
     with project_lock(project.paths):
         state = boardsettings.load(project)
         state.construction[key] = {"card_id": card.id, "creating": creating}
         boardsettings._save(project, state)
     ticked: dict[str, Optional[str]] = {}
-    for harness, offered in spec.harnesses.items():
+    for harness in spec.harnesses:
         checklists = [c for c in card.checklists if c.name == harness]
         if len(checklists) > 1:
             continue
@@ -154,7 +154,8 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
             progress(messages.SETTINGS_PROGRESS_CHECKLIST.format(harness=harness, title=spec.title))
         checklist = checklists[0] if checklists else project.trello.create_checklist(card.id, harness)
         target = wanted.get(harness)
-        texts, synced = _sync_checklist(project, card.id, checklist, offered, current.get(harness),
+        tree = spec.tree(harness)
+        texts, synced = _sync_checklist(project, card.id, checklist, tree, current.get(harness),
                                         spec.seeds.get(harness), target, creating=new)
         wrote = wrote or synced
         for text in texts:
@@ -165,7 +166,7 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
                     progress(messages.SETTINGS_PROGRESS_UNTICKING.format(harness=harness, title=spec.title))
                 else:
                     progress(messages.SETTINGS_PROGRESS_TICKING.format(item=target, title=spec.title))
-            written = _tick(project, card.id, checklist, offered, target, announce)
+            written = _tick(project, card.id, checklist, tree, target, announce)
             wrote = wrote or written
             if written or target != current.get(harness):
                 ticked[harness] = target
@@ -198,9 +199,12 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
         report(messages.SETTINGS_TICKED.format(title=spec.title, values=boardconfig.display(ticked)))
 
 
-def _help(key: str) -> str:
-    return {TEAMREVIEW: messages.SETTINGS_TEAMREVIEW_HELP, PARTNERS: messages.SETTINGS_PARTNERS_HELP}.get(
-        key, messages.SETTINGS_HELP)
+def _help(spec: CardSpec) -> str:
+    """The description of a setting card (setting-tree T§5), with the line of the Devin levels on a card that has a
+    ``devin`` checklist (devin-harness T§6)."""
+    text = {TEAMREVIEW: messages.SETTINGS_TEAMREVIEW_HELP, PARTNERS: messages.SETTINGS_PARTNERS_HELP}.get(
+        spec.key, messages.SETTINGS_HELP)
+    return f"{text}\n\n{messages.SETTINGS_HELP_DEVIN}" if "devin" in spec.harnesses else text
 
 
 def _now_activity(project: Project, card_id: str) -> str:
@@ -214,23 +218,24 @@ def _fresh(project: Project, card_id: str, checklist: Checklist) -> Checklist:
     return next((c for c in card.checklists if c.id == checklist.id), checklist) if card else checklist
 
 
-def _tick(project: Project, card_id: str, checklist: Checklist, offered: tuple[str, ...], target: Optional[str],
+def _tick(project: Project, card_id: str, checklist: Checklist, tree: settingtree.Tree, target: Optional[str],
           announce: Callable[[], None] = lambda: None) -> bool:
     """Setting-tree T§7 "Seeds": write the complete path of ``target`` ticked, or the empty tree for ``None``; the
     other items are deleted. The checklist is read again first, so items added by ``_sync_checklist`` are seen.
     ``announce`` runs once before the first write; returns whether anything was written."""
     fresh = _fresh(project, card_id, checklist)
-    tree = settingtree.Tree.of(offered)
     if target is not None and target not in tree.offered:
         target = None
     ops = settingtree.edits(fresh.items, boardsettings.tree_layout(tree, target), tick_path=True)
     if ops:
         announce()
         boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
+    if target is not None:
+        boardsettings.remember_path(project, card_id, checklist.name, target, [item for _, item in tree.path_of(target)])
     return bool(ops)
 
 
-def _sync_checklist(project: Project, card_id: str, checklist: Checklist, offered: tuple[str, ...],
+def _sync_checklist(project: Project, card_id: str, checklist: Checklist, tree: settingtree.Tree,
                     current: Optional[str], seed: Optional[str], wanted: Optional[str], *,
                     creating: bool) -> tuple[list[str], bool]:
     """Agents F§4.6 with setting-tree T§7: a new checklist gets the complete path of ``wanted`` (the empty tree for
@@ -239,23 +244,35 @@ def _sync_checklist(project: Project, card_id: str, checklist: Checklist, offere
     old ones are deleted, so an interrupted run resumes); an incomplete or empty one is brought to its layout, which
     drops withdrawn options and shows new ones. A flat checklist is left to the tree step (T§6) and an invalid one
     alone. Returns the reports and whether anything was written."""
-    tree = settingtree.Tree.of(offered)
+    offered = tree.offered
     items = [(i.name, i.state == "complete", i.pos) for i in checklist.items]
     if creating:
         target = wanted if wanted in tree.offered else None
         ops = settingtree.edits(checklist.items, boardsettings.tree_layout(tree, target), tick_path=True)
         boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
+        if target is not None:
+            boardsettings.remember_path(project, card_id, checklist.name, target, [item for _, item in tree.path_of(target)])
         return [], bool(ops)
     read = settingtree.read(tree, items, checklist.name)
+    ticks = [boardconfig.item_name(name) for name, ticked, _ in sorted(items, key=lambda i: i[2]) if ticked]
+    stored = boardsettings.stored_path(project, card_id, checklist.name)
+    if current in offered and stored is not None and stored == (current, ticks) and read.type != current:
+        # devin-harness T§6 rule 1, a moved path: the checklist still shows the path kankan applied, and the value in
+        # force is offered at another one (its cost changed, or a level appeared): written there, without a comment
+        ops = settingtree.edits(checklist.items, boardsettings.tree_layout(tree, current), tick_path=True)
+        boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
+        boardsettings.remember_path(project, card_id, checklist.name, current, [item for _, item in tree.path_of(current)])
+        return [], bool(ops)
     if read.kind in ("complete", "incomplete", "empty"):
         ops = settingtree.edits(checklist.items, read.layout)
         boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
+        if read.kind == "complete" and read.type is not None:
+            boardsettings.remember_path(project, card_id, checklist.name, read.type, [item for _, item in read.path])
         return [], bool(ops)
     if read.kind != "invalid":
         return [], False
     withdrawn = next((t for t in (current, seed) if t and t not in offered
-                      and settingtree.names_path(t, [name for name, ticked, _ in sorted(items, key=lambda i: i[2])
-                                                     if ticked])), None)
+                      and (settingtree.names_path(t, ticks) or stored == (t, ticks))), None)
     if withdrawn is None:
         path = settingtree.truncated(tree, items)
         if path is None:
@@ -269,10 +286,46 @@ def _sync_checklist(project: Project, card_id: str, checklist: Checklist, offere
     boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
     if target is None:  # neither is offered: the empty tree leaves the choice to the user
         return [], bool(ops)
+    boardsettings.remember_path(project, card_id, checklist.name, target, [item for _, item in tree.path_of(target)])
     template = messages.SETTINGS_RETICKED_SEED if use_seed else messages.SETTINGS_RETICKED
     text = template.format(harness=checklist.name, withdrawn=withdrawn, target=target)
     project.trello.comment_once(card_id, text, f"retick-{card_id}-{checklist.id}-{boardconfig.name_hash(withdrawn)}")
     return [text], True
+
+
+def sync_catalog(project: Project, harness: str) -> bool:
+    """devin-harness T§6 "Catalog changes": after a reading that changed ``harness``'s models, bring each of its
+    setting checklists to the catalog: a moved path is rewritten, a withdrawn value replaced, an incomplete or empty
+    tree brought to its new layout. The construction lock is taken without waiting: when busy, nothing is done and the
+    dispatcher retries at its next cycle. Returns whether it ran on a readable board."""
+    try:
+        with construction_lock(project, blocking=False):
+            return _sync_catalog(project, harness)
+    except FileLockTimeout:
+        project.log("catalog_sync_skipped", harness=harness, reason="construction busy")
+        return False
+
+
+def _sync_catalog(project: Project, harness: str) -> bool:
+    read = project.board.settings_cards(boardsettings.kankan_list(project), LIVE)
+    if not read.list_available:
+        return False
+    # Not judged first: the checklists still show the old catalog's paths, which the new tree would call invalid.
+    state = boardsettings.load(project)
+    for key, spec in boardsettings.specs(project, state, boardsettings.adapters_for(project)).items():
+        if harness not in spec.harnesses:
+            continue
+        cards = [card for card in read.cards if card.name == TITLES[key] and not card.closed]
+        checklists = [c for c in cards[0].checklists if c.name == harness] if len(cards) == 1 else []
+        if len(checklists) != 1:
+            continue
+        _, wrote = _sync_checklist(project, cards[0].id, checklists[0], spec.tree(harness),
+                                   boardconfig.in_force(state, spec).get(harness), spec.seeds.get(harness), None,
+                                   creating=False)
+        if wrote:
+            boardsettings.record_tree(project, cards[0].id, cards[0].last_activity)
+    boardsettings.drain_actions(project)
+    return True
 
 
 def instructions_text(project: Project) -> str:

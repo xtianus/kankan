@@ -17,6 +17,8 @@ from kankan.config import Paths, project_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import INSTANCE_PREFIX, card_ref
 from kankan.trello import Card, Snapshot
+from kankan.adapters import Adapter
+from kankan.model_catalog import AgentType
 from kankan import (adapters, boardsettings, cards, cardsections, config, deps, dispatcherstate, ibranches, instances,
                        instancestate, login, messages, prefix, promptcache, tune, workflow, worktrees)
 
@@ -194,7 +196,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
             phase_types = []
         for agent_type in phase_types:
             types.append({"type": agent_type.name, "display": agent_type.display, "effort": agent_type.effort,
-                          "max": maxima.get((phase, agent_type.harness), 1)})
+                          "max": maxima.get((phase, agent_type.harness), 1), "cost": _cost(loaded, agent_type)})
         rows = []
         for name in names:
             try:
@@ -221,7 +223,8 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
             entry: Dict[str, Any] = {"card": card.id, "short": card.short, "title": prefix.plain_title(card.name),
                                      "reason": reason, "dependencies_elsewhere": notes}
             if reason == workflow.INVALID_HEADINGS:
-                parsed = cardsections.parse(card.desc, list(loaded), _offered(loaded))
+                parsed = cardsections.parse(card.desc, list(loaded), _offered(loaded),
+                                            [h for h, a in loaded.items() if adapters.named_catalog(a)])
                 entry["problems"] = cardsections.problems_text(parsed.problems)
             waiting.append(entry)
         phases.append({"phase": phase, "types": types, "instances": rows, "waiting": waiting})
@@ -329,13 +332,22 @@ def _instance_text(row: Dict[str, Any]) -> List[str]:
     return lines
 
 
+def _cost(loaded: Mapping[str, Adapter], agent_type: AgentType) -> Optional[str]:
+    """devin-harness T§8: ``free`` or ``paid`` for a model whose catalog states its cost (Devin's), else None."""
+    adapter = loaded.get(agent_type.harness)
+    model = adapter.models.get(agent_type.model) if adapter is not None else None
+    return model.get("cost") if model is not None else None
+
+
 def _phase_line(phase: str, types: List[Dict[str, Any]], default: int) -> str:
     """Status-format technical §2: the phase's assignment as `kankan up` accepts it (``:<max>`` unless the maximum is
     the default), then the spelled-out description of each type."""
     if not types:
         return messages.STATUS_PHASE_EMPTY.format(phase=phase)
     entries = ",".join(item["type"] if item["max"] == default else f"{item['type']}:{item['max']}" for item in types)
-    descriptions = ",".join(messages.STATUS_TYPE.format(**item) for item in types)
+    # devin-harness T§8: a free type's mark follows its description, never the copyable assignment
+    descriptions = ",".join(messages.STATUS_TYPE.format(**item) + (messages.FREE_MARK if item.get("cost") == "free" else "")
+                            for item in types)
     return messages.STATUS_PHASE.format(phase=phase, entries=entries, descriptions=descriptions)
 
 

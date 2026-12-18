@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -13,7 +14,7 @@ import pytest
 from kankan import cli, gitutil
 from kankan import agents_up, boardsettings, build, config, doctor, messages, settings_setup, tune
 from kankan.config import save_config
-from tests.helpers import bind_project, checklist_types
+from tests.helpers import bind_project, checklist_types, enable_devin
 
 OPUS = "claude-opus55-medium"
 CODEX = "codex-gpt61sol-high"
@@ -721,3 +722,79 @@ def test_reconcile_step_starts_kankan_first_when_it_is_not_running(project, monk
         start = "kankan start" if state == "stopped" else "kankan up"
         assert check.action == messages.DOCTOR_RECONCILE_START_STEP.format(start=start)
         assert check.action.startswith(f"start kankan with {start}, then")
+
+
+# ---------------------------------------------------------------------- the Devin catalog (devin-harness T§4, T§5)
+
+def devin_list(isolated_home, names):
+    """The Devin list (``names``) of the user's adapter file, beside the test overrides already there."""
+    path = isolated_home / ".config/kankan/agents.json"
+    data = json.loads(path.read_text())
+    data["devin"] = {"names": names}
+    path.write_text(json.dumps(data))
+
+
+def devin_cache(**changes):
+    from kankan import model_catalog
+    path = model_catalog.cache_path("devin")
+    data = json.loads(path.read_text())
+    data.update(changes)
+    path.write_text(json.dumps(data))
+
+
+def failing_devin(tmp_path, monkeypatch):
+    """The fake ``devin`` cannot read its catalog (logged out)."""
+    scenario = tmp_path / "devin-scenario.json"
+    scenario.write_text(json.dumps({"devin": {"catalog_fail": True}}))
+    monkeypatch.setenv("FAKE_AGENT_SCENARIO", str(scenario))
+
+
+def test_doctor_warns_when_devin_s_catalog_was_never_read(project, agent_path, tmp_path, monkeypatch):
+    enable_devin(agent_path, catalog=None)
+    failing_devin(tmp_path, monkeypatch)
+    checks = doctor._refresh_model_catalogs(project)
+    assert [(c.status, c.detail) for c in by_name(checks, "catalog:devin")] == [
+        (doctor.WARN, messages.DEVIN_CATALOG_UNREAD.format(harness="devin"))]
+
+
+def test_doctor_reads_devin_s_catalog_and_reports_it(project, agent_path):
+    enable_devin(agent_path, catalog=None)
+    checks = doctor._refresh_model_catalogs(project)
+    assert [(c.status, c.detail) for c in by_name(checks, "catalog:devin")] == [
+        (doctor.OK, messages.DOCTOR_CATALOG_REFRESHED.format(harness="devin"))]
+    assert doctor._named_catalog_checks(project.main_checkout, "devin") == []
+
+
+def test_doctor_warns_when_the_last_reading_is_older_than_two_days(project, agent_path, tmp_path, monkeypatch):
+    enable_devin(agent_path)
+    failing_devin(tmp_path, monkeypatch)
+    devin_cache(ok_at=time.time_ns() - 49 * 3600 * 10 ** 9)
+    checks = doctor._refresh_model_catalogs(project)
+    stale = [c for c in by_name(checks, "catalog:devin") if "last read" in c.detail]
+    assert [(c.status, c.detail) for c in stale] == [
+        (doctor.WARN, messages.DEVIN_CATALOG_STALE.format(harness="devin", age="2 days"))]
+    devin_cache(ok_at=time.time_ns() - 47 * 3600 * 10 ** 9)
+    assert not [c for c in doctor._named_catalog_checks(project.main_checkout, "devin") if "last read" in c.detail]
+
+
+def test_doctor_names_a_list_entry_the_catalog_does_not_list(project, agent_path, isolated_home):
+    enable_devin(agent_path)
+    devin_list(isolated_home, {"no-such-model": {"name": "ghost"}, "swe-2-1-medium": {"name": "jackmodel"}})
+    checks = doctor._named_catalog_checks(project.main_checkout, "devin")
+    assert [(c.name, c.status, c.detail) for c in checks] == [
+        ("catalog:devin", doctor.WARN, messages.DEVIN_NAME_UNLISTED.format(harness="devin", uid="no-such-model"))]
+
+
+def test_doctor_names_each_model_it_cannot_name(project, agent_path):
+    enable_devin(agent_path)
+    devin_cache(skipped=[["adaptive-x", "the model names two efforts"], ["other", "no name"]])
+    checks = doctor._named_catalog_checks(project.main_checkout, "devin")
+    assert [c.detail for c in checks] == [
+        messages.DEVIN_MODEL_SKIPPED.format(harness="devin", uid="adaptive-x", reason="the model names two efforts"),
+        messages.DEVIN_MODEL_SKIPPED.format(harness="devin", uid="other", reason="no name")]
+    assert {c.status for c in checks} == {doctor.WARN}
+
+
+def test_doctor_has_no_devin_catalog_check_where_devin_is_not_installed(project):
+    assert not by_name(doctor._refresh_model_catalogs(project), "catalog:devin")
+    assert doctor._named_catalog_checks(project.main_checkout, "claude") == []

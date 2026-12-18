@@ -61,10 +61,19 @@ class CardSpec:
     seeds: Mapping[str, Optional[str]]
     optional: bool = False
     retiring: tuple[str, ...] = ()
+    # devin-harness T§6: for a harness whose adapter names its models, each offered type's raw value at each of its
+    # ``levels``; a harness absent from both is a tree of the four levels of ``settingtree.LEVELS``
+    parts: Mapping[str, Mapping[str, tuple[str, ...]]] = field(default_factory=dict)
+    levels: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def title(self) -> str:
         return TITLES[self.key]
+
+    def tree(self, harness: str) -> settingtree.Tree:
+        """The choice tree of the checklist of ``harness``."""
+        return settingtree.Tree.of(self.harnesses[harness], self.parts.get(harness),
+                                   self.levels.get(harness, settingtree.LEVELS))
 
 
 @dataclass
@@ -99,6 +108,12 @@ writes (setting-tree T§3: ``user_activity``, ``own_activity``, ``own_fp``), so 
     limit_episodes: dict[str, Any] = field(default_factory=dict)
     limit_counter: int = 0
     trees: dict[str, Any] = field(default_factory=dict)
+    # devin-harness T§5, T§8, T§6: per card key and harness, the model UID of the type in force (``models``) and
+    # whether that type was chosen while its model was free (``chosen_free``: ``{"type", "free"}``); per card and
+    # harness, the shown path of the value in force as kankan last wrote or judged it complete (``paths``)
+    models: dict[str, Any] = field(default_factory=dict)
+    chosen_free: dict[str, Any] = field(default_factory=dict)
+    paths: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -122,7 +137,7 @@ writes (setting-tree T§3: ``user_activity``, ``own_activity``, ``own_fp``), so 
         state.trees = {card_id: entry for card_id, entry in state.trees.items()
                        if isinstance(entry, dict) and all(isinstance(entry.get(k), str) for k in TREE_FIELDS)
                        and activity(entry["user_activity"]) is not None and activity(entry["own_activity"]) is not None}
-        for name in ("settings", "cards", "construction", "retiring"):
+        for name in ("settings", "cards", "construction", "retiring", "models", "chosen_free", "paths"):
             if not isinstance(getattr(state, name), dict):
                 raise ValueError(f"invalid {name}")
         if not isinstance(state.pending, list) or not isinstance(state.members_done, list):
@@ -245,7 +260,7 @@ def _validate(card: Card, spec: CardSpec) -> tuple[Values, list[str], list[str]]
             problems.append(template.format(harness=harness))
             continue
         items = matches[0].items
-        tree = settingtree.read(settingtree.Tree.of(offered),
+        tree = settingtree.read(spec.tree(harness),
                                 [(item.name, item.state == "complete", item.pos) for item in items], harness)
         if tree.kind == "flat":
             _validate_flat(harness, [item for item in items if "-" in item_name(item.name)], spec, offered, chosen,
@@ -348,7 +363,7 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
         was_invalid = record.get("invalid", False)
         old_fp = record.get("fingerprint")
         record.update(key=key, structural=problems, fingerprint=fp, revision=revision)
-        invalid = bool(problems or record.get("probes"))
+        invalid = bool(problems or record.get("probes") or record.get("costs"))
         record["invalid"] = invalid
         # Supersede label actions while preserving ordered, deduplicated feedback.
         state.pending = [a for a in state.pending
@@ -398,6 +413,11 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
             value = dict(record.get("value", {}))
             value.update(new)
             record["value"] = value
+            # devin-harness T§8: a new complete path is judged free or not again from its model's cost
+            chosen = state.chosen_free.get(key, {})
+            for harness, name in new.items():
+                if chosen.get(harness, {}).get("type") != name:
+                    chosen.pop(harness, None)
             feedback = applied_text(old, new)
             if feedback is None and was_invalid:
                 feedback = messages.SETTINGS_FIXED.format(current=display(new))

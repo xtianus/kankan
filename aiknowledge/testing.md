@@ -37,3 +37,5 @@
 - `procutil.terminate_session`/`terminate_pids` reap the processes they kill: when a test's own `Popen` child is killed that way, `Popen.wait()` may return 0 (ECHILD); assert that the process has exited (`poll() is not None`), never on its exit code.
 - The end-to-end phase and question tests use [`tests/journeys.py`](../tests/journeys.py) to initialize and start the project. The terminal and card waits use private tmux and the fake board.
 - `.venv/bin/mypy` checks every module in `kankan/` with the global settings in `pyproject.toml`. See [developer manual §7](../docs/developer-manual.md#7-type-annotations) for the annotation rules.
+
+- [`tests/conftest.py`](../tests/conftest.py) filters real Devin from PATH; `enable_devin(agent_path)` in [`tests/helpers.py`](../tests/helpers.py) installs the fake backed by [`fake_agent.py`](../tests/fakes/fake_agent.py). The catalog fixtures are [`devin-models.json`](../tests/fixtures/models/devin-models.json) and [`devin-models-full.json`](../tests/fixtures/models/devin-models-full.json).

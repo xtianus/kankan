@@ -331,6 +331,8 @@ def availability(project: Project, instance: str, task_id: str, lead_harness: st
                 reason = "model rejected" if status == "rejected" else None if status == "ok" else "model not verified"
         if reason is None and agent_type.name in excluded:
             reason = excluded[agent_type.name]
+        if reason is None and boardsettings.cost_refused(project, boardsettings.PARTNERS, agent_type):
+            reason = "no longer free"  # devin-harness T§8: `partner start` refuses it like any type left out
         if reason is not None:
             result.left_out.append({"type": agent_type.name, "reason": reason})
             continue

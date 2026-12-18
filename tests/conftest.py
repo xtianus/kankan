@@ -58,6 +58,11 @@ def isolated_home(tmp_path, monkeypatch, request):
     monkeypatch.setenv("GIT_COMMITTER_NAME", "Test")
     monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.invalid")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    # devin-harness T§3: Devin is an optional harness, known where `devin` is on PATH. No test runs a real one: the
+    # directories holding it leave PATH, and the tests that need Devin put tests/fakes/devin on it.
+    monkeypatch.setenv("PATH", os.pathsep.join(
+        entry for entry in os.environ.get("PATH", "").split(os.pathsep)
+        if entry and not os.access(os.path.join(entry, "devin"), os.X_OK)))
     monkeypatch.setenv("KANKAN_SKIP_PREFLIGHT", "1")  # tests/test_doctor.py unsets it where it matters
     # launchers started by tests (real processes in private tmux servers) step every 0.5 s instead of 1 s;
     # tests/test_e2e.py::test_card_goes_from_backlog_to_done keeps the real pace

@@ -313,3 +313,138 @@ def test_unexpected_preparation_error_releases_the_assignment(project, fake, mon
         assert record.holder is None and record.held is None and record.assignment is None
     finally:
         release(project, launcher)
+
+
+# ---------------------------------------------------------------------- the model UID of a task (devin-harness T§5)
+
+DEVIN = "devin-swe21-medium"
+
+
+@pytest.fixture
+def devin_project(project, agent_path):
+    from tests.helpers import enable_devin
+    enable_devin(agent_path)
+    project.cfg.agents = {"phases": {"impl": [{"type": DEVIN, "max": 1}]}}
+    save_config(project.paths, project.cfg)
+    return project
+
+
+def activate_with(project, fake, lease, holder_type):
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", holder=lease.instance,
+                    holder_type=holder_type, assignment="3" * 16, held="assigned")
+    oid = project.refs.write_blob(record.to_dict())
+    project.refs.create(card_ref(card["id"]), oid)
+    done = activation.activate(project, lease, card["id"], "3" * 16)
+    assert done is not None
+    return done
+
+
+def test_the_activation_stores_the_model_uid_of_the_type(devin_project, fake, leases):
+    lease = leases("impl-devin-1", DEVIN)
+    done = activate_with(devin_project, fake, lease, DEVIN)
+    assert done.task["model"] == "swe-2-1-medium"
+    assert instancestate.load_state(devin_project.paths, lease.instance).task["model"] == "swe-2-1-medium"
+
+
+def test_the_activation_stores_a_claude_model_too(project, fake, leases):
+    done = activate_with(project, fake, leases("impl-claude-1"), CLAUDE)
+    assert done.task["model"] == "claude-opus-5-5"
+
+
+def launcher_holding(project, lease):
+    from kankan.launcher import Launcher
+    from tests.launcher_fakes import FakeTmux
+    launcher = Launcher(project, FakeTmux(), lease.instance)
+    launcher.lease = lease
+    return launcher
+
+
+def model_of(command):
+    return command[command.index("--model") + 1]
+
+
+def test_the_agent_restarts_with_the_model_it_started_with(devin_project, fake, leases):
+    from dataclasses import replace
+    lease = leases("impl-devin-1", DEVIN)
+    activate_with(devin_project, fake, lease, DEVIN)
+    assert model_of(launcher_holding(devin_project, lease).agent_command()) == "swe-2-1-medium"
+    # the Devin list renamed the type: its old name no longer parses, the started UID still serves
+    renamed = replace(lease, type="devin-oldname-medium")
+    assert model_of(launcher_holding(devin_project, renamed).agent_command()) == "swe-2-1-medium"
+    # the name now points at another model: the task goes on with the one it started with
+    remapped = replace(lease, type="devin-swe21-high")
+    command = launcher_holding(devin_project, remapped).agent_command()
+    assert model_of(command) == "swe-2-1-medium"
+
+
+def test_without_a_stored_model_the_type_is_parsed_as_before(devin_project, fake, leases):
+    from dataclasses import replace
+    from kankan.errors import KankanError
+    lease = leases("impl-devin-1", DEVIN)
+    activate_with(devin_project, fake, lease, DEVIN)
+
+    def forget(state):
+        state.task.pop("model")
+    instancestate.update_state(devin_project.paths, lease.instance, forget)
+    assert model_of(launcher_holding(devin_project, replace(lease, type="devin-swe21-high")).agent_command()) \
+        == "swe-2-1-high"
+    with pytest.raises(KankanError):
+        launcher_holding(devin_project, replace(lease, type="devin-oldname-medium")).agent_command()
+
+
+# ------------------------------------------- a name remapped between the reservation and the activation (devin T§5)
+
+def remap_swe21_to_high(project):
+    """The Devin list points ``devin-swe21-medium`` at ``swe-2-1-high`` (and renames the old model away, so that no
+    type is shared): the reservation was made while the name meant ``swe-2-1-medium``."""
+    from tests.test_phase_settings import write_user_adapters
+    from pathlib import Path
+    write_user_adapters(Path.home(), {"devin": {"names": {
+        "swe-2-1-medium": {"name": "oldname"},
+        "swe-2-1-high": {"name": "swe21", "effort": "medium"}}}})
+    assert parse_type(DEVIN, boardsettings.adapters_for(project)).model == "swe-2-1-high"
+
+
+def test_a_name_remapped_to_an_unchecked_model_gives_the_card_back(devin_project, fake, leases, monkeypatch):
+    from kankan import auditlog
+    lease = leases("impl-devin-1", DEVIN)
+    remap_swe21_to_high(devin_project)
+    monkeypatch.setattr(boardsettings, "check_status",
+                        lambda project, agent_type: "ok" if agent_type.model == "swe-2-1-medium" else "needed")
+    card = fake.add_card(devin_project.cfg.lists["impl"], "Task")
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", holder=lease.instance,
+                    holder_type=DEVIN, assignment="3" * 16, held="assigned")
+    devin_project.refs.create(card_ref(card["id"]), devin_project.refs.write_blob(record.to_dict()))
+    assert activation.activate(devin_project, lease, card["id"], "3" * 16) is None
+    released = [e for e in auditlog.read(devin_project.paths) if e["event"] == "activation_released"]
+    assert released and released[-1]["reason"] == dispatcher.NOT_VERIFIED and released[-1]["card"] == card["id"]
+    current = record_of(devin_project, card["id"])
+    assert current is None or current.held != "active"
+    assert instancestate.load_state(devin_project.paths, lease.instance).task is None
+
+
+def test_a_name_remapped_to_a_checked_model_records_the_new_uid(devin_project, fake, leases):
+    lease = leases("impl-devin-1", DEVIN)
+    remap_swe21_to_high(devin_project)
+    done = activate_with(devin_project, fake, lease, DEVIN)
+    assert done.task["model"] == "swe-2-1-high"
+    assert instancestate.load_state(devin_project.paths, lease.instance).task["model"] == "swe-2-1-high"
+
+
+def test_another_harness_is_not_checked_again_at_activation(project, fake, leases, monkeypatch):
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "needed")
+    done = activate_with(project, fake, leases("impl-claude-1"), CLAUDE)
+    assert done.task["model"] == "claude-opus-5-5"
+
+
+def test_a_devin_type_that_no_longer_resolves_gives_the_card_back(devin_project, fake, leases):
+    from kankan import auditlog
+    lease = leases("impl-devin-1", DEVIN)
+    card = fake.add_card(devin_project.cfg.lists["impl"], "Task")
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", holder=lease.instance,
+                    holder_type="devin-gone-medium", assignment="3" * 16, held="assigned")
+    devin_project.refs.create(card_ref(card["id"]), devin_project.refs.write_blob(record.to_dict()))
+    assert activation.activate(devin_project, lease, card["id"], "3" * 16) is None
+    released = [e for e in auditlog.read(devin_project.paths) if e["event"] == "activation_released"]
+    assert released and released[-1]["reason"] == dispatcher.NOT_VERIFIED

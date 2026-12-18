@@ -154,6 +154,7 @@
     ],
     "harness_operation": "^\\s*(?P<op>\\S.*operation.+)$",
     "label_color": "orange",
+    "maker": "anthropic",
     "skills_dir": "~/.claude/skills",
     "teamreview": [
       "claude",
@@ -392,6 +393,7 @@
       "${CODEX_HOME:-~/.codex}/auth.json"
     ],
     "label_color": "green",
+    "maker": "openai",
     "skills_dir": "~/.codex/skills",
     "teamreview": [
       "codex",
@@ -441,5 +443,163 @@
       "-"
     ],
     "session_env": "CODEX_THREAD_ID"
+  },
+  "devin": {
+    "optional": true,
+    "command": [
+      "devin",
+      "--process-model",
+      "in-process",
+      "--respect-workspace-trust",
+      "false",
+      "--permission-mode",
+      "dangerous"
+    ],
+    "full_access": [
+      "--permission-mode",
+      "dangerous"
+    ],
+    "login_check": [
+      "sh",
+      "-c",
+      "out=$(devin auth status 2>&1); code=$?; case \"$out\" in *[Nn]ot\\ logged\\ in*) exit 1;; esac; exit $code"
+    ],
+    "login_check_confirms": true,
+    "login_check_out": [],
+    "login_command": [],
+    "login_terminal": "devin auth login",
+    "logged_out": [
+      "not logged in",
+      "devin auth login",
+      "how would you like to log in\\?"
+    ],
+    "new_conversation": "/clear",
+    "prompt_cache": {
+      "expiry": "estimated",
+      "lifetime_minutes": 5,
+      "reporter": null
+    },
+    "submit_key": "Enter",
+    "queue_while_working": true,
+    "ready": [
+      "^\\s*❭\\s+ask devin to build features"
+    ],
+    "working": [
+      "esc twice to interrupt",
+      "guide devin while it works"
+    ],
+    "limit": [
+      "you.?ve hit your monthly spend limit",
+      "monthly spend limit",
+      "hit your spend cap",
+      "you.?ve hit your (session|[0-9]+-hour|weekly|usage) limit",
+      "you.?ve (hit|reached|exceeded)[^.:;!?\\n]{0,80}limit",
+      "(session|weekly|usage|rate)[ -]?limit[^.:;!?\\n]{0,30}(reached|exceeded)",
+      "(reached|exceeded)[^.:;!?\\n]{0,40}(session|weekly|usage|rate)[ -]?limit",
+      "workspace is out of credits",
+      "out of[^.:;!?\\n]{0,30}usage"
+    ],
+    "prompt_line": [
+      "^\\s*❭(\\s|$)",
+      "^│\\s"
+    ],
+    "background": [],
+    "limit_reset": [
+      "resets?\\s+(at\\s+)?[0-9]{1,2}(:[0-9]{2})?\\s*(am|pm)?",
+      "resets?\\s+(on\\s+)?(mon|tue|wed|thu|fri|sat|sun)",
+      "resets?\\s+(on\\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)",
+      "(resets?|try again)\\s+in[:\\s]+[0-9]",
+      "try again at(\\s|$)"
+    ],
+    "trust": [],
+    "trust_answer": [],
+    "known": [],
+    "model_args": [
+      "--model",
+      "{model}"
+    ],
+    "effort_args": [],
+    "exit_command": "/exit",
+    "version_command": [
+      "devin",
+      "--version"
+    ],
+    "models_from": {
+      "protocol": "devin-json",
+      "command": [
+        "devin",
+        "--process-model",
+        "in-process",
+        "models",
+        "list",
+        "--format",
+        "json"
+      ]
+    },
+    "model_check": [
+      "devin",
+      "--process-model",
+      "in-process",
+      "--respect-workspace-trust",
+      "false",
+      "--permission-mode",
+      "normal",
+      "--model",
+      "{model}",
+      "-p",
+      "Reply OK"
+    ],
+    "model_check_home": {
+      "env": "HOME",
+      "files": [
+        ".local/share/devin/credentials.toml"
+      ],
+      "from": "~"
+    },
+    "label_color": "purple",
+    "skills_dir": "~/.config/devin/skills",
+    "teamreview": [
+      "devin",
+      "--process-model",
+      "in-process",
+      "--respect-workspace-trust",
+      "false",
+      "--permission-mode",
+      "normal",
+      "--model",
+      "{model}",
+      "-p"
+    ],
+    "partner": [
+      "devin",
+      "--process-model",
+      "in-process",
+      "--respect-workspace-trust",
+      "false",
+      "--permission-mode",
+      "dangerous",
+      "--model",
+      "{model}",
+      "-p"
+    ],
+    "partner_fork": [],
+    "session_env": "",
+    "maker": "",
+    "makers": {
+      "claude": "anthropic",
+      "opus": "anthropic",
+      "sonnet": "anthropic",
+      "haiku": "anthropic",
+      "fable": "anthropic",
+      "gpt": "openai",
+      "gemini": "google",
+      "swe": "cognition",
+      "kimi": "moonshot",
+      "glm": "zhipu",
+      "grok": "xai",
+      "deepseek": "deepseek",
+      "nemotron": "nvidia"
+    },
+    "names": {}
   }
 }

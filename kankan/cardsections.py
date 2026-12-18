@@ -13,7 +13,9 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
-from typing import Iterable
+from typing import Collection, Iterable
+
+from kankan.model_catalog import MODEL_PARTS, TYPE_PATTERN
 
 ALL = "all"
 NOTES = "none"  # the notes target: its section reaches no agent
@@ -23,7 +25,6 @@ PHASE_WORDS = {"analysis": "analysis", "impl": "impl", "implementation": "impl",
 
 _CANDIDATE = re.compile(r"^ {0,3}#{1,6}[ \t]*agent(?::|(?=\s)|$)(.*?)[ \t]*#*[ \t]*$", re.IGNORECASE)
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-_TYPE_NAME = re.compile(r"([a-z][a-z0-9]*)-([a-z]+)(\d*)([a-z]*)-([a-z]+)")  # model_catalog's type name
 _PHASE_HARNESS = re.compile(r"^(\S+)(?: | ?- ?)(\S+)$")  # spaces collapsed: `impl claude`, `impl-claude`, `impl - claude`
 # Markdown line endings only: str.splitlines also splits on \v, \f, \x1c-\x1e, \x85, U+2028 and U+2029.
 _LINE_END = re.compile(r"(?<=\n)|(?<=\r)(?!\n)")
@@ -36,7 +37,10 @@ class Problem:
     reason: str
 
 
-TypeKey = tuple[str, str, str, str, str]  # harness, family, version digits, variant, effort; "" for a part left out
+# harness, family, version digits, variant, effort; "" for a part left out. For a harness whose adapter names its models
+# (devin-harness T§4) the parts are the harness, the model name, "", "" and the effort: the model name stands for family
+# and version and is matched exactly.
+TypeKey = tuple[str, str, str, str, str]
 
 
 @dataclass(frozen=True)
@@ -46,6 +50,7 @@ class Section:
     body: str
     line: int
     type_key: TypeKey | None = None  # the parts of a type target
+    exact: bool = False  # the target names a model of a named catalog: its model name is matched exactly
 
 
 @dataclass(frozen=True)
@@ -72,10 +77,18 @@ def _quote(word: str, limit: int = 40) -> str:
     return f"`{word if len(word) <= limit else word[:limit - 1] + '…'}`"
 
 
-def type_key(name: str) -> TypeKey | None:
-    """The parts of a full type name (``codex-gpt61sol-high``), or None when it is not one."""
-    found = _TYPE_NAME.fullmatch(name.lower())
-    return None if found is None else (found.group(1), found.group(2), found.group(3), found.group(4), found.group(5))
+def type_key(name: str, named: Collection[str] = ()) -> TypeKey | None:
+    """The parts of a full type name (``codex-gpt61sol-high``), or None when it is not one. A type of a harness in
+    ``named`` keeps its whole model name (``devin-fopus55swe21medium-medium``); a model name that is not
+    ``<family><digits><variant>`` keeps it too."""
+    found = TYPE_PATTERN.fullmatch(name.lower())
+    if found is None:
+        return None
+    harness, model, effort = found.groups()
+    split = None if harness in named else MODEL_PARTS.fullmatch(model)
+    if split is None:
+        return (harness, model, "", "", effort)
+    return (harness, split.group(1), split.group(2), split.group(3), effort)
 
 
 def matches(key: TypeKey, agent_type: TypeKey) -> bool:
@@ -83,17 +96,20 @@ def matches(key: TypeKey, agent_type: TypeKey) -> bool:
     return key[:2] == agent_type[:2] and all(not part or part == theirs for part, theirs in zip(key[2:], agent_type[2:]))
 
 
-def type_target(harness: str, rest: str, types: set[str]) -> tuple[TypeKey | None, str | None]:
+def type_target(harness: str, rest: str, types: set[str], named: Collection[str] = ()) -> tuple[TypeKey | None, str | None]:
     """``<harness>-<rest>`` as a type target (workflow T§18.2 step 4): ``rest`` is the compact model, optionally
     followed by ``-<effort>``; the family is the longest of the harness's families it starts with, then the version
     digits, then the variant, which must be one the harness has for that family. The reason when it is none, or when it
     matches no type the harness offers."""
-    offered = [key for key in (type_key(name) for name in types) if key is not None and key[0] == harness]
+    offered = [key for key in (type_key(name, named) for name in types) if key is not None and key[0] == harness]
     invalid = f"{_quote(harness + '-' + rest)} is not an agent type {harness} offers"
     parts = rest.split("-")
     if len(parts) > 2 or not all(parts):
         return None, invalid
     compact_model, effort = parts[0], parts[1] if len(parts) == 2 else ""
+    if harness in named:  # devin-harness T§4: a full type or ``<harness>-<model name>``, matched exactly
+        exact: TypeKey = (harness, compact_model, "", "", effort)
+        return (exact, None) if any(matches(exact, other) for other in offered) else (None, invalid)
     families = sorted({key[1] for key in offered if compact_model.startswith(key[1])}, key=len, reverse=True)
     if not families:
         return None, invalid
@@ -114,13 +130,15 @@ def _normalized(key: TypeKey) -> str:
     return f"{key[0]}-{key[1]}{key[2]}{key[3]}" + (f"-{key[4]}" if key[4] else "")
 
 
-def target_of(text: str, harnesses: set[str], types: set[str]) -> tuple[str | None, str | None]:
+def target_of(text: str, harnesses: set[str], types: set[str],
+              named: Collection[str] = ()) -> tuple[str | None, str | None]:
     """The normalized target of a heading's text after ``agent`` (workflow T§18.2), or the reason it is invalid."""
-    target, _, reason = _target(text, harnesses, types)
+    target, _, reason = _target(text, harnesses, types, named)
     return target, reason
 
 
-def _target(text: str, harnesses: set[str], types: set[str]) -> tuple[str | None, TypeKey | None, str | None]:
+def _target(text: str, harnesses: set[str], types: set[str],
+            named: Collection[str] = ()) -> tuple[str | None, TypeKey | None, str | None]:
     words = text.strip().lstrip(":").strip().lower().split()
     if not words:
         return None, None, "no target after `agent`"
@@ -142,14 +160,15 @@ def _target(text: str, harnesses: set[str], types: set[str]) -> tuple[str | None
         return None, None, f"{_quote(joined)}: write the phase before the harness"
     harness, _, rest = joined.partition("-")
     if len(words) == 1 and harness in harnesses and rest:
-        key, reason = type_target(harness, rest, types)
+        key, reason = type_target(harness, rest, types, named)
         return (None, None, reason) if key is None else (_normalized(key), key, None)
     return None, None, f"{_quote(joined)} is not a target"
 
 
-def parse(desc: str, harnesses: Iterable[str], types: Iterable[str]) -> Parsed:
+def parse(desc: str, harnesses: Iterable[str], types: Iterable[str], named: Collection[str] = ()) -> Parsed:
     """The specification (the text before the first heading candidate), the agent sections and the problems of
-    ``desc``; ``harnesses`` are the configured harnesses, ``types`` the type names their adapters offer."""
+    ``desc``; ``harnesses`` are the configured harnesses, ``types`` the type names their adapters offer, ``named`` the
+    harnesses whose adapter names its models (their type targets are matched exactly, devin-harness T§4)."""
     known_harnesses = {name.lower() for name in harnesses}
     known_types = {name.lower() for name in types}
     spec_end = None
@@ -162,7 +181,9 @@ def parse(desc: str, harnesses: Iterable[str], types: Iterable[str]) -> Parsed:
 
     def close() -> None:
         if current:
-            sections.append(Section(current[0], current[1], _render(current[1], current[2]), current[3], current[4]))
+            key = current[4]
+            sections.append(Section(current[0], current[1], _render(current[1], current[2]), current[3], key,
+                                    key is not None and key[0] in named))
     for number, raw in enumerate((part for part in _LINE_END.split(desc) if part), start=1):
         text = raw.rstrip("\r\n")
         start = offset
@@ -191,7 +212,7 @@ def parse(desc: str, harnesses: Iterable[str], types: Iterable[str]) -> Parsed:
         close()
         current = None
         heading = text.rstrip()
-        target, key, reason = _target(candidate.group(1), known_harnesses, known_types)
+        target, key, reason = _target(candidate.group(1), known_harnesses, known_types, named)
         if target is not None and target in seen:
             reason = f"duplicate heading (first at line {seen[target]})"
         if reason:
@@ -217,7 +238,7 @@ def reaches(section: Section, phase: str, agent_type: str) -> bool:
     agent_type = agent_type.lower()
     harness = agent_type.split("-", 1)[0]
     if section.type_key is not None:
-        mine = type_key(agent_type)
+        mine = type_key(agent_type, {harness} if section.exact else ())
         return mine is not None and matches(section.type_key, mine)
     return section.target in (ALL, phase, harness, f"{phase}-{harness}")
 

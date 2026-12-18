@@ -9,12 +9,14 @@ import json
 import os
 import re
 import math
+import shutil
 import string
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
 from importlib import resources
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Collection, Iterable, List, Optional, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Collection, Iterable, List, Mapping, Optional, TypedDict, cast
 
 from kankan.agentstatus import STATUSES, Status as AgentStatus, StatusConfig
 from kankan.errors import KankanError, Status
@@ -28,7 +30,9 @@ _FLAGS = re.I | re.M
 
 CACHE_REPORTERS = ("claude_status_line",)  # the mechanisms kankan knows for an exact cache expiry (agents T§5.7)
 DEFAULT_PROMPT_CACHE = {"expiry": "estimated", "lifetime_minutes": 30, "reporter": None}
-MAX_COMBINATIONS = 200  # one check item per combination on a setting card checklist; Trello caps a checklist at 200 items
+# one check item per combination on a flat checklist; Trello caps a checklist at 200 items. A named catalog's models
+# (devin-harness T§2) are never counted: its checklists are choice trees
+MAX_COMBINATIONS = 200
 # The parts of an agent type ``<harness>-<family><version>-<effort>`` (agents T§2.3): every name must parse back.
 _HARNESS = re.compile(r"[a-z][a-z0-9]*")
 _FAMILY = re.compile(r"[a-z]+")
@@ -38,14 +42,29 @@ _EFFORT = re.compile(r"[a-z]+")
 _COLOR = re.compile(r"([a-z]+(_[a-z]+)?)?")
 
 
-class ModelDefinition(TypedDict):
-    """One model of an adapter, keyed by the slug of the harness's ``--model`` argument. The ``version`` keeps its dots
-    (``5.5``); ``efforts`` are the supported efforts, highest first."""
+class _ModelRequired(TypedDict):
     family: str
     version: str
     variant: str
     display: str
     efforts: list[str]
+
+
+class ModelDefinition(_ModelRequired, total=False):
+    """One model of an adapter, keyed by the slug of the harness's ``--model`` argument. The ``version`` keeps its dots
+    (``5.5``); ``efforts`` are the supported efforts, highest first. The optional keys belong to catalog models with
+    their own names (devin-harness T§4), absent for Claude Code and Codex: ``name`` (the model name of the type),
+    ``levels`` (the tree values in ``devin_catalog.LEVELS`` order, empty for none), ``version_key`` (the numbers of the
+    version, its sort key), ``cost`` (``free`` or ``paid``), ``kind`` (``single`` or ``fusion``) and ``maker``. A
+    fusion model's ``family`` and ``version`` are its lead's."""
+    name: str
+    levels: list[str]
+    version_key: list[int]
+    cost: str
+    cost_tier: str
+    cost_summary: str
+    kind: str
+    maker: str
 
 
 class _CatalogSource(TypedDict, total=False):
@@ -54,12 +73,14 @@ class _CatalogSource(TypedDict, total=False):
     protocol: str  # how the command answers (CATALOG_PROTOCOLS); ``json`` when absent
 
 
-CATALOG_PROTOCOLS = ("json", "claude-stream-json")
+CATALOG_PROTOCOLS = ("json", "claude-stream-json", "devin-json")
+# devin-harness T§2: a catalog that names its own models; its adapter takes no ``models`` list
+NAMED_CATALOG = "devin-json"
+NAMED_MODELS_REFUSED = "devin models come from its catalog; name them with `names`"
 
-
-class _ModelCheckHome(TypedDict, total=False):
-    env: str
-    files: list[str]
+# strong-weak T§10, devin-harness T§9: ``from`` is the directory the ``files`` are linked from (a path, ``~`` expanded);
+# without it, the home variable's own value
+_ModelCheckHome = TypedDict("_ModelCheckHome", {"env": str, "files": list[str], "from": str}, total=False)
 
 
 @dataclass
@@ -136,6 +157,19 @@ class Adapter:
     partner: List[str] = field(default_factory=list)
     partner_fork: List[str] = field(default_factory=list)
     session_env: str = ""
+    # devin-harness T§3: a harness known only where its command is installed
+    optional: bool = False
+    # devin-harness T§10: the login command the user runs in a terminal when the harness has no board login
+    login_terminal: str = ""
+    # devin-harness T§7: the maker of every model of the harness, else of the models of a family
+    maker: str = ""
+    makers: dict[str, str] = field(default_factory=dict)
+    # devin-harness T§5: the Devin list, model UID -> {name, effort, maker}, every field optional
+    names: dict[str, dict[str, str]] = field(default_factory=dict)
+    # devin-harness T§4, T§5: what ``load_adapter`` found for doctor, never configured: the catalog's models left out
+    # (``[uid, reason]``) and the ``names`` entries whose model the catalog does not list
+    catalog_skipped: List[List[str]] = field(default_factory=list, repr=False)
+    unlisted_names: List[str] = field(default_factory=list, repr=False)
 
     if TYPE_CHECKING:
         # A model version probe attaches this observation only after it has finished.
@@ -242,12 +276,40 @@ def models_overridden(main_checkout: Path | None, harness: str) -> bool:
     return models_override_source(main_checkout, harness) is not None
 
 
-def adapter_types(main_checkout: Path | None = None) -> list[str]:
-    """The harnesses that have an adapter (the keys of the merged files, ``null`` entries deleted)."""
+def _entry_installed(entry: object) -> bool:
+    """Whether a merged adapter entry's harness is present: always, unless the entry is ``optional`` and its command's
+    program is not on ``PATH`` (devin-harness T§3)."""
+    if not isinstance(entry, dict) or entry.get("optional") is not True:
+        return True
+    command = entry.get("command")
+    return isinstance(command, list) and bool(command) and isinstance(command[0], str) \
+        and shutil.which(command[0]) is not None
+
+
+def installed(adapter: Adapter) -> bool:
+    """devin-harness T§3: the harness's program is on ``PATH``."""
+    return bool(adapter.command) and shutil.which(adapter.command[0]) is not None
+
+
+def adapter_types(main_checkout: Path | None = None, installed_only: bool = True) -> list[str]:
+    """The harnesses that have an adapter (the keys of the merged files, ``null`` entries deleted). An optional harness
+    whose program is not installed is left out unless ``installed_only`` is false (devin-harness T§3)."""
     data = _merged(_overrides(main_checkout))
     if any(key.lower() == RESERVED_TYPE for key in data):  # headings ignore case
         raise KankanError(Status.CONFIG_ERROR, RESERVED_MESSAGE)
-    return [key for key in data if not key.startswith("_")]
+    return [key for key, entry in data.items()
+            if not key.startswith("_") and (not installed_only or _entry_installed(entry))]
+
+
+def optional_harness(harness: str) -> bool:
+    """devin-harness T§3: the shipped adapter of ``harness`` is optional (Devin)."""
+    return bool(_shipped().get(harness, {}).get("optional"))
+
+
+def absent_harness(main_checkout: Path | None, harness: str) -> bool:
+    """devin-harness T§3: ``harness`` has an adapter but is optional and not installed."""
+    return harness in adapter_types(main_checkout, installed_only=False) and \
+        harness not in adapter_types(main_checkout)
 
 
 def expand(template: list[str], **values: str) -> list[str]:
@@ -267,6 +329,27 @@ def version_key(version: str) -> tuple[int, ...]:
 def compact(model: ModelDefinition) -> str:
     """The compact name of a model in agent types: family, version without dots and variant (``opus55``, ``gpt61sol``)."""
     return model["family"] + model["version"].replace(".", "") + model["variant"]
+
+
+def model_name(model: ModelDefinition) -> str:
+    """The model name of a type (devin-harness T§4): the catalog's or the Devin list's ``name``, else the compact name."""
+    return model.get("name") or compact(model)
+
+
+def effort_in_model(adapter: Adapter) -> bool:
+    """devin-harness T§2: an adapter without ``effort_args`` passes the effort as part of the model UID."""
+    return not adapter.effort_args
+
+
+def named_catalog(adapter: Adapter) -> bool:
+    """devin-harness T§4: the adapter's models come from a catalog that names them (Devin's)."""
+    return adapter.models_from.get("protocol") == NAMED_CATALOG
+
+
+def maker(adapter: Adapter, model: ModelDefinition) -> str:
+    """devin-harness T§7: the model's maker (the Devin list's), else the family's in ``makers``, else the harness's,
+    else the family itself. A fusion model's family is its lead's."""
+    return model.get("maker") or adapter.makers.get(model["family"]) or adapter.maker or model["family"]
 
 
 def display(model: ModelDefinition) -> str:
@@ -345,12 +428,18 @@ def _placeholders(argv: list[str]) -> list[str]:
 _ERROR_LABEL = re.compile(r"^[ \t]*(?:[A-Za-z]+[ \t]+){0,2}error:[ \t]*", re.I | re.M)
 
 
+def _required(adapter: Adapter, *names: str) -> list[str]:
+    """The placeholders a template must hold: ``{effort}`` only when the effort has its own arguments (devin-harness
+    T§2: an effort-in-model adapter's templates may omit it)."""
+    return [name for name in names if name != "effort" or not effort_in_model(adapter)]
+
+
 def _check_partner(adapter: Adapter) -> None:
     """strong-weak T§10: the partner templates take only their placeholders (``{report}`` at most once), carry the
     harness's full-access arguments, and a fork template needs a brief one to fall back to."""
-    for key, allowed, required in (("partner", {"model", "effort", "report"}, ["model", "effort"]),
+    for key, allowed, required in (("partner", {"model", "effort", "report"}, _required(adapter, "model", "effort")),
                                    ("partner_fork", {"model", "effort", "session", "report"},
-                                    ["model", "effort", "session"])):
+                                    _required(adapter, "model", "effort", "session"))):
         argv = getattr(adapter, key)
         _template(argv, allowed, required if argv else [])
         if _placeholders(argv).count("report") > 1:
@@ -399,22 +488,38 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
             raise ValueError("a harness name is lowercase letters and digits and starts with a letter: it begins agent types")
         merged = dict(merged)
         merged.pop("seed", None)  # v1 seeds in the user file they share with this version: types come from the board
+        named = isinstance(merged.get("models_from"), dict) and merged["models_from"].get("protocol") == NAMED_CATALOG
         # Models from the agent's catalog (or the shipped list standing in for a missing one) follow the account.
-        if not _models_overridden(overrides, harness) and merged.get("models_from"):
+        if not named and not _models_overridden(overrides, harness) and merged.get("models_from"):
             from kankan.model_catalog import cached
             catalog = cached(harness)
             if catalog:
                 merged["models"] = catalog["models"]
         merged["status"] = _status_config(merged.get("status"))
-        merged["models"] = normalize_models(merged.get("models"))
+        skipped: list[list[str]] = []
+        colliding: dict[str, ModelDefinition] = {}
+        unnamed: dict[str, ModelDefinition] = {}
+        if named:
+            if _models_overridden(overrides, harness) or "models" in merged:
+                raise ValueError(NAMED_MODELS_REFUSED)
+            from kankan.model_catalog import cached
+            catalog = cached(harness)
+            from kankan import devin_catalog
+            merged["models"] = devin_catalog.validate(catalog["models"] if catalog else {})
+            colliding = catalog.get("colliding", {}) if catalog else {}
+            unnamed = catalog.get("unnamed", {}) if catalog else {}
+            skipped = [list(item) for item in catalog.get("skipped", [])] if catalog else []
+        else:
+            merged["models"] = normalize_models(merged.get("models"))
         adapter = Adapter(type=harness, **{k: v for k, v in merged.items() if not k.startswith("_")})
+        adapter.catalog_skipped = skipped
         missing = [arg for arg in adapter.full_access if arg not in adapter.command]
         if missing:
             raise ValueError(f"command must contain the full-access arguments {' '.join(missing)}")
         _template(adapter.model_args, {"model"}, ["model"])
-        _template(adapter.effort_args, {"effort"}, ["effort"])
-        _template(adapter.model_check, {"model", "effort"}, ["model", "effort"])
-        _template(adapter.teamreview, {"model", "effort"}, ["model", "effort"] if adapter.teamreview else [])
+        _template(adapter.effort_args, {"effort"}, ["effort"] if adapter.effort_args else [])
+        _template(adapter.model_check, {"model", "effort"}, _required(adapter, "model", "effort"))
+        _template(adapter.teamreview, {"model", "effort"}, _required(adapter, "model", "effort") if adapter.teamreview else [])
         _check_partner(adapter)
         _template(adapter.version_command, set())
         _template(adapter.models_from.get("command", []), set())
@@ -427,6 +532,8 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
             for target in adapter.model_check_home.get("files", []):
                 if Path(target).is_absolute() or ".." in Path(target).parts or not _name(target):
                     raise ValueError("model_check_home files must be relative names")
+            if not isinstance(adapter.model_check_home.get("from", ""), str):
+                raise ValueError("model_check_home from must be a path")
         for key in ("exit_timeout_seconds", "start_timeout_seconds", "model_check_timeout_seconds", "model_check_retry_seconds"):
             value = getattr(adapter, key)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
@@ -441,6 +548,12 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
             raise ValueError("skills_dir must be a string")
         _check_known(adapter)
         _check_background(adapter)
+        _check_makers(adapter)
+        if named:
+            adapter.models, adapter.unlisted_names = _apply_names(adapter, colliding, unnamed)
+            adapter.catalog_skipped = [item for item in skipped if item[0] not in adapter.models]
+        elif adapter.names:
+            raise ValueError("names apply to a harness whose catalog names its models")
         adapter.limit_lines = _anchored_limits(adapter)
         _check_model_check_patterns(adapter)
         for group in (adapter.ready, adapter.working, adapter.limit, adapter.limit_reset, adapter.trust, adapter.restart_keep,
@@ -501,6 +614,117 @@ def _limit_match(adapter: Adapter, text: str) -> Optional[str]:
         if _compile(anchored).search(text):
             return pattern
     return None
+
+
+_MAKER = re.compile(r"[a-z][a-z0-9]*")
+_MODEL_NAME = re.compile(r"[a-z][a-z0-9]*")
+
+
+def _check_makers(adapter: Adapter) -> None:
+    """devin-harness T§2, T§3, T§7: ``optional`` a boolean, ``login_terminal`` a string, ``maker`` and the values of
+    ``makers`` maker words."""
+    if not isinstance(adapter.optional, bool):
+        raise ValueError("optional must be true or false")
+    if not isinstance(adapter.login_terminal, str):
+        raise ValueError("login_terminal must be a string")
+    if not isinstance(adapter.maker, str) or adapter.maker and not _MAKER.fullmatch(adapter.maker):
+        raise ValueError("maker must be lowercase letters and digits")
+    if not isinstance(adapter.makers, dict) or not all(
+            isinstance(family, str) and isinstance(value, str) and _MAKER.fullmatch(value)
+            for family, value in adapter.makers.items()):
+        raise ValueError("makers must map families to lowercase maker names")
+    if not isinstance(adapter.names, dict):
+        raise ValueError("names must map model UIDs to entries")
+
+
+def _apply_names(adapter: Adapter, colliding: Optional[Mapping[str, ModelDefinition]] = None,
+                 unnamed: Optional[Mapping[str, ModelDefinition]] = None) \
+        -> tuple[dict[str, ModelDefinition], list[str]]:
+    """devin-harness T§5: the Devin list applied to the catalog's models, to the ``colliding`` ones (left out because
+    another model derives the same type) and to the ``unnamed`` ones (left out because kankan cannot name them): a given
+    name, effort or maker replaces the derived one (the tree levels stay). Colliding models without an entry whose
+    type is still shared only among them stay out, and so do unnamed models without an entry; a colliding model with
+    an entry whose tree levels another model also has takes its name as its variant level; an unnamed model takes its
+    name as its variant level, its effort as its effort level and, for a fusion model, ``+<name>`` as its sidekick
+    level. Returns the models and the entries whose model the catalog does not list. Raises ValueError naming the
+    entry for an invalid one, one whose type another model already has, an unnamed model given no name, and a rescued
+    model whose setting path another model has or is made of the shown words ``base`` or ``noversion``."""
+    from kankan.devin_catalog import LEVELS
+    variant_at, effort_at, sidekick_at, version_at = (LEVELS.index(level) for level in
+                                                      ("variant", "effort", "sidekick", "version"))
+    candidates = dict(colliding or {})
+    rescued_unnamed = {uid: model for uid, model in (unnamed or {}).items() if uid in adapter.names}
+    models = {uid: cast(ModelDefinition, dict(model))
+              for uid, model in {**adapter.models, **candidates, **rescued_unnamed}.items()}
+    unlisted: list[str] = []
+    listed = {item[0] for item in adapter.catalog_skipped}
+    renamed = {uid for uid, entry in adapter.names.items()
+               if isinstance(entry, dict) and (entry.get("name") or entry.get("effort"))}
+    for uid, entry in adapter.names.items():
+        if not isinstance(entry, dict) or not set(entry) <= {"name", "effort", "maker"}:
+            raise ValueError(f"names entry {uid}: give an object with name, effort or maker")
+        name, effort, made = entry.get("name"), entry.get("effort"), entry.get("maker")
+        if name is not None and (not isinstance(name, str) or not _MODEL_NAME.fullmatch(name)):
+            raise ValueError(f"names entry {uid}: a name is lowercase letters and digits starting with a letter")
+        if effort is not None and (not isinstance(effort, str) or not _EFFORT.fullmatch(effort)):
+            raise ValueError(f"names entry {uid}: an effort is lowercase letters")
+        if made is not None and (not isinstance(made, str) or not _MAKER.fullmatch(made)):
+            raise ValueError(f"names entry {uid}: a maker is lowercase letters and digits")
+        model = models.get(uid)
+        if model is None:
+            if uid not in listed:  # a UID the catalog lists but left out is doctor's skipped model, not unlisted
+                unlisted.append(uid)
+            continue
+        if uid in rescued_unnamed:
+            if not name:
+                raise ValueError(f"names entry {uid}: kankan cannot name this model: give a name")
+            levels = list(model["levels"])
+            levels[variant_at] = name
+            levels[effort_at] = effort or model["efforts"][0]
+            if model["kind"] == "fusion":
+                levels[sidekick_at] = "+" + name
+            model["levels"] = levels
+        if name:
+            model["name"] = name
+        if effort:
+            model["efforts"] = [effort]
+        if made:
+            model["maker"] = made
+    groups: dict[tuple[str, str], list[str]] = {}
+    for uid, model in models.items():
+        groups.setdefault((model_name(model), model["efforts"][0]), []).append(uid)
+    for group in groups.values():
+        if len(group) > 1 and all(uid in candidates and uid not in adapter.names for uid in group):
+            for uid in group:  # an unresolved collision: offered once an entry names one of them
+                del models[uid]
+    paths = Counter(tuple(model["levels"]) for model in models.values())
+    for uid in candidates:
+        model = models.get(uid)
+        if model is not None and uid in adapter.names and paths[tuple(model["levels"])] > 1:
+            levels = list(model["levels"])  # a rescued model gets its own setting path: its name as its variant
+            levels[variant_at] = model_name(model)
+            model["levels"] = levels
+    owners: dict[tuple[str, str], str] = {}
+    for uid, model in models.items():
+        key = (model_name(model), model["efforts"][0])
+        if key in owners:
+            given = uid if uid in renamed else owners[key]  # the entry that gave the pair, not a maker-only one
+            raise ValueError(f"names entry {given}: the type {adapter.type}-{key[0]}-{key[1]} is already "
+                             f"{owners[key] if given == uid else uid}'s")
+        owners[key] = uid
+    final = Counter(tuple(model["levels"]) for model in models.values())
+    for uid in [*candidates, *rescued_unnamed]:
+        model = models.get(uid)
+        if model is None or uid not in adapter.names:
+            continue
+        levels = model["levels"]
+        if levels[variant_at] == "base" or levels[version_at] == "noversion":
+            raise ValueError(f"names entry {uid}: the name {model_name(model)} is a word the setting cards show; "
+                             f"give another name")
+        if final[tuple(levels)] > 1:
+            raise ValueError(f"names entry {uid}: the setting path of {adapter.type}-{model_name(model)} is another "
+                             f"model's; give another name")
+    return models, unlisted
 
 
 def _check_known(adapter: Adapter) -> None:
@@ -873,3 +1097,13 @@ def parse_resume(text: str, now: datetime, tz: Optional[tzinfo] = None) -> Optio
     if candidate <= local_now:
         candidate += timedelta(days=1)
     return candidate
+
+
+def model_identity(adapter: Adapter, slug: str) -> tuple[str, str, str]:
+    """devin-harness T§7: ``(maker, family, version digits)`` of a model of ``adapter``, its lead's for a fusion model
+    (whose family and version are the lead's). Two types run the same model when their identities are equal. A model
+    the adapter no longer lists has an empty identity, equal to no other."""
+    model = adapter.models.get(slug)
+    if model is None:
+        return ("", "", f"?{adapter.type}:{slug}")
+    return (maker(adapter, model), model["family"], model["version"].replace(".", ""))
