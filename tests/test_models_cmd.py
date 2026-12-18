@@ -46,4 +46,64 @@ def test_cost_details_in_text_and_json(agent_path):
     rows, text = models_cmd.models(None, "devin", False)
     row = next(row for row in rows if row["cost_summary"] and row["cost_tier"])
     assert row["cost_tier"]
-    assert "  ".join((row["uid"], row["type"], row["cost"], row["cost_tier"], row["cost_summary"])) in text
+    width = max(len(r["type"]) for r in rows)
+    assert f'{row["type"]:<{width}}  ' + "  ".join((row["uid"], row["cost"], row["cost_tier"], row["cost_summary"])) in text
+
+
+def test_catalog_alignment(agent_path):
+    enable_devin(agent_path)
+    rows, text = models_cmd.models(None, "devin", False)
+    width = max(len(row["type"]) for row in rows)
+    lines = text.splitlines()
+    assert len(lines) == len(rows)
+    for row, line in zip(rows, lines):
+        assert line.startswith(f'{row["type"]:<{width}}  {row["uid"]}  ')
+
+
+def test_skipped_alignment_and_json(agent_path, monkeypatch, capsys):
+    import json
+    from kankan import adapters, cli
+
+    enable_devin(agent_path)
+    adapter = adapters.load_adapter(None, "devin")
+    adapter.catalog_skipped = [["unknown-model", "unknown family"]]
+    monkeypatch.setattr(adapters, "load_adapter", lambda *args: adapter)
+    rows, text = models_cmd.models(None, "devin", False)
+    offered = rows[:-1]
+    width = max(len(row["type"]) for row in offered)
+    assert text.splitlines()[-1] == " " * (width + 2) + "unknown-model  needs a name: unknown family"
+    keys = {"uid", "type", "display", "cost", "kind", "cost_tier", "cost_summary"}
+    assert all(set(row) == keys for row in offered)
+    assert rows[-1] == {"uid": "unknown-model", "type": None, "display": None, "cost": None,
+                        "kind": None, "cost_tier": None, "cost_summary": None, "reason": "unknown family"}
+    assert cli.main(["adapter", "models", "devin", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"] == rows
+    free_rows, free_text = models_cmd.models(None, "devin", True)
+    free_width = max(len(row["type"]) for row in free_rows)
+    assert free_width < width
+    assert len(free_text.splitlines()) == len(free_rows)
+    for row, line in zip(free_rows, free_text.splitlines()):
+        assert row["cost"] == "free"
+        assert line.startswith(f'{row["type"]:<{free_width}}  {row["uid"]}  ')
+    assert "unknown-model" not in free_text
+
+
+def test_skipped_only_alignment(agent_path, monkeypatch):
+    from kankan import adapters, model_catalog
+
+    enable_devin(agent_path)
+    adapter = adapters.load_adapter(None, "devin")
+    adapter.catalog_skipped = [["unknown-model", "unknown family"]]
+    monkeypatch.setattr(adapters, "load_adapter", lambda *args: adapter)
+    monkeypatch.setattr(model_catalog, "offered_types", lambda adapter: [])
+    rows, text = models_cmd.models(None, "devin", False)
+    assert len(rows) == 1
+    assert text == "unknown-model  needs a name: unknown family"
+
+
+def test_non_catalog_alignment(agent_path):
+    rows, text = models_cmd.models(None, "claude", False)
+    width = max(len(row["type"]) for row in rows)
+    assert len(text.splitlines()) == len(rows)
+    for row, line in zip(rows, text.splitlines()):
+        assert line == f'{row["type"]:<{width}}  {row["uid"]}  -'

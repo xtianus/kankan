@@ -31,7 +31,7 @@ The card's author accepted these decisions:
 
 **The Devin list.** An optional list in the adapter's configuration, user (`~/.config/kankan/agents.json`) or project (`kankan.tune/agents.json`), gives a type name to a Devin model ([§4](#4-type-names)) and may state its maker ([§6](#6-the-same-model-in-another-harness)). It never limits what is offered. An entry whose model the catalog does not list has no effect, and `kankan doctor` names it.
 
-**Choosing models.** `kankan adapter models devin` prints Devin's whole catalog, one model per line, with its type name, its cost as Devin states it and `free` for a free model. `--free` keeps the free models only. `--json` prints the same data. The command needs no board and changes nothing. It helps to find the type name to give `kankan up`, which takes types as arguments.
+**Choosing models.** `kankan adapter models devin` prints Devin's whole catalog, one model per line, with no header line. Each line starts with the model's kankan type name, padded to the width of the longest type shown, so that the model IDs start in one column; then come the model ID, `free` or `paid`, and the cost details as Devin states them. A model that needs a name is listed as `<id>  needs a name: <reason>` without a type: its line starts with blanks as wide as the type column, so its ID stays in the ID column (with no leading blanks when no typed line is shown). `--free` keeps the free models only, omits the models that need a name, and pads to the longest type it shows. `--json` prints the same data, unchanged. The command needs no board and changes nothing. It helps to find the type name to give `kankan up`, which takes types as arguments.
 
 ## 4. Type names
 

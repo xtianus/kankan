@@ -215,6 +215,7 @@ With `--fix`, under the project lock, skipping cards a live instance holds: dele
 | `kankan doctor [--no-fix] [--offline]` | [§4](#4-kankan-doctor) |
 | `kankan merge-request [<source>] [--into <branch>] [--remote] [--bottom]` | [workflow T§14](workflow_spec_technical.md#14-merge-requests) |
 | `kankan adapter check <instance>\|<file> [--harness <harness>]` | [agents T§2.4](workflowagents_spec_technical.md#24-kankan-adapter-check) |
+| `kankan adapter models <harness> [--free] [--json]` | [devin-harness T§11](devin-harness_spec_technical.md#11-other-surfaces): type-first plain-text listing, no header, model IDs aligned |
 | `kankan skill install [--force]`, `kankan skill show <skill>` | [skills T§2](workflowskills_spec_technical.md#2-skill-files-and-commands) |
 | `kankan release <card> --force`, `kankan purge-remote [--remote <name>]` | [§5.2](#52-administration-commands) |
 | `kankan destroy [--confirm <phrase>]…` | [§7](#7-kankan-destroy) |

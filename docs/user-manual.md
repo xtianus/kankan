@@ -165,7 +165,7 @@ Use combinations offered by your installed harness adapters. The dispatcher watc
 
 `kankan up` prints its progress on stderr, including a line every 15 seconds while it waits for the dispatcher or agents.
 
-Devin offers its catalog as types `devin-<name>-<effort>`, for example `devin-swe21-medium`, `devin-opus55fast-high` and the fusion type `devin-fopus55swe21medium-medium`. Run `kankan adapter models devin [--free] [--json]` to see the catalog, costs and type names. No Devin type is offered until the catalog has been read successfully.
+Devin offers its catalog as types `devin-<name>-<effort>`, for example `devin-swe21-medium`, `devin-opus55fast-high` and the fusion type `devin-fopus55swe21medium-medium`. Run `kankan adapter models devin [--free] [--json]` to see the catalog, costs and type names: each line starts with the type name to pass to `kankan up`, with the model IDs aligned in the next column. No Devin type is offered until the catalog has been read successfully.
 
 You can give models shorter names in the Devin `names` list in `~/.config/kankan/agents.json` or `kankan.tune/agents.json`. Entries have the form `{ "<model UID>": {"name": "jackmodel", "effort": "medium", "maker": "cognition"} }`; effort and maker are optional. Names start with a lowercase letter and contain only lowercase letters and digits. A given name replaces the derived name.
 
@@ -346,7 +346,7 @@ Agents run their own commands, which you never need: among them, `kankan partner
 
 Most commands also accept `--json` to print their result as JSON for scripts.
 
-- `kankan adapter models devin [--free] [--json]` — list Devin catalog models, optionally only free models or as JSON.
+- `kankan adapter models devin [--free] [--json]` — list Devin catalog models, optionally only free models or as JSON; each line starts with the type name to pass to `kankan up`, with the model IDs aligned in the next column.
 
 ## Appendix B. Configuration reference
 
