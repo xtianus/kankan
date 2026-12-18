@@ -1077,7 +1077,7 @@ class Launcher:
         if hint:
             self.update(lambda state: setattr(state, "assignment_hint", None)
                         if state.assignment_hint == hint else None)
-        if self.task is not None:
+        if self.task is not None and self.state != "starting":  # a restarted agent writes once its new screen is ready
             return self.flush(cls)
         return False
 
@@ -1119,8 +1119,9 @@ class Launcher:
             return False
         self.log("agent_restarted_for_model", old=self.launched_model, new=model)
         partners.end_attempts(self.project.paths, self.instance)
+        # the launcher's own probes (login checks of the coordinator) are not part of the agent's tree
         procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=instances.KILL_GRACE,
-                                      keep=self.adapter.restart_keep, own=set())
+                                      keep=self.adapter.restart_keep, own=self.own_children())
         agent.poll()
         self.resume_state = "working"
         self.set_state("starting")
@@ -1129,8 +1130,8 @@ class Launcher:
 
     def begin_task(self, task: Dict[str, Any]) -> None:
         self.forget_turn()
+        self.task = task  # before a restart, so that `starting` is published with the card held
         restarted = self.restart_for_model(task)
-        self.task = task
         self.ready_since = None
         self.inactivity_reported = False
         self.harness_episode = None

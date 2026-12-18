@@ -27,7 +27,8 @@ def idle_with_process(launcher, monkeypatch, model):
     launcher.agent = SimpleNamespace(poll=lambda: None, pid=4242)
     launcher.launched_model = model
     launcher.fresh_agent = False
-    monkeypatch.setattr(procutil, "terminate_agent_tree", lambda pid, *a, **k: ended.append(pid))
+    monkeypatch.setattr(procutil, "terminate_agent_tree", lambda pid, *a, **k: ended.append((pid, k["own"])))
+    monkeypatch.setattr(launcher, "own_children", lambda: {4242, 5151})  # 5151: a login check of the coordinator
     monkeypatch.setattr(procutil, "start_time", lambda pid: 0)
 
     def spawn():
@@ -43,9 +44,10 @@ def test_other_model_restarts_the_agent_and_sends_the_prompt_alone(launcher, mon
     spawned, ended, spawned_model = idle_with_process(launcher, monkeypatch, "old-model")
     spawned_model[0] = "new-model"
     launcher.begin_task(dict(TASK, model="new-model"))
-    assert ended == [4242] and spawned == [True]
+    assert ended == [(4242, {4242, 5151})] and spawned == [True]  # the launcher's own checks are spared
     assert [write.kind for write in launcher.writes] == ["prompt"]
     assert launcher.state == "starting" and launcher.resume_state == "working"
+    assert launcher.derived() == "working"  # published with the card held, never as idle
     assert launcher.launched_model == "new-model"
 
 
