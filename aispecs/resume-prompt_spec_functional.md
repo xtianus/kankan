@@ -1,4 +1,4 @@
-# Resume prompts while waiting for the user — functional specification (not implemented)
+# Resume prompts while waiting for the user — functional specification
 
 ## 1. Scope
 

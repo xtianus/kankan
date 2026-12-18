@@ -697,6 +697,23 @@ def background(adapter: Adapter, text: str) -> Optional[str]:
     return _first(adapter.background, "\n".join(lines[last + 1:]))
 
 
+def last_submitted_prompt(adapter: Adapter, text: str) -> Optional[str]:
+    """The text of the last prompt submitted to the agent on a captured screen (resume-prompt T§2): of the lines matching
+    ``prompt_line``, the bottom-most is the composer and is skipped, the next one up is the echo of the submitted
+    prompt, returned without the match and stripped. Only that first line is read. With fewer than two matching lines
+    it returns None."""
+    echoes: List[str] = []
+    for line in reversed(text.split("\n")):
+        for pattern in adapter.prompt_line:
+            found = _compile(pattern).search(line)
+            if found:
+                echoes.append(line[found.end():].strip())
+                break
+        if len(echoes) == 2:
+            return echoes[1]
+    return None
+
+
 def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[datetime],
                     tz: Optional[tzinfo]) -> Optional[Classification]:
     """Use the latest limit line for both freshness and resume time (agents T§5.8)."""

@@ -1,4 +1,4 @@
-# Resume prompts while waiting for the user — technical specification (not implemented)
+# Resume prompts while waiting for the user — technical specification
 
 Implements [resume-prompt F](resume-prompt_spec_functional.md). Changes [workflow T§20.3](workflow_spec_technical.md#203-forwarding-comments) (the working screen of a `waitinguser` instance), [agents T§5.3](workflowagents_spec_technical.md#53-signals-and-states), [agents T§5.4](workflowagents_spec_technical.md#54-screen-classification), [agents T§5.8](workflowagents_spec_technical.md#58-usage-limits) and [skills T§4.1](workflowskills_spec_technical.md#41-kankan-workflow).
 

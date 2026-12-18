@@ -244,6 +244,22 @@ def test_every_v1_screen_classifies_the_same_with_the_v2_adapters(path):
         assert result.state == state, (harness, result)
 
 
+@pytest.mark.parametrize("name,harness", [
+    ("working__claude_limit_resumed_working", "claude"), ("working__codex_limit_resumed_working", "codex"),
+    ("working__claude_resume_while_waiting", "claude"), ("working__codex_resume_while_waiting", "codex")])
+def test_last_submitted_prompt_reads_the_resume_prompt(name, harness):
+    adapter = load_adapter(None, harness)
+    assert adapters.last_submitted_prompt(adapter, (SCREENS / f"{name}.txt").read_text()) == "resume"
+
+
+def test_last_submitted_prompt_reads_the_first_line_of_a_paste_and_none_without_two_prompt_lines():
+    claude = load_adapter(None, "claude")
+    pasted = "❯ kankan: a comment from the user\n  second line of the paste\n\n✶ Working… (2s)\n\n❯ \n"
+    assert adapters.last_submitted_prompt(claude, "❯ older\n\n" + pasted) == "kankan: a comment from the user"
+    assert adapters.last_submitted_prompt(claude, "some output\n❯ \n") is None
+    assert adapters.last_submitted_prompt(claude, "no prompt here\n") is None
+
+
 def test_catalog_refresh_writes_the_v2_cache_and_feeds_the_adapter(tmp_path, isolated_home):
     script = tmp_path / "catalog.py"
     script.write_text("import json\nprint(json.dumps({'models': [{'slug': 'gpt-9-sol', 'visibility': 'list', 'priority': 1, "

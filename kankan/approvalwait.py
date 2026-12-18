@@ -91,14 +91,6 @@ def arm(launcher: Launcher, op_id: str, sent_wall: float) -> None:
                               "sent_wall": sent_wall, "armed_step": launcher.steps, "ready_wall": None}
 
 
-def _client_input_since(launcher: Launcher, wall: float) -> bool:
-    """An attached tmux client typed after ``wall`` (the activity the quiet check reads)."""
-    if not launcher.session:
-        return False
-    activity = launcher.tmux.client_activity(launcher.session)
-    return activity is not None and activity > wall
-
-
 def _fresh_ready(launcher: Launcher, cls: Classification) -> bool:
     turn = launcher.approval_turn
     return turn is not None and launcher.steps > turn["armed_step"] and cls.state == "ready" and not cls.background
@@ -118,7 +110,7 @@ def step(launcher: Launcher, cls: Classification) -> bool:
             or launcher.harness_episode is not None or not _fresh_ready(launcher, cls):
         launcher.recovery_since = None  # the grace counts continuous fresh readiness only
         return False
-    if _client_input_since(launcher, turn["sent_wall"]):
+    if launcher.client_input_since(turn["sent_wall"]):
         launcher.log("approval_turn_dropped", card=turn["card"], reason="terminal_input")
         drop(launcher)
         return False
@@ -230,6 +222,7 @@ def _recovered(launcher: Launcher, turn: dict[str, Any]) -> None:
     launcher.waiting_saw_ready = True
     launcher.next_comment_poll = 0.0  # the approval, then pending inputs, at once
     launcher.recovered = {"task_id": turn["task_id"], "wall": time.time()}
+    launcher.waiting_since_wall = launcher.recovered["wall"]  # resume-prompt T§3: the state is assigned directly
     launcher.log("approval_wait_recovered", card=turn["card"], task=turn["task_id"], item=turn["item"])
     launcher.refresh_prefix()
 
@@ -242,7 +235,7 @@ def reverted(launcher: Launcher, cls: Classification) -> bool:
         return False
     launcher.recovered = None
     task = launcher.task
-    if task is None or task.get("id") != recovered["task_id"] or _client_input_since(launcher, recovered["wall"]):
+    if task is None or task.get("id") != recovered["task_id"] or launcher.client_input_since(recovered["wall"]):
         return False
     launcher.log("approval_wait_reverted", card=task["card"], task=task["id"])
     launcher.ready_since = None
