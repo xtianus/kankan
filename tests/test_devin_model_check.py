@@ -35,7 +35,20 @@ def test_the_sandbox_links_only_the_credentials_into_a_private_home(agent_path):
         assert link.is_symlink() and link.resolve() == (home / CREDENTIALS).resolve()
         assert sorted(p.name for p in private.iterdir()) == [".local"]
         assert not (private / ".claude").exists()
-        assert "secret-token-1234" in sandbox.secrets or 'token = "secret-token-1234"' in sandbox.secrets
+        assert "secret-token-1234" in sandbox.secrets
+        assert sandbox.redact("error: bad token secret-token-1234") == "error: bad token [redacted]"
+    finally:
+        sandbox.cleanup()
+
+
+def test_the_sandbox_drops_the_inherited_xdg_roots(agent_path, monkeypatch, tmp_path):
+    enable_devin(agent_path)
+    user_home()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    sandbox = check_sandbox(load_adapter(None, "devin").model_check_home)
+    try:
+        assert "XDG_CONFIG_HOME" not in sandbox.env and "XDG_DATA_HOME" not in sandbox.env
     finally:
         sandbox.cleanup()
 
@@ -56,3 +69,16 @@ def test_the_check_runs_devin_in_that_home_with_the_model_uid_and_no_effort(agen
     argv = calls.read_text().split()
     assert argv[argv.index("--model") + 1] == "swe-2-1-medium" and "--effort" not in argv
     assert "--permission-mode" in argv and argv[argv.index("--permission-mode") + 1] == "normal"
+
+
+def test_an_unrecognized_failure_is_retried_and_never_a_rejection(agent_path):
+    """devin-harness T§9: Devin's checks are classified, so a failed exit that names no rejection (a logout before the
+    login check confirms it, a network error) is `failed`, checked again, rather than a lasting rejection."""
+    import dataclasses
+    enable_devin(agent_path)
+    user_home()
+    adapter = dataclasses.replace(load_adapter(None, "devin"), model_check=["sh", "-c", "echo boom; exit 3"])
+    assert boardsettings.classified(adapter)
+    agent_type = parse_type("devin-swe21-medium", {"devin": adapter})
+    entry = boardsettings._run_check(adapter, agent_type, "fake-v1", force=True, login_entry=None)
+    assert entry is not None and entry["status"] == "failed" and "retry_at" in entry

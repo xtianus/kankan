@@ -55,7 +55,7 @@ Validation changes in `adapters.py`:
 
 ## 3. An optional harness
 
-**Implements F§2 "An optional harness".** `adapters.installed(adapter)` is `shutil.which(adapter.command[0]) is not None`. `adapter_types(main_checkout)` gains `installed_only=True` (the default): an adapter with `optional: true` that is not installed is left out. Every caller listed by `rg adapter_types` keeps the default, so the `devin` checklists, the `only use devin…` items, `doctor`'s checks and the login checks ignore an absent Devin. `kankan adapter check` and the type parser use `installed_only=False`. `model_catalog.parse_type` on a type of a known but absent harness raises `config_error` with `HARNESS_NOT_INSTALLED` ("the devin harness is not installed"); `agents_up` passes it through. An adapter that is not optional and not installed keeps today's behaviour.
+**Implements F§2 "An optional harness".** An optional adapter that fails to load (an invalid Devin list) is left out of `boardsettings.adapters_for`, as if not installed, so the other harnesses go on; `parse_type` of its types raises its `config_error`, and `doctor` names it. `adapters.installed(adapter)` is `shutil.which(adapter.command[0]) is not None`. `adapter_types(main_checkout)` gains `installed_only=True` (the default): an adapter with `optional: true` that is not installed is left out. Every caller listed by `rg adapter_types` keeps the default, so the `devin` checklists, the `only use devin…` items, `doctor`'s checks and the login checks ignore an absent Devin. `kankan adapter check` and the type parser use `installed_only=False`. `model_catalog.parse_type` on a type of a known but absent harness raises `config_error` with `HARNESS_NOT_INSTALLED` ("the devin harness is not installed"); `agents_up` passes it through. An adapter that is not optional and not installed keeps today's behaviour.
 
 ## 4. Models and types
 
@@ -101,11 +101,11 @@ The same regex replaces the private copies in `settingtree.py` and `cardsections
 
 ### Catalog changes
 
-`SettingsState.trees[card_id]` gains `paths[harness]`: the path of the value in force as last written or judged complete. After a refresh that changes the models hash ([agents T§3.6](workflowagents_spec_technical.md#36-model-checks)), the dispatcher calls `settings_setup.sync_catalog(project, harness)` in its background thread, which takes `settings-construction.lock` without waiting (skipped when busy, retried at the next cycle) and, per checklist of that harness:
-1. **moved path:** the ticked items equal `paths[harness]` and the value in force is still offered at another path (its cost changed): write `path_of(value)` with `_tick`'s tick-before-delete order, no comment (the refusal of [§8](#8-free-models) comments when the change matters);
+`SettingsState` gains `paths[card_id][harness] = {"type", "path"}`: the value in force and its shown path as kankan last wrote it or the judgement read it complete (`boardsettings.stored_path`, `remember_path`). In each cycle the dispatcher's `catalog_refresh` compares the cached models hash with the one this project's checklists were last brought to (in memory, per project and harness, so once after the dispatcher starts and after another project's reading too) and, when they differ, calls `settings_setup.sync_catalog(project, harness)` in its background thread. It takes `settings-construction.lock` without waiting and returns False when busy or when the board cannot be read, and the next cycle tries again. It does not judge the cards first (their checklists still show the old catalog's paths) and, per checklist of that harness, uses `_sync_checklist`, which `kankan up` and `doctor` also run:
+1. **moved path:** the ticked items equal the stored path of the value in force, which is still offered at another path (its cost changed, or a level appeared and the old path reads incomplete or invalid): write `path_of(value)` with `_tick`'s tick-before-delete order, no comment (the refusal of [§8](#8-free-models) comments when the change matters);
 2. **withdrawn:** the value in force is no longer offered: today's `_sync_checklist` handling (the value in force, else the seed, else the empty tree, with `SETTINGS_RETICKED`);
 3. **open levels:** an incomplete or empty checklist is brought to its new layout by the next tree step, as today.
-`doctor` runs the same function for every harness. Rules 1 and 2 update `paths`.
+Rules 1 and 2 update `paths`.
 
 ## 7. Makers and the same model
 
@@ -128,7 +128,7 @@ The same regex replaces the private copies in `settingtree.py` and `cardsections
 
 ## 9. Model checks
 
-**Implements F§9.** `model_check_home` gains `from` (default: the harness's home variable's own value, today `CODEX_HOME`): each `files` entry is a relative path linked from `<from>/<path>` to `<private home>/<path>`, parents created. For Devin, `HOME` is the private home and `~/.local/share/devin/credentials.toml` is its only link. The check's result is read as today ([Claude model-check amendment](claude-model-checks_spec_technical.md#1-probe-classification)): `model_rejected` gets Devin's unknown-model message once observed. The cache key already includes the harness version, so each Devin update checks the effective combinations again. The template has no `{effort}`, and the key's effort is the type's.
+**Implements F§9.** `model_check_home` gains `from` (default: the harness's home variable's own value, today `CODEX_HOME`): each `files` entry is a relative path linked from `<from>/<path>` to `<private home>/<path>`, parents created. For Devin, `HOME` is the private home and `~/.local/share/devin/credentials.toml` is its only link. The private home is the probe's only root: the inherited `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` are removed, and each quoted value of the TOML credentials file is redacted from the probe's output. Devin's checks are classified (`boardsettings.classified`: a named catalog, even without `model_rejected` patterns), so an unrecognized failure is `failed` and retried rather than a lasting rejection. Otherwise the check's result is read as today ([Claude model-check amendment](claude-model-checks_spec_technical.md#1-probe-classification)): `model_rejected` gets Devin's unknown-model message once observed. The cache key already includes the harness version, so each Devin update checks the effective combinations again. The template has no `{effort}`, and the key's effort is the type's.
 
 ## 10. Login
 

@@ -112,18 +112,27 @@ def refreshed(project):
 def forget_attempts():
     dispatcher._CATALOG_TRIED.clear()
     dispatcher._CATALOG_RUNNING.clear()
+    dispatcher._CATALOG_SYNCED.clear()
     yield
     dispatcher._CATALOG_TRIED.clear()
     dispatcher._CATALOG_RUNNING.clear()
+    dispatcher._CATALOG_SYNCED.clear()
+
+
+def synced(project):
+    """The checklists of ``project`` brought to the cached catalog, as after the dispatcher's first cycle."""
+    dispatcher._CATALOG_SYNCED[(str(project.paths.kankan_dir), "devin")] = dispatcher._models_hash("devin")
 
 
 def test_a_fresh_reading_is_left_alone(project):
+    synced(project)
     assert dispatcher.catalog_refresh(project) is None
     assert refreshed(project) == []
 
 
 def test_a_reading_older_than_a_day_is_read_again_in_a_thread(project, monkeypatch):
     age_catalog(25 * 3600)
+    synced(project)
     calls = []
     monkeypatch.setattr(settings_setup, "sync_catalog", lambda project, harness: calls.append(harness))
     thread = dispatcher.catalog_refresh(project)
@@ -145,6 +154,7 @@ def test_a_reading_that_changes_the_models_syncs_the_checklists(project, monkeyp
     scenario.write_text(json.dumps({"devin": {"devin_catalog": str(path)}}))
     monkeypatch.setenv("FAKE_AGENT_SCENARIO", str(scenario))
     age_catalog(25 * 3600)
+    synced(project)
     calls = []
     monkeypatch.setattr(settings_setup, "sync_catalog", lambda project, harness: calls.append(harness))
     dispatcher.catalog_refresh(project).join(30)
@@ -157,6 +167,7 @@ def test_a_failed_reading_keeps_the_catalog_and_is_not_retried_within_an_hour(pr
     scenario.write_text(json.dumps({"devin": {"catalog_fail": True}}))
     monkeypatch.setenv("FAKE_AGENT_SCENARIO", str(scenario))
     age_catalog(49 * 3600)
+    synced(project)
     before = json.loads(model_catalog.cache_path("devin").read_text())
     dispatcher.catalog_refresh(project).join(30)
     after = json.loads(model_catalog.cache_path("devin").read_text())
@@ -175,3 +186,23 @@ def test_a_catalog_never_read_is_read_at_the_first_cycle(project, agent_path):
     assert model_catalog.catalog_age_seconds("devin") is None
     dispatcher.catalog_refresh(project).join(30)
     assert model_catalog.catalog_age_seconds("devin") is not None
+
+
+def test_the_first_cycle_brings_the_checklists_to_the_cached_catalog_once(project, monkeypatch):
+    """A catalog another project's dispatcher read, or read before this dispatcher started, is synced once."""
+    calls = []
+    monkeypatch.setattr(settings_setup, "sync_catalog", lambda project, harness: calls.append(harness) or True)
+    dispatcher.catalog_refresh(project).join(30)
+    assert calls == ["devin"] and refreshed(project) == []
+    assert dispatcher.catalog_refresh(project) is None
+
+
+def test_a_skipped_sync_is_retried_at_the_next_cycle(project, monkeypatch):
+    """The construction lock was busy (``sync_catalog`` False): the next cycle tries again until it runs."""
+    answers = [False, True]
+    calls = []
+    monkeypatch.setattr(settings_setup, "sync_catalog", lambda project, harness: calls.append(harness) or answers.pop(0))
+    dispatcher.catalog_refresh(project).join(30)
+    dispatcher.catalog_refresh(project).join(30)
+    assert calls == ["devin", "devin"]
+    assert dispatcher.catalog_refresh(project) is None

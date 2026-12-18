@@ -252,3 +252,31 @@ def test_the_sync_does_nothing_while_the_construction_lock_is_held(project, fake
         thread.join()
     assert result == [False]
     assert ticked_items(fake_trello, impl) == ["free", "21", "medium"]
+
+
+def test_an_invalid_devin_list_leaves_the_other_harnesses_working(project, agent_path):
+    """devin-harness F§4 "Errors": the Devin harness stops with its config_error; Claude and Codex go on."""
+    write_user_adapters(Path.home(), {"devin": {"names": {FUSION_UID: {"name": "Bad-Name"}}}})
+    adapters = boardsettings.adapters_for(project)
+    assert "devin" not in adapters and {"claude", "codex"} <= set(adapters)
+    assert parse_type("claude-opus55-medium", adapters).harness == "claude"
+    with pytest.raises(KankanError) as error:
+        parse_type(FREE, adapters)
+    assert error.value.status == Status.CONFIG_ERROR and FUSION_UID in error.value.message
+
+
+def test_a_level_that_appears_keeps_the_type_in_force_complete(project, fake_trello):
+    """devin-harness T§6 rule 1: a free lightning model makes the speed level visible under `free`, `21`: the path
+    kankan applied is rewritten to the complete one, without a comment."""
+    save_catalog(DEVIN_FULL_FIXTURE)
+    up(project, devin_agents(FREE), named=("impl",))
+    judge(project, fake_trello)
+    impl = impl_card(project, fake_trello)
+    assert ticked_items(fake_trello, impl) == ["free", "21", "medium"]
+    comments = len(fake_trello.card_comments(impl))
+    change_cost(project, "swe-2-1-medium-lightning", "Free", DEVIN_FULL_FIXTURE)
+    assert ticked_items(fake_trello, impl) == ["free", "21", "standard", "medium"]
+    assert read_devin(project, fake_trello, impl).type == FREE
+    assert len(fake_trello.card_comments(impl)) == comments
+    judge(project, fake_trello)
+    assert effective_name(project, "impl", "devin")[0] == FREE

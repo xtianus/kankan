@@ -17,8 +17,9 @@ from typing import Literal, Mapping, TypedDict, cast
 from kankan.config import atomic_write_json, file_lock
 from kankan.errors import KankanError, Status
 from kankan import messages
-from kankan.adapters import (NAMED_CATALOG, Adapter, ModelDefinition, absent_harness, compact, display, expand, load_adapter,
-                             model_name, models_overridden, named_catalog, normalize_models, version_key)
+from kankan.adapters import (NAMED_CATALOG, Adapter, ModelDefinition, absent_harness, adapter_types, compact, display,
+                             expand, load_adapter, model_name, models_overridden, named_catalog, normalize_models,
+                             optional_harness, version_key)
 
 __all__ = ["AgentType", "Catalog", "DoctorRefresh", "cache_path", "cached", "compact", "display", "offered_types",
            "parse_catalog", "parse_claude_catalog", "parse_type", "refresh", "refresh_for_doctor", "resolve_alias"]
@@ -84,6 +85,8 @@ def parse_type(text: str, adapters: Mapping[str, Adapter]) -> AgentType:
     if adapter is None:
         if absent_harness(None, harness):
             raise KankanError(Status.CONFIG_ERROR, messages.HARNESS_NOT_INSTALLED.format(harness=harness))
+        if optional_harness(harness) and harness in adapter_types(None):
+            load_adapter(None, harness)  # left out by `adapters_for` for its error: raise that config_error
         raise KankanError(Status.USAGE_ERROR, messages.TYPE_UNKNOWN_HARNESS.format(
             text=text, harness=harness, known=", ".join(sorted(adapters)) or "none"))
     if named_catalog(adapter):

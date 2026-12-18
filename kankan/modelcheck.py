@@ -133,6 +133,10 @@ class CheckSandbox:
         self.home.cleanup()
 
 
+TOML_STRING = re.compile(r"""=\s*["']([^"'\n]*)["']""")
+XDG_ROOTS = ('XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME')
+
+
 def check_sandbox(model_check_home: Mapping[str, Any] | None) -> CheckSandbox:
     """Prepare a model check's sandbox for an adapter's ``model_check_home`` (``{"env": ..., "files": [...], "from": ...}``)."""
     work = _isolated_directory('kankan-model-check-')
@@ -162,13 +166,21 @@ def check_sandbox(model_check_home: Mapping[str, Any] | None) -> CheckSandbox:
                         elif isinstance(value, list):
                             for item in value:
                                 collect(item)
-                    collect(json.loads(raw))
+                    if name.endswith('.toml'):
+                        # devin-harness T§9: Devin's credentials are TOML: each quoted value is a secret of its own
+                        secrets.update(value for value in TOML_STRING.findall(raw) if len(value) >= 8)
+                    else:
+                        collect(json.loads(raw))
                 except (OSError, ValueError):
                     pass
                 target = Path(home.name)/name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.symlink_to(original.resolve())
         env[variable] = home.name
+        if origin:
+            # the harness finds its files under the private home only, not through inherited XDG roots
+            for key in XDG_ROOTS:
+                env.pop(key, None)
     for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR'):
         env.pop(key, None)
     env.update(PWD=work.name, TMPDIR=work.name, TEMP=work.name, TMP=work.name)

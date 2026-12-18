@@ -256,6 +256,13 @@ def _sync_checklist(project: Project, card_id: str, checklist: Checklist, tree: 
     read = settingtree.read(tree, items, checklist.name)
     ticks = [boardconfig.item_name(name) for name, ticked, _ in sorted(items, key=lambda i: i[2]) if ticked]
     stored = boardsettings.stored_path(project, card_id, checklist.name)
+    if current in offered and stored is not None and stored == (current, ticks) and read.type != current:
+        # devin-harness T§6 rule 1, a moved path: the checklist still shows the path kankan applied, and the value in
+        # force is offered at another one (its cost changed, or a level appeared): written there, without a comment
+        ops = settingtree.edits(checklist.items, boardsettings.tree_layout(tree, current), tick_path=True)
+        boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
+        boardsettings.remember_path(project, card_id, checklist.name, current, [item for _, item in tree.path_of(current)])
+        return [], bool(ops)
     if read.kind in ("complete", "incomplete", "empty"):
         ops = settingtree.edits(checklist.items, read.layout)
         boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
@@ -264,12 +271,6 @@ def _sync_checklist(project: Project, card_id: str, checklist: Checklist, tree: 
         return [], bool(ops)
     if read.kind != "invalid":
         return [], False
-    if current in offered and stored is not None and stored == (current, ticks):
-        # devin-harness T§6 rule 1, a moved path: the value in force is offered at another path (its cost changed)
-        ops = settingtree.edits(checklist.items, boardsettings.tree_layout(tree, current), tick_path=True)
-        boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
-        boardsettings.remember_path(project, card_id, checklist.name, current, [item for _, item in tree.path_of(current)])
-        return [], bool(ops)
     withdrawn = next((t for t in (current, seed) if t and t not in offered
                       and (settingtree.names_path(t, ticks) or stored == (t, ticks))), None)
     if withdrawn is None:
@@ -296,20 +297,19 @@ def sync_catalog(project: Project, harness: str) -> bool:
     """devin-harness T§6 "Catalog changes": after a reading that changed ``harness``'s models, bring each of its
     setting checklists to the catalog: a moved path is rewritten, a withdrawn value replaced, an incomplete or empty
     tree brought to its new layout. The construction lock is taken without waiting: when busy, nothing is done and the
-    next reading retries. Returns whether it ran."""
+    dispatcher retries at its next cycle. Returns whether it ran on a readable board."""
     try:
         with construction_lock(project, blocking=False):
-            _sync_catalog(project, harness)
-            return True
+            return _sync_catalog(project, harness)
     except FileLockTimeout:
         project.log("catalog_sync_skipped", harness=harness, reason="construction busy")
         return False
 
 
-def _sync_catalog(project: Project, harness: str) -> None:
+def _sync_catalog(project: Project, harness: str) -> bool:
     read = project.board.settings_cards(boardsettings.kankan_list(project), LIVE)
     if not read.list_available:
-        return
+        return False
     # Not judged first: the checklists still show the old catalog's paths, which the new tree would call invalid.
     state = boardsettings.load(project)
     for key, spec in boardsettings.specs(project, state, boardsettings.adapters_for(project)).items():
@@ -325,6 +325,7 @@ def _sync_catalog(project: Project, harness: str) -> None:
         if wrote:
             boardsettings.record_tree(project, cards[0].id, cards[0].last_activity)
     boardsettings.drain_actions(project)
+    return True
 
 
 def instructions_text(project: Project) -> str:

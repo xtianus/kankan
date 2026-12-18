@@ -29,7 +29,7 @@ from kankan.modelcheck import CheckSandbox, PolledCommand, check_sandbox, classi
 from kankan.refstore import INTEGRATION_PREFIX
 from kankan.trello import Card, Checklist, SettingsRead, marker
 from kankan import boardconfig, messages, notify, settingtree
-from kankan.adapters import Adapter, adapter_types, expand, load_adapter, named_catalog
+from kankan.adapters import Adapter, adapter_types, expand, load_adapter, named_catalog, optional_harness
 from kankan.boardconfig import KEYS, OPTIONAL_KEYS, PARTNERS, PHASES, TEAMREVIEW, CardSpec, SettingsState
 from kankan.model_catalog import AgentType, offered_types, parse_type
 
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 Origin = Literal["card", "seed", "card invalid: seed"]
 # claude-model-checks T§2: ``limit`` (a usage limit), ``logged_out`` (confirmed by the login check) and ``failed`` (an
-# unrecognized failure) come from a harness whose checks are classified (``model_rejected``); all but ``ok`` and
+# unrecognized failure) come from a harness whose checks are classified (``classified``); all but ``ok`` and
 # ``rejected`` are retried
 CheckStatus = Literal["ok", "rejected", "timeout", "needed", "limit", "logged_out", "failed"]
 CACHED = ("ok", "rejected", "timeout", "limit", "logged_out", "failed")
@@ -79,8 +79,18 @@ def saved_optional(agents: Mapping[str, Any], key: str) -> list[str]:
 
 
 def adapters_for(project: Project) -> dict[str, Adapter]:
-    """Every harness with an adapter; ``config_error`` when one is invalid (agents T§2.1)."""
-    return {harness: load_adapter(project.main_checkout, harness) for harness in adapter_types(project.main_checkout)}
+    """Every harness with an adapter; ``config_error`` when one is invalid (agents T§2.1), except an optional one
+    (Devin, devin-harness F§4 "Errors"): it is left out, as if not installed, and the other harnesses go on;
+    ``parse_type`` and ``kankan doctor`` report its error."""
+    adapters: dict[str, Adapter] = {}
+    for harness in adapter_types(project.main_checkout):
+        try:
+            adapters[harness] = load_adapter(project.main_checkout, harness)
+        except KankanError as error:
+            if not optional_harness(harness):
+                raise
+            project.log("adapter_invalid", harness=harness, error=error.message)
+    return adapters
 
 
 def specs(project: Project, state: SettingsState, adapters: Mapping[str, Adapter]) -> dict[str, CardSpec]:
@@ -643,7 +653,7 @@ def _result(adapter: Adapter, agent_type: AgentType, data: Optional[Mapping[str,
     entry = data.get("results", {}).get(_check_key(adapter, observed["version"], agent_type))
     if not isinstance(entry, dict) or entry.get("status") not in CACHED:
         return None
-    if adapter.model_rejected and entry["status"] == "rejected" and entry.get("format") != RESULT_FORMAT:
+    if classified(adapter) and entry["status"] == "rejected" and entry.get("format") != RESULT_FORMAT:
         return None
     if _number(entry.get("started")) < _number(observed.get("since")):
         return None
@@ -747,7 +757,7 @@ def _run_check(adapter: Adapter, agent_type: AgentType, version: str, *, force: 
             "harness": adapter.type, "version": version, "template": _template_hash(adapter),
             "model": agent_type.model, "effort": agent_type.effort, "started": started,
             "at": datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
-        if adapter.model_rejected:
+        if classified(adapter):
             entry["format"] = RESULT_FORMAT
         if entry["status"] in ("timeout", "limit", "failed"):
             reset = entry.get("reset")
@@ -765,10 +775,17 @@ def _run_check(adapter: Adapter, agent_type: AgentType, version: str, *, force: 
         os.close(fd)
 
 
+def classified(adapter: Adapter) -> bool:
+    """Whether ``adapter``'s checks are classified (claude-model-checks T§1): it has ``model_rejected`` patterns, or
+    it names its models from a catalog (Devin, devin-harness T§9), whose offered models exist, so that an unrecognized
+    failure (a logout, a limit) is retried and never read as a rejection."""
+    return bool(adapter.model_rejected) or named_catalog(adapter)
+
+
 def _probe(adapter: Adapter, agent_type: AgentType, sandbox: CheckSandbox) -> dict[str, Any]:
     """Run the probe in ``sandbox`` and read its outcome (claude-model-checks T§1): ``status`` and, by status, the
     redacted ``message`` of a rejection or the ``cause`` and optional ``reset`` (epoch seconds) of a usage limit. A
-    harness without ``model_rejected`` keeps the earlier reading: any failed exit is a rejection."""
+    harness whose checks are not ``classified`` keeps the earlier reading: any failed exit is a rejection."""
     work = sandbox.work.name
     command = PolledCommand(expand(adapter.model_check, model=agent_type.model, effort=agent_type.effort),
                             adapter.model_check_timeout_seconds, cwd=work, env=sandbox.env, output_dir=work)
@@ -782,7 +799,7 @@ def _probe(adapter: Adapter, agent_type: AgentType, sandbox: CheckSandbox) -> di
             time.sleep(0.05)
         if command.timed_out:
             return {"status": "timeout", "message": ""}
-        if not adapter.model_rejected:
+        if not classified(adapter):
             return {"status": "ok", "message": ""} if code == 0 else \
                 {"status": "rejected", "message": sandbox.message(command.output)}
         probe = classify(adapter, tail(command.output), agent_type.model, agent_type.effort,

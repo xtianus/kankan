@@ -1149,6 +1149,7 @@ CATALOG_DAY_SECONDS = 24 * 3600  # devin-harness T§4: a named catalog is read a
 CATALOG_RETRY_SECONDS = 3600  # and at most once an hour per harness after a failed reading
 _CATALOG_TRIED: dict[tuple[str, str], float] = {}  # (project, harness) -> monotonic time of the last attempt
 _CATALOG_RUNNING: dict[str, threading.Thread] = {}
+_CATALOG_SYNCED: dict[tuple[str, str], str] = {}  # (project, harness) -> models hash its checklists were brought to
 
 
 def _models_hash(harness: str) -> str:
@@ -1160,13 +1161,14 @@ def _models_hash(harness: str) -> str:
 def catalog_refresh(project: Project) -> Optional[threading.Thread]:
     """devin-harness T§4 "The daily reading": in a background thread, outside every lock, read again each installed
     named catalog (Devin's) whose last successful reading is older than a day, at most once an hour per harness;
-    after a reading that changes the models, bring the setting checklists of that harness to the catalog
-    (``settings_setup.sync_catalog``). The thread never raises; it logs."""
+    whenever the cached models differ from those this project's checklists were last brought to (another project's
+    reading included, and once after the dispatcher starts), bring them to the catalog (``settings_setup.sync_catalog``),
+    again at the next cycle when that is skipped. The thread never raises; it logs."""
     key = str(project.paths.kankan_dir)
     running = _CATALOG_RUNNING.get(key)
     if running is not None and running.is_alive():
         return running
-    due = []
+    due, unsynced = [], []
     for harness in adapter_types(project.main_checkout):
         try:
             adapter = load_adapter(project.main_checkout, harness)
@@ -1178,20 +1180,23 @@ def catalog_refresh(project: Project) -> Optional[threading.Thread]:
         tried = _CATALOG_TRIED.get((key, harness))
         if (age is None or age >= CATALOG_DAY_SECONDS) and (tried is None or clock.monotonic() - tried >= CATALOG_RETRY_SECONDS):
             due.append(harness)
-    if not due:
+        elif _CATALOG_SYNCED.get((key, harness)) != _models_hash(harness):
+            unsynced.append(harness)
+    if not due and not unsynced:
         return None
 
     def body() -> None:
         from kankan import settings_setup
-        for harness in due:
-            _CATALOG_TRIED[(key, harness)] = clock.monotonic()
+        for harness in due + unsynced:
             try:
-                before = _models_hash(harness)
-                model_catalog.refresh(project.main_checkout, harness, force=True)
-                changed = _models_hash(harness) != before
-                project.log("catalog_refreshed", harness=harness, changed=changed)
-                if changed:
-                    settings_setup.sync_catalog(project, harness)
+                if harness in due:
+                    _CATALOG_TRIED[(key, harness)] = clock.monotonic()
+                    before = _models_hash(harness)
+                    model_catalog.refresh(project.main_checkout, harness, force=True)
+                    project.log("catalog_refreshed", harness=harness, changed=_models_hash(harness) != before)
+                current = _models_hash(harness)
+                if _CATALOG_SYNCED.get((key, harness)) != current and settings_setup.sync_catalog(project, harness):
+                    _CATALOG_SYNCED[(key, harness)] = current
             except Exception as err:  # noqa: BLE001 - a background reading never ends its process
                 project.log("catalog_refresh_failed", harness=harness, error=f"{type(err).__name__}: {err}")
     thread = threading.Thread(target=body, name="kankan-catalog-refresh", daemon=True)
