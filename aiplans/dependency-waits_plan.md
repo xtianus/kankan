@@ -2,6 +2,8 @@
 
 Card RwtGfCdv follows [dependency-waits F§1–§4](../aispecs/dependency-waits_spec_functional.md) and [dependency-waits T§1–§5](../aispecs/dependency-waits_spec_technical.md).
 
+Checked against integration commit `493da86` on `kankan-agents`. Its partner-continuation changes in `messages.py` and the user manual are outside the dependency sections. Use the existing dispatcher lease for the comment journal and coordinate the new wait reporting with the existing overlap reporter. The baseline runtime version is 0.2.83.
+
 ## 1. Evaluate attached cards and cycles
 
 In `deps.py`, implement the typed target results and the same-board, configured-list rules. Build the per-pass graph view with the shared lookup and qualified edges. Route card reads through the existing board reader and expose structured non-success HTTP status from `trello.py` where dependency lookup needs it. Make the task-kind and qualifying attachment checks reusable in `workflow.py` so dispatcher, launcher and diagnostics agree.
