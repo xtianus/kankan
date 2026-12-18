@@ -32,7 +32,7 @@ from kankan import (boardsettings, cards, deps, dirtyworktree, dispatcher, ibran
                     notify, qa, tune, workflow, worktrees)
 from kankan.cards import Record
 from kankan.instances import Lease, parse_name
-from kankan.adapters import named_catalog
+from kankan.adapters import named_catalog, optional_harness
 from kankan.model_catalog import parse_type
 
 if TYPE_CHECKING:
@@ -442,7 +442,8 @@ def _verified_model(project: Project, record: Record, ctx: workflow.Context) -> 
         adapters = boardsettings.adapters_for(project)
         agent_type = parse_type(record.holder_type or "", adapters)
     except KankanError:
-        return None, None
+        # a Devin type that no longer resolves (or a Devin list made invalid) names no checked model
+        return None, dispatcher.NOT_VERIFIED if optional_harness((record.holder_type or "").split("-", 1)[0]) else None
     adapter = adapters.get(agent_type.harness)
     if adapter is not None and named_catalog(adapter) and ctx.check(agent_type) != "ok":
         return agent_type.model, dispatcher.NOT_VERIFIED

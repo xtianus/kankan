@@ -639,7 +639,8 @@ def _apply_names(adapter: Adapter, colliding: Optional[Mapping[str, ModelDefinit
         -> tuple[dict[str, ModelDefinition], list[str]]:
     """devin-harness T§5: the Devin list applied to the catalog's models and to the ``colliding`` ones (left out because
     another model derives the same type): a given name, effort or maker replaces the derived one (the tree levels
-    stay). A colliding model without an entry whose type is still another model's stays out. Returns the models and
+    stay). Colliding models without an entry whose type is still shared only among them stay out; a colliding
+    model with an entry whose tree levels another model also has takes its name as its variant level. Returns the models and
     the entries whose model the catalog does not list. Raises ValueError naming the entry
     for an invalid one or one whose type another model already has."""
     candidates = dict(colliding or {})
@@ -665,10 +666,21 @@ def _apply_names(adapter: Adapter, colliding: Optional[Mapping[str, ModelDefinit
             model["efforts"] = [effort]
         if made:
             model["maker"] = made
-    keys = Counter((model_name(model), model["efforts"][0]) for model in models.values())
+    groups: dict[tuple[str, str], list[str]] = {}
+    for uid, model in models.items():
+        groups.setdefault((model_name(model), model["efforts"][0]), []).append(uid)
+    for group in groups.values():
+        if len(group) > 1 and all(uid in candidates and uid not in adapter.names for uid in group):
+            for uid in group:  # an unresolved collision: offered once an entry names one of them
+                del models[uid]
+    from kankan.devin_catalog import LEVELS
+    paths = Counter(tuple(model["levels"]) for model in models.values())
     for uid in candidates:
-        if uid not in adapter.names and keys[(model_name(models[uid]), models[uid]["efforts"][0])] > 1:
-            del models[uid]  # an unresolved collision: offered once an entry names one of them
+        model = models.get(uid)
+        if model is not None and uid in adapter.names and paths[tuple(model["levels"])] > 1:
+            levels = list(model["levels"])  # a rescued model gets its own setting path: its name as its variant
+            levels[LEVELS.index("variant")] = model_name(model)
+            model["levels"] = levels
     owners: dict[tuple[str, str], str] = {}
     for uid, model in models.items():
         key = (model_name(model), model["efforts"][0])

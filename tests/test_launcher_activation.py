@@ -436,3 +436,15 @@ def test_another_harness_is_not_checked_again_at_activation(project, fake, lease
     monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "needed")
     done = activate_with(project, fake, leases("impl-claude-1"), CLAUDE)
     assert done.task["model"] == "claude-opus-5-5"
+
+
+def test_a_devin_type_that_no_longer_resolves_gives_the_card_back(devin_project, fake, leases):
+    from kankan import auditlog
+    lease = leases("impl-devin-1", DEVIN)
+    card = fake.add_card(devin_project.cfg.lists["impl"], "Task")
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", holder=lease.instance,
+                    holder_type="devin-gone-medium", assignment="3" * 16, held="assigned")
+    devin_project.refs.create(card_ref(card["id"]), devin_project.refs.write_blob(record.to_dict()))
+    assert activation.activate(devin_project, lease, card["id"], "3" * 16) is None
+    released = [e for e in auditlog.read(devin_project.paths) if e["event"] == "activation_released"]
+    assert released and released[-1]["reason"] == dispatcher.NOT_VERIFIED

@@ -58,3 +58,27 @@ def test_given_name_clashing_with_offered_model_is_config_error(saved_catalog, g
         load_adapter(git_repo, "devin")
     assert error.value.status == Status.CONFIG_ERROR
     assert FIRST in error.value.message
+
+
+def test_rescued_models_get_distinct_setting_paths(saved_catalog, git_repo):
+    write_user_adapters(Path.home(), {"devin": {"names": {FIRST: {"name": "jack"}}}})
+    adapter = load_adapter(git_repo, "devin")
+    assert adapter.models[FIRST]["levels"] != adapter.models[SECOND]["levels"]
+    assert adapter.models[FIRST]["levels"][devin_catalog.LEVELS.index("variant")] == "jack"
+    assert adapter.models[OTHER]["levels"] == saved_catalog["models"][OTHER]["levels"]
+
+
+def test_an_entry_clashing_with_unresolved_models_is_config_error(saved_catalog, git_repo):
+    write_user_adapters(Path.home(), {"devin": {"names": {OTHER: {"name": "demo1abc"}}}})
+    with pytest.raises(KankanError) as error:
+        load_adapter(git_repo, "devin")
+    assert error.value.status == Status.CONFIG_ERROR
+    assert OTHER in error.value.message
+
+
+def test_the_models_hash_follows_the_colliding_models(saved_catalog):
+    from kankan import dispatcher
+    before = dispatcher._models_hash("devin")
+    saved_catalog["colliding"][FIRST] = dict(saved_catalog["colliding"][FIRST], cost_summary="changed")
+    model_catalog._save("devin", saved_catalog)
+    assert dispatcher._models_hash("devin") != before
