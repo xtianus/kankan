@@ -2,9 +2,9 @@
 
 Implements [devin-harness functional](../aispecs/devin-harness_spec_functional.md) and [technical](../aispecs/devin-harness_spec_technical.md).
 
-**Prerequisite:** choice trees (card `lwGPgUPU`) are integrated into `kankan-agents` and merged into the card branch (merge `2fe3225`). Steps 4 and 6 extend `settingtree.py` and `settings_setup.py` from that card.
+**Prerequisite:** choice trees (card `lwGPgUPU`) are integrated into `kankan-agents` and merged into the card branch (merge `2fe3225`). The plan was checked against `kankan-agents` 0.2.73, merged into the card branch: implementer labels are `impl: <type>`, `kankan status` phase lines start with the `kankan up` assignment, and the resume prompt reads the echo of the last submitted prompt through `prompt_line`. Steps 4 and 6 extend `settingtree.py` and `settings_setup.py` from that card.
 
-Run the tests of each step serially while working, and the full suite once at the end, in parallel. Keep `.venv/bin/mypy` at exit 0 after every step. Increment `kankan/VERSION` in the commit. A real `devin` is needed only for step 10.
+Run the tests of each step serially while working, and the full suite once at the end, in parallel. Keep `.venv/bin/mypy` at exit 0 after every step. Increment `kankan/VERSION` in the commit: 0.2.73 → 0.2.74. A real `devin` is needed only for step 10.
 
 ## Step 1 — catalog fixtures and the pure parser
 
@@ -49,13 +49,13 @@ Run the tests of each step serially while working, and the full suite once at th
 
 - `kankan/boardsettings.py`: `chosen_free`, `cost_refused`, the `cost` `Error` cause with members notified, the end of the refusal ([T§8](../aispecs/devin-harness_spec_technical.md#8-free-models)).
 - `kankan/agents_up.py`: accepting the cost; ` (free)` marks; `HARNESS_NOT_INSTALLED` and `DEVIN_CATALOG_UNREAD` passed through.
-- `kankan/dispatcher.py`: reason `no longer free`. `kankan/teamreview.py`, `kankan/partners.py`: not-free skips. `kankan/diag.py`, `kankan/doctor.py`: marks and reason.
+- `kankan/dispatcher.py`: reason `no longer free`. `kankan/teamreview.py`, `kankan/partners.py`: not-free skips. `kankan/diag.py`, `kankan/doctor.py`: marks and reason; in `diag.status_text` the mark follows the type's description (`STATUS_TYPE`), never the `kankan up` assignment, and `status --json` gains `cost` per type ([T§8](../aispecs/devin-harness_spec_technical.md#8-free-models)).
 - `kankan/messages.py`: `SETTINGS_NO_LONGER_FREE`, `SETTINGS_COST_ACCEPTED`, `TEAMREVIEW_NOT_FREE`, `FREE_MARK`.
 - Tests: `tests/test_phase_settings.py`, `tests/test_up.py`, `tests/test_status.py`, `tests/test_teamreview.py`, `tests/test_partners.py`.
 
 ## Step 7 — makers and the same model
 
-- `kankan/dispatcher.py`: preference `(same maker, same harness, fewest, order)` ([T§7](../aispecs/devin-harness_spec_technical.md#7-makers-and-the-same-model)).
+- `kankan/dispatcher.py`: preference `(same maker, same harness, fewest, order)`, the implementer's type read from its label through `labels.implementer_label_type` (both label forms) ([T§7](../aispecs/devin-harness_spec_technical.md#7-makers-and-the-same-model)).
 - `kankan/teamreview.py`, `kankan/messages.py`: `TEAMREVIEW_SAME_MODEL`.
 - `kankan/partners.py`: Devin partners in brief mode (no fork template); check only.
 - Tests: `tests/test_dispatcher_cycle.py` (F§12 test 7), `tests/test_teamreview.py` (test 8), `tests/test_partners.py` (test 9).
@@ -65,18 +65,18 @@ Run the tests of each step serially while working, and the full suite once at th
 - `kankan/login.py`, `kankan/messages.py`: `login_terminal`, `LOGIN_DESC_TERMINAL_ONLY`, the reworded `LOGIN_NO_COMMAND` branch ([T§10](../aispecs/devin-harness_spec_technical.md#10-login)).
 - New `kankan/models_cmd.py`, `kankan/cli.py`: `kankan adapter models <harness> [--free] [--json]`.
 - Screen fixtures `tests/fixtures/screens/devin-ready.txt`, `devin-working.txt` from [T§1](../aispecs/devin-harness_spec_technical.md#1-evidence).
-- Tests: `tests/test_login.py` (card text, `login devin` reply), `tests/test_agentstatus.py` or the classifier tests in `tests/test_adapters_v2.py` (ready, working, the banner never a limit), new `tests/test_models_cmd.py`.
+- Tests: `tests/test_login.py` (card text, `login devin` reply), `tests/test_agentstatus.py` or the classifier tests in `tests/test_adapters_v2.py` (ready, working, the banner never a limit, `last_submitted_prompt` on `devin-working.txt` returns the echoed prompt), new `tests/test_models_cmd.py`.
 
 ## Step 9 — board scenarios and documents
 
 - Board tests with `FakeTrello` and the fake `devin` on `PATH`: F§12 tests 1–6, 10, 11 and 13 in new `tests/test_devin_board.py`, test 12 in `tests/test_login.py`; `tests/test_acceptance_index.py` lists them.
-- `aispecs/kanban_requirements.md`: T1 (purple implementer labels), C8 (Devin open levels up to about 15 items).
+- `aispecs/kanban_requirements.md`: T1 (the `impl: <type>` labels of Devin types are purple), C8 (Devin open levels up to about 15 items).
 - `docs/user-manual.md`: the Devin harness, the tree's first levels, free models, the Devin list, `kankan adapter models`, terminal login. `docs/developer-manual.md`: the fake `devin` and the live check with Devin. `docs/adapter-notes.md`: the evidence of T§1. `aiknowledge/boardsettings.md`, `aiknowledge/architecture.md`, `aiknowledge/login.md`: Devin catalog, trees with adapter levels, terminal-only login.
-- `kankan/VERSION`: increment.
+- `kankan/VERSION`: 0.2.73 → 0.2.74.
 
 ## Step 10 — live check
 
-- With a real `devin` logged in on a free model: `kankan doctor`, `kankan up analysis=devin-swe21-medium:1`, one analysis card, a `/clear` between tasks, `/exit` on stop. Record the ready, working, delivery and logged-out observations in `docs/adapter-notes.md`, and fix the adapter patterns they contradict.
+- With a real `devin` logged in on a free model: `kankan doctor`, `kankan up analysis=devin-swe21-medium:1`, one analysis card, a `/clear` between tasks, `/exit` on stop. Send `resume` to the waiting agent once to see the echo of a submitted prompt. Record the ready, working, delivery, echo and logged-out observations in `docs/adapter-notes.md`, and fix the adapter patterns they contradict.
 
 ## Affected files
 

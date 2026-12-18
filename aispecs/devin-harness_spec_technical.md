@@ -17,7 +17,7 @@ Observed on 2026-12-17 with `devin 3000.17.20 (5f23852263c1)`, recorded in [adap
 - **Login.** `devin auth status` prints "Logged in (via Devin)" and the credentials file `~/.local/share/devin/credentials.toml`, exit 0.
 - **Screen.** Ready: a composer line `❭ Ask Devin to build features, fix bugs, or work on your code` between two rules, and a footer `<model label> · bypass`. Working: `<spinner> Thinking · 1s (esc twice to interrupt)` and the composer `❭ Guide Devin while it works` (messages queue while working). A banner line `Pro · 100% remaining (resets in 9h 24m)` is always on screen. `/clear` empties the conversation and `/exit` ends the program. One `Enter` sent right after typed text was ignored; kankan pastes with bracketed paste, whose confirmation and resend ([agents T§5.5](workflowagents_spec_technical.md#55-writes-and-confirmed-delivery)) cover it, to be verified in the live run.
 - **Skills.** `~/.config/devin/skills` holds the user's skills (one folder per skill).
-- **Not observed:** usage-limit and quota screens, the logged-out screen, the logged-out output of `devin auth status`, the prompt-cache lifetime. The adapter ships what [§2](#2-the-adapter) says; the live run and later observations fill the adapter notes.
+- **Not observed:** usage-limit and quota screens, the logged-out screen, the logged-out output of `devin auth status`, the prompt-cache lifetime, the echo of a submitted prompt (assumed to start with the composer's `❭`, which [resume-prompt T§2](resume-prompt_spec_technical.md#2-reading-the-submitted-prompt-from-the-screen)'s `adapters.last_submitted_prompt` reads through `prompt_line`). The adapter ships what [§2](#2-the-adapter) says; the live run and later observations fill the adapter notes.
 
 ## 2. The adapter
 
@@ -113,7 +113,7 @@ The same regex replaces the private copies in `settingtree.py` and `cardsections
 
 `adapters.model_identity(agent_type) -> (maker, family, version digits)`, the lead's for a fusion model. Two types run the **same model** when their identities are equal.
 
-- **Review preference** ([agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type) rule 4): `dispatcher.preference` becomes `(same maker, same harness, fewest instances, order of up)`, where *same maker* compares `maker` of the candidate with that of the implementer label's type; a label whose type is no longer offered contributes its harness only (same maker = 0 for all).
+- **Review preference** ([agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type) rule 4): `dispatcher.preference` becomes `(same maker, same harness, fewest instances, order of up)`, where *same maker* compares `maker` of the candidate with that of the implementer label's type (read through `labels.implementer_label_type`, so `impl: <type>` and a bare type label of an earlier version both count, [workflow T§8.1](workflow_spec_technical.md#81-the-implementer-label)); a label whose type is no longer offered contributes its harness only (same maker = 0 for all).
 - **Team review** ([skills T§9.1](workflowskills_spec_technical.md#91-kankan-teamreview)): `teamreview.py` skips, after the own-harness rule, a teammate whose `model_identity` equals the caller's type's, with the note `TEAMREVIEW_SAME_MODEL` ("`<type>`: same model as the caller").
 - The other harness rules are unchanged.
 
@@ -124,7 +124,7 @@ The same regex replaces the private copies in `settingtree.py` and `cardsections
 - **Refusal.** `boardsettings.cost_refused(key, harness)` is true when `chosen_free` is true and the current model's `cost` is `paid`. The judgement of each card adds the problem `SETTINGS_NO_LONGER_FREE` with a new `Error` cause `cost`, posted once per (card, type) with members notified (`notify.members`), and removed when the refusal ends. The dispatcher's rule 2 ([agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type)) gains the reason `no longer free`, after `not verified`; `teamreview` skips such a teammate with `TEAMREVIEW_NOT_FREE`, and `partner start` refuses such a partner type with the same text. Holders are not touched.
 - **Skills.** `skill_install` already installs into every adapter's `skills_dir` among the adapters it is given; its callers pass the installed ones ([§3](#3-an-optional-harness)), so Devin gets kankan's skills in `~/.config/devin/skills` once installed.
 - **End.** A new complete path recomputes `chosen_free`. `agents_up` naming, for a phase, the type in force whose refusal is active sets `chosen_free` to `false`, removes the `cost` `Error` and posts `SETTINGS_COST_ACCEPTED` ("applied: `<type>`, cost accepted, from the next task"). A model that is free again ends the refusal at the next judgement.
-- **Marks.** `diag.status`, `agents_up` and `doctor` append ` (free)` to a Devin type whose `cost` is `free` (`messages.FREE_MARK`).
+- **Marks.** `diag.status`, `agents_up` and `doctor` append ` (free)` to a Devin type whose `cost` is `free` (`messages.FREE_MARK`). In `kankan status` the phase line starts with the `kankan up` assignment, which stays copyable ([status-format T§2](status-format_spec_technical.md#2-text-diagstatus_text)): the mark follows the type's description, `({display} {effort}, max {max}) (free)`, and `kankan status --json` gives each type a `cost` next to `effort`.
 
 ## 9. Model checks
 
@@ -141,7 +141,7 @@ The same regex replaces the private copies in `settingtree.py` and `cardsections
 - **Prompt cache** `estimated` with 5 minutes; the expiry text of an `estimated` harness is already marked as an estimate.
 - **`Workflow` items** (`only use …`) and implementer labels use type names unchanged.
 - **Messages** in `messages.py`: `HARNESS_NOT_INSTALLED`, `DEVIN_CATALOG_UNREAD`, `DEVIN_CATALOG_STALE`, `DEVIN_NAME_UNLISTED`, `DEVIN_MODEL_SKIPPED`, `SETTINGS_RENAMED`, `SETTINGS_NO_LONGER_FREE`, `SETTINGS_COST_ACCEPTED`, `SETTINGS_HELP_DEVIN`, `TEAMREVIEW_SAME_MODEL`, `TEAMREVIEW_NOT_FREE`, `LOGIN_DESC_TERMINAL_ONLY`, `FREE_MARK`.
-- **Board requirements:** [kanban requirements](kanban_requirements.md) T1's usage adds the `purple` implementer labels; C8's usage notes that a Devin open level has up to about 15 items. No new endpoint.
+- **Board requirements:** [kanban requirements](kanban_requirements.md) T1's usage notes that the `impl: <type>` implementer labels of Devin types are `purple`; C8's usage notes that a Devin open level has up to about 15 items. No new endpoint.
 
 ## 12. Test strategy
 
@@ -152,7 +152,7 @@ Unit tests (no Devin needed), with a fixture `tests/fixtures/devin-models.json` 
 - `settingtree` with `DEVIN_LEVELS`: automatic levels (`free` → `21`, `medium`), `base`/`standard`/`noversion` items, the per-level order, sidekick level, reads and edits; today's four-level tests unchanged.
 - `boardsettings`: `chosen_free`, refusal, acceptance through `up`, recovery when free again; renames of value in force and seeds; `sync_catalog` moved and withdrawn paths.
 - Dispatcher preference by maker; `teamreview` same-model and not-free skips; partner brief mode for Devin.
-- Login card text without a board command; the limit patterns do not match the usage banner.
+- Login card text without a board command; the limit patterns do not match the usage banner; `last_submitted_prompt` on a Devin working screen returns the echoed prompt.
 - Board tests with `FakeTrello`: F§12 tests 1–13 (test 12 as a login board test, test 13 with a changed `--version`) with a fake `devin` on `PATH` (a script printing the fixture catalog, `auth status` and answering `-p`).
 
-The [live release check](../docs/developer-manual.md#35-live-run-with-real-agents) gains a Devin agent on a free model, which confirms the screen patterns, delivery, `/clear`, `/exit` and the logged-out output, recorded in the adapter notes.
+The [live release check](../docs/developer-manual.md#35-live-run-with-real-agents) gains a Devin agent on a free model, which confirms the screen patterns, delivery, the echo of a submitted prompt, `/clear`, `/exit` and the logged-out output, recorded in the adapter notes.
