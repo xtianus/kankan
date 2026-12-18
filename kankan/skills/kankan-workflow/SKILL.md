@@ -65,6 +65,7 @@ Follow the skill of your phase for its steps, the commands it names, their order
 - `kankan fail "<reason>"` for an error that needs the user.
 - `kankan block "<reason>"` for an obstacle that prevents completing the card (implementation, review and integration), leaving a merge that cannot be resolved in progress.
 - A comment with `answers_block` is a board member's answer to an earlier block. It settles the issue of that block: never `block`, `fail` or `ask` again for it, also when you would word the issue differently, and the newest answer prevails on what it settles. If you still disagree, say so once with `kankan note` and go on. Judge everything the answer does not settle as usual.
+- A prompt that is only `resume` comes from a resumer after a usage limit or an error, or from the user doing the same by hand. It is never an answer: not a reply, an acceptance, a refusal or silence. Go on with the interrupted turn if there is one, finishing it without treating the word as an answer. When you were already waiting for the user (after `ask`, `fail`, a hand-over waiting for acceptance, `wait` or a question card's answer), end the turn with one line saying you still wait, and run no command. With no card, do nothing.
 
 ## Adding cards to the board
 
