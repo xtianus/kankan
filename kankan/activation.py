@@ -325,8 +325,8 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
         _give_back(project, lease, card_id, assignment, "moved")
         return None
     ctx = _context(project)
-    status = deps.dep_status(project, ctx.snapshot, pre, ctx.members) \
-        if phase == "impl" and ctx.kind(pre, record) == "task" else deps.DepStatus(True)
+    source = ctx.dependency_input(pre, record)
+    status = ctx.dependency(pre, refresh=True) if phase == "impl" else deps.DepStatus()
     worktree = instancestate_worktree(project, instance)
     ctx = replace(dispatcher._fresh_context(project, ctx, pre, {card_id: status}), own_worktree=worktree)
     early = recheck(pre, record, phase, ctx)  # also reads, outside the lock, the comments an approval may need
@@ -341,13 +341,16 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
         value, record = _read(project, card_id)
         if record is None or value is None or not _mine(record, instance, assignment):
             return None
-        if fresh is None or fresh.closed or fresh.list_id != list_id or fresh.attachments != pre.attachments:
-            reason: Optional[str] = "moved" if fresh is None or fresh.closed or fresh.list_id != list_id else "links"
+        if fresh is None or fresh.closed or fresh.list_id != list_id:
+            reason: Optional[str] = "moved"
         else:
             fresh_ctx = replace(dispatcher._fresh_context(project, ctx, fresh, {card_id: status}),
                                 own_worktree=worktree)
-            model, unverified = _verified_model(project, record, fresh_ctx)
-            reason = recheck(fresh, record, phase, fresh_ctx) or unverified
+            if fresh_ctx.dependency_input(fresh, record) != source:
+                reason = "dependency_inputs_changed"
+            else:
+                model, unverified = _verified_model(project, record, fresh_ctx)
+                reason = recheck(fresh, record, phase, fresh_ctx) or unverified
         if reason is not None:
             _give_back(project, lease, card_id, assignment, reason)
             return None

@@ -1,21 +1,21 @@
-"""Card dependencies through Trello card links (workflow functional §5, technical §5.4 rule 6, §7.5). Only the
-card links that board members other than kankan's account attached count
-(``notify.input_members``), so a link kankan or an outsider attached never holds a card back."""
-
+"""Evaluation of qualifying attached card dependencies."""
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable, Collection, Dict, List, Optional, Tuple
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Callable, Collection, Iterator, Literal, Optional
 
 from kankan.boardreader import LIVE
-from kankan.errors import KankanError
+from kankan.errors import KankanError, Status
 from kankan.trello import Card, Snapshot
 
 if TYPE_CHECKING:
     from kankan.project import Project
 
 _CARD_URL = re.compile(r"^https://trello\.com/c/([A-Za-z0-9]{8})(/.*)?$")
+_MANAGED = ("normalization", "analysis", "kankan", "blocked", "impl", "review", "integration")
+TargetState = Literal["waiting", "satisfied", "pending", "problem"]
+Placement = Literal["waiting", "satisfied", "pending", "missing", "unreadable", "other_board", "archived_not_done"]
 
 
 def attachment_short(url: str) -> Optional[str]:
@@ -23,88 +23,134 @@ def attachment_short(url: str) -> Optional[str]:
     return match.group(1) if match else None
 
 
-def dependencies(card: Card, members: Optional[Collection[str]] = None) -> List[str]:
-    """The short links of the cards ``card`` links to. With ``members``, only the links one of them attached: a read
-    without attachment details (no ``attachment_items``) keeps every link."""
-    if members is not None and card.attachment_items:
-        urls = [item.url for item in card.attachment_items if item.member_id in members]
-    else:
-        urls = list(card.attachments)
-    result = []
-    for url in urls:
-        short = attachment_short(url)
-        if short and short != card.short and short not in result:
-            result.append(short)
-    return result
+def dependencies(card: Card, members: Optional[Collection[str]] = None) -> list[str]:
+    urls = ([item.url for item in card.attachment_items if item.member_id in members]
+            if members is not None else card.attachments)
+    return sorted({short for url in urls if (short := attachment_short(url)) and short != card.short})
 
 
-@dataclass
+@dataclass(frozen=True)
+class Target:
+    short: str
+    title: Optional[str] = None
+    state: TargetState = "pending"
+    problems: tuple[str, ...] = ()
+    cycle: tuple[str, ...] = ()
+    cycle_pending: bool = False
+
+    def as_dict(self) -> dict[str, str | list[str] | bool | None]:
+        return {"short": self.short, "title": self.title, "state": self.state,
+                "problems": list(self.problems), "cycle": list(self.cycle),
+                "cycle_pending": self.cycle_pending}
+
+
+@dataclass(frozen=True)
 class DepStatus:
-    ok: bool
-    waiting: List[str] = field(default_factory=list)
-    problems: List[Tuple[str, str]] = field(default_factory=list)
+    targets: tuple[Target, ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        return all(target.state == "satisfied" for target in self.targets)
+
+    @property
+    def waiting(self) -> list[str]:
+        return [target.short for target in self.targets if target.state == "waiting"]
+
+    @property
+    def problems(self) -> list[tuple[str, str]]:
+        return [(target.short, code) for target in self.targets for code in target.problems]
 
 
-def dep_status(project: Project, snap: Snapshot, card: Card, members: Optional[Collection[str]] = None,
-               fetch: Optional[Callable[[str], Optional[Card]]] = None) -> DepStatus:
-    """Satisfied only if every linked card is in this board's ``Done``; deleted, other-board, archived-outside-``Done``,
-    unreadable or cyclic dependencies are problems that make the card ineligible. ``members`` are the input members
-    (``notify.input_members``, read once by the caller); None keeps every link."""
-    fetch = fetch or (lambda ident: project.board.card(ident, LIVE))  # an archived or foreign dependency
-    done = project.cfg.lists["done"]
-    by_short: Dict[str, Optional[Card]] = {c.short: c for c in snap.cards.values()}
+class Evaluator:
+    """A graph view for one pass, sharing decoded target placements and qualifying edges."""
 
-    def lookup(short: str) -> Optional[Card]:
-        if short not in by_short:
-            by_short[short] = fetch(short)
-        return by_short[short]
+    def __init__(self, project: Project, snap: Snapshot, members: Optional[Collection[str]] = None, *,
+                 applies: Optional[Callable[[Card], bool]] = None,
+                 fetch: Optional[Callable[[str], Optional[Card]]] = None) -> None:
+        self.board_id, self.members = snap.board_id, members
+        self.applies = applies or (lambda card: True)
+        self.fetch = fetch or (lambda short: project.board.card(short, LIVE))
+        self.cards = {card.short: card for card in snap.cards.values() if not card.closed}
+        self.placements: dict[str, tuple[Optional[Card], Placement]] = {}
+        self.edges: dict[str, list[str]] = {}
+        self.managed = {project.cfg.lists[key] for key in _MANAGED if project.cfg.lists.get(key)}
 
-    status = DepStatus(ok=True)
-    for short in dependencies(card, members):
-        try:
-            dep = lookup(short)
-        except KankanError as err:
-            status.problems.append((short, f"unreadable: {err.status.value}"))
-            continue
-        if dep is None:
-            status.problems.append((short, "missing"))
-        elif dep.board_id and dep.board_id != snap.board_id:
-            status.problems.append((short, "other_board"))
-        elif dep.list_id == done:
-            continue
-        elif dep.closed:
-            status.problems.append((short, "archived_not_done"))
-        else:
-            status.waiting.append(short)
-    cycle = _find_cycle(card, lookup, members)
-    if cycle:
-        status.problems.append((cycle, "cycle"))
-    status.ok = not status.waiting and not status.problems
-    return status
+    def _placement(self, short: str, card: Optional[Card]) -> tuple[Optional[Card], Placement]:
+        if card is None:
+            return None, "missing"
+        if (not all(isinstance(value, str) and value for value in (card.id, card.board_id, card.list_id))
+                or card.short != short or not isinstance(card.closed, bool)):
+            return None, "pending"
+        if card.board_id != self.board_id:
+            return None, "other_board"
+        if card.list_id not in self.managed:
+            return card, "satisfied"
+        if card.closed:
+            return card, "archived_not_done"
+        return card, "waiting"
 
-
-def _find_cycle(start: Card, lookup: Callable[[str], Optional[Card]],
-                members: Optional[Collection[str]]) -> Optional[str]:
-    """DFS over the dependency graph; returns a shortLink on a cycle through ``start``'s graph."""
-    on_stack, finished = set(), set()
-
-    def visit(card: Card) -> Optional[str]:
-        on_stack.add(card.short)
-        for short in dependencies(card, members):
-            if short in on_stack:
-                return short
-            if short in finished:
-                continue
+    def _lookup(self, short: str) -> tuple[Optional[Card], Placement]:
+        if short not in self.placements:
             try:
-                dep = lookup(short)
-            except KankanError:
-                continue
-            if dep is not None and dep.list_id is not None:
-                found = visit(dep)
-                if found:
-                    return found
-        on_stack.discard(card.short)
-        finished.add(card.short)
-        return None
+                target = self.cards.get(short) or self.fetch(short)
+                self.placements[short] = self._placement(short, target)
+            except KankanError as err:
+                refused = err.status == Status.CONFIG_ERROR and (err.data or {}).get("status") in (401, 403)
+                self.placements[short] = (None, "unreadable" if refused else "pending")
+            except (TypeError, ValueError, KeyError, AttributeError):
+                # The linked card could not be decoded. Wait for a conclusive read.
+                self.placements[short] = (None, "pending")
+        return self.placements[short]
 
-    return visit(start)
+    def _edges(self, card: Card) -> Iterator[str]:
+        if card.short not in self.edges:
+            self.edges[card.short] = dependencies(card, self.members) if self.applies(card) else []
+        return iter(self.edges[card.short])
+
+    def _cycle(self, source: Card, target: Card) -> tuple[tuple[str, ...], bool]:
+        root_open = self._placement(source.short, source)[1] == "waiting"
+        path = [source.short, target.short] if root_open else [target.short]
+        active = {short: index for index, short in enumerate(path)}
+        finished: set[str] = set()
+        stack = [self._edges(target)]
+        pending = False
+        while stack:
+            edge = next(stack[-1], None)
+            if edge is None:
+                short = path.pop()
+                finished.add(short)
+                del active[short]
+                stack.pop()
+                continue
+            if edge in active:
+                cycle = path[active[edge]:]
+                smallest = cycle.index(min(cycle))
+                return tuple(cycle[smallest:] + cycle[:smallest]), pending
+            if edge == source.short or edge in finished:
+                continue
+            child, state = self._lookup(edge)
+            if state == "pending":
+                pending = True
+            if state == "waiting" and child is not None:
+                active[edge] = len(path)
+                path.append(edge)
+                stack.append(self._edges(child))
+        return (), pending
+
+    def evaluate(self, card: Card) -> DepStatus:
+        if not self.applies(card):
+            return DepStatus()
+        targets = []
+        for short in dependencies(card, self.members):
+            target, state = self._lookup(short)
+            cycle: tuple[str, ...] = ()
+            pending = False
+            if state == "waiting" and target is not None:
+                cycle, pending = self._cycle(card, target)
+            codes: tuple[str, ...] = () if state in ("waiting", "satisfied", "pending") else (state,)
+            if cycle:
+                codes += ("cycle",)
+            effective: TargetState = state if not codes and state in ("waiting", "satisfied", "pending") else "problem"
+            title = target.name if target is not None and isinstance(target.name, str) else None
+            targets.append(Target(short, title, effective, codes, cycle, pending))
+        return DepStatus(tuple(targets))

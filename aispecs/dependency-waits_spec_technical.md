@@ -1,4 +1,4 @@
-# Dependency waits — technical specification (not implemented)
+# Dependency waits — technical specification
 
 Implements [dependency-waits F§1–§4](dependency-waits_spec_functional.md). It changes [workflow T§5.4](workflow_spec_technical.md#54-eligibility), [workflow T§7.5](workflow_spec_technical.md#75-completion-and-dependencies), [workflow T§20](workflow_spec_technical.md#20-communication-through-trello), [agents T§6.2](workflowagents_spec_technical.md#62-the-dispatch-cycle), [operations T§5.1](workflowops_spec_technical.md#51-kankan-reconcile) and [operations T§9.1](workflowops_spec_technical.md#91-kankan-status).
 

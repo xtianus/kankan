@@ -545,3 +545,174 @@ def test_failed_overlap_comment_is_retried(project, fake, monkeypatch):
     assert not overlap_comments(fake, b)
     dispatcher.cycle(project, actor, start=Starts())
     assert len(overlap_comments(fake, b)) == 1
+
+
+# ---------------------------------------------------------------------- dependency comment journal (T§3)
+
+def dependency_comments(fake, raw):
+    return comments_with(fake, raw["id"], "waiting for dependencies")
+
+
+def waiting_on(project, fake, count=1):
+    blockers = [fake.add_card(project.cfg.lists["review"], f"Blocker {n}") for n in range(count)]
+    raw = fake.add_card(project.cfg.lists["impl"], "Waiting task")
+    for blocker in blockers:
+        fake.add_attachment(raw["id"], blocker["url"])
+    return raw, blockers
+
+
+def test_crash_after_the_post_recovers_by_marker_without_a_second_comment(project, fake, monkeypatch):
+    raw, _ = waiting_on(project, fake)
+    actor = dispatcher.occupy_lease(project)
+    monkeypatch.setenv("KANKAN_FAULT", "dependency_after_part_post")
+    with pytest.raises(faults.SimulatedCrash):
+        dispatcher.cycle(project, actor, start=Starts())
+    monkeypatch.delenv("KANKAN_FAULT")
+    journal = dispatcherstate.load(project.paths).dependency_waits[raw["id"]]
+    assert journal["pending"]["posted"] == 0 and journal["signature"] is None  # journaled before the POST
+    assert len(dependency_comments(fake, raw)) == 1
+    dispatcher.cycle(project, actor, start=Starts())
+    dispatcher.cycle(project, actor, start=Starts())
+    assert len(dependency_comments(fake, raw)) == 1
+    journal = dispatcherstate.load(project.paths).dependency_waits[raw["id"]]
+    assert journal["pending"] is None and journal["signature"]
+
+
+def test_a_failed_post_is_retried_with_the_same_operation(project, fake, monkeypatch):
+    raw, _ = waiting_on(project, fake)
+    actor = dispatcher.occupy_lease(project)
+    real = type(project.trello).comment_once
+    calls = []
+
+    def failing(self, card_id, text, op_id):
+        calls.append(op_id)
+        raise KankanError(Status.NETWORK_ERROR, "down")
+    monkeypatch.setattr(type(project.trello), "comment_once", failing)
+    dispatcher.cycle(project, actor, start=Starts())
+    pending = dispatcherstate.load(project.paths).dependency_waits[raw["id"]]["pending"]
+    assert pending["posted"] == 0 and not dependency_comments(fake, raw)
+    monkeypatch.setattr(type(project.trello), "comment_once", real)
+    dispatcher.cycle(project, actor, start=Starts())
+    assert len(dependency_comments(fake, raw)) == 1
+    assert dispatcherstate.load(project.paths).dependency_waits[raw["id"]]["pending"] is None
+    assert calls == [f"dep-{pending['op']}-1"]
+
+
+def test_a_delivered_but_unacknowledged_publication_can_be_superseded(project, fake, monkeypatch):
+    raw, (first,) = waiting_on(project, fake)
+    actor = dispatcher.occupy_lease(project)
+    dispatcher.cycle(project, actor, start=Starts())
+    second = fake.add_card(project.cfg.lists["blocked"], "Temporary blocker")
+    attachment = fake.add_attachment(raw["id"], second["url"])
+    monkeypatch.setenv("KANKAN_FAULT", "dependency_after_part_post")
+    with pytest.raises(faults.SimulatedCrash):
+        dispatcher.cycle(project, actor, start=Starts())
+    monkeypatch.delenv("KANKAN_FAULT")
+    fake.remove_attachment(raw["id"], attachment["id"])
+    dispatcher.cycle(project, actor, start=Starts())
+    original, changed, restored = dependency_comments(fake, raw)
+    assert first["shortLink"] in original and second["shortLink"] in changed
+    assert first["shortLink"] in restored and second["shortLink"] not in restored
+    assert original != restored  # a new marker for the restored result
+
+
+def test_a_multipart_comment_resumes_without_repeating_acknowledged_parts(project, fake, monkeypatch):
+    from kankan import trello
+    monkeypatch.setattr(trello, "COMMENT_MAX", 600)
+    raw, blockers = waiting_on(project, fake, count=12)
+    actor = dispatcher.occupy_lease(project)
+    monkeypatch.setenv("KANKAN_FAULT", "dependency_after_part_post")
+    with pytest.raises(faults.SimulatedCrash):
+        dispatcher.cycle(project, actor, start=Starts())
+    monkeypatch.delenv("KANKAN_FAULT")
+    pending = dispatcherstate.load(project.paths).dependency_waits[raw["id"]]["pending"]
+    assert len(pending["parts"]) > 1 and pending["posted"] == 0 and len(dependency_comments(fake, raw)) == 1
+    dispatcher.cycle(project, actor, start=Starts())
+    posted = dependency_comments(fake, raw)
+    assert len(posted) == len(pending["parts"])
+    assert all(blocker["shortLink"] in "\n".join(posted) for blocker in blockers)
+    dispatcher.cycle(project, actor, start=Starts())
+    assert len(dependency_comments(fake, raw)) == len(pending["parts"])
+
+
+def test_a_card_that_moved_before_the_publication_is_not_commented(project, fake, monkeypatch):
+    raw, _ = waiting_on(project, fake)
+    actor = dispatcher.occupy_lease(project)
+    real = dispatcher._dependency_unchanged
+    monkeypatch.setattr(dispatcher, "_dependency_unchanged", lambda cycle, wait: False)
+    dispatcher.cycle(project, actor, start=Starts())
+    assert not dependency_comments(fake, raw)
+    assert raw["id"] not in dispatcherstate.load(project.paths).dependency_waits  # nothing journaled
+    monkeypatch.setattr(dispatcher, "_dependency_unchanged", real)
+    dispatcher.cycle(project, actor, start=Starts())
+    assert len(dependency_comments(fake, raw)) == 1
+
+
+def test_a_pending_dependency_target_alone_never_clears_the_journal(project, fake, monkeypatch):
+    raw, (blocker,) = waiting_on(project, fake)
+    actor = dispatcher.occupy_lease(project)
+    dispatcher.cycle(project, actor, start=Starts())
+    assert len(dependency_comments(fake, raw)) == 1
+    fake.user_archive(blocker["id"])  # removes the target from the open snapshot
+    from kankan.boardreader import BoardReader
+    real = BoardReader.card
+
+    def flaky(self, card_id, fresh):
+        if card_id == blocker["shortLink"] or card_id == blocker["id"]:
+            raise KankanError(Status.NETWORK_ERROR, "timeout")
+        return real(self, card_id, fresh)
+    monkeypatch.setattr(BoardReader, "card", flaky)
+    monkeypatch.setattr(dispatcher, "_dependency_unchanged", lambda cycle, wait: True)
+    report = dispatcher.cycle(project, actor, start=Starts())
+    assert report.dependency_watch.gated[raw["id"]].status.targets[0].state == "pending"
+    assert raw["id"] in dispatcherstate.load(project.paths).dependency_waits
+    assert len(dependency_comments(fake, raw)) == 1
+
+
+def test_stale_clear_observation_keeps_the_wait_journal(project, fake, monkeypatch):
+    cfg = project.cfg
+    raw, (blocker,) = waiting_on(project, fake)
+    actor = dispatcher.occupy_lease(project)
+    dispatcher.cycle(project, actor, start=Starts())
+    fake.user_label(raw["id"], cfg.labels["hold"])
+    fake.user_move(blocker["id"], cfg.lists["done"])
+    new = fake.add_card(cfg.lists["blocked"], "New blocker")
+    attachments = []
+
+    def report_with_attachment_edit(cycle):
+        attachments.append(fake.add_attachment(raw["id"], new["url"]))
+        dispatcher._dependency_reports(cycle)
+
+    steps = dispatcher.STEPS
+    monkeypatch.setattr(dispatcher, "STEPS", [(name, report_with_attachment_edit if name == "dependency_reports" else step)
+                                              for name, step in steps])
+    dispatcher.cycle(project, actor, start=Starts())
+    assert raw["id"] in dispatcherstate.load(project.paths).dependency_waits
+    monkeypatch.setattr(dispatcher, "STEPS", steps)
+    fake.remove_attachment(raw["id"], attachments[0]["id"])
+    fake.user_move(blocker["id"], cfg.lists["review"])
+    fake.user_label(raw["id"], cfg.labels["hold"], add=False)
+    dispatcher.cycle(project, actor, start=Starts())
+    assert len(dependency_comments(fake, raw)) == 1
+
+
+def test_assignment_is_skipped_when_the_card_input_changes_under_the_lock(project, fake, monkeypatch):
+    cfg = project.cfg
+    done = fake.add_card(cfg.lists["done"], "Done")
+    blocker = fake.add_card(cfg.lists["review"], "Blocker")
+    raw = fake.add_card(cfg.lists["impl"], "Task")
+    fake.add_attachment(raw["id"], done["url"])
+    actor = dispatcher.occupy_lease(project)
+    original_card = type(project.board).card
+    state = {"n": 0}
+
+    def card(self, card_id, fresh):
+        result = original_card(self, card_id, fresh)
+        if card_id == raw["id"] and fresh is LIVE:
+            state["n"] += 1
+            if state["n"] == 1:
+                fake.add_attachment(raw["id"], blocker["url"])  # after the pre-lock read, before the lock read
+        return result
+    monkeypatch.setattr(type(project.board), "card", card)
+    report = dispatcher.cycle(project, actor, start=Starts())
+    assert state["n"] >= 1 and raw["id"] not in {assignment.card for assignment in report.assignments}

@@ -111,6 +111,7 @@ def test_trello_invalid_token_keeps_credentials_error(fake):
         invalid.me()
     assert exc.value.status == Status.CONFIG_ERROR
     assert exc.value.message == "Trello refused the credentials (401) on GET /1/members/me"
+    assert exc.value.data == {"status": 401}
 
 
 def test_trello_other_create_list_403_keeps_credentials_error(fake, board):
@@ -119,6 +120,7 @@ def test_trello_other_create_list_403_keeps_credentials_error(fake, board):
         client(fake).create_list(board[0]["id"], "kk: Review")
     assert exc.value.status == Status.CONFIG_ERROR
     assert exc.value.message == "Trello refused the credentials (403) on POST /1/lists"
+    assert exc.value.data == {"status": 403}
 
 
 def test_create_label_late_success_no_duplicate(fake, board, virtual_time):
@@ -892,6 +894,22 @@ def test_card_read_nested_retry_200_is_refused(fake, board):
     fake.inject("GET", f"/1/cards/{card['id']}$", "400")
     read = client(fake).read_card(card["id"], comments=True)
     assert read.refused and read.payload["id"] == card["id"]
+
+
+def test_short_link_read_rejects_missing_archive_state(fake, board, monkeypatch):
+    _, _, card = board
+    c = client(fake)
+    original = c._request
+
+    def omit_archive_state(*args, **kwargs):
+        response = original(*args, **kwargs)
+        response.payload.pop("closed")
+        return response
+
+    monkeypatch.setattr(c, "_request", omit_archive_state)
+    with pytest.raises(KankanError, match="invalid archive state") as error:
+        c.read_card(card["shortLink"])
+    assert error.value.status == Status.TRELLO_ERROR
 
 
 def test_board_read_members_400_then_retry(fake, board):

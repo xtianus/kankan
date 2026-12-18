@@ -709,7 +709,8 @@ class TrelloClient:
                 raise KankanError(Status.NEEDS_ACTION, messages.TRELLO_TOO_MANY_LISTS.format(method=method, path=path),
                                   {"status": status, "reason": BOARD_TOO_MANY_LISTS})
             if status in (401, 403):
-                raise KankanError(Status.CONFIG_ERROR, f"Trello refused the credentials ({status}) on {method} {path}")
+                raise KankanError(Status.CONFIG_ERROR, f"Trello refused the credentials ({status}) on {method} {path}",
+                                  {"status": status})
             return response
 
     def _ok(self, method: str, path: str, params: Optional[Dict[str, Any]] = None, body: Optional[Dict[str, Any]] = None,
@@ -835,6 +836,8 @@ class TrelloClient:
         payload = response.payload
         if not isinstance(payload, dict):
             raise KankanError(Status.TRELLO_ERROR, "Trello GET card: invalid response")
+        if re.fullmatch(r"[A-Za-z0-9]{8}", id_or_short) and not isinstance(payload.get("closed"), bool):
+            raise KankanError(Status.TRELLO_ERROR, "Trello GET card: invalid archive state")
         if comments and not retried and not _comment_actions_valid(payload.get("actions")):
             return Read({k: v for k, v in payload.items() if k != "actions"}, sent_at, response.response_date, True)
         return Read(payload, sent_at, response.response_date, retried)

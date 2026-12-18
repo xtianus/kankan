@@ -373,7 +373,7 @@ def test_analysis_skips_and_automatic_approvals(project, fake, agents):
 
 def test_dependent_card_analysed_then_waits(project, fake, agents):
     """Workflow F§15 test 17: the dependent card gets its files, then waits in `Analysis` (step ``complete``) with the
-    analyst idle; once the other card is in `Done` the dispatcher moves it to `Implementation`, where the implementer
+    analyst idle; once the other card is in a user list the dispatcher moves it to `Implementation`, where the implementer
     revises the plan before implementing."""
     from kankan.boardreader import LIVE
     from kankan import cards, unheld, workflow
@@ -397,7 +397,11 @@ def test_dependent_card_analysed_then_waits(project, fake, agents):
     cycle()
     assert fake.card_list(card["id"]) == project.cfg.lists["analysis"]
     card_in(project, fake, "impl", "Already in Implementation")
-    fake.user_move(other["id"], project.cfg.lists["done"])
+    released = fake.add_list(project.cfg.board_id, "Released")
+    fake.user_move(other["id"], released["id"])
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    assert (card["id"], "completion_moved") not in cycle()
+    fake.user_label(card["id"], project.cfg.labels["hold"], add=False)
     assert (card["id"], "completion_moved") in cycle()
     assert fake.card_list(card["id"]) == project.cfg.lists["impl"]
     assert last_in(fake, project.cfg.lists["impl"]) == card["id"]  # the bottom
@@ -923,6 +927,9 @@ def test_rerun_after_crash_recognizes_its_transition(project, fake, agents, monk
             agent.run(*argv)
         monkeypatch.delenv("KANKAN_FAULT")
         assert record_of(project, card["id"]).target_list is not None  # the move is pending
+        if command == "done-analysis":
+            blocker = card_in(project, fake, "review", "Added after the move was committed")
+            fake.add_attachment(card["id"], f"https://trello.com/c/{blocker['shortLink']}")
     data = agent.ok(*argv)
     assert data and agent.signal() in ("done", "released")
     record = record_of(project, card["id"])

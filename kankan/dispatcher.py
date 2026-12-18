@@ -31,7 +31,7 @@ from kankan.trello import Card, Snapshot
 from kankan import (alerts, boardsettings, cards, fastpoll, cardsections, cardsections_feedback, config,
                        controlcards, deps, dirtyworktree, dispatcherstate, ibranches, instances, instancestate, labels,
                        limit_reassign, login, messages, model_catalog, normalize, notify, overlap, prefix, teamreview,
-                       tmux_names, unheld, workflow, worktrees)
+                       tmux_names, trello, unheld, workflow, worktrees)
 from kankan.adapters import Adapter, adapter_types, load_adapter, maker, named_catalog
 from kankan.model_catalog import AgentType, offered_types, parse_type
 from kankan.workflow import Context, InstanceView
@@ -385,6 +385,7 @@ def _fresh_context(project: Project, ctx: Context, fresh: Card,
                         instances=instance_views(project, records, restarted=frozenset(
                             view.name for view in ctx.instances if view.restarted)),
                         _deps={**ctx._deps, **dict(deps_of or {})}, _branches=None)
+    fresh_ctx._dep_evaluator = ctx._dep_evaluator
     return fresh_ctx
 
 
@@ -399,17 +400,21 @@ def assign(project: Project, card: Card, phase: str, agent_type: AgentType, acto
     the start) is the caller's, outside the lock.
 
     The card's dependencies are read before the lock (a live read of the card, then of its linked cards not in the
-    snapshot); under the lock the card is read live again and, its links changed meanwhile, it is skipped."""
+    snapshot); under the lock the card is read live again and, the input of that decision (effective links, phase,
+    `HOLD`, kind, stage, holder) changed meanwhile, it is skipped."""
     pre = project.board.card(card.id, LIVE)
     if pre is None or pre.closed or pre.list_id != card.list_id:
         return None
-    status = deps.dep_status(project, ctx.snapshot, pre, ctx.members)
+    decided = ctx.dependency_input(pre, ctx.records.get(card.id))
+    status = ctx.dependency(pre, refresh=True) if phase == "impl" else deps.DepStatus()
     with project_lock(project.paths):
         fresh = project.board.card(card.id, LIVE)
-        if fresh is None or fresh.closed or fresh.list_id != card.list_id or fresh.attachments != pre.attachments:
+        if fresh is None or fresh.closed or fresh.list_id != card.list_id:
             return None
         fresh_ctx = _fresh_context(project, ctx, fresh, {card.id: status})
         record = fresh_ctx.records.get(card.id)
+        if fresh_ctx.dependency_input(fresh, record) != decided:
+            return None  # its links, phase, HOLD or state changed since the dependencies were read (T§2)
         if record is not None and (record.stage != phase or record.target_list is not None):
             return None
         chosen = decide(fresh, phase, fresh_ctx)
@@ -544,12 +549,48 @@ def recover(project: Project, records: Mapping[str, cards.Record], start: Starte
 
 # ---------------------------------------------------------------------- dispatch (agents T§6.2 step 4)
 
-def dispatch(project: Project, actor: cards.DispatcherActor, ctx: Context, start: Starter
+@dataclass(frozen=True)
+class GatedWait:
+    """An open unheld task card at a dependency gate as the dispatch walk saw it (dependency-waits T§2): its phase,
+    its effective waiting reason (empty when eligible), the evaluation and the decision input of the observation."""
+    card: str
+    phase: str
+    reason: str
+    status: deps.DepStatus
+    key: tuple[object, ...]
+
+
+@dataclass
+class DependencyWatch:
+    """What one dispatch walk observed about dependency waits. ``gated`` are the cards still waiting; ``clear`` the
+    cards observed with every dependency satisfied or definitely out of the gate (their journal retires). A held card
+    or one not walked is in neither: a transient read, a held card or a failed pass never clears a journal."""
+    gated: dict[str, GatedWait] = field(default_factory=dict)
+    clear: dict[str, Optional[tuple[object, ...]]] = field(default_factory=dict)
+
+    def observe(self, ctx: Context, card: Card, phase: str, chosen: Union[str, AgentType]) -> None:
+        record = ctx.records.get(card.id)
+        if not ctx.dependency_gate(card, record):
+            self.clear[card.id] = None
+            return
+        if record is not None and record.held:
+            return
+        status = ctx.dependency(card)
+        if status.ok:
+            self.clear[card.id] = ctx.dependency_input(card, record)
+            return
+        self.gated[card.id] = GatedWait(card.id, phase, chosen if isinstance(chosen, str) else "", status,
+                                        ctx.dependency_input(card, record))
+
+
+def dispatch(project: Project, actor: cards.DispatcherActor, ctx: Context, start: Starter,
+             watch: Optional[DependencyWatch] = None
              ) -> tuple[list[Assignment], dict[str, str], dict[str, overlap.Wait]]:
     """Per phase, independently, in the order analysis, impl, review, integration: walk the phase list from the top
     (Trello ``pos``); an eligible card gets a type and an assignment, a card that cannot be taken records its reason
     and the walk goes on. The records and instances are read again after each assignment, so the next card sees the
-    capacity and the claim order it took. Returns the assignments, reasons and reported overlap waits."""
+    capacity and the claim order it took. Returns the assignments, reasons and reported overlap waits; ``watch``
+    collects the dependency observations of the walk."""
     done: list[Assignment] = []
     reasons: dict[str, str] = {}
     waits: dict[str, overlap.Wait] = {}
@@ -559,6 +600,8 @@ def dispatch(project: Project, actor: cards.DispatcherActor, ctx: Context, start
                        key=lambda card: card.pos)
         for card in queue:
             chosen = decide(card, phase, ctx)
+            if watch is not None:
+                watch.observe(ctx, card, phase, chosen)
             if isinstance(chosen, str):
                 if chosen not in (workflow.HELD, workflow.NOT_QUEUED, workflow.CONTROL_CARD):
                     reasons[card.id] = chosen
@@ -667,6 +710,7 @@ class CycleReport:
     assignments: list[Assignment] = field(default_factory=list)
     reasons: dict[str, str] = field(default_factory=dict)
     waits: dict[str, overlap.Wait] = field(default_factory=dict)
+    dependency_watch: DependencyWatch = field(default_factory=DependencyWatch)
     started: list[str] = field(default_factory=list)
     normalized: list[tuple[str, str]] = field(default_factory=list)
     unheld: list[tuple[str, str]] = field(default_factory=list)
@@ -685,6 +729,7 @@ class Cycle:
         self.tmux = tmux
         self.store = dispatcherstate.Store(project.paths)
         self.report = CycleReport()
+        self.dispatch_ctx: Optional[Context] = None  # the dispatch step's context (dependency reports)
         self.snapshot: Snapshot = Snapshot(board_id=project.cfg.board_id, desc="")
         self.raw: dict[str, Union[RefValue, KankanError]] = {}
         self.records: dict[str, cards.Record] = {}
@@ -1334,7 +1379,9 @@ def _dispatch(cycle: Cycle) -> None:
     project = cycle.project
     cycle.refresh()
     ctx = context(project, cycle.snapshot, cycle.raw, restarted=cycle.report.restarted)
-    cycle.report.assignments, cycle.report.reasons, cycle.report.waits = dispatch(project, cycle.actor, ctx, cycle.start)
+    cycle.dispatch_ctx = ctx
+    cycle.report.assignments, cycle.report.reasons, cycle.report.waits = dispatch(project, cycle.actor, ctx, cycle.start,
+                                                                                    cycle.report.dependency_watch)
 
 
 def _overlap_reports(cycle: Cycle) -> None:
@@ -1369,6 +1416,162 @@ def _overlap_reports(cycle: Cycle) -> None:
         dispatcherstate.update(project.paths, clear)
 
 
+def dependency_details(watch: DependencyWatch) -> dict[str, Any]:
+    """The rows saved with the reasons (dependency-waits T§4): per waiting card its phase and each blocking or pending
+    attachment (short link, same-board title, state, problem codes, cycle evidence)."""
+    return {card_id: {"phase": wait.phase,
+                      "dependencies": [{key: value for key, value in target.as_dict().items() if key != "cycle_pending"}
+                                       for target in wait.status.targets if target.state != "satisfied"]}
+            for card_id, wait in watch.gated.items()}
+
+
+def dependency_signature(status: deps.DepStatus, previous: Optional[Mapping[str, Any]]) -> dict[str, Any]:
+    """The confirmed blockers of an evaluation, short link -> sorted problem codes and normalized cycle (dependency-waits
+    T§3). A pending target keeps what ``previous`` (the last published signature) confirmed for it, and a target whose
+    cycle check is incomplete keeps the cycle of ``previous``: uncertainty never clears a confirmed blocker."""
+    old: Mapping[str, Any] = previous or {}
+    signature: dict[str, Any] = {}
+    for target in status.targets:
+        before = old.get(target.short)
+        before = before if isinstance(before, Mapping) else {}
+        if target.state == "pending":
+            if before:
+                signature[target.short] = dict(before)
+        elif target.state in ("waiting", "problem"):
+            codes = set(target.problems)
+            cycle = list(target.cycle)
+            if not cycle and target.cycle_pending and before.get("cycle"):
+                cycle = list(before["cycle"])
+                codes.add("cycle")
+            signature[target.short] = {"problems": sorted(codes), "cycle": cycle}
+    return signature
+
+
+def _dependency_unchanged(cycle: Cycle, wait: GatedWait) -> bool:
+    """The recheck before a publication (dependency-waits T§3), outside the project lock: the card still sits where
+    the decision saw it with the same effective gating input and its record is not held."""
+    project, ctx = cycle.project, cycle.dispatch_ctx
+    assert ctx is not None
+    live = project.board.card(wait.card, LIVE)
+    if live is None or live.closed or live.id in controlcards.card_ids(project.paths):
+        return False
+    value = project.refs.read(card_ref(wait.card))
+    record = cards.Record.from_blob(value.meta) if value is not None else None
+    if record is not None and record.held:
+        return False
+    return ctx.dependency_input(live, record) == wait.key
+
+
+def _publish_dependency(cycle: Cycle, wait: GatedWait) -> None:
+    project = cycle.project
+    card_id = wait.card
+    targets = [target for target in wait.status.targets if target.state in ("waiting", "problem")]
+    if not targets:
+        return
+    journal = dispatcherstate.load(project.paths).dependency_waits.get(card_id)
+    journal = journal if isinstance(journal, dict) else {}
+    pending = journal.get("pending") if isinstance(journal.get("pending"), dict) else None
+    published = journal.get("signature") if isinstance(journal.get("signature"), dict) else None
+    signature = dependency_signature(wait.status, (pending or {}).get("signature") if pending else published)
+    if pending is not None and pending.get("signature") != signature:
+        delivered = bool(pending.get("posted"))
+        if not delivered:
+            try:
+                marker = trello.marker(f"dep-{pending['op']}-1")
+                delivered = any(comment.text.rstrip().endswith(marker)
+                                for comment in project.board.thread(card_id, LIVE))
+            except KankanError as err:
+                project.log("dependency_comment_lookup_failed", card=card_id, error=err.message)
+                return
+        if not delivered and signature == published:
+            dispatcherstate.update(project.paths, lambda state: state.dependency_waits.get(card_id, {}).update(pending=None))
+            return
+        pending = None  # superseded: the parts already delivered stay in the history, a new operation begins
+    elif pending is None and signature == published:
+        return
+    if not _dependency_unchanged(cycle, wait):
+        project.log("dependency_comment_deferred", card=card_id)
+        return
+    if pending is None:
+        parts = messages.dependency_wait_parts(targets,
+                                               trello.COMMENT_MAX - len(trello.marker("x" * 48)) - 2)
+
+        def begin(state: dispatcherstate.DispatcherState) -> dict[str, Any]:
+            entry = state.dependency_waits.get(card_id)
+            if not isinstance(entry, dict) or not entry.get("id"):
+                entry = {"id": secrets.token_hex(8), "seq": 0, "signature": None, "pending": None}
+            entry["seq"] = int(entry.get("seq") or 0) + 1
+            entry["pending"] = {"op": f"{entry['id']}-{entry['seq']}", "signature": signature, "parts": parts,
+                                "posted": 0}
+            state.dependency_waits[card_id] = entry
+            return dict(entry["pending"])
+        pending = dispatcherstate.update(project.paths, begin)
+    parts = list(pending["parts"])
+    for index in range(int(pending.get("posted") or 0), len(parts)):
+        try:
+            project.trello.comment_once(card_id, parts[index], f"dep-{pending['op']}-{index + 1}")
+        except KankanError as err:
+            project.log("dependency_comment_failed", card=card_id, error=err.message)
+            return
+        faults.point("dependency_after_part_post")
+
+        def posted(state: dispatcherstate.DispatcherState, count: int = index + 1) -> None:
+            entry = state.dependency_waits.get(card_id)
+            if isinstance(entry, dict) and isinstance(entry.get("pending"), dict) \
+                    and entry["pending"].get("op") == pending["op"]:
+                entry["pending"]["posted"] = count
+        dispatcherstate.update(project.paths, posted)
+
+    def finished(state: dispatcherstate.DispatcherState) -> None:
+        entry = state.dependency_waits.get(card_id)
+        if isinstance(entry, dict) and isinstance(entry.get("pending"), dict) \
+                and entry["pending"].get("op") == pending["op"]:
+            entry["signature"], entry["pending"] = pending["signature"], None
+    dispatcherstate.update(project.paths, finished)
+
+
+def _dependency_reports(cycle: Cycle) -> None:
+    """Post a routine comment when a card's dependency wait starts or its confirmed blockers change, and retire the
+    journal of a wait that ended (dependency-waits T§3). A held or unobserved card keeps its journal."""
+    ctx = cycle.dispatch_ctx
+    if "dispatch" in cycle.report.errors or ctx is None:
+        return
+    project = cycle.project
+    lease = project.refs.read(dispatcher_ref())
+    if lease is None or lease.oid != cycle.actor.ref_oid:
+        return
+    watch = cycle.report.dependency_watch
+    journals = dispatcherstate.load(project.paths).dependency_waits
+    phase_lists = {project.cfg.lists[phase] for phase in instances.PHASES}
+    present = {card.id for card in cycle.snapshot.cards.values() if not card.closed and card.list_id in phase_lists}
+    assigned = {assignment.card for assignment in cycle.report.assignments}
+    ended = set(journals) & assigned
+    for card_id in journals:
+        if card_id in ended or (card_id not in watch.clear and card_id in present):
+            continue
+        try:
+            live = project.board.card(card_id, LIVE)
+            value = project.refs.read(card_ref(card_id))
+            record = cards.Record.from_blob(value.meta) if value is not None else None
+        except KankanError as err:
+            project.log("dependency_clear_deferred", card=card_id, error=err.message)
+            continue
+        if live is None or not ctx.dependency_gate(live, record) or \
+                ctx.dependency_input(live, record) == watch.clear.get(card_id):
+            ended.add(card_id)
+    if ended:
+        def retire(state: dispatcherstate.DispatcherState) -> None:
+            for card_id in ended:
+                state.dependency_waits.pop(card_id, None)
+        dispatcherstate.update(project.paths, retire)
+    for card_id, wait in watch.gated.items():
+        if wait.reason == workflow.DEPENDENCY:
+            try:
+                _publish_dependency(cycle, wait)
+            except KankanError as err:
+                project.log("dependency_comment_deferred", card=card_id, error=err.message)
+
+
 Step = Callable[[Cycle], None]
 # Agents T§6.2, in this exact order: step 1 (read), step 2 (recovery), step 3 (the upkeep, ending with the stop of
 # obsolete idle instances so that their room is free for step 4), step 4 (dispatch), step 5 (idle management).
@@ -1391,6 +1594,7 @@ STEPS: list[tuple[str, Step]] = [
     ("obsolete_instances", _obsolete),
     ("dispatch", _dispatch),
     ("overlap_reports", _overlap_reports),
+    ("dependency_reports", _dependency_reports),
     ("idle", _idle),
 ]
 FATAL_STEPS = frozenset({"read"})  # an error there ends the cycle (and, for a configuration error, the dispatcher)
@@ -1425,6 +1629,7 @@ def cycle(project: Project, actor: Optional[cards.DispatcherActor] = None, *, st
         state.cycle += 1
         state.cycle_at = clock.iso(clock.now())
         state.reasons = dict(run.report.reasons)
+        state.dependency_details = dependency_details(run.report.dependency_watch)
         state.started = list(dict.fromkeys(run.report.started))
         return state.cycle
     run.report.cycle = dispatcherstate.update(project.paths, finish)

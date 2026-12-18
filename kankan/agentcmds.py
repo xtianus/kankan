@@ -36,7 +36,7 @@ from kankan.errors import KankanError, Status
 from kankan.refstore import RefValue, Update, card_ref
 from kankan.trello import COMMENT_MAX, MARKER_PREFIX, Attachment, Card, Comment
 from kankan import (activation, analysis, attachments, boardsettings, cards, cardsections, cardsections_feedback,
-                       checklists, deps, instances, instancestate, labels, messages, notify, overlap, prefix,
+                       checklists, instances, instancestate, labels, messages, notify, overlap, prefix,
                        promptcache, unheld, workflow, worktrees)
 from kankan.cards import Record
 from kankan.config import LIST_NAMES
@@ -659,16 +659,16 @@ def _file_entry(file: Committed, attachment: Attachment) -> dict[str, Any]:
 
 # ---------------------------------------------------------------------- done in analysis (workflow technical §7.3, §7.5)
 
-def _dependencies(ctx: AgentContext) -> unheld.Dependencies:
+def _dependencies(ctx: AgentContext) -> Optional[unheld.Dependencies]:
     """The card's dependencies, outside the project lock (workflow T§3.4)."""
     project = ctx.project
     snap = project.board.snapshot(max_age(project.settings.get("poll_seconds")))
-    found = unheld.dependencies(project, snap, ctx.card_id)
-    return found if found is not None else unheld.Dependencies((), deps.DepStatus(False))
+    card = project.board.card(ctx.card_id, LIVE)
+    return unheld.dependencies(project, snap, card) if card is not None else None
 
 
 def _complete(ctx: AgentContext, fresh: Card, value: RefValue, record: Record, progress: analysis.Progress,
-              found: unheld.Dependencies) -> bool:
+              found: Optional[unheld.Dependencies]) -> bool:
     """Analysis complete: the analyst's worktree detached first (the waiting branch of ``complete_analysis`` does not
     move the card), then the summary and the move or the release (workflow T§7.5)."""
     _detach(ctx)
@@ -683,6 +683,11 @@ def _complete(ctx: AgentContext, fresh: Card, value: RefValue, record: Record, p
                 {**progress.to_dict(), "step": analysis.COMPLETE}).to_dict(), **HOLDER_FIELDS)
             if settled is not None and settled.target_list is None and cards.same_effect(settled, expected):
                 return False  # the first run released the analyst and left the card waiting for its dependencies
+            if settled is not None and settled.stage == "impl":
+                # The first run committed the move. Let transition verify and finish that operation.
+                cards.transition(ctx.project, ctx.lease.actor(), fresh, value, expected.evolve(stage="impl"),
+                                 None, "analysis-complete")
+                return True
     return unheld.complete_analysis(ctx.project, ctx.lease.actor(), fresh, value, record, progress, found)
 
 
@@ -731,8 +736,7 @@ def analysis_done(ctx: AgentContext, artifacts: Sequence[tuple[str, str]], key: 
             elif isinstance(effect, analysis.RequestApproval):
                 request = effect.artifact
         if isinstance(effects[-1], analysis.Complete):
-            moved = _complete(ctx, fresh, value, record, progress, found or unheld.Dependencies(
-                (), deps.DepStatus(False)))
+            moved = _complete(ctx, fresh, value, record, progress, found)
             outcome = "done"
             ctx.log("analysis_done", moved=moved)
         elif request is not None:

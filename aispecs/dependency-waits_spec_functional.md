@@ -1,4 +1,4 @@
-# Dependency waits (not implemented)
+# Dependency waits
 
 ## 1. Which attachments block work
 

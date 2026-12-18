@@ -1,5 +1,12 @@
 """User-facing texts of the phase workflow."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Sequence
+
+if TYPE_CHECKING:
+    from kankan.deps import Target
+
 # ---------------------------------------------------------------------- the command line
 
 V2_DESCRIPTION = "kankan v0.2, the phase workflow."
@@ -180,6 +187,68 @@ OVERLAP_WAIT = ("kankan: this card waits for {url}{title}, started earlier, beca
                 "It will be taken once that card reaches Done or Blocked or leaves the workflow, "
                 "or when the affected files of either plan no longer overlap.")
 OVERLAP_WAIT_MORE = "and {n} more"
+
+# dependency-waits T§3: the routine comment on a card waiting for its dependencies
+DEPENDENCY_WAIT_HEAD = "kankan: waiting for dependencies"
+DEPENDENCY_WAIT_PART = "kankan: waiting for dependencies ({n}/{total})"
+DEPENDENCY_WAIT_CYCLE = "cycle {cycle}"
+DEPENDENCY_WAIT_REASONS = {
+    "waiting": "still being worked on",
+    "missing": "does not exist",
+    "unreadable": "cannot be read",
+    "other_board": "is on another board",
+    "archived_not_done": "is archived in a kankan list other than Done",
+}
+DEPENDENCY_TITLE_MAX = 80
+DEPENDENCY_CYCLE_MAX = 8
+_MARKDOWN_DELIMITERS = "\\`*_{}[]<>()#+-.!|~@"
+
+
+def dependency_title(title: str) -> str:
+    """A board-provided title on one line, Markdown delimiters escaped and its length bounded (dependency-waits T§3)."""
+    one_line = " ".join(title.split())
+    if len(one_line) > DEPENDENCY_TITLE_MAX:
+        one_line = one_line[:DEPENDENCY_TITLE_MAX - 1].rstrip() + "…"
+    return "".join("\\" + char if char in _MARKDOWN_DELIMITERS else char for char in one_line)
+
+
+def dependency_line(target: Target) -> str:
+    """One attachment line of the comment: link, title when readable on this board, reasons, cycle."""
+    url = f"https://trello.com/c/{target.short}"
+    title = target.title
+    head = f"{dependency_title(title)} ({url})" if title else url
+    reasons = [DEPENDENCY_WAIT_REASONS.get(code, code) for code in target.problems if code != "cycle"]
+    if target.state == "waiting":
+        reasons.append(DEPENDENCY_WAIT_REASONS["waiting"])
+    cycle = target.cycle
+    if cycle:
+        shown = cycle[:DEPENDENCY_CYCLE_MAX]
+        text = " → ".join((*shown, *(("…",) if len(cycle) > len(shown) else ()), cycle[0]))
+        reasons.append(DEPENDENCY_WAIT_CYCLE.format(cycle=text))
+    return f"- {head} — " + ", ".join(reasons) if reasons else f"- {head}"
+
+
+def dependency_wait_parts(targets: Sequence[Target], room: int) -> list[str]:
+    """The comment's parts: the heading, then complete attachment lines (every direct short link kept), each part
+    at most ``room`` characters (the marker's space already taken off by the caller)."""
+    largest_part = DEPENDENCY_WAIT_PART.format(n=len(targets), total=len(targets))
+    line_room = room - len(largest_part) - 2
+    parts: list[list[str]] = []
+    current: list[str] = []
+    size = 0
+    for target in targets:
+        line = dependency_line(target)
+        if current and size + len(line) + 1 > line_room:
+            parts.append(current)
+            current, size = [], 0
+        current.append(line)
+        size += len(line) + 1
+    if current:
+        parts.append(current)
+    total = len(parts)
+    return [(DEPENDENCY_WAIT_PART.format(n=n, total=total) if total > 1 else DEPENDENCY_WAIT_HEAD)
+            + "\n\n" + "\n".join(group)
+            for n, group in enumerate(parts, 1)]
 
 # ---------------------------------------------------------------------- kankan.tune: the readme files
 
@@ -1245,6 +1314,7 @@ STATUS_CHANNEL_LAST = "(status: {status} {age}s ago)"
 STATUS_GAVE_UP = "(given up: `kankan up` starts it again)"
 STATUS_STOP_REQUESTED = "(stop requested)"
 STATUS_BLOCKED = "      blocked: {kind} since {since}"
+STATUS_DEPENDENCY_DETAIL = "      {short}  {title}  {detail}"
 STATUS_DEPENDENCY_ELSEWHERE = ("      dependency {dependency} was integrated into {branch}, not yet into {target}: merge "
                                "it with a merge request when this card needs its work")
 STATUS_SETTINGS = "Setting cards:"
