@@ -76,7 +76,7 @@ Run the tests of each step serially while working, and the full suite once at th
 
 ## Step 10 — live check
 
-- With a real `devin` logged in on a free model: `kankan doctor`, `kankan up analysis=devin-swe21-medium:1`, one analysis card, a `/clear` between tasks, `/exit` on stop. Send `resume` to the waiting agent once to see the echo of a submitted prompt. Record the ready, working, delivery, echo and logged-out observations in `docs/adapter-notes.md`, and fix the adapter patterns they contradict.
+- With a real `devin` logged in on a free model: `kankan doctor`, `kankan up analysis=devin-swe21-medium:1`, one analysis card, a `/clear` between tasks, `/exit` on stop. Send `resume` to the waiting agent once to see the echo of a submitted prompt. Record the ready, working, delivery, echo and logged-out observations in `docs/adapter-notes.md`, and fix the adapter patterns they contradict. The scratch-pane observations were made on 2026-12-18; the run through kankan on a test board is deferred to the release live check (user decision of 2026-12-18).
 
 ## Affected files
 
