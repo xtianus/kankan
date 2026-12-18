@@ -123,6 +123,8 @@ def test_reviewer_skill_opens_each_objection_with_a_summary():
     text = skill_text("kankan-review")
     step = text.split("\n5. ", 1)[1].split("\n6. ", 1)[0]
     before, template, after = step.split("```", 2)
+    assert "Write the report in English." in before
+    assert "Write the summary in plain English" in after
     lines = dedent(template.split("\n", 1)[1]).rstrip().splitlines()
     assert re.match(r"^\d+\. \S", lines[0])
     assert lines[1] == "> **Summary**"

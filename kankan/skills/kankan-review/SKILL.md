@@ -11,7 +11,7 @@ You are the reviewer. Follow the `kankan-workflow` skill for the protocol. You c
 2. The review covers the whole change. Judge the implementation against the card's specification and technical specification for correctness, missing parts, tests and security. Include maintainability problems the change introduces. Raise a defect only if the change introduces it or makes it worse. The description's actions were the implementer's task: check the branch against it, but never carry them out yourself, and read "you" in it as the implementer. List every problem you find in the change, minor ones included, in this report: never stop after a few objections to leave the others for a later review. You may raise a problem from an earlier report if it is still present. A board member's answer to an earlier block settles the issue it names: do not report it again.
 3. Run only the tests `workflow.tests` allows, and only when you need them to judge the change. Run the full suite only if a card instruction asks for it.
 4. With no problems, run `kankan done --json`: the card goes on to integration.
-5. With problems, write a self-contained report outside the worktree. Number the objections from most severe to least severe, with one problem per objection. Start with the first objection so kankan can add the reviewer header. Use this format for each objection:
+5. With problems, write a self-contained report outside the worktree. Write the report in English. Number the objections from most severe to least severe, with one problem per objection. Start with the first objection so kankan can add the reviewer header. Use this format for each objection:
 
    ```markdown
    1. [Short title]
