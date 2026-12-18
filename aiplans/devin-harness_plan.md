@@ -130,6 +130,7 @@ Run the tests of each step serially while working, and the full suite once at th
 - tests/test_devin_board.py
 - tests/test_devin_catalog.py
 - tests/test_devin_catalog_refresh.py
+- tests/test_devin_collisions.py
 - tests/test_devin_model_check.py
 - tests/test_devin_settings.py
 - tests/test_doctor.py

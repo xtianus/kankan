@@ -391,3 +391,48 @@ def test_without_a_stored_model_the_type_is_parsed_as_before(devin_project, fake
         == "swe-2-1-high"
     with pytest.raises(KankanError):
         launcher_holding(devin_project, replace(lease, type="devin-oldname-medium")).agent_command()
+
+
+# ------------------------------------------- a name remapped between the reservation and the activation (devin T§5)
+
+def remap_swe21_to_high(project):
+    """The Devin list points ``devin-swe21-medium`` at ``swe-2-1-high`` (and renames the old model away, so that no
+    type is shared): the reservation was made while the name meant ``swe-2-1-medium``."""
+    from tests.test_phase_settings import write_user_adapters
+    from pathlib import Path
+    write_user_adapters(Path.home(), {"devin": {"names": {
+        "swe-2-1-medium": {"name": "oldname"},
+        "swe-2-1-high": {"name": "swe21", "effort": "medium"}}}})
+    assert parse_type(DEVIN, boardsettings.adapters_for(project)).model == "swe-2-1-high"
+
+
+def test_a_name_remapped_to_an_unchecked_model_gives_the_card_back(devin_project, fake, leases, monkeypatch):
+    from kankan import auditlog
+    lease = leases("impl-devin-1", DEVIN)
+    remap_swe21_to_high(devin_project)
+    monkeypatch.setattr(boardsettings, "check_status",
+                        lambda project, agent_type: "ok" if agent_type.model == "swe-2-1-medium" else "needed")
+    card = fake.add_card(devin_project.cfg.lists["impl"], "Task")
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", holder=lease.instance,
+                    holder_type=DEVIN, assignment="3" * 16, held="assigned")
+    devin_project.refs.create(card_ref(card["id"]), devin_project.refs.write_blob(record.to_dict()))
+    assert activation.activate(devin_project, lease, card["id"], "3" * 16) is None
+    released = [e for e in auditlog.read(devin_project.paths) if e["event"] == "activation_released"]
+    assert released and released[-1]["reason"] == dispatcher.NOT_VERIFIED and released[-1]["card"] == card["id"]
+    current = record_of(devin_project, card["id"])
+    assert current is None or current.held != "active"
+    assert instancestate.load_state(devin_project.paths, lease.instance).task is None
+
+
+def test_a_name_remapped_to_a_checked_model_records_the_new_uid(devin_project, fake, leases):
+    lease = leases("impl-devin-1", DEVIN)
+    remap_swe21_to_high(devin_project)
+    done = activate_with(devin_project, fake, lease, DEVIN)
+    assert done.task["model"] == "swe-2-1-high"
+    assert instancestate.load_state(devin_project.paths, lease.instance).task["model"] == "swe-2-1-high"
+
+
+def test_another_harness_is_not_checked_again_at_activation(project, fake, leases, monkeypatch):
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "needed")
+    done = activate_with(project, fake, leases("impl-claude-1"), CLAUDE)
+    assert done.task["model"] == "claude-opus-5-5"

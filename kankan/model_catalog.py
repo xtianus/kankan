@@ -190,9 +190,11 @@ class _CatalogObservation(TypedDict, total=False):
 
 class _NamedObservation(_CatalogObservation, total=False):
     # devin-harness T§4: a named catalog's protocol, the models it left out (``[uid, reason]``) and the time of the
-    # last successful reading (nanoseconds)
+    # last successful reading (nanoseconds); ``colliding``: the definitions of the models left out only because
+    # another model derives the same type, which a Devin list entry can still name (devin-harness T§5)
     protocol: str
     skipped: list[list[str]]
+    colliding: dict[str, ModelDefinition]
     ok_at: int
 
 
@@ -200,6 +202,11 @@ class Catalog(_NamedObservation):
     version: str
     source: str
     models: dict[str, ModelDefinition]
+
+
+# devin-harness T§4, T§5: a named catalog's reading: its models, the ``[uid, reason]`` it left out, and the colliding
+# definitions
+_Named = tuple[dict[str, ModelDefinition], list[list[str]], dict[str, ModelDefinition]]
 
 
 def cache_path(harness: str) -> Path:
@@ -248,6 +255,7 @@ def cached(harness: str) -> Catalog | None:
         if data.get('protocol') == NAMED_CATALOG:
             from kankan import devin_catalog
             data['models'] = devin_catalog.validate(data['models'])
+            data['colliding'] = devin_catalog.validate(data.get('colliding', {}), unique=False)
             skipped = data.get('skipped', [])
             if not isinstance(skipped, list) or not all(isinstance(item, list) and len(item) == 2 and
                                                         all(isinstance(part, str) for part in item) for item in skipped):
@@ -342,8 +350,9 @@ def refresh(main_checkout: Path | None, harness: str, *, force: bool = False) ->
     return _save(harness, {'version': version, 'source': source, 'models': models, 'observed_at': observed_at})
 
 
-def _probe_named(adapter: Adapter, timeout: float) -> tuple[dict[str, ModelDefinition], list[list[str]]] | None:
-    """A named catalog's models and the models it leaves out (devin-harness T§4), from its command run with standard
+def _probe_named(adapter: Adapter, timeout: float) -> _Named | None:
+    """A named catalog's models, the models it leaves out and the definitions of those left out by a collision
+    (devin-harness T§4, T§5), from its command run with standard
     input closed; ``None`` on any failure. The output is never printed."""
     if timeout <= 0:
         return None
@@ -353,15 +362,16 @@ def _probe_named(adapter: Adapter, timeout: float) -> tuple[dict[str, ModelDefin
                               stdin=subprocess.DEVNULL, timeout=timeout)
         if proc.returncode != 0:
             return None
-        models, skipped = devin_catalog.parse(json.loads(proc.stdout))
-        return devin_catalog.validate(models), [list(item) for item in skipped]
+        models, skipped, colliding = devin_catalog.parse_all(json.loads(proc.stdout))
+        return devin_catalog.validate(models), [list(item) for item in skipped], \
+            devin_catalog.validate(colliding, unique=False)
     except (OSError, ValueError, OverflowError, RecursionError, subprocess.TimeoutExpired):
         return None
 
 
-def _named_entry(version: str, found: tuple[dict[str, ModelDefinition], list[list[str]]], observed_at: int) -> Catalog:
+def _named_entry(version: str, found: _Named, observed_at: int) -> Catalog:
     return {'version': version, 'source': 'command', 'models': found[0], 'observed_at': observed_at,
-            'protocol': NAMED_CATALOG, 'skipped': found[1], 'ok_at': time.time_ns()}
+            'protocol': NAMED_CATALOG, 'skipped': found[1], 'colliding': found[2], 'ok_at': time.time_ns()}
 
 
 def _refresh_named(adapter: Adapter, harness: str, force: bool, observed_at: int) -> Catalog:

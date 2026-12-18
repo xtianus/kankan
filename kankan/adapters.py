@@ -11,11 +11,12 @@ import re
 import math
 import shutil
 import string
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
 from importlib import resources
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Collection, Iterable, List, Optional, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Collection, Iterable, List, Mapping, Optional, TypedDict, cast
 
 from kankan.agentstatus import STATUSES, Status as AgentStatus, StatusConfig
 from kankan.errors import KankanError, Status
@@ -496,6 +497,7 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
                 merged["models"] = catalog["models"]
         merged["status"] = _status_config(merged.get("status"))
         skipped: list[list[str]] = []
+        colliding: dict[str, ModelDefinition] = {}
         if named:
             if _models_overridden(overrides, harness) or "models" in merged:
                 raise ValueError(NAMED_MODELS_REFUSED)
@@ -503,6 +505,7 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
             catalog = cached(harness)
             from kankan import devin_catalog
             merged["models"] = devin_catalog.validate(catalog["models"] if catalog else {})
+            colliding = catalog.get("colliding", {}) if catalog else {}
             skipped = [list(item) for item in catalog.get("skipped", [])] if catalog else []
         else:
             merged["models"] = normalize_models(merged.get("models"))
@@ -545,7 +548,8 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         _check_background(adapter)
         _check_makers(adapter)
         if named:
-            adapter.models, adapter.unlisted_names = _apply_names(adapter)
+            adapter.models, adapter.unlisted_names = _apply_names(adapter, colliding)
+            adapter.catalog_skipped = [item for item in skipped if item[0] not in adapter.models]
         elif adapter.names:
             raise ValueError("names apply to a harness whose catalog names its models")
         adapter.limit_lines = _anchored_limits(adapter)
@@ -631,11 +635,15 @@ def _check_makers(adapter: Adapter) -> None:
         raise ValueError("names must map model UIDs to entries")
 
 
-def _apply_names(adapter: Adapter) -> tuple[dict[str, ModelDefinition], list[str]]:
-    """devin-harness T§5: the Devin list applied to the catalog's models: a given name, effort or maker replaces the
-    derived one (the tree levels stay). Returns the models and the entries whose model the catalog does not list.
-    Raises ValueError naming the entry for an invalid one or one whose type another model already has."""
-    models = {uid: cast(ModelDefinition, dict(model)) for uid, model in adapter.models.items()}
+def _apply_names(adapter: Adapter, colliding: Optional[Mapping[str, ModelDefinition]] = None) \
+        -> tuple[dict[str, ModelDefinition], list[str]]:
+    """devin-harness T§5: the Devin list applied to the catalog's models and to the ``colliding`` ones (left out because
+    another model derives the same type): a given name, effort or maker replaces the derived one (the tree levels
+    stay). A colliding model without an entry whose type is still another model's stays out. Returns the models and
+    the entries whose model the catalog does not list. Raises ValueError naming the entry
+    for an invalid one or one whose type another model already has."""
+    candidates = dict(colliding or {})
+    models = {uid: cast(ModelDefinition, dict(model)) for uid, model in {**adapter.models, **candidates}.items()}
     unlisted: list[str] = []
     for uid, entry in adapter.names.items():
         if not isinstance(entry, dict) or not set(entry) <= {"name", "effort", "maker"}:
@@ -657,6 +665,10 @@ def _apply_names(adapter: Adapter) -> tuple[dict[str, ModelDefinition], list[str
             model["efforts"] = [effort]
         if made:
             model["maker"] = made
+    keys = Counter((model_name(model), model["efforts"][0]) for model in models.values())
+    for uid in candidates:
+        if uid not in adapter.names and keys[(model_name(models[uid]), models[uid]["efforts"][0])] > 1:
+            del models[uid]  # an unresolved collision: offered once an entry names one of them
     owners: dict[tuple[str, str], str] = {}
     for uid, model in models.items():
         key = (model_name(model), model["efforts"][0])

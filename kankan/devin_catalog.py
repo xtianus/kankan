@@ -123,6 +123,13 @@ def parse(data: object) -> tuple[dict[str, ModelDefinition], list[tuple[str, str
     """The models of Devin's catalog by model UID in the catalog's order, and the ``(UID, reason)`` of those left out
     (not nameable, a reserved name, a name another model has, failing ``validate``), in the catalog's order.
     Raises ValueError for a malformed answer (devin-harness T§4 "Parsing the catalog")."""
+    models, skipped, _ = parse_all(data)
+    return models, skipped
+
+
+def parse_all(data: object) -> tuple[dict[str, ModelDefinition], list[tuple[str, str]], dict[str, ModelDefinition]]:
+    """``parse``, plus the definitions of the models left out only because another model derives the same type, by
+    UID in the catalog's order: a Devin list entry can still name them (devin-harness T§5)."""
     entries = _entries(data)
     count = Counter(uid for uid, _, _, _, _ in entries)
     reasons: dict[str, str] = {uid: "listed more than once" for uid, n in count.items() if n > 1}
@@ -178,14 +185,17 @@ def parse(data: object) -> tuple[dict[str, ModelDefinition], list[tuple[str, str
             reasons[uid] = str(err)
     pairs = Counter(_pair(model) for model in checked.values())
     models: dict[str, ModelDefinition] = {}
+    colliding: dict[str, ModelDefinition] = {}
     for uid, model in checked.items():
         if pairs[_pair(model)] > 1:
             reasons[uid] = f"another model has the type devin-{model['name']}-{model['efforts'][0]}"
+            colliding[uid] = model
         else:
             models[uid] = model
     ordered = {uid: models[uid] for uid, _, _, _, _ in entries if uid in models}
     return ordered, [(uid, reasons[uid]) for uid in dict.fromkeys(uid for uid, _, _, _, _ in entries)
-                     if uid in reasons and uid not in models]
+                     if uid in reasons and uid not in models], \
+        {uid: colliding[uid] for uid, _, _, _, _ in entries if uid in colliding}
 
 
 def _pair(model: ModelDefinition) -> tuple[str, str]:
@@ -242,9 +252,10 @@ def _checked(uid: str, value: object) -> ModelDefinition:
     return model
 
 
-def validate(raw: object) -> dict[str, ModelDefinition]:
+def validate(raw: object, *, unique: bool = True) -> dict[str, ModelDefinition]:
     """Devin model definitions checked: what ``parse`` returns, and what the cache holds. Raises ValueError. An empty
-    object is valid (the catalog is not read yet). A ``(name, effort)`` is unique."""
+    object is valid (the catalog is not read yet). A ``(name, effort)`` is unique, unless ``unique`` is false (the
+    colliding definitions of ``parse_all``)."""
     if not isinstance(raw, dict):
         raise ValueError("devin models must be an object")
     models: dict[str, ModelDefinition] = {}
@@ -254,7 +265,7 @@ def validate(raw: object) -> dict[str, ModelDefinition]:
             raise ValueError(f"invalid model {uid!r}")
         model = _checked(uid, value)
         pair = _pair(model)
-        if pair in seen:
+        if unique and pair in seen:
             raise ValueError(f"{seen[pair]} and {uid} have the same type devin-{pair[0]}-{pair[1]}")
         seen[pair] = uid
         models[uid] = model
