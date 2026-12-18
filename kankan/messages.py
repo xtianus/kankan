@@ -167,6 +167,8 @@ TUNE_DESCRIPTIONS = {
 TUNE_UNREADABLE = "{file}: cannot be read ({reason}); its settings are ignored"
 TUNE_NOT_KEY_VALUE = "{file}: line {line} is not `key=value`; ignored"
 TUNE_UNKNOWN_KEY = "{file}: unknown key `{key}` (line {line}); ignored"
+TUNE_RENAMED_KEY = ("{file}: `{key}` (line {line}) is the former name of `{new}`; its value applies when the file does "
+                    "not set `{new}`: rename it")
 TUNE_DUPLICATE_KEY = "{file}: `{key}` is set {count} times; the last line wins"
 TUNE_INVALID_VALUE = "{file}: `{key}` is `{value}`, which is not valid ({values}); {consequence}"
 TUNE_CONSEQUENCE_DEFAULT = "the default `{default}` applies"
@@ -889,7 +891,7 @@ DONE_HELP = "hand over an analysis file, or declare the phase's work done (agent
 CHANGES_HELP = "attach a review report and send the card back (agent command)"
 TEAMREVIEW_HELP = "prepare a snapshot and teammate commands for team review (agent command)"
 TEAMREVIEW_SKIP_OPTION = "skip teamreview in {phase}"
-PARTNERS_SKIP_OPTION = "skip strong-weak collaboration in implementation"  # strong-weak T§4
+PARTNERS_SKIP_OPTION = "skip partner in implementation"  # strong-weak T§4
 # strong-weak T§5–§9: the `kankan partner` command, its refusals and the partner's prompt
 PARTNER_HELP = "start, wait for and stop partners that take subtasks of an implementation (agent command)"
 PARTNER_LIST_HELP = "the partner types available in this task, the limits and the attempts so far"
@@ -902,9 +904,9 @@ PARTNER_STOP_HELP = "stop attempts and every process they started"
 PARTNER_STOP_ID_HELP = "the attempts to stop"
 PARTNER_STOP_ALL_HELP = "stop every running attempt of the task"
 PARTNER_COMMAND_REFUSED = "partners run no kankan agent command; report to your lead instead"
-PARTNER_SKIPPED = ("strong-weak collaboration is off in this task (`skip strong-weak collaboration in "
-                   "implementation`): work alone")
-PARTNER_SKIPPED_REASON = "`skip strong-weak collaboration in implementation` is ticked or is the workflow default"
+PARTNER_SKIPPED = ("strong-weak collaboration is off in this task (`skip partner in implementation`): "
+                   "work alone")
+PARTNER_SKIPPED_REASON = "`skip partner in implementation` is ticked or is the workflow default"
 PARTNER_TYPE_UNAVAILABLE = "{type} is not an available partner type; available: {available}"
 PARTNER_NONE_AVAILABLE = "none"
 PARTNER_BRIEF_INVALID = "the brief {path} must be a readable regular file of at most {limit} bytes"

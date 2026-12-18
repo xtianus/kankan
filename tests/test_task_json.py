@@ -294,7 +294,7 @@ def test_workflow_partners_by_phase_and_kind_frozen_within_a_task(project, fake,
 def test_workflow_partners_follow_the_workflow_default_without_the_item(project, fake, agents):
     """strong-weak F§3: a card without the item follows the workflow default."""
     from tests.helpers import write_settings
-    write_settings(project.paths.repo, {"workflow.skip-strong-weak-collaboration-in-implementation": True})
+    write_settings(project.paths.repo, {"workflow.skip-partner-in-implementation": True})
     card = fake.add_card(project.cfg.lists["impl"], "Implement me", desc=DESC)
     agent = agents.activate(card, "impl")
     assert agent.ok("task")["workflow"]["partners"] is False

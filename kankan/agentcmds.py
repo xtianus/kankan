@@ -975,6 +975,8 @@ def changes(ctx: AgentContext, path: str, key: str) -> dict[str, Any]:
                                              member_id=notify.kankan_member_id(project))
         cycle = record.review_cycle + 1
         limit_reached = cycle >= REVIEW_CYCLE_LIMIT
+        if limit_reached:  # before the card moves: a Trello failure leaves it in review, a repeat adds nothing twice
+            labels.add_review_overflow(project, fresh.id)
         stage = "integration" if limit_reached else "impl"
         comment = messages.REVIEW_CYCLE_MAX.format(limit=REVIEW_CYCLE_LIMIT) if limit_reached else None
         new = record.evolve(stage=stage, review_seq=n, review_cycle=cycle, **HOLDER_FIELDS)
@@ -1196,20 +1198,24 @@ def _handoff(comments: Sequence[Comment], record: Record) -> Optional[str]:
 
 
 def _implementer_type(project: Project, card: Card, record: Record) -> Optional[str]:
-    """The implementer label's type (workflow T§8.1): the card's label naming an agent type, else the record's."""
+    """The implementer label's type, bare (workflow T§8.1): the card's label naming an agent type (``impl: <type>`` or
+    a bare ``<type>``), else the record's."""
     try:
         adapters = boardsettings.adapters_for(project)
         names = {label.id: label.name for label in project.board.snapshot(max_age(60)).labels.values()}
     except KankanError:
         return record.implementer_type
-    found = []
+    found: list[str] = []
     for label_id in card.label_ids:
-        name = names.get(label_id, "")
+        text = labels.implementer_label_type(names.get(label_id, ""))
+        if text is None:
+            continue
         try:
-            parse_type(name, adapters)
-            found.append(name)
+            parse_type(text, adapters)
         except KankanError:
             continue
+        if text not in found:  # `impl: <type>` and a bare `<type>` label bind the same type
+            found.append(text)
     return found[0] if len(found) == 1 else record.implementer_type
 
 

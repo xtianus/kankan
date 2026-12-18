@@ -14,6 +14,7 @@ from tests.launcher_fakes import make_launcher, release
 from tests.launcher_fakes import run_steps as launcher_steps
 
 CLAUDE = "claude-opus55-medium"
+IMPL_CLAUDE = "impl: claude-opus55-medium"  # the implementer label (workflow T§8.1)
 CODEX = "codex-gpt61sol-high"
 ITEM = limit_reassign.ITEM
 RESUMED = "  ⎿  You've hit your session limit · resets 11pm\n❯ go on\n✶ Working… (3s · esc to interrupt)"
@@ -209,12 +210,12 @@ def test_no_other_permitted_type_unticks_and_explains(project, fake, launchers):
     assert len(comments_with(fake, card["id"], "reassigning it needs an agent type other than")) == 1
     assert record_of(project, card["id"]).holder == launcher.instance
     project.trello.set_check_item(card["id"], restriction.id, False)
-    assert CLAUDE in label_names(fake, card["id"])  # the implementer label of the activation
+    assert IMPL_CLAUDE in label_names(fake, card["id"])  # the implementer label of the activation
     fake.user_tick_check_item(card["id"], item["id"])
     run_steps(launcher, 8)
     record = record_of(project, card["id"])
     assert record.holder is None and record.limit_reassign is None
-    assert CLAUDE not in label_names(fake, card["id"])
+    assert IMPL_CLAUDE not in label_names(fake, card["id"])
     assert len(comments_with(fake, card["id"], "reassigning it needs an agent type other than")) == 1
 
 

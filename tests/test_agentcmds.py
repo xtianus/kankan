@@ -642,6 +642,27 @@ def test_merge_request_with_edits_goes_to_review_unless_skip_review_is_ticked(pr
             == ("complete" if ticked else "incomplete")
 
 
+def overflow_labels(fake, card_id):
+    """The colours of the card's `Review overflow` labels."""
+    labels = fake.state["labels"]
+    return [labels[label]["color"] for label in fake.state["cards"][card_id]["idLabels"]
+            if label in labels and labels[label]["name"] == "Review overflow"]
+
+
+def test_review_overflow_label_is_adopted_added_once_and_kept(project, fake):
+    """Workflow T§4.2: `Review overflow` is found by exact name whatever its colour, else created red; adding it twice
+    adds it once; kankan's `Done` cleanup leaves it."""
+    from kankan import labels
+    existing = fake.add_label(project.cfg.board_id, "Review overflow", "blue")
+    card = card_in(project, fake, "review")
+    labels.add_review_overflow(project, card["id"])
+    labels.add_review_overflow(project, card["id"])
+    assert fake.state["cards"][card["id"]]["idLabels"] == [existing["id"]]
+    assert [label["name"] for label in fake.state["labels"].values()].count("Review overflow") == 1
+    labels.clear_kankan_labels(project, project.board.card(card["id"], LIVE))
+    assert existing["id"] in fake.state["cards"][card["id"]]["idLabels"]
+
+
 @pytest.mark.parametrize("previous_reports, clean_final_review", [(0, False), (3, False), (0, True)],
                          ids=["four-reports", "reset-cycle", "clean-after-three"])
 def test_review_changes_header_and_fourth_report_to_integration(project, fake, agents, tmp_path,
@@ -671,6 +692,7 @@ def test_review_changes_header_and_fourth_report_to_integration(project, fake, a
             assert last_in(fake, project.cfg.lists["integration"]) == card_id
             assert not kankan_attachments(fake, card_id, f"review_{n}.md")
             assert not comments_with(fake, card_id, "the review cycle reached its maximum")
+            assert not overflow_labels(fake, card_id)  # a clean review never adds `Review overflow`
             record = record_of(project, card_id)
             assert (record.review_seq, record.review_cycle) == (n - 1, 3)
             break
@@ -690,6 +712,7 @@ def test_review_changes_header_and_fourth_report_to_integration(project, fake, a
                                 key=lambda c: c["pos"])
             assert impl_cards[0]["id"] == card_id  # top
             assert not comments_with(fake, card_id, "the review cycle reached its maximum")
+            assert not overflow_labels(fake, card_id)  # the first three reports add no `Review overflow`
             # the implementer's turn, then the card back in `Review` (the test stands in for both)
             fake.user_move(card_id, project.cfg.lists["review"])
             write_record(project, card_id, record.evolve(stage="review"))
@@ -697,6 +720,7 @@ def test_review_changes_header_and_fourth_report_to_integration(project, fake, a
             assert data["stage"] == "integration" and fake.card_list(card_id) == project.cfg.lists["integration"]
             assert last_in(fake, project.cfg.lists["integration"]) == card_id  # the bottom
             assert len(comments_with(fake, card_id, REVIEW_LIMIT_COMMENT)) == 1
+            assert overflow_labels(fake, card_id) == ["red"]  # created on demand, red (review-loops F§1)
 
 
 @pytest.mark.parametrize("reopen_from", ["done", "integration", "archive"])

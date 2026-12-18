@@ -20,6 +20,7 @@ from tests.helpers import bind_project
 from tests.launcher_fakes import FakeTmux, make_launcher, release, run_steps
 
 CLAUDE = "claude-opus55-medium"
+IMPL_CLAUDE = "impl: claude-opus55-medium"  # the implementer label (workflow T§8.1)
 PROMPT = "Run the current kankan task (kankan-implementation skill)."
 
 
@@ -139,7 +140,7 @@ def test_trello_failure_after_activation_keeps_the_task_and_retries(project, fak
     done = activation.activate(project, lease, other["id"], "c" * 16)
     instances.release(project, lease)
     assert done is not None and done.pending == ["members", "claim"]
-    assert CLAUDE in label_names(fake, other["id"])  # the label step is independent
+    assert IMPL_CLAUDE in label_names(fake, other["id"])  # the label step is independent
     assert claims(fake, other["id"]) == []
 
 
@@ -170,13 +171,13 @@ def test_implementer_label_removed_by_the_user_is_not_added_again(project, fake,
     ``implementer_type`` kept) adds it again."""
     card = fake.add_card(project.cfg.lists["impl"], "Labelled once")
     done = activated(project, card)
-    assert done.set_implementer and CLAUDE in label_names(fake, card["id"])
-    label_id = next(l for l in fake.state["cards"][card["id"]]["idLabels"] if fake.state["labels"][l]["name"] == CLAUDE)
+    assert done.set_implementer and IMPL_CLAUDE in label_names(fake, card["id"])
+    label_id = next(l for l in fake.state["cards"][card["id"]]["idLabels"] if fake.state["labels"][l]["name"] == IMPL_CLAUDE)
     fake.state["cards"][card["id"]]["idLabels"].remove(label_id)
     # a restart without a trace of the after-lock steps (an older state)
     instancestate.update_state(project.paths, "impl-claude-1", lambda state: state.task.pop("after_lock"))
     launcher, _ = restarted(project, made, monkeypatch)
-    assert CLAUDE not in label_names(fake, card["id"])
+    assert IMPL_CLAUDE not in label_names(fake, card["id"])
     assert len(claims(fake, card["id"])) == 1  # the claim comment is idempotent
     assert activation.release_active(project, launcher.held_lease, card["id"], "test")
     release(project, launcher)
@@ -185,7 +186,7 @@ def test_implementer_label_removed_by_the_user_is_not_added_again(project, fake,
     again = activated(project, card, assignment="d" * 16, implementer_type=CLAUDE,
                       branch=record_of(project, card["id"]).branch)
     assert again is not None and not again.set_implementer
-    assert CLAUDE not in label_names(fake, card["id"])
+    assert IMPL_CLAUDE not in label_names(fake, card["id"])
 
 
 def test_dirty_worktree_on_another_branch_holds_the_resume_until_the_error_is_removed(project, fake, made,

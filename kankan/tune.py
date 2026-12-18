@@ -23,7 +23,7 @@ from kankan import __version__
 from kankan.config_io import file_lock
 from kankan.errors import KankanError, Status
 from kankan import messages
-from kankan.checklists import WORKFLOW_ITEMS
+from kankan.checklists import FORMER_NAMES, WORKFLOW_ITEMS
 
 TUNE_DIR = "kankan.tune"
 COMMITTED_FILE = "config.properties"
@@ -120,6 +120,9 @@ SETTINGS: list[Setting] = [
     _setting("Attachments", "attachment_max_bytes", "bytes, >= 0", "26214400", kind="int"),
 ]
 BY_KEY: dict[str, Setting] = {setting.key: setting for setting in SETTINGS}
+# Former workflow default keys (strong-weak T§4), by the key that replaced them: still read as an alias, and reported.
+FORMER_KEYS: dict[str, str] = {"workflow." + former.replace(" ", "-"): "workflow." + item.replace(" ", "-")
+                               for item, former in FORMER_NAMES.items()}
 SECTIONS: list[str] = list(dict.fromkeys(setting.section for setting in SETTINGS))
 
 # ---------------------------------------------------------------------- values
@@ -183,6 +186,7 @@ class _File:
     unknown: list[tuple[int, str]]  # (line number, key)
     malformed: list[int]  # line numbers
     unreadable: str | None = None
+    renamed: list[tuple[int, str]] = field(default_factory=list)  # (line number, former key)
 
 
 def _read_file(path: Path) -> _File:
@@ -194,6 +198,7 @@ def _read_file(path: Path) -> _File:
     except OSError as err:
         file.unreadable = str(err)
         return file
+    former: dict[str, str] = {}  # the value of the last line of a former key, by the key that replaced it
     for number, line in enumerate(_split_lines(text), 1):
         content = line.strip()
         if not content or content.startswith("#"):
@@ -202,11 +207,16 @@ def _read_file(path: Path) -> _File:
         key = key.strip()
         if not separator or not key:
             file.malformed.append(number)
+        elif key in FORMER_KEYS:
+            file.renamed.append((number, key))
+            former[FORMER_KEYS[key]] = value.strip()
         elif key not in BY_KEY:
             file.unknown.append((number, key))
         else:
             file.values[key] = value.strip()
             file.counts[key] = file.counts.get(key, 0) + 1
+    for key, value in former.items():
+        file.values.setdefault(key, value)  # the former key is an alias used when the file does not set the new one
     return file
 
 
@@ -295,6 +305,8 @@ class Settings:
         self._problems += [messages.TUNE_NOT_KEY_VALUE.format(file=file.label, line=line) for line in file.malformed]
         self._problems += [messages.TUNE_UNKNOWN_KEY.format(file=file.label, line=line, key=key)
                            for line, key in file.unknown]
+        self._problems += [messages.TUNE_RENAMED_KEY.format(file=file.label, line=line, key=key, new=FORMER_KEYS[key])
+                           for line, key in file.renamed]
         for setting in SETTINGS:
             if file.counts.get(setting.key, 0) > 1:
                 self._problems.append(messages.TUNE_DUPLICATE_KEY.format(

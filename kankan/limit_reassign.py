@@ -792,11 +792,13 @@ def _labels_to_remove(project: Project, card: Optional[Card], record: Record) ->
 def _type_label(project: Project, name: str) -> bool:
     from kankan import boardsettings
     from kankan.model_catalog import parse_type
+    from kankan import labels as labels_module
     adapters = boardsettings.adapters_for(project)
-    if name.split("-", 1)[0] not in adapters:
+    text = labels_module.implementer_label_type(name)
+    if text is None or text.split("-", 1)[0] not in adapters:
         return False
     try:
-        parse_type(name, adapters)
+        parse_type(text, adapters)
     except KankanError:
         return False
     return True
