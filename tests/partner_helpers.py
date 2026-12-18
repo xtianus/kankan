@@ -22,9 +22,14 @@ def templates(report: bool = True) -> dict:
     claude = [sys.executable, FAKE, "--dangerously-skip-permissions", "--model", "{model}", "--effort", "{effort}"]
     codex = [sys.executable, FAKE, "--dangerously-bypass-approvals-and-sandbox", "--model", "{model}", "--effort",
              "{effort}"]
-    return {"claude": {"partner": claude + tail, "partner_fork": claude + ["--resume", "{session}"] + tail,
+    return {"claude": {"partner": claude + ["--session-id", "{partner_session}"] + tail,
+                       "partner_fork": claude + ["--fork", "--resume", "{session}", "--session-id", "{partner_session}"]
+                       + tail,
+                       "partner_continue": claude + ["--resume", "{session}"] + tail,
                        "session_env": "CLAUDE_CODE_SESSION_ID"},
-            "codex": {"partner": codex + tail, "partner_fork": [], "session_env": "CODEX_THREAD_ID"}}
+            "codex": {"partner": codex + ["--json"] + tail, "partner_fork": [],
+                      "partner_continue": codex + ["--resume", "{session}", "--json"] + tail,
+                      "session_env": "CODEX_THREAD_ID"}}
 
 
 def set_up(project, fake, monkeypatch, report: bool = True, partners_list=(CLAUDE_PARTNER, CODEX_PARTNER)):

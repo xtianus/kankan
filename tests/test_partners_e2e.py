@@ -82,3 +82,20 @@ def test_question_cards_delegate_nothing_and_the_skills_send_plain_merges_alone(
     assert asker.run("partner", "start", "--type", CODEX_PARTNER, "--brief", "/x")[1]["status"] == "usage_error"
     assert "never in a plain merge" in skill_text("kankan-partners")
     assert comments_with(fake_trello, question["id"], "Partner outcome:") == []
+
+
+def test_continuation_counts_as_a_separate_attempt_before_done(project, fake_trello, agents, tmp_path):
+    card, lead = implementer(project, fake_trello, agents)
+    first = lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief",
+                    brief(tmp_path, "write module.py value = 0", "say incomplete"))
+    lead.ok("partner", "wait", "--id", str(first["id"]))
+    retry = lead.ok("partner", "continue", "--id", str(first["id"]), "--brief",
+                    brief(tmp_path, "write module.py value = 1", "say corrected", name="correction.md"))
+    lead.ok("partner", "wait", "--id", str(retry["id"]))
+    assert open(first["report"]).read() == "incomplete\n"
+    assert open(retry["report"]).read() == "corrected\n"
+    lead.commit("module.py", "value = 1\n", message="Complete the subtask")
+    lead.ok("note", f"Partner outcome:\n- {CODEX_PARTNER}: 2 attempts, 1 failed\n- taken over: 0 subtasks")
+    lead.ok("done")
+    comments = fake_trello.card_comments(card["id"])
+    assert any("2 attempts, 1 failed" in comment for comment in comments)
