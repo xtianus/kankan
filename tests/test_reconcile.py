@@ -226,6 +226,28 @@ def test_reconcile_reports_missing_and_cyclic_dependencies(project, fake_trello)
     fake_trello.add_attachment(satisfied["id"], f"https://trello.com/c/{done['shortLink']}")
     found = kinds(diag.reconcile(project), "unsatisfiable_dependency")
     assert missing["id"] in found and first["id"] in found and satisfied["id"] not in found
+    released = fake_trello.add_list(project.cfg.board_id, "Released")
+    fake_trello.user_move(second["id"], released["id"])
+    assert kinds(diag.reconcile(project), "unsatisfiable_dependency") == {missing["id"]}
+
+
+def test_reconcile_reports_only_confirmed_problems_from_qualifying_attachments(project, fake_trello):
+    lists = project.cfg.lists
+    source = fake_trello.add_card(lists["review"], "Source")
+    question = fake_trello.add_card(lists["impl"], "Question")
+    fake_trello.user_label(question["id"], project.cfg.labels["question"])
+    archived = fake_trello.add_card(lists["review"], "Archived work")
+    fake_trello.user_archive(archived["id"])
+    fake_trello.add_attachment(source["id"], archived["url"])
+    blocker = fake_trello.add_card(lists["blocked"], "Ordinary wait")
+    fake_trello.add_attachment(source["id"], blocker["url"])
+    fake_trello.add_attachment(source["id"], "https://trello.com/c/KKKKKKKK", member_id=fake_trello.me["id"])
+    fake_trello.add_attachment(question["id"], "https://trello.com/c/ZZZZZZZZ")
+    fake_trello.add_attachment(source["id"], "https://trello.com/c/PENDING1")
+    fake_trello.inject("GET", "/1/cards/PENDING1$", "500", times=10)
+    issue, = [row for row in diag.reconcile(project) if row.kind == "unsatisfiable_dependency"]
+    assert issue.subject == source["id"]
+    assert issue.detail == f"{source['shortLink']} -> {archived['shortLink']}: archived_not_done"
 
 
 def test_reconcile_fix_removes_a_stale_instance_prefix(project, fake_trello):

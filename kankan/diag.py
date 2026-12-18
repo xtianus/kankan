@@ -19,8 +19,9 @@ from kankan.refstore import INSTANCE_PREFIX, card_ref
 from kankan.trello import Card, Snapshot
 from kankan.adapters import Adapter
 from kankan.model_catalog import AgentType
-from kankan import (adapters, boardsettings, cards, cardsections, config, deps, dispatcherstate, ibranches, instances,
-                       instancestate, login, messages, prefix, promptcache, tune, workflow, worktrees)
+from kankan import (adapters, boardsettings, cards, cardsections, config, controlcards, deps, dispatcherstate,
+                    ibranches, instances, instancestate, login, messages, notify, prefix, promptcache, tune, workflow,
+                    worktrees)
 
 if TYPE_CHECKING:
     from kankan.tmux import Tmux
@@ -133,7 +134,8 @@ def _instance_row(project: Project, name: str, type_name: str, holds: List[str],
     return row
 
 
-def _dependency_notes(project: Project, snap: Snapshot, card: Card, record: Optional[Any]) -> List[Dict[str, str]]:
+def _dependency_notes(project: Project, snap: Snapshot, card: Card, record: Optional[cards.Record],
+                      members: set[str]) -> List[Dict[str, str]]:
     """Workflow F§7.5: the dependencies of ``card`` that are in `Done` but integrated into another branch than the
     card's own integration branch, whose merge (`Kankan-Card: <dep>`) is not in the card's branch yet. `Done` cards
     have no record: the dependency's branch is its `integration:` label, else the default."""
@@ -147,9 +149,9 @@ def _dependency_notes(project: Project, snap: Snapshot, card: Card, record: Opti
     by_short = {c.short: c for c in snap.cards.values()}
     notes: List[Dict[str, str]] = []
     from kankan import integrate
-    for short in deps.dependencies(card):
+    for short in deps.dependencies(card, members):
         dep = by_short.get(short)
-        if dep is None or dep.list_id != cfg.lists["done"]:
+        if dep is None or dep.board_id != snap.board_id or dep.list_id != cfg.lists["done"]:
             continue
         names = ibranches.integration_labels([labels.get(i, "") for i in dep.label_ids])
         branch = ibranches.label_branch_name(names[0]) if len(names) == 1 else cfg.integration_branch
@@ -185,7 +187,11 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
         loaded, adapter_error = {}, err.message
     from kankan import agents_up, dispatcher
     maxima = dispatcher.maxima(cfg.agents)
-    reasons = dispatcherstate.load(project.paths).reasons
+    state = dispatcherstate.load(project.paths)
+    reasons = state.reasons
+    members = notify.input_members(project, max_age(project.settings.get("poll_seconds")))
+    dep_context = workflow.Context(project, snap, records, members=members,
+                                   control_cards=controlcards.card_ids(project.paths))
     names = sorted(ref[len(INSTANCE_PREFIX):] for ref in project.refs.list_raw(INSTANCE_PREFIX))
     phases: List[Dict[str, Any]] = []
     for phase in instances.PHASES:
@@ -217,11 +223,15 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
         for card in sorted((c for c in snap.cards.values() if c.list_id == list_id and not c.closed),
                            key=lambda c: c.pos):
             reason = reasons.get(card.id)
-            notes = _dependency_notes(project, snap, card, records.get(card.id))
+            notes = (_dependency_notes(project, snap, card, records.get(card.id), members)
+                     if dep_context.dependency_applies(card, records.get(card.id)) else [])
             if reason is None and not notes:
                 continue
             entry: Dict[str, Any] = {"card": card.id, "short": card.short, "title": prefix.plain_title(card.name),
                                      "reason": reason, "dependencies_elsewhere": notes}
+            details = state.dependency_details.get(card.id, {})
+            if reason == workflow.DEPENDENCY and isinstance(details, dict) and details.get("phase") == phase:
+                entry["dependencies"] = details.get("dependencies", [])
             if reason == workflow.INVALID_HEADINGS:
                 parsed = cardsections.parse(card.desc, list(loaded), _offered(loaded),
                                             [h for h, a in loaded.items() if adapters.named_catalog(a)])
@@ -371,6 +381,14 @@ def status_text(data: Dict[str, Any]) -> str:
         for row in phase["waiting"]:
             problems = f": {row['problems']}" if row.get("problems") else ""
             lines.append(f"    {row['short']}  {row['reason'] or '-':<26} {row['title']}{problems}")
+            for dependency in row.get("dependencies", []):
+                detail = ", ".join(dependency.get("problems") or []) or dependency.get("state", "")
+                cycle = dependency.get("cycle") or []
+                if cycle:
+                    detail += " (" + " → ".join(cycle + [cycle[0]]) + ")"
+                title = " ".join((dependency.get("title") or "").split())
+                lines.append(messages.STATUS_DEPENDENCY_DETAIL.format(short=dependency["short"], title=title,
+                                                                      detail=detail))
             for note in row["dependencies_elsewhere"]:
                 lines.append(messages.STATUS_DEPENDENCY_ELSEWHERE.format(**note))
     settings = data["settings"]
@@ -693,7 +711,7 @@ def _instance_liveness(project: Project) -> Dict[str, str]:
 def _detect(project: Project, snap: Snapshot, raw: Dict[str, Any], liveness: Dict[str, str]) -> _Detected:
     """The detection of operations T§5.1 (reconcile-fix T§2): every inconsistency, read from the records, the
     instances, the worktrees and the live board snapshot."""
-    from kankan import cards, deps as deps_module
+    from kankan import cards
     cfg = project.cfg
     issues: List[Issue] = []
     try:
@@ -749,13 +767,13 @@ def _detect(project: Project, snap: Snapshot, raw: Dict[str, Any], liveness: Dic
             issues.append(Issue(f"instance_{state}", name, messages.RECONCILE_INSTANCE.format(instance=name,
                                                                                             state=state),
                                 instance=name))
+    members = notify.input_members(project, max_age(project.settings.get("poll_seconds")))
+    dep_context = workflow.Context(project, snap, records, members=members,
+                                   control_cards=controlcards.card_ids(project.paths))
     for card in sorted(snap.cards.values(), key=lambda c: c.pos):
-        if card.list_id not in phase_lists or card.closed or not deps_module.dependencies(card):
+        if card.list_id not in phase_lists or card.closed or not dep_context.dependency_applies(card, records.get(card.id)):
             continue
-        try:
-            result = deps_module.dep_status(project, snap, card)
-        except KankanError as err:
-            result = deps_module.DepStatus(False, [], [("?", err.message)])
+        result = dep_context.dependency(card)
         for short, reason in result.problems:
             issues.append(Issue("unsatisfiable_dependency", card.id, f"{card.short} -> {short}: {reason}"))
     shorts = {record.short for record in records.values()} | {card.short for card in snap.cards.values()}

@@ -11,7 +11,8 @@ from kankan.refstore import card_ref, instance_ref
 from kankan import analysis, boardsettings, checklists, dispatcher, dispatcherstate, instances, teamreview
 from kankan.cards import Record
 from kankan.config import save_config
-from tests.helpers import bind_project
+from kankan.errors import KankanError, Status
+from tests.helpers import bind_project, comments_with
 
 CLAUDE = "claude-opus55-medium"
 
@@ -326,7 +327,7 @@ def test_cycle_runs_the_steps_in_order(project):
     assert report.steps == ["read", "recovery", "limit_reassign", "convergence", "stale_prefixes", "normalization", "unheld",
                             "control_cards", "label_reports", "branch_reports", "heading_reports",
                             "implementer_labels", "repairs", "resume_gc", "settings", "obsolete_instances", "dispatch",
-                            "overlap_reports", "idle"]
+                            "overlap_reports", "dependency_reports", "idle"]
     assert report.errors == {}
     assert dispatcherstate.load(project.paths).cycle == 1
 
@@ -421,3 +422,135 @@ def test_question_label_removed_without_normalization(git_repo, fake_trello, mon
     report = run(project)
     assert (raw["id"], "question_label_removed:analysis") in report.unheld
     assert list_of(fake_trello, raw["id"]) == project.cfg.lists["analysis"]
+
+
+# ---------------------------------------------------------------------- dependency waits (dependency-waits T§2–T§4)
+
+def dependency_comments(fake, raw):
+    return comments_with(fake, raw["id"], "waiting for dependencies")
+
+
+def waiting_task(project, fake, *blockers, stage="impl"):
+    raw = fake.add_card(project.cfg.lists[stage], "Waiting task")
+    for blocker in blockers:
+        fake.add_attachment(raw["id"], blocker["url"])
+    return raw
+
+
+def test_dependency_comment_is_posted_once_per_wait_and_retired_with_it(project, fake):
+    cfg = project.cfg
+    first = fake.add_card(cfg.lists["review"], "First blocker")
+    second = fake.add_card(cfg.lists["blocked"], "Second blocker")
+    raw = waiting_task(project, fake, first, second)
+    for _ in range(3):
+        report = run(project)
+        assert report.reasons[raw["id"]] == "dependency"
+    comment, = dependency_comments(fake, raw)
+    assert first["shortLink"] in comment and second["shortLink"] in comment
+    assert "First blocker" in comment and "Second blocker" in comment
+    state = dispatcherstate.load(project.paths)
+    assert state.dependency_waits[raw["id"]]["pending"] is None
+    assert state.dependency_waits[raw["id"]]["signature"].keys() == {first["shortLink"], second["shortLink"]}
+    row = state.dependency_details[raw["id"]]
+    assert row["phase"] == "impl"
+    assert {item["short"] for item in row["dependencies"]} == {first["shortLink"], second["shortLink"]}
+    assert set(row["dependencies"][0]) == {"short", "title", "state", "problems", "cycle"}
+
+    # a confirmed change gets a new comment naming only what remains
+    released = fake.add_list(cfg.board_id, "Released")
+    fake.user_move(first["id"], released["id"])
+    run(project)
+    _, newer = dependency_comments(fake, raw)
+    assert second["shortLink"] in newer and first["shortLink"] not in newer
+    run(project)
+    assert len(dependency_comments(fake, raw)) == 2
+
+    # the wait ends: the task is taken, the journal and the details go
+    fake.user_move(second["id"], cfg.lists["done"])
+    report = run(project)
+    assert raw["id"] in {assignment.card for assignment in report.assignments}
+    state = dispatcherstate.load(project.paths)
+    assert raw["id"] not in state.dependency_waits and raw["id"] not in state.dependency_details
+
+
+def test_a_later_wait_for_the_same_card_gets_a_new_comment(project, fake):
+    cfg = project.cfg
+    blocker = fake.add_card(cfg.lists["review"], "Blocker")
+    raw = waiting_task(project, fake, blocker)
+    run(project)
+    fake.user_move(blocker["id"], cfg.lists["done"])
+    fake.user_move(raw["id"], cfg.lists["review"])  # leaves the dependency-checking phases
+    run(project)
+    assert raw["id"] not in dispatcherstate.load(project.paths).dependency_waits
+    fake.user_move(blocker["id"], cfg.lists["review"])
+    fake.user_move(raw["id"], cfg.lists["impl"])
+    run(project)
+    assert len(dependency_comments(fake, raw)) == 2
+
+
+def test_hold_masks_the_comment_without_ending_the_wait(project, fake):
+    cfg = project.cfg
+    blocker = fake.add_card(cfg.lists["review"], "Blocker")
+    raw = waiting_task(project, fake, blocker)
+    fake.user_label(raw["id"], cfg.labels["hold"])
+    report = run(project)
+    assert report.reasons[raw["id"]] == "HOLD" or report.reasons[raw["id"]].lower() == "hold"
+    assert not dependency_comments(fake, raw)
+    assert dispatcherstate.load(project.paths).dependency_details[raw["id"]]["phase"] == "impl"
+    fake.user_label(raw["id"], cfg.labels["hold"], add=False)
+    run(project)
+    assert len(dependency_comments(fake, raw)) == 1
+    for _ in range(2):  # HOLD on and off during the wait does not repeat the comment
+        fake.user_label(raw["id"], cfg.labels["hold"])
+        run(project)
+        fake.user_label(raw["id"], cfg.labels["hold"], add=False)
+        run(project)
+    assert len(dependency_comments(fake, raw)) == 1
+
+
+def test_a_complete_analysis_waits_with_a_comment_and_the_analysis_phase(project, fake):
+    cfg = project.cfg
+    blocker = fake.add_card(cfg.lists["review"], "Blocker")
+    raw = waiting_task(project, fake, blocker, stage="analysis")
+    store(project, Record(card=raw["id"], short=raw["shortLink"], stage="analysis",
+                          analysis={"step": "complete", "selected": {}, "files": {}}))
+    run(project)
+    run(project)
+    assert len(dependency_comments(fake, raw)) == 1
+    assert dispatcherstate.load(project.paths).dependency_details[raw["id"]]["phase"] == "analysis"
+
+
+def test_an_attachment_on_a_question_card_makes_no_wait(project, fake):
+    cfg = project.cfg
+    blocker = fake.add_card(cfg.lists["review"], "Blocker")
+    raw = waiting_task(project, fake, blocker)
+    fake.user_label(raw["id"], cfg.labels["question"])
+    run(project)
+    assert not dependency_comments(fake, raw)
+    assert raw["id"] not in dispatcherstate.load(project.paths).dependency_details
+
+
+def test_dependency_comment_omits_pending_target_without_forgetting_it(project, fake, monkeypatch):
+    cfg = project.cfg
+    first = fake.add_card(cfg.lists["blocked"], "First blocker")
+    raw = waiting_task(project, fake, first)
+    run(project)
+    fake.user_archive(first["id"])  # forces an individual target read
+    original = type(project.board).card
+
+    def card(self, ident, fresh):
+        if ident == first["shortLink"]:
+            raise KankanError(Status.NETWORK_ERROR, "timeout")
+        return original(self, ident, fresh)
+
+    monkeypatch.setattr(type(project.board), "card", card)
+    second = fake.add_card(cfg.lists["blocked"], "Second blocker")
+    fake.add_attachment(raw["id"], second["url"])
+    run(project)
+    _, latest = dependency_comments(fake, raw)
+    assert second["shortLink"] in latest and first["shortLink"] not in latest
+    with fake.lock:
+        fake.state["cards"][first["id"]]["closed"] = False
+    monkeypatch.setattr(type(project.board), "card", original)
+    run(project)
+    assert len(dependency_comments(fake, raw)) == 2
