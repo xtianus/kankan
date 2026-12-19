@@ -985,6 +985,17 @@ def test_wrapped_monthly_reference_and_diagnostic(harness, marker):
     assert adapters.partner_failure(adapter, diagnostic) == "usage_limit"
 
 
+def test_devin_quota_diagnostic_with_ready_composer():
+    ready = (SCREENS / "ready__devin_prose_mentions_limit.txt").read_text()
+    diagnostic = "You've hit your monthly spend limit · resets 3pm\n"
+    screen = ready.replace("❭ Ask Devin", f"{diagnostic}❭ Ask Devin", 1)
+
+    result = classify(load_adapter(None, "devin"), screen, 30, NOW, timezone.utc)
+
+    assert result.state == "limit"
+    assert result.resume_at == NOW.replace(hour=15, minute=0)
+
+
 @pytest.mark.parametrize("harness, previous", [(h, p) for h in ("claude", "codex", "devin")
                                                 for p in ("⎿", "■", "lead in words")])
 def test_shipped_limit_prefix_stays_on_diagnostic_row(harness, previous):
