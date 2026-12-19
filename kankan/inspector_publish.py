@@ -550,7 +550,7 @@ def _attach(project: Project, occ: Occurrence, pub: Publication, card: Card) -> 
     """Upload the screen text unless the card already has it; the reason it is not there yet, else None."""
     again = False  # an earlier upload is not on the card (deleted by someone) or was refused: a new attempt
     if pub.attachment_id is not None:
-        if any(item.id == pub.attachment_id for item in project.trello.attachments(card.id)):
+        if any(item.id == pub.attachment_id for item in card.attachment_items):  # the live card read fills them
             return None
         again = True
     if pub.attachment_refused is not None:
