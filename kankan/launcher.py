@@ -858,7 +858,7 @@ class Launcher:
                     self.set_state(self.resume_state)
                     self.resume_state = None
             return False
-        if self.writes:
+        if self.writes and not self.completion_pending():  # false-usage-limits T§2: the signal ends the task first
             return self.flush(cls)
         if self.state in ("working", "suspending"):
             self.working(cls)
@@ -1860,13 +1860,13 @@ class Launcher:
             self.update(lambda state: setattr(state, "limit_episode", None))
 
     def completion_pending(self) -> bool:
-        """The held task's `done`, `released` or `handoff` signal is waiting for the working path, which ends the task:
-        a limit read on that poll belongs to the closing output, and a limit already open ends (false-usage-limits
-        T§2), also when the signal came after the poll that opened it."""
+        """The held task's `done` (also a question's handoff) or `released` signal is waiting for the working path,
+        which ends the task: a limit read on that poll belongs to the closing output, a limit already open ends, also
+        when the signal came after the poll that opened it, and queued writes wait (false-usage-limits T§2)."""
         if self.task is None:
             return False
         sig = self.load().signal
-        return bool(sig and sig.get("task_id") == self.task["id"] and sig.get("kind") in ("done", "released", "handoff"))
+        return bool(sig and sig.get("task_id") == self.task["id"] and sig.get("kind") in ("done", "released"))
 
     def track_limit(self, cls: Classification) -> None:
         completing = cls.state == "limit" and self.completion_pending()

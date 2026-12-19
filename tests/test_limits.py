@@ -878,6 +878,31 @@ def test_a_completion_signal_written_after_the_limit_opened_still_ends_it(projec
     assert started == ["analysis-claude-1"]
 
 
+@pytest.mark.parametrize("kind", ["done", "released"])
+@pytest.mark.parametrize("start", ["working", "limited"])
+def test_queued_writes_never_hold_back_a_pending_completion_signal(project, fake, launchers, kind, start):
+    """false-usage-limits T§2: a queued write (a forwarded prompt) cannot be sent on a limit screen, and the step
+    must not return through ``flush`` while the held task's completion signal waits: the working path consumes the
+    signal, drops the writes and closes the instance out to ``idle``."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    pastes = list(launcher.tmux.pastes)
+    launcher.tmux.show(LIMIT_AFTER_WORK)
+    if start == "limited":
+        run_steps(launcher, 1)
+        assert launcher.state == "limited" and launcher.task is not None
+    launcher.writes.append(launcher_mod.Write("prompt", "queued forwarded comment", forwarded="fwd-queued"))
+    finish(project, launcher, card)
+    if kind != "done":
+        instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], kind)
+    for _ in range(8):
+        run_steps(launcher, 1)
+    assert launcher.state == "idle" and launcher.task is None and launcher.writes == []
+    stored = instancestate.load_state(project.paths, launcher.instance)
+    assert stored.state == "idle" and stored.limit_episode is None and stored.signal is None
+    assert launcher.tmux.pastes == pastes
+
+
 # ---------------------------------------------------------------------- the reported Devin screen (F§4.1, F§4.3)
 DEVIN = "devin-swe21-medium"
 DEVIN_PROSE = (Path(__file__).parent / "fixtures" / "screens" / "ready__devin_prose_mentions_limit.txt").read_text()
