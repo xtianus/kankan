@@ -2,6 +2,7 @@
 
 import re
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -61,6 +62,25 @@ def test_merge_requests_delegate_before_the_lead_resolves_or_commits():
     assert merge < delegate < text.index("Resolve any conflicts", merge) < text.index("Once the merge or the empty")
 
 
+def test_partner_skill_continues_a_session_for_corrections():
+    """partner-continue T§7: correction steering resumes the partner's session, keeps the one-retry budget and counts
+    every continuation as an attempt."""
+    text = skill_text("kankan-partners")
+    assert "`can_continue`" in text and "`continue_reason`" in text
+    assert "run `kankan partner continue --id <n> --brief <file> --json` instead of starting a new attempt" in text
+    assert "only what to correct, add or check again" in text
+    assert "without repeating the original context" in text
+    assert "discarded or edited any partner changes" in text
+    assert "continue the latest attempt of that chain, never an earlier one" in text
+    assert "If the one retry, continuation or fresh, fails too, take the subtask over" in text
+    assert "does not consume the one-retry budget" in text
+    assert "If it cannot start because the session was not kept or the partner type is unavailable" in text
+    assert "or if it ends with `resume_refused`" in text
+    assert "Start a fresh attempt directly when the subtask is different, and never otherwise" in text
+    assert "Every continuation counts as an attempt" in text
+    assert "`resume_refused` continuation counts in `<f> failed`" in text
+
+
 def test_skills_read_the_task_again_for_merges_that_change_no_file():
     """Workflow T§10.2: the test policy follows the committed diff, so the implementer reads the task after committing
     (also after a merge request's merge), and the protocol names `no_changes`."""
@@ -88,6 +108,44 @@ def test_reviewer_skill_limits_testing():
     text = skill_text("kankan-review")
     assert "Run only the tests `workflow.tests` allows" in text
     assert "Run the full suite only if a card instruction asks for it" in text
+
+
+def test_reviewer_skill_reports_every_problem():
+    text = skill_text("kankan-review")
+    assert "The review covers the whole change." in text
+    assert ("List every problem you find in the change, minor ones included, in this report: "
+            "never stop after a few objections to leave the others for a later review.") in text
+    assert "Number the objections from most severe to least severe" in text
+    assert "do not report it again" in text
+
+
+def test_reviewer_skill_opens_each_objection_with_a_summary():
+    text = skill_text("kankan-review")
+    step = text.split("\n5. ", 1)[1].split("\n6. ", 1)[0]
+    before, template, after = step.split("```", 2)
+    assert "Write the report in English." in before
+    assert "Write the summary in plain English" in after
+    lines = dedent(template.split("\n", 1)[1]).rstrip().splitlines()
+    assert re.match(r"^\d+\. \S", lines[0])
+    assert lines[1] == "> **Summary**"
+    for line, label in zip(lines[2:6], ("When it happens", "Likelihood", "Effects", "Fix effort")):
+        assert line.startswith(f"> - {label}:")
+    assert lines[6] == ""
+    assert len(lines) > 7 and lines[7] and not lines[7].startswith(">")
+    guidance = before + after
+    for label, values in (("Likelihood:", ("very unlikely", "unlikely", "possible", "likely", "certain")),
+                          ("Effects:", ("minor", "moderate", "serious", "critical")),
+                          ("Fix effort:", ("trivial", "small", "medium", "large"))):
+        line = next(line for line in guidance.splitlines() if f"- `{label}`" in line)
+        assert tuple(re.findall(r"`([^`]+)`", line)[1:1 + len(values)]) == values
+
+
+def test_user_manual_describes_thorough_review_reports():
+    text = (Path(__file__).resolve().parents[1] / "docs/user-manual.md").read_text(encoding="utf-8")
+    paragraph = next(part for part in text.split("\n\n") if "Review overflow" in part)
+    assert "reports every problem it finds in the change in one report, minor ones included" in paragraph
+    for item in ("when it happens", "likelihood", "effects", "fix effort"):
+        assert item in paragraph
 
 
 def test_teamreview_outcome_format():

@@ -321,3 +321,12 @@ def test_doctor_reports_the_limit_read_only_and_clears_the_stale_error_when_fixi
     [line] = [c for c in checks if c.name == f"model:{OPUS}"]
     assert "usage limit" in line.detail and line.action == messages.DOCTOR_MODEL_RETRY
     assert len(probes(calls)) == probed + 1
+
+
+@pytest.mark.parametrize("harness, marker", [("claude", "⎿\u00a0"), ("codex", "■ "), ("devin", "")])
+def test_monthly_reference_and_diagnostic_in_probe(harness, marker):
+    adapter = load_adapter(None, harness)
+    prose = "Review: partner had no answer due to\n     monthly spend limit; applied findings."
+    diagnostic = f"{marker}You've hit your monthly spend limit · resets 3pm"
+    assert classify(adapter, prose, "m", "low", NOW).cause is None
+    assert classify(adapter, diagnostic, "m", "low", NOW).cause is not None

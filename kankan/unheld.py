@@ -14,12 +14,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from kankan import gitutil
-from kankan.boardreader import LIVE
+from kankan.boardreader import LIVE, max_age
 from kankan.config import project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import RefValue, Update, card_ref
 from kankan.trello import Card, Snapshot
-from kankan import analysis, cards, checklists, deps, labels, limit_reassign, messages, normalize, overlap, workflow
+from kankan import (analysis, cards, checklists, controlcards, deps, labels, limit_reassign, messages, normalize,
+                    notify, overlap, workflow)
 from kankan.cards import Record
 
 if TYPE_CHECKING:
@@ -80,28 +81,30 @@ def summary(project: Project, record: Record, progress: analysis.Progress) -> st
 
 @dataclass(frozen=True)
 class Dependencies:
-    """A card's dependency status computed outside the project lock (workflow T§3.4): from a live read of the card
-    and, for its linked cards, the cycle's snapshot (live reads only for links outside it). ``links`` are the card's
-    links at that read, which the step checks again under the lock on its live read of the card."""
-    links: tuple[str, ...]
+    """A live dependency gate input and the result evaluated outside the project lock."""
+    context: workflow.Context
+    source: tuple[object, ...]
     status: deps.DepStatus
 
-    def still(self, fresh: Card) -> bool:
-        """The card's links are those the status was computed from."""
-        return tuple(fresh.attachments) == self.links
+    def still(self, fresh: Card, record: Record) -> bool:
+        return self.source == self.context.dependency_input(fresh, record)
 
 
-def dependencies(project: Project, snapshot: Snapshot, card_id: str,
-                 members: Optional[set[str]] = None) -> Optional[Dependencies]:
-    """The card's dependencies, to call outside the project lock; None when the card is gone."""
-    card = project.board.card(card_id, LIVE)
-    if card is None:
-        return None
-    return Dependencies(tuple(card.attachments), deps.dep_status(project, snapshot, card, members))
+def dependencies(project: Project, snapshot: Snapshot, card: Card, *,
+                 context: Optional[workflow.Context] = None) -> Dependencies:
+    """Evaluate the live source card and its targets outside the project lock."""
+    if context is None:
+        records, _ = workflow.parse_records(cards.parse_records(project))
+        members = notify.input_members(project, max_age(project.settings.get("poll_seconds")))
+        context = workflow.Context(project, snapshot, records, members=members,
+                                   control_cards=controlcards.card_ids(project.paths))
+    record = context.records.get(card.id)
+    return Dependencies(context, context.dependency_input(card, record),
+                        context.dependency(card, refresh=True))
 
 
 def complete_analysis(project: Project, actor: cards.Actor, card: Card, value: RefValue, record: Record,
-                      progress: analysis.Progress, dependencies: Dependencies) -> bool:
+                      progress: analysis.Progress, dependencies: Optional[Dependencies]) -> bool:
     """Complete the analysis (workflow T§7.5), the caller holding the project lock with ``card`` read live and
     ``dependencies`` computed before the lock: the summary (once per set of handed-over files), then, every
     dependency satisfied, the move to `Implementation` bottom releasing the holder; otherwise (or when the card's
@@ -110,14 +113,15 @@ def complete_analysis(project: Project, actor: cards.Actor, card: Card, value: R
     progress = analysis.Progress.from_dict({**progress.to_dict(), "step": analysis.COMPLETE})
     digest = hashlib.sha1(repr(sorted((k, v.get("commit")) for k, v in progress.files.items())).encode()).hexdigest()
     project.trello.comment_once(card.id, summary(project, record, progress), f"summary-{card.id}-{digest[:12]}")
-    status = dependencies.status if dependencies.still(card) else deps.DepStatus(False)
-    if status.ok:
+    status = dependencies.status if dependencies is not None and dependencies.still(card, record) else None
+    if status is not None and status.ok:
         new = record.evolve(stage="impl", analysis=progress.to_dict(), **RELEASED)
         cards.transition(project, actor, card, value, new, None, "analysis-complete")
         project.log("analysis_completed", card=card.id, moved=True)
         return True
     _write(project, actor, value, record.evolve(analysis=progress.to_dict(), **RELEASED))
-    project.log("analysis_completed", card=card.id, moved=False, waiting=status.waiting, problems=status.problems)
+    project.log("analysis_completed", card=card.id, moved=False, waiting=status.waiting if status else [],
+                problems=status.problems if status else [], stale=status is None)
     return False
 
 
@@ -132,7 +136,8 @@ class Unheld:
         self.actor = actor
         self.snapshot = snapshot
         self.records = records
-        self.members = members
+        self.context = workflow.Context(project, snapshot, dict(records), members=members,
+                                        control_cards=controlcards.card_ids(project.paths))
         self.done: list[tuple[str, str]] = []
 
     def _cards(self, key: str) -> list[Card]:
@@ -155,12 +160,15 @@ class Unheld:
             for card in step():
                 try:
                     found = None
-                    if name in ("completions", "approvals"):  # Trello reads before the lock (workflow T§3.4)
-                        found = dependencies(self.project, self.snapshot, card.id, self.members)
-                        if found is None:
+                    if name == "completions" or (name == "approvals" and
+                                                 card.list_id == self.project.cfg.lists["analysis"]):
+                        pre = self.project.board.card(card.id, LIVE)
+                        if pre is None:
                             continue
+                        found = dependencies(self.project, self.snapshot, pre, context=self.context)
                     with project_lock(self.project.paths):
-                        what = getattr(self, f"_{name}")(card, found) if found else getattr(self, f"_{name}")(card)
+                        action = getattr(self, f"_{name}")
+                        what = action(card, found) if name in ("completions", "approvals") else action(card)
                 except KankanError as err:
                     self.project.log("unheld_step_failed", step=name, card=card.id, status=err.status.value,
                                      error=err.message)
@@ -275,7 +283,7 @@ class Unheld:
                     found.append(card)
         return found
 
-    def _approvals(self, card: Card, found: Dependencies) -> Optional[str]:
+    def _approvals(self, card: Card, found: Optional[Dependencies]) -> Optional[str]:
         """An unheld card waiting for an approval whose item is ticked: in `Analysis` the step advances (the analysis
         completing directly when no artifact is left); in `Implementation` the revised plan is approved. The tick is
         read again live: unticked meanwhile, nothing happens."""
@@ -308,13 +316,13 @@ class Unheld:
                 if (record := self.records.get(card.id)) is not None and not record.holder
                 and record.stage == "analysis" and (record.analysis or {}).get("step") == analysis.COMPLETE]
 
-    def _completions(self, card: Card, found: Dependencies) -> Optional[str]:
+    def _completions(self, card: Card, found: Optional[Dependencies]) -> Optional[str]:
         project = self.project
         fresh, value, record = _live(project, card.id)
         if fresh is None or value is None or record is None or record.holder or fresh.list_id != card.list_id \
                 or (record.analysis or {}).get("step") != analysis.COMPLETE:
             return None
-        if not (found.still(fresh) and found.status.ok):
+        if found is None or not found.still(fresh, record) or not found.status.ok:
             return None
         cards.transition(project, self.actor, fresh, value, record.evolve(stage="impl", **RELEASED), None,
                          "analysis-complete")

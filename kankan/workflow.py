@@ -221,6 +221,7 @@ class Context:
     cost_refused: Callable[[str, AgentType], bool] = lambda phase, agent_type: False
     own_worktree: Optional[Path] = None  # an activation recheck: the activating instance's worktree (rule 8)
     _deps: dict[str, deps.DepStatus] = field(default_factory=dict)
+    _dep_evaluator: Optional[deps.Evaluator] = field(default=None, init=False, repr=False)
     _branches: Optional[BranchView] = None
 
     @property
@@ -239,9 +240,37 @@ class Context:
             return "question"
         return "merge_request" if MERGE_REQUEST_MARKER.search(card.desc) else "task"
 
-    def dependency(self, card: Card) -> deps.DepStatus:
-        if card.id not in self._deps:
-            self._deps[card.id] = deps.dep_status(self.project, self.snapshot, card, self.members)
+    def dependency_applies(self, card: Card, record: Optional[Record]) -> bool:
+        return card.id not in self.control_cards and self.kind(card, record) == "task"
+
+    def dependency_gate(self, card: Card, record: Optional[Record]) -> bool:
+        """Whether the card is at a dependency gate, including while held or paused."""
+        phase = list_stage(self.project.cfg, card.list_id)
+        if card.closed or card.board_id != self.snapshot.board_id or not self.dependency_applies(card, record):
+            return False
+        if record is not None and (record.stage != phase or record.target_list is not None):
+            return False
+        return phase == "impl" or (phase == "analysis" and record is not None and
+                                   (record.analysis or {}).get("step") == analysis.COMPLETE)
+
+    def dependency_input(self, card: Card, record: Optional[Record]) -> tuple[object, ...]:
+        """Compare the source of a pre-lock decision with the live card and record."""
+        links = tuple(sorted(deps.dependencies(card, self.members))) if self.dependency_applies(card, record) else ()
+        state = (record.stage, record.target_list, record.holder, record.held, reassigning(record),
+                 (record.analysis or {}).get("step")) if record is not None else None
+        return (card.board_id, card.list_id, card.closed, card.desc, frozenset(card.label_ids),
+                self.kind(card, record), card.id in self.control_cards, state, links)
+
+    def dependency(self, card: Card, *, refresh: bool = False) -> deps.DepStatus:
+        if refresh or card.id not in self._deps:
+            if self._dep_evaluator is None:
+                self._dep_evaluator = deps.Evaluator(
+                    self.project, self.snapshot, self.members,
+                    applies=lambda target: self.dependency_applies(target, self.records.get(target.id)))
+            result = self._dep_evaluator.evaluate(card)
+            if refresh:
+                return result
+            self._deps[card.id] = result
         return self._deps[card.id]
 
     def newer_comment(self, card: Card, since: Optional[str]) -> bool:
@@ -363,7 +392,8 @@ def eligibility(card: Card, record: Optional[Record], phase: str, snapshot: Snap
     if ctx.label_problems(card, record):
         return INTEGRATION_LABEL
     if phase == "analysis" and record is not None and (record.analysis or {}).get("step") == analysis.COMPLETE:
-        return DEPENDENCY  # complete, waiting for its dependencies (workflow T§7.5): never given to an analyst again
+        # Unheld owns the move to Implementation. A completed analysis never gets another analyst.
+        return DEPENDENCY if ctx.dependency_gate(card, record) and not ctx.dependency(card).ok else NOT_QUEUED
     if phase == "impl" and kind == "task" and not ctx.dependency(card).ok:
         return DEPENDENCY
     if _merge_open(ctx.project, card):

@@ -142,7 +142,10 @@ def test_control_card_and_complete_analysis_never_dispatched(project, fake):
     complete = fake.add_card(project.cfg.lists["analysis"], "Analysed")
     store(project, Record(card=complete["id"], short=complete["shortLink"], stage="analysis",
                           analysis={"step": analysis.COMPLETE}))
-    assert decide(project, complete["id"], "analysis") == "dependency"
+    assert decide(project, complete["id"], "analysis") == workflow.NOT_QUEUED
+    blocker = fake.add_card(project.cfg.lists["impl"], "Blocker")
+    fake.add_attachment(complete["id"], f"https://trello.com/c/{blocker['shortLink']}")
+    assert decide(project, complete["id"], "analysis") == workflow.DEPENDENCY
 
 
 def test_dispatch_waits_for_a_description_in_each_phase(project, fake):
@@ -183,14 +186,14 @@ def test_hold_keeps_a_card_from_dispatch_in_each_phase(project, fake):
     assert {assignment.card for assignment in dispatched.assignments} == set(cards.values())
 
 
-@pytest.mark.parametrize("case", ["waiting", "deleted", "unreadable", "other_board", "archived", "cycle", "blocked",
-                                  "done", "kankan_link"])
+@pytest.mark.parametrize("case", ["waiting", "deleted", "pending", "other_board", "archived", "cycle", "blocked",
+                                  "done", "released", "archived_released", "kankan_link"])
 def test_dependency_problems_make_the_card_wait(project, fake, monkeypatch, case):
     lists = project.cfg.lists
     card = fake.add_card(lists["impl"], "Dependent")
     if case == "deleted":
         url = "https://trello.com/c/ZZZZZZZZ"
-    elif case == "unreadable":
+    elif case == "pending":
         dep = fake.add_card(lists["done"], "Gone missing")
         del fake.state["cards"][dep["id"]]
         url = f"https://trello.com/c/{dep['shortLink']}"
@@ -206,16 +209,19 @@ def test_dependency_problems_make_the_card_wait(project, fake, monkeypatch, case
         dep = fake.add_card(fake.add_list(board["id"], "Done")["id"], "Elsewhere")
         url = f"https://trello.com/c/{dep['shortLink']}"
     else:
-        where = {"waiting": "impl", "archived": "impl", "cycle": "done", "blocked": "blocked", "done": "done",
-                 "kankan_link": "impl"}[case]
+        where = {"waiting": "impl", "archived": "impl", "cycle": "impl", "blocked": "blocked", "done": "done",
+                 "released": "done", "archived_released": "done", "kankan_link": "impl"}[case]
         dep = fake.add_card(lists[where], "Dependency")
         url = f"https://trello.com/c/{dep['shortLink']}"
-        if case == "archived":
+        if case in ("released", "archived_released"):
+            released = fake.add_list(project.cfg.board_id, "Released")["id"]
+            fake.user_move(dep["id"], released)
+        if case in ("archived", "archived_released"):
             fake.user_archive(dep["id"])
         if case == "cycle":
             fake.add_attachment(dep["id"], f"https://trello.com/c/{card['shortLink']}")
     fake.add_attachment(card["id"], url, member_id=fake.me["id"] if case == "kankan_link" else None)
-    expected = "claude-opus55-medium" if case in ("done", "kankan_link") else "dependency"
+    expected = "claude-opus55-medium" if case in ("done", "released", "archived_released", "kankan_link") else "dependency"
     assert decide(project, card["id"]) == expected
 
 

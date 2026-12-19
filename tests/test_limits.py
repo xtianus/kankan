@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
 from kankan import boardsettings, dispatcher, instancestate, login
 from kankan.cards import Record
@@ -636,3 +637,408 @@ def test_a_false_limit_of_an_idle_instance_ends_at_the_next_screen_check(project
     assert launcher.tmux.pastes == [] and launcher.tmux.keys == [] and launcher.tmux.sent_keys() == []
     dispatcher.cycle(project, start=lambda project, name: started.append(name) or True)
     assert started == ["analysis-claude-1"]
+
+
+# ---------------------------------------------------------------------- cardless recovery (false-usage-limits F§3)
+from kankan import activation, limit_reassign  # noqa: E402
+
+LIMIT_AFTER_WORK = "  ⎿  You've hit your session limit · resets 11pm\n" + "─" * 30 + "\n❯ "
+
+
+def finish(project, launcher, card):
+    """The agent's `kankan done`: the record is released, then the task's signal is written (agents T§5.3)."""
+    value = project.refs.read(card_ref(card["id"]))
+    released = Record.from_blob(value.meta).evolve(**activation.HOLDER_FIELDS)
+    assert project.refs.update(card_ref(card["id"]), project.refs.write_blob(released.to_dict()), value.oid)
+    instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "done")
+
+
+def persist_limited(project, launcher, *, prev_state, episode):
+    """A legacy instance stalled by a limit without a card (the state a false limit once left behind)."""
+    launcher.prev_state = prev_state
+    launcher.set_state("limited")
+    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(state, "limit_episode", episode))
+    assert launcher.task is None
+    assert instancestate.load_state(project.paths, launcher.instance).state == "stalled"
+
+
+def quiet_pane(launcher):
+    return launcher.tmux.pastes == [] and launcher.tmux.keys == [] and launcher.tmux.sent_keys() == []
+
+
+@pytest.mark.parametrize("screen", ["limit", LIMIT_AFTER_WORK])
+@pytest.mark.parametrize("working_polls", [1, 2])
+def test_a_limit_in_the_closing_output_never_stalls_the_finished_instance(project, fake, launchers, screen,
+                                                                           working_polls):
+    """false-usage-limits F§3, F§4.3: the agent's `done` starts ``closing`` while its screen works; once the screen
+    reads as a limit, at the first closing poll (the finished task still present) or after the task was cleared, the
+    instance becomes ``idle``, never ``limited``: no episode, no `Resume` label and nothing written to the pane;
+    repeated polls of the unchanged screen leave it ``idle``."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    pastes = list(launcher.tmux.pastes)
+    finish(project, launcher, card)
+    run_steps(launcher, working_polls)  # the signal makes the instance `closing`; the second poll clears the task
+    assert launcher.state == "closing" and (launcher.task is None) == (working_polls == 2)
+    launcher.tmux.show(screen)
+    states = []
+    for _ in range(8):
+        run_steps(launcher, 1)
+        states.append(launcher.state)
+    assert "limited" not in states and states[0] == "idle" and set(states) == {"idle"} and launcher.task is None
+    stored = instancestate.load_state(project.paths, launcher.instance)
+    assert stored.state == "idle" and stored.limit_episode is None
+    assert not [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")]
+    assert launcher.tmux.pastes == pastes and launcher.tmux.keys == [] and launcher.tmux.sent_keys() == []
+
+
+@pytest.mark.parametrize("prev_state", ["working", "closing", None])
+@pytest.mark.parametrize("episode", [None, {"id": "stale", "pid": 0, "start": None, "resumes": 0, "card": None,
+                                            "assignment": None, "since": "2026-12-18T16:09:19Z"}])
+def test_a_cardless_stalled_instance_recovers_to_idle_whatever_it_was_before(project, fake, launchers, prev_state,
+                                                                               episode):
+    """false-usage-limits F§3, F§4.4: a legacy ``limited`` instance without a card and without a retirement marker
+    returns to ``idle`` at its first poll with the limit text still visible, whichever state it came from: its stale
+    episode is cleared, nothing is written to the pane and no card changes."""
+    launcher = launchers()
+    persist_limited(project, launcher, prev_state=prev_state, episode=episode)
+    before = json.dumps(fake.state["cards"], sort_keys=True, default=str)
+    launcher.tmux.show("limit")
+    run_steps(launcher, 1)
+    assert launcher.state == "idle" and launcher.prev_state is None
+    stored = instancestate.load_state(project.paths, launcher.instance)
+    assert stored.state == "idle" and stored.launcher_state == "idle" and stored.limit_episode is None
+    assert quiet_pane(launcher) and json.dumps(fake.state["cards"], sort_keys=True, default=str) == before
+    run_steps(launcher, 3)
+    assert launcher.state == "idle" and quiet_pane(launcher)
+
+
+def test_an_idle_cardless_instance_drops_a_stale_unmarked_episode(project, fake, launchers):
+    """false-usage-limits F§3: an ``idle`` instance without a card does not keep a stale limit episode, and its old
+    conversation's limit text does not stall it."""
+    launcher = launchers()
+    instancestate.update_state(project.paths, launcher.instance,
+                               lambda state: setattr(state, "limit_episode", {"id": "stale", "card": None}))
+    launcher.tmux.show("limit")
+    run_steps(launcher, 2)
+    assert launcher.state == "idle"
+    assert instancestate.load_state(project.paths, launcher.instance).limit_episode is None
+    assert quiet_pane(launcher)
+
+
+def test_recovery_comes_before_the_blocked_screen_early_return(project, fake, launchers):
+    """false-usage-limits T§2: a cardless ``limited`` instance whose agent now shows an unrecognized screen already
+    blocked by the screen watch recovers to ``idle`` all the same, and the watch's own record is kept."""
+    launcher = launchers()
+    launcher.tmux.show("unknown")
+    run_steps(launcher, 400)  # the screen watch's episode begins at the first unrecognized classification
+    blocked = instancestate.load_state(project.paths, launcher.instance).screen_blocked
+    assert blocked is not None
+    persist_limited(project, launcher, prev_state="working", episode={"id": "stale", "card": None})
+    run_steps(launcher, 1)
+    assert launcher.state == "idle"
+    stored = instancestate.load_state(project.paths, launcher.instance)
+    assert stored.limit_episode is None and stored.screen_blocked == blocked
+
+
+def test_another_phase_starts_once_the_cardless_instance_has_recovered(project, fake, launchers):
+    """false-usage-limits F§3, F§4.4: a cardless stalled instance blocks the harness in every phase until its next
+    poll; after the poll the dispatcher starts the harness again."""
+    launcher = launchers()
+    persist_limited(project, launcher, prev_state="working", episode=None)
+    fake.add_card(project.cfg.lists["analysis"], "Queued")
+    started = []
+    dispatcher.cycle(project, start=lambda project, name: started.append(name) or True)
+    assert started == []
+    launcher.tmux.show("limit")
+    run_steps(launcher, 1)
+    assert launcher.state == "idle"
+    dispatcher.cycle(project, start=lambda project, name: started.append(name) or True)
+    assert started == ["analysis-claude-1"]
+
+
+def assign_next(project, fake, launcher, holder_type, mark):
+    """A new card assigned to the idle ``launcher``, as the dispatcher's hint leaves it (agents T§6.4)."""
+    card = fake.add_card(project.cfg.lists["impl"], "Next")
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", holder=launcher.instance,
+                    holder_type=holder_type, assignment=mark * 16, held="assigned")
+    project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
+    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(
+        state, "assignment_hint", {"card": card["id"], "record": "x", "assignment": mark * 16}))
+    return card
+
+
+def test_the_next_card_is_delivered_after_a_closeout_on_a_limit_screen(project, fake, launchers):
+    """false-usage-limits F§4.3: after a closeout on a limit-looking screen the next assignment opens a new
+    conversation and delivers its task prompt once the composer is ready; a genuine limit on that later card is a new
+    episode of that card."""
+    launcher = launchers()
+    first = working(project, fake, launcher)
+    finish(project, launcher, first)
+    run_steps(launcher, 2)
+    launcher.tmux.show(LIMIT_AFTER_WORK)
+    run_steps(launcher, 6)
+    assert launcher.state == "idle" and instancestate.load_state(project.paths, launcher.instance).limit_episode is None
+    launcher.tmux.pastes.clear()
+    launcher.tmux.show("ready")
+    second = assign_next(project, fake, launcher, CLAUDE, "n")
+    launcher.tmux.on_paste = lambda text: launcher.tmux.show("working") \
+        if text.startswith("Run the current kankan task") else None
+    run_steps(launcher, 8)
+    assert launcher.tmux.pastes[0] == "/clear" and launcher.tmux.pastes[-1].startswith("Run the current kankan task")
+    assert launcher.state == "working" and launcher.task["card"] == second["id"]
+    launcher.tmux.show("limit")
+    run_steps(launcher, 2)
+    assert launcher.state == "limited"
+    episode = limit_reassign.episode(launcher)
+    assert episode is not None and episode["card"] == second["id"] and "retire" not in episode
+    assert [name for name in label_names(fake, second["id"]) if name.startswith("Resume ")]
+
+
+def test_the_next_card_is_delivered_after_a_legacy_recovery(project, fake, launchers):
+    """false-usage-limits F§4.4: a recovered legacy instance still showing its old limit text takes the next
+    assignment: the new-conversation command and the task prompt follow once its composer is ready."""
+    launcher = launchers()
+    persist_limited(project, launcher, prev_state="working", episode={"id": "stale", "card": None})
+    launcher.tmux.show(LIMIT_AFTER_WORK)
+    run_steps(launcher, 1)
+    assert launcher.state == "idle"
+    second = assign_next(project, fake, launcher, CLAUDE, "m")
+    launcher.tmux.on_paste = lambda text: launcher.tmux.show("working") \
+        if text.startswith("Run the current kankan task") else None
+    launcher.tmux.show("ready")
+    run_steps(launcher, 8)
+    assert launcher.tmux.pastes[0] == "/clear" and launcher.tmux.pastes[-1].startswith("Run the current kankan task")
+    assert launcher.state == "working" and launcher.task["card"] == second["id"]
+
+
+@pytest.mark.parametrize("kind", ["done", "released"])
+def test_a_limit_read_before_the_completion_signal_is_consumed_never_stalls_the_instance(project, fake, launchers,
+                                                                                          kind):
+    """false-usage-limits T§2: the agent ran `kankan done` (or released the card) and its closing output reads as a
+    limit on the very poll that first sees the signal: the signal is consumed by the working path, so the instance
+    closes out to ``idle`` and is never ``limited`` on a card it already released."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    pastes = list(launcher.tmux.pastes)
+    launcher.tmux.show(LIMIT_AFTER_WORK)
+    finish(project, launcher, card)
+    if kind != "done":
+        instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], kind)
+    states = []
+    for _ in range(8):
+        run_steps(launcher, 1)
+        states.append(launcher.state)
+    assert "limited" not in states and states[-1] == "idle" and launcher.task is None
+    stored = instancestate.load_state(project.paths, launcher.instance)
+    assert stored.state == "idle" and stored.limit_episode is None
+    assert not [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")]
+    assert launcher.tmux.pastes == pastes and launcher.tmux.keys == [] and launcher.tmux.sent_keys() == []
+
+
+@pytest.mark.parametrize("kind", ["done", "released"])
+@pytest.mark.parametrize("boundary", ["during_check", "after_limited"])
+def test_a_completion_signal_written_after_the_limit_opened_still_ends_it(project, fake, launchers, kind, boundary):
+    """false-usage-limits T§2: the signal of the held task lands right after the completion check of the poll that
+    opened the limit (or on a later poll): the limit ends, the working path consumes the signal and the instance
+    closes out to ``idle`` instead of staying ``limited`` on a card it released, so the dispatcher starts again."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    pastes = list(launcher.tmux.pastes)
+
+    def complete():
+        finish(project, launcher, card)
+        if kind != "done":
+            instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], kind)
+    original = launcher.completion_pending
+    fired = []
+
+    def completion_pending():
+        pending = original()
+        if boundary == "during_check" and not pending and not fired:
+            fired.append(True)
+            complete()  # the signal lands after this check read none
+        return pending
+    launcher.completion_pending = completion_pending
+    launcher.tmux.show(LIMIT_AFTER_WORK)
+    run_steps(launcher, 1)
+    assert launcher.state == "limited" and launcher.task is not None  # the race is exercised
+    if boundary == "after_limited":
+        complete()
+    states = []
+    for _ in range(8):
+        run_steps(launcher, 1)
+        states.append(launcher.state)
+    assert states[-1] == "idle" and launcher.task is None
+    stored = instancestate.load_state(project.paths, launcher.instance)
+    assert stored.state == "idle" and stored.limit_episode is None
+    assert not [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")]
+    assert launcher.tmux.pastes == pastes and launcher.tmux.keys == [] and launcher.tmux.sent_keys() == []
+    fake.add_card(project.cfg.lists["analysis"], "Queued")
+    started = []
+    dispatcher.cycle(project, start=lambda project, name: started.append(name) or True)
+    assert started == ["analysis-claude-1"]
+
+
+@pytest.mark.parametrize("kind", ["done", "released"])
+@pytest.mark.parametrize("start", ["working", "limited"])
+def test_queued_writes_never_hold_back_a_pending_completion_signal(project, fake, launchers, kind, start):
+    """false-usage-limits T§2: a queued write (a forwarded prompt) cannot be sent on a limit screen, and the step
+    must not return through ``flush`` while the held task's completion signal waits: the working path consumes the
+    signal, drops the writes and closes the instance out to ``idle``."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    pastes = list(launcher.tmux.pastes)
+    launcher.tmux.show(LIMIT_AFTER_WORK)
+    if start == "limited":
+        run_steps(launcher, 1)
+        assert launcher.state == "limited" and launcher.task is not None
+    launcher.writes.append(launcher_mod.Write("prompt", "queued forwarded comment", forwarded="fwd-queued"))
+    finish(project, launcher, card)
+    if kind != "done":
+        instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], kind)
+    for _ in range(8):
+        run_steps(launcher, 1)
+    assert launcher.state == "idle" and launcher.task is None and launcher.writes == []
+    stored = instancestate.load_state(project.paths, launcher.instance)
+    assert stored.state == "idle" and stored.limit_episode is None and stored.signal is None
+    assert launcher.tmux.pastes == pastes
+
+
+@pytest.mark.parametrize("kind", ["done", "released"])
+def test_a_completion_signal_ends_a_limit_while_the_screen_is_blocked(project, fake, launchers, kind):
+    """false-usage-limits T§2: the held task's completion signal ends an open limit also while the agent's screen is
+    unrecognized and blocked by the screen watch, so the dispatcher starts the harness again and the working path
+    closes the instance out to ``idle`` once the screen is readable."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show(LIMIT_AFTER_WORK)
+    run_steps(launcher, 1)
+    assert launcher.state == "limited" and launcher.task is not None
+    launcher.tmux.show("unknown")
+    run_steps(launcher, 400)  # the screen watch blocks the unrecognized screen
+    assert instancestate.load_state(project.paths, launcher.instance).screen_blocked is not None
+    assert launcher.state == "limited"  # the precondition: the limit is still open
+    pastes = list(launcher.tmux.pastes)
+    title = fake.state["cards"][card["id"]]["name"]
+    finish(project, launcher, card)
+    if kind != "done":
+        instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], kind)
+    run_steps(launcher, 3)
+    stored = instancestate.load_state(project.paths, launcher.instance)
+    assert launcher.state != "limited" and stored.launcher_state != "limited"
+    assert stored.screen_blocked is not None  # the screen is still blocked
+    assert not [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")]
+    assert fake.state["cards"][card["id"]]["name"] == title  # no working prefix on the released card
+    assert launcher.tmux.pastes == pastes
+    fake.add_card(project.cfg.lists["analysis"], "Queued")
+    started = []
+    dispatcher.cycle(project, start=lambda project, name: started.append(name) or True)
+    assert started == ["analysis-claude-1"]
+    launcher.tmux.show("ready")
+    run_steps(launcher, 8)
+    assert launcher.state == "idle" and launcher.task is None
+    stored = instancestate.load_state(project.paths, launcher.instance)
+    assert stored.signal is None and stored.limit_episode is None
+
+
+@pytest.mark.parametrize("kind", ["done", "released"])
+def test_a_late_closeout_leaves_the_successor_holders_prefix(project, fake, launchers, kind):
+    """false-usage-limits T§2: the card is already held by another instance, which wrote its own working prefix,
+    when the old launcher closes out behind a limit screen that stays visible: the closeout removes no prefix."""
+    from kankan import prefix
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show(LIMIT_AFTER_WORK)
+    run_steps(launcher, 1)
+    assert launcher.state == "limited" and launcher.task is not None
+    finish(project, launcher, card)
+    if kind != "done":
+        instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "released")
+    value = project.refs.read(card_ref(card["id"]))  # the successor takes the card and writes its prefix
+    taken = Record.from_blob(value.meta).evolve(holder="impl-claude-2", holder_type=CLAUDE, assignment="s" * 16,
+                                                held="assigned")
+    assert project.refs.update(card_ref(card["id"]), project.refs.write_blob(taken.to_dict()), value.oid)
+    title = prefix.wanted("working", False) + prefix.plain_title(fake.state["cards"][card["id"]]["name"])
+    fake.state["cards"][card["id"]]["name"] = title
+    run_steps(launcher, 8)
+    assert launcher.state == "idle" and launcher.task is None
+    assert fake.state["cards"][card["id"]]["name"] == title
+    assert card["id"] not in instancestate.load_state(project.paths, launcher.instance).prefix_written
+
+
+
+def test_a_closeout_that_cannot_read_the_card_record_leaves_the_title(project, fake, launchers, monkeypatch):
+    """false-usage-limits T§2: closeout cannot tell whether another instance holds the card, so it leaves the
+    title alone (a prefix without a live holder is the dispatcher's stale-prefix cleanup) and still forgets the
+    prefix it wrote."""
+    from kankan import prefix
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    title = prefix.wanted("working", False) + prefix.plain_title(fake.state["cards"][card["id"]]["name"])
+    fake.state["cards"][card["id"]]["name"] = title
+    read = project.refs.read
+
+    def failing(ref, *args, **kwargs):
+        if ref == card_ref(card["id"]):
+            raise KankanError(Status.INTERNAL_ERROR, "git cat-file failed")
+        return read(ref, *args, **kwargs)
+    monkeypatch.setattr(project.refs, "read", failing)
+    launcher.clear_prefix(card["id"])
+    assert fake.state["cards"][card["id"]]["name"] == title
+    assert card["id"] not in instancestate.load_state(project.paths, launcher.instance).prefix_written
+
+# ---------------------------------------------------------------------- the reported Devin screen (F§4.1, F§4.3)
+DEVIN = "devin-swe21-medium"
+DEVIN_PROSE = (Path(__file__).parent / "fixtures" / "screens" / "ready__devin_prose_mentions_limit.txt").read_text()
+
+
+@pytest.fixture
+def devin_launcher(project, launchers, agent_path):
+    from tests.helpers import enable_devin
+    enable_devin(agent_path)  # devin-harness T§3, T§5: the installed harness and its model catalog
+    project.cfg.agents = {"phases": {"impl": [{"type": DEVIN, "max": 1}]}}
+    save_config(project.paths, project.cfg)
+    return launchers("impl-devin-1", harness="devin", agent_type=DEVIN)
+
+
+def test_the_next_task_is_delivered_after_the_reported_devin_summary(project, fake, devin_launcher):
+    """false-usage-limits F§4.1, F§4.3: Devin finishes a card and its wrapped closing summary stays on screen above
+    the ready composer: the instance closes out to ``idle`` without ever stalling, then the next assignment opens a
+    new conversation and delivers the task prompt."""
+    launcher = devin_launcher
+    first = working(project, fake, launcher, holder_type=DEVIN)
+    finish(project, launcher, first)
+    launcher.tmux.show(DEVIN_PROSE)
+    states = []
+    for _ in range(8):
+        run_steps(launcher, 1)
+        states.append(launcher.state)
+    assert "limited" not in states and states[-1] == "idle" and launcher.task is None
+    assert instancestate.load_state(project.paths, launcher.instance).limit_episode is None
+    second = assign_next(project, fake, launcher, DEVIN, "d")
+    launcher.tmux.pastes.clear()
+    pickup = []
+    for _ in range(8):
+        run_steps(launcher, 1)
+        pickup.append(launcher.state)
+    assert launcher.tmux.pastes[0] == launcher.adapter.new_conversation and launcher.tmux.pastes[-1].startswith("Run the current kankan task")
+    assert "limited" not in states and "limited" not in pickup
+    assert launcher.state == "working" and launcher.task["card"] == second["id"]
+
+
+def test_a_genuine_limit_visible_at_the_next_assignment_stalls_the_held_card(project, fake, devin_launcher):
+    """false-usage-limits T§2: a screen that still reads as a limit after the assignment follows the held-card rules:
+    a new episode of the new card and its `Resume` label, and the task prompt is never pasted."""
+    launcher = devin_launcher
+    launcher.tmux.show("ready")
+    run_steps(launcher, 2)
+    assert launcher.state == "idle"
+    second = assign_next(project, fake, launcher, DEVIN, "e")
+    launcher.tmux.pastes.clear()
+    launcher.tmux.show("limit")
+    run_steps(launcher, 8)
+    assert launcher.state == "limited" and launcher.task["card"] == second["id"]
+    episode = limit_reassign.episode(launcher)
+    assert episode is not None and episode["card"] == second["id"] and "retire" not in episode
+    assert not [text for text in launcher.tmux.pastes if text.startswith("Run the current kankan task")]

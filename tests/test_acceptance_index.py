@@ -506,7 +506,35 @@ ACCEPTANCE = {
             "partners_e2e:parallel_delegation_with_a_timeout_a_retry_a_takeover_and_the_outcome_note_before_done",
             "partners_e2e:question_cards_delegate_nothing_and_the_skills_send_plain_merges_alone",
         ),
-    },    "approval-wait": {
+    },
+    "partner-continue": {
+        1: (
+            "partners:continue_preserves_reports_and_exposes_chain_in_wait",
+            "partners:fork_continuation_reuses_only_the_partner_session",
+            "partners:a_devin_partner_gets_the_brief_without_an_effort_and_its_output_is_the_report",
+        ),
+        2: ("partners:continue_preserves_reports_and_exposes_chain_in_wait",
+            "partners:continue_serializes_the_chain_before_checking_parallel_slots"),
+        3: ("partners:continue_serializes_the_chain_before_checking_parallel_slots",
+            "partner_runner:timed_out_kept_session_can_be_continued"),
+        4: ("partners:continue_serializes_the_chain_before_checking_parallel_slots",),
+        5: ("partners:a_devin_partner_gets_the_brief_without_an_effort_and_its_output_is_the_report",),
+        6: ("partner_runner:codex_continuation_classifies_real_diagnostics_before_resume_refusal",),
+        7: ("partners:continue_preserves_reports_and_exposes_chain_in_wait",),
+        8: ("partners:continue_serializes_the_chain_before_checking_parallel_slots",
+            "partners:continue_obeys_hold_parallel_limit_and_partner_command_refusal",
+            "partners:teardown_fences_new_attempts_even_before_the_first_partner"),
+        9: ("partner_runner:refused_continuation_does_not_fall_back_to_a_new_session",
+            "partner_runner:codex_continuation_classifies_real_diagnostics_before_resume_refusal"),
+        10: ("skill_texts:partner_skill_continues_a_session_for_corrections",
+             "partners_e2e:continuation_counts_as_a_separate_attempt_before_done"),
+        11: ("partner_ending:end_task_ends_the_task_partners_and_deletes_their_directory",
+             "partner_ending:final_only_session_is_in_stop_inventory_and_cleaned",
+             "partner_ending:reconcile_and_destroy_end_the_partners_of_instances_that_no_longer_exist",
+             "partner_ending:shared_session_cleanup_preserves_lead_and_retries_failure",
+             "partner_runner:codex_cleanup_recovers_the_thread_id_and_only_deletes_its_exact_rollout"),
+    },
+    "approval-wait": {
         1: ("approval_wait:a_silent_turn_returns_to_its_approval_wait_and_the_next_comments_arrive",),
         2: (
             "approval_wait:a_silent_turn_returns_to_its_approval_wait_and_the_next_comments_arrive",
@@ -642,13 +670,24 @@ ACCEPTANCE = {
         13: ("devin_model_check:the_sandbox_links_only_the_credentials_into_a_private_home",
              "devin_model_check:the_check_runs_devin_in_that_home_with_the_model_uid_and_no_effort"),
     },
+    "thorough-review": {
+        1: ("skill_texts:reviewer_skill_reports_every_problem",
+            "effective_skills:skill_show_header_comment_format_and_outside_any_project_prints_default"),
+        2: ("skill_texts:reviewer_skill_opens_each_objection_with_a_summary",
+            "effective_skills:skill_show_header_comment_format_and_outside_any_project_prints_default"),
+        3: (),
+        4: ("agentcmds:review_changes_header_and_fourth_report_to_integration",
+            "effective_skills:override_replaces_and_keeps_shipped_front_matter_when_missing"),
+        5: ("skill_texts:user_manual_describes_thorough_review_reports",),
+    },
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
             'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8,
-            'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12}
+            'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
-               ("strong-weak", 8): "Partner cache check"}
+               ("strong-weak", 8): "Partner cache check",
+               ("thorough-review", 3): "Thorough review report"}
 
 @cache
 def _test_functions(module: str) -> set[str]:

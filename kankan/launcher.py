@@ -771,7 +771,7 @@ class Launcher:
         started = procutil.start_time(pid) if pid else 0
         # strong-weak T§6.4: the partners first, so that the tree kill does not reach an adopted runner before it
         # drains its session and records the stop
-        partners.end_attempts(self.project.paths, self.instance)
+        partners.end_attempts(self.project.paths, self.instance, delete_sessions=True)
         survivors = procutil.terminate_agent_tree(pid, started, grace=instances.KILL_GRACE,
                                                   keep=self.adapter.restart_keep, own=set())
         if self.agent is not None:
@@ -822,6 +822,9 @@ class Launcher:
                 return True
             self.startup_step(cls)
             return self.exit_now
+        if self.task is None and self.state in ("closing", "idle", "limited"):
+            self.recover_cardless_limit()  # false-usage-limits T§2: before the dialog and screen-watch returns
+        self.end_completed_limit()  # false-usage-limits T§2: also before the dialog and screen-watch returns
         if dialog:
             return False
         if screenwatch.step(self, cls):  # blocked: no write, no forwarding; the card's checks go on
@@ -856,7 +859,7 @@ class Launcher:
                     self.set_state(self.resume_state)
                     self.resume_state = None
             return False
-        if self.writes:
+        if self.writes and not self.completion_pending():  # false-usage-limits T§2: the signal ends the task first
             return self.flush(cls)
         if self.state in ("working", "suspending"):
             self.working(cls)
@@ -1023,10 +1026,12 @@ class Launcher:
         if (self.adapter.login_restart or self.prev_state == "starting") and self.agent is not None:
             # agents T§8: each launcher of the harness restarts its agent; one that never became ready always does
             agent = self.agent
-            partners.end_attempts(self.project.paths, self.instance)  # strong-weak T§6.4
-            procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=instances.KILL_GRACE,
-                                          keep=self.adapter.restart_keep, own=set())
+            partners.end_attempts(self.project.paths, self.instance, delete_sessions=True)
+            survivors = procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=instances.KILL_GRACE,
+                                                      keep=self.adapter.restart_keep, own=set())
             agent.poll()
+            if not survivors and self.task is not None:
+                partners.reopen_task(self.project.paths, self.instance, str(self.task["id"]))
             if self.task is not None:
                 self.resume_state = "waiting_human" if self.reconcile is not None else self.resume_state \
                     if self.prev_state == "starting" and self.resume_state else "working"
@@ -1118,11 +1123,13 @@ class Launcher:
                 or self.launched_model in (None, model):
             return False
         self.log("agent_restarted_for_model", old=self.launched_model, new=model)
-        partners.end_attempts(self.project.paths, self.instance)
+        partners.end_attempts(self.project.paths, self.instance, delete_sessions=True)
         # the launcher's own probes (login checks of the coordinator) are not part of the agent's tree
-        procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=instances.KILL_GRACE,
-                                      keep=self.adapter.restart_keep, own=self.own_children())
+        survivors = procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=instances.KILL_GRACE,
+                                                  keep=self.adapter.restart_keep, own=self.own_children())
         agent.poll()
+        if not survivors:
+            partners.reopen_task(self.project.paths, self.instance, str(task["id"]))
         self.resume_state = "working"
         self.set_state("starting")
         self.spawn_agent()
@@ -1632,8 +1639,8 @@ class Launcher:
     def refresh_prefix(self, card: Any = None) -> None:
         """The held card's prefix follows the derived state; it is written only when the wanted prefix differs from
         the one kankan last wrote, so a prefix the user removed is not put back until the state changes."""
-        if self.task is None:
-            return
+        if self.task is None or self.completion_pending():
+            return  # false-usage-limits T§2: the agent released the card, whose prefix end_task clears
         card_id = self.task["card"]
         derived = self.derived()
         warm = derived == "waitinguser" and promptcache.warm(self.project, self.instance, self.adapter)
@@ -1653,10 +1660,23 @@ class Launcher:
         self.update(lambda state: state.prefix_written.__setitem__(card_id, want))
 
     def clear_prefix(self, card_id: str) -> None:
+        """Remove the released card's title prefix, unless another instance already holds the card or the record
+        cannot be read: a closeout late behind a blocked or limit screen leaves the successor's prefix alone, and a
+        prefix left without a live holder is the dispatcher's stale-prefix cleanup (false-usage-limits T§2)."""
+        holder: Optional[str] = None
         try:
-            fresh = self.project.board.card(card_id, LIVE)
-            if fresh is not None and not fresh.closed and prefix.plain_title(fresh.name) != fresh.name:
-                self.project.trello.set_card_name(card_id, prefix.plain_title(fresh.name))
+            value = self.project.refs.read(card_ref(card_id))
+            holder = cards.Record.from_blob(value.meta).holder if value is not None else None
+        except KankanError as err:
+            self.log("prefix_holder_unread", card=card_id, error=err.message)
+            holder = "?"
+        try:
+            if holder is not None and holder != self.instance:
+                self.log("prefix_left_to_holder", card=card_id, holder=holder)
+            else:
+                fresh = self.project.board.card(card_id, LIVE)
+                if fresh is not None and not fresh.closed and prefix.plain_title(fresh.name) != fresh.name:
+                    self.project.trello.set_card_name(card_id, prefix.plain_title(fresh.name))
         except KankanError as err:
             self.log("prefix_failed", error=err.message)
         self.update(lambda state: state.prefix_written.pop(card_id, None))
@@ -1834,25 +1854,69 @@ class Launcher:
         self.set_state("waiting_human")
 
     # ------------------------------------------------------------------ usage limits (agents T§5.8)
+    def recover_cardless_limit(self) -> None:
+        """False-usage-limits T§2: without a card, a limit episode that does not await retirement is stale, and a
+        ``limited`` instance returns to ``idle`` whatever the screen shows. No pane input and no card effect; stale
+        offers of ended assignments are the dispatcher reconciliation's."""
+        current = self.load().limit_episode
+        if isinstance(current, dict) and current.get("retire") is not None:
+            return  # limit-reassign T§4: the former conversation stays limited until it resumes and is retired
+        if self.state != "limited" and current is None:
+            return
+        self.prev_state = None
+        self.resume_label = self.resume_window = None
+        self.limit_stop_since, self.limit_stop_reported = None, False
+        if self.state == "limited":
+            self.log("limit_cardless_recovered", episode=(current or {}).get("id"))
+            self.set_state("idle", also=lambda state: setattr(state, "limit_episode", None))
+        else:
+            self.log("limit_episode_dropped", episode=current.get("id") if isinstance(current, dict) else None)
+            self.update(lambda state: setattr(state, "limit_episode", None))
+
+    def completion_pending(self) -> bool:
+        """The held task's `done` (also a question's handoff) or `released` signal is waiting for the working path,
+        which ends the task: a limit read on that poll belongs to the closing output, a limit already open ends, also
+        when the signal came after the poll that opened it, and queued writes wait (false-usage-limits T§2)."""
+        if self.task is None:
+            return False
+        sig = self.load().signal
+        return bool(sig and sig.get("task_id") == self.task["id"] and sig.get("kind") in ("done", "released"))
+
     def track_limit(self, cls: Classification) -> None:
-        if cls.state == "limit":
+        completing = cls.state == "limit" and self.completion_pending()
+        if cls.state == "limit" and not completing:
+            if self.state == "closing" or (self.state == "idle" and self.task is None):
+                return  # false-usage-limits T§2: a finished task's output or an old conversation opens no limit
             if self.state != "limited":
                 self.prev_state = self.state
                 self.set_state("limited")
             self.refresh_resume_label(cls)
             limit_reassign.observe_limit(self, cls)
-        elif cls.state in ("working", "ready") and self.state == "limited":
-            # adapters.classify ends a stale limit: a prompt line and the ready screen, or working, below it
-            self.limit_stop_since, self.limit_stop_reported = None, False
-            if limit_reassign.observe_resume(self):  # limit-reassign T§4: the card was given away, a fresh agent starts
-                return
-            self.set_state(self.prev_state or "working")
-            if self.task and self.resume_label:
-                try:
-                    labels.clear_label(self.project, self.task["card"], self.resume_label, "limit", self.store)
-                except KankanError as err:
-                    self.log("label_failed", error=err.message)
-            self.resume_label = self.resume_window = None
+        elif (completing or cls.state in ("working", "ready")) and self.state == "limited":
+            # adapters.classify ends a stale limit: a prompt line and the ready screen, or working, below it; the held
+            # task's completion signal ends it too, so the working path consumes the signal (false-usage-limits T§2)
+            self.end_limit()
+
+    def end_completed_limit(self) -> None:
+        """False-usage-limits T§2: the held task's completion signal ends an open limit also while a dialog or a
+        blocked screen returns before limit tracking, so the harness is not held back while the signal waits for
+        the working path."""
+        if self.task is not None and self.state == "limited" and self.completion_pending():
+            self.end_limit()
+
+    def end_limit(self) -> None:
+        """Leave ``limited`` for the state before it, clearing the card's ``Resume`` label; an accepted reassignment
+        keeps the instance limited until its conversation is retired (limit-reassign T§4)."""
+        self.limit_stop_since, self.limit_stop_reported = None, False
+        if limit_reassign.observe_resume(self):  # limit-reassign T§4: the card was given away, a fresh agent starts
+            return
+        self.set_state(self.prev_state or "working")
+        if self.task and self.resume_label:
+            try:
+                labels.clear_label(self.project, self.task["card"], self.resume_label, "limit", self.store)
+            except KankanError as err:
+                self.log("label_failed", error=err.message)
+        self.resume_label = self.resume_window = None
 
     def refresh_resume_label(self, cls: Classification) -> None:
         if self.task is None or cls.resume_at is None or cls.resume_window is None:
@@ -1899,7 +1963,7 @@ class Launcher:
     def closing(self, cls: Classification) -> None:
         if self.task is not None:
             self.end_task(clear_prefix=True, state="closing")
-        if cls.state in ("ready", "unknown") or clock.monotonic() - self.closing_since > CLOSING_SECONDS:
+        if cls.state in ("ready", "unknown", "limit") or clock.monotonic() - self.closing_since > CLOSING_SECONDS:
             self.set_state("idle")
 
     def end_task(self, *, clear_prefix: bool, state: str = "idle") -> None:
@@ -1927,7 +1991,6 @@ class Launcher:
         self.update(clear)
         # strong-weak T§6.4: after the task is cleared from the state, so a `partner start` waiting for the partner
         # lock finds no task, and every attempt it could have started is ended here
-        partners.end_attempts(self.project.paths, self.instance, str(task["id"]))
         partners.remove_task(self.project.paths, self.instance, str(task["id"]))
         self.log("task_ended", card=task["card"], task=task["id"])
         self.set_state(state)

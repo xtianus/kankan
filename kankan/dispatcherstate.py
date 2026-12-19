@@ -6,6 +6,8 @@ Fields: ``cycle`` (the completed cycles, which ``kankan up`` waits on), ``cycle_
 set, workflow T§4.2), ``ilabel_reported`` (card ID -> the label version reported, workflow T§15.3),
 ``branch_reported`` (card ID -> the card-branch condition reported, workflow T§5.4 rule 8),
 ``overlap_reported`` (waiting card ID -> reported blocker's short link, overlap-wait T§2),
+``dependency_details`` (card ID -> ``{"phase", "dependencies"}`` of the last cycle's dependency wait, dependency-waits
+T§4) and ``dependency_waits`` (card ID -> the comment journal of its current wait, dependency-waits T§3),
 ``stop_requested`` (written by ``kankan stop --graceful`` and cleared by ``up``) and ``convergence_failures``.
 
 Every change is a read-modify-write under ``dispatcher.state.lock`` (an inner lock, like an instance's state lock:
@@ -36,6 +38,10 @@ class DispatcherState:
     ilabel_reported: dict[str, str] = field(default_factory=dict)
     branch_reported: dict[str, str] = field(default_factory=dict)  # card ID -> "<cause>-<sha8>" (T§5.4 rule 8)
     overlap_reported: dict[str, str] = field(default_factory=dict)
+    dependency_details: dict[str, Any] = field(default_factory=dict)
+    # card ID -> {"id": wait ID, "seq": publications begun, "signature": last published blockers or None,
+    #             "pending": {"op", "signature", "parts", "posted"} or None} (dependency-waits T§3)
+    dependency_waits: dict[str, Any] = field(default_factory=dict)
     stop_requested: bool = False
     convergence_failures: dict[str, int] = field(default_factory=dict)
     gc_at: Optional[float] = None  # the last `Resume` collection (every 10 minutes, workflow T§4.2)

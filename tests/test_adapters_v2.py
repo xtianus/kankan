@@ -860,18 +860,18 @@ def test_partner_keys_are_validated(tmp_path):
 
 def test_shipped_partner_templates_are_full_access_argument_lists(shipped):
     claude, codex = load_adapter(None, "claude"), load_adapter(None, "codex")
-    assert expand(claude.partner, model="claude-sonnet-4-6", effort="low") == [
-        "claude", "-p", "--no-session-persistence", "--dangerously-skip-permissions", "--model", "claude-sonnet-4-6",
-        "--effort", "low"]
-    assert expand(claude.partner_fork, model="m", effort="low", session="s")[-3:] == ["--resume", "s", "--fork-session"]
-    assert expand(codex.partner, model="gpt-6.1-sol", effort="low", report="/r.md") == [
-        "codex", "exec", "--ephemeral", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "--color",
-        "never", "--model", "gpt-6.1-sol", "-c", 'model_reasoning_effort="low"', "--output-last-message", "/r.md", "-"]
-    fork = expand(codex.partner_fork, model="gpt-6.1-sol", effort="low", report="/r.md", session="t")
-    assert fork[:4] == ["codex", "exec", "fork", "t"] and "--color" not in fork  # `codex exec fork` has no --color
+    assert "--no-session-persistence" not in claude.partner
+    assert expand(claude.partner, model="m", effort="low", partner_session="p")[-2:] == ["--session-id", "p"]
+    assert expand(claude.partner_fork, model="m", effort="low", session="s", partner_session="p")[-2:] == ["--session-id", "p"]
+    assert expand(claude.partner_continue, model="m", effort="low", session="s")[-2:] == ["--resume", "s"]
+    assert "--ephemeral" not in codex.partner
+    assert "--json" in codex.partner and "--json" in codex.partner_fork
+    assert expand(codex.partner_continue, model="m", effort="low", session="s", report="/r")[:4] == ["codex", "exec", "resume", "s"]
+    devin = load_adapter(None, "devin")
+    assert "--export" in devin.partner and "--export" in devin.partner_continue
     assert (claude.session_env, codex.session_env) == ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")
     for adapter in (claude, codex):
-        for argv in (adapter.partner, adapter.partner_fork):
+        for argv in (adapter.partner, adapter.partner_fork, adapter.partner_continue):
             assert set(adapter.full_access) <= set(argv)
             assert not {"<", ">", "|", "&&", ";", "<<", "2>&1"} & set(argv)
 
@@ -957,3 +957,42 @@ def test_devin_names_override(agent_path, isolated_home):
     assert 'devin-fopus55swe21-medium' in names
     assert 'devin-fopus55swe21medium-medium' not in names
     assert 'unknown-uid' in adapter.unlisted_names
+
+
+def test_partner_continue_validation_and_legacy_disable(tmp_path):
+    disabled = load_adapter(project(tmp_path, {"claude": {"partner": []}}), "claude")
+    assert disabled.partner_fork == [] and disabled.partner_continue == []
+    for template in (CLAUDE_PARTNER, CLAUDE_PARTNER + ["--resume", "{session}", "{export}", "{export}"],
+                     [x for x in CLAUDE_PARTNER if x != "--dangerously-skip-permissions"] + ["{session}"]):
+        assert refused(checkout=project(tmp_path, {"claude": {"partner_continue": template}}))
+    for template_name in ("partner", "partner_fork"):
+        template = CLAUDE_PARTNER + ["{partner_session}", "{partner_session}"]
+        if template_name == "partner_fork":
+            template += ["{session}"]
+        assert refused(checkout=project(tmp_path, {"claude": {template_name: template}}))
+    devin = ["devin", "--permission-mode", "--model", "{model}", "dangerous", "-r", "{session}"]
+    assert refused(harness="devin", checkout=project(tmp_path, {"devin": {"partner_continue": devin}}))
+
+
+@pytest.mark.parametrize("harness, marker", [("claude", "⎿\u00a0"), ("codex", "■ "), ("devin", "")])
+def test_wrapped_monthly_reference_and_diagnostic(harness, marker):
+    adapter = load_adapter(None, harness)
+    prose = "Review: partner had no answer due to\n     monthly spend limit; applied findings.\n"
+    diagnostic = f"{marker}You've hit your monthly spend limit · resets 3pm\n"
+    assert classify(adapter, prose).state != "limit"
+    assert adapters.partner_failure(adapter, prose) != "usage_limit"
+    assert classify(adapter, diagnostic).state == "limit"
+    assert adapters.partner_failure(adapter, diagnostic) == "usage_limit"
+
+
+@pytest.mark.parametrize("harness, previous", [(h, p) for h in ("claude", "codex", "devin")
+                                                for p in ("⎿", "■", "lead in words")])
+def test_shipped_limit_prefix_stays_on_diagnostic_row(harness, previous):
+    import re
+
+    adapter = load_adapter(None, harness)
+    text = previous + "\n  You've hit your monthly spend limit · resets 3pm"
+    matches = [re.search(pattern, text, re.IGNORECASE | re.MULTILINE)
+               for pattern in adapters._anchored_limits(adapter)]
+    assert any(match and match.start() == len(previous) + 1 for match in matches)
+    assert all(not match or match.start() >= len(previous) + 1 for match in matches)
