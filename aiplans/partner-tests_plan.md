@@ -2,7 +2,7 @@
 
 **Specification:** [functional](../aispecs/partner-tests_spec_functional.md) (approved) and [technical](../aispecs/partner-tests_spec_technical.md). References `F§n` and `T§n` point to them.
 
-**Checked against `kankan-agents` f85259c** (merged into the card branch), which includes partner continuation ([partner-continue T](../aispecs/partner-continue_spec_technical.md)): `kankan partner continue`, `messages.PARTNER_RULES` and the one-retry rule of the `kankan-partners` skill.
+**Checked against `kankan-agents` f85259c** (merged into the card branch), which includes partner continuation ([partner-continue T](../aispecs/partner-continue_spec_technical.md)): `kankan partner continue`, `messages.PARTNER_RULES` and the one-retry rule of the `kankan-partners` skill. Rechecked at the start of implementation: `kankan-agents` has not moved, and the symbols the steps name (`agentcmds.PARTNER_RELEASING`, `_partners_checked`, `partners_enabled`, `messages.PARTNERS_SKIP_OPTION`, `tune.PHASE_SKILLS`, `checklists.WORKFLOW_ITEMS`) are as described.
 
 Work in this order. Each step keeps the test suite green and mypy at exit 0 (`.venv/bin/mypy`). Use 4-space indentation, the standard library only, and the annotation rules of [developer manual §7](../docs/developer-manual.md#7-type-annotations). Create the worktree's own `.venv` first ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)).
 
