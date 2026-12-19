@@ -76,11 +76,13 @@ def clear_label(project: Project, card_id: str, label_id: str, cause: str | None
     None); return True if removed. A label the user set has no recorded cause and stays (workflow T§4.2)."""
     if store is not None and cause is not None and store.cause(card_id, label_id) != cause:
         return False
+    is_error = label_id == project.cfg.labels.get("error")
+    open_occurrence = inspector.open_occurrence(project, card_id) if is_error else None  # before the removal
     project.trello.remove_label(card_id, label_id)
     if store is not None:
         store.forget_cause(card_id, label_id)
-    if label_id == project.cfg.labels.get("error"):
-        inspector.end_on_removal(project, card_id)
+    if is_error:
+        inspector.end_on_removal(project, card_id, open_occurrence)
     project.log("label_cleared", card=card_id, label=label_id, cause=cause)
     return True
 

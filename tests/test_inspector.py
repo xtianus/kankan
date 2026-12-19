@@ -259,6 +259,7 @@ def test_launcher_start_failure_passes_its_screen_and_task(project, fake, agents
     launcher.lease = agent.lease
     launcher.task = agent.state().task
     launcher.last_screen = f"Starting...\nstuck here {TOKEN}\n"
+    launcher.last_screen_task = launcher.task["id"]
     with pytest.raises(KankanError):
         launcher.failed_start("the agent exited before it was ready", screen=True)
     occ = next(iter(journal(project).occurrences.values()))
@@ -277,3 +278,104 @@ def test_convergence_and_branch_reports_have_no_agent(project, fake):
     occ = next(iter(journal(project).occurrences.values()))
     assert occ.cause == "convergence" and occ.agent_type is None
     assert cards.error_attribution is not None
+
+
+# ------------------------------------------------------------------------------- review 1: capture provenance
+
+def test_launcher_never_passes_a_screen_read_under_another_task(project, fake, agents, monkeypatch):
+    turn_on(project)
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    agent = agents.activate(card, "impl")
+    launcher = Launcher(project, FakeTmux(), agent.instance)
+    launcher.lease = agent.lease
+    launcher.task = agent.state().task
+    launcher.last_screen = "screen of the previous card\n"
+    launcher.last_screen_task = "an-earlier-task"
+    attribution_ = launcher.attribution("startup failed")
+    assert attribution_.screen is None and attribution_.screen_source is None and attribution_.screen_missing
+    launcher.last_screen_task = launcher.task["id"]
+    assert launcher.attribution("startup failed").screen == "screen of the previous card\n"
+
+
+def test_the_pane_is_read_only_while_the_instance_holds_the_failing_task(project, fake, agents, monkeypatch):
+    from kankan import cards, instances
+    from kankan.tmux import Tmux
+    turn_on(project)
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    agent = agents.activate(card, "impl")
+    task = agent.state().task
+    instances.write_proc(project, agent.instance, pane="%7")
+    monkeypatch.setattr(Tmux, "capture", lambda self, pane: f"pane {pane}\n")
+    own = cards.error_attribution(project, "x", instance=agent.instance, task=task)
+    assert own.screen == "pane %7\n" and own.screen_source == "pane"
+    other = cards.error_attribution(project, "x", instance=agent.instance, task={**task, "id": "not-the-held-task"})
+    assert other.screen is None and "no longer belongs" in other.screen_missing
+    nobody = cards.error_attribution(project, "x", instance=agent.instance)
+    assert nobody.screen is None and "no task" in nobody.screen_missing
+
+
+def test_a_removal_closes_only_the_occurrence_that_was_open_at_the_removal(project, fake, monkeypatch):
+    turn_on(project)
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    state = MemoryState()
+    report(project, card["id"], attribution(), state, cause="fail")
+    first = next(iter(journal(project).occurrences))
+    real = project.trello.remove_label
+
+    def remove_then_a_new_failure(card_id, label_id):  # another process reports a fresh failure right after
+        real(card_id, label_id)
+        report(project, card_id, attribution(task_id="t-2"), MemoryState(), cause="inactivity")
+    monkeypatch.setattr(project.trello, "remove_label", remove_then_a_new_failure)
+    assert labels.clear_label(project, card["id"], error_of(project), "fail", state)
+    found = journal(project)
+    second = found.active[card["id"]]
+    assert second != first and found.occurrences[second].ended is None
+    assert found.occurrences[first].ended == "label_removed"
+
+
+def test_a_removal_without_an_open_occurrence_leaves_a_newer_one_open(project, fake, monkeypatch):
+    turn_on(project)
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    state = MemoryState()
+    state.record_cause(card["id"], error_of(project), "fail")
+    fake.state["cards"][card["id"]]["idLabels"].append(error_of(project))  # a label set before the Inspector ran
+    real = project.trello.remove_label
+
+    def remove_then_a_new_failure(card_id, label_id):
+        real(card_id, label_id)
+        report(project, card_id, attribution(), MemoryState())
+    monkeypatch.setattr(project.trello, "remove_label", remove_then_a_new_failure)
+    assert labels.clear_label(project, card["id"], error_of(project), "fail", state)
+    found = journal(project)
+    assert list(found.active) == [card["id"]] and found.occurrences[found.active[card["id"]]].ended is None
+
+
+def test_an_error_without_an_agent_records_the_integration_revision(project, fake):
+    turn_on(project)
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    report(project, card["id"], inspector.no_agent("convergence: move failed"), cause="convergence")
+    occ = next(iter(journal(project).occurrences.values()))
+    tip = gitutil.rev(project.paths.repo, f"refs/heads/{project.cfg.integration_branch}")
+    assert tip and occ.revision == tip and occ.revision_source == "integration" and occ.pinned_ref
+
+
+def test_an_agent_error_keeps_its_own_checkout_revision(project, fake):
+    turn_on(project)
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    report(project, card["id"], attribution(revision="a" * 40, revision_source="checkout"))
+    occ = next(iter(journal(project).occurrences.values()))
+    assert occ.revision_source == "checkout" or occ.revision is None  # a pin that fails drops it, never replaces it
+    assert occ.revision != gitutil.rev(project.paths.repo, f"refs/heads/{project.cfg.integration_branch}")
+
+
+def test_an_unreadable_integration_branch_leaves_the_board_evidence_alone(project, fake, monkeypatch):
+    turn_on(project)
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+
+    def broken(*args, **kwargs):
+        raise KankanError(Status.INTERNAL_ERROR, "git failed")
+    monkeypatch.setattr(gitutil, "rev", broken)
+    report(project, card["id"], inspector.no_agent("convergence: move failed"), cause="convergence")
+    occ = next(iter(journal(project).occurrences.values()))
+    assert error_of(project) in labels_of(fake, card["id"])
+    assert occ.revision is None and occ.revision_source is None

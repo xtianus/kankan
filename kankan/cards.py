@@ -583,23 +583,29 @@ def error_attribution(project: Project, detail: str, *, instance: Optional[str] 
     """The failure-time attribution of an ``Error`` that an agent attempt caused (inspector T§1), built while the
     instance still holds the task: its type, task ID, phase, the screen (the caller's capture, or the pane the
     instance's process record names) and the checkout's HEAD. A task without a type is ``unknown``; a missing
-    screen records why. None while ``inspector_enabled`` is off. Never reads another instance's pane or checkout."""
+    screen records why. None while ``inspector_enabled`` is off. Never reads another instance's pane or checkout: the
+    pane is read only while the instance's own state still holds ``task``, and the checkout is the task's own."""
     from kankan import inspector, inspectorstate
     if not inspector.enabled(project):
         return None  # off: no screen, revision or pane capture at all (inspector T§1)
     kind = (task or {}).get("type")
     screen_source = "launcher" if screen else None
     missing = None
-    if not screen and instance:
+    if not screen and instance and not task:
+        missing = "no task owns the pane"
+    elif not screen and instance:
         try:
-            from kankan import instances
+            from kankan import instances, instancestate
             from kankan.tmux import Tmux
+            held = instancestate.load_state(project.paths, instance).task
             pane = (instances.read_proc(project, instance) or {}).get("pane")
-            if pane:
+            if held is None or held.get("id") != (task or {}).get("id"):
+                missing = "the pane no longer belongs to the failing task"
+            elif pane:
                 screen, screen_source = Tmux().capture(str(pane)), "pane"
             else:
                 missing = "the instance has no recorded pane"
-        except (KankanError, OSError) as err:
+        except (KankanError, OSError, ValueError) as err:
             missing = f"the pane could not be read: {getattr(err, 'message', str(err))}"
     if not screen:
         screen = None

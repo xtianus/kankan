@@ -154,6 +154,7 @@ def _pass(facts: Facts) -> None:
     project = facts.project
     journal = inspectorstate.load(project.paths)  # malformed: internal_error, logged by the cycle (fail closed)
     _end_gone(facts, journal)
+    _reap_ended(project)
     journal = inspectorstate.load(project.paths)
     for occ in journal.ordered():
         if facts.enabled:
@@ -196,22 +197,37 @@ def _end_gone(facts: Facts, journal: Journal) -> None:
     if not ended:
         return
 
-    running: list[str] = []
-
     def end(journal: Journal) -> None:
         for occ_id, why in ended.items():
             occ = journal.occurrences.get(occ_id)
             if occ is not None:
-                if occ.state == RUNNING:
-                    running.append(occ_id)
-                journal.end(occ, why)
+                journal.end(occ, why)  # a running one stays running: ``_reap_ended`` stops its worker
     inspectorstate.update(project.paths, end)
-    if running:
-        from kankan import inspector_run
-        for occ_id in running:  # a run whose source became ineligible is stopped and its result discarded
-            inspector_run.stop(project, occ_id)
     for occ_id, why in ended.items():
         project.log("inspector_occurrence_ended", occurrence=occ_id, reason=why)
+
+
+def _reap_ended(project: Project) -> None:
+    """Stop the worker of every running occurrence whose error ended (by a person, by kankan's own removal of `Error`
+    or because the source left the eligible lists) and only then close it, so that no new run starts and no cleanup
+    runs while the old worker may be alive (inspector T§2). A stop that fails leaves the occurrence running; the next
+    cycle tries again."""
+    from kankan import inspector_run
+    journal = inspectorstate.load(project.paths)
+    for occ in journal.ordered():
+        if occ.state != RUNNING or occ.ended is None:
+            continue
+        try:
+            inspector_run.stop(project, occ.id)
+        except (KankanError, OSError) as err:
+            project.log("inspector_stop_failed", occurrence=occ.id, error=str(err))
+            continue
+        _change(project, occ.id, _close)
+
+
+def _close(occ: Occurrence) -> None:
+    occ.state = inspectorstate.CLOSED
+    occ.wait = None
 
 
 def _outcome(facts: Facts, occ: Occurrence) -> None:
@@ -252,15 +268,17 @@ def _run(facts: Facts) -> None:
     project = facts.project
     journal = inspectorstate.load(project.paths)
     running = [o for o in journal.ordered() if o.state == RUNNING]
+    relaunched = False
     for occ in running:
         if occ.ended is not None:
-            inspector_run.stop(project, occ.id)
-            _change(project, occ.id, lambda o: setattr(o, "state", inspectorstate.CLOSED))
-            continue
+            continue  # its worker is being stopped (``_reap_ended``); it blocks a new run until it is closed
         if _relaunch(facts, occ):
+            relaunched = True
             continue
         _poll(facts, occ)
     journal = inspectorstate.load(project.paths)
+    if relaunched:
+        return  # a failed preparation waits for the next cycle before its retry
     if any(o.state == RUNNING for o in journal.occurrences.values()):
         _set_waits(project, [o.id for o in journal.ordered() if o.state == QUEUED], WAIT_RUNNING)
         return
@@ -352,18 +370,47 @@ def _start(facts: Facts, occ: Occurrence, card: Card, candidate: Candidate) -> N
     _change(project, occ.id, reserve)
     if not reserved:
         return
-    inspector_run.prepare(project, occ.id, attempt, brief(project, occ, card))
-    inspector_run.launch(project, occ.id, attempt.id)
+    try:
+        inspector_run.prepare(project, occ.id, attempt, brief(project, occ, card))
+        inspector_run.launch(project, occ.id, attempt.id)
+    except Exception as err:  # a snapshot or file failure must not repeat for ever at every cycle (inspector T§2)
+        _attempt_failed(project, occ.id, attempt.id, err)
+        return
     project.log("inspector_started", occurrence=occ.id, card=occ.card_id, agent_type=agent_type.name)
 
 
+def _attempt_failed(project: Project, occ_id: str, attempt_id: str, err: Exception) -> None:
+    """The preparation or the launch of an attempt failed before a worker ran: the first failure spends the one
+    unexpected-exit retry (the occurrence goes back to the queue), the second ends the inspection as failed."""
+    reason = f"the Inspector could not be prepared: {getattr(err, 'message', None) or str(err) or type(err).__name__}"
+    reason = inspector.redact(reason, inspector.known_secrets(project))[:300]
+    project.log("inspector_prepare_failed", occurrence=occ_id, error=reason)
+    second: list[bool] = []
+
+    def apply(o: Occurrence) -> None:
+        if o.attempt is None or o.attempt.id != attempt_id:
+            return
+        if o.retried:
+            second.append(True)
+            return
+        o.retried = True
+        o.state = QUEUED
+        o.attempt = None
+        o.wait = reason
+    _change(project, occ_id, apply)
+    if second:
+        _terminal(project, occ_id, FAILED, reason)
+
+
 def _relaunch(facts: Facts, occ: Occurrence) -> bool:
-    """A reserved attempt without a launch record (stopped by ``kankan stop``, or a launch interrupted by a crash) is
-    launched again with a fresh deadline, prepared anew when its prompt is missing; the unexpected-exit retry is not
-    spent. A source on HOLD or a closed destination sends it back to the queue, where it waits like any other."""
+    """A reserved attempt that ``kankan stop`` suspended (no launch record) is launched again with a fresh deadline,
+    prepared anew when its prompt is missing; the unexpected-exit retry is not spent. A source on HOLD or a closed
+    destination sends it back to the queue, where it waits like any other. A reserved attempt without a launch record
+    that nobody suspended is an interrupted launch: ``inspector_run.poll`` ends it as an unexpected exit, which is
+    retried once and then fails."""
     from kankan import inspector_run
     attempt = occ.attempt
-    if attempt is None or attempt.status != "reserved":
+    if attempt is None or attempt.status != "reserved" or not attempt.suspended:
         return False
     folder = inspector_run.attempt_dir(facts.project.paths, occ.id, attempt.id)
     if (folder / "launch.json").exists():
@@ -386,10 +433,15 @@ def _relaunch(facts: Facts, occ: Occurrence) -> bool:
     def renew(o: Occurrence) -> None:
         if o.attempt is not None and o.attempt.id == attempt.id:
             o.attempt.deadline = deadline
+            o.attempt.suspended = False
     _change(facts.project, occ.id, renew)
-    if not (folder / "prompt.txt").exists():
-        inspector_run.prepare(facts.project, occ.id, attempt, brief(facts.project, occ, card))
-    inspector_run.launch(facts.project, occ.id, attempt.id)
+    try:
+        if not (folder / "prompt.txt").exists():
+            inspector_run.prepare(facts.project, occ.id, attempt, brief(facts.project, occ, card))
+        inspector_run.launch(facts.project, occ.id, attempt.id)
+    except Exception as err:  # bounded like a first launch (inspector T§2)
+        _attempt_failed(facts.project, occ.id, attempt.id, err)
+        return True
     facts.project.log("inspector_relaunched", occurrence=occ.id, agent_type=attempt.agent_type)
     return True
 
@@ -469,7 +521,9 @@ def _publish(facts: Facts, occ: Occurrence) -> None:
         if pub is not None and pub.create in (CREATE_SENDING, CREATE_UNCERTAIN):
             state = inspector_publish.reconcile(project, occ.id)
             if state == CREATE_UNCERTAIN:
-                _set_waits(project, [occ.id], WAIT_UNCERTAIN)
+                reconciled = inspectorstate.load(project.paths).occurrences.get(occ.id)
+                if reconciled is not None and not reconciled.wait:  # the marker and destination it wrote stay
+                    _set_waits(project, [occ.id], WAIT_UNCERTAIN)
                 return
         journal = inspectorstate.load(project.paths)
         current = journal.occurrences.get(occ.id)
@@ -514,29 +568,49 @@ def _create_guard(facts: Facts, occ: Occurrence) -> Optional[str]:
     return None
 
 
-def _cleanup(project: Project) -> None:
-    """Drop terminal records with nothing left to do, and their private files (the fix card's ID stays)."""
-    from kankan import inspector_run
-    gone: list[str] = []
+def _settled(occ: Occurrence) -> bool:
+    """A terminal occurrence nothing needs anymore: its outcome comment is posted (or its error ended without one),
+    and a fix card's publication is released and linked (or the link failed)."""
+    if not occ.terminal():
+        return False
+    if occ.state in (INCONCLUSIVE, FAILED, UNATTRIBUTED) and not occ.outcome_posted and occ.ended is None:
+        return False
+    pub = occ.publication
+    return pub is None or pub.card_id is None or (pub.released and (pub.link_posted or pub.link_failed is not None))
 
-    def drop(journal: Journal) -> None:
-        for occ_id, occ in list(journal.occurrences.items()):
-            if not occ.terminal() or journal.active.get(occ.card_id) == occ_id:
-                continue
-            if occ.state in (INCONCLUSIVE, FAILED, UNATTRIBUTED) and not occ.outcome_posted and occ.ended is None:
-                continue
-            pub = occ.publication
-            if pub is not None and pub.card_id is not None and not (pub.released and (pub.link_posted
-                                                                                      or pub.link_failed)):
-                continue
-            del journal.occurrences[occ_id]
-            gone.append(occ_id)
-    inspectorstate.update(project.paths, drop)
-    for occ_id in gone:
+
+def _cleanup(project: Project) -> None:
+    """Remove the private files and the pinned ref of every settled terminal record (inspector T§2), once their
+    removal is confirmed, then drop the record unless it must stay: its error is still active (its identity keeps a
+    second inspection away) or the fix card's link failed (status keeps reporting it). The fix card's ID stays in
+    ``fix_cards``. A removal that did not complete is tried again at the next cycle."""
+    from kankan import inspector_run
+    journal = inspectorstate.load(project.paths)
+    swept = [o.id for o in journal.ordered() if _settled(o) and not o.cleaned]
+    done: list[str] = []
+    for occ_id in swept:
         try:
             inspector_run.cleanup(project.paths, occ_id)
         except OSError as err:
             project.log("inspector_cleanup_failed", occurrence=occ_id, error=str(err))
+            continue
+        if inspectorstate.occurrence_dir(project.paths, occ_id).exists():
+            project.log("inspector_cleanup_failed", occurrence=occ_id, error="files remain")
+            continue
+        done.append(occ_id)
+
+    def drop(journal: Journal) -> None:
+        for occ_id in done:
+            occ = journal.occurrences.get(occ_id)
+            if occ is not None:
+                occ.cleaned = True
+        for occ_id, occ in list(journal.occurrences.items()):
+            pub = occ.publication
+            if occ.cleaned and _settled(occ) and journal.active.get(occ.card_id) != occ_id \
+                    and not (pub is not None and pub.link_failed):
+                del journal.occurrences[occ_id]
+    if done or any(o.cleaned for o in journal.occurrences.values()):
+        inspectorstate.update(project.paths, drop)
 
 
 # ------------------------------------------------------------------------------------------------- status
@@ -564,6 +638,11 @@ def status_entries(project: Project) -> list[dict[str, object]]:
     return entries
 
 
+def _suspend(occ: Occurrence) -> None:
+    """Mark the attempt `kankan stop` ended: the next dispatcher launches it again with a fresh deadline."""
+    if occ.attempt is not None and occ.attempt.status == "reserved":
+        occ.attempt.suspended = True
+
 
 def stop_runs(project: Project) -> list[str]:
     """``kankan stop``: end the running Inspector workers, leaving their attempts recoverable (inspector T§2): the
@@ -580,5 +659,6 @@ def stop_runs(project: Project) -> list[str]:
     for occ in journal.ordered():
         if occ.state == RUNNING and occ.attempt is not None:
             inspector_run.stop(project, occ.id)
+            _change(project, occ.id, _suspend)
             stopped.append(occ.id)
     return stopped

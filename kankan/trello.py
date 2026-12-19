@@ -200,6 +200,15 @@ class Attachment:
     date: str = ""
 
 
+def upload_matches(item: Attachment, file_name: str, size: int, started: datetime, member_id: str) -> bool:
+    """Whether ``item`` is ``member_id``'s upload of ``file_name`` with ``size`` bytes, made at or after ``started`` (to
+    the millisecond): the provenance an upload of unknown outcome is recognized by (workflow technical §7.4)."""
+    date = _iso_date(item.date)
+    started = started.astimezone(timezone.utc).replace(microsecond=started.microsecond // 1000 * 1000)
+    return (date is not None and date >= started and item.is_upload and item.member_id == member_id
+            and item.file_name == file_name and item.bytes == size)
+
+
 ATTACHMENT_FIELDS = "id,name,fileName,url,bytes,mimeType,idMember,isUpload,pos,date"
 CARD_ATTACHMENT_FIELDS = ATTACHMENT_FIELDS  # with ``pos``: attachments come in the card's order
 COMMENT_MAX = 16384  # Trello's limit on a comment's text
@@ -1432,8 +1441,7 @@ class TrelloClient:
             found: Optional[Tuple[datetime, Attachment]] = None
             for item in self.attachments(card_id):
                 date = _iso_date(item.date)
-                if date is None or date < started or not item.is_upload or item.member_id != member_id \
-                        or item.file_name != file_name or item.bytes != len(content):
+                if date is None or not upload_matches(item, file_name, len(content), started, member_id):
                     continue
                 if found is None or date >= found[0]:
                     found = (date, item)

@@ -9,6 +9,7 @@ write goes on exactly as before: no journal, no lock window, no live read and no
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import re
 from pathlib import Path
@@ -17,7 +18,7 @@ from typing import TYPE_CHECKING, Callable, Iterable, Optional
 
 from kankan import clock, inspectorstate
 from kankan.adapters import clean
-from kankan.boardreader import LIVE
+from kankan.boardreader import LIVE, max_age
 from kankan.config import project_lock
 from kankan.errors import KankanError
 from kankan.inspectorstate import UNKNOWN_AGENT, Journal
@@ -189,8 +190,29 @@ def write_error(project: Project, card_id: str, cause: str, attribution: Optiona
             return None
 
 
+def integration_revision(project: Project, card: Card) -> Optional[str]:
+    """The commit of the integration branch ``card`` integrates into (its `integration:` label's branch, else the
+    default one) in the main clone, for an error that no agent attempt caused; None when the labels are invalid or the
+    branch cannot be read (the diagnosis then has the board evidence alone; inspector T§1)."""
+    try:
+        from kankan import gitutil, ibranches
+        snapshot = project.board.snapshot(max_age(60))
+        names = [snapshot.labels[i].name for i in card.label_ids if i in snapshot.labels]
+        branch, problems = ibranches.label_branch(names, None, default=project.cfg.integration_branch,
+                                                  user=project.cfg.user_branch, store=project.refs)
+        if problems:
+            return None
+        return gitutil.rev(project.paths.repo, f"refs/heads/{branch or project.cfg.integration_branch}")
+    except (KankanError, OSError):
+        return None
+
+
 def _open(project: Project, card: Card, cause: str, attribution: Attribution) -> Optional[str]:
     secrets = known_secrets(project)
+    if attribution.agent_type is None and attribution.revision is None:
+        revision = integration_revision(project, card)
+        if revision:
+            attribution = dataclasses.replace(attribution, revision=revision, revision_source="integration")
     now = clock.iso(clock.now())
 
     def record(journal: Journal) -> Optional[str]:
@@ -260,14 +282,35 @@ def checkout_revision(worktree: Optional[str | Path]) -> Optional[str]:
         return None
 
 
-def end_on_removal(project: Project, card_id: str) -> None:
-    """kankan removed ``Error`` from a card (``labels.clear_label``): its open occurrence ends (inspector T§1)."""
+NO_OCCURRENCE = ""  # ``open_occurrence``: the journal was read and no occurrence was open
+
+
+def open_occurrence(project: Project, card_id: str) -> Optional[str]:
+    """The ID of the card's open occurrence, read before kankan removes ``Error``; ``NO_OCCURRENCE`` when none is open
+    and None when it cannot be told (the removal then ends the card's current occurrence, as before). A journal read
+    only, and nothing while ``inspector_enabled`` is off (the removal then takes its existing path)."""
+    if not enabled(project):
+        return None
+    if not inspectorstate.exists(project.paths):
+        return NO_OCCURRENCE
+    try:
+        return inspectorstate.load(project.paths).active.get(card_id, NO_OCCURRENCE)
+    except (KankanError, OSError) as err:
+        project.log("inspector_bookkeeping_failed", card=card_id, error=str(err))
+        return None
+
+
+def end_on_removal(project: Project, card_id: str, occurrence_id: Optional[str] = None) -> None:
+    """kankan removed ``Error`` from a card (``labels.clear_label``): the occurrence that was open at the removal ends
+    (inspector T§1). With ``occurrence_id`` only that occurrence ends: one opened since by another writer's ``Error``
+    stays. Without it (the direct writes of ``cardsections_feedback``, which hold the project lock) the card's
+    current open occurrence ends."""
     if not inspectorstate.exists(project.paths):
         return
 
     def end(journal: Journal) -> None:
         occ = journal.open_of(card_id)
-        if occ is not None:
+        if occ is not None and (occurrence_id is None or occ.id == occurrence_id):
             journal.end(occ, "label_removed")
     try:
         inspectorstate.update(project.paths, end)

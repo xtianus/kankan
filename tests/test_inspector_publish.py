@@ -373,3 +373,58 @@ def test_archiving_an_unfinished_fix_card_retires_its_gate(project, fake):
     assert advance(project, occ_id) == "the fix card was archived"
     card["closed"] = False  # restored by someone: kankan no longer holds it back
     assert not inspector_publish.gated(project, project.board.card(card["id"], LIVE))
+
+
+def test_error_removed_after_snapshot_stops_creation(project, fake, monkeypatch):
+    occ_id, src = ready(project, fake)
+    source = project.board.card(src, LIVE)
+    snapshot = project.board.snapshot
+
+    def stale(*args, **kwargs):
+        result = snapshot(*args, **kwargs)
+        fake.state["cards"][src]["idLabels"].remove(project.cfg.labels["error"])
+        return result
+    monkeypatch.setattr(project.board, "snapshot", stale)
+    assert inspector_publish.advance(project, occ_id, source) == "label_removed"
+    assert not fix_cards(project, fake)
+    assert occ_of(project, occ_id).ended is not None
+
+
+def test_unreadable_journal_gates_marked_starting_card(project, fake, monkeypatch):
+    occ_id, _ = ready(project, fake)
+    card = fake.add_card(project.cfg.lists["analysis"], "fix", desc=inspector.marker(occ_id))
+    live = project.board.card(card["id"], LIVE)
+    logs = []
+    monkeypatch.setattr(project, "log", lambda event, **fields: logs.append(event))
+    monkeypatch.setattr(inspectorstate, "load", lambda paths: (_ for _ in ()).throw(OSError("unreadable")))
+    assert inspector_publish.gated(project, live)
+    assert logs == ["inspector_bookkeeping_failed"]
+
+
+@pytest.mark.parametrize("member,size", [("other", 4), ("bot", 5)])
+def test_replay_rejects_attachment_without_provenance(project, fake, monkeypatch, member, size):
+    from dataclasses import replace
+    from datetime import datetime, timezone
+    from kankan.trello import Attachment
+
+    occ_id, _ = ready(project, fake)
+    occ = occ_of(project, occ_id)
+    name = inspector_publish.attachment_name(occ_id)
+    started = datetime.now(timezone.utc).isoformat()
+    pub = inspectorstate.Publication(marker=inspector.marker(occ_id), list_id="list", list_key="analysis",
+                                     attachment_started=started)
+    card_data = fake.add_card(project.cfg.lists["analysis"], "fix")
+    card = project.board.card(card_data["id"], LIVE)
+    item = Attachment(id="impostor", name=name, file_name=name, url="", bytes=size, mime_type="text/plain",
+                      member_id=member, is_upload=True, pos=0, date=started)
+    card = replace(card, attachment_items=[item])
+    monkeypatch.setattr(inspector_publish, "screen_evidence", lambda *args: ("text", "screen"))
+    monkeypatch.setattr(inspector_publish.notify, "kankan_member_id", lambda project: "bot")
+    called = []
+    def upload(*args, **kwargs):
+        called.append(True)
+        raise RuntimeError("upload attempted")
+    monkeypatch.setattr(project.trello, "upload_attachment", upload)
+    with pytest.raises(RuntimeError, match="upload attempted"):
+        inspector_publish._attach(project, occ, pub, card)
+    assert called

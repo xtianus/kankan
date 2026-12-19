@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, TypeGuard, Union
 
-from kankan import auditlog, gitutil, qa
+from kankan import auditlog, gitutil, inspector_run, inspectorstate, qa
 from kankan.boardreader import BoardReader
 from kankan.config import Paths, project_lock, read_json, registry_state, remove_registry_block
 from kankan.errors import KankanError, Status
@@ -2174,6 +2174,13 @@ def _execute(ctx: Ctx, tmux: Tmux, say: Callable[[str], None], local: LocalPlan,
     report = _new_report(ctx, board, reason, local)  # from the accepted fresh inventory: current names
     local_left = [messages.DESTROY_LEFT_LOCAL]
     try:
+        try:
+            if inspectorstate.exists(ctx.paths):
+                for occ in inspectorstate.load(ctx.paths).ordered():
+                    if occ.attempt is not None:
+                        inspector_run.stop_paths(ctx.paths, occ.id)
+        except (OSError, KankanError) as err:
+            raise _Stop(str(err), local_left) from None
         if board is not None:
             try:
                 _board_step(ctx, board, report, say)

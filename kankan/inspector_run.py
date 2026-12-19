@@ -445,7 +445,8 @@ def poll(project: Project, occ_id: str) -> str:
         _finish_attempt(paths, occ_id, attempt.id, "timeout")
         return _status(paths, occ_id)
     if attempt.status == "running" and not _identity_alive(attempt):
-        _end_leftovers(attempt, folder)
+        if _end_leftovers(attempt, folder):
+            raise OSError("Inspector harness processes survived termination")
         _finish_attempt(paths, occ_id, attempt.id, "exited")
         return _status(paths, occ_id)
     if attempt.status == "reserved":
@@ -456,15 +457,16 @@ def poll(project: Project, occ_id: str) -> str:
     return attempt.status
 
 
-def _end_leftovers(attempt: Attempt, folder: Path) -> None:
+def _end_leftovers(attempt: Attempt, folder: Path) -> list[int]:
     """End the processes a dead worker left behind: its harness keeps the worker's session ID and runs in the attempt
     folder; requiring both never targets an unrelated session that reused the ID."""
     if attempt.pid is None or attempt.boot_id != procutil.boot_id():
-        return
+        return []
     inside = set(procutil.pids_with_cwd_under(str(folder)))
     left = [pid for pid in procutil.pids_in_session(attempt.pid) if pid in inside]
     if left:
-        procutil.terminate_pids([(pid, procutil.start_time(pid)) for pid in left], grace=KILL_GRACE)
+        return procutil.terminate_pids([(pid, procutil.start_time(pid)) for pid in left], grace=KILL_GRACE)
+    return []
 
 
 def _status(paths: Paths, occ_id: str) -> str:
@@ -475,20 +477,28 @@ def _status(paths: Paths, occ_id: str) -> str:
 def stop(project: Project, occ_id: str) -> None:
     """End the worker and every process of its session, only when the recorded identity still matches. A stopped
     attempt that has no final status goes back to ``reserved`` so that it may be launched again."""
-    paths = project.paths
+    stop_paths(project.paths, occ_id)
+
+
+def stop_paths(paths: Paths, occ_id: str) -> None:
+    """Stop an attempt before its state is removed (inspector T§2)."""
     occ = inspectorstate.load(paths).occurrences.get(occ_id)
     if occ is None or occ.attempt is None:
         return
     attempt = occ.attempt
+    survivors: list[int] = []
     if attempt.status == "running" and _identity_alive(attempt) and attempt.pid is not None \
             and procutil.session_id(attempt.pid) == attempt.pid:
-        procutil.terminate_session(attempt.pid, set(), grace=KILL_GRACE)
+        survivors = procutil.terminate_session(attempt.pid, set(), grace=KILL_GRACE)
     elif attempt.status == "reserved":
         record = read_json(attempt_dir(paths, occ_id, attempt.id) / "launch.json", None)
         if isinstance(record, dict) and isinstance(record.get("pid"), int) \
                 and record.get("boot_id") == procutil.boot_id() and procutil.alive(record["pid"], record.get("start")) \
                 and procutil.session_id(record["pid"]) == record["pid"]:
-            procutil.terminate_session(record["pid"], set(), grace=KILL_GRACE)
+            survivors = procutil.terminate_session(record["pid"], set(), grace=KILL_GRACE)
+    survivors += _end_leftovers(attempt, attempt_dir(paths, occ_id, attempt.id))
+    if survivors:
+        raise OSError(f"Inspector processes survived termination: {survivors}")
 
     def release(journal: Journal) -> None:
         found = _current(journal, occ_id, attempt.id)
@@ -512,4 +522,3 @@ def cleanup(paths: Paths, occ_id: str) -> None:
     """Remove the occurrence's private run files and its pinned revision ref."""
     shutil.rmtree(inspectorstate.occurrence_dir(paths, occ_id), ignore_errors=True)
     gitutil.run(paths.repo, ["update-ref", "-d", inspectorstate.pinned_ref(occ_id)], check=False)
-

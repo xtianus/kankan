@@ -252,6 +252,8 @@ def stop_all(project: Project, *, graceful: bool = False, confirm: Confirm, say:
         inspector_dispatch.stop_runs(project)  # inspector T§2: the worker ends, its attempt stays recoverable
     except (KankanError, OSError) as err:
         project.log("inspector_stop_failed", error=str(err))
+        report["remaining"].append({"what": f"Inspector stop failed: {err}",
+                                    "remedy": "Retry stopping the project"})
     names = sorted(inv.liveness)
     resolve = _resolve_marker(project.paths)
     if graceful:

@@ -78,6 +78,7 @@ class Attempt:
     status: str = "reserved"  # reserved, running, done, exited, timeout, unusable, blocked (logout or usage limit)
     exit_code: Optional[int] = None
     blocked: Optional[str] = None  # "logout" or "usage_limit" for a recognized temporary block
+    suspended: bool = False  # `kankan stop` ended the worker: the next dispatcher launches it again (inspector T§2)
 
 
 @dataclass
@@ -129,6 +130,7 @@ class Occurrence:
     publication: Optional[Publication] = None
     outcome_reason: Optional[str] = None  # the reason of a terminal inconclusive, failed or unattributed outcome
     outcome_posted: bool = False
+    cleaned: bool = False  # the transient files and the pinned ref of a settled record are gone (inspector T§2)
 
     def terminal(self) -> bool:
         return self.state in TERMINAL
@@ -174,7 +176,9 @@ class Journal:
         return occurrence
 
     def end(self, occurrence: Occurrence, why: str) -> None:
-        """End an occurrence: it is no longer active for its card; without a fix card it closes (its result goes)."""
+        """End an occurrence: it is no longer active for its card; without a fix card it closes (its result goes). A
+        running occurrence stays ``running`` with ``ended`` set until the dispatcher has stopped its worker and closes
+        it: the worker may be alive, and its files must not go before it (inspector T§2)."""
         if self.active.get(occurrence.card_id) == occurrence.id:
             del self.active[occurrence.card_id]
         if occurrence.ended is None:
@@ -182,7 +186,7 @@ class Journal:
         has_card = occurrence.publication is not None and occurrence.publication.create in (CREATE_CREATED,
                                                                                             CREATE_SENDING,
                                                                                             CREATE_UNCERTAIN)
-        if not occurrence.terminal() and not has_card:
+        if not occurrence.terminal() and not has_card and occurrence.state != RUNNING:
             occurrence.state = CLOSED
             occurrence.wait = None
 

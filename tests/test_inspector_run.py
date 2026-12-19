@@ -224,7 +224,8 @@ def test_available_needs_a_template_and_its_program():
     assert not inspector_run.available(dataclasses.replace(base, inspector=["no-such-program-xyz"]))
 
 
-def test_a_dead_workers_harness_is_ended_before_the_retry(project):
+@pytest.mark.parametrize("action", ["poll", "stop", "destroy"])
+def test_a_dead_workers_harness_is_ended_before_the_retry(project, action):
     occ_id, attempt = occurrence(project)
     folder = inspector_run.attempt_dir(project.paths, occ_id, attempt.id)
     folder.mkdir(parents=True, exist_ok=True)
@@ -240,5 +241,10 @@ def test_a_dead_workers_harness_is_ended_before_the_retry(project):
         attempt = journal.occurrences[occ_id].attempt
         attempt.status, attempt.pid, attempt.boot_id = "running", worker.pid, procutil.boot_id()
     inspectorstate.update(project.paths, register)
-    assert inspector_run.poll(project, occ_id) == "exited"
+    if action == "poll":
+        assert inspector_run.poll(project, occ_id) == "exited"
+    elif action == "stop":
+        inspector_run.stop(project, occ_id)
+    else:
+        inspector_run.stop_paths(project.paths, occ_id)
     assert not procutil.alive(child, None) or procutil.is_zombie(child)

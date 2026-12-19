@@ -6,6 +6,7 @@ kankan coordinates Claude Code and Codex agents on a shared Trello board. An ana
 
 - Linux, Python ≥ 3.10, Git ≥ 2.38, tmux ≥ 3.2 and pipx; Claude Code and/or Codex CLI installed and logged in. Install both agent CLIs for the workflow where an agent of the other type reviews each implementation.
 - A Trello account, an API key and a token (see [section 3](#3-binding-a-project-to-a-board)).
+- For the Inspector ([section 5.7](#57-inspector-fix-cards)), bubblewrap (`bwrap`) able to create unprivileged sandboxes; see [Bubblewrap for the Inspector](#bubblewrap-for-the-inspector).
 - On systems using systemd, `KillUserProcesses=no` in logind lets tmux sessions survive logout. Enable lingering if agents must start at boot before you log in (see [section 9.1](#91-starting-at-boot)).
 
 ### 1.1 Install the required software
@@ -51,6 +52,24 @@ Run the corresponding login command to sign in or change accounts.
 claude auth login
 codex login
 ```
+
+#### Bubblewrap for the Inspector
+
+The Inspector runs its agent inside a bubblewrap sandbox that hides your home folder, so the agent can read only the files prepared for the inspection. kankan does not use an agent type for inspections when the sandbox cannot be created, and `kankan status` shows the inspection waiting for an available agent type. You need bubblewrap only if you turn the Inspector on. Install it and check that it can create a sandbox:
+
+```bash
+sudo apt install bubblewrap
+bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true && echo ok
+```
+
+If the check prints `bwrap: Can't mount proc on /newroot/proc: Operation not permitted`, the machine is usually an LXD or Incus container. The container's `/proc` has files mounted over it, and Linux then refuses the new `/proc` the sandbox needs. Allow nesting for the container on its host, restart it, then repeat the check inside it:
+
+```bash
+lxc config set <container> security.nesting true && lxc restart <container>        # LXD
+incus config set <container> security.nesting=true && incus restart <container>    # Incus
+```
+
+Outside a container, on Ubuntu 23.10 and later, the same check can fail with `Permission denied` when AppArmor restricts unprivileged user namespaces (`sysctl kernel.apparmor_restrict_unprivileged_userns` prints `1`). An AppArmor profile must then allow `bwrap` to create them: ask your administrator.
 
 ### 1.2 Check and configure the login PATH
 

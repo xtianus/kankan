@@ -26,7 +26,7 @@ from kankan.inspectorstate import (CREATE_CREATED, CREATE_NONE, CREATE_PREPARED,
                                    FAILED, INCONCLUSIVE, PUBLISHED, PUBLISHING, READY, UNATTRIBUTED, Journal,
                                    Occurrence, Publication)
 from kankan.project import Project
-from kankan.trello import MALFORMED_RESPONSE, Card, Snapshot, TList
+from kankan.trello import MALFORMED_RESPONSE, Card, Snapshot, TList, upload_matches
 
 CAP = 10  # open fix cards still in their starting list (inspector F§3)
 EVIDENCE_MAX_BYTES = 256 * 1024  # the attached screen
@@ -353,13 +353,15 @@ def _count(project: Project, snapshot: Snapshot) -> int:
 def gated(project: Project, card: Card) -> bool:
     """True while ``card`` is an Inspector fix card that is not released yet, or carries the marker of a creation
     whose card ID is not recorded: dispatch, fast-poll and normalization must leave it alone (inspector T§3). A
-    journal read, no board call; an unreadable journal does not block the workflow."""
+    journal read, no board call; an unreadable journal gates marked cards in starting lists."""
     if not inspectorstate.exists(project.paths):
         return False
     try:
         journal = inspectorstate.load(project.paths)
-    except KankanError:
-        return False
+    except (KankanError, OSError) as err:
+        project.log("inspector_bookkeeping_failed", card=card.id, error=str(err))
+        return (card.list_id in {project.cfg.lists.get("normalization"), project.cfg.lists.get("analysis")}
+                and re.search(re.escape(inspector.MARKER_PREFIX) + r"[A-Za-z0-9_-]+", card.desc or "") is not None)
     occ_id = journal.fix_cards.get(card.id)
     if occ_id is not None:
         occ = journal.occurrences.get(occ_id)
@@ -414,11 +416,14 @@ def _create(project: Project, occ: Occurrence, source: Optional[Card]) -> str:
         current = inspectorstate.load(paths).occurrences.get(occ.id)
         if current is None or current.ended is not None or current.terminal():
             return current.state if current is not None else "unknown occurrence"
-        live = snapshot.cards.get(occ.card_id)
+        live = project.board.card(occ.card_id, LIVE)
         if live is None or live.closed or inspector.eligible_list(project, live) is None:
             return _wait(project, occ.id, "the source card left the eligible lists")
         if project.cfg.labels["hold"] in live.label_ids:
             return _wait(project, occ.id, "the source card is on HOLD")
+        if project.cfg.labels["error"] not in live.label_ids:
+            inspectorstate.update(paths, lambda journal: journal.end(journal.occurrences[occ.id], "label_removed"))
+            return "label_removed"
         count = count_open(project, snapshot)
         if count is None:
             return _wait(project, occ.id, "waiting: the open fix cards cannot be counted")
@@ -577,7 +582,9 @@ def _attach(project: Project, occ: Occurrence, pub: Publication, card: Card) -> 
     if started is not None and not again:
         # a replay: an upload that succeeded before its ID was journaled is adopted by its deterministic name
         name = attachment_name(occ.id)
-        made = [item for item in card.attachment_items if item.is_upload and item.name == name]
+        made = [item for item in card.attachment_items if item.name == name and
+                upload_matches(item, name, len(shown[0].encode("utf-8")), datetime.fromisoformat(started),
+                               notify.kankan_member_id(project))]
         if made:
             adopted = made[0].id
 
