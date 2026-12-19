@@ -1861,23 +1861,26 @@ class Launcher:
 
     def completion_pending(self) -> bool:
         """The held task's `done`, `released` or `handoff` signal is waiting for the working path, which ends the task:
-        a limit read on that poll belongs to the closing output (false-usage-limits T§2)."""
-        if self.state == "limited" or self.task is None:
+        a limit read on that poll belongs to the closing output, and a limit already open ends (false-usage-limits
+        T§2), also when the signal came after the poll that opened it."""
+        if self.task is None:
             return False
         sig = self.load().signal
         return bool(sig and sig.get("task_id") == self.task["id"] and sig.get("kind") in ("done", "released", "handoff"))
 
     def track_limit(self, cls: Classification) -> None:
-        if cls.state == "limit":
-            if self.state == "closing" or (self.state == "idle" and self.task is None) or self.completion_pending():
+        completing = cls.state == "limit" and self.completion_pending()
+        if cls.state == "limit" and not completing:
+            if self.state == "closing" or (self.state == "idle" and self.task is None):
                 return  # false-usage-limits T§2: a finished task's output or an old conversation opens no limit
             if self.state != "limited":
                 self.prev_state = self.state
                 self.set_state("limited")
             self.refresh_resume_label(cls)
             limit_reassign.observe_limit(self, cls)
-        elif cls.state in ("working", "ready") and self.state == "limited":
-            # adapters.classify ends a stale limit: a prompt line and the ready screen, or working, below it
+        elif (completing or cls.state in ("working", "ready")) and self.state == "limited":
+            # adapters.classify ends a stale limit: a prompt line and the ready screen, or working, below it; the held
+            # task's completion signal ends it too, so the working path consumes the signal (false-usage-limits T§2)
             self.limit_stop_since, self.limit_stop_reported = None, False
             if limit_reassign.observe_resume(self):  # limit-reassign T§4: the card was given away, a fresh agent starts
                 return

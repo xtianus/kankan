@@ -834,6 +834,50 @@ def test_a_limit_read_before_the_completion_signal_is_consumed_never_stalls_the_
     assert launcher.tmux.pastes == pastes and launcher.tmux.keys == [] and launcher.tmux.sent_keys() == []
 
 
+@pytest.mark.parametrize("kind", ["done", "released"])
+@pytest.mark.parametrize("boundary", ["during_check", "after_limited"])
+def test_a_completion_signal_written_after_the_limit_opened_still_ends_it(project, fake, launchers, kind, boundary):
+    """false-usage-limits T§2: the signal of the held task lands right after the completion check of the poll that
+    opened the limit (or on a later poll): the limit ends, the working path consumes the signal and the instance
+    closes out to ``idle`` instead of staying ``limited`` on a card it released, so the dispatcher starts again."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    pastes = list(launcher.tmux.pastes)
+
+    def complete():
+        finish(project, launcher, card)
+        if kind != "done":
+            instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], kind)
+    original = launcher.completion_pending
+    fired = []
+
+    def completion_pending():
+        pending = original()
+        if boundary == "during_check" and not pending and not fired:
+            fired.append(True)
+            complete()  # the signal lands after this check read none
+        return pending
+    launcher.completion_pending = completion_pending
+    launcher.tmux.show(LIMIT_AFTER_WORK)
+    run_steps(launcher, 1)
+    assert launcher.state == "limited" and launcher.task is not None  # the race is exercised
+    if boundary == "after_limited":
+        complete()
+    states = []
+    for _ in range(8):
+        run_steps(launcher, 1)
+        states.append(launcher.state)
+    assert states[-1] == "idle" and launcher.task is None
+    stored = instancestate.load_state(project.paths, launcher.instance)
+    assert stored.state == "idle" and stored.limit_episode is None
+    assert not [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")]
+    assert launcher.tmux.pastes == pastes and launcher.tmux.keys == [] and launcher.tmux.sent_keys() == []
+    fake.add_card(project.cfg.lists["analysis"], "Queued")
+    started = []
+    dispatcher.cycle(project, start=lambda project, name: started.append(name) or True)
+    assert started == ["analysis-claude-1"]
+
+
 # ---------------------------------------------------------------------- the reported Devin screen (F§4.1, F§4.3)
 DEVIN = "devin-swe21-medium"
 DEVIN_PROSE = (Path(__file__).parent / "fixtures" / "screens" / "ready__devin_prose_mentions_limit.txt").read_text()
