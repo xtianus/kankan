@@ -221,4 +221,6 @@ def test_partner_test_runs_and_outcome_order():
     assert "post the `Partner outcome:` note after the last run" in implementation
     assert "short plain-merge note" in implementation
     integration = skill_text("kankan-integration")
-    assert "Count runs across all paths" in integration
+    assert "counts the runs of every path of the task together" in integration
+    assert "Partner outcome (replaces the earlier note):" in integration
+    assert "--untracked-files=all" in partners
