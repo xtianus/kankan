@@ -941,6 +941,31 @@ def test_a_completion_signal_ends_a_limit_while_the_screen_is_blocked(project, f
     assert stored.signal is None and stored.limit_episode is None
 
 
+@pytest.mark.parametrize("kind", ["done", "released"])
+def test_a_late_closeout_leaves_the_successor_holders_prefix(project, fake, launchers, kind):
+    """false-usage-limits T§2: the card is already held by another instance, which wrote its own working prefix,
+    when the old launcher closes out behind a limit screen that stays visible: the closeout removes no prefix."""
+    from kankan import prefix
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show(LIMIT_AFTER_WORK)
+    run_steps(launcher, 1)
+    assert launcher.state == "limited" and launcher.task is not None
+    finish(project, launcher, card)
+    if kind != "done":
+        instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "released")
+    value = project.refs.read(card_ref(card["id"]))  # the successor takes the card and writes its prefix
+    taken = Record.from_blob(value.meta).evolve(holder="impl-claude-2", holder_type=CLAUDE, assignment="s" * 16,
+                                                held="assigned")
+    assert project.refs.update(card_ref(card["id"]), project.refs.write_blob(taken.to_dict()), value.oid)
+    title = prefix.wanted("working", False) + prefix.plain_title(fake.state["cards"][card["id"]]["name"])
+    fake.state["cards"][card["id"]]["name"] = title
+    run_steps(launcher, 8)
+    assert launcher.state == "idle" and launcher.task is None
+    assert fake.state["cards"][card["id"]]["name"] == title
+    assert card["id"] not in instancestate.load_state(project.paths, launcher.instance).prefix_written
+
+
 # ---------------------------------------------------------------------- the reported Devin screen (F§4.1, F§4.3)
 DEVIN = "devin-swe21-medium"
 DEVIN_PROSE = (Path(__file__).parent / "fixtures" / "screens" / "ready__devin_prose_mentions_limit.txt").read_text()
@@ -971,9 +996,13 @@ def test_the_next_task_is_delivered_after_the_reported_devin_summary(project, fa
     assert instancestate.load_state(project.paths, launcher.instance).limit_episode is None
     second = assign_next(project, fake, launcher, DEVIN, "d")
     launcher.tmux.pastes.clear()
-    run_steps(launcher, 8)
+    pickup = []
+    for _ in range(8):
+        run_steps(launcher, 1)
+        pickup.append(launcher.state)
     assert launcher.tmux.pastes[0] == launcher.adapter.new_conversation and launcher.tmux.pastes[-1].startswith("Run the current kankan task")
-    assert "limited" not in states and launcher.state == "working" and launcher.task["card"] == second["id"]
+    assert "limited" not in states and "limited" not in pickup
+    assert launcher.state == "working" and launcher.task["card"] == second["id"]
 
 
 def test_a_genuine_limit_visible_at_the_next_assignment_stalls_the_held_card(project, fake, devin_launcher):

@@ -14,7 +14,7 @@ A reply that starts a line with a complete diagnostic can still look like a limi
 
 ## 3. Finishing and recovering without a card
 
-After releasing its card, an instance returns to `idle` as soon as the agent stops working, even if the closing output is read as a usage limit. An idle instance without a card does not become `stalled` because its old conversation shows a limit.
+After releasing its card, an instance returns to `idle` as soon as the agent stops working, even if the closing output is read as a usage limit. An idle instance without a card does not become `stalled` because its old conversation shows a limit. An instance already `stalled` while its agent finishes and releases its card leaves `stalled` and closes out the same way.
 
 An instance stalled by a usage limit that holds no card returns to `idle` on its next screen check while its launcher is running, even if the limit text is still visible. No user action is required. The exception is a former conversation awaiting retirement after a limit reassignment. It remains stalled until kankan sees the agent resume and retires it. [Limit-reassign F§3](limit-reassign_spec_functional.md#3-saving-and-releasing-the-card).
 

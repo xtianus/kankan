@@ -19,7 +19,7 @@ A real Claude Code limit, a few hours earlier, stalled two instances at once and
 [false-usage-limits F§2](false-usage-limits_spec_functional.md#2-limit-messages-and-wrapped-replies) excludes wrapped monthly spend references while retaining complete diagnostics.
 
 - kankan recognizes a usage limit only from the message the harness shows, which starts its own line on the screen, possibly after the harness's marker for a message (`⎿` for Claude Code, `■` for Codex) and at most three words before the limit wording (as in "Claude usage limit reached" or "Your workspace is out of credits"). A limit sentence that comes later in a line of the agent's reply, after other words or after a period, colon or other sentence punctuation, never counts.
-- Everything else in [agents F§5.4](workflowagents_spec_functional.md#54-stalled-instances) is unchanged: the `Resume` label, its time, the end of a limit when a prompt and the ready screen or the agent working appear below it, and the rule that stops new instances of a stalled harness.
+- Everything else in [agents F§5.4](workflowagents_spec_functional.md#54-stalled-instances) is unchanged here: the `Resume` label, its time, the end of a limit when a prompt and the ready screen or the agent working appear below it, and the rule that stops new instances of a stalled harness. [false-usage-limits F§3](false-usage-limits_spec_functional.md#3-finishing-and-recovering-without-a-card) later adds that a finishing or idle instance opens no limit and that a limit also ends when the agent finishes its card.
 - An instance wrongly `stalled` by the old recognition, as `impl-claude-1` is, leaves `stalled` at its next screen check once kankan is updated, without any action by the user.
 
 ## 3. Acceptance tests
