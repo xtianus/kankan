@@ -165,18 +165,28 @@ def test_edited_workflow_defaults_apply_only_to_newly_normalized_cards(project, 
 
 
 def test_card_normalized_earlier_gets_the_new_partner_items_when_normalized_again(project, fake):
-    """partner-tests T§2: a card back in `Normalization` without `✅ ` and with a `Workflow` checklist of the earlier
-    version gets the two phase items with the workflow defaults; its own ticks stay and no item is added twice."""
+    """partner-tests T§2, workflow F§5.1: a card waiting with `✅ ` on HOLD keeps its checklist as the user left it (the
+    two phase items stay absent); once back in `Normalization` without `✅ ` it gets them with the workflow defaults,
+    its own ticks stay and no item is added twice."""
     write_settings(project.paths.repo, {"workflow.skip-partner-in-review": True})
     raw = fake.add_card(project.cfg.lists["normalization"], "Task")
-    checklist = project.trello.create_checklist(raw["id"], checklists.WORKFLOW)
-    project.trello.create_check_item(checklist.id, "skip review phase", True, 1)
-    project.trello.create_check_item(checklist.id, "skip partner in implementation", False, 2)
     run(project)
+    assert card_of(fake, raw["id"])["name"] == NORMALIZED + "Task"
+    gone = ("skip partner in review", "skip partner in integration")
+    for checklist in fake.state["checklists"].values():
+        if checklist["idCard"] == raw["id"] and checklist["name"] == checklists.WORKFLOW:
+            checklist["checkItems"] = [i for i in checklist["checkItems"] if i["name"] not in gone]
+            for item in checklist["checkItems"]:
+                if item["name"] == "skip review phase":
+                    item["state"] = "complete"  # the user's tick
+    run(project)
+    waiting = items(fake, raw["id"], checklists.WORKFLOW)
+    assert not set(gone) & set(waiting) and waiting["skip review phase"]
+    card_of(fake, raw["id"])["name"] = "Task"
     run(project)
     workflow = items(fake, raw["id"], checklists.WORKFLOW)
     assert workflow["skip partner in review"] and not workflow["skip partner in integration"]
-    assert workflow["skip review phase"] and not workflow["skip partner in implementation"]
+    assert workflow["skip review phase"]
     assert set(checklists.WORKFLOW_ITEMS) <= set(workflow)
     names = [item["name"] for c in fake.state["checklists"].values()
              if c["idCard"] == raw["id"] and c["name"] == checklists.WORKFLOW for item in c["checkItems"]]
