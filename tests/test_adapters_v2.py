@@ -972,3 +972,38 @@ def test_partner_continue_validation_and_legacy_disable(tmp_path):
         assert refused(checkout=project(tmp_path, {"claude": {template_name: template}}))
     devin = ["devin", "--permission-mode", "--model", "{model}", "dangerous", "-r", "{session}"]
     assert refused(harness="devin", checkout=project(tmp_path, {"devin": {"partner_continue": devin}}))
+
+
+@pytest.mark.parametrize("harness, marker", [("claude", "⎿\u00a0"), ("codex", "■ "), ("devin", "")])
+def test_wrapped_monthly_reference_and_diagnostic(harness, marker):
+    adapter = load_adapter(None, harness)
+    prose = "Review: partner had no answer due to\n     monthly spend limit; applied findings.\n"
+    diagnostic = f"{marker}You've hit your monthly spend limit · resets 3pm\n"
+    assert classify(adapter, prose).state != "limit"
+    assert adapters.partner_failure(adapter, prose) != "usage_limit"
+    assert classify(adapter, diagnostic).state == "limit"
+    assert adapters.partner_failure(adapter, diagnostic) == "usage_limit"
+
+
+def test_devin_quota_diagnostic_with_ready_composer():
+    ready = (SCREENS / "ready__devin_prose_mentions_limit.txt").read_text()
+    diagnostic = "You've hit your monthly spend limit · resets 3pm\n"
+    screen = ready.replace("❭ Ask Devin", f"{diagnostic}❭ Ask Devin", 1)
+
+    result = classify(load_adapter(None, "devin"), screen, 30, NOW, timezone.utc)
+
+    assert result.state == "limit"
+    assert result.resume_at == NOW.replace(hour=15, minute=0)
+
+
+@pytest.mark.parametrize("harness, previous", [(h, p) for h in ("claude", "codex", "devin")
+                                                for p in ("⎿", "■", "lead in words")])
+def test_shipped_limit_prefix_stays_on_diagnostic_row(harness, previous):
+    import re
+
+    adapter = load_adapter(None, harness)
+    text = previous + "\n  You've hit your monthly spend limit · resets 3pm"
+    matches = [re.search(pattern, text, re.IGNORECASE | re.MULTILINE)
+               for pattern in adapters._anchored_limits(adapter)]
+    assert any(match and match.start() == len(previous) + 1 for match in matches)
+    assert all(not match or match.start() >= len(previous) + 1 for match in matches)

@@ -272,9 +272,9 @@ def workflow_item(fake, card, name, ticked=True):
 
 def test_workflow_partners_by_phase_and_kind_frozen_within_a_task(project, fake, agents):
     """strong-weak T§4: `workflow.partners` is true in an implementation task that does not tick the item, frozen at
-    the first read, recomputed at the next task; false in other phases and on question cards."""
+    the first read, recomputed at the next task; false in analysis and on question cards."""
     from kankan import messages
-    item = messages.PARTNERS_SKIP_OPTION
+    item = messages.PARTNERS_SKIP_OPTION.format(phase="implementation")
     card = fake.add_card(project.cfg.lists["impl"], "Implement me", desc=DESC)
     agent = agents.activate(card, "impl")
     assert agent.ok("task")["workflow"]["partners"] is True
@@ -287,8 +287,8 @@ def test_workflow_partners_by_phase_and_kind_frozen_within_a_task(project, fake,
 
     review = fake.add_card(project.cfg.lists["review"], "Review me", desc=DESC)
     reviewer = agents.activate(review, "review", name="review-codex-1", agent_type=CODEX)
-    assert reviewer.ok("task")["workflow"]["partners"] is False
-    assert "partners_enabled" not in reviewer.state().task
+    assert reviewer.ok("task")["workflow"]["partners"] is True  # partner-tests T§3: review has partners too
+    assert reviewer.state().task["partners_enabled"] is True
 
 
 def test_workflow_partners_follow_the_workflow_default_without_the_item(project, fake, agents):
@@ -298,3 +298,50 @@ def test_workflow_partners_follow_the_workflow_default_without_the_item(project,
     card = fake.add_card(project.cfg.lists["impl"], "Implement me", desc=DESC)
     agent = agents.activate(card, "impl")
     assert agent.ok("task")["workflow"]["partners"] is False
+
+
+def _item(stage):
+    from kankan import messages
+    return messages.PARTNERS_SKIP_OPTION.format(phase=messages.PHASE_NAMES[stage])
+
+
+@pytest.mark.parametrize("kind", ["task", "merge_request"])
+@pytest.mark.parametrize("stage", ["review", "integration"])
+def test_workflow_partners_in_review_and_integration_follow_their_own_item(project, fake, agents, stage, kind):
+    """partner-tests T§3: `workflow.partners` is true in a review or integration task of a task or merge-request card,
+    false when that phase's item is ticked, unaffected by the other phases' items, and frozen within the task."""
+    title = "Merge branch feature into kankan-agents" if kind == "merge_request" else "Check me"
+    others = [s for s in ("impl", "review", "integration") if s != stage]
+    card = fake.add_card(project.cfg.lists[stage], title, desc=DESC)
+    for other in others:  # the other phases' items leave this phase's choice alone
+        workflow_item(fake, card, _item(other))
+    agent = agents.activate(card, stage, kind=kind)
+    assert agent.ok("task")["workflow"]["partners"] is True
+    assert agent.state().task["partners_enabled"] is True
+    workflow_item(fake, card, _item(stage))  # ticked during the task: the task keeps its choice
+    assert agent.ok("task")["workflow"]["partners"] is True
+    again = agents.activate(card, stage, kind=kind, name=f"{stage}-claude-2")  # the next task reads it afresh
+    assert again.ok("task")["workflow"]["partners"] is False
+    assert again.state().task["partners_enabled"] is False
+
+
+@pytest.mark.parametrize("stage", ["review", "integration"])
+def test_workflow_partners_of_a_phase_follow_its_workflow_default(project, fake, agents, stage):
+    """partner-tests T§2: a card without the item follows `workflow.skip-partner-in-<phase>`, which leaves the other
+    partner phases alone."""
+    from tests.helpers import write_settings
+    write_settings(project.paths.repo, {f"workflow.skip-partner-in-{stage}": True})
+    card = fake.add_card(project.cfg.lists[stage], "Check me", desc=DESC)
+    assert agents.activate(card, stage).ok("task")["workflow"]["partners"] is False
+    impl = fake.add_card(project.cfg.lists["impl"], "Implement me", desc=DESC)
+    assert agents.activate(impl, "impl").ok("task")["workflow"]["partners"] is True
+
+
+def test_workflow_partners_stay_false_in_analysis_and_on_question_cards(project, fake, agents):
+    """partner-tests T§3: the choice exists only in the partner phases, for task and merge-request cards."""
+    card = fake.add_card(project.cfg.lists["analysis"], "Analyse me", desc=DESC)
+    assert agents.activate(card, "analysis").ok("task")["workflow"]["partners"] is False
+    question = fake.add_card(project.cfg.lists["impl"], "Why?", desc=DESC)
+    asker = agents.activate(question, "impl", name="impl-codex-1", agent_type=CODEX, kind="question")
+    assert asker.ok("task")["workflow"]["partners"] is False
+    assert "partners_enabled" not in asker.state().task

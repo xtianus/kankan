@@ -19,13 +19,14 @@ def card_with(*lists):
     return card
 
 
-def test_workflow_items_are_the_fourteen_of_the_specification_in_order():
+def test_workflow_items_are_the_sixteen_of_the_specification_in_order():
     assert checklists.USER_COMMANDS == "User Commands"
     assert checklists.WORKFLOW_ITEMS == (
         "skip functional specification", "skip technical specification", "skip implementation plan",
         "skip analysis phase", "skip review phase", "skip all tests", "skip full test suite and kankan verify",
         "skip teamreview in analysis", "skip teamreview in implementation",
         "skip partner in implementation",  # strong-weak F§3
+        "skip partner in review", "skip partner in integration",  # partner-tests F§3.1
         "automatically approve functional specifications", "automatically approve technical specification",
         "automatically approve implementation plan in analysis",
         "automatically approve implementation plan in implementation")

@@ -1,6 +1,6 @@
 # kankan.tune/skills-extend/kankan-partners
 
-The skill `kankan-partners` covers strong-weak collaboration (an implementer delegating subtasks to cheaper partner agents with `kankan partner`).
+The skill `kankan-partners` covers implementer delegation and partner test runs in implementation, review and integration.
 
 Create `SKILL.md` in this folder to append its text to the `kankan-partners` skill (the default, or the override when both exist), after a line naming its origin. Its front matter, if any, is dropped.
 

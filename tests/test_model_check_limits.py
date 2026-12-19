@@ -202,7 +202,7 @@ def test_explicit_rejection_after_a_version_change_sets_error_with_each_cards_gu
     assert REJECTED_MODEL in phase_comment and "takes no new card of this card's phase" in phase_comment
     assert REJECTED_MODEL in team_comment and "Team review skips the claude teammate" in team_comment
     [partner_comment] = kankan_comments(fake, cards[5], "rejected")
-    assert "Implementers cannot hand subtasks to the claude partner" in partner_comment
+    assert "Agents cannot hand subtasks to the claude partner" in partner_comment
     # an unknown effort is a rejection although the run succeeds
     scenario(tmp_path, monkeypatch, version="2.1.351 (Claude Code)",
              probe_message="Warning: Unknown --effort value 'medium' — ignoring it\nOK")
@@ -321,3 +321,12 @@ def test_doctor_reports_the_limit_read_only_and_clears_the_stale_error_when_fixi
     [line] = [c for c in checks if c.name == f"model:{OPUS}"]
     assert "usage limit" in line.detail and line.action == messages.DOCTOR_MODEL_RETRY
     assert len(probes(calls)) == probed + 1
+
+
+@pytest.mark.parametrize("harness, marker", [("claude", "⎿\u00a0"), ("codex", "■ "), ("devin", "")])
+def test_monthly_reference_and_diagnostic_in_probe(harness, marker):
+    adapter = load_adapter(None, harness)
+    prose = "Review: partner had no answer due to\n     monthly spend limit; applied findings."
+    diagnostic = f"{marker}You've hit your monthly spend limit · resets 3pm"
+    assert classify(adapter, prose, "m", "low", NOW).cause is None
+    assert classify(adapter, diagnostic, "m", "low", NOW).cause is not None

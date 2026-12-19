@@ -63,6 +63,8 @@ While partners work, the lead's prompt cache ([agents F§5.3](workflowagents_spe
 
 ## 7. Suspension, `HOLD`, stops and limits
 
+[false-usage-limits F§2](false-usage-limits_spec_functional.md#2-limit-messages-and-wrapped-replies) prevents wrapped references to a partner’s monthly spend limit from counting as a partner usage-limit failure.
+
 - **The lead gives the card back.** On a suspension request, `HOLD` or a move of the card, the lead stops its running partners before committing its work in progress and giving the card back ([skills F§3.1](workflowskills_spec_functional.md#31-kankan-workflow)); the partners' changes so far are part of that work in progress. When stopping one leaves something half done, the lead says so in a note.
 - **The lead is ended.** When an immediate `kankan stop` ([agents F§7.3](workflowagents_spec_functional.md#73-kankan-stop)), `kankan instance recover` with its processes ended ([§7.5](workflowagents_spec_functional.md#75-kankan-instance-recover)) or a crash ends the lead, kankan ends its partners too, with every process they started, before the instance's worktree is used again. The card is kept and resumed from the worktree as today; the partners' uncommitted changes are in it, and the resumed lead judges them like any work in progress. A graceful stop lets the lead finish its task, partners included.
 - **Partners are not instances.** They take no card, are not shown as instances in `kankan status`, do not count against any maximum and have no tmux session of their own. They end with the lead's task at the latest.

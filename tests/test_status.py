@@ -443,3 +443,49 @@ def test_status_json_gives_each_type_its_cost(seeded, agent_path, capsys):
              for phase in json.loads(out)["data"]["phases"]}
     assert found["analysis"] == {"devin-swe21-medium": "free", OPUS: None}
     assert found["impl"] == {"devin-opus55fast-high": "paid"}
+
+
+def test_instance_limit_reason_in_both_status_formats(project, fake_trello, capsys, monkeypatch, agent_path):
+    import os
+    from kankan import boardsettings, checklists
+    from kankan.config import save_config
+    from tests.helpers import enable_devin
+    from tests.test_dispatcher_cycle import idle_instance
+
+    enable_devin(agent_path)
+    agent_type = "devin-swe21-medium"
+    project.cfg.agents = {"phases": {"analysis": [{"type": agent_type, "max": 2}]}}
+    save_config(project.paths, project.cfg)
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    waiting = fake_trello.add_card(project.cfg.lists["analysis"], "Waiting for Devin")
+    checklists.ensure_items(project.board, project.trello.card(waiting["id"]), "Workflow",
+                            [("only use devin for analysis", True)])
+    fds = [idle_instance(project, name, agent_type) for name in ("analysis-devin-1", "analysis-devin-2")]
+    try:
+        def limited(state):
+            state.state = "stalled"
+            state.launcher_state = "limited"
+        instancestate.update_state(project.paths, "analysis-devin-1", limited)
+        report = dispatcher.cycle(project, start=lambda project, name: True)
+        assert not report.assignments
+        reason = "devin usage limit (analysis-devin-1)"
+        code, output, error = run(capsys, ["status", "--json"])
+        assert code == 0, error
+        data = json.loads(output)["data"]
+        assert any(row["reason"] == reason for phase in data["phases"] for row in phase["waiting"])
+        code, output, error = run(capsys, ["status"])
+        assert code == 0, error
+        assert reason in output
+
+        def recovered(state):
+            state.state = "waitinguser"
+            state.launcher_state = "waitinguser"
+        instancestate.update_state(project.paths, "analysis-devin-1", recovered)
+        report = dispatcher.cycle(project, start=lambda project, name: True)
+        [assignment] = report.assignments
+        assert (assignment.card, assignment.instance) == (waiting["id"], "analysis-devin-2")
+        data = diag.status(project)
+        assert all(row["reason"] != reason for phase in data["phases"] for row in phase["waiting"])
+    finally:
+        for fd in fds:
+            os.close(fd)

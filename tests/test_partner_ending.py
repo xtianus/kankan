@@ -48,6 +48,52 @@ def test_end_task_ends_the_task_partners_and_deletes_their_directory(project, la
     assert ended(other)
 
 
+@pytest.mark.parametrize("phase,instance", [("review", "review-claude-1"), ("integration", "integration-claude-1")])
+def test_end_task_ends_the_partners_of_a_reviewer_and_an_integrator(project, tmp_path, phase, instance):
+    """partner-tests T§4: nothing below the command layer keys on the phase, so the end of a review or integration
+    task ends its test attempts and deletes their directory, and another task's attempt stays."""
+    made = make_launcher(project, instance)
+    try:
+        process, folder = fake_attempt(project.paths, instance, "t-0")
+        transcript = _record_claude_session(folder, tmp_path)
+        other, kept = fake_attempt(project.paths, instance, "t-other")
+        made.task = {"id": "t-0", "card": "c0", "phase": phase}
+        made.end_task(clear_prefix=False)
+        assert ended(process) and not folder.parent.exists() and not transcript.exists()
+        assert not ended(other, 0.2) and kept.exists()
+        partners.end_attempts(project.paths, instance)
+        assert ended(other)
+    finally:
+        release(project, made)
+
+
+@pytest.mark.parametrize("instance", ["review-claude-2", "integration-claude-2"])
+def test_recovering_a_dead_reviewer_or_integrator_ends_its_partners_and_keeps_the_records(project, tmp_path, instance):
+    """An immediate stop and `instance recover` end the active test attempt of a reviewer and of an integrator."""
+    instances.create(project, instance, "claude-opus55-medium")
+    process, folder = fake_attempt(project.paths, instance, "t-0")
+    transcript = _record_claude_session(folder, tmp_path)
+    instances.recover_dead(project, instance, kill_alive=True)
+    assert ended(process) and partners.read_attempt(folder)["status"] == "stopped"
+    assert not transcript.exists() and partners.read_attempt(folder)["session_deleted"]
+
+
+@pytest.mark.parametrize("instance", ["review-claude-1", "integration-claude-1"])
+def test_an_immediate_stop_ends_the_attempts_of_a_reviewer_and_an_integrator(project, instance, monkeypatch):
+    from kankan import procutil
+    monkeypatch.setattr(procutil, "terminate_agent_tree", lambda *a, **k: [])
+    process, folder = fake_attempt(project.paths, instance, "t-0")
+    survivor, kept = fake_attempt(project.paths, "impl-claude-1", "t-0")
+    made = make_launcher(project, instance)
+    try:
+        made.shutdown()
+    finally:
+        release(project, made)
+    assert ended(process) and partners.read_attempt(folder)["status"] == "stopped"
+    assert not ended(survivor, 0.2) and kept.exists()
+    partners.end_attempts(project.paths, "impl-claude-1")
+
+
 def test_shutdown_ends_every_partner_of_the_instance_before_its_tree(project, launcher, monkeypatch):
     from kankan import procutil
     process, folder = fake_attempt(project.paths, "impl-claude-1", "t-0")
