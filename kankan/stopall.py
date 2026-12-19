@@ -64,8 +64,11 @@ def _inspector_runs(project: Project) -> List[str]:
         journal = inspectorstate.load(project.paths)
     except (KankanError, OSError):
         return ["(unreadable Inspector journal)"]
+    from kankan import inspector_run
     return [o.id for o in journal.ordered()
-            if o.state == inspectorstate.RUNNING and o.attempt is not None and o.attempt.status == "running"]
+            if o.state == inspectorstate.RUNNING and o.attempt is not None and (
+                o.attempt.status == "running" or (o.attempt.status == "reserved" and
+                inspector_run.launch_alive(project.paths, o.id, o.attempt)))]
 
 
 def inventory(project: Project, tmux: Tmux) -> Inventory:

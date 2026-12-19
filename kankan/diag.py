@@ -868,16 +868,32 @@ def reconcile(project: Project, fix: bool = False) -> List[Issue]:
 
 def _inspector_issues(project: Project, fix: bool) -> List[Issue]:
     """Inspector T§3–§4: the fix card creations of unknown outcome and the publications not complete yet; with ``fix``,
-    a creation whose card is found by its marker and verified by its creation action is adopted first."""
-    from kankan import inspector_publish, inspectorstate
+    a creation whose card is found by its marker and verified by its creation action is adopted first, and while no
+    dispatcher runs the publications of known fix cards are continued (the dispatcher otherwise does it)."""
+    from kankan import inspector_publish, inspectorstate, login
     issues: List[Issue] = []
     try:
         if fix:
             for entry in inspector_publish.unresolved(project):
-                if entry["fix_card"] is None \
-                        and inspector_publish.reconcile(project, entry["occurrence"]) == inspectorstate.CREATE_CREATED:
-                    adopted = messages.RECONCILE_INSPECTOR_ADOPTED
-                    issues.append(Issue("inspector_fix_card_adopted", entry["source"], adopted, True))
+                try:
+                    if entry["fix_card"] is None and inspector_publish.reconcile(
+                            project, entry["occurrence"]) == inspectorstate.CREATE_CREATED:
+                        adopted = messages.RECONCILE_INSPECTOR_ADOPTED
+                        issues.append(Issue("inspector_fix_card_adopted", entry["source"], adopted, True))
+                except (KankanError, ValueError) as err:
+                    project.log("inspector_publish_failed", occurrence=entry["occurrence"], error=str(err))
+        if fix and not login.dispatcher_alive(project.paths):
+            for entry in inspector_publish.unresolved(project):
+                if entry["fix_card"] is None:
+                    continue
+                try:
+                    source = project.board.card(entry["source"], LIVE)
+                    inspector_publish.advance(project, entry["occurrence"], source)
+                    if not any(e["occurrence"] == entry["occurrence"] for e in inspector_publish.unresolved(project)):
+                        completed = messages.RECONCILE_INSPECTOR_COMPLETED
+                        issues.append(Issue("inspector_publication", entry["source"], completed, True))
+                except (KankanError, ValueError) as err:
+                    project.log("inspector_publish_failed", occurrence=entry["occurrence"], error=str(err))
         for entry in inspector_publish.unresolved(project):
             detail = messages.RECONCILE_INSPECTOR_DETAIL.format(reason=entry["reason"], marker=entry["marker"],
                                                                 list=entry["list"])

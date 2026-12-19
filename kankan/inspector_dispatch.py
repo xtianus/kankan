@@ -12,10 +12,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Collection, Iterable, Mapping, Optional
 
 from kankan import boardsettings, clock, inspector, inspectorstate, login
+from kankan.boardreader import LIVE
 from kankan.errors import KankanError
 from kankan.inspectorstate import (CREATE_CREATED, CREATE_NONE, CREATE_PREPARED, CREATE_SENDING, CREATE_UNCERTAIN,
-                                   FAILED, PUBLISHING, INCONCLUSIVE, QUEUED, READY, RUNNING, UNATTRIBUTED, Attempt,
-                                   Journal, Occurrence)
+                                   CLOSED, FAILED, PUBLISHING, INCONCLUSIVE, QUEUED, READY, RUNNING, UNATTRIBUTED,
+                                   Attempt, Journal, Occurrence)
 from kankan.model_catalog import AgentType
 from kankan.trello import Card, Snapshot
 
@@ -150,6 +151,14 @@ def step(project: Project, snapshot: Snapshot, records: Mapping[str, object]) ->
     _cleanup(project)
 
 
+def _publication_settled(occ: Occurrence) -> bool:
+    """A fix card whose publication needs no further board request: released and linked (or its link failed), or
+    found deleted or archived. A creation without a card ID, or a link still pending, is not settled."""
+    pub = occ.publication
+    return bool(pub and pub.card_id and pub.released and (occ.state == CLOSED or
+                (pub.create == CREATE_CREATED and (pub.link_posted or pub.link_failed is not None))))
+
+
 def _pass(facts: Facts) -> None:
     project = facts.project
     journal = inspectorstate.load(project.paths)  # malformed: internal_error, logged by the cycle (fail closed)
@@ -159,7 +168,7 @@ def _pass(facts: Facts) -> None:
     for occ in journal.ordered():
         if facts.enabled:
             _outcome(facts, occ)
-        if occ.publication is not None and occ.publication.create != CREATE_NONE:
+        if occ.publication is not None and occ.publication.create != CREATE_NONE and not _publication_settled(occ):
             _publish(facts, occ)
     if not facts.enabled:
         journal = inspectorstate.load(project.paths)
@@ -287,6 +296,8 @@ def _run(facts: Facts) -> None:
         _set_waits(project, [o.id for o in journal.ordered() if o.state == QUEUED], WAIT_RUNNING)
         return
     ctx: Optional[Context] = None
+    sandbox_checked = False
+    sandbox_reason: Optional[str] = None
     for occ in journal.ordered():
         if occ.state != QUEUED or occ.ended is not None:
             continue
@@ -302,6 +313,12 @@ def _run(facts: Facts) -> None:
         if list_id is None:
             _set_waits(project, [occ.id], WAIT_DESTINATION.format(name=key))
             continue
+        if not sandbox_checked:
+            sandbox_reason = inspector_run.sandbox_problem()
+            sandbox_checked = True
+        if sandbox_reason is not None:
+            _set_waits(project, [occ.id], sandbox_reason)
+            continue
         if ctx is None:
             ctx = light_context(project, facts.snapshot, facts.records)
         candidate, reason = choose(project, ctx, occ.harness if occ.agent_type else None,
@@ -311,10 +328,29 @@ def _run(facts: Facts) -> None:
             if not blocked:  # while it backs off, the wait reason of the blocked run stays
                 _set_waits(project, [occ.id], reason)
             continue
+        try:
+            card = project.board.card(occ.card_id, LIVE)
+            destination = project.board.list_info(list_id, LIVE)
+        except KankanError:
+            continue  # unreadable: the occurrence stays queued for a later pass
+        if card is None or not _still_active(project, card):
+            continue  # ``_end_gone`` confirms the ending on the next cycle
+        if facts.on_hold(card):
+            _set_waits(project, [occ.id], WAIT_HOLD)
+            continue
+        if destination is None or destination.closed:
+            _set_waits(project, [occ.id], WAIT_DESTINATION.format(name=key))
+            continue
         _start(facts, occ, card, candidate)
         journal = inspectorstate.load(project.paths)
         _set_waits(project, [o.id for o in journal.ordered() if o.state == QUEUED and o.id != occ.id], WAIT_RUNNING)
         return
+
+
+def _still_active(project: Project, card: Optional[Card]) -> bool:
+    """Whether the live source card still shows its error: present, in an eligible list and labelled `Error`."""
+    return card is not None and inspector.eligible_list(project, card) is not None \
+        and project.cfg.labels["error"] in card.label_ids
 
 
 def brief(project: Project, occ: Occurrence, card: Card) -> str:
@@ -419,11 +455,15 @@ def _relaunch(facts: Facts, occ: Occurrence) -> bool:
     folder = inspector_run.attempt_dir(facts.project.paths, occ.id, attempt.id)
     if (folder / "launch.json").exists():
         return False
-    card = facts.card(occ.card_id)
-    if card is None:
-        return False
     list_id, key = facts.destination()
-    if facts.on_hold(card) or list_id is None:
+    try:
+        card = facts.project.board.card(occ.card_id, LIVE)
+        destination = facts.project.board.list_info(list_id, LIVE) if list_id else None
+    except KankanError:
+        return True  # unreadable: the relaunch waits, the retry stays unspent
+    if card is None or not _still_active(facts.project, card):
+        return True  # never False: ``_poll`` would take the suspended attempt for an interrupted launch
+    if facts.on_hold(card) or destination is None or destination.closed:
         reason = WAIT_HOLD if facts.on_hold(card) else WAIT_DESTINATION.format(name=key)
 
         def requeue(o: Occurrence) -> None:

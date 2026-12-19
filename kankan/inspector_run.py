@@ -129,17 +129,28 @@ def _probe_sandbox() -> bool:
     return done.returncode == 0
 
 
-def sandbox_works() -> bool:
-    """Whether bubblewrap can create the Inspector's sandbox on this machine; the answer is kept for ten minutes. A
-    missing ``bwrap`` is False without running anything (inspector T§2)."""
+SANDBOX_NO_BWRAP = "bubblewrap (bwrap) is not installed"
+SANDBOX_CANNOT = "bubblewrap cannot create the Inspector's sandbox on this machine"
+
+
+def sandbox_problem() -> Optional[str]:
+    """None when bubblewrap can create the Inspector's sandbox on this machine, else the reason for ``kankan status``;
+    the probe's answer is kept for ten minutes. A missing ``bwrap`` is answered without running anything (inspector
+    T§2)."""
     if shutil.which("bwrap") is None:
-        return False
+        return SANDBOX_NO_BWRAP
     now = time.monotonic()
     if _SANDBOX_CACHE and now - _SANDBOX_CACHE[0][0] < SANDBOX_CACHE_SECONDS:
-        return _SANDBOX_CACHE[0][1]
-    answer = _probe_sandbox()
-    _SANDBOX_CACHE[:] = [(now, answer)]
-    return answer
+        answer = _SANDBOX_CACHE[0][1]
+    else:
+        answer = _probe_sandbox()
+        _SANDBOX_CACHE[:] = [(now, answer)]
+    return None if answer else SANDBOX_CANNOT
+
+
+def sandbox_works() -> bool:
+    """Whether bubblewrap can create the Inspector's sandbox on this machine (see ``sandbox_problem``)."""
+    return sandbox_problem() is None
 
 
 def available(adapter: Adapter) -> bool:
@@ -409,16 +420,15 @@ def sandboxed(argv: list[str], *, folder: Path, writable: list[str], home: str,
             command += ["--symlink", os.readlink(root), root]
         elif os.path.isdir(root):
             command += ["--ro-bind", root, root]
-    resolver = os.path.dirname(os.path.realpath("/etc/resolv.conf"))  # NetworkManager, resolvconf, WSL: elsewhere
-    if os.path.isdir(resolver) and not any(_within(resolver, os.path.realpath(root)) for root in SYSTEM_ROOTS) \
-            and not any(_within(os.path.realpath(root), resolver) for root in HIDDEN_ROOTS):
-        command += ["--ro-bind", resolver, resolver]
     command += ["--dev", "/dev", "--proc", "/proc"]
     shown = [os.path.realpath(root) for root in SYSTEM_ROOTS if os.path.isdir(root) and not os.path.islink(root)]
     private = [os.path.realpath(extra) for extra in hide if os.path.isdir(extra)]
     for root in (*EMPTY_ROOTS, str(Path.home()),
                  *(path for path in private if any(_within(path, system) for system in shown))):
         command += ["--tmpfs", root]  # a clone kept under a system folder (/usr/local/src) is hidden too
+    resolver = os.path.realpath("/etc/resolv.conf")  # NetworkManager, resolvconf, WSL: the file lies elsewhere
+    if os.path.isfile(resolver) and not any(_within(resolver, os.path.realpath(root)) for root in SYSTEM_ROOTS):
+        command += ["--ro-bind", resolver, resolver]  # the file alone: no folder beside it is shown
     command += ["--ro-bind", str(folder), str(folder)]
     for path in [*writable, home]:
         command += ["--bind", path, path]
@@ -430,22 +440,32 @@ def sandboxed(argv: list[str], *, folder: Path, writable: list[str], home: str,
     program = os.path.realpath(shutil.which(argv[0]) or argv[0])
     # a folder that is, or holds, a private one (the home folder, the clone) is never bound: it would show what the
     # allowlist leaves out; the program file alone is bound instead (inspector T§2)
-    covered = [*(os.path.realpath(root) for root in HIDDEN_ROOTS), *(os.path.realpath(extra) for extra in hide),
-               os.path.realpath(Path.home())]
+    kept_out = [os.path.realpath(extra) for extra in hide]
+    user = os.path.realpath(Path.home())
+    covered = [*(os.path.realpath(root) for root in HIDDEN_ROOTS), *kept_out, user]
     for needed in (program, *_interpreter(program)):
-        command += _program_binds(needed, covered)
+        command += _program_binds(needed, covered, user, kept_out)
     return [*command, "--chdir", str(folder), "--", program, *argv[1:]]
 
 
-def _program_binds(program: str, covered: list[str]) -> list[str]:
+def _bindable(folder: str, covered: list[str], user: str, kept_out: list[str]) -> bool:
+    """Whether showing ``folder`` read-only adds nothing private: it is not, and does not hold, a ``covered`` folder,
+    it does not lie inside a ``kept_out`` one (the clone), and it is neither the home folder ``user`` nor a folder
+    right under it (``~/.local``, ``~/.config``: they mix unrelated data)."""
+    if any(_within(root, folder) for root in covered):
+        return False
+    return not any(_within(folder, root) for root in kept_out) and os.path.dirname(folder) != user
+
+
+def _program_binds(program: str, covered: list[str], user: str, kept_out: list[str]) -> list[str]:
     """The read-only binds that show ``program``: its folder, and the folder above a ``bin`` folder (a package's
-    libraries), unless that folder is, or holds, one of the ``covered`` ones; then the file alone."""
+    libraries), each only when ``_bindable``; else the file alone for the first and nothing for the second."""
     parent = os.path.dirname(program)
-    if any(_within(root, parent) for root in covered):
+    if not _bindable(parent, covered, user, kept_out):
         return ["--ro-bind", program, program]
     binds = ["--ro-bind", parent, parent]
     grandparent = os.path.dirname(parent)
-    if os.path.basename(parent) == "bin" and not any(_within(root, grandparent) for root in covered):
+    if os.path.basename(parent) == "bin" and _bindable(grandparent, covered, user, kept_out):
         binds += ["--ro-bind", grandparent, grandparent]
     return binds
 
@@ -592,6 +612,21 @@ def _launched_alive(folder: Path) -> Optional[bool]:
     return procutil.alive(record["pid"], record.get("start"))
 
 
+def _launch_pid(folder: Path) -> Optional[int]:
+    """The process ``launch`` recorded in ``folder`` when it is alive on this boot and leads its own session."""
+    record = read_json(folder / "launch.json", None)
+    if isinstance(record, dict) and isinstance(record.get("pid"), int) \
+            and record.get("boot_id") == procutil.boot_id() and procutil.alive(record["pid"], record.get("start")) \
+            and procutil.session_id(record["pid"]) == record["pid"]:
+        return int(record["pid"])
+    return None
+
+
+def launch_alive(paths: Paths, occ_id: str, attempt: Attempt) -> bool:
+    """Whether the attempt's launch record names a live process (``kankan stop`` must find it, inspector T§2)."""
+    return _launch_pid(attempt_dir(paths, occ_id, attempt.id)) is not None
+
+
 def _age_seconds(stamp: str) -> float:
     try:
         return (clock.now() - datetime.fromisoformat(stamp.replace("Z", "+00:00"))).total_seconds()
@@ -663,11 +698,9 @@ def stop_paths(paths: Paths, occ_id: str) -> None:
             and procutil.session_id(attempt.pid) == attempt.pid:
         survivors = procutil.terminate_session(attempt.pid, set(), grace=KILL_GRACE)
     elif attempt.status == "reserved":
-        record = read_json(attempt_dir(paths, occ_id, attempt.id) / "launch.json", None)
-        if isinstance(record, dict) and isinstance(record.get("pid"), int) \
-                and record.get("boot_id") == procutil.boot_id() and procutil.alive(record["pid"], record.get("start")) \
-                and procutil.session_id(record["pid"]) == record["pid"]:
-            survivors = procutil.terminate_session(record["pid"], set(), grace=KILL_GRACE)
+        launched = _launch_pid(attempt_dir(paths, occ_id, attempt.id))
+        if launched is not None:
+            survivors = procutil.terminate_session(launched, set(), grace=KILL_GRACE)
     survivors += _end_leftovers(attempt, attempt_dir(paths, occ_id, attempt.id))
     if survivors:
         raise OSError(f"Inspector processes survived termination: {survivors}")

@@ -309,14 +309,48 @@ def test_the_interpreter_of_a_script_launcher_is_bound(tmp_path, monkeypatch):
     assert inspector_run._interpreter(sys.executable) == []  # a binary has none
 
 
-def test_the_folder_resolv_conf_links_to_is_shown(tmp_path, monkeypatch):
+def test_the_file_resolv_conf_links_to_is_shown(tmp_path, monkeypatch):
     resolver = tmp_path / "nm"
     resolver.mkdir()
+    (resolver / "resolv.conf").write_text("nameserver 1.1.1.1\n")
     real = inspector_run.os.path.realpath
     monkeypatch.setattr(inspector_run.os.path, "realpath",
                         lambda path: str(resolver / "resolv.conf") if path == "/etc/resolv.conf" else real(path))
-    assert str(resolver) in _bound(inspector_run.sandboxed([sys.executable], folder=tmp_path / "a", writable=[],
-                                                           home="/nonexistent"))
+    bound = _bound(inspector_run.sandboxed([sys.executable], folder=tmp_path / "a", writable=[], home="/nonexistent"))
+    assert str(resolver / "resolv.conf") in bound and str(resolver) not in bound
+
+
+def test_program_bind_boundaries(tmp_path):
+    home = str(tmp_path / "home")
+    clone = str(tmp_path / "clone")
+    covered = [home, clone]
+    def binds(relative):
+        return _bound(inspector_run._program_binds(home + "/" + relative, covered, home, [clone]))
+    assert binds(".local/bin/x") == [home + "/.local/bin"]
+    assert binds(".nvm/versions/node/v22/bin/node") == [home + "/.nvm/versions/node/v22/bin", home + "/.nvm/versions/node/v22"]
+    assert binds(".local/share/claude/versions/2.1.0") == [home + "/.local/share/claude/versions"]
+    assert binds(".npm-global/lib/node_modules/@openai/codex/bin/codex.js") == [home + "/.npm-global/lib/node_modules/@openai/codex/bin", home + "/.npm-global/lib/node_modules/@openai/codex"]
+    assert _bound(inspector_run._program_binds(clone + "/bin/x", covered, home, [clone])) == [clone + "/bin/x"]
+
+
+def test_sandbox_problem_reasons(monkeypatch):
+    monkeypatch.setattr(inspector_run, "_SANDBOX_CACHE", [])
+    monkeypatch.setattr(inspector_run.shutil, "which", lambda name: None)
+    assert inspector_run.sandbox_problem() == "bubblewrap (bwrap) is not installed"
+    monkeypatch.setattr(inspector_run.shutil, "which", lambda name: "/usr/bin/bwrap")
+    monkeypatch.setattr(inspector_run, "_probe_sandbox", lambda: False)
+    assert inspector_run.sandbox_problem() == "bubblewrap cannot create the Inspector's sandbox on this machine"
+
+
+def test_launch_alive(project, monkeypatch):
+    occ_id, attempt = occurrence(project)
+    folder = inspector_run.attempt_dir(project.paths, occ_id, attempt.id)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "launch.json").write_text(json.dumps({"pid": 99999999, "start": 1, "boot_id": procutil.boot_id()}))
+    assert not inspector_run.launch_alive(project.paths, occ_id, attempt)
+    monkeypatch.setattr(procutil, "alive", lambda pid, start: True)
+    monkeypatch.setattr(procutil, "session_id", lambda pid: pid)
+    assert inspector_run.launch_alive(project.paths, occ_id, attempt)
 
 
 def test_the_sandbox_recreates_a_top_level_system_link(monkeypatch):
@@ -382,7 +416,7 @@ def test_the_sandbox_never_binds_the_home_folder_back_for_an_executable_in_it(tm
     kwargs = dict(folder=tmp_path, writable=[], home=str(tmp_path))
     in_bin = inspector_run.sandboxed([str(_tool(fake_home / "bin"))], **kwargs)
     bound = _bound(in_bin)
-    assert str(fake_home / "bin") in bound and str(fake_home) not in bound  # the `bin` rule stops at the home folder
+    assert str(fake_home / "bin" / "tool") in bound and str(fake_home / "bin") not in bound
     direct = inspector_run.sandboxed([str(_tool(fake_home))], **kwargs)
     bound = _bound(direct)
     assert str(fake_home / "tool") in bound and str(fake_home) not in bound  # the program file alone
@@ -395,9 +429,10 @@ def test_the_sandbox_never_binds_back_a_folder_that_holds_a_hidden_clone(tmp_pat
     command = inspector_run.sandboxed([str(tool)], folder=tmp_path, writable=[], home=str(tmp_path),
                                       hide=(str(clone),))
     assert str(tmp_path / "work") not in _bound(command) and str(tool.parent) in _bound(command)
-    beside = _tool(tmp_path / "work" / "clone" / "bin")  # inside the clone: its folder is a narrow one under it
-    assert str(beside.parent) in _bound(inspector_run.sandboxed([str(beside)], folder=tmp_path, writable=[],
-                                                                home=str(tmp_path), hide=(str(clone),)))
+    beside = _tool(tmp_path / "work" / "clone" / "bin")
+    bound = _bound(inspector_run.sandboxed([str(beside)], folder=tmp_path, writable=[],
+                                          home=str(tmp_path), hide=(str(clone),)))
+    assert str(beside) in bound and str(beside.parent) not in bound
     alone = _tool(clone)  # the clone itself holds the program: only the file is bound
     only = _bound(inspector_run.sandboxed([str(alone)], folder=tmp_path, writable=[], home=str(tmp_path),
                                           hide=(str(clone),)))

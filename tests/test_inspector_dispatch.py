@@ -84,6 +84,7 @@ class Worker:
 
 @pytest.fixture
 def worker(project, monkeypatch):
+    monkeypatch.setattr(inspector_run, "sandbox_problem", lambda: None, raising=False)
     return Worker(project, monkeypatch)
 
 
@@ -703,3 +704,131 @@ def test_a_live_card_without_error_ends_the_occurrence_as_label_removed(project,
     journal = inspectorstate.load(project.paths)
     assert journal.active == {}
     assert all(o.ended == "label_removed" for o in journal.occurrences.values())
+
+
+def test_sandbox_problem_is_visible_in_status(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    fail_card(project, fake)
+    reason = "bubblewrap (bwrap) is not installed"
+    monkeypatch.setattr(inspector_run, "sandbox_problem", lambda: reason, raising=False)
+    step(project)
+    assert only(project).wait == reason
+    assert inspector_dispatch.status_entries(project)[0]["wait"] == reason
+    assert not worker.launched
+
+# Review 3: live rechecks, publication recovery and worker discovery.
+
+def _unreadable_card(card_id, freshness=None):
+    raise KankanError(Status.NETWORK_ERROR, "no network")
+
+
+def test_live_hold_after_snapshot_prevents_reservation(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+    snapshot = project.board.snapshot(LIVE)
+    fake.state["cards"][source]["idLabels"].append(project.cfg.labels["hold"])
+    inspector_dispatch.step(project, snapshot, {})
+    assert only(project).state == inspectorstate.QUEUED
+    assert only(project).attempt is None and only(project).wait == inspector_dispatch.WAIT_HOLD
+    assert not worker.launched
+
+
+def test_live_read_failure_prevents_reservation(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    fail_card(project, fake)
+    snapshot = project.board.snapshot(LIVE)
+    monkeypatch.setattr(project.board, "card", _unreadable_card)
+    inspector_dispatch.step(project, snapshot, {})
+    assert only(project).state == inspectorstate.QUEUED and only(project).attempt is None
+    assert not worker.launched
+
+
+def test_suspended_live_hold_after_snapshot_requeues(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+    _stopped(project, only(project).id)
+    snapshot = project.board.snapshot(LIVE)
+    fake.state["cards"][source]["idLabels"].append(project.cfg.labels["hold"])
+    inspector_dispatch.step(project, snapshot, {})
+    assert only(project).state == inspectorstate.QUEUED and only(project).wait == inspector_dispatch.WAIT_HOLD
+    assert only(project).attempt is None and len(worker.launched) == 1
+
+
+def test_suspended_live_read_failure_preserves_attempt(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+    _stopped(project, only(project).id)
+    before = only(project)
+    snapshot = project.board.snapshot(LIVE)
+    calls = []
+    monkeypatch.setattr(inspector_run, "launch", lambda *args: calls.append(args))
+    monkeypatch.setattr(project.board, "card", _unreadable_card)
+    inspector_dispatch.step(project, snapshot, {})
+    occ = only(project)
+    assert occ.state == inspectorstate.RUNNING and occ.attempt.id == before.attempt.id
+    assert occ.attempt.status == "reserved" and occ.attempt.suspended and occ.retried == before.retried
+    assert calls == []
+
+
+@pytest.mark.parametrize("alive", [False, True])
+def test_diag_continues_created_publication_only_without_dispatcher(project, fake, monkeypatch, alive):
+    from kankan import login
+    from tests.test_inspector_publish import ready, advance
+    occ_id, source = ready(project, fake)
+    real = inspector_publish._attach
+    monkeypatch.setattr(inspector_publish, "_attach", lambda *args: "held back")
+    advance(project, occ_id)
+    before = inspectorstate.load(project.paths)
+    pub = before.occurrences[occ_id].publication
+    assert pub.create == inspectorstate.CREATE_CREATED and pub.card_id and not pub.released
+    monkeypatch.setattr(inspector_publish, "_attach", real)
+    monkeypatch.setattr(login, "dispatcher_alive", lambda paths: alive)
+    issues = diag._inspector_issues(project, fix=True)
+    after = inspectorstate.load(project.paths)
+    if alive:
+        assert after == before
+    else:
+        pub = after.occurrences[occ_id].publication
+        assert pub.released and pub.link_posted
+        assert any(issue.fixed for issue in issues)
+        assert comments_on(fake, source, "prepared a fix card")
+
+
+def test_settled_publication_does_not_call_publish(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    _settle(project, fake, link_posted=True)
+    monkeypatch.setattr(inspector_publish, "advance", lambda *args: pytest.fail("advance called"))
+    monkeypatch.setattr(inspector_publish, "reconcile", lambda *args: pytest.fail("reconcile called"))
+    step(project)
+
+
+def test_terminal_uncertain_creation_is_reconciled(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    fail_card(project, fake)
+    def uncertain(journal):
+        occ = next(iter(journal.occurrences.values()))
+        occ.state = inspectorstate.CLOSED
+        occ.publication = inspectorstate.Publication(marker="mk", list_id=project.cfg.lists["analysis"],
+                                                     list_key="analysis", create=inspectorstate.CREATE_UNCERTAIN)
+    inspectorstate.update(project.paths, uncertain)
+    calls = []
+    monkeypatch.setattr(inspector_publish, "reconcile", lambda project, occ_id: calls.append(occ_id))
+    step(project)
+    assert calls and set(calls) == {only(project).id}
+
+
+@pytest.mark.parametrize("alive", [False, True])
+def test_stop_finds_reserved_attempt_only_when_launch_alive(project, fake, candidates, worker, monkeypatch, alive):
+    from kankan import stopall
+    turn_on(project)
+    fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+    occ_id = only(project).id
+    _stopped(project, occ_id)
+    monkeypatch.setattr(inspector_run, "launch_alive", lambda *args: alive)
+    assert stopall._inspector_runs(project) == ([occ_id] if alive else [])

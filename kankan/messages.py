@@ -1390,6 +1390,7 @@ RECONCILE_DONE_LABELS = "kankan's labels removed from a card in Done"
 RECONCILE_PREFIX_REMOVED = "instance prefix removed"
 RECONCILE_TEAMREVIEW = "leftover team review worktree removed"
 RECONCILE_INSPECTOR_ADOPTED = "Inspector fix card found by its marker and adopted"
+RECONCILE_INSPECTOR_COMPLETED = "Inspector fix card publication completed (no dispatcher was running)"
 RECONCILE_INSPECTOR_DETAIL = "{reason} (marker `{marker}`, list {list})"
 RECONCILE_REMEDY_INSPECTOR = ("an unresolved creation: keep one card carrying the marker in that list, then `kankan reconcile "
                               "--fix` adopts it; an incomplete card: the dispatcher finishes it")
