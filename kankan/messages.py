@@ -1019,8 +1019,9 @@ PARTNER_RULES = (
     "- When your brief asks only for a test run, change no tracked file and leave only files the repository "
     "ignores. Report the command, the tested state (`git rev-parse HEAD` and whether `git status --porcelain` showed "
     "uncommitted changes), the verdict the output supports, the counts when the test runner shows them, and each "
-    "failing test with its error and likely cause. Read the whole output. When a failing test may come from the "
-    "machine's load, run it once more on its own and report both results: the run's verdict stays the same.\n"
+    "failing test with its error and likely cause. Read the whole output; when the test runner shows nothing more, its "
+    "exit status with the verdict it supports is a usable report. When a failing test may come from the machine's "
+    "load, run it once more on its own and report both results: the run's verdict stays the same.\n"
     "- End with a short report as your final message: what you did, the files you changed, the tests you ran and "
     "their results, and anything left open or that you could not do.\n"
 )

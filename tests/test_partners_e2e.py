@@ -174,6 +174,7 @@ def test_integration_test_attempt_blocks_integrate_and_retests_after_sync(projec
     reviewer.ok("done")
     integrator = agents.activate(card, "integration")
     integrator.ok("sync")
+    integrator.ok("task")  # the policy read: a later refusal comes from the partner or the tip check
     old = gitutil.out(integrator.worktree, ["rev-parse", "HEAD"])
     attempt = integrator.ok("partner", "start", "--type", CODEX_PARTNER,
                             "--brief", brief(tmp_path, "sleep 3", "say tests passed"))
@@ -190,12 +191,15 @@ def test_integration_test_attempt_blocks_integrate_and_retests_after_sync(projec
     stale = integrator.run("integrate", "--tested", old)[1]
     assert stale["status"] in ("needs_action", "main_moved") and "partner stop" not in stale["message"]
     integrator.ok("sync")
+    integrator.ok("task")
     new = gitutil.out(integrator.worktree, ["rev-parse", "HEAD"])
     assert new != old
     retry = integrator.ok("partner", "start", "--type", CODEX_PARTNER,
                           "--brief", brief(tmp_path, "say tests passed", name="retry.md"))
     integrator.ok("partner", "wait", "--id", str(retry["id"]))
     assert wait_final(project, integrator, retry["id"])["status"] == "done"
+    integrator.ok("integrate", "--tested", new)
+    assert gitutil.out(repo, ["rev-parse", f"{branch}^2"]) == new
 
 
 def test_an_integrator_follows_a_policy_changed_after_a_reread(project, fake_trello, agents, tmp_path):
