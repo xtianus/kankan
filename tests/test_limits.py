@@ -808,3 +808,90 @@ def test_the_next_card_is_delivered_after_a_legacy_recovery(project, fake, launc
     run_steps(launcher, 8)
     assert launcher.tmux.pastes[0] == "/clear" and launcher.tmux.pastes[-1].startswith("Run the current kankan task")
     assert launcher.state == "working" and launcher.task["card"] == second["id"]
+
+
+@pytest.mark.parametrize("kind", ["done", "released"])
+def test_a_limit_read_before_the_completion_signal_is_consumed_never_stalls_the_instance(project, fake, launchers,
+                                                                                          kind):
+    """false-usage-limits T§2: the agent ran `kankan done` (or released the card) and its closing output reads as a
+    limit on the very poll that first sees the signal: the signal is consumed by the working path, so the instance
+    closes out to ``idle`` and is never ``limited`` on a card it already released."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    pastes = list(launcher.tmux.pastes)
+    launcher.tmux.show(LIMIT_AFTER_WORK)
+    finish(project, launcher, card)
+    if kind != "done":
+        instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], kind)
+    states = []
+    for _ in range(8):
+        run_steps(launcher, 1)
+        states.append(launcher.state)
+    assert "limited" not in states and states[-1] == "idle" and launcher.task is None
+    stored = instancestate.load_state(project.paths, launcher.instance)
+    assert stored.state == "idle" and stored.limit_episode is None
+    assert not [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")]
+    assert launcher.tmux.pastes == pastes and launcher.tmux.keys == [] and launcher.tmux.sent_keys() == []
+
+
+# ---------------------------------------------------------------------- the reported Devin screen (F§4.1, F§4.3)
+DEVIN = "devin-swe21-medium"
+DEVIN_PROSE = (Path(__file__).parent / "fixtures" / "screens" / "ready__devin_prose_mentions_limit.txt").read_text()
+
+
+def assign_next(project, fake, launcher, holder_type, mark):
+    """A new card assigned to the idle ``launcher``, as the dispatcher's hint leaves it (agents T§6.4)."""
+    card = fake.add_card(project.cfg.lists["impl"], "Next")
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", holder=launcher.instance,
+                    holder_type=holder_type, assignment=mark * 16, held="assigned")
+    project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
+    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(
+        state, "assignment_hint", {"card": card["id"], "record": "x", "assignment": mark * 16}))
+    return card
+
+
+@pytest.fixture
+def devin_launcher(project, launchers, agent_path):
+    from tests.helpers import enable_devin
+    enable_devin(agent_path)  # devin-harness T§3, T§5: the installed harness and its model catalog
+    project.cfg.agents = {"phases": {"impl": [{"type": DEVIN, "max": 1}]}}
+    save_config(project.paths, project.cfg)
+    return launchers("impl-devin-1", harness="devin", agent_type=DEVIN)
+
+
+def test_the_next_task_is_delivered_after_the_reported_devin_summary(project, fake, devin_launcher):
+    """false-usage-limits F§4.1, F§4.3: Devin finishes a card and its wrapped closing summary stays on screen above
+    the ready composer: the instance closes out to ``idle`` without ever stalling, then the next assignment opens a
+    new conversation and delivers the task prompt."""
+    launcher = devin_launcher
+    first = working(project, fake, launcher, holder_type=DEVIN)
+    finish(project, launcher, first)
+    launcher.tmux.show(DEVIN_PROSE)
+    states = []
+    for _ in range(8):
+        run_steps(launcher, 1)
+        states.append(launcher.state)
+    assert "limited" not in states and states[-1] == "idle" and launcher.task is None
+    assert instancestate.load_state(project.paths, launcher.instance).limit_episode is None
+    second = assign_next(project, fake, launcher, DEVIN, "d")
+    launcher.tmux.pastes.clear()
+    run_steps(launcher, 8)
+    assert launcher.tmux.pastes[0] == launcher.adapter.new_conversation and launcher.tmux.pastes[-1].startswith("Run the current kankan task")
+    assert "limited" not in states and launcher.state == "working" and launcher.task["card"] == second["id"]
+
+
+def test_a_genuine_limit_visible_at_the_next_assignment_stalls_the_held_card(project, fake, devin_launcher):
+    """false-usage-limits T§2: a screen that still reads as a limit after the assignment follows the held-card rules:
+    a new episode of the new card and its `Resume` label, and the task prompt is never pasted."""
+    launcher = devin_launcher
+    launcher.tmux.show("ready")
+    run_steps(launcher, 2)
+    assert launcher.state == "idle"
+    second = assign_next(project, fake, launcher, DEVIN, "e")
+    launcher.tmux.pastes.clear()
+    launcher.tmux.show("limit")
+    run_steps(launcher, 8)
+    assert launcher.state == "limited" and launcher.task["card"] == second["id"]
+    episode = limit_reassign.episode(launcher)
+    assert episode is not None and episode["card"] == second["id"] and "retire" not in episode
+    assert not [text for text in launcher.tmux.pastes if text.startswith("Run the current kankan task")]
