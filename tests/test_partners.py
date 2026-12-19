@@ -422,14 +422,21 @@ def test_start_is_refused_naming_the_phases_item_when_it_is_ticked(project, fake
     ("integration", ("tests-failed", "--file", "missing.md"))])
 def test_the_new_releasing_commands_refuse_while_a_partner_runs(project, fake_trello, agents, tmp_path, stage, argv):
     """partner-tests T§4: the commands that give the card on or change the tested tip refuse with an active attempt
-    and no longer for that reason once it ended."""
+    and no longer for that reason once it ended; changes and tests-failed then succeed."""
     _, lead = phase_lead(project, fake_trello, agents, stage)
+    if argv[0] in ("changes", "tests-failed"):
+        report = tmp_path / "report.md"
+        report.write_text("Fix the edge case.\n" if argv[0] == "changes" else "Tests failed.\n")
+        argv = (argv[0], "--file", str(report))
     lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "sleep 30"))
     code, envelope = lead.run(*argv)
     assert envelope["status"] == "needs_action" and "kankan partner stop --all" in envelope["message"], envelope
     assert lead.ok("partner", "stop", "--all")["attempts"][0]["status"] == "stopped"
     code, envelope = lead.run(*argv)
     assert "kankan partner stop" not in (envelope.get("message") or "")
+    if argv[0] in ("changes", "tests-failed"):
+        assert code == 0 and envelope["status"] == "success", envelope
+        assert envelope["data"]["stage"] == "impl"
 
 
 def test_sync_of_a_merge_request_in_implementation_refuses_while_a_partner_runs(project, fake_trello, agents, tmp_path):

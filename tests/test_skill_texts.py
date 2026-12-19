@@ -224,3 +224,5 @@ def test_partner_test_runs_and_outcome_order():
     assert "counts the runs of every path of the task together" in integration
     assert "Partner outcome (replaces the earlier note):" in integration
     assert "--untracked-files=all" in partners
+    assert "git rev-parse HEAD" in partners and "git diff --cached" in partners  # review 2: commit and index too
+    assert "the report's commit is the one recorded" in partners

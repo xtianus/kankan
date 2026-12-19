@@ -164,6 +164,25 @@ def test_edited_workflow_defaults_apply_only_to_newly_normalized_cards(project, 
     assert items(fake, first, checklists.WORKFLOW)["skip review phase"]
 
 
+def test_card_normalized_earlier_gets_the_new_partner_items_when_normalized_again(project, fake):
+    """partner-tests T§2: a card back in `Normalization` without `✅ ` and with a `Workflow` checklist of the earlier
+    version gets the two phase items with the workflow defaults; its own ticks stay and no item is added twice."""
+    write_settings(project.paths.repo, {"workflow.skip-partner-in-review": True})
+    raw = fake.add_card(project.cfg.lists["normalization"], "Task")
+    checklist = project.trello.create_checklist(raw["id"], checklists.WORKFLOW)
+    project.trello.create_check_item(checklist.id, "skip review phase", True, 1)
+    project.trello.create_check_item(checklist.id, "skip partner in implementation", False, 2)
+    run(project)
+    run(project)
+    workflow = items(fake, raw["id"], checklists.WORKFLOW)
+    assert workflow["skip partner in review"] and not workflow["skip partner in integration"]
+    assert workflow["skip review phase"] and not workflow["skip partner in implementation"]
+    assert set(checklists.WORKFLOW_ITEMS) <= set(workflow)
+    names = [item["name"] for c in fake.state["checklists"].values()
+             if c["idCard"] == raw["id"] and c["name"] == checklists.WORKFLOW for item in c["checkItems"]]
+    assert len(names) == len(set(names))
+
+
 def test_hold_removed_routes_without_requiring_items(project, fake):
     """A normalized card whose items were removed by hand still routes on the removal of HOLD: `Analysis` bottom,
     `skip analysis phase` to `Implementation` bottom (with `Question done` on a question card), a merge request to
