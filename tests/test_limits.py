@@ -919,6 +919,7 @@ def test_a_completion_signal_ends_a_limit_while_the_screen_is_blocked(project, f
     assert instancestate.load_state(project.paths, launcher.instance).screen_blocked is not None
     assert launcher.state == "limited"  # the precondition: the limit is still open
     pastes = list(launcher.tmux.pastes)
+    title = fake.state["cards"][card["id"]]["name"]
     finish(project, launcher, card)
     if kind != "done":
         instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], kind)
@@ -927,6 +928,7 @@ def test_a_completion_signal_ends_a_limit_while_the_screen_is_blocked(project, f
     assert launcher.state != "limited" and stored.launcher_state != "limited"
     assert stored.screen_blocked is not None  # the screen is still blocked
     assert not [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")]
+    assert fake.state["cards"][card["id"]]["name"] == title  # no working prefix on the released card
     assert launcher.tmux.pastes == pastes
     fake.add_card(project.cfg.lists["analysis"], "Queued")
     started = []

@@ -1639,8 +1639,8 @@ class Launcher:
     def refresh_prefix(self, card: Any = None) -> None:
         """The held card's prefix follows the derived state; it is written only when the wanted prefix differs from
         the one kankan last wrote, so a prefix the user removed is not put back until the state changes."""
-        if self.task is None:
-            return
+        if self.task is None or self.completion_pending():
+            return  # false-usage-limits T§2: the agent released the card, whose prefix end_task clears
         card_id = self.task["card"]
         derived = self.derived()
         warm = derived == "waitinguser" and promptcache.warm(self.project, self.instance, self.adapter)
