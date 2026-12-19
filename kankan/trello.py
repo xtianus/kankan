@@ -200,6 +200,15 @@ class Attachment:
     date: str = ""
 
 
+def upload_matches(item: Attachment, file_name: str, size: int, started: datetime, member_id: str) -> bool:
+    """Whether ``item`` is ``member_id``'s upload of ``file_name`` with ``size`` bytes, made at or after ``started`` (to
+    the millisecond): the provenance an upload of unknown outcome is recognized by (workflow technical §7.4)."""
+    date = _iso_date(item.date)
+    started = started.astimezone(timezone.utc).replace(microsecond=started.microsecond // 1000 * 1000)
+    return (date is not None and date >= started and item.is_upload and item.member_id == member_id
+            and item.file_name == file_name and item.bytes == size)
+
+
 ATTACHMENT_FIELDS = "id,name,fileName,url,bytes,mimeType,idMember,isUpload,pos,date"
 CARD_ATTACHMENT_FIELDS = ATTACHMENT_FIELDS  # with ``pos``: attachments come in the card's order
 COMMENT_MAX = 16384  # Trello's limit on a comment's text
@@ -762,6 +771,37 @@ class TrelloClient:
         member: Any = oldest.get("memberCreator") or {}
         return (oldest.get("idMemberCreator") or member.get("id"), member.get("username", ""))
 
+    CREATIONS_MAX_PAGES = 20  # pages of 1000 ``createCard`` actions read before the lookup gives up
+
+    def card_creations_since(self, board_id: str, since: str) -> List[Tuple[str, str, Optional[str]]]:
+        """(card ID, member ID, original list ID) of the board's ``createCard`` actions dated after ``since`` (an ISO
+        time), newest first, in pages of 1000 (Inspector T§3: the reconciliation of an uncertain fix card create reads
+        the creations of its time window, whatever the board's size; the 2026-12-19 probe showed the action of a card
+        archived since then, with its creator and ``data.list``). More than ``CREATIONS_MAX_PAGES`` pages is refused
+        with ``NEEDS_ACTION``."""
+        result: Dict[str, Tuple[str, str, Optional[str]]] = {}  # by card ID: a page boundary may repeat an action
+        before: Optional[str] = None
+        for _ in range(self.CREATIONS_MAX_PAGES):
+            params = {"filter": "createCard", "since": since, "limit": "1000", "fields": "type,idMemberCreator,data,date"}
+            if before is not None:
+                params["before"] = before
+            page = self._ok("GET", f"/1/boards/{board_id}/actions", params)
+            if not isinstance(page, list) or not all(isinstance(a, dict) and isinstance(a.get("id"), str) for a in page):
+                raise KankanError(Status.TRELLO_ERROR, "Trello card creations: a malformed answer")
+            for action in page:
+                data: Dict[str, Any] = action["data"] if isinstance(action.get("data"), dict) else {}
+                card: Dict[str, Any] = data["card"] if isinstance(data.get("card"), dict) else {}
+                listed: Dict[str, Any] = data["list"] if isinstance(data.get("list"), dict) else {}
+                card_id, member, list_id = card.get("id"), action.get("idMemberCreator"), listed.get("id")
+                if isinstance(card_id, str):
+                    result.setdefault(card_id, (card_id, member if isinstance(member, str) else "",
+                                                list_id if isinstance(list_id, str) else None))
+            if len(page) < 1000:
+                return list(result.values())
+            before = page[-1]["id"]  # the page is ordered by date, not by ID: its last action is the oldest
+        raise KankanError(Status.NEEDS_ACTION, f"more than {self.CREATIONS_MAX_PAGES * 1000} cards were created on the "
+                                               f"board since {since}: the creation lookup gives up")
+
     def board_members(self, board_id: str) -> List[Tuple[str, str, str]]:
         """(member id, username, member type) of the board's members (admin, normal, observer)."""
         memberships = self._ok("GET", f"/1/boards/{board_id}/memberships",
@@ -1248,6 +1288,27 @@ class TrelloClient:
         newest first by date, at most ``limit`` (at most 1000)."""
         return self._actions(card_id, "updateCard:idList", "updateCard", limit)
 
+    LIST_MOVE_PAGE = 1000  # Trello's largest page of actions
+
+    def list_move_history(self, card_id: str, page: int = LIST_MOVE_PAGE) -> List[Action]:
+        """M12 in full: every move of the card between lists (``updateCard:idList``), newest first by date, read in
+        pages of ``page`` actions with the last action ID of a page as the ``before`` cursor (Inspector T§3: the history
+        shows that a card left its list and came back between two polls). A malformed answer or a cursor that does not
+        advance is a ``TRELLO_ERROR``: the history is then unknown, never partial."""
+        params = {"filter": "updateCard:idList", "limit": str(page), "fields": "type,idMemberCreator,date,data"}
+        found: List[Action] = []
+        while True:
+            rows = self._ok("GET", f"/1/cards/{card_id}/actions", params)
+            if not isinstance(rows, list):
+                raise KankanError(Status.TRELLO_ERROR, "Trello card list moves: a malformed answer")
+            found.extend(action for action in (_action(row) for row in rows) if action.type == "updateCard")
+            if len(rows) < page:
+                return sorted(found, key=lambda action: (action.date, action.id), reverse=True)
+            cursor = rows[-1].get("id") if isinstance(rows[-1], dict) else None
+            if not isinstance(cursor, str) or not cursor or ("before" in params and cursor >= params["before"]):
+                raise KankanError(Status.TRELLO_ERROR, "Trello card list moves: invalid page cursor")
+            params["before"] = cursor
+
     @_reports("card", card="card_id")
     def remove_label(self, card_id: str, label_id: str) -> None:
         status, payload = self._request("DELETE", f"/1/cards/{card_id}/idLabels/{label_id}")
@@ -1376,8 +1437,7 @@ class TrelloClient:
             found: Optional[Tuple[datetime, Attachment]] = None
             for item in self.attachments(card_id):
                 date = _iso_date(item.date)
-                if date is None or date < started or not item.is_upload or item.member_id != member_id \
-                        or item.file_name != file_name or item.bytes != len(content):
+                if date is None or not upload_matches(item, file_name, len(content), started, member_id):
                     continue
                 if found is None or date >= found[0]:
                     found = (date, item)

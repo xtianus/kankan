@@ -1007,3 +1007,20 @@ def test_shipped_limit_prefix_stays_on_diagnostic_row(harness, previous):
                for pattern in adapters._anchored_limits(adapter)]
     assert any(match and match.start() == len(previous) + 1 for match in matches)
     assert all(not match or match.start() >= len(previous) + 1 for match in matches)
+
+
+def test_inspector_templates(tmp_path):
+    for value in (["claude", "{model}"], ["claude", "{model}", "{effort}", "{bad}"], "claude"):
+        with pytest.raises(Exception):
+            load_adapter(project(tmp_path, {"claude": {"inspector": value}}), "claude")
+    adapter = load_adapter(project(tmp_path, {"claude": {"inspector": []}}), "claude")
+    assert adapter.inspector == []
+
+
+def test_inspector_home_is_validated_like_the_model_check_home(tmp_path):
+    claude = load_adapter(project(tmp_path, {}), "claude")
+    assert claude.inspector_home == {"env": "HOME", "files": [".claude/.credentials.json"], "from": "~"}
+    for value in ({"env": "1bad"}, {"env": "HOME", "files": ["../x"]}, {"env": "HOME", "files": ["/etc/x"]},
+                  {"env": "HOME", "from": 3}):
+        with pytest.raises(Exception):
+            load_adapter(project(tmp_path, {"claude": {"inspector_home": value}}), "claude")

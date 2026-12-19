@@ -155,6 +155,7 @@ class Launcher:
         self.login_check: Optional[login.Check] = None
         self.login_in_until = 0.0
         self.last_screen = ""
+        self.last_screen_task: Optional[str] = None  # the task held when ``last_screen`` was read (inspector T§1)
         self.last_write_at: Optional[float] = None  # wall time of kankan's last write (agents T§5.9)
         self.last_write_mono: Optional[float] = None
         self.unknown_since: Optional[float] = None  # monotonic start of the current unrecognized screen
@@ -211,6 +212,17 @@ class Launcher:
     def setting(self, key: str) -> Any:
         return self.project.settings.get(key)
 
+    def attribution(self, detail: str, task: Optional[Dict[str, Any]] = None) -> Any:
+        """The Inspector's failure-time attribution of an ``Error`` this launcher reports (inspector T§1): the failing
+        task's type, the screen last read while that very task was held (a screen read under another assignment is
+        never passed: ``cards.error_attribution`` then reads the pane under its ownership check) and the HEAD of the
+        task's own checkout."""
+        task = task if task is not None else self.task
+        mine = task is not None and self.last_screen_task is not None and self.last_screen_task == task.get("id")
+        return cards.error_attribution(
+            self.project, detail, instance=self.instance, task=task,
+            screen=(self.last_screen or None) if mine else None, worktree=(task or {}).get("worktree"))
+
     def log(self, event: str, /, **fields: Any) -> None:
         self.project.log(event, instance=self.instance, **fields)
 
@@ -252,6 +264,7 @@ class Launcher:
     def screen(self) -> Classification:
         text = self.tmux.capture(self.pane) if self.pane is not None else ""
         self.last_screen = text or ""
+        self.last_screen_task = self.task.get("id") if self.task else None
         return classify(self.adapter, self.last_screen, self.setting("tail_lines"), clock.now())
 
     def quiet(self) -> bool:
@@ -463,7 +476,8 @@ class Launcher:
         if self.task is not None:
             try:
                 labels.set_label(self.project, self.task["card"], self.project.cfg.labels["error"], "startup",
-                                 self.store, comment=text, op_id=f"startup-{self.task['id']}")
+                                 self.store, comment=text, op_id=f"startup-{self.task['id']}",
+                                 attribution=self.attribution(text))
             except KankanError as err:
                 self.log("label_failed", error=err.message)
         raise AgentStartError(Status.NEEDS_ACTION, text)
@@ -680,7 +694,8 @@ class Launcher:
             # the `Error` was removed that fails again comments anew
             labels.set_label(self.project, task["card"], self.project.cfg.labels["error"], failure.cause, self.store,
                              comment=failure.comment,
-                             op_id=f"resume-{failure.cause}-{task['assignment']}-{self.reconcile_attempt}")
+                             op_id=f"resume-{failure.cause}-{task['assignment']}-{self.reconcile_attempt}",
+                             attribution=self.attribution(failure.comment, task))
         except KankanError as err:
             self.log("label_failed", error=err.message)
 
@@ -1341,7 +1356,8 @@ class Launcher:
                                                session=self.session, prompt=activation.task_prompt(task["phase"]))
         try:
             labels.set_label(self.project, task["card"], self.project.cfg.labels["error"], "delivery", self.store,
-                             comment=text, op_id=f"delivery-{task['id']}-{self.delivery_failures}")
+                             comment=text, op_id=f"delivery-{task['id']}-{self.delivery_failures}",
+                             attribution=self.attribution(text, task))
             failed["label_set"] = True
         except KankanError as err:
             self.log("label_failed", error=err.message)
@@ -1770,7 +1786,8 @@ class Launcher:
                 if cls.background else messages.NO_SIGNAL
             try:
                 labels.set_label(self.project, self.task["card"], self.project.cfg.labels["error"], "inactivity",
-                                 self.store, comment=comment, op_id=f"inactive-{self.task['id']}")
+                                 self.store, comment=comment, op_id=f"inactive-{self.task['id']}",
+                                 attribution=self.attribution(comment))
             except KankanError as err:
                 self.log("label_failed", error=err.message)
 
