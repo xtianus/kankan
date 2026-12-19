@@ -1,14 +1,15 @@
 # Devin teammates that answer — technical specification (not implemented)
 
-Implements [devin-teamreview F§1–§4](devin-teamreview_spec_functional.md). It changes [skills T§9.1](workflowskills_spec_technical.md#91-kankan-teamreview) (the prompt given to the teammates, the shipped Devin template, the "read-only" wording of the shipped templates) and [devin-harness T§1](devin-harness_spec_technical.md#1-evidence) and [T§2](devin-harness_spec_technical.md#2-the-adapter) (the `teamreview` row).
+Implements [devin-teamreview F§1–§4](devin-teamreview_spec_functional.md). It changes [skills T§9.1](workflowskills_spec_technical.md#91-kankan-teamreview) (the prompt given to the teammates, the skip without `--file`, the shipped Devin template, the "read-only" wording of the shipped templates) and [devin-harness T§1](devin-harness_spec_technical.md#1-evidence) and [T§2](devin-harness_spec_technical.md#2-the-adapter) (the `teamreview` row). Those sections are not edited in place. This pair supersedes them on these points until the user asks for consolidation.
 
 ## 1. Evidence
 
 Observed on Devin CLI 3000.17.20 with `swe-2-1-xhigh` on 2026-12-19, in print mode (`-p`, prompt on standard input):
 
-- `--permission-mode normal` auto-approves Devin's built-in read and search tools and read-only Git. It rejects every other `exec` (`rg`, `sed -n`, pipes) and `webfetch` call with `warning: rejected a tool call that requires confirmation`. After the first rejection the front end prints nothing more, and the run reaches the teammate timeout with only its preamble. This was reproduced and matches four earlier team-review logs. With Devin's default model a rejection does not stop the output, so the behaviour depends on the model.
-- The same review prompt with `--permission-mode dangerous` printed numbered findings and exited 0 after 437 s.
-- Without a budget in the prompt, `swe-2-1-xhigh` in `smart` mode made 67 tool calls and had not answered after 600 s.
+- `--permission-mode normal` auto-approves Devin's built-in read and search tools and read-only Git. It rejects every other `exec` (`rg`, `sed -n`, pipes) and `webfetch` call with `warning: rejected a tool call that requires confirmation`. Devin's log then shows `Print mode: rejecting tool call … that requires confirmation`. After that, the front end printed nothing more, while its agent process kept working until the run ended without an answer. This was reproduced twice: once with a 600 s limit and once with the same budgeted prompt as the `dangerous` run below. It matches four earlier team-review logs and this card's own team review, run with the unfixed template.
+- The same budgeted review prompt with `--permission-mode dangerous` printed numbered findings and exited 0 after 437 s.
+- With Devin's default model, a rejected `exec` did not stop the output. The stall therefore depends on the model, but a rejection can lose the answer.
+- An unbudgeted prompt in `smart` mode had not answered after 600 s (67 tool calls). This shows that a review can run long. It does not measure the budget's effect.
 - `--permission-mode smart` approved `rm -f` and `git push --force`, so it is no safer than `dangerous`. `--permission-mode autonomous --sandbox` fails at every `exec` on this host with `bwrap: Can't mount proc on /newroot/proc: Operation not permitted`.
 
 ## 2. The shipped Devin template
@@ -17,21 +18,27 @@ In `kankan/adapters_default.json`, the `devin.teamreview` template becomes:
 
     devin --process-model in-process --respect-workspace-trust false --permission-mode dangerous --model {model} -p
 
-Only `normal` changes to `dangerous`. The adapter validation in `adapters.load_adapter` stays as it is: `teamreview` is not required to contain or to exclude `full_access`. Adapter layers keep their precedence, so a user layer that sets `devin.teamreview` keeps its own value. In [skills T§9.1](workflowskills_spec_technical.md#91-kankan-teamreview), "Shipped templates (read-only, …)" becomes "read-only by harness enforcement for Claude Code and Codex, by the round's instruction (§3) for Devin". The Devin template joins that list.
+Only `normal` changes to `dangerous`. The adapter validation in `adapters.load_adapter` stays as it is. Adapter layers keep their precedence, so a user layer that sets `devin.teamreview` keeps its own value. In [skills T§9.1](workflowskills_spec_technical.md#91-kankan-teamreview), "Shipped templates (read-only, …)" is superseded by: read-only through each harness's permission controls for the shipped Claude Code (plan mode, edit tools disallowed) and Codex (read-only sandbox) templates, and through the round's instruction (§3) for Devin. The Devin template joins that list.
 
 ## 3. The round's instruction
 
-- **Text.** `messages.TEAMREVIEW_PREAMBLE`, with `{budget}` and `{minutes}`, states the rules of [F§2.2](devin-teamreview_spec_functional.md#2-behaviour) in a few sentences, followed by a blank line. `minutes` is `teamreview_timeout_minutes`. `budget` is `max(1, minutes * 2 // 3)`: 10 for 15 and 20 for 30.
-- **Combined prompt.** When `--file` is given, `teamreview.prepare` reads the caller's prompt file as bytes before it creates the snapshot. Once the snapshot exists, it writes the encoded preamble followed by those bytes to `kankan-teamreview-prompt.md` in the snapshot's Git administrative directory (the directory `_registration` returns, beside the `MARKER` file). The file is opened with `O_CREAT | O_EXCL | O_NOFOLLOW` and mode `0600`.
-- **Where it points.** `teammates()` receives the combined file's path in place of the caller's, so `argv` keeps its shape: `["bash", WRAPPER, "<combined prompt>", "--", …]`. `teamreview-run.sh` is unchanged. `teammates()` keeps no side effects, and a call without `prompt_file` is unchanged.
-- **Lifetime.** The file lives and dies with the snapshot. It sits outside the reviewed tree and outside `git status`. `git worktree remove --force`, used by `_remove_snapshot` at task end, at instance removal, by `reconcile --fix` and by `destroy`, deletes the administrative directory and the file with it. A new round replaces the snapshot, and with it the file.
-- **Errors.** A prompt file that cannot be read (missing, a directory, unreadable) fails `kankan teamreview` with `needs_action` and `messages.TEAMREVIEW_PROMPT_UNREADABLE`, naming the path and the OS error. Before this change the error came only when the wrapper ran. A write failure follows the snapshot's existing `OSError` path: the snapshot is removed and `TEAMREVIEW_COPY_FAILED` is reported.
-- **Skipped rounds.** When the round is skipped (`skipped` set), the combined file is still written but no `argv` points to it. It goes with the snapshot.
+- **Text.** `messages.TEAMREVIEW_PREAMBLE`, with `{budget}` and `{minutes}`, states the rules of [F§2.2](devin-teamreview_spec_functional.md#2-behaviour) in a few sentences, followed by a blank line. It asks for the findings by the budget. `minutes` is `teamreview_timeout_minutes`. `budget` is `teamreview.budget_minutes(minutes) = max(1, minutes * 2 // 3)`: 10 for 15, 20 for 30 and 1 for 1.
+- **Order in `prepare`.** Everything happens under the instance's snapshot lock:
+  1. `_bound_card` checks the lease and the live card, as today.
+  2. When `--file` is given, read the prompt. `os.stat` must report a regular file (`S_ISREG`). Otherwise, or on any `OSError` from resolving, stating or reading, raise `KankanError(Status.NEEDS_ACTION, messages.TEAMREVIEW_PROMPT_UNREADABLE)`, naming the path and the reason. Nothing is created and the previous snapshot of the instance stays as it was.
+  3. `_snapshot` replaces the snapshot, as today.
+  4. Write the combined prompt (below).
+  5. `_bound_card` checks again, then `teammates()` builds the commands, as today. A `KankanError` or `OSError` in steps 4–5 removes the new snapshot. An `OSError` is reported as `TEAMREVIEW_COPY_FAILED`.
+- **Combined prompt.** The file is `kankan-teamreview-prompt.md` in the snapshot's Git administrative directory, beside the `MARKER` file. That directory is found with `_registration(project, path)`, and a `None` result raises the existing `TEAMREVIEW_REGISTRATION` error. The file holds the encoded preamble followed by the caller's prompt bytes, unchanged. It is opened with `os.open(..., O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)` and written through `os.fdopen(fd, "wb")` in a `with` block, which writes everything and closes the descriptor. It is written even when the round is skipped: it costs one small file and goes with the snapshot.
+- **Where it points.** `teammates()` receives the combined file's path in place of the caller's, so `argv` keeps its shape: `["bash", WRAPPER, "<combined prompt>", "--", …]`, the same path for every teammate of the round. `teamreview-run.sh` is unchanged.
+- **Without `--file`.** `prepare` passes `prompt_file=None`, and `teammates()` builds bare template commands, as today. A teammate whose template holds its adapter's `full_access` arguments as a contiguous sequence (the shipped Devin template does; the Claude Code and Codex templates do not) is then skipped. Its note is `messages.TEAMREVIEW_NEEDS_PROMPT`, naming the type. Put the contiguous-sequence test in a helper in `adapters.py` shared with `_check_partner`. `teammates()` stays free of side effects.
+- **Lifetime.** The file sits outside the reviewed tree and outside `git status`. It lives and dies with the snapshot's registration. `git worktree remove --force` deletes the administrative directory with it, and `_remove_snapshot` (task end, instance removal, `reconcile --fix`) and the `destroy` worktree sweep both use it. When a removal is refused (an unrecognized registration), the file stays like the snapshot itself, and kankan never deletes an unrecognized registration.
 
 ## 4. Documentation
 
 - `docs/adapter-notes.md` (Devin print and permissions): add the evidence of §1 and the reason the team review template uses `dangerous`.
-- `docs/user-manual.md` §4.2 (team review): add that kankan gives every teammate the rules of the round and its time budget, and that for Devin, read-only is an instruction.
+- `docs/user-manual.md` §4.2 (team review): add that kankan gives every teammate the rules of the round and its time budget. Add that for Devin, read-only is an instruction: Devin keeps access to the user's branches, settings and remotes, and users who do not accept that untick Devin on `Team Review Agents`.
+- `docs/developer-manual.md` §3.5 (live run): when the live run includes Devin, check that a Devin teammate's team review line has counts, that its output shows a shell command such as `rg` or `git show` ran with no refusal warning, and that it ended within the limit.
 - `aispecs/kanban_requirements.md` is unchanged: no board call or behaviour changes.
 - `kankan/VERSION` is incremented.
 
@@ -40,10 +47,12 @@ Only `normal` changes to `dangerous`. The adapter validation in `adapters.load_a
 Local tests, with no live harness:
 
 - `tests/test_teamreview.py`:
-  - **Wrapper test:** the existing test is updated. `argv[2]` is the combined file inside the snapshot's administrative directory. Running `argv` prints the snapshot `cwd` followed by the preamble (budget 10, limit 15) and the caller's prompt, unchanged byte for byte, including quotes and non-ASCII text.
-  - **Budget:** with `teamreview_timeout_minutes` 30 the preamble shows 20 and 30, and with 1 it shows 1 and 1.
-  - **Unreadable prompt:** a missing prompt path and a directory both give `needs_action` with the message and leave no snapshot.
-  - **Cleanup:** after `remove_snapshot` the combined file is gone. The card worktree's `git status` is clean, and the file is not in the snapshot tree.
-  - **No `--file`:** `teammates()` without `prompt_file` produces the bare template `argv` as before.
-- `tests/test_adapters_v2.py`: the default `devin.teamreview` contains `--permission-mode dangerous` and not `normal`, and a user layer that overrides `devin.teamreview` keeps its value.
-- Live: [developer manual §3.5](../docs/developer-manual.md#35-live-run-with-real-agents) covers a Devin teammate answering ([F§3](devin-teamreview_spec_functional.md#3-acceptance-tests) tests 1–2) when the live run includes Devin. Nothing is added to the automated live suite.
+  - **Wrapper test:** the existing test is updated. `argv[2]` is the combined file, found through `teamreview._registration` because Git may suffix the administrative directory's name. Every teammate's `argv` uses that same path. Running `argv` with binary capture prints the snapshot `cwd`, then the preamble (budget 10, limit 15), then the caller's prompt byte for byte. The test prompt has non-ASCII text, CRLF line ends and no final newline. The exit-code and `display` quoting assertions stay.
+  - **Budget:** `budget_minutes` gives 10, 20 and 1 for 15, 30 and 1. With `teamreview_timeout_minutes` 30 the preamble shows 20 and 30.
+  - **Unreadable prompt:** a missing path, a directory and a FIFO each give `needs_action` with the message. A previous snapshot of the instance is left untouched, and no snapshot is created when there was none.
+  - **Lease or `HOLD` change:** the existing recheck test (`test_prepare_rechecks_after_copy_without_holding_project_lock`) also passes `--file`, and the snapshot and the combined file are gone after the refusal.
+  - **Write failure:** an `OSError` injected into the combined file's write removes the snapshot and reports `TEAMREVIEW_COPY_FAILED`.
+  - **Cleanup:** after `remove_snapshot` the combined file is gone. During the round it is absent from the snapshot tree, and the card worktree's `git status` is clean. A second round replaces the file with the new prompt.
+  - **Without `--file`:** with Devin enabled (`tests.helpers.enable_devin`), `kankan teamreview --json` lists the Codex teammate with its bare template and gives the Devin teammate's `TEAMREVIEW_NEEDS_PROMPT` note. With `--file`, the Devin teammate is listed.
+- `tests/test_adapters_v2.py`: the default `devin.teamreview` contains `--permission-mode dangerous` and not `normal`, and a user layer that overrides `devin.teamreview` keeps its value. The shared full-access helper is tested for a contiguous match, a split sequence and an empty `full_access`.
+- Live: the [developer manual §3.5](../docs/developer-manual.md#35-live-run-with-real-agents) check of §4 covers [F§3](devin-teamreview_spec_functional.md#3-acceptance-tests) test 1. Nothing is added to the automated live suite.
