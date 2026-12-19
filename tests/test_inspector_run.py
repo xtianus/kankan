@@ -222,3 +222,23 @@ def test_available_needs_a_template_and_its_program():
     assert not inspector_run.available(dataclasses.replace(base, inspector=[]))
     assert inspector_run.available(dataclasses.replace(base, inspector=[sys.executable, "-"]))
     assert not inspector_run.available(dataclasses.replace(base, inspector=["no-such-program-xyz"]))
+
+
+def test_a_dead_workers_harness_is_ended_before_the_retry(project):
+    occ_id, attempt = occurrence(project)
+    folder = inspector_run.attempt_dir(project.paths, occ_id, attempt.id)
+    folder.mkdir(parents=True, exist_ok=True)
+    child_file = folder / "child.pid"
+    spawn = ("import subprocess, sys; child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+             " cwd=sys.argv[1]); open(sys.argv[2], 'w').write(str(child.pid))")
+    worker = subprocess.Popen([sys.executable, "-c", spawn, str(folder), str(child_file)], start_new_session=True)
+    worker.wait()  # the worker is gone, its harness (the child) is not
+    child = int(child_file.read_text())
+    assert procutil.alive(child, None)
+
+    def register(journal):
+        attempt = journal.occurrences[occ_id].attempt
+        attempt.status, attempt.pid, attempt.boot_id = "running", worker.pid, procutil.boot_id()
+    inspectorstate.update(project.paths, register)
+    assert inspector_run.poll(project, occ_id) == "exited"
+    assert not procutil.alive(child, None) or procutil.is_zombie(child)

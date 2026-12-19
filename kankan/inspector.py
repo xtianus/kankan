@@ -86,6 +86,21 @@ def known_secrets(project: Optional[Project] = None) -> list[str]:
               if value and len(value) >= 6 and any(word in key.upper() for word in _SECRET_WORDS)]
     if project is not None:
         values.extend(getattr(project.trello, "_secrets", ()) or ())
+        values.extend(_login_values(project))
+    return values
+
+
+def _login_values(project: Project) -> list[str]:
+    """The values of the harnesses' credential files, so that a bare token in a screen is redacted at capture and in
+    the brief, before any worker reads it. Unreadable adapters add nothing: redaction never blocks an `Error` write."""
+    from kankan import boardsettings, modelcheck
+    try:
+        adapters = boardsettings.adapters_for(project)
+    except (KankanError, OSError, ValueError):
+        return []
+    values: list[str] = []
+    for adapter in adapters.values():
+        values.extend(value for value in modelcheck.credential_values(adapter.model_check_home) if len(value) >= 6)
     return values
 
 

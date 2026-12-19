@@ -310,3 +310,66 @@ def test_a_fix_needing_an_external_action_names_who_can_act(project, fake):
     result = dict(RESULT, responsible="the Trello workspace administrator")
     _, desc = inspector_publish.render(project, occ_of(project, occ_id), result, project.board.card(src, LIVE))
     assert "Who can act: the Trello workspace administrator" in desc
+
+
+def test_a_retry_after_a_refusal_goes_to_the_current_destination(git_repo, fake_trello, monkeypatch):
+    project, fake = _project(git_repo, fake_trello, monkeypatch, True), fake_trello
+    occ_id, _ = ready(project, fake)
+    fake.inject("POST", r"^/1/cards$", "400")
+    assert "refused" in advance(project, occ_id)
+    assert occ_of(project, occ_id).publication.list_key == "normalization"
+    monkeypatch.setattr(project.cfg, "normalization", False)  # normalization turned off before the retry
+    inspector_publish._RETRY_AT.clear()
+    assert advance(project, occ_id) == inspectorstate.PUBLISHED
+    [card] = fix_cards(project, fake)
+    pub = occ_of(project, occ_id).publication
+    assert card["idList"] == project.cfg.lists["analysis"] == pub.list_id and pub.list_key == "analysis"
+    assert items_of(project, card["id"])["skip analysis phase"] is False
+
+
+def test_an_occurrence_ended_before_the_create_sends_nothing(project, fake, monkeypatch):
+    occ_id, _ = ready(project, fake)
+    real = project.board.snapshot
+
+    def recovered_meanwhile(fresh):  # the source's `Error` is removed by kankan while the board is read
+        inspectorstate.update(project.paths, lambda j: j.end(j.occurrences[occ_id], "label_removed"))
+        return real(fresh)
+    monkeypatch.setattr(project.board, "snapshot", recovered_meanwhile)
+    advance(project, occ_id)
+    assert fix_cards(project, fake) == []
+    assert occ_of(project, occ_id).publication is None
+
+
+def test_a_source_put_on_hold_before_the_create_waits(project, fake):
+    occ_id, src = ready(project, fake)
+    fake.state["cards"][src]["idLabels"].append(project.cfg.labels["hold"])
+    assert "HOLD" in advance(project, occ_id)
+    assert fix_cards(project, fake) == []
+
+
+def test_a_replayed_upload_adopts_the_attachment_it_made(project, fake, monkeypatch):
+    occ_id, _ = ready(project, fake)
+    real = project.trello.upload_attachment
+
+    def crash_after_upload(*args, **kwargs):
+        real(*args, **kwargs)
+        raise RuntimeError("crash before the attachment ID is journaled")
+    monkeypatch.setattr(project.trello, "upload_attachment", crash_after_upload)
+    with pytest.raises(RuntimeError):
+        advance(project, occ_id)
+    monkeypatch.setattr(project.trello, "upload_attachment", real)
+    assert advance(project, occ_id) == inspectorstate.PUBLISHED
+    [card] = fix_cards(project, fake)
+    assert len(card["attachments"]) == 1
+
+
+def test_archiving_an_unfinished_fix_card_retires_its_gate(project, fake):
+    occ_id, _ = ready(project, fake)
+    fake.inject("POST", r"/attachments$", "400")
+    advance(project, occ_id)
+    [card] = fix_cards(project, fake)
+    card["closed"] = True
+    inspector_publish._RETRY_AT.clear()
+    assert advance(project, occ_id) == "the fix card was archived"
+    card["closed"] = False  # restored by someone: kankan no longer holds it back
+    assert not inspector_publish.gated(project, project.board.card(card["id"], LIVE))

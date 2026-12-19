@@ -335,3 +335,79 @@ def test_a_created_fix_card_survives_the_recovery_of_its_source(project, fake, c
     fixes = [c for c in fake.state["cards"].values() if inspector.MARKER_PREFIX in (c.get("desc") or "")]
     assert len(fixes) == 1 and not fixes[0]["closed"]
     assert len(comments_on(fake, source, "prepared a fix card")) == 1
+
+
+def test_a_harness_blocked_during_the_run_lets_another_one_inspect(project, fake, candidates, worker):
+    turn_on(project)
+    fail_card(project, fake, agent=None)  # no failed harness: claude comes first by name
+    worker.outcomes += [("blocked", None), ("running", None)]
+    step(project)
+    step(project)  # claude met a usage limit: codex starts at once, the retry unspent
+    occ = only(project)
+    assert occ.attempt.harness == "codex" and not occ.retried and len(worker.launched) == 2
+
+
+def _stopped(project, occ_id, **fields):
+    """What `kankan stop` leaves: the attempt reserved again, without its launch record."""
+    def apply(journal):
+        attempt = journal.occurrences[occ_id].attempt
+        attempt.status = "reserved"
+        for name, value in fields.items():
+            setattr(attempt, name, value)
+        folder = inspector_run.attempt_dir(project.paths, occ_id, attempt.id)
+        (folder / "launch.json").unlink(missing_ok=True)
+    inspectorstate.update(project.paths, apply)
+
+
+def test_a_run_stopped_past_its_deadline_starts_again_with_a_fresh_one(project, fake, candidates, worker):
+    turn_on(project)
+    fail_card(project, fake)
+    worker.outcomes += [("running", None), ("running", None)]
+    step(project)
+    occ = only(project)
+    _stopped(project, occ.id, deadline=0)  # the project stayed stopped longer than the run's time
+    step(project)
+    occ = only(project)
+    assert len(worker.launched) == 2 and occ.state == inspectorstate.RUNNING
+    assert occ.attempt.deadline > 0 and not occ.retried
+
+
+def test_a_stopped_run_whose_source_went_on_hold_waits_in_the_queue(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+    _stopped(project, only(project).id)
+    fake.state["cards"][source]["idLabels"].append(project.cfg.labels["hold"])
+    step(project)
+    occ = only(project)
+    assert occ.state == inspectorstate.QUEUED and occ.wait == inspector_dispatch.WAIT_HOLD
+    assert len(worker.launched) == 1
+
+
+def test_turned_off_posts_no_outcome_until_turned_on(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+
+    def failed(journal):
+        occ = next(iter(journal.occurrences.values()))
+        occ.state, occ.outcome_reason = inspectorstate.FAILED, "the Inspector did not finish in time"
+    inspectorstate.update(project.paths, failed)
+    write_settings(project.main_checkout, {"inspector_enabled": False})
+    step(project)
+    assert comments_on(fake, source, "kankan: inspection failed") == []
+    turn_on(project)
+    step(project)
+    assert len(comments_on(fake, source, "kankan: inspection failed")) == 1
+
+
+def test_credential_file_values_are_redacted_from_captures(project, tmp_path, monkeypatch):
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    (home / "auth.json").write_text(json.dumps({"tokens": {"access_token": "plantedAccess0123"}}))
+
+    class Adapter:
+        model_check_home = {"env": "CODEX_HOME", "from": str(home), "files": ["auth.json"]}
+    monkeypatch.setattr(boardsettings, "adapters_for", lambda project: {"codex": Adapter()})
+    text = inspector.redact("bare plantedAccess0123 on screen", inspector.known_secrets(project))
+    assert "plantedAccess0123" not in text

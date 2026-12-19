@@ -445,6 +445,7 @@ def poll(project: Project, occ_id: str) -> str:
         _finish_attempt(paths, occ_id, attempt.id, "timeout")
         return _status(paths, occ_id)
     if attempt.status == "running" and not _identity_alive(attempt):
+        _end_leftovers(attempt, folder)
         _finish_attempt(paths, occ_id, attempt.id, "exited")
         return _status(paths, occ_id)
     if attempt.status == "reserved":
@@ -453,6 +454,17 @@ def poll(project: Project, occ_id: str) -> str:
             _finish_attempt(paths, occ_id, attempt.id, "exited")
             return _status(paths, occ_id)
     return attempt.status
+
+
+def _end_leftovers(attempt: Attempt, folder: Path) -> None:
+    """End the processes a dead worker left behind: its harness keeps the worker's session ID and runs in the attempt
+    folder; requiring both never targets an unrelated session that reused the ID."""
+    if attempt.pid is None or attempt.boot_id != procutil.boot_id():
+        return
+    inside = set(procutil.pids_with_cwd_under(str(folder)))
+    left = [pid for pid in procutil.pids_in_session(attempt.pid) if pid in inside]
+    if left:
+        procutil.terminate_pids([(pid, procutil.start_time(pid)) for pid in left], grace=KILL_GRACE)
 
 
 def _status(paths: Paths, occ_id: str) -> str:

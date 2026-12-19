@@ -410,6 +410,15 @@ def _create(project: Project, occ: Occurrence, source: Optional[Card]) -> str:
     key, list_id = where
     marker = inspector.marker(occ.id)
     with project_lock(paths):
+        # inspector T§3: rechecked live under the project lock, which kankan's own `Error` removals also take
+        current = inspectorstate.load(paths).occurrences.get(occ.id)
+        if current is None or current.ended is not None or current.terminal():
+            return current.state if current is not None else "unknown occurrence"
+        live = snapshot.cards.get(occ.card_id)
+        if live is None or live.closed or inspector.eligible_list(project, live) is None:
+            return _wait(project, occ.id, "the source card left the eligible lists")
+        if project.cfg.labels["hold"] in live.label_ids:
+            return _wait(project, occ.id, "the source card is on HOLD")
         count = count_open(project, snapshot)
         if count is None:
             return _wait(project, occ.id, "waiting: the open fix cards cannot be counted")
@@ -419,6 +428,8 @@ def _create(project: Project, occ: Occurrence, source: Optional[Card]) -> str:
         def intent(o: Occurrence) -> None:
             if o.publication is None:
                 o.publication = Publication(marker=marker, list_id=list_id, list_key=key)
+            # no card exists yet: the list of the next POST is the one recorded (normalization may have changed)
+            o.publication.list_id, o.publication.list_key = list_id, key
             o.publication.create = CREATE_PREPARED
             o.state = PUBLISHING
             o.wait = None
@@ -528,6 +539,8 @@ def _finish(project: Project, occ_id: str) -> str:
         why = "deleted" if card is None else "archived"
 
         def gone(o: Occurrence) -> None:
+            if o.publication is not None:
+                o.publication.released = True  # the gate retires: a card restored later is the user's to handle
             o.state = inspectorstate.CLOSED
             o.ended = o.ended or f"the fix card was {why}"
             o.wait = None
@@ -561,6 +574,19 @@ def _attach(project: Project, occ: Occurrence, pub: Publication, card: Card) -> 
     if shown is None:
         return "the screen evidence is no longer available"
     started = pub.attachment_started
+    if started is not None and not again:
+        # a replay: an upload that succeeded before its ID was journaled is adopted by its deterministic name
+        name = attachment_name(occ.id)
+        made = [item for item in card.attachment_items if item.is_upload and item.name == name]
+        if made:
+            adopted = made[0].id
+
+            def adopt(o: Occurrence) -> None:
+                assert o.publication is not None
+                o.publication.attachment_id = adopted
+                o.publication.attachment_refused = None
+            _change(project.paths, occ.id, adopt)
+            return None
     if started is None or again:
         started = _now_text()  # journaled before the upload: it bounds the search for an upload that got lost
 

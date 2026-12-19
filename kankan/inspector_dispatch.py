@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Callable, Iterable, Mapping, Optional
+from typing import TYPE_CHECKING, Callable, Collection, Iterable, Mapping, Optional
 
 from kankan import boardsettings, clock, inspector, inspectorstate, login
 from kankan.errors import KankanError
-from kankan.inspectorstate import (CREATE_CREATED, CREATE_NONE, CREATE_SENDING, CREATE_UNCERTAIN,
-                                   FAILED, INCONCLUSIVE, QUEUED, READY, RUNNING, UNATTRIBUTED, Attempt,
+from kankan.inspectorstate import (CREATE_CREATED, CREATE_NONE, CREATE_PREPARED, CREATE_SENDING, CREATE_UNCERTAIN,
+                                   FAILED, PUBLISHING, INCONCLUSIVE, QUEUED, READY, RUNNING, UNATTRIBUTED, Attempt,
                                    Journal, Occurrence)
 from kankan.model_catalog import AgentType
 from kankan.trello import Card, Snapshot
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 RUN_MINUTES = 30  # the bound of one Inspector run
 BLOCKED_BACKOFF_SECONDS = 15 * 60  # after a run met a logout or a usage limit
+STEP_SECONDS = 60.0  # the board requests of one step stop here (network_error); the next cycle goes on
 BRIEF_MAX_BYTES = 96 * 1024
 
 # wait reasons (status)
@@ -62,11 +63,12 @@ def tiers(project: Project) -> list[list[tuple[AgentType, str]]]:
 
 
 def choose(project: Project, ctx: Context, exclude_harness: Optional[str],
-           available: Callable[[AgentType], bool]) -> tuple[Optional[Candidate], str]:
+           available: Callable[[AgentType], bool], blocked: Collection[str] = ()) -> tuple[Optional[Candidate], str]:
     """The Inspector's type: in the first tier with an eligible candidate, the first by type name; else the reason it
     waits. Eligible: a verified Inspector profile (``available``), another harness than the failed attempt's, logged
     in, no model-check usage limit, model check ``ok``, not refused for its cost, no instance of the harness stalled
-    by a usage limit (``dispatcher._limited``)."""
+    by a usage limit (``dispatcher._limited``), not ``blocked`` (a harness whose Inspector run just met a logout or a
+    usage limit)."""
     from kankan.dispatcher import _limited
     reason = WAIT_NO_CANDIDATE.format(harness=exclude_harness) if exclude_harness else WAIT_NO_CANDIDATE_ANY
     for tier in tiers(project):
@@ -75,6 +77,9 @@ def choose(project: Project, ctx: Context, exclude_harness: Optional[str],
             if agent_type.harness == exclude_harness or agent_type.name in eligible:
                 continue
             if not available(agent_type):
+                continue
+            if agent_type.harness in blocked:
+                reason = f"{agent_type.harness} blocked during the last inspection run"
                 continue
             if agent_type.harness in ctx.logged_out:
                 reason = f"{agent_type.harness} logged out"
@@ -140,22 +145,32 @@ def step(project: Project, snapshot: Snapshot, records: Mapping[str, object]) ->
     if not on and not inspectorstate.exists(project.paths):
         return
     facts = Facts(project, snapshot, records, on)
+    with project.trello.deadline(time.monotonic() + STEP_SECONDS):  # a slow board never holds up phase dispatch
+        _pass(facts)
+    _cleanup(project)
+
+
+def _pass(facts: Facts) -> None:
+    project = facts.project
     journal = inspectorstate.load(project.paths)  # malformed: internal_error, logged by the cycle (fail closed)
     _end_gone(facts, journal)
     journal = inspectorstate.load(project.paths)
     for occ in journal.ordered():
-        _outcome(facts, occ)
+        if facts.enabled:
+            _outcome(facts, occ)
         if occ.publication is not None and occ.publication.create != CREATE_NONE:
             _publish(facts, occ)
-    if not on:
-        _set_waits(project, [o.id for o in journal.ordered() if o.state in (QUEUED, READY)], WAIT_DISABLED)
+    if not facts.enabled:
+        journal = inspectorstate.load(project.paths)
+        _set_waits(project, [o.id for o in journal.ordered() if o.state in (QUEUED, READY) or (
+            o.state == PUBLISHING and o.publication is not None and o.publication.create == CREATE_PREPARED)],
+            WAIT_DISABLED)
         return
     _run(facts)
     journal = inspectorstate.load(project.paths)
     for occ in journal.ordered():
         if occ.state == READY:
             _publish(facts, occ)
-    _cleanup(project)
 
 
 def _end_gone(facts: Facts, journal: Journal) -> None:
@@ -253,8 +268,8 @@ def _run(facts: Facts) -> None:
     for occ in journal.ordered():
         if occ.state != QUEUED or occ.ended is not None:
             continue
-        if occ.not_before is not None and time.time() < occ.not_before:
-            continue  # its last run met a logout or a usage limit: the wait reason stays
+        backing_off = occ.not_before is not None and time.time() < occ.not_before
+        blocked = {occ.blocked_harness} if backing_off and occ.blocked_harness else set()
         card = facts.card(occ.card_id)
         if card is None:
             continue
@@ -268,9 +283,11 @@ def _run(facts: Facts) -> None:
         if ctx is None:
             ctx = light_context(project, facts.snapshot, facts.records)
         candidate, reason = choose(project, ctx, occ.harness if occ.agent_type else None,
-                                   lambda t: inspector_run.available(boardsettings.adapters_for(project)[t.harness]))
+                                   lambda t: inspector_run.available(boardsettings.adapters_for(project)[t.harness]),
+                                   blocked)
         if candidate is None:
-            _set_waits(project, [occ.id], reason)
+            if not blocked:  # while it backs off, the wait reason of the blocked run stays
+                _set_waits(project, [occ.id], reason)
             continue
         _start(facts, occ, card, candidate)
         journal = inspectorstate.load(project.paths)
@@ -323,11 +340,18 @@ def _start(facts: Facts, occ: Occurrence, card: Card, candidate: Candidate) -> N
         effort=agent_type.effort, settings_key=candidate.settings_key, deadline=time.time() + RUN_MINUTES * 60,
         reserved_at=clock.iso(clock.now()))
 
+    reserved: list[bool] = []
+
     def reserve(o: Occurrence) -> None:
+        if o.ended is not None or o.state != QUEUED:
+            return  # its error ended since the cycle's snapshot (a recovery under the project lock)
         o.state = RUNNING
         o.wait = None
         o.attempt = attempt
+        reserved.append(True)
     _change(project, occ.id, reserve)
+    if not reserved:
+        return
     inspector_run.prepare(project, occ.id, attempt, brief(project, occ, card))
     inspector_run.launch(project, occ.id, attempt.id)
     project.log("inspector_started", occurrence=occ.id, card=occ.card_id, agent_type=agent_type.name)
@@ -335,10 +359,11 @@ def _start(facts: Facts, occ: Occurrence, card: Card, candidate: Candidate) -> N
 
 def _relaunch(facts: Facts, occ: Occurrence) -> bool:
     """A reserved attempt without a launch record (stopped by ``kankan stop``, or a launch interrupted by a crash) is
-    launched again, prepared anew when its prompt is missing; the unexpected-exit retry is not spent."""
+    launched again with a fresh deadline, prepared anew when its prompt is missing; the unexpected-exit retry is not
+    spent. A source on HOLD or a closed destination sends it back to the queue, where it waits like any other."""
     from kankan import inspector_run
     attempt = occ.attempt
-    if attempt is None or attempt.status != "reserved" or time.time() >= attempt.deadline:
+    if attempt is None or attempt.status != "reserved":
         return False
     folder = inspector_run.attempt_dir(facts.project.paths, occ.id, attempt.id)
     if (folder / "launch.json").exists():
@@ -346,6 +371,22 @@ def _relaunch(facts: Facts, occ: Occurrence) -> bool:
     card = facts.card(occ.card_id)
     if card is None:
         return False
+    list_id, key = facts.destination()
+    if facts.on_hold(card) or list_id is None:
+        reason = WAIT_HOLD if facts.on_hold(card) else WAIT_DESTINATION.format(name=key)
+
+        def requeue(o: Occurrence) -> None:
+            o.state = QUEUED
+            o.attempt = None
+            o.wait = reason
+        _change(facts.project, occ.id, requeue)
+        return True
+    deadline = time.time() + RUN_MINUTES * 60
+
+    def renew(o: Occurrence) -> None:
+        if o.attempt is not None and o.attempt.id == attempt.id:
+            o.attempt.deadline = deadline
+    _change(facts.project, occ.id, renew)
     if not (folder / "prompt.txt").exists():
         inspector_run.prepare(facts.project, occ.id, attempt, brief(facts.project, occ, card))
     inspector_run.launch(facts.project, occ.id, attempt.id)
@@ -382,6 +423,7 @@ def _poll(facts: Facts, occ: Occurrence) -> None:
             o.state = QUEUED
             o.attempt = None
             o.not_before = time.time() + BLOCKED_BACKOFF_SECONDS
+            o.blocked_harness = attempt.harness
             o.wait = f"{attempt.harness} {(attempt.blocked or 'unavailable').replace('_', ' ')}"
         _change(project, occ.id, requeue)
     elif status == "exited" and not current.retried:

@@ -55,6 +55,7 @@ The implementation keeps the dispatcher step in `kankan/inspector_dispatch.py` a
 - kankan/labels.py
 - kankan/launcher.py
 - kankan/messages.py
+- kankan/modelcheck.py
 - kankan/normalize.py
 - kankan/qa_answer.py
 - kankan/screenwatch.py
