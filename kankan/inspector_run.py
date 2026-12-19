@@ -8,6 +8,11 @@ in the attempt's private directory (no repository metadata), bounds and redacts 
 structured report and records the attempt's end status. It never reads or writes the board or any kankan state other
 than its attempt: the dispatcher alone publishes validated results.
 
+The harness runs inside a bubblewrap sandbox (``sandboxed``): the system is read-only, the folders that may hold other
+projects, credentials or kankan's own state are hidden under empty temporary file systems, and only the attempt's
+folder (read-only), the sandbox's work and home folders and the harness program are bound back. A machine where
+bubblewrap cannot create that sandbox has no available Inspector profile (``available``).
+
 Attempt statuses (``Attempt.status``): ``reserved`` (reserved or stopped, may be launched), ``running`` (registered),
 and the final ``done`` (a valid report), ``unusable`` (no or an invalid report after a clean exit), ``exited`` (a
 failed exit without a report), ``timeout`` and ``blocked`` (a logout or a usage limit, in ``Attempt.blocked``)."""
@@ -85,9 +90,42 @@ def attempt_dir(paths: Paths, occ_id: str, attempt_id: str) -> Path:
     return inspectorstate.occurrence_dir(paths, occ_id) / attempt_id
 
 
+SANDBOX_PROBE = ["--unshare-user", "--unshare-pid", "--ro-bind", "/", "/", "--proc", "/proc", "true"]
+SANDBOX_CACHE_SECONDS = 10 * 60  # the probe is not repeated at every dispatcher cycle
+HIDDEN_ROOTS = ("/home", "/root", "/tmp", "/var/tmp", "/mnt", "/media", "/srv", "/work", "/local")
+_SANDBOX_CACHE: list[tuple[float, bool]] = []  # [(monotonic time of the probe, its answer)]
+
+
+def _probe_sandbox() -> bool:
+    """Run the smallest sandbox bubblewrap must be able to create here (inspector T§2)."""
+    program = shutil.which("bwrap")
+    if program is None:
+        return False
+    try:
+        done = subprocess.run([program, *SANDBOX_PROBE], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def sandbox_works() -> bool:
+    """Whether bubblewrap can create the Inspector's sandbox on this machine; the answer is kept for ten minutes. A
+    missing ``bwrap`` is False without running anything (inspector T§2)."""
+    if shutil.which("bwrap") is None:
+        return False
+    now = time.monotonic()
+    if _SANDBOX_CACHE and now - _SANDBOX_CACHE[0][0] < SANDBOX_CACHE_SECONDS:
+        return _SANDBOX_CACHE[0][1]
+    answer = _probe_sandbox()
+    _SANDBOX_CACHE[:] = [(now, answer)]
+    return answer
+
+
 def available(adapter: Adapter) -> bool:
-    """Whether the adapter has an Inspector invocation (a read-only profile that was verified) and its program."""
-    return bool(adapter.inspector) and shutil.which(adapter.inspector[0]) is not None
+    """Whether the adapter has an Inspector invocation (a read-only profile that was verified), its program, and a
+    filesystem sandbox to run it in: a harness that cannot be confined is unavailable (inspector T§2)."""
+    return bool(adapter.inspector) and shutil.which(adapter.inspector[0]) is not None and sandbox_works()
 
 
 # ------------------------------------------------------------------------------------------- prepare
@@ -307,6 +345,39 @@ def validate(data: Any, secrets: Any = ()) -> Optional[dict[str, Any]]:
     return result
 
 
+def sandboxed(argv: list[str], *, folder: Path, writable: list[str], home: str,
+              hide: tuple[str, ...] = ()) -> list[str]:
+    """``argv`` wrapped in a bubblewrap command (inspector T§2): the system read-only; an empty temporary file system
+    over every folder that may hold other projects or credentials (``HIDDEN_ROOTS`` and ``hide``, the folders of
+    ``hide`` that lie under one of them being already covered); then, bound back after those (a bind under a hidden
+    parent is hidden with it), the attempt ``folder`` read-only, the ``writable`` folders and the sandbox ``home``
+    read-write, the targets of the symbolic links in ``home`` (its credential files) and the harness program's folder
+    read-only. ``argv[0]`` is replaced by its resolved path; the harness starts in ``folder``."""
+    command = ["bwrap", "--unshare-user", "--unshare-pid", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev",
+               "--proc", "/proc"]
+    hidden = [root for root in HIDDEN_ROOTS if os.path.isdir(root)]
+    for extra in hide:
+        real = os.path.realpath(extra)
+        if os.path.isdir(real) and not any(real == root or real.startswith(root + os.sep) for root in hidden):
+            hidden.append(real)
+    for root in hidden:
+        command += ["--tmpfs", root]
+    command += ["--ro-bind", str(folder), str(folder)]
+    for path in [*writable, home]:
+        command += ["--bind", path, path]
+    for link in sorted(Path(home).rglob("*")):
+        if link.is_symlink():
+            target = os.path.realpath(link)
+            if os.path.exists(target):
+                command += ["--ro-bind", target, target]
+    program = os.path.realpath(shutil.which(argv[0]) or argv[0])
+    parent = os.path.dirname(program)
+    command += ["--ro-bind", parent, parent]
+    if os.path.basename(parent) == "bin":
+        command += ["--ro-bind", os.path.dirname(parent), os.path.dirname(parent)]
+    return [*command, "--chdir", str(folder), "--", program, *argv[1:]]
+
+
 def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
     """``kankan inspector-run <attempt dir>``: run the Inspector of a reserved attempt to its end. Exit 0 once the final
     status is recorded; 1 when the attempt is no longer current (nothing was launched); ``usage_error`` for a
@@ -347,8 +418,10 @@ def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
     try:
         env = _environment(adapter, sandbox.work.name, sandbox.env)
         try:
+            confined = sandboxed(argv, folder=folder, writable=[sandbox.work.name], home=sandbox.home.name,
+                                 hide=(str(paths.repo), str(Path.home() / ".config" / "kankan")))
             with open(folder / "prompt.txt", "rb") as stdin, open(output, "wb") as stdout:
-                child = subprocess.Popen(argv, cwd=str(folder), stdin=stdin, stdout=stdout,
+                child = subprocess.Popen(confined, cwd=str(folder), stdin=stdin, stdout=stdout,
                                          stderr=subprocess.STDOUT, env=env)
         except OSError as err:
             _finish_attempt(paths, occ_id, attempt_id, "exited", note=f"launch failed: {err}"[:300], pid=me)
