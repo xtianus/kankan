@@ -409,6 +409,10 @@ def sandboxed(argv: list[str], *, folder: Path, writable: list[str], home: str,
             command += ["--symlink", os.readlink(root), root]
         elif os.path.isdir(root):
             command += ["--ro-bind", root, root]
+    resolver = os.path.dirname(os.path.realpath("/etc/resolv.conf"))  # NetworkManager, resolvconf, WSL: elsewhere
+    if os.path.isdir(resolver) and not any(_within(resolver, os.path.realpath(root)) for root in SYSTEM_ROOTS) \
+            and not any(_within(os.path.realpath(root), resolver) for root in HIDDEN_ROOTS):
+        command += ["--ro-bind", resolver, resolver]
     command += ["--dev", "/dev", "--proc", "/proc"]
     shown = [os.path.realpath(root) for root in SYSTEM_ROOTS if os.path.isdir(root) and not os.path.islink(root)]
     private = [os.path.realpath(extra) for extra in hide if os.path.isdir(extra)]

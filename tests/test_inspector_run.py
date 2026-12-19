@@ -309,6 +309,16 @@ def test_the_interpreter_of_a_script_launcher_is_bound(tmp_path, monkeypatch):
     assert inspector_run._interpreter(sys.executable) == []  # a binary has none
 
 
+def test_the_folder_resolv_conf_links_to_is_shown(tmp_path, monkeypatch):
+    resolver = tmp_path / "nm"
+    resolver.mkdir()
+    real = inspector_run.os.path.realpath
+    monkeypatch.setattr(inspector_run.os.path, "realpath",
+                        lambda path: str(resolver / "resolv.conf") if path == "/etc/resolv.conf" else real(path))
+    assert str(resolver) in _bound(inspector_run.sandboxed([sys.executable], folder=tmp_path / "a", writable=[],
+                                                           home="/nonexistent"))
+
+
 def test_the_sandbox_recreates_a_top_level_system_link(monkeypatch):
     monkeypatch.setattr(inspector_run, "SYSTEM_ROOTS", ("/bin",))
     monkeypatch.setattr(inspector_run.os.path, "islink", lambda path: path == "/bin")
