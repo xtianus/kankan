@@ -535,7 +535,7 @@ def reconcile(project: Project, occ_id: str) -> str:
     return CREATE_UNCERTAIN
 
 
-CLOCK_MARGIN = timedelta(minutes=10)  # the local clock may run ahead of Trello's
+CLOCK_MARGIN = timedelta(hours=1)  # the local clock may run ahead of Trello's
 
 
 def _window_start(sent: str) -> str:

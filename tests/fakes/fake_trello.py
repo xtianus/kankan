@@ -127,6 +127,9 @@ class FakeTrello:
             action = self.state["comments"].get(value)
             if action is not None:
                 return action["date"]
+            created = next((c for c in self.state.get("creations", {}).values() if c.get("id") == value), None)
+            if created is not None:
+                return created["date"]
             return datetime.fromtimestamp(int(value[:8], 16), timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
         return value
 

@@ -215,10 +215,10 @@ def test_an_archived_fix_card_is_adopted_on_a_board_of_1000_cards_or_more(projec
     occ_id, _ = ready(project, fake)
     fake.inject("POST", r"^/1/cards$", "timeout", times=5)
     advance(project, occ_id)
-    for n in range(1000):
-        fake.add_card(project.cfg.lists["analysis"], f"filler {n}")
     card = fake.add_card(project.cfg.lists["analysis"], "Fix", desc=f"`{inspector.marker(occ_id)}`", creator=fake.me["id"])
     card["closed"] = True
+    for n in range(1000):  # newer than the fix card: its creation is on the second page of actions
+        fake.add_card(project.cfg.lists["analysis"], f"filler {n}")
     assert inspector_publish.reconcile(project, occ_id) == inspectorstate.CREATE_CREATED
     assert occ_of(project, occ_id).publication.card_id == card["id"]
 

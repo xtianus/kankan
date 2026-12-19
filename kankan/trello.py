@@ -779,7 +779,7 @@ class TrelloClient:
         the creations of its time window, whatever the board's size; the 2026-12-19 probe showed the action of a card
         archived since then, with its creator and ``data.list``). More than ``CREATIONS_MAX_PAGES`` pages is refused
         with ``NEEDS_ACTION``."""
-        result: List[Tuple[str, str, Optional[str]]] = []
+        result: Dict[str, Tuple[str, str, Optional[str]]] = {}  # by card ID: a page boundary may repeat an action
         before: Optional[str] = None
         for _ in range(self.CREATIONS_MAX_PAGES):
             params = {"filter": "createCard", "since": since, "limit": "1000", "fields": "type,idMemberCreator,data,date"}
@@ -794,11 +794,11 @@ class TrelloClient:
                 listed: Dict[str, Any] = data["list"] if isinstance(data.get("list"), dict) else {}
                 card_id, member, list_id = card.get("id"), action.get("idMemberCreator"), listed.get("id")
                 if isinstance(card_id, str):
-                    result.append((card_id, member if isinstance(member, str) else "",
-                                   list_id if isinstance(list_id, str) else None))
+                    result.setdefault(card_id, (card_id, member if isinstance(member, str) else "",
+                                                list_id if isinstance(list_id, str) else None))
             if len(page) < 1000:
-                return result
-            before = min(a["id"] for a in page)
+                return list(result.values())
+            before = page[-1]["id"]  # the page is ordered by date, not by ID: its last action is the oldest
         raise KankanError(Status.NEEDS_ACTION, f"more than {self.CREATIONS_MAX_PAGES * 1000} cards were created on the "
                                                f"board since {since}: the creation lookup gives up")
 

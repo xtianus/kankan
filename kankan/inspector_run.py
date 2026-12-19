@@ -46,6 +46,7 @@ REPORT_OPEN = "<<<KANKAN-INSPECTOR-REPORT"
 REPORT_CLOSE = "KANKAN-INSPECTOR-REPORT>>>"
 REPORT_MAX_BYTES = 32 * 1024
 TRANSCRIPT_MAX_BYTES = 256 * 1024
+DRAIN_SECONDS = 10.0  # how long the worker waits for the end of the harness output once its session is ended
 FIELD_MAX_CHARS = 8000
 TITLE_MAX_CHARS = 200
 KILL_GRACE = 5.0
@@ -409,8 +410,11 @@ def sandboxed(argv: list[str], *, folder: Path, writable: list[str], home: str,
         elif os.path.isdir(root):
             command += ["--ro-bind", root, root]
     command += ["--dev", "/dev", "--proc", "/proc"]
-    for root in (*EMPTY_ROOTS, str(Path.home())):
-        command += ["--tmpfs", root]
+    shown = [os.path.realpath(root) for root in SYSTEM_ROOTS if os.path.isdir(root) and not os.path.islink(root)]
+    private = [os.path.realpath(extra) for extra in hide if os.path.isdir(extra)]
+    for root in (*EMPTY_ROOTS, str(Path.home()),
+                 *(path for path in private if any(_within(path, system) for system in shown))):
+        command += ["--tmpfs", root]  # a clone kept under a system folder (/usr/local/src) is hidden too
     command += ["--ro-bind", str(folder), str(folder)]
     for path in [*writable, home]:
         command += ["--bind", path, path]
@@ -420,19 +424,45 @@ def sandboxed(argv: list[str], *, folder: Path, writable: list[str], home: str,
             if os.path.exists(target):
                 command += ["--bind", target, target]  # read-write: the harness may refresh its token
     program = os.path.realpath(shutil.which(argv[0]) or argv[0])
-    parent = os.path.dirname(program)
     # a folder that is, or holds, a private one (the home folder, the clone) is never bound: it would show what the
     # allowlist leaves out; the program file alone is bound instead (inspector T§2)
     covered = [*(os.path.realpath(root) for root in HIDDEN_ROOTS), *(os.path.realpath(extra) for extra in hide),
                os.path.realpath(Path.home())]
-    if any(_within(root, parent) for root in covered):
-        command += ["--ro-bind", program, program]
-    else:
-        command += ["--ro-bind", parent, parent]
-        grandparent = os.path.dirname(parent)
-        if os.path.basename(parent) == "bin" and not any(_within(root, grandparent) for root in covered):
-            command += ["--ro-bind", grandparent, grandparent]
+    for needed in (program, *_interpreter(program)):
+        command += _program_binds(needed, covered)
     return [*command, "--chdir", str(folder), "--", program, *argv[1:]]
+
+
+def _program_binds(program: str, covered: list[str]) -> list[str]:
+    """The read-only binds that show ``program``: its folder, and the folder above a ``bin`` folder (a package's
+    libraries), unless that folder is, or holds, one of the ``covered`` ones; then the file alone."""
+    parent = os.path.dirname(program)
+    if any(_within(root, parent) for root in covered):
+        return ["--ro-bind", program, program]
+    binds = ["--ro-bind", parent, parent]
+    grandparent = os.path.dirname(parent)
+    if os.path.basename(parent) == "bin" and not any(_within(root, grandparent) for root in covered):
+        binds += ["--ro-bind", grandparent, grandparent]
+    return binds
+
+
+def _interpreter(program: str) -> list[str]:
+    """The resolved interpreter of a script launcher (``#!/usr/bin/env node`` or ``#!/opt/node/bin/node``), found
+    as the harness would find it, so that a harness installed with its runtime outside the system folders starts in
+    the sandbox; empty for a binary or an interpreter that cannot be found."""
+    try:
+        with open(program, "rb") as handle:
+            first = handle.readline(512)
+    except OSError:
+        return []
+    if not first.startswith(b"#!"):
+        return []
+    words = first[2:].decode("utf-8", "replace").split()
+    if not words:
+        return []
+    name = words[1] if os.path.basename(words[0]) == "env" and len(words) > 1 else words[0]
+    found = shutil.which(name) if os.path.basename(words[0]) == "env" else name
+    return [os.path.realpath(found)] if found and os.path.exists(found) else []
 
 
 def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
@@ -500,10 +530,13 @@ def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
                     timed_out = True
                     break
         procutil.terminate_session(os.getsid(0), {me}, grace=KILL_GRACE)  # nothing the harness started outlives it
-        reader.join(timeout=1.0)
+        reader.join(timeout=DRAIN_SECONDS)
         raw = bytes(output).decode("utf-8", "replace")
         if timed_out:
             status = "timeout"
+        elif reader.is_alive():
+            status = "exited"  # the output never reached its end: a report read from part of it is not trusted
+            raw += "\n[kankan: the harness output was not drained to its end]\n"
         else:
             result = extract_report(raw, secrets)
             if result is not None:

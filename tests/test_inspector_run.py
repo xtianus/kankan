@@ -284,6 +284,31 @@ def test_the_sandbox_shows_only_its_allowlist(tmp_path):
     assert command[command.index("--chdir") + 1] == str(folder)
 
 
+def test_a_clone_under_a_system_folder_is_hidden(tmp_path, monkeypatch):
+    system = tmp_path / "usr"
+    clone = system / "local" / "src" / "clone"
+    clone.mkdir(parents=True)
+    monkeypatch.setattr(inspector_run, "SYSTEM_ROOTS", (str(system),))
+    command = inspector_run.sandboxed([sys.executable], folder=tmp_path / "attempt", writable=[], home="/nonexistent",
+                                      hide=(str(clone),))
+    pairs = [(command[i], command[i + 1]) for i in range(len(command) - 1)]
+    assert pairs.index(("--ro-bind", str(system))) < pairs.index(("--tmpfs", str(clone)))
+    assert pairs.index(("--tmpfs", str(clone))) < pairs.index(("--ro-bind", str(tmp_path / "attempt")))
+
+
+def test_the_interpreter_of_a_script_launcher_is_bound(tmp_path, monkeypatch):
+    runtime = tmp_path / "opt" / "node"
+    node = _tool(runtime / "bin")
+    launcher = runtime / "lib" / "node_modules" / "harness" / "cli.js"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("#!/usr/bin/env tool\n")
+    launcher.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{node.parent}:{os.environ['PATH']}")
+    bound = _bound(inspector_run.sandboxed([str(launcher)], folder=tmp_path, writable=[], home="/nonexistent"))
+    assert str(launcher.parent) in bound and str(node.parent) in bound and str(runtime) in bound
+    assert inspector_run._interpreter(sys.executable) == []  # a binary has none
+
+
 def test_the_sandbox_recreates_a_top_level_system_link(monkeypatch):
     monkeypatch.setattr(inspector_run, "SYSTEM_ROOTS", ("/bin",))
     monkeypatch.setattr(inspector_run.os.path, "islink", lambda path: path == "/bin")
