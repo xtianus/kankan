@@ -1,0 +1,51 @@
+# Fast-poll title indicator — implementation plan
+
+Implement the [approved functional specification](../aispecs/fast-poll-indicator_spec_functional.md) and its [technical specification](../aispecs/fast-poll-indicator_spec_technical.md).
+
+## 1. Establish the title mutation contract
+
+- Check the existing single-card read and rename response on the live test board. Cover rename activity timestamps and a read and rename by ID after archival. Update the fake to match the verified behavior.
+- Add the ownership journal, effective-title projection and serialized live title update in `fastpoll_titles.py` and `prefix.py`. Route the existing prefix writes in the dispatcher, launcher, normalization, administration, reconciliation and reassignment through it.
+- Test prefix composition, a pre-existing fire emoji, a saved manual edit and idempotent restart after an interrupted add or removal. Check that unrelated prefix repair preserves the fast-poll marker.
+
+## 2. Integrate with polling and settings
+
+- Reconcile title ownership from `fastpoll.py`, with due checks in the dispatcher and launcher fallback. Test overlapping windows, final-window expiry, global disable, moves, archival, deletion and retries across an outage.
+- Use effective names in settings discovery and judgement, setup and migration, control-card discovery and displayed titles. Keep the existing settlement baseline when a rename changes the activity timestamp. Test an otherwise-due setting, subsequent checklist edits, unchanged feedback and title-write counts. Exercise task and status display with an indicator on a moved card awaiting cleanup.
+
+## 3. Verify and prepare the implementation commit
+
+- Register the acceptance coverage in `tests/test_acceptance_index.py` and update [Kanban requirements](../aispecs/kanban_requirements.md) with the verified contract.
+- Remove the implementation markers from both specifications when the behavior is implemented. Bump `kankan/VERSION` in the same commit as the runtime change.
+- Run the focused fast-poll, settings, prefix and control-card suites, then the full parallel pytest suite and mypy from the worktree's own virtual environment, as described in the [developer manual](../docs/developer-manual.md#1-setup-and-tests).
+
+## Affected files
+
+- `aispecs/fast-poll-indicator_spec_functional.md`
+- `aispecs/fast-poll-indicator_spec_technical.md`
+- `aispecs/kanban_requirements.md`
+- `kankan/VERSION`
+- `kankan/admin.py`
+- `kankan/agentcmds.py`
+- `kankan/boardconfig.py`
+- `kankan/boardsettings.py`
+- `kankan/controlcards.py`
+- `kankan/diag.py`
+- `kankan/dispatcher.py`
+- `kankan/fastpoll.py`
+- `kankan/fastpoll_titles.py`
+- `kankan/init.py`
+- `kankan/integrate.py`
+- `kankan/launcher.py`
+- `kankan/limit_reassign.py`
+- `kankan/migrate.py`
+- `kankan/normalize.py`
+- `kankan/prefix.py`
+- `kankan/settings_setup.py`
+- `tests/fakes/fake_trello.py`
+- `tests/live/test_trello_live.py`
+- `tests/test_acceptance_index.py`
+- `tests/test_fastpoll.py`
+- `tests/test_fastpoll_step.py`
+- `tests/test_prefix.py`
+- `tests/test_settingtree_board.py`
