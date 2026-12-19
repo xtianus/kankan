@@ -73,18 +73,51 @@ def test_parallel_delegation_with_a_timeout_a_retry_a_takeover_and_the_outcome_n
     assert partners.active(project.paths, lead.instance, task_id) == []
 
 
-def test_question_cards_delegate_nothing_and_plain_merge_can_delegate_tests(project, fake_trello, agents, tmp_path):
+def source_commit(project, path="feature.py", text="value = 1\n"):
+    """A commit of a side branch that adds one file to the integration branch, made without touching any checkout:
+    the source of a merge request."""
+    from kankan import gitutil
+    repo = project.paths.repo
+    base = gitutil.out(repo, ["rev-parse", project.cfg.integration_branch])
+    blob = gitutil.run(repo, ["hash-object", "-w", "--stdin"], input=text).stdout.strip()
+    listing = gitutil.out(repo, ["ls-tree", base])
+    tree = gitutil.run(repo, ["mktree"], input=f"{listing}\n100644 blob {blob}\t{path}\n").stdout.strip()
+    return gitutil.out(repo, ["commit-tree", tree, "-p", base, "-m", "feature work"])
+
+
+def test_question_cards_delegate_nothing_and_plain_merge_can_delegate_tests(
+        project, fake_trello, agents, tmp_path):
     """strong-weak F§10 test 12, partner-tests F§7 test 7: a question card cannot start partners, while a plain merge
-    gives its tests to a partner."""
+    (a clean `git merge --no-ff` of exactly the requested commit, no edits) has the tests of its result run by a
+    partner, posts the short note with the `test runs:` line before `done --skip-review`, and goes to integration."""
+    from kankan import gitutil, worktrees
     question = fake_trello.add_card(project.cfg.lists["impl"], "Why?", desc="x")
     asker = agents.activate(question, "impl", name="impl-claude-2", kind="question")
     assert asker.ok("task")["workflow"]["partners"] is False
     assert asker.run("partner", "start", "--type", CODEX_PARTNER, "--brief", "/x")[1]["status"] == "usage_error"
-    merge = fake_trello.add_card(project.cfg.lists["impl"], "Merge", desc="x")
-    lead = agents.activate(merge, "impl", name="impl-claude-3", kind="merge_request")
+    commit = source_commit(project)
+    merge = fake_trello.add_card(project.cfg.lists["impl"], "Merge branch feature into kankan-agents", desc="x")
+    branch = worktrees.prepare_branch(project.paths.repo, merge["shortLink"], project.cfg.integration_branch)
+    lead = agents.activate(merge, "impl", name="impl-claude-3", kind="merge_request", branch=branch,
+                           integration_branch=project.cfg.integration_branch,
+                           merge_request={"source": "feature", "commit": commit,
+                                          "target": project.cfg.integration_branch})
+    gitutil.out(lead.worktree, ["merge", "--no-ff", "-q", "-m", "Merge branch feature into kankan-agents", commit])
+    merged = gitutil.out(lead.worktree, ["rev-parse", "HEAD"])
+    assert gitutil.out(lead.worktree, ["rev-parse", "HEAD^2"]) == commit
+    data = lead.ok("task")
+    assert data["workflow"]["partners"] is True and data["workflow"]["tests"] != "none"
     attempt = lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say tests passed"))
     lead.ok("partner", "wait", "--id", str(attempt["id"]))
     assert wait_final(project, lead, attempt["id"])["status"] == "done"
+    assert gitutil.out(lead.worktree, ["rev-parse", "HEAD"]) == merged
+    lead.ok("note", f"Partner outcome:\n- {CODEX_PARTNER}: 1 attempts, 0 failed\n- test runs: 1 by partners, "
+                    "0 taken over")
+    assert lead.ok("done", "--skip-review")["stage"] == "integration"
+    comments = fake_trello.card_comments(merge["id"])
+    note = next(i for i, text in enumerate(comments) if "Partner outcome:" in text)
+    assert "test runs: 1 by partners, 0 taken over" in comments[note]
+    assert note < next(i for i, text in enumerate(comments) if "finished implementing" in text)
     assert comments_with(fake_trello, question["id"], "Partner outcome:") == []
 
 
@@ -204,8 +237,8 @@ def test_integration_test_attempt_blocks_integrate_and_retests_after_sync(projec
 
 def test_an_integrator_follows_a_policy_changed_after_a_reread(project, fake_trello, agents, tmp_path):
     """partner-tests F§7 test 11: without a test command the integrator's partner tests the tip; once a test command
-    is set, the reread policy gives it no tests and kankan's verification, and the tip it would pass is still the
-    tip the partner tested."""
+    is set, the reread policy gives it no tests and kankan's verification, which passes on the tip the partner tested;
+    that tip is integrated and no second partner attempt was needed."""
     from kankan import gitutil, tune
     card = fake_trello.add_card(project.cfg.lists["integration"], "Integrate me")
     integrator = agents.activate(card, "integration")
@@ -214,11 +247,19 @@ def test_an_integrator_follows_a_policy_changed_after_a_reread(project, fake_tre
     assert data["workflow"]["partners"] is True
     assert data["workflow"]["tests"] == "full" and data["workflow"]["verify"] is False
     tested = gitutil.out(integrator.worktree, ["rev-parse", "HEAD"])
+    task_id = integrator.state().task["id"]
     attempt = integrator.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say passed"))
     integrator.ok("partner", "wait", "--id", str(attempt["id"]))
     assert wait_final(project, integrator, attempt["id"])["status"] == "done"
-    tune.write_value(project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE, "test_command", "make test")
+    tune.write_value(project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE, "test_command", "true")
     data = integrator.ok("task")
     assert data["workflow"]["tests"] == "none" and data["workflow"]["verify"] is True
     assert data["workflow"]["partners"] is True  # frozen for the task; the skill gives no tests when the policy says none
     assert gitutil.out(integrator.worktree, ["rev-parse", "HEAD"]) == tested
+    verified = integrator.ok("verify", "--tested", tested)
+    assert verified["ok"] is True and verified["skipped"] is False
+    integrator.ok("integrate", "--tested", tested)
+    branch = project.cfg.integration_branch
+    assert gitutil.out(project.paths.repo, ["rev-parse", f"{branch}^2"]) == tested
+    assert [record["id"] for _, record in partners.attempts(project.paths, integrator.instance, task_id)] \
+        == [attempt["id"]]
