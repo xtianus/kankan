@@ -1,4 +1,4 @@
-# Devin analysis dispatch (not implemented)
+# Devin analysis dispatch
 
 This specification extends [agents functional §5.4](workflowagents_spec_functional.md#54-stalled-instances), [agents functional §6](workflowagents_spec_functional.md#6-capacity-and-dispatch) and [operations functional §9.1](workflowops_spec_functional.md#91-user-commands), and builds on the recovery in [false usage limits functional §§1–3](false-usage-limits_spec_functional.md).
 

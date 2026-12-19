@@ -1,4 +1,4 @@
-# Devin analysis dispatch (not implemented)
+# Devin analysis dispatch
 
 This specification extends [agents technical §5.8](workflowagents_spec_technical.md#58-usage-limits), [agents technical §6.3](workflowagents_spec_technical.md#63-choosing-a-type) and [operations technical §9.1](workflowops_spec_technical.md#91-kankan-status). It uses the [false usage limits implementation](false-usage-limits_spec_technical.md).
 
