@@ -114,8 +114,9 @@ def _in_phase(ctx: Context, phase: str, harness: str) -> list[InstanceView]:
     return [view for view in ctx.instances if view.phase == phase and view.harness == harness]
 
 
-def _limited(ctx: Context, harness: str) -> bool:
-    return any(view.harness == harness and view.launcher_state == "limited" for view in ctx.instances)
+def _limited(ctx: Context, harness: str) -> Optional[InstanceView]:
+    return min((view for view in ctx.instances if view.harness == harness and view.launcher_state == "limited"),
+               key=lambda view: view.name, default=None)
 
 
 def idle_instance(ctx: Context, phase: str, agent_type: AgentType) -> Optional[InstanceView]:
@@ -143,6 +144,7 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
     logged_out = unverified = refused = False
     limited: Optional[str] = None  # claude-model-checks T§2: the usage limit that paused a harness's new work
     paused: Optional[AgentType] = None
+    instance_limit: Optional[InstanceView] = None
     for agent_type in allowed:
         if agent_type.harness in ctx.logged_out:
             logged_out = True
@@ -155,8 +157,9 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
         elif any(view.not_starting and view.type == agent_type.name
                  for view in _in_phase(ctx, phase, agent_type.harness)):
             paused = paused or agent_type  # assignment fallback T§4, before `working`: it may hold its kept card
-        elif _limited(ctx, agent_type.harness) or any(view.working() for view in
-                                                       _in_phase(ctx, phase, agent_type.harness)):
+        elif (blocker := _limited(ctx, agent_type.harness)) is not None:
+            instance_limit = instance_limit or blocker
+        elif any(view.working() for view in _in_phase(ctx, phase, agent_type.harness)):
             continue
         else:
             takers.append(agent_type)
@@ -171,6 +174,8 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
             return NO_LONGER_FREE
         if paused is not None:
             return UNAVAILABLE if workflow.only_use(card, phase) else NOT_STARTING.format(type=paused.name)
+        if instance_limit is not None:
+            return f"{instance_limit.harness} usage limit ({instance_limit.name})"
         return UNAVAILABLE if workflow.only_use(card, phase) else BUSY.format(type=allowed[0].name)
     roomy = [agent_type for agent_type in takers if idle_instance(ctx, phase, agent_type) is not None
              or len(_counted(ctx, phase, agent_type.harness)) < ctx.maxima.get((phase, agent_type.harness), 1)]
