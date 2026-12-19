@@ -211,6 +211,14 @@ class Launcher:
     def setting(self, key: str) -> Any:
         return self.project.settings.get(key)
 
+    def attribution(self, detail: str, task: Optional[Dict[str, Any]] = None) -> Any:
+        """The Inspector's failure-time attribution of an ``Error`` this launcher reports (inspector T§1): the held
+        task's type, its screen (the one last read, kept while the task owns the pane) and the worktree's HEAD."""
+        task = task if task is not None else self.task
+        return cards.error_attribution(
+            self.project, detail, instance=self.instance, task=task, screen=self.last_screen or None,
+            worktree=(task or {}).get("worktree") or self.project.paths.worktree_root / self.instance)
+
     def log(self, event: str, /, **fields: Any) -> None:
         self.project.log(event, instance=self.instance, **fields)
 
@@ -463,7 +471,8 @@ class Launcher:
         if self.task is not None:
             try:
                 labels.set_label(self.project, self.task["card"], self.project.cfg.labels["error"], "startup",
-                                 self.store, comment=text, op_id=f"startup-{self.task['id']}")
+                                 self.store, comment=text, op_id=f"startup-{self.task['id']}",
+                                 attribution=self.attribution(text))
             except KankanError as err:
                 self.log("label_failed", error=err.message)
         raise AgentStartError(Status.NEEDS_ACTION, text)
@@ -680,7 +689,8 @@ class Launcher:
             # the `Error` was removed that fails again comments anew
             labels.set_label(self.project, task["card"], self.project.cfg.labels["error"], failure.cause, self.store,
                              comment=failure.comment,
-                             op_id=f"resume-{failure.cause}-{task['assignment']}-{self.reconcile_attempt}")
+                             op_id=f"resume-{failure.cause}-{task['assignment']}-{self.reconcile_attempt}",
+                             attribution=self.attribution(failure.comment, task))
         except KankanError as err:
             self.log("label_failed", error=err.message)
 
@@ -1341,7 +1351,8 @@ class Launcher:
                                                session=self.session, prompt=activation.task_prompt(task["phase"]))
         try:
             labels.set_label(self.project, task["card"], self.project.cfg.labels["error"], "delivery", self.store,
-                             comment=text, op_id=f"delivery-{task['id']}-{self.delivery_failures}")
+                             comment=text, op_id=f"delivery-{task['id']}-{self.delivery_failures}",
+                             attribution=self.attribution(text, task))
             failed["label_set"] = True
         except KankanError as err:
             self.log("label_failed", error=err.message)
@@ -1770,7 +1781,8 @@ class Launcher:
                 if cls.background else messages.NO_SIGNAL
             try:
                 labels.set_label(self.project, self.task["card"], self.project.cfg.labels["error"], "inactivity",
-                                 self.store, comment=comment, op_id=f"inactive-{self.task['id']}")
+                                 self.store, comment=comment, op_id=f"inactive-{self.task['id']}",
+                                 attribution=self.attribution(comment))
             except KankanError as err:
                 self.log("label_failed", error=err.message)
 

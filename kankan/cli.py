@@ -36,7 +36,7 @@ COMMANDS: dict[str, CommandHandler] = {}
 # ``statusline`` are offline machine commands (``--version`` is answered by the parser, and `adapter check` on a saved
 # screen by ``is_exempt``). Every other command is checked first: a command added later is refused on a board of
 # another version unless it is listed here.
-EXEMPT_COMMANDS = frozenset({"migrate", "doctor", "destroy", "status", "stop", "skill", "statusline", "partner-run"})
+EXEMPT_COMMANDS = frozenset({"migrate", "doctor", "destroy", "status", "stop", "skill", "statusline", "partner-run", "inspector-run"})
 # ``init`` binds the clone and reads the registry block of the board it is given itself (operations technical §2.3):
 # there is no binding to check before it runs, and a clone whose board another clone took over must still reach it.
 # The hidden ``dispatcher`` and ``supervisor`` check the board themselves at every cycle and stop with ``FATAL_EXIT``
@@ -103,6 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
     adapter.add_argument("--free", action="store_true", help=messages.MODELS_FREE_HELP)
     sub.add_parser("statusline", parents=[_common()])  # hidden: Claude Code's status line (agents technical §5.7)
     sub.add_parser("partner-run", parents=[_common()]).add_argument("directory")  # hidden: strong-weak T§6.3
+    sub.add_parser("inspector-run", parents=[_common()]).add_argument("directory")  # hidden: inspector T§2
     sub.add_parser("dispatcher", parents=[_common()])  # hidden: the dispatcher (agents technical §6.1)
     launcher = sub.add_parser("launcher", parents=[_common()])  # hidden: an instance's launcher (agents technical §5)
     launcher.add_argument("--instance", required=True)
@@ -781,6 +782,12 @@ def _cmd_partner_run(args: argparse.Namespace) -> CommandResult:
     raise SystemExit(partners.run(args.directory))
 
 
+def _cmd_inspector_run(args: argparse.Namespace) -> CommandResult:
+    """``kankan inspector-run <attempt dir>``: an Inspector's worker (inspector T§2), hidden."""
+    from kankan import inspector_run
+    raise SystemExit(inspector_run.worker_main(args.directory))
+
+
 def _posted_text(args: argparse.Namespace) -> str:
     """The text of ``answer`` or ``handoff``: the argument or the file (``--file``), not both."""
     if (args.text is None) == (args.file is None):
@@ -856,6 +863,7 @@ COMMANDS["dispatcher"] = _cmd_dispatcher
 COMMANDS["launcher"] = _cmd_launcher
 COMMANDS["statusline"] = _cmd_statusline
 COMMANDS["partner-run"] = _cmd_partner_run
+COMMANDS["inspector-run"] = _cmd_inspector_run
 COMMANDS["supervisor"] = _cmd_supervisor
 
 

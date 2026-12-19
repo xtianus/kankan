@@ -1007,3 +1007,11 @@ def test_shipped_limit_prefix_stays_on_diagnostic_row(harness, previous):
                for pattern in adapters._anchored_limits(adapter)]
     assert any(match and match.start() == len(previous) + 1 for match in matches)
     assert all(not match or match.start() >= len(previous) + 1 for match in matches)
+
+
+def test_inspector_templates(tmp_path):
+    for value in (["claude", "{model}"], ["claude", "{model}", "{effort}", "{bad}"], "claude"):
+        with pytest.raises(Exception):
+            load_adapter(project(tmp_path, {"claude": {"inspector": value}}), "claude")
+    adapter = load_adapter(project(tmp_path, {"claude": {"inspector": []}}), "claude")
+    assert adapter.inspector == []

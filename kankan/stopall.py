@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
-from kankan import build, clock, partners, procutil
+from kankan import build, clock, inspector_dispatch, partners, procutil
 from kankan.config import Paths, atomic_write_json, file_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import RefStore, seat_ref
@@ -248,6 +248,10 @@ def stop_all(project: Project, *, graceful: bool = False, confirm: Confirm, say:
                                         "remedy": f"systemctl --user disable {agents_up.unit_name(project.paths)}"})
     project.log("stop_all", instances=inv.alive, graceful=graceful, autostart=report["autostart"])
     _stop_dispatcher(project, tmux, graceful, report)
+    try:
+        inspector_dispatch.stop_runs(project)  # inspector T§2: the worker ends, its attempt stays recoverable
+    except (KankanError, OSError) as err:
+        project.log("inspector_stop_failed", error=str(err))
     names = sorted(inv.liveness)
     resolve = _resolve_marker(project.paths)
     if graceful:

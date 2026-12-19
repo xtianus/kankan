@@ -762,6 +762,41 @@ class TrelloClient:
         member: Any = oldest.get("memberCreator") or {}
         return (oldest.get("idMemberCreator") or member.get("id"), member.get("username", ""))
 
+    def card_creation(self, card_id: str) -> Optional[Tuple[str, Optional[str]]]:
+        """(member id, original list ID) of the card's creation action (the oldest of ``createCard``, ``copyCard`` and
+        ``convertToCardFromCheckItem``), or None when Trello no longer has it. The list is ``data.list.id``, None when
+        the action does not name one (Inspector T§3: a fix card is adopted only when its creator and original list
+        match)."""
+        actions = self._ok("GET", f"/1/cards/{card_id}/actions",
+                           {"filter": "createCard,copyCard,convertToCardFromCheckItem",
+                            "fields": "type,idMemberCreator,data", "limit": "1000"})
+        if not isinstance(actions, list):
+            raise KankanError(Status.TRELLO_ERROR, "Trello card creation action: a malformed answer")
+        if not actions:
+            return None
+        oldest = min(actions, key=lambda a: a["id"])
+        data: Dict[str, Any] = oldest["data"] if isinstance(oldest.get("data"), dict) else {}
+        listed: Dict[str, Any] = data["list"] if isinstance(data.get("list"), dict) else {}
+        member = oldest.get("idMemberCreator")
+        list_id = listed.get("id")
+        return (member if isinstance(member, str) else "", list_id if isinstance(list_id, str) else None)
+
+    ALL_CARDS_MAX = 1000  # a result this long may be cut: the caller cannot rely on it being complete
+
+    def all_cards(self, board_id: str) -> List[Card]:
+        """Every open and archived card of the board with its description, from one request (``/cards/all``; Inspector
+        T§3 searches the descriptions for an occurrence marker, Trello's search did not find a fresh card on
+        2026-12-19). A result of ``ALL_CARDS_MAX`` rows or more may be cut and is refused with ``NEEDS_ACTION``."""
+        rows = self._ok("GET", f"/1/boards/{board_id}/cards/all",
+                        {"fields": "name,desc,idBoard,idList,idLabels,closed,shortLink,url,pos,dateLastActivity"})
+        if not isinstance(rows, list) or not all(isinstance(row, dict) and isinstance(row.get("id"), str)
+                                                 and isinstance(row.get("desc", ""), str) for row in rows):
+            raise KankanError(Status.TRELLO_ERROR, "Trello all cards: a malformed answer")
+        if len(rows) >= self.ALL_CARDS_MAX:
+            raise KankanError(Status.NEEDS_ACTION, f"the board has {self.ALL_CARDS_MAX} cards or more, open and "
+                                                   "archived: the marker search cannot be sure to see them all")
+        return [_card(row) for row in rows]
+
     def board_members(self, board_id: str) -> List[Tuple[str, str, str]]:
         """(member id, username, member type) of the board's members (admin, normal, observer)."""
         memberships = self._ok("GET", f"/1/boards/{board_id}/memberships",
@@ -1247,6 +1282,27 @@ class TrelloClient:
         """M12: the card's moves between lists (``updateCard:idList``: ``data.listBefore`` and ``data.listAfter``),
         newest first by date, at most ``limit`` (at most 1000)."""
         return self._actions(card_id, "updateCard:idList", "updateCard", limit)
+
+    LIST_MOVE_PAGE = 1000  # Trello's largest page of actions
+
+    def list_move_history(self, card_id: str, page: int = LIST_MOVE_PAGE) -> List[Action]:
+        """M12 in full: every move of the card between lists (``updateCard:idList``), newest first by date, read in
+        pages of ``page`` actions with the last action ID of a page as the ``before`` cursor (Inspector T§3: the history
+        shows that a card left its list and came back between two polls). A malformed answer or a cursor that does not
+        advance is a ``TRELLO_ERROR``: the history is then unknown, never partial."""
+        params = {"filter": "updateCard:idList", "limit": str(page), "fields": "type,idMemberCreator,date,data"}
+        found: List[Action] = []
+        while True:
+            rows = self._ok("GET", f"/1/cards/{card_id}/actions", params)
+            if not isinstance(rows, list):
+                raise KankanError(Status.TRELLO_ERROR, "Trello card list moves: a malformed answer")
+            found.extend(action for action in (_action(row) for row in rows) if action.type == "updateCard")
+            if len(rows) < page:
+                return sorted(found, key=lambda action: (action.date, action.id), reverse=True)
+            cursor = rows[-1].get("id") if isinstance(rows[-1], dict) else None
+            if not isinstance(cursor, str) or not cursor or ("before" in params and cursor >= params["before"]):
+                raise KankanError(Status.TRELLO_ERROR, "Trello card list moves: invalid page cursor")
+            params["before"] = cursor
 
     @_reports("card", card="card_id")
     def remove_label(self, card_id: str, label_id: str) -> None:

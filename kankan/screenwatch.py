@@ -121,7 +121,8 @@ def _blocked(launcher: Launcher, episode: Dict[str, Any]) -> None:
                                           session=session)
     op_id = f"screen-{launcher.task['id']}-{int(since)}"
     try:
-        labels.set_label(launcher.project, card_id, launcher.project.cfg.labels["error"], "screen", launcher.store)
+        labels.set_label(launcher.project, card_id, launcher.project.cfg.labels["error"], "screen", launcher.store,
+                         attribution=launcher.attribution(text))
         comment = launcher.project.trello.comment_once(
             card_id, f"{text} {notify.mention(launcher.project, card_id)}".rstrip(), op_id)
         episode.update(error_set=True, comment_id=comment.id, cursor=comment.date or "")

@@ -40,8 +40,9 @@ SEAT_FILE_SUFFIXES = tuple(sorted((".lock", ".state.json", ".proc.json", ".state
 INSTANCE_FILE_SUFFIXES = tuple(sorted((".lock", ".state.json", ".proc.json", ".state.lock", ".block.lock", ".block",
                                        ".code-mismatch.lock"), key=len, reverse=True))
 # every ref kankan writes: version 1's card and seat refs, version 0.2's card records, instances, integration branch
-# ownership and the dispatcher's lease (workflow T§2)
-REF_PREFIXES = (CARD_PREFIX, SEAT_PREFIX, INSTANCE_PREFIX, INTEGRATION_PREFIX, DISPATCHER_REF)
+# ownership and the dispatcher's lease (workflow T§2), and the revisions the Inspector pins (inspector T§2)
+INSPECTOR_PREFIX = "refs/kankan-inspector/"
+REF_PREFIXES = (CARD_PREFIX, SEAT_PREFIX, INSTANCE_PREFIX, INTEGRATION_PREFIX, DISPATCHER_REF, INSPECTOR_PREFIX)
 _SEAT_NAME = re.compile(r"[a-z]+-([0-9]+|qa([2-9]|[1-9][0-9]+)?)")
 
 

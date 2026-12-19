@@ -725,6 +725,18 @@ class BoardReader:
         """The card's moves between lists, newest first (operations technical §5.1): read live, never stored."""
         return self.client.list_move_actions(card_id, limit)
 
+    def list_move_history(self, card_id: str, page: int = 1000) -> List[Action]:
+        """Every move of the card between lists, newest first, in pages (Inspector T§3): read live, never stored."""
+        return self.client.list_move_history(card_id, page)
+
+    def card_creation(self, card_id: str) -> Optional[Tuple[str, Optional[str]]]:
+        """(member id, original list ID) of the card's creation action: read live, never stored."""
+        return self.client.card_creation(card_id)
+
+    def all_cards(self) -> List[Card]:
+        """Every open and archived card of the board with its description: read live, never stored."""
+        return self.client.all_cards(self._bound_board_id)
+
     def closed_cards(self, *, limit: int = 1000) -> List[Card]:
         return self.client.closed_cards(self._bound_board_id, limit=limit)
 

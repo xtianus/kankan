@@ -151,6 +151,7 @@ class Adapter:
     label_color: str = ""
     skills_dir: str = ""
     teamreview: List[str] = field(default_factory=list)
+    inspector: List[str] = field(default_factory=list)
     # strong-weak T§10: the partner commands, brief mode (``{model}``, ``{effort}``, optional ``{report}``) and fork
     # mode (also ``{session}``; empty: no fork), both with the full-access arguments, and the variable that holds the
     # lead's conversation id in its tools' environment
@@ -532,6 +533,7 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         _template(adapter.effort_args, {"effort"}, ["effort"] if adapter.effort_args else [])
         _template(adapter.model_check, {"model", "effort"}, _required(adapter, "model", "effort"))
         _template(adapter.teamreview, {"model", "effort"}, _required(adapter, "model", "effort") if adapter.teamreview else [])
+        _template(adapter.inspector, {"model", "effort"}, _required(adapter, "model", "effort") if adapter.inspector else [])
         _check_partner(adapter)
         _template(adapter.version_command, set())
         _template(adapter.models_from.get("command", []), set())

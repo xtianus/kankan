@@ -155,6 +155,11 @@
     "label_color": "orange",
     "maker": "anthropic",
     "skills_dir": "~/.claude/skills",
+    "inspector": [
+      "claude", "-p", "--no-session-persistence", "--model", "{model}", "--effort", "{effort}",
+      "--permission-mode", "plan", "--disallowedTools", "Edit,Write,NotebookEdit,Bash,WebFetch,WebSearch",
+      "--setting-sources", "", "--strict-mcp-config"
+    ],
     "teamreview": [
       "claude",
       "-p",
@@ -406,6 +411,10 @@
     "label_color": "green",
     "maker": "openai",
     "skills_dir": "~/.codex/skills",
+    "inspector": [
+      "codex", "exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never",
+      "--model", "{model}", "-c", "model_reasoning_effort=\"{effort}\"", "-"
+    ],
     "teamreview": [
       "codex",
       "exec",

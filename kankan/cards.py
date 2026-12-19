@@ -21,7 +21,7 @@ from kankan.errors import KankanError, Status
 from kankan.refstore import (CARD_PREFIX, Create, Delete, Integration, Op, RefValue, Update, Verify, card_ref,
                              dispatcher_ref, instance_ref)
 from kankan.trello import Card, Label, Snapshot
-from kankan import attachments, checklists, labels, messages, worktrees
+from kankan import attachments, checklists, inspector, labels, messages, worktrees
 from kankan.analysis import reset_for_rework
 
 if TYPE_CHECKING:
@@ -577,6 +577,42 @@ def _converge_locked(project: Project, actor: Actor, card_id: str, value: RefVal
         return [Event("suspend", card_id, record.holder)]
     return _follow(project, actor, ref, value, record, card, state, board_labels)
 
+def error_attribution(project: Project, detail: str, *, instance: Optional[str] = None,
+                      task: Optional[Mapping[str, Any]] = None, screen: Optional[str] = None,
+                      worktree: Any = None) -> Any:
+    """The failure-time attribution of an ``Error`` that an agent attempt caused (inspector T§1), built while the
+    instance still holds the task: its type, task ID, phase, the screen (the caller's capture, or the pane the
+    instance's process record names) and the checkout's HEAD. A task without a type is ``unknown``; a missing
+    screen records why. None while ``inspector_enabled`` is off. Never reads another instance's pane or checkout."""
+    from kankan import inspector, inspectorstate
+    if not inspector.enabled(project):
+        return None  # off: no screen, revision or pane capture at all (inspector T§1)
+    kind = (task or {}).get("type")
+    screen_source = "launcher" if screen else None
+    missing = None
+    if not screen and instance:
+        try:
+            from kankan import instances
+            from kankan.tmux import Tmux
+            pane = (instances.read_proc(project, instance) or {}).get("pane")
+            if pane:
+                screen, screen_source = Tmux().capture(str(pane)), "pane"
+            else:
+                missing = "the instance has no recorded pane"
+        except (KankanError, OSError) as err:
+            missing = f"the pane could not be read: {getattr(err, 'message', str(err))}"
+    if not screen:
+        screen = None
+        missing = missing or "no screen was captured"
+    if worktree is None and task:
+        worktree = task.get("worktree")
+    return inspector.Attribution(
+        detail=detail, agent_type=str(kind) if kind else inspectorstate.UNKNOWN_AGENT,
+        phase=(task or {}).get("phase"), task_id=(task or {}).get("id"), instance=instance, screen=screen,
+        screen_source=screen_source, screen_missing=missing, revision=inspector.checkout_revision(worktree),
+        revision_source="checkout" if worktree else None)
+
+
 def _write(project: Project, actor: Actor, ref: str, value: RefValue, record: Record) -> bool:
     oid = project.refs.write_blob(record.to_dict())
     return project.refs.transaction([*_verify(actor), Update(ref, oid, value.oid)])
@@ -593,7 +629,8 @@ def _finish_pending(project: Project, actor: Actor, ref: str, value: RefValue, c
             try:
                 labels.set_label(project, card_id, project.cfg.labels["error"], "convergence", state,
                                  comment=messages.CONVERGENCE_FAILED.format(error=failed.message),
-                                 op_id=f"convfail-{value.oid}")
+                                 op_id=f"convfail-{value.oid}",
+                                 attribution=inspector.no_agent(f"convergence: {failed.message}"))
             except KankanError as err:
                 project.log("label_failed", card=card_id, error=err.message)
             events.append(Event("error", card_id))
