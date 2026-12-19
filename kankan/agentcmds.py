@@ -279,7 +279,8 @@ def context(name: str, *, project: Optional[Project] = None, key: Optional[str] 
 
 
 def _partners_checked(name: str, ctx: AgentContext) -> AgentContext:
-    """strong-weak T§5: a releasing or turn-ending command of an implementation task refuses while a partner runs."""
+    """strong-weak T§5, partner-tests T§4: a releasing or turn-ending command of a task in a partner phase refuses while
+    a partner runs."""
     if ctx.phase in PARTNER_PHASES and name.split()[0] in PARTNER_RELEASING:
         from kankan import partners
         partners.require_none_active(ctx.project, ctx.instance, str(ctx.task["id"]))

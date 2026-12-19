@@ -696,7 +696,7 @@ ACCEPTANCE = {
             "partner_ending:end_task_ends_the_partners_of_a_reviewer_and_an_integrator",
             "partner_ending:recovering_a_dead_reviewer_or_integrator_ends_its_partners_and_keeps_the_records",
             "partner_ending:an_immediate_stop_ends_the_attempts_of_a_reviewer_and_an_integrator",
-            "limit_reassign:retirement_ends_the_partners_of_a_stalled_integrator",
+            "limit_reassign:a_stalled_integrators_reassignment_waits_for_its_partner_runner",
         ),
         7: ("partners_e2e:question_cards_delegate_nothing_and_plain_merge_can_delegate_tests",),
         8: (

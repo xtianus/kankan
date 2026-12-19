@@ -1182,7 +1182,7 @@ def test_retirement_ends_the_stalled_conversation_partners_and_their_records(pro
     assert ended(late) and not partners.instance_dir(project.paths, launcher.instance).joinpath(task_id).exists()
 
 
-def test_retirement_ends_the_partners_of_a_stalled_integrator(project, fake, launchers, monkeypatch):
+def test_a_stalled_integrators_reassignment_waits_for_its_partner_runner(project, fake, launchers, monkeypatch):
     """The stop barrier defers an integrator's reassignment while its partner runner is active."""
     from kankan import procutil
     from tests.partner_helpers import ended, fake_attempt

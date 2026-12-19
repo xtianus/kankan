@@ -98,9 +98,9 @@ Drop "(not implemented)" from the titles of both specification files once implem
 - `tests/test_partners.py`
 - `tests/test_partner_ending.py`
 - `tests/test_limit_reassign.py`
+- `tests/test_model_check_limits.py`
 - `tests/test_skill_files.py`
 - `tests/test_skill_texts.py`
 - `tests/test_effective_skills.py`
-- `tests/test_packaging.py`
 - `tests/test_partners_e2e.py`
 - `tests/test_acceptance_index.py`
