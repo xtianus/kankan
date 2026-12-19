@@ -60,7 +60,7 @@ Tests: `tests/test_skill_files.py` (required phrases: `test runs:` in `kankan-pa
 - `docs/developer-manual.md` §3.5: the live scenario of T§8 (a card through the three phases with a partner ticked, and a card ticking `skip partner in integration`).
 - `aiknowledge/`: add to the most relevant file (or `workflow.md`) that partners serve implementation, review and integration, with one `Workflow` item per phase.
 - `kankan/VERSION`: increment.
-- No change to `aispecs/kanban_requirements.md`: the items use the checklist endpoints already listed (T§2).
+- `aispecs/kanban_requirements.md`: the strong-weak paragraph names the two new items and the phase's own item read in review and integration; the items use the checklist endpoints already listed (T§2).
 
 Run the full suite in parallel and mypy at the end.
 
@@ -90,6 +90,7 @@ Drop "(not implemented)" from the titles of both specification files once implem
 - `aiknowledge/*.md`
 - `aispecs/partner-tests_spec_functional.md`
 - `aispecs/partner-tests_spec_technical.md`
+- `aispecs/kanban_requirements.md`
 - `aiplans/partner-tests_plan.md`
 - `tests/test_checklists.py`
 - `tests/test_normalize.py`
