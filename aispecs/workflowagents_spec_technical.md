@@ -147,6 +147,8 @@ Created by the launcher at the instance's first start (`git worktree add --detac
 
 ### 5.2 The step
 
+[false-usage-limits T§2](false-usage-limits_spec_technical.md#2-separate-cardless-recovery-from-held-card-and-retirement-tracking) performs cardless recovery before dialog and screen-watch early returns.
+
 Every `SCREEN_POLL` (1 second) the launcher runs one step, in this order (reused order, changed content):
 1. refresh settings from the properties files (cheap: by modification time);
 2. lease check: the ref still names its session (otherwise exit 0 at once: recovered elsewhere);
@@ -174,6 +176,8 @@ The instance state is derived: `working` for `starting` with a task, `working`, 
 
 ### 5.4 Screen classification
 
+[false-usage-limits T§1](false-usage-limits_spec_technical.md#1-require-diagnostic-wording) removes the bare monthly spend pattern and confines shipped prefixes to the diagnostic row.
+
 **Implements F§5.6.** Reused: `adapters.classify`. The launcher captures the pane (`tmux capture-pane -p`), keeps the last `tail_lines` non-empty lines, and classifies in this order, matching `adapters.classify`: `known` → `harness_prompt` → `trust` → `limit` → `working` → `logged_out` → `ready` → `unrecognized` (`unknown`). `adapters.classify`'s stale-limit rule applies: two `prompt_line` matches, or a `working` match, below the last limit line end the limit. Each class is a list of regular expressions of the adapter, matched on the tail with colours and OSC sequences removed. Codex's `ready` list holds its usual footer hint (`← for agents · ? for shortcuts`) and its text-selection footer (`^c copy · enter copy & follow · esc clear`), which replaces the hint while a user's mouse selection lasts and goes away at the next key typed; both footers also show while Codex works, so `working` taking precedence keeps a selection during a turn from reading as ready.
 
 ### 5.5 Writes and confirmed delivery
@@ -195,7 +199,9 @@ The instance state is derived: `working` for `starting` with a task, `working`, 
 
 ### 5.8 Usage limits
 
-**Implements F§5.4.** Reused: limit tracking. A `limit` screen makes the instance `limited` (`stalled`); the screen classifier and model checks share `adapters.limit_reset_text` to associate a reset with the limit that triggered it. A reset in a later `·` segment applies only if that segment and any intervening segment introduce no other limit before the reset. When a reset is found in the last limit message, the time is read in its time zone or the server's (a past time means the next day), and the card gets `Resume YYYY-MM-DD hh:mm` (the previous `Resume` label removed when the time changes). A limit is recognized only from the harness's own message, which starts its line ([limit detection T§2](limit-detection_spec_technical.md#2-anchored-limit-patterns)): when the adapter is loaded, each `limit` pattern is anchored after `limit_line_prefix`, a regular expression matched at the start of a line (default: leading whitespace, the harness's marker `⎿` or `■`, and at most three words without sentence punctuation; empty means leading whitespace only), each as a group that keeps its own inline flags, after a `^` that enforces the line start for any prefix; the gaps of the default patterns stop at sentence punctuation. A limit sentence later in a line of the agent's own reply never counts; `kankan adapter check` reports the configured pattern that matched. The limit counts only while it is the latest thing on the screen: a submitted prompt line (`prompt_line`) followed by the ready screen, or the agent working, below the message ends it, removes the label and restores the previous state. kankan never writes because a limit ended. While any instance of a harness is `limited`, the dispatcher starts no new instance of that harness. A stop request pending 30 minutes in `limited` with a card gets one comment (op-id `stoplimit-<task>`) with `kankan instance recover <instance> --kill`.
+[false-usage-limits T§2](false-usage-limits_spec_technical.md#2-separate-cardless-recovery-from-held-card-and-retirement-tracking) skips limit entry during closeout and for idle cardless launchers, and preserves retirement episodes.
+
+**Implements F§5.4.** Reused: limit tracking. A `limit` screen on a held task outside closeout makes the instance `limited` (`stalled`); the screen classifier and model checks share `adapters.limit_reset_text` to associate a reset with the limit that triggered it. A reset in a later `·` segment applies only if that segment and any intervening segment introduce no other limit before the reset. When a reset is found in the last limit message, the time is read in its time zone or the server's (a past time means the next day), and the card gets `Resume YYYY-MM-DD hh:mm` (the previous `Resume` label removed when the time changes). A limit is recognized only from the harness's own message, which starts its line ([limit detection T§2](limit-detection_spec_technical.md#2-anchored-limit-patterns)): when the adapter is loaded, each `limit` pattern is anchored after `limit_line_prefix`, a regular expression matched at the start of a line (shipped Claude Code and Codex defaults allow same-row whitespace, an optional marker and up to three words without sentence punctuation; Devin allows same-row leading whitespace; empty means leading whitespace only), each as a group that keeps its own inline flags, after a `^` that enforces the line start for any prefix; the gaps of the default patterns stop at sentence punctuation. A limit sentence later in a line of the agent's own reply never counts; `kankan adapter check` reports the configured pattern that matched. The limit counts only while it is the latest thing on the screen: a submitted prompt line (`prompt_line`) followed by the ready screen, or the agent working, below the message ends it, removes the label and restores the previous state. kankan never writes because a limit ended. While any instance of a harness is `limited`, the dispatcher starts no new instance of that harness. A stop request pending 30 minutes in `limited` with a card gets one comment (op-id `stoplimit-<task>`) with `kankan instance recover <instance> --kill`.
 
 ### 5.9 Unrecognized screens
 
@@ -230,6 +236,8 @@ Every `wait_poll_seconds` (new cards are seen with `poll_seconds` freshness; hel
 5. **idle management** ([§6.6](#66-idle-instances)), then write `dispatcher.state.json`.
 
 ### 6.3 Choosing a type
+
+[false-usage-limits T§2](false-usage-limits_spec_technical.md#2-separate-cardless-recovery-from-held-card-and-retirement-tracking) clears a false cardless stall so the existing cross-phase dispatch check can permit the harness again.
 
 For a card in phase *P* that is not waiting with `awaiting approval`, the type rules are, from the types of *P* ([§3.5](#35-effective-values)):
 1. **allowed:** the card's `only use` items for *P* (read live in the assignment) restrict the set: every ticked `only use <type> for <p>` must equal the type, every ticked `only use <harness> for <p>` must name its harness; ticks that no single type satisfies → `workflow agents conflict`; integration has no items; an implementer label (implementation, task cards) restricts to that type; a conflict between the label and the items is `workflow agents conflict`;

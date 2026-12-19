@@ -62,6 +62,8 @@ kankan prints, whenever it creates or ticks a card, the values ticked and where 
 
 ### 4.5 Model checks
 
+[false-usage-limits F§2](false-usage-limits_spec_functional.md#2-limit-messages-and-wrapped-replies) excludes wrapped monthly spend references from model-check limit results.
+
 See the [Claude model-check amendment](claude-model-checks_spec_functional.md) and the [Codex model-check amendment](codex-model-checks_spec_functional.md) for how model checks handle usage limits, confirmed logouts and explicit rejections.
 
 The harnesses are updated independently of kankan, so any combination can stop working. Before a combination is first used, after each new version of a harness, right after a change is applied, and in `doctor`, kankan checks it with a tiny one-shot request to that harness (about 2,300–2,800 tokens), which reads no skills, neither the user's nor those bundled with the harness, and none of the user's instruction files, memory, tools, plugins or settings. A rejected combination gets `Error` on the setting card with the harness's message, and that harness takes no new card in that phase until the user ticks another item or the harness changes; the other harnesses and phases go on and `kankan status` says why cards wait. A check that does not finish is repeated after 10 minutes; until a check passes, the combination is shown as not verified and not used. Checks never delay `HOLD`, user moves or stop requests.
@@ -81,6 +83,8 @@ An instance is started with its type's model version and effort. When the instan
 An **instance** is one agent of one type running in a tmux session for one phase, for its whole life: its skills are those of its phase. It holds at most one card at a time. Instances are named `<phase>-<harness>-<n>` (`analysis-claude-1`, `impl-codex-2`, `review-claude-1`, `integration-claude-1`), the lowest free number first; the tmux session is `kk-<project>-<instance>` (the prefix `kk-` can be changed, [ops §2.5](workflowops_spec_functional.md#25-workflow-customization)), visible to `airesumer.sh`; kankan's other sessions start with `kkx-` (the prefix with `x` before its `-`), which `airesumer.sh` ignores. Each instance has its own worktree under `~/coding/.kankan/<project>/`, created when the instance starts and deleted when it is removed. The user can attach to its session to watch or type.
 
 ### 5.2 States
+
+[false-usage-limits F§3](false-usage-limits_spec_functional.md#3-finishing-and-recovering-without-a-card) returns a cardless usage-limit stall to idle at the next screen check unless it awaits retirement.
 
 | State | Meaning |
 |---|---|
@@ -102,6 +106,8 @@ An agent's prompt cache is **warm** until its expiry time, then **cold**. kankan
 An instance whose agent restarts starts cold. The expiry is shown on the cards waiting for the user ([workflow §14.4](workflow_spec_functional.md#144-cards-waiting-for-the-user)).
 
 ### 5.4 Stalled instances
+
+[false-usage-limits F§3](false-usage-limits_spec_functional.md#3-finishing-and-recovering-without-a-card) prevents closing and idle instances from opening a limit and preserves retirement after reassignment.
 
 **Usage limit.** When the agent shows a usage-limit message, the instance is `stalled` and the card it holds gets the label `Resume YYYY-MM-DD hh:mm` if the last limit message gives a reset for the limit blocking the agent (in its time zone, or the server's; a time already passed means the next day; a later message with another time replaces the label). Resuming is the job of `airesumer.sh`; kankan never writes to an agent because a limit ended. A limit message counts only while it is the latest thing the agent did: once a submitted prompt (such as `resume` typed by `airesumer.sh`) followed by the agent's prompt line, or the agent working, appears below it, the instance leaves `stalled` and the `Resume` label is removed. While an instance of a harness is stalled by a usage limit, kankan starts no new instance of that harness: another agent of the same account would meet the same limit ([§6](#6-capacity-and-dispatch)).
 
@@ -176,6 +182,8 @@ The line about kankan's last write appears only when a write was sent less than 
 **Codex model retirement.** Codex's notice ("… retires on …", "Use existing model") is a known dialog answered with **Use existing model**: the model is chosen on the board, and switching silently would run the task with a model nobody chose. kankan records the notice's text in the audit log; when the model is withdrawn, the model check reports it ([§4.5](#45-model-checks)).
 
 ## 6. Capacity and dispatch
+
+[false-usage-limits F§3](false-usage-limits_spec_functional.md#3-finishing-and-recovering-without-a-card) restores cross-phase dispatch after a cardless false stall recovers while preserving the retirement block.
 
 **Assignment.** Each phase is served by one or more agent types, at most one per harness, each with a **maximum number of instances** ([§7.1](#71-kankan-up)). The analysis, implementation, review and integration phases all follow the same rules.
 

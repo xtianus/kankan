@@ -1180,3 +1180,37 @@ def test_retirement_ends_the_stalled_conversation_partners_and_their_records(pro
     launcher.tmux.show(RESUMED)
     run_steps(launcher, 1)
     assert ended(late) and not partners.instance_dir(project.paths, launcher.instance).joinpath(task_id).exists()
+
+
+def test_a_released_conversation_stays_limited_with_its_marker_until_it_resumes(project, fake, launchers):
+    """false-usage-limits F§4.5: after the release the former conversation holds no card, and cardless polls of the
+    unchanged limit keep it ``limited`` with its retirement marker (the cardless recovery never takes it), blocking
+    the harness until the conversation resumes and is retired."""
+    launcher, card, path = _released_and_stalled(project, fake, launchers)
+    marker = limit_reassign.episode(launcher)["retire"]
+    assert marker is not None
+    for _ in range(3):
+        run_steps(launcher, 3)
+        assert launcher.state == "limited" and launcher.task is None
+        assert instancestate.load_state(project.paths, launcher.instance).launcher_state == "limited"
+        assert limit_reassign.episode(launcher)["retire"] == marker
+    fake.add_card(project.cfg.lists["analysis"], "Queued")
+    started = []
+    dispatcher.cycle(project, start=lambda project, name: started.append(name) or True)
+    assert not [name for name in started if "claude" in name]  # the harness stays blocked pending retirement
+    restarted = []
+    launcher.restart_fresh = lambda: restarted.append(1)  # type: ignore[method-assign]  # test double
+    launcher.tmux.show(RESUMED)
+    run_steps(launcher, 2)
+    assert restarted == [1] and limit_reassign.episode(launcher) is None
+
+
+def test_a_released_conversation_resuming_into_a_newer_limit_is_retired(project, fake, launchers):
+    """false-usage-limits F§4.5: the former conversation resumes and meets a newer limit before any poll saw the
+    resumption: the cardless recovery leaves its marked episode alone and the limit observation retires it."""
+    launcher, card, path = _released_and_stalled(project, fake, launchers)
+    restarted = []
+    launcher.restart_fresh = lambda: restarted.append(1)  # type: ignore[method-assign]  # test double
+    launcher.tmux.show(RESUMED + "\n  ⎿  You've hit your session limit · resets 3am")
+    run_steps(launcher, 2)
+    assert restarted == [1] and limit_reassign.episode(launcher) is None and launcher.task is None

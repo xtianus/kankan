@@ -1,4 +1,4 @@
-# False usage-limit stalls — functional specification (not implemented)
+# False usage-limit stalls — functional specification
 
 This specification changes [agents F§4.5](workflowagents_spec_functional.md#45-model-checks), [agents F§5.2](workflowagents_spec_functional.md#52-states), [agents F§5.4](workflowagents_spec_functional.md#54-stalled-instances), [agents F§6](workflowagents_spec_functional.md#6-capacity-and-dispatch), [strong-weak F§7](strong-weak_spec_functional.md#7-suspension-hold-stops-and-limits) and the treatment of wrapped monthly spend references in [limit-detection F§2–§4](limit-detection_spec_functional.md#2-behaviour).
 

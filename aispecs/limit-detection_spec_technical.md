@@ -8,10 +8,12 @@ Implements [limit-detection F](limit-detection_spec_functional.md). Changes [age
 
 ## 2. Anchored limit patterns
 
+[false-usage-limits T§1](false-usage-limits_spec_technical.md#1-require-diagnostic-wording) removes the bare monthly spend pattern and keeps shipped prefixes on the diagnostic row.
+
 **Implements F§2.** Each adapter gains `limit_line_prefix`, a regular expression matched at the start of a line; defaults in `adapters_default.json`:
 
-- Claude Code: `^\s*(?:⎿\s*)?(?:[^\s.:;!?]+\s+){0,3}?`
-- Codex: `^\s*(?:■\s*)?(?:[^\s.:;!?]+\s+){0,3}?`
+- Claude Code: `^[^\S\r\n]*(?:⎿[^\S\r\n]*)?(?:[^\s.:;!?]+[^\S\r\n]+){0,3}?`
+- Codex: `^[^\S\r\n]*(?:■[^\S\r\n]*)?(?:[^\s.:;!?]+[^\S\r\n]+){0,3}?`
 
 The prefix allows the harness marker and up to three words without sentence punctuation before the limit wording, so lead-ins such as "Claude usage limit reached" and "Your workspace is out of credits" still match. When the adapter is loaded (`adapters._anchored_limits`), each `limit` pattern `p` is used as `"^" + group(limit_line_prefix) + group(p)`, where a group keeps its expression's meaning: its leading global inline flags such as `(?i)` become the group's scoped flags (`(?i:…)`), so they apply to it alone, and a verbose group ends with a newline so that a trailing comment cannot swallow its closing parenthesis. The leading `^` enforces the line start also for a prefix without its own. A prefix should use only non-capturing groups, since a capture in it would renumber the pattern's numeric backreferences. The gaps of the default patterns (`[^.:;!?\n]{0,N}`, formerly `.{0,N}`) stop at sentence punctuation, so a lead-in word cannot reach a limit wording after a colon; `_FLAGS` already include `re.M`, so `^` anchors at each line. The anchored list is kept in `Adapter.limit_lines` (an ordinary field, so `dataclasses.replace` copies it), while `Adapter.limit` stays the configured list; `classify` and `_classify_limit` look for limits with `_limit_match`, which matches `limit_lines` and returns the configured pattern. Nothing else changes: the stale rule and `limit_reset` in the 8-line window stay. Checked with `classify` on 2026-12-15: every `limit__*` fixture stays `limit`, and the captured screen becomes `ready`. A user override of `limit` in the adapter override file keeps working, since the prefix wraps it; an override may also set `limit_line_prefix` (an empty string or an absent key meaning start of line with leading whitespace only, `^\s*`).
 
@@ -19,7 +21,9 @@ The prefix allows the harness marker and up to three words without sentence punc
 
 ## 3. Recovery of a false limit
 
-**Implements F§2 (last item).** No extra code: after the update, the next `classify` of the unchanged screen returns `ready`, and `track_limit` restores `prev_state` (or `working`, which the idle path then corrects as for any ready screen), clears the `Resume` label if one was set, and the dispatcher's harness check no longer sees a `limited` instance. The plan verifies this path for an instance with no card (`prev_state` `idle`).
+[false-usage-limits T§2](false-usage-limits_spec_technical.md#2-separate-cardless-recovery-from-held-card-and-retirement-tracking) recovers cardless stalls even when limit text remains visible, except when retirement is pending.
+
+**Implements F§2 (last item).** A running launcher returns a cardless `limited` instance to `idle` at its next screen check, clearing an unmarked episode even if the screen still matches a limit; a retirement-marked episode remains stalled until its conversation resumes.
 
 ## 4. Tests
 

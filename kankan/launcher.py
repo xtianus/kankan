@@ -822,6 +822,8 @@ class Launcher:
                 return True
             self.startup_step(cls)
             return self.exit_now
+        if self.task is None and self.state in ("closing", "idle", "limited"):
+            self.recover_cardless_limit()  # false-usage-limits T§2: before the dialog and screen-watch returns
         if dialog:
             return False
         if screenwatch.step(self, cls):  # blocked: no write, no forwarding; the card's checks go on
@@ -1838,8 +1840,29 @@ class Launcher:
         self.set_state("waiting_human")
 
     # ------------------------------------------------------------------ usage limits (agents T§5.8)
+    def recover_cardless_limit(self) -> None:
+        """False-usage-limits T§2: without a card, a limit episode that does not await retirement is stale, and a
+        ``limited`` instance returns to ``idle`` whatever the screen shows. No pane input and no card effect; stale
+        offers of ended assignments are the dispatcher reconciliation's."""
+        current = self.load().limit_episode
+        if isinstance(current, dict) and current.get("retire") is not None:
+            return  # limit-reassign T§4: the former conversation stays limited until it resumes and is retired
+        if self.state != "limited" and current is None:
+            return
+        self.prev_state = None
+        self.resume_label = self.resume_window = None
+        self.limit_stop_since, self.limit_stop_reported = None, False
+        if self.state == "limited":
+            self.log("limit_cardless_recovered", episode=(current or {}).get("id"))
+            self.set_state("idle", also=lambda state: setattr(state, "limit_episode", None))
+        else:
+            self.log("limit_episode_dropped", episode=current.get("id") if isinstance(current, dict) else None)
+            self.update(lambda state: setattr(state, "limit_episode", None))
+
     def track_limit(self, cls: Classification) -> None:
         if cls.state == "limit":
+            if self.state == "closing" or (self.state == "idle" and self.task is None):
+                return  # false-usage-limits T§2: a finished task's output or an old conversation opens no limit
             if self.state != "limited":
                 self.prev_state = self.state
                 self.set_state("limited")
@@ -1903,7 +1926,7 @@ class Launcher:
     def closing(self, cls: Classification) -> None:
         if self.task is not None:
             self.end_task(clear_prefix=True, state="closing")
-        if cls.state in ("ready", "unknown") or clock.monotonic() - self.closing_since > CLOSING_SECONDS:
+        if cls.state in ("ready", "unknown", "limit") or clock.monotonic() - self.closing_since > CLOSING_SECONDS:
             self.set_state("idle")
 
     def end_task(self, *, clear_prefix: bool, state: str = "idle") -> None:

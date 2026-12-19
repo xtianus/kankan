@@ -1,4 +1,4 @@
-# False usage-limit stalls — technical specification (not implemented)
+# False usage-limit stalls — technical specification
 
 Implements [false-usage-limits F](false-usage-limits_spec_functional.md). It updates [agents T§5.2](workflowagents_spec_technical.md#52-the-step), [agents T§5.4](workflowagents_spec_technical.md#54-screen-classification), [agents T§5.8](workflowagents_spec_technical.md#58-usage-limits) and the application of [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type). It supersedes the relevant default-pattern and legacy-recovery rules in [limit-detection T§2–§3](limit-detection_spec_technical.md#2-anchored-limit-patterns) and uses the retirement protocol in [limit-reassign T§4](limit-reassign_spec_technical.md#4-fencing-and-keeping-the-launcher).
 

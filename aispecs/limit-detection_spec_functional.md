@@ -16,17 +16,23 @@ A real Claude Code limit, a few hours earlier, stalled two instances at once and
 
 ## 2. Behaviour
 
+[false-usage-limits F§2](false-usage-limits_spec_functional.md#2-limit-messages-and-wrapped-replies) excludes wrapped monthly spend references while retaining complete diagnostics.
+
 - kankan recognizes a usage limit only from the message the harness shows, which starts its own line on the screen, possibly after the harness's marker for a message (`⎿` for Claude Code, `■` for Codex) and at most three words before the limit wording (as in "Claude usage limit reached" or "Your workspace is out of credits"). A limit sentence that comes later in a line of the agent's reply, after other words or after a period, colon or other sentence punctuation, never counts.
 - Everything else in [agents F§5.4](workflowagents_spec_functional.md#54-stalled-instances) is unchanged: the `Resume` label, its time, the end of a limit when a prompt and the ready screen or the agent working appear below it, and the rule that stops new instances of a stalled harness.
 - An instance wrongly `stalled` by the old recognition, as `impl-claude-1` is, leaves `stalled` at its next screen check once kankan is updated, without any action by the user.
 
 ## 3. Acceptance tests
 
+[false-usage-limits F§2](false-usage-limits_spec_functional.md#2-limit-messages-and-wrapped-replies) adds wrapped-reference and explicit-diagnostic coverage for screens, partners and model checks.
+
 1. The saved screen of `impl-claude-1` from 2026-12-15, whose agent summary mentions "usage limit was reached" in the middle of a line, is read as ready, not as a usage limit, by `kankan adapter check` with the Claude Code adapter.
 2. Every saved real or synthetic usage-limit screen of Claude Code and Codex is still read as a usage limit, with the same reset time.
 3. An idle instance on the first screen is `idle`, not `stalled`, and kankan starts new Claude Code instances as the board needs them.
 
 ## 4. Out of scope
+
+[false-usage-limits F§2](false-usage-limits_spec_functional.md#2-limit-messages-and-wrapped-replies) addresses wrapped bare monthly spend references, although prose beginning with a complete diagnostic can still match.
 
 - Real Claude Code limit screens: none has been captured yet; the Claude Code patterns stay synthetic until one is ([adapter notes](../docs/adapter-notes.md)).
 - A line of the agent's reply that starts with a limit sentence, or wraps so that one does ("Codex usage limit reached earlier"): improbable, accepted as a limitation.

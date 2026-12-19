@@ -185,6 +185,10 @@ A real Codex 0.177.4 usage-limit screen, captured from `review-codex-1` and save
 
 Since then every `limit` pattern is anchored at the start of a line after the adapter's `limit_line_prefix`: leading whitespace, the harness's optional message marker (`⎿` for Claude Code, `■` for Codex) and at most three words without sentence punctuation (`.:;!?`), so that "Claude usage limit reached" and "Your workspace is out of credits" still match. The gaps inside the default patterns stop at the same punctuation, so "We reached the end: Claude's usage limit was mentioned" does not match either. An override of `limit` is anchored the same way and keeps its own leading inline flags; an override may also set `limit_line_prefix` (an empty string or no key means leading whitespace only; the line start is enforced in any case). Use only non-capturing groups in a custom prefix: a capture there renumbers the numeric backreferences of the limit patterns. A reply line that itself starts with a limit sentence is still taken for a limit.
 
+## Devin wrapped monthly spend reference (2026-12-18)
+
+A Devin closing summary had a wrapped, indented continuation beginning `monthly spend limit` while Devin sat at its ready composer; the bare default pattern matched that prose and falsely stalled the cardless instance. The shipped defaults now omit the bare pattern and keep prefixes on the diagnostic row. Devin’s real quota screen remains unobserved, so its limit patterns are borrowed from Claude Code and Codex diagnostic wording. Prose starting a line with a complete diagnostic can still look like a limit. Explicit adapter overrides copied from the old defaults retain the bare wording until edited.
+
 ## Partners: session ids, forks and the cache (2026-12-16)
 
 Observed on Claude Code 2.1.348 and Codex 0.177.4 for strong-weak collaboration ([technical §1](../aispecs/strong-weak_spec_technical.md#1-overview-evidence-and-unknowns)):
