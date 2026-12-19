@@ -237,8 +237,9 @@ def test_integration_test_attempt_blocks_integrate_and_retests_after_sync(projec
 
 def test_an_integrator_follows_a_policy_changed_after_a_reread(project, fake_trello, agents, tmp_path):
     """partner-tests F§7 test 11: without a test command the integrator's partner tests the tip; once a test command
-    is set, the reread policy gives it no tests and kankan's verification, which passes on the tip the partner tested;
-    that tip is integrated and no second partner attempt was needed."""
+    is set, `verify` is refused until the task is read again, the reread policy gives no tests and kankan's
+    verification, which runs on the tip the partner tested; that tip is integrated with no second partner attempt."""
+    import shlex
     from kankan import gitutil, tune
     card = fake_trello.add_card(project.cfg.lists["integration"], "Integrate me")
     integrator = agents.activate(card, "integration")
@@ -251,13 +252,20 @@ def test_an_integrator_follows_a_policy_changed_after_a_reread(project, fake_tre
     attempt = integrator.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say passed"))
     integrator.ok("partner", "wait", "--id", str(attempt["id"]))
     assert wait_final(project, integrator, attempt["id"])["status"] == "done"
-    tune.write_value(project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE, "test_command", "true")
+    recorded = tmp_path / "verified-head"
+    command = f"git rev-parse HEAD > {shlex.quote(str(recorded))}"
+    tune.write_value(project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE, "test_command", command)
+    refusal = integrator.run("verify", "--tested", tested)[1]
+    assert refusal["status"] == "needs_action"
+    assert "test command was set or cleared" in refusal["message"]
+    assert not recorded.exists()
     data = integrator.ok("task")
     assert data["workflow"]["tests"] == "none" and data["workflow"]["verify"] is True
     assert data["workflow"]["partners"] is True  # frozen for the task; the skill gives no tests when the policy says none
     assert gitutil.out(integrator.worktree, ["rev-parse", "HEAD"]) == tested
     verified = integrator.ok("verify", "--tested", tested)
     assert verified["ok"] is True and verified["skipped"] is False
+    assert recorded.read_text().strip() == tested
     integrator.ok("integrate", "--tested", tested)
     branch = project.cfg.integration_branch
     assert gitutil.out(project.paths.repo, ["rev-parse", f"{branch}^2"]) == tested
