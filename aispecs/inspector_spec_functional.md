@@ -1,4 +1,4 @@
-# Inspector — functional specification (not implemented)
+# Inspector — functional specification
 
 Adds Inspector fix cards to the workflow and extends agent configuration, dispatch and error recovery. See [workflow F§4.1 (lists)](workflow_spec_functional.md#41-lists), [workflow F§4.3 (card checklists)](workflow_spec_functional.md#43-card-checklists), [workflow F§5.1 (Normalization)](workflow_spec_functional.md#51-normalization), [agents F§4.1 (setting cards)](workflowagents_spec_functional.md#41-the-cards), [agents F§6 (capacity and dispatch)](workflowagents_spec_functional.md#6-capacity-and-dispatch) and [operations F§8 (errors and recovery)](workflowops_spec_functional.md#8-errors-and-recovery).
 

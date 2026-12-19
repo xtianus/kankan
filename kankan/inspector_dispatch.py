@@ -13,8 +13,8 @@ from typing import TYPE_CHECKING, Callable, Iterable, Mapping, Optional
 
 from kankan import boardsettings, clock, inspector, inspectorstate, login
 from kankan.errors import KankanError
-from kankan.inspectorstate import (CREATE_CREATED, CREATE_NONE, CREATE_PREPARED, CREATE_SENDING, CREATE_UNCERTAIN,
-                                   FAILED, INCONCLUSIVE, PUBLISHING, QUEUED, READY, RUNNING, UNATTRIBUTED, Attempt,
+from kankan.inspectorstate import (CREATE_CREATED, CREATE_NONE, CREATE_SENDING, CREATE_UNCERTAIN,
+                                   FAILED, INCONCLUSIVE, QUEUED, READY, RUNNING, UNATTRIBUTED, Attempt,
                                    Journal, Occurrence)
 from kankan.model_catalog import AgentType
 from kankan.trello import Card, Snapshot
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from kankan.workflow import Context
 
 RUN_MINUTES = 30  # the bound of one Inspector run
+BLOCKED_BACKOFF_SECONDS = 15 * 60  # after a run met a logout or a usage limit
 BRIEF_MAX_BYTES = 96 * 1024
 
 # wait reasons (status)
@@ -252,6 +253,8 @@ def _run(facts: Facts) -> None:
     for occ in journal.ordered():
         if occ.state != QUEUED or occ.ended is not None:
             continue
+        if occ.not_before is not None and time.time() < occ.not_before:
+            continue  # its last run met a logout or a usage limit: the wait reason stays
         card = facts.card(occ.card_id)
         if card is None:
             continue
@@ -378,7 +381,8 @@ def _poll(facts: Facts, occ: Occurrence) -> None:
         def requeue(o: Occurrence) -> None:
             o.state = QUEUED
             o.attempt = None
-            o.wait = f"{attempt.harness} {attempt.blocked or 'unavailable'}"
+            o.not_before = time.time() + BLOCKED_BACKOFF_SECONDS
+            o.wait = f"{attempt.harness} {(attempt.blocked or 'unavailable').replace('_', ' ')}"
         _change(project, occ.id, requeue)
     elif status == "exited" and not current.retried:
         def retry(o: Occurrence) -> None:
@@ -439,11 +443,7 @@ def _publish(facts: Facts, occ: Occurrence) -> None:
         if reason is not None:
             _set_waits(project, [occ.id], reason)
             return
-        if pub is None or pub.create in (CREATE_NONE, CREATE_PREPARED):
-            def publishing(o: Occurrence) -> None:
-                o.state = PUBLISHING
-                o.wait = None
-            _change(project, occ.id, publishing)
+        # ``advance`` journals the intent (state ``publishing``) under the project lock once the cap allows it
         inspector_publish.advance(project, occ.id, facts.card(current.card_id))
     except ValueError as err:  # a result that cannot be represented on a card
         _terminal(project, occ.id, FAILED, f"the Inspector's report could not be used: {err}")

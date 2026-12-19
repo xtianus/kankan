@@ -22,8 +22,13 @@ Add the Inspector's queue, active runs and publication waits to status and expos
 
 Read [developer manual §1](../docs/developer-manual.md#1-setup-and-tests), create the worktree's own environment as required and run `.venv/bin/mypy`. Run the implementation phase's selected test policy and use `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal` for the full suite. Once the feature is implemented, remove the implementation markers from both feature specifications. Increment `kankan/VERSION` in each commit that changes the installed program.
 
+The implementation keeps the dispatcher step in `kankan/inspector_dispatch.py` and the fix card publication in `kankan/inspector_publish.py`, beside the entry point `kankan/inspector.py`, the journal `kankan/inspectorstate.py` and the worker `kankan/inspector_run.py`. The readiness gate applies where a card can be dispatched (`dispatcher.decide`) and normalized; fast-poll acts on setting and control cards and on the commands of recorded work cards, which a gated fix card does not have yet.
+
 ## Affected files
 
+- aiknowledge/trello.md
+- aiknowledge/workflow.md
+- aiplans/inspector_plan.md
 - aispecs/inspector_spec_functional.md
 - aispecs/inspector_spec_technical.md
 - aispecs/kanban_requirements.md
@@ -33,50 +38,35 @@ Read [developer manual §1](../docs/developer-manual.md#1-setup-and-tests), crea
 - kankan/adapters.py
 - kankan/adapters_default.json
 - kankan/agentcmds.py
-- kankan/attachments.py
 - kankan/boardreader.py
-- kankan/boardsettings.py
-- kankan/cardadd.py
 - kankan/cards.py
 - kankan/cardsections_feedback.py
-- kankan/checklists.py
+- kankan/cli.py
 - kankan/codecheck.py
 - kankan/destroy.py
 - kankan/diag.py
 - kankan/dispatcher.py
-- kankan/fastpoll.py
 - kankan/inspector.py
+- kankan/inspector_dispatch.py
+- kankan/inspector_publish.py
 - kankan/inspector_run.py
 - kankan/inspectorstate.py
 - kankan/integrate.py
 - kankan/labels.py
 - kankan/launcher.py
 - kankan/messages.py
-- kankan/modelcheck.py
 - kankan/normalize.py
 - kankan/qa_answer.py
 - kankan/screenwatch.py
 - kankan/stopall.py
 - kankan/trello.py
 - kankan/tune.py
-- kankan/unheld.py
-- kankan/workflow.py
 - tests/fakes/fake_trello.py
-- tests/test_agentcmds.py
-- tests/test_cardsections.py
-- tests/test_codecheck.py
+- tests/test_acceptance_index.py
+- tests/test_adapters_v2.py
 - tests/test_dispatcher_cycle.py
-- tests/test_destroy_run.py
-- tests/test_fastpoll*.py
 - tests/test_inspector.py
+- tests/test_inspector_dispatch.py
+- tests/test_inspector_publish.py
 - tests/test_inspector_run.py
-- tests/test_integrate.py
-- tests/test_labels.py
-- tests/test_launcher_*.py
-- tests/test_normalize.py
-- tests/test_qa_answer.py
-- tests/test_reconcile.py
-- tests/test_status.py
-- tests/test_stop_start.py
-- tests/test_trello.py
 - tests/test_tune_settings.py

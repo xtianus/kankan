@@ -1,4 +1,4 @@
-# Inspector — technical specification (not implemented)
+# Inspector — technical specification
 
 Implements the [Inspector functional specification](inspector_spec_functional.md). Extends [workflow T§4.2 (labels)](workflow_spec_technical.md#42-labels), [workflow T§6 (Normalization)](workflow_spec_technical.md#6-normalization), [agents T§6.2 (dispatch cycle)](workflowagents_spec_technical.md#62-the-dispatch-cycle) and [operations T§9.1 (status)](workflowops_spec_technical.md#91-kankan-status).
 

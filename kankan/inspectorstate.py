@@ -122,6 +122,7 @@ class Occurrence:
     wait: Optional[str] = None  # why it does not progress (status)
     ended: Optional[str] = None  # why the occurrence ended (label gone, cause ended, card left the lists)
     retried: bool = False  # the one retry after an unexpected exit was spent
+    not_before: Optional[float] = None  # after a logout or usage limit of its run: no new start before (wall time)
     attempt: Optional[Attempt] = None
     result_file: Optional[str] = None  # the validated result, relative to the occurrence's directory
     publication: Optional[Publication] = None
