@@ -824,6 +824,7 @@ class Launcher:
             return self.exit_now
         if self.task is None and self.state in ("closing", "idle", "limited"):
             self.recover_cardless_limit()  # false-usage-limits T§2: before the dialog and screen-watch returns
+        self.end_completed_limit()  # false-usage-limits T§2: also before the dialog and screen-watch returns
         if dialog:
             return False
         if screenwatch.step(self, cls):  # blocked: no write, no forwarding; the card's checks go on
@@ -1881,16 +1882,28 @@ class Launcher:
         elif (completing or cls.state in ("working", "ready")) and self.state == "limited":
             # adapters.classify ends a stale limit: a prompt line and the ready screen, or working, below it; the held
             # task's completion signal ends it too, so the working path consumes the signal (false-usage-limits T§2)
-            self.limit_stop_since, self.limit_stop_reported = None, False
-            if limit_reassign.observe_resume(self):  # limit-reassign T§4: the card was given away, a fresh agent starts
-                return
-            self.set_state(self.prev_state or "working")
-            if self.task and self.resume_label:
-                try:
-                    labels.clear_label(self.project, self.task["card"], self.resume_label, "limit", self.store)
-                except KankanError as err:
-                    self.log("label_failed", error=err.message)
-            self.resume_label = self.resume_window = None
+            self.end_limit()
+
+    def end_completed_limit(self) -> None:
+        """False-usage-limits T§2: the held task's completion signal ends an open limit also while a dialog or a
+        blocked screen returns before limit tracking, so the harness is not held back while the signal waits for
+        the working path."""
+        if self.task is not None and self.state == "limited" and self.completion_pending():
+            self.end_limit()
+
+    def end_limit(self) -> None:
+        """Leave ``limited`` for the state before it, clearing the card's ``Resume`` label; an accepted reassignment
+        keeps the instance limited until its conversation is retired (limit-reassign T§4)."""
+        self.limit_stop_since, self.limit_stop_reported = None, False
+        if limit_reassign.observe_resume(self):  # limit-reassign T§4: the card was given away, a fresh agent starts
+            return
+        self.set_state(self.prev_state or "working")
+        if self.task and self.resume_label:
+            try:
+                labels.clear_label(self.project, self.task["card"], self.resume_label, "limit", self.store)
+            except KankanError as err:
+                self.log("label_failed", error=err.message)
+        self.resume_label = self.resume_window = None
 
     def refresh_resume_label(self, cls: Classification) -> None:
         if self.task is None or cls.resume_at is None or cls.resume_window is None:

@@ -756,6 +756,17 @@ def test_another_phase_starts_once_the_cardless_instance_has_recovered(project, 
     assert started == ["analysis-claude-1"]
 
 
+def assign_next(project, fake, launcher, holder_type, mark):
+    """A new card assigned to the idle ``launcher``, as the dispatcher's hint leaves it (agents T§6.4)."""
+    card = fake.add_card(project.cfg.lists["impl"], "Next")
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", holder=launcher.instance,
+                    holder_type=holder_type, assignment=mark * 16, held="assigned")
+    project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
+    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(
+        state, "assignment_hint", {"card": card["id"], "record": "x", "assignment": mark * 16}))
+    return card
+
+
 def test_the_next_card_is_delivered_after_a_closeout_on_a_limit_screen(project, fake, launchers):
     """false-usage-limits F§4.3: after a closeout on a limit-looking screen the next assignment opens a new
     conversation and delivers its task prompt once the composer is ready; a genuine limit on that later card is a new
@@ -769,12 +780,7 @@ def test_the_next_card_is_delivered_after_a_closeout_on_a_limit_screen(project, 
     assert launcher.state == "idle" and instancestate.load_state(project.paths, launcher.instance).limit_episode is None
     launcher.tmux.pastes.clear()
     launcher.tmux.show("ready")
-    second = fake.add_card(project.cfg.lists["impl"], "Next")
-    record = Record(card=second["id"], short=second["shortLink"], stage="impl", holder=launcher.instance,
-                    holder_type=CLAUDE, assignment="n" * 16, held="assigned")
-    project.refs.create(card_ref(second["id"]), project.refs.write_blob(record.to_dict()))
-    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(
-        state, "assignment_hint", {"card": second["id"], "record": "x", "assignment": "n" * 16}))
+    second = assign_next(project, fake, launcher, CLAUDE, "n")
     launcher.tmux.on_paste = lambda text: launcher.tmux.show("working") \
         if text.startswith("Run the current kankan task") else None
     run_steps(launcher, 8)
@@ -796,12 +802,7 @@ def test_the_next_card_is_delivered_after_a_legacy_recovery(project, fake, launc
     launcher.tmux.show(LIMIT_AFTER_WORK)
     run_steps(launcher, 1)
     assert launcher.state == "idle"
-    second = fake.add_card(project.cfg.lists["impl"], "Next")
-    record = Record(card=second["id"], short=second["shortLink"], stage="impl", holder=launcher.instance,
-                    holder_type=CLAUDE, assignment="m" * 16, held="assigned")
-    project.refs.create(card_ref(second["id"]), project.refs.write_blob(record.to_dict()))
-    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(
-        state, "assignment_hint", {"card": second["id"], "record": "x", "assignment": "m" * 16}))
+    second = assign_next(project, fake, launcher, CLAUDE, "m")
     launcher.tmux.on_paste = lambda text: launcher.tmux.show("working") \
         if text.startswith("Run the current kankan task") else None
     launcher.tmux.show("ready")
@@ -903,20 +904,44 @@ def test_queued_writes_never_hold_back_a_pending_completion_signal(project, fake
     assert launcher.tmux.pastes == pastes
 
 
+@pytest.mark.parametrize("kind", ["done", "released"])
+def test_a_completion_signal_ends_a_limit_while_the_screen_is_blocked(project, fake, launchers, kind):
+    """false-usage-limits T§2: the held task's completion signal ends an open limit also while the agent's screen is
+    unrecognized and blocked by the screen watch, so the dispatcher starts the harness again and the working path
+    closes the instance out to ``idle`` once the screen is readable."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show(LIMIT_AFTER_WORK)
+    run_steps(launcher, 1)
+    assert launcher.state == "limited" and launcher.task is not None
+    launcher.tmux.show("unknown")
+    run_steps(launcher, 400)  # the screen watch blocks the unrecognized screen
+    assert instancestate.load_state(project.paths, launcher.instance).screen_blocked is not None
+    assert launcher.state == "limited"  # the precondition: the limit is still open
+    pastes = list(launcher.tmux.pastes)
+    finish(project, launcher, card)
+    if kind != "done":
+        instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], kind)
+    run_steps(launcher, 3)
+    stored = instancestate.load_state(project.paths, launcher.instance)
+    assert launcher.state != "limited" and stored.launcher_state != "limited"
+    assert stored.screen_blocked is not None  # the screen is still blocked
+    assert not [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")]
+    assert launcher.tmux.pastes == pastes
+    fake.add_card(project.cfg.lists["analysis"], "Queued")
+    started = []
+    dispatcher.cycle(project, start=lambda project, name: started.append(name) or True)
+    assert started == ["analysis-claude-1"]
+    launcher.tmux.show("ready")
+    run_steps(launcher, 8)
+    assert launcher.state == "idle" and launcher.task is None
+    stored = instancestate.load_state(project.paths, launcher.instance)
+    assert stored.signal is None and stored.limit_episode is None
+
+
 # ---------------------------------------------------------------------- the reported Devin screen (F§4.1, F§4.3)
 DEVIN = "devin-swe21-medium"
 DEVIN_PROSE = (Path(__file__).parent / "fixtures" / "screens" / "ready__devin_prose_mentions_limit.txt").read_text()
-
-
-def assign_next(project, fake, launcher, holder_type, mark):
-    """A new card assigned to the idle ``launcher``, as the dispatcher's hint leaves it (agents T§6.4)."""
-    card = fake.add_card(project.cfg.lists["impl"], "Next")
-    record = Record(card=card["id"], short=card["shortLink"], stage="impl", holder=launcher.instance,
-                    holder_type=holder_type, assignment=mark * 16, held="assigned")
-    project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
-    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(
-        state, "assignment_hint", {"card": card["id"], "record": "x", "assignment": mark * 16}))
-    return card
 
 
 @pytest.fixture
