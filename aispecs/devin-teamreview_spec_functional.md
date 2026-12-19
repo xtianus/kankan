@@ -1,6 +1,6 @@
 # Devin teammates that answer — functional specification (not implemented)
 
-This fix lets Devin teammates answer team reviews. It amends [skills F§4](workflowskills_spec_functional.md#4-team-review) (review requests) and [devin-harness F§1](devin-harness_spec_functional.md) (Devin agents run with full access), and it keeps [devin-harness F§13](devin-harness_spec_functional.md#13-out-of-scope) (no `--sandbox`, no `autonomous` mode) unchanged.
+This fix lets Devin teammates answer team reviews. It amends [skills F§4](workflowskills_spec_functional.md#4-team-review) (review requests) and [skills F§10](workflowskills_spec_functional.md#10-out-of-scope) (teammates changing files is no longer prevented for Devin, only forbidden) and [devin-harness F§1](devin-harness_spec_functional.md) (Devin agents run with full access), and it keeps [devin-harness F§13](devin-harness_spec_functional.md#13-out-of-scope) (no `--sandbox`, no `autonomous` mode) unchanged.
 
 ## 1. The problem
 
@@ -11,21 +11,21 @@ A Devin teammate always ends as `<type>: no answer` in the `Team review outcome:
     devin-swe21-xhigh: no answer
     claude: own harness
 
-Devin's team review mode lets it read files but refuses shell commands that are not read-only Git, and refuses web fetches. With `devin-swe21-xhigh` on the current Devin version, the first refused command makes the reviewer stop answering. It is then stopped at the team review time limit with no findings. Other Devin models carried on after a refusal, but nothing guarantees that a refused command does not lose the answer. A Devin review that explores the whole repository can also run long enough to reach the time limit.
+Devin's team review command refuses most of the shell commands a reviewer runs. With `devin-swe21-xhigh`, a refused command makes the reviewer stop answering until the time limit ([technical §1](devin-teamreview_spec_technical.md#1-evidence)). A Devin review that explores the whole repository can also run long enough to reach the time limit.
 
 ## 2. Behaviour
 
-1. **Devin teammates can run commands.** With the shipped configuration, a Devin teammate reviews with the same access as a Devin agent or partner: no command it runs is refused. Its answer reaches the calling agent like any other teammate's.
+1. **Devin teammates can run commands.** With the shipped configuration, a Devin teammate reviews with the same access as a Devin agent or partner: kankan asks for no approval of the commands it runs. Rules set by the user's Devin organization still apply, and a command they refuse can still end in `no answer`. Its answer reaches the calling agent like any other teammate's.
 2. **Every teammate is told the rules of the round.** kankan puts the rules of the round before the calling agent's review request, for each teammate, whatever its harness. The rules say that:
    - it works in a disposable copy of the repository;
    - it must not change the repository: no file edits, commits, pushes, branch or configuration changes and no `kankan` commands. Running the tests the request asks for is allowed;
    - it should give its findings by a time budget of about two thirds of the team review time limit (10 minutes with the default 15, and never less than 1 minute);
    - it is stopped at the time limit itself, and an answer not given by then is lost;
    - it should read the files the request names rather than explore the whole repository.
-3. **Read-only for Devin is an instruction.** The shipped Claude Code and Codex commands keep their harness's own read-only protections. A Devin teammate is held to the rules only by the instruction. It has full access to the disposable copy, and that copy shares branches, settings and remotes with the user's repository. Edits and untracked files left in the disposable copy are discarded with it. A commit to a shared branch, a branch change or a push would not be undone. Users who do not accept this untick Devin on `Team Review Agents`.
+3. **Read-only for Devin is an instruction.** The shipped Claude Code and Codex commands keep their harness's own read-only protections. A Devin teammate is held to the rules only by the instruction. It can do anything the user's account can: read and write files anywhere, use the network, credentials and configured tools. Its disposable copy shares branches, settings and remotes with the user's repository. Edits and untracked files left in the disposable copy are discarded with it. A commit to a shared branch, a branch change or a push would not be undone. Neither would any change outside the repository. Users who do not accept this untick Devin on `Team Review Agents`.
 4. **No unattended Devin command without the rules.** When the calling agent asks for the teammates without a review request file, a Devin teammate with full access is skipped with a note that it needs a request file. The other teammates are listed as before. The `kankan-teamreview` skill always gives the request file.
 5. **Outcomes are unchanged.** The outcome comment keeps its format ([skills F§4.1](workflowskills_spec_functional.md#41-review-outcomes)). A Devin teammate that still fails or exceeds the time limit is `no answer`, as before.
-6. **Own configurations win.** A user who has overridden Devin's team review command in their own adapter configuration keeps their command. Only the shipped default changes. The rules of the round and the skip of §2.4 apply to the overridden command too: the skip applies when the command grants full access.
+6. **Own configurations win.** A user who has overridden Devin's team review command in their own adapter configuration keeps their command. Only the shipped default changes. The rules of the round apply to the overridden command too. The skip of §2.4 applies when the command contains Devin's full-access arguments as shipped (`--permission-mode dangerous`). Other ways of granting the same access in an override are the user's responsibility.
 
 ## 3. Acceptance tests
 

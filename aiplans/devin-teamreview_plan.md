@@ -20,10 +20,10 @@ Implements [devin-teamreview functional](../aispecs/devin-teamreview_spec_functi
   - `TEAMREVIEW_NEEDS_PROMPT` (`{type}`).
 - `kankan/teamreview.py`:
   - Add `PROMPT_NAME = "kankan-teamreview-prompt.md"` and `budget_minutes(minutes)`.
-  - Restructure `prepare` in the order of technical §3: `_bound_card`, read the prompt (regular file, `OSError` → `needs_action`), `_snapshot`, write the combined prompt, `_bound_card`, `teammates()`.
+  - Restructure `prepare` in the order of technical §3: `_bound_card`, read the prompt (regular file, `OSError` → `needs_action`), `_snapshot`, write the combined prompt, `_bound_card`, evaluate the phase skip option, `teammates()`.
   - Write the combined prompt in a helper `_write_prompt(project, path, data, minutes) -> Path`. It finds the administrative directory with `_registration` (`None` → `TEAMREVIEW_REGISTRATION`), then uses `os.open` with `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW` and `0o600`, and `os.fdopen(fd, "wb")` in a `with` block.
-  - Catch `OSError` after the snapshot exists: remove it and raise `TEAMREVIEW_COPY_FAILED`.
-  - In `teammates()`, when `prompt_file is None` and `adapters.has_full_access(adapter, adapter.teamreview)`, append `TEAMREVIEW_NEEDS_PROMPT` to `notes` and skip the teammate, before the installed and login checks. Leave `teamreview-run.sh` unchanged.
+  - After the snapshot exists, remove it on any exception. Translate only the combined prompt write's `OSError` into `TEAMREVIEW_COPY_FAILED`.
+  - In `teammates()`, when `prompt_file is None` and `adapters.has_full_access(adapter, adapter.teamreview)`, append `TEAMREVIEW_NEEDS_PROMPT` to `notes` and skip the teammate. The check comes after the own-harness, same-model and not-free checks and before the no-command and installed checks. Leave `teamreview-run.sh` unchanged.
 - Tests in `tests/test_teamreview.py`, as listed in technical §5:
   - the updated wrapper test (binary capture; non-ASCII, CRLF, no final newline; the same combined path for every teammate; the path found through `_registration`);
   - the budget values;
@@ -31,7 +31,11 @@ Implements [devin-teamreview functional](../aispecs/devin-teamreview_spec_functi
   - the lease and `HOLD` recheck with `--file`;
   - the injected write failure;
   - cleanup and replacement;
-  - the Devin skip without `--file` and its listing with `--file`.
+  - the Devin skip without `--file` and its listing with `--file`;
+  - an overridden dangerous template skipped without `--file`;
+  - a skipped round with `--file`;
+  - the combined file's mode `0o600` and its `O_EXCL | O_NOFOLLOW` refusal;
+  - the existing tests that call `teammates()` without a prompt file and expect Devin teammates (`test_a_teammate_running_the_callers_model_is_skipped_with_a_note`, `test_a_teammate_no_longer_free_is_skipped_with_a_note`) pass a prompt file, so that their expectations stay the same.
 
 ## Step 3 — documentation and version
 
@@ -45,7 +49,7 @@ Implements [devin-teamreview functional](../aispecs/devin-teamreview_spec_functi
 
 - Run `.venv/bin/mypy`; it must exit 0.
 - Run the full suite: `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`.
-- Optional manual check, in a scratch clone, never a card worktree:
+- Required live check before handing over, in a scratch clone with no remote, never a card worktree (functional §3 test 1):
   1. Install the build with Devin ticked on `Team Review Agents`.
   2. Run `kankan teamreview --file <prompt> --json`.
   3. Run the Devin `argv` with `timeout`.
