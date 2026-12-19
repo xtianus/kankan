@@ -591,7 +591,9 @@ def error_attribution(project: Project, detail: str, *, instance: Optional[str] 
     kind = (task or {}).get("type")
     screen_source = "launcher" if screen else None
     missing = None
+    ownership_lost = False
     if not screen and instance and not task:
+        ownership_lost = True
         missing = "no task owns the pane"
     elif not screen and instance:
         try:
@@ -600,18 +602,29 @@ def error_attribution(project: Project, detail: str, *, instance: Optional[str] 
             held = instancestate.load_state(project.paths, instance).task
             pane = (instances.read_proc(project, instance) or {}).get("pane")
             if held is None or held.get("id") != (task or {}).get("id"):
+                ownership_lost = True
                 missing = "the pane no longer belongs to the failing task"
             elif pane:
                 screen, screen_source = Tmux().capture(str(pane)), "pane"
+                held = instancestate.load_state(project.paths, instance).task
+                current_pane = (instances.read_proc(project, instance) or {}).get("pane")
+                if held is None or held.get("id") != (task or {}).get("id") or current_pane != pane:
+                    screen, screen_source = None, None
+                    ownership_lost = True
+                    missing = "the pane no longer belongs to the failing task"
             else:
                 missing = "the instance has no recorded pane"
         except (KankanError, OSError, ValueError) as err:
+            ownership_lost = True
+            screen, screen_source = None, None
             missing = f"the pane could not be read: {getattr(err, 'message', str(err))}"
     if not screen:
         screen = None
         missing = missing or "no screen was captured"
     if worktree is None and task:
         worktree = task.get("worktree")
+    if ownership_lost:
+        worktree = None
     return inspector.Attribution(
         detail=detail, agent_type=str(kind) if kind else inspectorstate.UNKNOWN_AGENT,
         phase=(task or {}).get("phase"), task_id=(task or {}).get("id"), instance=instance, screen=screen,

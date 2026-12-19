@@ -160,6 +160,7 @@
       "--permission-mode", "plan", "--disallowedTools", "Edit,Write,NotebookEdit,Bash,WebFetch,WebSearch",
       "--setting-sources", "", "--strict-mcp-config"
     ],
+    "inspector_home": {"env": "HOME", "files": [".claude/.credentials.json"], "from": "~"},
     "teamreview": [
       "claude",
       "-p",

@@ -92,7 +92,8 @@ def attempt_dir(paths: Paths, occ_id: str, attempt_id: str) -> Path:
 
 SANDBOX_PROBE = ["--unshare-user", "--unshare-pid", "--ro-bind", "/", "/", "--proc", "/proc", "true"]
 SANDBOX_CACHE_SECONDS = 10 * 60  # the probe is not repeated at every dispatcher cycle
-HIDDEN_ROOTS = ("/home", "/root", "/tmp", "/var/tmp", "/mnt", "/media", "/srv", "/work", "/local")
+HIDDEN_ROOTS = ("/home", "/root", "/tmp", "/var/tmp", "/mnt", "/media", "/srv", "/work", "/local", "/run/user",
+                "/var/run/user")  # the last two hold the XDG runtime sockets (ssh-agent, the session bus)
 _SANDBOX_CACHE: list[tuple[float, bool]] = []  # [(monotonic time of the probe, its answer)]
 
 
@@ -225,8 +226,20 @@ def launch(project: Project, occ_id: str, attempt_id: str) -> None:
         return
     finally:
         log.close()
-    atomic_write_json(folder / "launch.json", {"pid": process.pid, "start": procutil.start_time(process.pid),
-                                               "boot_id": procutil.boot_id()})
+    try:
+        atomic_write_json(folder / "launch.json", {"pid": process.pid, "start": procutil.start_time(process.pid),
+                                                   "boot_id": procutil.boot_id()})
+    except BaseException as err:
+        # the worker may already have registered and started its harness: end it before the reservation is released
+        survivors = procutil.terminate_session(process.pid, set(), grace=KILL_GRACE)
+        try:
+            process.wait(timeout=KILL_GRACE)
+        except subprocess.TimeoutExpired:
+            survivors = survivors or [process.pid]
+        if survivors:
+            raise OSError(f"the Inspector worker could not be ended after its launch record failed ({err}): "
+                          f"{survivors}") from err
+        raise
 
 
 def _current(journal: Journal, occ_id: str, attempt_id: str) -> Optional[tuple[Occurrence, Attempt]]:
@@ -279,16 +292,23 @@ def _finish_attempt(paths: Paths, occ_id: str, attempt_id: str, status: str, *, 
 
 # ------------------------------------------------------------------------------------------ the worker
 
+def home_spec(adapter: Adapter) -> Any:
+    """The private home of an Inspector run: the adapter's ``inspector_home``, else its ``model_check_home`` (the
+    environment variable, the credential files linked into it and the folder they come from)."""
+    return adapter.inspector_home or adapter.model_check_home
+
+
 def _environment(adapter: Adapter, work: str, sandbox_env: dict[str, str]) -> dict[str, str]:
     """The harness's environment: an explicit allowlist, then the sandbox's own variables."""
     env = {key: value for key, value in os.environ.items()
            if key in ENV_ALLOW or any(key.startswith(prefix) for prefix in ENV_PREFIXES)}
     for key in ("PWD", "TMPDIR", "TEMP", "TMP"):
         env[key] = work
-    if adapter.model_check_home:
-        variable = str(adapter.model_check_home["env"])
+    spec = home_spec(adapter)
+    if spec:
+        variable = str(spec["env"])
         env[variable] = sandbox_env[variable]
-        if adapter.model_check_home.get("from"):
+        if spec.get("from"):
             for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
                 env.pop(key, None)
     return env
@@ -345,6 +365,11 @@ def validate(data: Any, secrets: Any = ()) -> Optional[dict[str, Any]]:
     return result
 
 
+def _within(path: str, folder: str) -> bool:
+    """Whether ``path`` is ``folder`` or lies under it."""
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
 def sandboxed(argv: list[str], *, folder: Path, writable: list[str], home: str,
               hide: tuple[str, ...] = ()) -> list[str]:
     """``argv`` wrapped in a bubblewrap command (inspector T§2): the system read-only; an empty temporary file system
@@ -355,10 +380,13 @@ def sandboxed(argv: list[str], *, folder: Path, writable: list[str], home: str,
     read-only. ``argv[0]`` is replaced by its resolved path; the harness starts in ``folder``."""
     command = ["bwrap", "--unshare-user", "--unshare-pid", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev",
                "--proc", "/proc"]
-    hidden = [root for root in HIDDEN_ROOTS if os.path.isdir(root)]
+    hidden: list[str] = []
+    for root in (os.path.realpath(root) for root in HIDDEN_ROOTS):  # /var/run/user is /run/user through a link
+        if os.path.isdir(root) and root not in hidden:
+            hidden.append(root)
     for extra in hide:
         real = os.path.realpath(extra)
-        if os.path.isdir(real) and not any(real == root or real.startswith(root + os.sep) for root in hidden):
+        if os.path.isdir(real) and not any(_within(real, root) for root in hidden):
             hidden.append(real)
     for root in hidden:
         command += ["--tmpfs", root]
@@ -369,12 +397,19 @@ def sandboxed(argv: list[str], *, folder: Path, writable: list[str], home: str,
         if link.is_symlink():
             target = os.path.realpath(link)
             if os.path.exists(target):
-                command += ["--ro-bind", target, target]
+                command += ["--bind", target, target]  # read-write: the harness may refresh its token
     program = os.path.realpath(shutil.which(argv[0]) or argv[0])
     parent = os.path.dirname(program)
-    command += ["--ro-bind", parent, parent]
-    if os.path.basename(parent) == "bin":
-        command += ["--ro-bind", os.path.dirname(parent), os.path.dirname(parent)]
+    # a folder that is, or holds, a hidden one (the home folder, the clone) is never bound back: it would reopen what
+    # was just hidden; the program file alone is bound instead (inspector T§2)
+    covered = [*hidden, *(os.path.realpath(extra) for extra in hide), os.path.realpath(Path.home())]
+    if any(_within(root, parent) for root in covered):
+        command += ["--ro-bind", program, program]
+    else:
+        command += ["--ro-bind", parent, parent]
+        grandparent = os.path.dirname(parent)
+        if os.path.basename(parent) == "bin" and not any(_within(root, grandparent) for root in covered):
+            command += ["--ro-bind", grandparent, grandparent]
     return [*command, "--chdir", str(folder), "--", program, *argv[1:]]
 
 
@@ -411,7 +446,7 @@ def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
     if not argv:
         _finish_attempt(paths, occ_id, attempt_id, "exited", note="no Inspector invocation", pid=me)
         return 0
-    sandbox = modelcheck.check_sandbox(adapter.model_check_home)
+    sandbox = modelcheck.check_sandbox(home_spec(adapter))
     secrets = set(sandbox.secrets) | set(inspector.known_secrets())
     output = Path(sandbox.work.name) / "output.log"
     status, exit_code, blocked, result = "exited", None, None, None
@@ -594,4 +629,9 @@ def read_result(project: Project, occ_id: str, attempt_id: str) -> Optional[dict
 def cleanup(paths: Paths, occ_id: str) -> None:
     """Remove the occurrence's private run files and its pinned revision ref."""
     shutil.rmtree(inspectorstate.occurrence_dir(paths, occ_id), ignore_errors=True)
-    gitutil.run(paths.repo, ["update-ref", "-d", inspectorstate.pinned_ref(occ_id)], check=False)
+    ref = inspectorstate.pinned_ref(occ_id)
+    if gitutil.rev(paths.repo, ref) is None:
+        return
+    done = gitutil.run(paths.repo, ["update-ref", "-d", ref], check=False)
+    if gitutil.rev(paths.repo, ref) is not None:
+        raise OSError(f"the pinned ref {ref} could not be deleted: {getattr(done, 'stderr', '') or 'still present'}")

@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -302,3 +303,96 @@ def test_available_needs_a_working_sandbox(monkeypatch):
     assert answers == [1]  # the answer is kept
     inspector_run._SANDBOX_CACHE[:] = [(time.monotonic() - inspector_run.SANDBOX_CACHE_SECONDS - 1, False)]
     assert inspector_run.available(adapter) and answers == [1, 1]  # an old answer is probed again
+
+
+def _bound(command):
+    return [command[i + 1] for i in range(len(command) - 1) if command[i] in ("--ro-bind", "--bind")]
+
+
+def _tool(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    tool = folder / "tool"
+    tool.write_text("#!/bin/sh\n")
+    tool.chmod(0o755)
+    return tool
+
+
+def test_the_sandbox_never_binds_the_home_folder_back_for_an_executable_in_it(tmp_path, monkeypatch):
+    """An executable in ``~/bin`` or ``~`` must not reopen the hidden home through its folder (review: inspector T§2)."""
+    fake_home = tmp_path / "realhome"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    kwargs = dict(folder=tmp_path, writable=[], home=str(tmp_path))
+    in_bin = inspector_run.sandboxed([str(_tool(fake_home / "bin"))], **kwargs)
+    bound = _bound(in_bin)
+    assert str(fake_home / "bin") in bound and str(fake_home) not in bound  # the `bin` rule stops at the home folder
+    direct = inspector_run.sandboxed([str(_tool(fake_home))], **kwargs)
+    bound = _bound(direct)
+    assert str(fake_home / "tool") in bound and str(fake_home) not in bound  # the program file alone
+
+
+def test_the_sandbox_never_binds_back_a_folder_that_holds_a_hidden_clone(tmp_path, monkeypatch):
+    clone = tmp_path / "work" / "clone"
+    clone.mkdir(parents=True)
+    tool = _tool(tmp_path / "work" / "bin")
+    command = inspector_run.sandboxed([str(tool)], folder=tmp_path, writable=[], home=str(tmp_path),
+                                      hide=(str(clone),))
+    assert str(tmp_path / "work") not in _bound(command) and str(tool.parent) in _bound(command)
+    beside = _tool(tmp_path / "work" / "clone" / "bin")  # inside the clone: its folder is a narrow one under it
+    assert str(beside.parent) in _bound(inspector_run.sandboxed([str(beside)], folder=tmp_path, writable=[],
+                                                                home=str(tmp_path), hide=(str(clone),)))
+    alone = _tool(clone)  # the clone itself holds the program: only the file is bound
+    only = _bound(inspector_run.sandboxed([str(alone)], folder=tmp_path, writable=[], home=str(tmp_path),
+                                          hide=(str(clone),)))
+    assert str(alone) in only and str(clone) not in only
+
+
+def test_the_sandbox_hides_the_runtime_sockets_and_binds_credentials_read_write(tmp_path):
+    assert "/run/user" in inspector_run.HIDDEN_ROOTS and "/var/run/user" in inspector_run.HIDDEN_ROOTS
+    home = tmp_path / "sbhome"
+    home.mkdir()
+    credential = tmp_path / "creds.json"
+    credential.write_text("{}")
+    (home / "creds.json").symlink_to(credential)
+    command = inspector_run.sandboxed([sys.executable], folder=tmp_path, writable=[], home=str(home))
+    at = command.index(str(credential.resolve()))
+    assert command[at - 1] == "--bind"  # a refreshed token is written back
+
+
+def test_the_inspector_home_defaults_to_the_model_check_home(monkeypatch):
+    claude, codex = adapters.load_adapter(None, "claude"), adapters.load_adapter(None, "codex")
+    assert inspector_run.home_spec(claude)["files"] == [".claude/.credentials.json"]
+    assert inspector_run.home_spec(codex) == codex.model_check_home  # no inspector_home: the model check's
+    env = inspector_run._environment(claude, "/work", {"HOME": "/private/home"})
+    assert env["HOME"] == "/private/home"
+
+
+def test_a_launch_record_that_cannot_be_written_ends_the_spawned_worker(project, monkeypatch):
+    occ_id, attempt = occurrence(project)
+    inspector_run.prepare(project, occ_id, attempt, "brief")
+    spawned = []
+    monkeypatch.setattr(inspector_run.build, "command",
+                        lambda *args: [sys.executable, "-c", "import time; time.sleep(60)"])
+
+    def refuse(path, payload):
+        spawned.append(payload["pid"])
+        raise OSError("disk full")
+    monkeypatch.setattr(inspector_run, "atomic_write_json", refuse)
+    with pytest.raises(OSError, match="disk full"):
+        inspector_run.launch(project, occ_id, attempt.id)
+    assert spawned and (not procutil.alive(spawned[0], None) or procutil.is_zombie(spawned[0]))
+
+
+def test_cleanup_fails_while_the_pinned_ref_remains(project, monkeypatch):
+    occ_id, attempt = occurrence(project)
+    real = gitutil.run
+
+    def refuse(repo, args, *rest, **kwargs):
+        if args[:2] == ["update-ref", "-d"]:
+            return subprocess.CompletedProcess(args, 1, "", "cannot lock ref")
+        return real(repo, args, *rest, **kwargs)
+    monkeypatch.setattr(inspector_run.gitutil, "run", refuse)
+    with pytest.raises(OSError, match="pinned ref"):
+        inspector_run.cleanup(project.paths, occ_id)
+    monkeypatch.undo()
+    inspector_run.cleanup(project.paths, occ_id)  # a retry succeeds; a ref that is absent is not a failure
+    inspector_run.cleanup(project.paths, occ_id)

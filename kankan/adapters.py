@@ -109,6 +109,8 @@ class Adapter:
     version_command: List[str] = field(default_factory=list)
     model_check: List[str] = field(default_factory=list)
     model_check_home: _ModelCheckHome = field(default_factory=_ModelCheckHome)
+    # inspector T§2: the private home of an Inspector run (same shape as ``model_check_home``, which it defaults to)
+    inspector_home: _ModelCheckHome = field(default_factory=_ModelCheckHome)
     model_check_timeout_seconds: float = 90
     model_check_retry_seconds: float = 600
     # claude-model-checks T§1: a model check's output line that rejects the selection (it must also name the model or
@@ -540,14 +542,16 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         _template([adapter.models_from.get("file", "")], {"CODEX_HOME", "HOME"})
         if adapter.models_from.get("protocol", "json") not in CATALOG_PROTOCOLS:
             raise ValueError(f"models_from protocol must be one of {', '.join(CATALOG_PROTOCOLS)}")
-        if adapter.model_check_home:
-            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", adapter.model_check_home["env"]):
-                raise ValueError("invalid model_check_home variable")
-            for target in adapter.model_check_home.get("files", []):
-                if Path(target).is_absolute() or ".." in Path(target).parts or not _name(target):
-                    raise ValueError("model_check_home files must be relative names")
-            if not isinstance(adapter.model_check_home.get("from", ""), str):
-                raise ValueError("model_check_home from must be a path")
+        for home_key in ("model_check_home", "inspector_home"):
+            home: _ModelCheckHome = getattr(adapter, home_key)
+            if home:
+                if not isinstance(home.get("env"), str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", home["env"]):
+                    raise ValueError(f"invalid {home_key} variable")
+                for target in home.get("files", []):
+                    if Path(target).is_absolute() or ".." in Path(target).parts or not _name(target):
+                        raise ValueError(f"{home_key} files must be relative names")
+                if not isinstance(home.get("from", ""), str):
+                    raise ValueError(f"{home_key} from must be a path")
         for key in ("exit_timeout_seconds", "start_timeout_seconds", "model_check_timeout_seconds", "model_check_retry_seconds"):
             value = getattr(adapter, key)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:

@@ -409,6 +409,7 @@ def test_credential_file_values_are_redacted_from_captures(project, tmp_path, mo
 
     class Adapter:
         model_check_home = {"env": "CODEX_HOME", "from": str(home), "files": ["auth.json"]}
+        inspector_home = None
     monkeypatch.setattr(boardsettings, "adapters_for", lambda project: {"codex": Adapter()})
     text = inspector.redact("bare plantedAccess0123 on screen", inspector.known_secrets(project))
     assert "plantedAccess0123" not in text
@@ -633,3 +634,31 @@ def test_files_that_cannot_be_removed_are_tried_again(project, fake, candidates,
     monkeypatch.setattr(inspector_run, "cleanup", real)
     step(project)
     assert not folder.exists() and not inspectorstate.load(project.paths).occurrences
+
+
+def test_closed_released_fix_is_settled_without_link():
+    pub = inspectorstate.Publication(marker="marker", list_id="list", list_key="analysis",
+                                     card_id="fix", released=True)
+    occ = inspectorstate.Occurrence(id="id", card_id="source", cause="error", at="now", seq=1,
+                                    state=inspectorstate.CLOSED, publication=pub)
+    assert inspector_dispatch._settled(occ)
+    pub.released = False
+    assert not inspector_dispatch._settled(occ)
+
+
+def test_stop_finds_a_running_inspector_worker_after_a_dispatcher_crash(project, fake):
+    """A registered worker outlives a crashed dispatcher: ``kankan stop`` must not find nothing to stop (team review)."""
+    from kankan import stopall
+    turn_on(project)
+    fail_card(project, fake)
+    occ = only(project)
+    assert stopall._inspector_runs(project) == []
+
+    def running(journal):
+        current = journal.occurrences[occ.id]
+        current.state = inspectorstate.RUNNING
+        current.attempt = inspectorstate.Attempt(id="a1", agent_type=CODEX, harness="codex", model="m", effort="e",
+                                                 settings_key="analysis", deadline=0.0, reserved_at="", status="running")
+    inspectorstate.update(project.paths, running)
+    assert stopall._inspector_runs(project) == [occ.id]
+    assert not stopall.Inventory(liveness={}, sessions=[], dispatcher=False, unit=False, inspector=[occ.id]).nothing_to_stop()

@@ -576,7 +576,8 @@ def _settled(occ: Occurrence) -> bool:
     if occ.state in (INCONCLUSIVE, FAILED, UNATTRIBUTED) and not occ.outcome_posted and occ.ended is None:
         return False
     pub = occ.publication
-    return pub is None or pub.card_id is None or (pub.released and (pub.link_posted or pub.link_failed is not None))
+    return pub is None or pub.card_id is None or (pub.released and (
+        occ.state == inspectorstate.CLOSED or pub.link_posted or pub.link_failed is not None))
 
 
 def _cleanup(project: Project) -> None:

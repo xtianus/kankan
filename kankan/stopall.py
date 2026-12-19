@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
-from kankan import build, clock, inspector_dispatch, partners, procutil
+from kankan import build, clock, inspector_dispatch, inspectorstate, partners, procutil
 from kankan.config import Paths, atomic_write_json, file_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import RefStore, seat_ref
@@ -41,10 +41,11 @@ class Inventory:
     unit: bool  # the autostart unit is installed
     alive: List[str] = field(default_factory=list)
     partners: List[str] = field(default_factory=list)  # instances with partner processes or sessions left to clean up
+    inspector: List[str] = field(default_factory=list)  # occurrences whose Inspector worker may run (inspector T§2)
 
     def nothing_to_stop(self) -> bool:
         return not self.alive and not self.sessions and not self.unit and not self.dispatcher \
-            and "unavailable" not in self.liveness.values() and not self.partners
+            and "unavailable" not in self.liveness.values() and not self.partners and not self.inspector
 
 
 def _sessions(tmux: Tmux, repo: Path) -> List[str]:
@@ -54,12 +55,25 @@ def _sessions(tmux: Tmux, repo: Path) -> List[str]:
         return []  # no tmux server: no session
 
 
+def _inspector_runs(project: Project) -> List[str]:
+    """The occurrences with a registered Inspector worker: a worker outlives a dispatcher that crashed, so ``kankan
+    stop`` must not find nothing to stop while one runs. An unreadable journal counts as one, to be safe."""
+    if not inspectorstate.exists(project.paths):
+        return []
+    try:
+        journal = inspectorstate.load(project.paths)
+    except (KankanError, OSError):
+        return ["(unreadable Inspector journal)"]
+    return [o.id for o in journal.ordered()
+            if o.state == inspectorstate.RUNNING and o.attempt is not None and o.attempt.status == "running"]
+
+
 def inventory(project: Project, tmux: Tmux) -> Inventory:
     names = [name for name in agents_up.instance_names(project) if instances.NAME_RE.match(name)]
     liveness: Dict[str, str] = {name: instances.liveness(project, name) for name in names}
     resolve = _resolve_marker(project.paths)  # `kankan resolve` sessions are the user's: never stopped
-    return Inventory(liveness=liveness, sessions=[name for name in _sessions(tmux, project.paths.repo)
-                                                  if resolve not in name],
+    return Inventory(inspector=_inspector_runs(project), liveness=liveness,
+                     sessions=[name for name in _sessions(tmux, project.paths.repo) if resolve not in name],
                      dispatcher=login.dispatcher_alive(project.paths), unit=agents_up.unit_path(project.paths).exists(),
                      alive=[name for name, state in liveness.items() if state == "alive"],
                      partners=sorted(set(partners.active_instances(project.paths))
@@ -95,6 +109,8 @@ def refuse_other_code(project: Project, alive: List[str]) -> None:
 
 def describe(inv: Inventory, graceful: bool) -> str:
     lines = [messages.STOP_WILL]
+    if inv.inspector:
+        lines.append("Inspector attempts: " + ", ".join(inv.inspector))
     if inv.dispatcher:
         lines.append(messages.STOP_WILL_DISPATCHER)
     if inv.alive:

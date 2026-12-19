@@ -101,7 +101,8 @@ def _login_values(project: Project) -> list[str]:
         return []
     values: list[str] = []
     for adapter in adapters.values():
-        values.extend(value for value in modelcheck.credential_values(adapter.model_check_home) if len(value) >= 6)
+        for spec in {id(spec): spec for spec in (adapter.model_check_home, adapter.inspector_home) if spec}.values():
+            values.extend(value for value in modelcheck.credential_values(spec) if len(value) >= 6)
     return values
 
 
