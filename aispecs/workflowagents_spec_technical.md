@@ -27,6 +27,7 @@ The adapter of a harness is the shipped `adapters_default.json` entry, deep-merg
 | `status` | the status channel ([§5.5](#55-writes-and-confirmed-delivery)) |
 | `prompt_cache` | `expiry` (`exact`, `estimated`), `lifetime_minutes`, `reporter` ([§5.7](#57-prompt-cache)) |
 | `model_check`, `model_check_home` | the one-shot check ([§3.6](#36-model-checks)) |
+| `inspector`, `inspector_home` | the Inspector's read-only invocation and its private home, `model_check_home` when absent ([inspector T§2](inspector_spec_technical.md#2-scheduling-and-isolated-runs)) |
 | `model_rejected`, `limit_causes`, `login_check_out` | the reading of a check's output ([Claude model-check amendment](claude-model-checks_spec_technical.md#1-probe-classification), [Codex model-check amendment](codex-model-checks_spec_technical.md#2-adapter-changes)) |
 | `version_command` | the harness version, recorded per check |
 | `model_check_timeout_seconds` | the model check's timeout (90) |

@@ -63,7 +63,8 @@ Use fake-board, launcher and process tests with controlled clocks and worker res
 
 ## 5. Known limitations
 
-- The bubblewrap sandbox leaves the system folders readable (`/etc`, `/usr`, `/opt`, `/var` outside `/var/tmp`); a project or kankan configuration kept there is visible to the Inspector.
+- The bubblewrap sandbox leaves the system folders readable (`/etc`, `/usr`, `/opt`, `/var` outside `/var/tmp`, `/run` outside the XDG runtime folders and its host service sockets); a project or kankan configuration kept there is visible to the Inspector. The availability probe creates the sandbox with `true`, not with the harness.
+- Codex's own read-only sandbox could not start nested inside bubblewrap on the LXC machine the implementation was checked on (without the PID namespace, which that container refuses): Codex then answers from the brief alone, without reading the snapshot. Claude Code ran in the same layout with its private home and saw only the attempt folder.
 - Marker reconciliation reads `/boards/{id}/cards/all` in one request and refuses a board with 1000 cards or more, open and archived: a creation of unknown outcome on such a board stays unresolved, with its marker and destination in status, until a person settles it.
 - Some of kankan's own `Error` removals hold no project lock. One that lands between the final live read of the source card and the create still gets a fix card; the read comes after the capacity count to keep that window short.
 - A credential file that the harness replaces by renaming a new file over it cannot be refreshed inside the sandbox, because only the file itself is bound. The run then usually ends as a logout, and the harness is tried again after the backoff.
