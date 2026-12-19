@@ -1660,16 +1660,19 @@ class Launcher:
         self.update(lambda state: state.prefix_written.__setitem__(card_id, want))
 
     def clear_prefix(self, card_id: str) -> None:
-        """Remove the released card's title prefix, unless another instance already holds the card: a closeout late
-        behind a blocked or limit screen leaves the successor's prefix alone (false-usage-limits T§2)."""
+        """Remove the released card's title prefix, unless another instance already holds the card or the record
+        cannot be read: a closeout late behind a blocked or limit screen leaves the successor's prefix alone, and a
+        prefix left without a live holder is the dispatcher's stale-prefix cleanup (false-usage-limits T§2)."""
+        holder: Optional[str] = None
         try:
             value = self.project.refs.read(card_ref(card_id))
-            record = cards.Record.from_blob(value.meta) if value is not None else None
-        except KankanError:
-            record = None
+            holder = cards.Record.from_blob(value.meta).holder if value is not None else None
+        except KankanError as err:
+            self.log("prefix_holder_unread", card=card_id, error=err.message)
+            holder = "?"
         try:
-            if record is not None and record.holder is not None and record.holder != self.instance:
-                self.log("prefix_left_to_holder", card=card_id, holder=record.holder)
+            if holder is not None and holder != self.instance:
+                self.log("prefix_left_to_holder", card=card_id, holder=holder)
             else:
                 fresh = self.project.board.card(card_id, LIVE)
                 if fresh is not None and not fresh.closed and prefix.plain_title(fresh.name) != fresh.name:

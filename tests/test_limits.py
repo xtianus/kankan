@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
 from kankan import boardsettings, dispatcher, instancestate, login
 from kankan.cards import Record
@@ -965,6 +966,27 @@ def test_a_late_closeout_leaves_the_successor_holders_prefix(project, fake, laun
     assert fake.state["cards"][card["id"]]["name"] == title
     assert card["id"] not in instancestate.load_state(project.paths, launcher.instance).prefix_written
 
+
+
+def test_a_closeout_that_cannot_read_the_card_record_leaves_the_title(project, fake, launchers, monkeypatch):
+    """false-usage-limits T§2: closeout cannot tell whether another instance holds the card, so it leaves the
+    title alone (a prefix without a live holder is the dispatcher's stale-prefix cleanup) and still forgets the
+    prefix it wrote."""
+    from kankan import prefix
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    title = prefix.wanted("working", False) + prefix.plain_title(fake.state["cards"][card["id"]]["name"])
+    fake.state["cards"][card["id"]]["name"] = title
+    read = project.refs.read
+
+    def failing(ref, *args, **kwargs):
+        if ref == card_ref(card["id"]):
+            raise KankanError(Status.INTERNAL_ERROR, "git cat-file failed")
+        return read(ref, *args, **kwargs)
+    monkeypatch.setattr(project.refs, "read", failing)
+    launcher.clear_prefix(card["id"])
+    assert fake.state["cards"][card["id"]]["name"] == title
+    assert card["id"] not in instancestate.load_state(project.paths, launcher.instance).prefix_written
 
 # ---------------------------------------------------------------------- the reported Devin screen (F§4.1, F§4.3)
 DEVIN = "devin-swe21-medium"
