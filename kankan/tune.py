@@ -39,8 +39,8 @@ LOADER_FILE = "LOADER.md"
 PHASE_SKILLS: dict[str, tuple[str, ...]] = {
     "analysis": ("kankan-analysis", "kankan-teamreview"),
     "impl": ("kankan-implementation", "kankan-teamreview", "kankan-partners"),
-    "review": ("kankan-review",),
-    "integration": ("kankan-integration",),
+    "review": ("kankan-review", "kankan-partners"),
+    "integration": ("kankan-integration", "kankan-partners"),
 }
 # The settings whose invalid value commands refuse (``config_error``) instead of replacing it by the default.
 STRICT_KEYS = frozenset({"session_prefix", "project_name", "worktree_root"})

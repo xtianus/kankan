@@ -57,7 +57,7 @@ def test_table_has_the_sections_in_order_and_one_workflow_key_per_fixed_item():
     workflow = [s for s in tune.SETTINGS if s.section == "Workflow"]
     assert [s.key for s in workflow] == ["workflow." + item.replace(" ", "-") for item in checklists.WORKFLOW_ITEMS]
     assert all(s.default == "no" and not s.local for s in workflow)
-    assert len(keys) == 14 + 36  # the 14 workflow defaults and the 36 other rows of the table
+    assert len(keys) == 16 + 36  # the 16 workflow defaults and the 36 other rows of the table
 
 
 def test_table_defaults_and_local_markers_are_those_of_the_specification():
@@ -137,6 +137,19 @@ def test_the_former_workflow_key_is_an_alias_of_the_new_one_and_reported(main):
     put(main, COMMITTED, f"{new}=no\n")
     put(main, LOCAL, f"{former}=yes\n")  # a file's alias overrides the other file's value, like its new key would
     assert tune.Settings.load(main).workflow_default("skip partner in implementation") is True
+
+
+def test_the_partner_items_of_review_and_integration_are_workflow_defaults(main):
+    """partner-tests F§3.1: one `skip partner in <phase>` item per partner phase, each with its own workflow key."""
+    put(main, COMMITTED, "workflow.skip-partner-in-review=yes\n")
+    settings = tune.Settings.load(main)
+    assert settings.workflow_default("skip partner in review") is True
+    assert settings.workflow_default("skip partner in integration") is False
+    assert settings.workflow_default("skip partner in implementation") is False
+    assert not settings.problems()
+    tune.maintain_file(main / "kankan.tune" / COMMITTED, False)
+    text = read(main, COMMITTED)
+    assert "#workflow.skip-partner-in-integration=no" in text and "workflow.skip-partner-in-review=yes" in text
 
 
 def test_maintain_keeps_a_former_key_line_and_documents_the_new_key(main):
