@@ -8,6 +8,7 @@ from kankan import boardsettings, diag, inspector, inspector_dispatch, inspector
     inspectorstate, labels, workflow
 from kankan.adapters import load_adapter
 from kankan.boardreader import LIVE
+from kankan.errors import KankanError, Status
 from kankan.model_catalog import parse_type
 from tests.agent_helpers import configure
 from tests.helpers import MemoryState, bind_project, write_settings
@@ -662,3 +663,43 @@ def test_stop_finds_a_running_inspector_worker_after_a_dispatcher_crash(project,
     inspectorstate.update(project.paths, running)
     assert stopall._inspector_runs(project) == [occ.id]
     assert not stopall.Inventory(liveness={}, sessions=[], dispatcher=False, unit=False, inspector=[occ.id]).nothing_to_stop()
+
+
+# ------------------------------------------------------------- a stale snapshot never ends an occurrence
+
+def test_a_snapshot_read_before_the_error_was_written_does_not_end_the_new_occurrence(project, fake, candidates,
+                                                                                    worker):
+    turn_on(project)
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    stale = project.board.snapshot(LIVE)  # read while the card has no Error
+    labels.set_label(project, card["id"], project.cfg.labels["error"], "inactivity", MemoryState(),
+                     attribution=inspector.Attribution(detail="no signal", agent_type=CLAUDE, phase="impl",
+                                                       task_id="t1", screen="the screen\n", screen_source="launcher"))
+    occurrence = only(project)
+    inspector_dispatch.step(project, stale, {})
+    journal = inspectorstate.load(project.paths)
+    assert journal.active == {card["id"]: occurrence.id}
+    assert journal.occurrences[occurrence.id].ended is None
+
+
+def test_an_unreadable_source_leaves_the_occurrence_alone(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    source = fail_card(project, fake)
+    fake.state["cards"][source]["idLabels"].remove(project.cfg.labels["error"])
+    snapshot = project.board.snapshot(LIVE)
+
+    def unreadable(card_id, freshness=None):
+        raise KankanError(Status.NETWORK_ERROR, "no network")
+    monkeypatch.setattr(project.board, "card", unreadable)
+    inspector_dispatch.step(project, snapshot, {})
+    assert only(project).ended is None and source in inspectorstate.load(project.paths).active
+
+
+def test_a_live_card_without_error_ends_the_occurrence_as_label_removed(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+    fake.state["cards"][source]["idLabels"].remove(project.cfg.labels["error"])
+    step(project)
+    journal = inspectorstate.load(project.paths)
+    assert journal.active == {}
+    assert all(o.ended == "label_removed" for o in journal.occurrences.values())

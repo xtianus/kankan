@@ -154,7 +154,7 @@ Strong-weak collaboration and partner test runs add no endpoint. Normalization c
 
 | ID | Level | Capability | Trello endpoint used by kankan |
 |---|---|---|---|
-| I1 | MUST | Create an Inspector fix card at the bottom of its starting list, with an occurrence marker in its description. Reconcile an uncertain create by reading descriptions of open and archived cards and verifying the creation action's member and original list; search indexing is not relied on. | `POST /1/cards` (`pos=bottom`); `GET /1/boards/{id}/cards/all`; `GET /1/cards/{id}/actions` (`createCard`, `idMemberCreator`, `data.list.id`) |
+| I1 | MUST | Create an Inspector fix card at the bottom of its starting list, with an occurrence marker in its description. Reconcile an uncertain create by reading the board's card creations since the create was sent, including cards archived since then, with each creation's member and original list, then the description of each candidate card; search indexing is not relied on. | `POST /1/cards` (`pos=bottom`); `GET /1/boards/{id}/actions?filter=createCard&since=<time>&before=<action id>&limit=1000` (`idMemberCreator`, `data.card.id`, `data.list.id`); `GET /1/cards/{id}` |
 | I2 | MUST | Read a card's list-move history, paginating by the oldest action ID until exhausted, to detect departure and return. | `GET /1/cards/{id}/actions` (`updateCard:idList`, `before`; `data.listBefore`, `data.listAfter`) |
 | I3 | MUST | Upload a text screen attachment, read attachments for reconciliation, create the two initially unticked Workflow checklist items on an Analysis fix card, and post idempotently marked source and refusal comments. | `POST /1/cards/{id}/attachments`; `GET /1/cards/{id}/attachments`; checklist endpoints C7–C8; comment endpoints M2–M3 |
 

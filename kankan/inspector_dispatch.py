@@ -176,34 +176,38 @@ def _pass(facts: Facts) -> None:
 
 def _end_gone(facts: Facts, journal: Journal) -> None:
     """End the occurrences whose error is gone: the source card deleted, archived or out of the eligible lists, or its
-    `Error` label removed (by a person, or by recovery). A card missing from the snapshot is checked live first."""
+    `Error` label removed (by a person, or by recovery). The cycle's snapshot only suggests an ending: an Error writer
+    may have added the label after the snapshot was read, so every apparent ending is confirmed with a live read, and
+    an unreadable card leaves its occurrence alone until the next cycle. Under the lock, the occurrence is ended only
+    while it is still the card's active one."""
+    from kankan.boardreader import LIVE
     project = facts.project
-    ended: dict[str, str] = {}
+    ended: dict[str, tuple[str, str]] = {}  # card ID -> (occurrence ID, reason)
     for card_id, occ_id in list(journal.active.items()):
         card = facts.card(card_id)
+        if card is not None and inspector.eligible_list(project, card) is not None \
+                and project.cfg.labels["error"] in card.label_ids:
+            continue  # the snapshot shows the error still active: nothing to confirm
+        try:
+            card = project.board.card(card_id, LIVE)
+        except KankanError:
+            continue  # unreadable: the decision waits
         if card is None:
-            try:
-                from kankan.boardreader import LIVE
-                card = project.board.card(card_id, LIVE)
-            except KankanError:
-                continue  # unreadable: the decision waits
-            if card is None:
-                ended[occ_id] = "source_deleted"
-                continue
-        if inspector.eligible_list(project, card) is None:
-            ended[occ_id] = "source_left"
+            ended[card_id] = (occ_id, "source_deleted")
+        elif inspector.eligible_list(project, card) is None:
+            ended[card_id] = (occ_id, "source_left")
         elif project.cfg.labels["error"] not in card.label_ids:
-            ended[occ_id] = "label_removed"
+            ended[card_id] = (occ_id, "label_removed")
     if not ended:
         return
 
     def end(journal: Journal) -> None:
-        for occ_id, why in ended.items():
+        for card_id, (occ_id, why) in ended.items():
             occ = journal.occurrences.get(occ_id)
-            if occ is not None:
+            if occ is not None and journal.active.get(card_id) == occ_id:
                 journal.end(occ, why)  # a running one stays running: ``_reap_ended`` stops its worker
     inspectorstate.update(project.paths, end)
-    for occ_id, why in ended.items():
+    for occ_id, why in ended.values():
         project.log("inspector_occurrence_ended", occurrence=occ_id, reason=why)
 
 

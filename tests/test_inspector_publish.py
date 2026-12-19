@@ -210,6 +210,28 @@ def test_an_ambiguous_create_is_never_sent_twice_and_is_adopted_by_marker(projec
     assert occ_of(project, occ_id).publication.card_id == card["id"]
 
 
+def test_an_archived_fix_card_is_adopted_on_a_board_of_1000_cards_or_more(project, fake):
+    """Review 2 objection 4: the lookup reads the creations of the create's time window, whatever the board's size."""
+    occ_id, _ = ready(project, fake)
+    fake.inject("POST", r"^/1/cards$", "timeout", times=5)
+    advance(project, occ_id)
+    for n in range(1000):
+        fake.add_card(project.cfg.lists["analysis"], f"filler {n}")
+    card = fake.add_card(project.cfg.lists["analysis"], "Fix", desc=f"`{inspector.marker(occ_id)}`", creator=fake.me["id"])
+    card["closed"] = True
+    assert inspector_publish.reconcile(project, occ_id) == inspectorstate.CREATE_CREATED
+    assert occ_of(project, occ_id).publication.card_id == card["id"]
+
+
+def test_a_marker_card_created_before_the_create_was_sent_is_not_adopted(project, fake):
+    occ_id, _ = ready(project, fake)
+    fake.inject("POST", r"^/1/cards$", "timeout", times=5)
+    advance(project, occ_id)
+    card = fake.add_card(project.cfg.lists["analysis"], "Fix", desc=f"`{inspector.marker(occ_id)}`", creator=fake.me["id"])
+    fake.state["creations"][card["id"]]["date"] = "2020-01-01T00:00:00.000Z"
+    assert inspector_publish.reconcile(project, occ_id) == inspectorstate.CREATE_UNCERTAIN
+
+
 def test_a_marker_card_created_by_someone_else_is_not_adopted(project, fake):
     occ_id, _ = ready(project, fake)
     fake.inject("POST", r"^/1/cards$", "timeout", times=5)

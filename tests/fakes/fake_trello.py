@@ -239,7 +239,9 @@ class FakeTrello:
                     "idMemberCreator": creator or self.owner["id"], "idMembers": []}
             self.state["cards"][card["id"]] = card
             # the creation action keeps the list the card was created in, whatever moves it later (Inspector T§3)
-            self.state.setdefault("creations", {})[card["id"]] = {"list": list_id, "date": self._now()}
+            self.state.setdefault("creations", {})[card["id"]] = {"list": list_id, "date": self._now(),
+                                                                  "board": lst["idBoard"], "by": card["idMemberCreator"],
+                                                                  "id": self.new_id()}
             return card
 
     def _next_attachment_pos(self, card_id: str) -> float:
@@ -645,6 +647,12 @@ class FakeTrello:
                     rows += [a for a in st.get("card_actions", {}).get(card_id, [])
                              if a["type"] == "updateCheckItemStateOnCard"]
                 return self._action_page(rows, p)
+            if len(parts) == 3 and parts[2] == "actions" and method == "GET" and p.get("filter") == "createCard":
+                # the creation stays after the card is archived or deleted (Inspector T§3)
+                return self._action_page([{"id": c.get("id") or card_id, "type": "createCard", "idMemberCreator": c.get("by"),
+                                           "date": c["date"], "data": {"card": {"id": card_id}, "list": {"id": c["list"]}}}
+                                          for card_id, c in st.get("creations", {}).items()
+                                          if c.get("board") == board["id"]], p)
             if len(parts) == 3 and parts[2] == "actions" and method == "GET" and p.get("filter") == "commentCard":
                 return self._comment_actions({c["id"] for c in st["cards"].values() if c["idBoard"] == board["id"]}, p)
             if len(parts) == 3 and parts[2] == "memberships" and method == "GET":

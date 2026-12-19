@@ -254,7 +254,8 @@ def test_a_dead_workers_harness_is_ended_before_the_retry(project, action):
     assert not procutil.alive(child, None) or procutil.is_zombie(child)
 
 
-def test_the_sandbox_command_hides_before_it_binds_back(tmp_path):
+def test_the_sandbox_shows_only_its_allowlist(tmp_path):
+    """Review 2 objection 2: no host root bind; the system folders, empty writable folders, then the prepared ones."""
     home, work, folder, clone = (tmp_path / name for name in ("sbhome", "sbwork", "sbattempt", "sbclone"))
     for path in (home, work, folder, clone):
         path.mkdir()
@@ -265,25 +266,47 @@ def test_the_sandbox_command_hides_before_it_binds_back(tmp_path):
                                       home=str(home), hide=(str(clone),))
     assert command[0] == "bwrap" and "--unshare-pid" in command and "--die-with-parent" in command
     pairs = [(command[i], command[i + 1]) for i in range(len(command) - 1)]
-    hide_at = [i for i, pair in enumerate(pairs) if pair[0] == "--tmpfs"]
-    bind_at = {pair[1]: i for i, pair in enumerate(pairs) if pair[0] in ("--ro-bind", "--bind") and pair[1] != "/"}
-    assert "/tmp" in [pairs[i][1] for i in hide_at]  # the clone, under /tmp, is covered by it
-    assert hide_at and max(hide_at) < min(bind_at.values())  # every hidden folder before any bind back
-    for bound in (str(folder), str(work), str(home), str(credential.resolve())):
-        assert bound in bind_at
+    assert ("--ro-bind", "/") not in pairs and ("--bind", "/") not in pairs
+    bound = _bound(command)
+    assert "/usr" in bound and "/etc" in bound
+    for private in ("/home", "/srv", "/mnt", "/media", "/opt", "/var", "/run", "/run/user", str(clone)):
+        assert private not in bound
+    empty = [pair[1] for pair in pairs if pair[0] == "--tmpfs"]
+    assert "/tmp" in empty and str(Path.home()) in empty
+    last_empty = max(i for i, pair in enumerate(pairs) if pair[0] == "--tmpfs")
+    bind_at = {pair[1]: i for i, pair in enumerate(pairs) if pair[0] in ("--ro-bind", "--bind")}
+    for prepared in (str(folder), str(work), str(home), str(credential.resolve())):
+        assert bind_at[prepared] > last_empty  # bound after the empty folders that may hold them
+    assert ("--bind", str(work)) in pairs and ("--ro-bind", str(folder)) in pairs
     program = os.path.realpath(sys.executable)
     assert os.path.dirname(program) in bind_at
     assert command[command.index("--") + 1] == program
     assert command[command.index("--chdir") + 1] == str(folder)
 
 
-def test_the_sandbox_hides_a_clone_outside_the_usual_roots(tmp_path, monkeypatch):
-    clone = tmp_path / "clone"
-    clone.mkdir()
-    monkeypatch.setattr(inspector_run, "HIDDEN_ROOTS", ("/nonexistent-root",))
-    command = inspector_run.sandboxed([sys.executable], folder=tmp_path, writable=[], home=str(tmp_path),
-                                      hide=(str(clone),))
-    assert ["--tmpfs", str(clone.resolve())] == command[command.index("--tmpfs"):command.index("--tmpfs") + 2]
+def test_the_sandbox_recreates_a_top_level_system_link(monkeypatch):
+    monkeypatch.setattr(inspector_run, "SYSTEM_ROOTS", ("/bin",))
+    monkeypatch.setattr(inspector_run.os.path, "islink", lambda path: path == "/bin")
+    monkeypatch.setattr(inspector_run.os, "readlink", lambda path: "usr/bin")
+    command = inspector_run.sandboxed([sys.executable], folder=Path("/x"), writable=[], home="/nonexistent-home")
+    assert command[command.index("--symlink"):command.index("--symlink") + 3] == ["--symlink", "usr/bin", "/bin"]
+
+
+def test_the_probe_checks_the_boundary_of_the_real_layout(monkeypatch):
+    seen = []
+
+    def run(command, **kwargs):
+        seen.append(command)
+        return subprocess.CompletedProcess(command, 0)
+    monkeypatch.setattr(inspector_run.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(inspector_run.subprocess, "run", run)
+    assert inspector_run._probe_sandbox()
+    [command] = seen
+    script = command[command.index("--") + 3]
+    assert script == inspector_run.SANDBOX_PROBE_SCRIPT and "canary" in script
+    beside, home = command[-2:]
+    assert home == str(Path.home()) and beside not in _bound(command)
+    assert not Path(beside).exists()  # the scratch folders are removed
 
 
 def test_available_needs_a_working_sandbox(monkeypatch):
@@ -347,7 +370,7 @@ def test_the_sandbox_never_binds_back_a_folder_that_holds_a_hidden_clone(tmp_pat
 
 
 def test_the_sandbox_hides_the_runtime_sockets_and_binds_credentials_read_write(tmp_path):
-    assert "/run/user" in inspector_run.HIDDEN_ROOTS and "/var/run/user" in inspector_run.HIDDEN_ROOTS
+    assert not any(root.startswith("/run/user") or root.startswith("/var/run") for root in inspector_run.SYSTEM_ROOTS)
     home = tmp_path / "sbhome"
     home.mkdir()
     credential = tmp_path / "creds.json"
@@ -396,3 +419,26 @@ def test_cleanup_fails_while_the_pinned_ref_remains(project, monkeypatch):
     monkeypatch.undo()
     inspector_run.cleanup(project.paths, occ_id)  # a retry succeeds; a ref that is absent is not a failure
     inspector_run.cleanup(project.paths, occ_id)
+
+
+def test_large_output_keeps_only_tail_and_report(project, harness):
+    harness(f"print('x' * {inspector_run.TRANSCRIPT_MAX_BYTES * 3})\nprint({report_block(ACTIONABLE)!r})\n")
+    occ_id, attempt = occurrence(project)
+    folder, code = run_worker(project, occ_id, attempt)
+    assert code == 0 and attempt_of(project, occ_id).status == "done"
+    assert inspector_run.read_result(project, occ_id, attempt.id)["verdict"] == "actionable"
+    transcript = (folder / "transcript.txt").read_bytes()
+    assert len(transcript.split(b"\n\n", 1)[1]) <= inspector_run.TRANSCRIPT_MAX_BYTES
+    assert not list(folder.rglob("output.log"))
+
+
+def test_abrupt_worker_scratch_is_removed_by_occurrence_cleanup(project):
+    from kankan import modelcheck
+    occ_id, attempt = occurrence(project)
+    folder = inspector_run.prepare(project, occ_id, attempt, "brief")
+    sandbox = modelcheck.check_sandbox(None, parent=folder / "scratch")
+    assert Path(sandbox.work.name) == folder / "scratch" / "work"
+    assert Path(sandbox.home.name) == folder / "scratch" / "home"
+    (Path(sandbox.work.name) / "leftover").write_text("data")
+    inspector_run.cleanup(project.paths, occ_id)
+    assert not folder.exists()

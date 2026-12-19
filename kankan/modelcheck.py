@@ -6,6 +6,7 @@ import json
 import os
 import re
 import signal
+import shutil
 import subprocess
 import tempfile
 import time
@@ -178,10 +179,29 @@ def credential_values(model_check_home: Mapping[str, Any] | None) -> set[str]:
     return secrets
 
 
-def check_sandbox(model_check_home: Mapping[str, Any] | None) -> CheckSandbox:
+class _FixedDirectory(tempfile.TemporaryDirectory[str]):
+    """A resettable private directory owned by an attempt."""
+
+    def __init__(self, path: Path) -> None:
+        if path.is_symlink():
+            path.unlink()
+        elif path.exists():
+            shutil.rmtree(path)
+        path.mkdir(mode=0o700, parents=True)
+        self.name = str(path)
+
+    def cleanup(self) -> None:
+        path = Path(self.name)
+        if path.is_symlink():
+            path.unlink()
+        else:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def check_sandbox(model_check_home: Mapping[str, Any] | None, parent: Path | None = None) -> CheckSandbox:
     """Prepare a model check's sandbox for an adapter's ``model_check_home`` (``{"env": ..., "files": [...], "from": ...}``)."""
-    work = _isolated_directory('kankan-model-check-')
-    home = _isolated_directory('kankan-model-home-')
+    work = _isolated_directory('kankan-model-check-') if parent is None else _FixedDirectory(parent / 'work')
+    home = _isolated_directory('kankan-model-home-') if parent is None else _FixedDirectory(parent / 'home')
     env = dict(os.environ)
     secrets: set[str] = set()
     if model_check_home:

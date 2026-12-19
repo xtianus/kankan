@@ -26,10 +26,12 @@ import shutil
 import signal
 import subprocess
 import tarfile
+import tempfile
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, BinaryIO, Optional
 
 from kankan import build, clock, gitutil, inspector, inspectorstate, procutil
 from kankan.adapters import Adapter, expand, load_adapter, partner_failure
@@ -90,21 +92,37 @@ def attempt_dir(paths: Paths, occ_id: str, attempt_id: str) -> Path:
     return inspectorstate.occurrence_dir(paths, occ_id) / attempt_id
 
 
-SANDBOX_PROBE = ["--unshare-user", "--unshare-pid", "--ro-bind", "/", "/", "--proc", "/proc", "true"]
 SANDBOX_CACHE_SECONDS = 10 * 60  # the probe is not repeated at every dispatcher cycle
+SYSTEM_ROOTS = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/run/systemd/resolve")
+# the only host folders the sandbox shows (read-only): programs, libraries, system configuration and the resolver's
+# file behind /etc/resolv.conf; a top-level symbolic link among them (/bin -> usr/bin) is recreated as a link
+EMPTY_ROOTS = ("/tmp", "/var/tmp")  # writable and empty, with the user's home folder
 HIDDEN_ROOTS = ("/home", "/root", "/tmp", "/var/tmp", "/mnt", "/media", "/srv", "/work", "/local", "/run/user",
-                "/var/run/user")  # the last two hold the XDG runtime sockets (ssh-agent, the session bus)
+                "/var/run/user")  # folders that may hold other projects or credentials: never bound back as a whole
 _SANDBOX_CACHE: list[tuple[float, bool]] = []  # [(monotonic time of the probe, its answer)]
 
 
+SANDBOX_PROBE_SCRIPT = 'test -r canary && test ! -e "$1" && test -z "$(ls -A "$2")"'
+
+
 def _probe_sandbox() -> bool:
-    """Run the smallest sandbox bubblewrap must be able to create here (inspector T§2)."""
-    program = shutil.which("bwrap")
-    if program is None:
+    """Build the Inspector's sandbox layout around a scratch attempt folder and check its boundary (inspector T§2): the
+    prepared material is readable, a file beside the attempt folder does not exist and the home folder is empty."""
+    if shutil.which("bwrap") is None or shutil.which("sh") is None:
         return False
     try:
-        done = subprocess.run([program, *SANDBOX_PROBE], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=10, check=False)
+        with tempfile.TemporaryDirectory(prefix="kankan-sandbox-probe-") as scratch:
+            root = Path(scratch)
+            folder, work, home = root / "attempt", root / "work", root / "home"
+            for path in (folder, work, home):
+                path.mkdir()
+            (folder / "canary").write_text("prepared\n")
+            beside = root / "private"
+            beside.write_text("not for the Inspector\n")
+            command = sandboxed(["sh", "-c", SANDBOX_PROBE_SCRIPT, "sh", str(beside), str(Path.home())],
+                                folder=folder, writable=[str(work)], home=str(home))
+            done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=10, check=False)
     except (OSError, subprocess.SubprocessError):
         return False
     return done.returncode == 0
@@ -314,11 +332,15 @@ def _environment(adapter: Adapter, work: str, sandbox_env: dict[str, str]) -> di
     return env
 
 
-def _tail(path: Path) -> str:
-    size = path.stat().st_size
-    with open(path, "rb") as handle:
-        handle.seek(max(0, size - TRANSCRIPT_MAX_BYTES))
-        return handle.read().decode("utf-8", "replace")
+def _drain_output(stream: BinaryIO, tail: bytearray) -> None:
+    """Drain the harness pipe while retaining only its bounded tail."""
+    try:
+        while chunk := os.read(stream.fileno(), 65536):
+            tail.extend(chunk)
+            if len(tail) > TRANSCRIPT_MAX_BYTES:
+                del tail[:-TRANSCRIPT_MAX_BYTES]
+    finally:
+        stream.close()
 
 
 def extract_report(text: str, secrets: Any = ()) -> Optional[dict[str, Any]]:
@@ -372,23 +394,22 @@ def _within(path: str, folder: str) -> bool:
 
 def sandboxed(argv: list[str], *, folder: Path, writable: list[str], home: str,
               hide: tuple[str, ...] = ()) -> list[str]:
-    """``argv`` wrapped in a bubblewrap command (inspector T§2): the system read-only; an empty temporary file system
-    over every folder that may hold other projects or credentials (``HIDDEN_ROOTS`` and ``hide``, the folders of
-    ``hide`` that lie under one of them being already covered); then, bound back after those (a bind under a hidden
-    parent is hidden with it), the attempt ``folder`` read-only, the ``writable`` folders and the sandbox ``home``
-    read-write, the targets of the symbolic links in ``home`` (its credential files) and the harness program's folder
-    read-only. ``argv[0]`` is replaced by its resolved path; the harness starts in ``folder``."""
-    command = ["bwrap", "--unshare-user", "--unshare-pid", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev",
-               "--proc", "/proc"]
-    hidden: list[str] = []
-    for root in (os.path.realpath(root) for root in HIDDEN_ROOTS):  # /var/run/user is /run/user through a link
-        if os.path.isdir(root) and root not in hidden:
-            hidden.append(root)
-    for extra in hide:
-        real = os.path.realpath(extra)
-        if os.path.isdir(real) and not any(_within(real, root) for root in hidden):
-            hidden.append(real)
-    for root in hidden:
+    """``argv`` wrapped in a bubblewrap command (inspector T§2). The sandbox starts from an empty root and shows only
+    an explicit allowlist: the ``SYSTEM_ROOTS`` read-only, an empty writable ``/tmp``, ``/var/tmp`` and user's home
+    folder, the attempt ``folder`` read-only, the ``writable`` folders and the sandbox ``home`` read-write, the targets
+    of the symbolic links in ``home`` (its credential files) read-write, and the harness program's folder read-only.
+    Every other host folder (other projects, data folders, kankan's state and configuration) does not exist inside.
+    The program's folder is never bound when it is, or holds, one of ``HIDDEN_ROOTS``, ``hide`` or the home folder:
+    the program file alone is bound then. ``argv[0]`` is replaced by its resolved path; the harness starts in
+    ``folder``."""
+    command = ["bwrap", "--unshare-user", "--unshare-pid", "--die-with-parent"]
+    for root in SYSTEM_ROOTS:
+        if os.path.islink(root) and os.path.dirname(root) == "/":
+            command += ["--symlink", os.readlink(root), root]
+        elif os.path.isdir(root):
+            command += ["--ro-bind", root, root]
+    command += ["--dev", "/dev", "--proc", "/proc"]
+    for root in (*EMPTY_ROOTS, str(Path.home())):
         command += ["--tmpfs", root]
     command += ["--ro-bind", str(folder), str(folder)]
     for path in [*writable, home]:
@@ -400,9 +421,10 @@ def sandboxed(argv: list[str], *, folder: Path, writable: list[str], home: str,
                 command += ["--bind", target, target]  # read-write: the harness may refresh its token
     program = os.path.realpath(shutil.which(argv[0]) or argv[0])
     parent = os.path.dirname(program)
-    # a folder that is, or holds, a hidden one (the home folder, the clone) is never bound back: it would reopen what
-    # was just hidden; the program file alone is bound instead (inspector T§2)
-    covered = [*hidden, *(os.path.realpath(extra) for extra in hide), os.path.realpath(Path.home())]
+    # a folder that is, or holds, a private one (the home folder, the clone) is never bound: it would show what the
+    # allowlist leaves out; the program file alone is bound instead (inspector T§2)
+    covered = [*(os.path.realpath(root) for root in HIDDEN_ROOTS), *(os.path.realpath(extra) for extra in hide),
+               os.path.realpath(Path.home())]
     if any(_within(root, parent) for root in covered):
         command += ["--ro-bind", program, program]
     else:
@@ -446,21 +468,24 @@ def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
     if not argv:
         _finish_attempt(paths, occ_id, attempt_id, "exited", note="no Inspector invocation", pid=me)
         return 0
-    sandbox = modelcheck.check_sandbox(home_spec(adapter))
+    sandbox = modelcheck.check_sandbox(home_spec(adapter), parent=folder / "scratch")
     secrets = set(sandbox.secrets) | set(inspector.known_secrets())
-    output = Path(sandbox.work.name) / "output.log"
+    output = bytearray()
     status, exit_code, blocked, result = "exited", None, None, None
     try:
         env = _environment(adapter, sandbox.work.name, sandbox.env)
         try:
             confined = sandboxed(argv, folder=folder, writable=[sandbox.work.name], home=sandbox.home.name,
                                  hide=(str(paths.repo), str(Path.home() / ".config" / "kankan")))
-            with open(folder / "prompt.txt", "rb") as stdin, open(output, "wb") as stdout:
-                child = subprocess.Popen(confined, cwd=str(folder), stdin=stdin, stdout=stdout,
+            with open(folder / "prompt.txt", "rb") as stdin:
+                child = subprocess.Popen(confined, cwd=str(folder), stdin=stdin, stdout=subprocess.PIPE,
                                          stderr=subprocess.STDOUT, env=env)
         except OSError as err:
             _finish_attempt(paths, occ_id, attempt_id, "exited", note=f"launch failed: {err}"[:300], pid=me)
             return 0
+        assert child.stdout is not None
+        reader = threading.Thread(target=_drain_output, args=(child.stdout, output), daemon=True)
+        reader.start()
         timed_out = False
         while True:
             try:
@@ -469,15 +494,17 @@ def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
             except subprocess.TimeoutExpired:
                 if stop["requested"]:
                     procutil.terminate_session(os.getsid(0), {me}, grace=KILL_GRACE)
+                    reader.join(timeout=1.0)
                     return 0  # stopped: the dispatcher's ``stop`` leaves the attempt recoverable
                 if time.time() >= attempt.deadline:
                     timed_out = True
                     break
         procutil.terminate_session(os.getsid(0), {me}, grace=KILL_GRACE)  # nothing the harness started outlives it
+        reader.join(timeout=1.0)
+        raw = bytes(output).decode("utf-8", "replace")
         if timed_out:
             status = "timeout"
         else:
-            raw = _tail(output)
             result = extract_report(raw, secrets)
             if result is not None:
                 status = "done"
@@ -487,7 +514,7 @@ def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
                     status, blocked = "blocked", "logout" if failure == "logged_out" else "usage_limit"
                 else:
                     status = "unusable" if exit_code == 0 else "exited"
-        _write_transcript(folder, adapter, attempt, argv, began, exit_code, status, _tail(output), secrets)
+        _write_transcript(folder, adapter, attempt, argv, began, exit_code, status, raw, secrets)
         if result is not None:
             atomic_write_json(folder / "result.json", result)
             (folder / "result.json").chmod(0o600)

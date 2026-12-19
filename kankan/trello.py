@@ -771,40 +771,36 @@ class TrelloClient:
         member: Any = oldest.get("memberCreator") or {}
         return (oldest.get("idMemberCreator") or member.get("id"), member.get("username", ""))
 
-    def card_creation(self, card_id: str) -> Optional[Tuple[str, Optional[str]]]:
-        """(member id, original list ID) of the card's creation action (the oldest of ``createCard``, ``copyCard`` and
-        ``convertToCardFromCheckItem``), or None when Trello no longer has it. The list is ``data.list.id``, None when
-        the action does not name one (Inspector T§3: a fix card is adopted only when its creator and original list
-        match)."""
-        actions = self._ok("GET", f"/1/cards/{card_id}/actions",
-                           {"filter": "createCard,copyCard,convertToCardFromCheckItem",
-                            "fields": "type,idMemberCreator,data", "limit": "1000"})
-        if not isinstance(actions, list):
-            raise KankanError(Status.TRELLO_ERROR, "Trello card creation action: a malformed answer")
-        if not actions:
-            return None
-        oldest = min(actions, key=lambda a: a["id"])
-        data: Dict[str, Any] = oldest["data"] if isinstance(oldest.get("data"), dict) else {}
-        listed: Dict[str, Any] = data["list"] if isinstance(data.get("list"), dict) else {}
-        member = oldest.get("idMemberCreator")
-        list_id = listed.get("id")
-        return (member if isinstance(member, str) else "", list_id if isinstance(list_id, str) else None)
+    CREATIONS_MAX_PAGES = 20  # pages of 1000 ``createCard`` actions read before the lookup gives up
 
-    ALL_CARDS_MAX = 1000  # a result this long may be cut: the caller cannot rely on it being complete
-
-    def all_cards(self, board_id: str) -> List[Card]:
-        """Every open and archived card of the board with its description, from one request (``/cards/all``; Inspector
-        T§3 searches the descriptions for an occurrence marker, Trello's search did not find a fresh card on
-        2026-12-19). A result of ``ALL_CARDS_MAX`` rows or more may be cut and is refused with ``NEEDS_ACTION``."""
-        rows = self._ok("GET", f"/1/boards/{board_id}/cards/all",
-                        {"fields": "name,desc,idBoard,idList,idLabels,closed,shortLink,url,pos,dateLastActivity"})
-        if not isinstance(rows, list) or not all(isinstance(row, dict) and isinstance(row.get("id"), str)
-                                                 and isinstance(row.get("desc", ""), str) for row in rows):
-            raise KankanError(Status.TRELLO_ERROR, "Trello all cards: a malformed answer")
-        if len(rows) >= self.ALL_CARDS_MAX:
-            raise KankanError(Status.NEEDS_ACTION, f"the board has {self.ALL_CARDS_MAX} cards or more, open and "
-                                                   "archived: the marker search cannot be sure to see them all")
-        return [_card(row) for row in rows]
+    def card_creations_since(self, board_id: str, since: str) -> List[Tuple[str, str, Optional[str]]]:
+        """(card ID, member ID, original list ID) of the board's ``createCard`` actions dated after ``since`` (an ISO
+        time), newest first, in pages of 1000 (Inspector T§3: the reconciliation of an uncertain fix card create reads
+        the creations of its time window, whatever the board's size; the 2026-12-19 probe showed the action of a card
+        archived since then, with its creator and ``data.list``). More than ``CREATIONS_MAX_PAGES`` pages is refused
+        with ``NEEDS_ACTION``."""
+        result: List[Tuple[str, str, Optional[str]]] = []
+        before: Optional[str] = None
+        for _ in range(self.CREATIONS_MAX_PAGES):
+            params = {"filter": "createCard", "since": since, "limit": "1000", "fields": "type,idMemberCreator,data,date"}
+            if before is not None:
+                params["before"] = before
+            page = self._ok("GET", f"/1/boards/{board_id}/actions", params)
+            if not isinstance(page, list) or not all(isinstance(a, dict) and isinstance(a.get("id"), str) for a in page):
+                raise KankanError(Status.TRELLO_ERROR, "Trello card creations: a malformed answer")
+            for action in page:
+                data: Dict[str, Any] = action["data"] if isinstance(action.get("data"), dict) else {}
+                card: Dict[str, Any] = data["card"] if isinstance(data.get("card"), dict) else {}
+                listed: Dict[str, Any] = data["list"] if isinstance(data.get("list"), dict) else {}
+                card_id, member, list_id = card.get("id"), action.get("idMemberCreator"), listed.get("id")
+                if isinstance(card_id, str):
+                    result.append((card_id, member if isinstance(member, str) else "",
+                                   list_id if isinstance(list_id, str) else None))
+            if len(page) < 1000:
+                return result
+            before = min(a["id"] for a in page)
+        raise KankanError(Status.NEEDS_ACTION, f"more than {self.CREATIONS_MAX_PAGES * 1000} cards were created on the "
+                                               f"board since {since}: the creation lookup gives up")
 
     def board_members(self, board_id: str) -> List[Tuple[str, str, str]]:
         """(member id, username, member type) of the board's members (admin, normal, observer)."""

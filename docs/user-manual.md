@@ -55,7 +55,7 @@ codex login
 
 #### Bubblewrap for the Inspector
 
-The Inspector runs its agent inside a bubblewrap sandbox that hides your home folder, so the agent can read only the files prepared for the inspection. kankan does not use an agent type for inspections when the sandbox cannot be created, and `kankan status` shows the inspection waiting for an available agent type. You need bubblewrap only if you turn the Inspector on. Install it and check that it can create a sandbox:
+The Inspector runs its agent inside a bubblewrap sandbox that shows it only the system's programs and configuration and the files prepared for the inspection: your home folder, your other projects and data folders are not there. kankan does not use an agent type for inspections when the sandbox cannot be created, and `kankan status` shows the inspection waiting for an available agent type. You need bubblewrap only if you turn the Inspector on. Install it and check that it can create a sandbox:
 
 ```bash
 sudo apt install bubblewrap

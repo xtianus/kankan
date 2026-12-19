@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -500,9 +500,9 @@ def _uncertain(project: Project, occ_id: str, reason: str) -> str:
 
 
 def reconcile(project: Project, occ_id: str) -> str:
-    """Settle a creation of unknown outcome (``sending`` after a crash, or ``uncertain``): look through the open and
-    archived cards for the occurrence marker and adopt the one card whose creation action is kankan's own, in the
-    recorded list. Returns ``created`` when a card is adopted and ``uncertain`` while it stays unresolved, with the
+    """Settle a creation of unknown outcome (``sending`` after a crash, or ``uncertain``): read the board's card
+    creations since just before the create was sent and adopt the one card created by kankan in the recorded list
+    whose description (open or archived) carries the occurrence marker. Returns ``created`` when a card is adopted and ``uncertain`` while it stays unresolved, with the
     marker and destination in the occurrence's wait reason (status and ``kankan reconcile`` show it). A second create
     needs reliable evidence of a refusal; the absence of a card proves nothing."""
     occ = inspectorstate.load(project.paths).occurrences.get(occ_id)
@@ -515,11 +515,11 @@ def reconcile(project: Project, occ_id: str) -> str:
     try:
         mine = notify.kankan_member_id(project)
         verified = []
-        for card in project.board.all_cards():
-            if pub.marker not in card.desc:
+        for card_id, member, list_id in project.board.card_creations_since(_window_start(pub.sending_at or occ.at)):
+            if member != mine or list_id != pub.list_id:
                 continue
-            creation = project.board.card_creation(card.id)
-            if creation is not None and creation[0] == mine and creation[1] == pub.list_id:
+            card = project.board.card(card_id, LIVE)  # open or archived; None once deleted
+            if card is not None and pub.marker in card.desc:
                 verified.append(card)
     except KankanError as err:
         _uncertain(project, occ_id, f"the fix card creation is unresolved ({where}): {err.message}")
@@ -533,6 +533,15 @@ def reconcile(project: Project, occ_id: str) -> str:
     found = "no card carries it" if not verified else f"{len(verified)} cards carry it"
     _uncertain(project, occ_id, f"the fix card creation is unresolved ({where}): {found}")
     return CREATE_UNCERTAIN
+
+
+CLOCK_MARGIN = timedelta(minutes=10)  # the local clock may run ahead of Trello's
+
+
+def _window_start(sent: str) -> str:
+    """The lower bound of the creation lookup: the local time the create was sent, less ``CLOCK_MARGIN``."""
+    start = datetime.fromisoformat(sent.replace("Z", "+00:00")) - CLOCK_MARGIN
+    return start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
 def _finish(project: Project, occ_id: str) -> str:
