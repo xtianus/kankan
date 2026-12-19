@@ -331,6 +331,10 @@ def test_program_bind_boundaries(tmp_path):
     assert binds(".local/share/claude/versions/2.1.0") == [home + "/.local/share/claude/versions"]
     assert binds(".npm-global/lib/node_modules/@openai/codex/bin/codex.js") == [home + "/.npm-global/lib/node_modules/@openai/codex/bin", home + "/.npm-global/lib/node_modules/@openai/codex"]
     assert _bound(inspector_run._program_binds(clone + "/bin/x", covered, home, [clone])) == [clone + "/bin/x"]
+    # a folder right under the root mixes unrelated data (team review): /opt alone is never bound
+    assert _bound(inspector_run._program_binds("/opt/x", covered, home, [clone])) == ["/opt/x"]
+    assert _bound(inspector_run._program_binds("/opt/tool/bin/x", covered, home, [clone])) == \
+        ["/opt/tool/bin", "/opt/tool"]
 
 
 def test_sandbox_problem_reasons(monkeypatch):

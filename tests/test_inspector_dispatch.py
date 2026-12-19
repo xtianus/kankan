@@ -832,3 +832,43 @@ def test_stop_finds_reserved_attempt_only_when_launch_alive(project, fake, candi
     _stopped(project, occ_id)
     monkeypatch.setattr(inspector_run, "launch_alive", lambda *args: alive)
     assert stopall._inspector_runs(project) == ([occ_id] if alive else [])
+
+
+def test_suspended_attempt_waits_for_the_sandbox_without_spending_its_retry(project, fake, candidates, worker,
+                                                                           monkeypatch):
+    """Team review: bubblewrap gone while the project was stopped never spends the retry of a suspended attempt."""
+    turn_on(project)
+    fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+    _stopped(project, only(project).id)
+    before = only(project)
+    calls = []
+    monkeypatch.setattr(inspector_run, "launch", lambda *args: calls.append(args))
+    monkeypatch.setattr(inspector_run, "sandbox_problem", lambda: "bubblewrap (bwrap) is not installed")
+    inspector_dispatch.step(project, project.board.snapshot(LIVE), {})
+    occ = only(project)
+    assert occ.attempt.status == "reserved" and occ.attempt.suspended and occ.retried == before.retried
+    assert occ.wait == "bubblewrap (bwrap) is not installed" and calls == []
+
+
+def test_a_link_recorded_before_the_published_state_is_not_settled():
+    """Team review: a process that stopped between the link and ``published`` leaves the occurrence to be finished."""
+    pub = inspectorstate.Publication(marker="m", list_id="l", list_key="analysis", create=inspectorstate.CREATE_CREATED,
+                                     card_id="fix", released=True, link_posted=True)
+    occ = inspectorstate.Occurrence(id="id", card_id="source", cause="error", at="now", seq=1,
+                                    state=inspectorstate.PUBLISHING, publication=pub)
+    assert not inspector_dispatch._publication_settled(occ)
+    occ.state = inspectorstate.PUBLISHED
+    assert inspector_dispatch._publication_settled(occ)
+
+
+def test_a_late_adoption_never_overwrites_a_recorded_fix_card():
+    """Team review: a slow ``reconcile --fix`` lookup leaves alone a card the dispatcher recorded meanwhile."""
+    pub = inspectorstate.Publication(marker="m", list_id="l", list_key="analysis", create=inspectorstate.CREATE_CREATED,
+                                     card_id="fix", released=True, link_posted=True)
+    occ = inspectorstate.Occurrence(id="id", card_id="source", cause="error", at="now", seq=1,
+                                    state=inspectorstate.PUBLISHED, publication=pub)
+    journal = inspectorstate.Journal(occurrences={"id": occ})
+    inspector_publish._adopt(journal, "id", "other")
+    assert occ.state == inspectorstate.PUBLISHED and pub.card_id == "fix" and "other" not in journal.fix_cards

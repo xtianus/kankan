@@ -15,8 +15,8 @@ from kankan import boardsettings, clock, inspector, inspectorstate, login
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError
 from kankan.inspectorstate import (CREATE_CREATED, CREATE_NONE, CREATE_PREPARED, CREATE_SENDING, CREATE_UNCERTAIN,
-                                   CLOSED, FAILED, PUBLISHING, INCONCLUSIVE, QUEUED, READY, RUNNING, UNATTRIBUTED,
-                                   Attempt, Journal, Occurrence)
+                                   CLOSED, FAILED, PUBLISHED, PUBLISHING, INCONCLUSIVE, QUEUED, READY, RUNNING,
+                                   UNATTRIBUTED, Attempt, Journal, Occurrence)
 from kankan.model_catalog import AgentType
 from kankan.trello import Card, Snapshot
 
@@ -153,10 +153,11 @@ def step(project: Project, snapshot: Snapshot, records: Mapping[str, object]) ->
 
 def _publication_settled(occ: Occurrence) -> bool:
     """A fix card whose publication needs no further board request: released and linked (or its link failed), or
-    found deleted or archived. A creation without a card ID, or a link still pending, is not settled."""
+    found deleted or archived. A creation without a card ID, a link still pending, or a link recorded by a process
+    that stopped before it marked the occurrence published, is not settled."""
     pub = occ.publication
-    return bool(pub and pub.card_id and pub.released and (occ.state == CLOSED or
-                (pub.create == CREATE_CREATED and (pub.link_posted or pub.link_failed is not None))))
+    return bool(pub and pub.card_id and pub.released and (occ.state == CLOSED or (
+        occ.state == PUBLISHED and pub.create == CREATE_CREATED and (pub.link_posted or pub.link_failed is not None))))
 
 
 def _pass(facts: Facts) -> None:
@@ -328,9 +329,9 @@ def _run(facts: Facts) -> None:
             if not blocked:  # while it backs off, the wait reason of the blocked run stays
                 _set_waits(project, [occ.id], reason)
             continue
-        try:
-            card = project.board.card(occ.card_id, LIVE)
+        try:  # the source last, closest to the launch
             destination = project.board.list_info(list_id, LIVE)
+            card = project.board.card(occ.card_id, LIVE)
         except KankanError:
             continue  # unreadable: the occurrence stays queued for a later pass
         if card is None or not _still_active(project, card):
@@ -456,9 +457,9 @@ def _relaunch(facts: Facts, occ: Occurrence) -> bool:
     if (folder / "launch.json").exists():
         return False
     list_id, key = facts.destination()
-    try:
-        card = facts.project.board.card(occ.card_id, LIVE)
+    try:  # the source last, closest to the launch
         destination = facts.project.board.list_info(list_id, LIVE) if list_id else None
+        card = facts.project.board.card(occ.card_id, LIVE)
     except KankanError:
         return True  # unreadable: the relaunch waits, the retry stays unspent
     if card is None or not _still_active(facts.project, card):
@@ -471,6 +472,10 @@ def _relaunch(facts: Facts, occ: Occurrence) -> bool:
             o.attempt = None
             o.wait = reason
         _change(facts.project, occ.id, requeue)
+        return True
+    problem = inspector_run.sandbox_problem()
+    if problem is not None:  # the attempt stays suspended, the retry unspent, until the sandbox works again
+        _set_waits(facts.project, [occ.id], problem)
         return True
     deadline = time.time() + RUN_MINUTES * 60
 

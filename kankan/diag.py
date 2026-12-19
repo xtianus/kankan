@@ -891,7 +891,7 @@ def _inspector_issues(project: Project, fix: bool) -> List[Issue]:
                     inspector_publish.advance(project, entry["occurrence"], source)
                     if not any(e["occurrence"] == entry["occurrence"] for e in inspector_publish.unresolved(project)):
                         completed = messages.RECONCILE_INSPECTOR_COMPLETED
-                        issues.append(Issue("inspector_publication", entry["source"], completed, True))
+                        issues.append(Issue("inspector_publication_completed", entry["source"], completed, True))
                 except (KankanError, ValueError) as err:
                     project.log("inspector_publish_failed", occurrence=entry["occurrence"], error=str(err))
         for entry in inspector_publish.unresolved(project):

@@ -479,9 +479,13 @@ def _create(project: Project, occ: Occurrence, source: Optional[Card]) -> str:
 
 
 def _adopt(journal: Journal, occ_id: str, card_id: str) -> None:
-    """Record the fix card's ID: in the publication and in ``fix_cards``, in one journal write."""
-    occ = journal.occurrences[occ_id]
-    assert occ.publication is not None
+    """Record the fix card's ID: in the publication and in ``fix_cards``, in one journal write; only while the
+    creation is still unresolved, so a slow lookup (``kankan reconcile --fix``) never overwrites what a dispatcher
+    recorded meanwhile."""
+    occ = journal.occurrences.get(occ_id)
+    if occ is None or occ.publication is None or occ.publication.card_id is not None \
+            or occ.publication.create not in (CREATE_SENDING, CREATE_UNCERTAIN):
+        return
     occ.publication.create = CREATE_CREATED
     occ.publication.card_id = card_id
     occ.state = PUBLISHING
@@ -494,7 +498,7 @@ def _uncertain(project: Project, occ_id: str, reason: str) -> str:
     def apply(occ: Occurrence) -> None:
         if occ.publication is not None and occ.publication.card_id is None:
             occ.publication.create = CREATE_UNCERTAIN
-        occ.wait = reason
+            occ.wait = reason
     _change(project.paths, occ_id, apply)
     return reason
 

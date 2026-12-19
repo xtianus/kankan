@@ -450,11 +450,12 @@ def sandboxed(argv: list[str], *, folder: Path, writable: list[str], home: str,
 
 def _bindable(folder: str, covered: list[str], user: str, kept_out: list[str]) -> bool:
     """Whether showing ``folder`` read-only adds nothing private: it is not, and does not hold, a ``covered`` folder,
-    it does not lie inside a ``kept_out`` one (the clone), and it is neither the home folder ``user`` nor a folder
-    right under it (``~/.local``, ``~/.config``: they mix unrelated data)."""
+    it does not lie inside a ``kept_out`` one (the clone), and it is neither the home folder ``user``, the root, nor a
+    folder right under either (``~/.local``, ``/opt``: they mix unrelated data)."""
     if any(_within(root, folder) for root in covered):
         return False
-    return not any(_within(folder, root) for root in kept_out) and os.path.dirname(folder) != user
+    return not any(_within(folder, root) for root in kept_out) and os.path.dirname(folder) not in (user, os.sep) \
+        and folder != os.sep
 
 
 def _program_binds(program: str, covered: list[str], user: str, kept_out: list[str]) -> list[str]:
