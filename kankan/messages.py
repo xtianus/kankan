@@ -140,6 +140,8 @@ TUNE_DESCRIPTIONS = {
     "push_main": "Push the integration branch to origin after each integration.",
     "main_moved_retries": "How many times an integration is retried when the integration branch moved meanwhile.",
     "delete_card_branches": "Delete a card's branch once it is integrated and the card is in Done.",
+    "inspector_enabled": ("Let an Inspector agent of another harness diagnose each new card Error and create a fix "
+                          "card for it."),
     "overlap_ignore": "Paths or globs left out of the check of overlapping cards in Implementation.",
     "overlap_small_bytes": ("Files of at most this many bytes on the integration branch are left out of the check "
                             "of overlapping cards; 0 turns this off."),

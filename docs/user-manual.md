@@ -406,6 +406,7 @@ Set values as `key=value` in `kankan.tune/config.properties` or `kankan.tune/con
 | Agents | `write_quiet_seconds` | seconds, >= 0 | `20` | `config.local.properties` | Seconds of typing pause in an attached pane before kankan writes to it. |
 | Agents | `tail_lines` | count, >= 5 | `30` | `config.local.properties` | Number of non-blank screen lines read to tell an agent's state. |
 | Agents | `teamreview_timeout_minutes` | minutes, >= 1 | `15` | `config.properties` | Minutes a team review round may take before it is stopped. |
+| Agents | `inspector_enabled` | yes, no | `no` | `config.properties` | Let an Inspector agent of another harness diagnose each new card Error and create a fix card for it. |
 | Agents | `partner_timeout_minutes` | minutes, >= 1 | `20` | `config.properties` | Minutes a partner's attempt may take before it is stopped and counts as failed. |
 | Agents | `partner_max_parallel` | count, >= 1 | `4` | `config.properties` | Partner attempts an agent of implementation, review or integration may run at once in one task. |
 | Login | `login_poll_minutes` | minutes, >= 1 | `2` | `config.local.properties` | Minutes between the checks of the harnesses' logins. |

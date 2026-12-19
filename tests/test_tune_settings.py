@@ -57,7 +57,7 @@ def test_table_has_the_sections_in_order_and_one_workflow_key_per_fixed_item():
     workflow = [s for s in tune.SETTINGS if s.section == "Workflow"]
     assert [s.key for s in workflow] == ["workflow." + item.replace(" ", "-") for item in checklists.WORKFLOW_ITEMS]
     assert all(s.default == "no" and not s.local for s in workflow)
-    assert len(keys) == 16 + 36  # the 16 workflow defaults and the 36 other rows of the table
+    assert len(keys) == 16 + 37  # the 16 workflow defaults and the 37 other rows of the table
 
 
 def test_table_defaults_and_local_markers_are_those_of_the_specification():
@@ -67,7 +67,7 @@ def test_table_defaults_and_local_markers_are_those_of_the_specification():
                 "worktree_root": "~/coding/.kankan", "session_prefix": "kk-", "idle_ready_minutes": "10",
                 "idle_exit_minutes": "", "screen_blocked_minutes": "3", "ready_settle_seconds": "10",
                 "start_failure_threshold": "3", "harness_ready_seconds": "30", "write_quiet_seconds": "20", "tail_lines": "30",
-                "teamreview_timeout_minutes": "15", "partner_timeout_minutes": "20", "partner_max_parallel": "4",
+                "teamreview_timeout_minutes": "15", "inspector_enabled": "no", "partner_timeout_minutes": "20", "partner_max_parallel": "4",
                 "login_poll_minutes": "2", "login_attempt_minutes": "15",
                 "login_probe_seconds": "20", "poll_seconds": "60", "wait_poll_seconds": "20",
                 "settings_poll_seconds": "20", "fast_poll_seconds": "3", "fast_window_seconds": "30", "trello_timeout": "5.0", "alert_min_interval_minutes": "5",
