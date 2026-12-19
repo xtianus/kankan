@@ -1,4 +1,4 @@
-# Tests run and checked by partners — technical specification (not implemented)
+# Tests run and checked by partners — technical specification
 
 **Implements:** [`partner-tests_spec_functional.md`](partner-tests_spec_functional.md) (F below).
 **Base:** [strong-weak T](strong-weak_spec_technical.md), in particular [T§4](strong-weak_spec_technical.md#4-the-workflow-item-and-the-task), [T§5](strong-weak_spec_technical.md#5-the-kankan-partner-command), [T§6.2](strong-weak_spec_technical.md#62-modes) and [T§12](strong-weak_spec_technical.md#12-skills); [skills T§3](workflowskills_spec_technical.md#3-effective-skills), [T§4.3–§4.5](workflowskills_spec_technical.md#43-kankan-implementation), [T§6](workflowskills_spec_technical.md#6-the-task) and [T§12](workflowskills_spec_technical.md#12-test-strategy); [test-runs T](test-runs_spec_technical.md). The changes are listed in [§9](#9-changes-to-the-current-specification).

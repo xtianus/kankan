@@ -110,8 +110,8 @@ def test_claim_note_lists_the_skills_the_phase_reads(main):
     assert notes["analysis"] == "(skills: kankan-analysis extended, kankan-teamreview extended, kankan-workflow extended)"
     assert notes["impl"] == ("(skills: kankan-implementation extended, kankan-partners extended, kankan-teamreview extended, "
                              "kankan-workflow extended)")
-    assert notes["review"] == "(skills: kankan-review extended, kankan-workflow extended)"
-    assert notes["integration"] == "(skills: kankan-integration extended, kankan-workflow extended)"
+    assert notes["review"] == "(skills: kankan-partners extended, kankan-review extended, kankan-workflow extended)"
+    assert notes["integration"] == "(skills: kankan-integration extended, kankan-partners extended, kankan-workflow extended)"
     with pytest.raises(ValueError):
         tune.claim_note(main, "normalization")
 

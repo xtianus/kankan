@@ -70,6 +70,7 @@ def test_normalization_steps_and_stays(project, fake):
     assert set(checklists.WORKFLOW_ITEMS) <= set(workflow)
     assert workflow["skip review phase"] and not workflow["skip analysis phase"]
     assert workflow["skip partner in implementation"]  # strong-weak F§3: its workflow default
+    assert not workflow["skip partner in review"] and not workflow["skip partner in integration"]  # partner-tests F§3.1
     assert f"only use {CLAUDE} for analysis" in workflow and not workflow["only use codex for review"]
     assert member["id"] in card["idMembers"]
     assert len([c for c in fake.card_comments(raw["id"]) if "this card is normalized" in c]) == 1

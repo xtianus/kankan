@@ -1,4 +1,4 @@
-# Tests run and checked by partners — functional specification (not implemented)
+# Tests run and checked by partners — functional specification
 
 This feature makes partners ([strong-weak F](strong-weak_spec_functional.md)) run and check every test run of the implementation, review and integration phases whenever a partner can be used. It amends [strong-weak F§1](strong-weak_spec_functional.md#1-scope), [F§4](strong-weak_spec_functional.md#4-when-the-lead-delegates), [F§5](strong-weak_spec_functional.md#5-the-hand-off), [F§7](strong-weak_spec_functional.md#7-suspension-hold-stops-and-limits), [F§8](strong-weak_spec_functional.md#8-what-the-user-sees) and [F§12](strong-weak_spec_functional.md#12-out-of-scope), [skills F§3.3](workflowskills_spec_functional.md#33-kankan-implementation), [F§3.4](workflowskills_spec_functional.md#34-kankan-review), [F§3.5](workflowskills_spec_functional.md#35-kankan-integration) and [F§5](workflowskills_spec_functional.md#5-what-agents-do), and [workflow F§6.6](workflow_spec_functional.md#66-review) and [F§6.7](workflow_spec_functional.md#67-integration). The changes are listed in [§9](#9-changes-to-the-current-specification).
 

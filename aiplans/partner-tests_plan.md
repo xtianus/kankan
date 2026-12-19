@@ -75,7 +75,6 @@ Drop "(not implemented)" from the titles of both specification files once implem
 - `kankan/agentcmds.py`
 - `kankan/partners.py`
 - `kankan/tune.py`
-- `kankan/activation.py`
 - `kankan/skills/kankan-partners/SKILL.md`
 - `kankan/skills/kankan-partners/LOADER.md`
 - `kankan/skills/kankan-implementation/SKILL.md`

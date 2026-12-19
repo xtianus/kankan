@@ -504,7 +504,7 @@ ACCEPTANCE = {
         ),
         12: (
             "partners_e2e:parallel_delegation_with_a_timeout_a_retry_a_takeover_and_the_outcome_note_before_done",
-            "partners_e2e:question_cards_delegate_nothing_and_the_skills_send_plain_merges_alone",
+            "partners_e2e:question_cards_delegate_nothing_and_plain_merge_can_delegate_tests",
         ),
     },
     "partner-continue": {
@@ -680,11 +680,46 @@ ACCEPTANCE = {
             "effective_skills:override_replaces_and_keeps_shipped_front_matter_when_missing"),
         5: ("skill_texts:user_manual_describes_thorough_review_reports",),
     },
+    "partner-tests": {
+        1: ("skill_texts:partner_test_runs_and_outcome_order",),
+        2: ("skill_texts:partner_test_runs_and_outcome_order",),
+        3: (
+            "skill_texts:partner_test_runs_and_outcome_order",
+            "partners:the_prompts_hold_the_test_run_paragraph_and_the_lead_wording",
+        ),
+        4: ("partners_e2e:review_test_attempt_keeps_clean_commit_and_blocks_changes",),
+        5: ("partners_e2e:integration_test_attempt_blocks_integrate_and_retests_after_sync",),
+        6: (
+            "partners:every_partner_subcommand_works_in_review_and_integration",
+            "partners:the_new_releasing_commands_refuse_while_a_partner_runs",
+            "partners_e2e:hold_stops_review_test_attempt_before_yield",
+            "partner_ending:end_task_ends_the_partners_of_a_reviewer_and_an_integrator",
+            "partner_ending:recovering_a_dead_reviewer_or_integrator_ends_its_partners_and_keeps_the_records",
+            "partner_ending:an_immediate_stop_ends_the_attempts_of_a_reviewer_and_an_integrator",
+            "limit_reassign:retirement_ends_the_partners_of_a_stalled_integrator",
+        ),
+        7: ("partners_e2e:question_cards_delegate_nothing_and_plain_merge_can_delegate_tests",),
+        8: (
+            "task_json:workflow_partners_in_review_and_integration_follow_their_own_item",
+            "partners:start_is_refused_naming_the_phases_item_when_it_is_ticked",
+        ),
+        9: ("partners:the_prompts_hold_the_test_run_paragraph_and_the_lead_wording",),
+        10: ("partners:a_usage_limit_fails_the_attempt_and_leaves_the_type_out",),
+        11: ("partners_e2e:an_integrator_follows_a_policy_changed_after_a_reread",),
+        12: ("partners_e2e:hold_stops_implementation_test_attempt_before_yield",),
+        13: (
+            "tune_settings:the_partner_items_of_review_and_integration_are_workflow_defaults",
+            "task_json:workflow_partners_of_a_phase_follow_its_workflow_default",
+            "task_json:workflow_partners_in_review_and_integration_follow_their_own_item",
+            "partners_e2e:review_skip_does_not_disable_implementation_partner",
+        ),
+    },
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
             'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8,
-            'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6}
+            'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
+            'partner-tests': 7}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
                ("thorough-review", 3): "Thorough review report"}

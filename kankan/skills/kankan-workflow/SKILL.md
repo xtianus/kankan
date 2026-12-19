@@ -79,7 +79,7 @@ When the user explicitly asks you, in the live conversation or in a request forw
 ## Tests
 
 
-`workflow.tests` tells you which tests to run yourself in your phase. It is `full` (the project's whole test suite), `focused` (tests of the changes and what depends on them) or `none`. The full policy gives reviewers `focused` and gives integrators `none` when `workflow.verify` is true, since `kankan verify` runs the full suite in that case. Documentation-only changes and merges that change no file (such as a merge request with nothing new to merge) have `workflow.tests` set to `none`. `workflow.tests` follows the committed diff: read the task again after committing.
+`workflow.tests` tells you which tests to run in your phase. When `workflow.partners` is true, run them through partners as `kankan-partners` says. It is `full` (the project's whole test suite), `focused` (tests of the changes and what depends on them) or `none`. The full policy gives reviewers `focused` and gives integrators `none` when `workflow.verify` is true, since `kankan verify` runs the full suite in that case. Documentation-only changes and merges that change no file (such as a merge request with nothing new to merge) have `workflow.tests` set to `none`. `workflow.tests` follows the committed diff: read the task again after committing.
 
 ## Processes you start
 

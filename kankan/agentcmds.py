@@ -64,6 +64,8 @@ class Command:
         return (phase in self.phases and kind in self.kinds) or (phase, kind) in self.also
 
 
+PARTNER_PHASES = ("impl", "review", "integration")  # partner-tests T§3: the phases whose agents may use partners
+
 # The agent commands (the question cards' ``answer``, ``handoff`` and ``make-task`` through ``qa_answer``, workflow
 # T§11; ``block`` in ``blocks``; the integration commands and ``done`` in integration in ``integrate``, T§10).
 COMMANDS: tuple[Command, ...] = (
@@ -89,12 +91,13 @@ COMMANDS: tuple[Command, ...] = (
     Command("verify", ("integration",), TASK_KINDS),
     Command("integrate", ("integration",), TASK_KINDS),
     Command("tests-failed", ("integration",), TASK_KINDS),
-    Command("partner", ("impl",), TASK_KINDS),  # strong-weak T§5
+    Command("partner", PARTNER_PHASES, TASK_KINDS),  # strong-weak T§5, partner-tests T§4
     Command("wait", ("analysis", "impl"), ("task",)),  # approval-wait T§1
 )
-# strong-weak T§5: the commands that give the card back or end the lead's turn, refused while a partner runs
+# strong-weak T§5, partner-tests T§4: the commands that give the card back, end the lead's turn or change the tested
+# tip, refused while a partner runs
 PARTNER_RELEASING = frozenset({"done", "yield", "block", "handoff", "make-task", "ask", "fail", "teamreview",
-                               "wait"})
+                               "wait", "changes", "tests-failed", "verify", "integrate", "sync"})
 BY_NAME: dict[str, Command] = {command.name: command for command in COMMANDS}
 NAMES = frozenset(command.name.split()[0] for command in COMMANDS)  # the words the command line registers
 
@@ -277,7 +280,7 @@ def context(name: str, *, project: Optional[Project] = None, key: Optional[str] 
 
 def _partners_checked(name: str, ctx: AgentContext) -> AgentContext:
     """strong-weak T§5: a releasing or turn-ending command of an implementation task refuses while a partner runs."""
-    if ctx.phase == "impl" and name.split()[0] in PARTNER_RELEASING:
+    if ctx.phase in PARTNER_PHASES and name.split()[0] in PARTNER_RELEASING:
         from kankan import partners
         partners.require_none_active(ctx.project, ctx.instance, str(ctx.task["id"]))
     return ctx
@@ -1077,19 +1080,19 @@ def task(ctx: AgentContext) -> dict[str, Any]:
     return data
 
 
-PARTNER_KINDS = ("task", "merge_request")  # strong-weak T§4: the kinds whose implementation tasks may delegate
+PARTNER_KINDS = ("task", "merge_request")  # strong-weak T§4: the kinds whose tasks may delegate
 
 
 def partners_enabled(task: Mapping[str, Any], phase: str, kind: str, options: Mapping[str, bool]) -> Optional[bool]:
-    """strong-weak T§4: whether this task delegates. None outside an implementation task of a task or merge-request
-    card; otherwise the value frozen in the task, or the `Workflow` item read now (ticked or its default) when the
-    task has not stored one yet."""
-    if phase != "impl" or kind not in PARTNER_KINDS:
+    """strong-weak T§4, partner-tests T§3: whether this task delegates. None outside a task of a task or merge-request
+    card in a partner phase; otherwise the value frozen in the task, or the phase's `Workflow` item read now (ticked
+    or its default) when the task has not stored one yet."""
+    if phase not in PARTNER_PHASES or kind not in PARTNER_KINDS:
         return None
     frozen = task.get("partners_enabled")
     if isinstance(frozen, bool):
         return frozen
-    return not options.get(messages.PARTNERS_SKIP_OPTION, False)
+    return not options.get(messages.partner_skip_item(phase), False)
 
 
 def _hold(ctx: AgentContext) -> attachments.Hold:
