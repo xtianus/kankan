@@ -225,5 +225,5 @@ def test_partner_test_runs_and_outcome_order():
     assert "Partner outcome (replaces the earlier note):" in integration
     assert "--untracked-files=all" in partners
     assert "git rev-parse HEAD" in partners and "git diff --cached" in partners  # review 2: commit and index too
-    assert "git write-tree" in partners and "joined by `&&`" in partners  # review 3: literal paths, symlinks, failures
+    assert "git ls-files --stage -z" in partners and "literal,exclude" in partners and "joined by `&&`" in partners  # review 3: literal paths, symlinks, failures
     assert "the report's commit is the one recorded" in partners
