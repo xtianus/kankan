@@ -4,11 +4,13 @@ Implement the approved [functional specification](../aispecs/inspector_spec_func
 
 ## 1. Capture and reconcile workflow errors
 
+Start with the `inspector_enabled` setting (inspector T§1): add it to `tune.SETTINGS` with its `messages` description, regenerate `kankan.tune/config.properties` and the user manual's configuration reference, and build everything below behind it. Test that with the default `no` an `Error` write touches no Inspector journal, makes no label-action read and leaves status without an Inspector section, and that `yes` enables capture; test that switching to `no` keeps queued occurrences waiting with the `disabled` reason while an existing fix card still completes its publication.
+
 First validate Trello's label action identity, creation action provenance and paginated list moves on a disposable board. Record them in the Kanban requirements in the commit that introduces the respective backend reads. Implement the typed journal in `kankan/inspectorstate.py` and the error entry points in `kankan/inspector.py`. Connect the label helper and direct heading-error writes with failure-time attribution and evidence acquisition. Keep existing failure reports operational if the Inspector journal is unavailable. Add tests for staged write recovery, quick label remove/re-add, manually added labels, source-card exclusions and stale pane ownership. Use fake-screen fixtures to verify redaction before evidence is persisted.
 
 ## 2. Run an Inspector independently of phase dispatch
 
-Add a bounded dispatcher step and use effective board settings, restricted adapter invocations, login and usage-limit state to select the candidate. Implement the diagnostic worker in `kankan/inspector_run.py`, with a disposable committed snapshot, registered process ownership, a sanitized transcript and a validated result. Wire recovery and stop handling without taking a source-card claim or a phase slot. Add tests for selection through all three tiers, the same-harness exclusion, pre-assignment errors, unavailable destination, HOLD, timeout, temporary harness unavailability, exit retry, dispatcher replacement and absence of board access from the worker.
+Add a bounded dispatcher step and use effective board settings, restricted adapter invocations, login and usage-limit state to select the candidate. For the usage-limit state reuse `dispatcher._limited`, which on `kankan-agents` returns the instance blocking a harness (devin-dispatch F§2), so a wait caused by a limit names that instance as phase dispatch does. Implement the diagnostic worker in `kankan/inspector_run.py`, with a disposable committed snapshot, registered process ownership, a sanitized transcript and a validated result. Wire recovery and stop handling without taking a source-card claim or a phase slot. Add tests for selection through all three tiers, the same-harness exclusion, pre-assignment errors, unavailable destination, HOLD, timeout, temporary harness unavailability, exit retry, dispatcher replacement and absence of board access from the worker.
 
 ## 3. Publish complete fix cards and track the cap
 
@@ -26,6 +28,7 @@ Read [developer manual §1](../docs/developer-manual.md#1-setup-and-tests), crea
 - aispecs/inspector_spec_technical.md
 - aispecs/kanban_requirements.md
 - docs/user-manual.md
+- kankan.tune/config.properties
 - kankan/VERSION
 - kankan/adapters.py
 - kankan/adapters_default.json
@@ -55,6 +58,7 @@ Read [developer manual §1](../docs/developer-manual.md#1-setup-and-tests), crea
 - kankan/screenwatch.py
 - kankan/stopall.py
 - kankan/trello.py
+- kankan/tune.py
 - kankan/unheld.py
 - kankan/workflow.py
 - tests/fakes/fake_trello.py
@@ -75,3 +79,4 @@ Read [developer manual §1](../docs/developer-manual.md#1-setup-and-tests), crea
 - tests/test_status.py
 - tests/test_stop_start.py
 - tests/test_trello.py
+- tests/test_tune_settings.py
