@@ -9,7 +9,7 @@ from kankan.refstore import card_ref
 from kankan import activation, boardsettings, instancestate
 from kankan.cards import Record
 from kankan.config import save_config
-from tests.helpers import bind_project
+from tests.helpers import bind_project, enable_devin
 from tests.launcher_fakes import DraftTmux, make_launcher, release, run_steps
 
 CLAUDE = "claude-opus55-medium"
@@ -34,10 +34,12 @@ def fake(fake_trello):
 
 
 @pytest.fixture
-def launchers(project):
+def launchers(project, agent_path):
     made = []
 
     def make(name="impl-claude-1", **kwargs):
+        if kwargs.get("harness") == "devin":
+            enable_devin(agent_path)
         launcher = make_launcher(project, name, **kwargs)
         made.append(launcher)
         return launcher

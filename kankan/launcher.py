@@ -583,8 +583,13 @@ class Launcher:
             if state.task is not None:
                 from kankan import qa
                 qa.dropped(self, previous)
-                self.update(lambda s: setattr(s, "task", None))
                 self.log("task_dropped", task=previous.get("id"))
+            def clear(s: InstanceState) -> None:
+                s.task = None
+                s.delivery = None
+                s.screen_blocked = None
+                s.suspension_logged = None
+            self.update(clear)
             return
         record = held[0]
         restarts = 0
@@ -631,6 +636,7 @@ class Launcher:
             s.delivery = None
             if not same:
                 s.suspension_logged = None
+                s.screen_blocked = None
             if record.kind != "question":
                 s.question_checkout = False
             pending = s.pending_forward
@@ -873,7 +879,12 @@ class Launcher:
                     self.working(cls)
                     self.closing(cls)
             if self.stop_requested():
-                return self.stop_blocked("screen")
+                fresh = self.screen()
+                self.check_delivery(fresh)
+                fresh = self.delivery_screen(fresh)
+                if fresh.state == "unknown":
+                    return self.stop_blocked("screen")
+                screenwatch.step(self, fresh)
             return self.exit_now
         self.track_turn(cls)
         self.track_limit(cls)

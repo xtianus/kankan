@@ -688,7 +688,8 @@ ACCEPTANCE = {
         ),
         4: (
             "launcher_stop:a_blocked_started_task_ends_the_graceful_stop_and_resumes_on_start",
-            "stop_start:graceful_stop_names_the_blocked_state_and_comments_once",
+            "stop_start:stop_state_line_prioritizes_screen_block",
+            "stop_start:stop_report_includes_observed_reason",
         ),
         5: ("suspension:repeated_board_checks_log_one_suspend_requested",),
         6: (),
@@ -799,7 +800,7 @@ ACCEPTANCE = {
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
             'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8,
             'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
-            'partner-tests': 7, 'inspector': 4, 'devin-delivery': 6}
+            'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5}
 SECTION_TITLES = {'devin-delivery': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",

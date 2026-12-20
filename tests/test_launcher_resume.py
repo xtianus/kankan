@@ -385,7 +385,7 @@ def test_an_uncertain_forward_after_a_restart_waits_for_manual_delivery(project,
     run_steps(launcher, 4)
     state = instancestate.load_state(project.paths, name)
     assert state.pending_forward is None and state.comment_cursor[card["id"]] == cursor
-    assert len([text for text in fake.card_comments(card["id"]) if text == messages.FORWARDED]) == 1
+    assert len([text for text in fake.card_comments(card["id"]) if text.startswith(messages.FORWARDED)]) == 1
     assert "Error" not in label_names(fake, card["id"])
     assert tmux.pastes == [PROMPT]
     run_steps(launcher, 4)

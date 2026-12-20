@@ -248,6 +248,8 @@ def reconcile_uncertain(launcher: Launcher) -> None:
         confirm(launcher, op_id)
         launcher.clear_card_label("error", "delivery")
         launcher.log("delivery_recovered", card=task["card"])
+        if launcher.state == "waiting_human":
+            launcher.set_state("working")
         return
     error = launcher.project.cfg.labels["error"]
     cause = launcher.store.cause(task["card"], error)

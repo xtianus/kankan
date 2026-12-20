@@ -194,10 +194,10 @@ def _state_line(project: Project, name: str) -> str:
     task = state.task
     work = f"{task.get('kind', 'task')} {task.get('short', task.get('card', ''))}" if task else messages.STOP_NO_TASK
     screen = state.screen_blocked or {}
-    delivery = state.delivery or {}
+    delivery = state.delivery
     if screen.get("blocked") or screen.get("logged"):
         shown = "screen-blocked"
-    elif delivery.get("failed") and delivery.get("devin"):
+    elif delivery and delivery.get("failed") and delivery.get("devin"):
         shown = "delivery failed"
     else:
         shown = state.launcher_state or "starting"
@@ -331,8 +331,8 @@ def stop_all(project: Project, *, graceful: bool = False, confirm: Confirm, say:
     if graceful:
         observations = {}
         for name in report["stopped"]:
-            state = instancestate.load_state(project.paths, name)
-            observation = getattr(state, "stop_observation", None)
+            instance_state = instancestate.load_state(project.paths, name)
+            observation = instance_state.stop_observation
             if isinstance(observation, dict) and observation.get("reason") in ("screen", "delivery"):
                 at = observation.get("at")
                 if isinstance(at, (int, float)) and at >= stop_started:
