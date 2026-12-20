@@ -689,10 +689,12 @@ ACCEPTANCE = {
         ),
         4: (
             "launcher_stop:a_blocked_started_task_ends_the_graceful_stop_and_resumes_on_start",
+            "launcher_delivery:graceful_stop_allows_the_started_devin_forward_to_retry",
             "stop_start:stop_state_line_prioritizes_screen_block",
             "stop_start:stop_report_includes_observed_reason",
         ),
-        5: ("suspension:repeated_board_checks_log_one_suspend_requested",),
+        5: ("suspension:repeated_board_checks_log_one_suspend_requested",
+            "launcher_delivery:cancelled_hold_rearms_a_devin_forward_retry"),
         6: (),
     },
     "thorough-review": {

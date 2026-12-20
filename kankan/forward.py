@@ -255,7 +255,10 @@ def reconcile_uncertain(launcher: Launcher) -> None:
     cause = launcher.store.cause(task["card"], error)
     if cause == "screen" or (cause == "delivery" and pending.get("recovery_published")):
         return
+    held = pending["text"]
     text = messages.DEVIN_FORWARD_UNCERTAIN.format(input=pending["newest"], session=launcher.session)
+    if len(held) <= 4000:
+        text += "\n\n" + "\n".join(f"    {line}" for line in held.split("\n"))
     try:
         labels.set_label(launcher.project, task["card"], error, "delivery", launcher.store, comment=text,
                          op_id=f"delivery-uncertain-{op_id}", attribution=launcher.attribution(text))
@@ -280,8 +283,6 @@ def step(launcher: Launcher, cls: Classification) -> None:
         if launcher.send_suspension(cls):
             _clear_waiting_labels(launcher)
         return
-    if (launcher.load().pending_forward or {}).get("uncertain"):
-        return
     now = clock.monotonic()
     if now >= launcher.next_comment_poll:
         launcher.next_comment_poll = now + launcher.setting("wait_poll_seconds")
@@ -304,7 +305,7 @@ def step(launcher: Launcher, cls: Classification) -> None:
         launcher.log("forward_dropped_stale", card=pending.get("card"))
         launcher.update(lambda s: setattr(s, "pending_forward", None))
         pending = None
-    if pending and pending.get("status") in ("queued", "sending"):
+    if pending and not pending.get("uncertain") and pending.get("status") in ("queued", "sending"):
         from kankan.launcher import Write
         text = str(pending["text"])
         if task.get("resumed") and launcher.fresh_agent:

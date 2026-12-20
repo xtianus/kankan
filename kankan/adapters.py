@@ -1188,14 +1188,16 @@ def devin_new_echo(before: str, after: str, expected: str) -> bool:
     if not expected or not old or not new:
         return False
     offset = None
+    width = None
     if before_meta or after_meta:
         if len(before_meta) != 5 or len(after_meta) != 5 or before_meta[:2] != after_meta[:2]:
             return False  # changed geometry can reflow both transcript and composer
-        _, _, before_size, before_limit, before_lines = before_meta
+        width, _, before_size, before_limit, before_lines = before_meta
         _, _, after_size, after_limit, after_lines = after_meta
-        if before_size > after_size or before_size >= before_limit or after_size >= after_limit:
-            return False  # history cleared or capped
-        offset = max(0, after_size - after_lines) - max(0, before_size - before_lines)
+        if before_size > after_size:
+            return False
+        if before_size < before_limit and after_size < after_limit:
+            offset = max(0, after_size - after_lines) - max(0, before_size - before_lines)
     ends = [i + 1 for i, row in enumerate(new) if row == old[-1]] if offset is None else [len(old) - offset]
     best_size, boundary = 0, 0
     for end in ends:
@@ -1215,7 +1217,7 @@ def devin_new_echo(before: str, after: str, expected: str) -> bool:
         return False
     appended = new[boundary:]
     wanted = expected.split("\n")
-    return any(_matches_devin_echo(appended, i, wanted) for i in range(len(appended)))
+    return any(_matches_devin_echo(appended, i, wanted, width) for i in range(len(appended)))
 
 
 def _unique_devin_rows(rows: list[str], anchor: str) -> bool:
@@ -1224,10 +1226,35 @@ def _unique_devin_rows(rows: list[str], anchor: str) -> bool:
     return first >= 0 and transcript.find(anchor, first + 1) < 0
 
 
-def _matches_devin_echo(rows: list[str], start: int, wanted: list[str]) -> bool:
-    end = start + len(wanted)
-    if end > len(rows) or (end < len(rows) and _DEVIN_ECHO.match(rows[end])):
+def _matches_devin_echo(rows: list[str], start: int, wanted: list[str], width: int | None) -> bool:
+    if not _DEVIN_ECHO.match(rows[start]) or (start > 0 and _DEVIN_ECHO.match(rows[start - 1])):
         return False
-    echo = rows[start:end]
-    return all(_DEVIN_ECHO.match(row) and _DEVIN_ECHO.sub("", row, count=1) == line
-               for row, line in zip(echo, wanted))
+    echo: list[str] = []
+    for row in rows[start:]:
+        if not _DEVIN_ECHO.match(row):
+            break
+        echo.append(_DEVIN_ECHO.sub("", row, count=1))
+    return wanted == echo or (width is not None and _devin_wrapped_echo(echo, wanted, width - 2))
+
+
+def _devin_wrapped_echo(echo: list[str], wanted: list[str], columns: int) -> bool:
+    """Rejoin an observed transcript wrap only where the continued token could not fit."""
+    at = 0
+    for line in wanted:
+        rest = line
+        while at < len(echo) and rest.startswith(echo[at]):
+            fragment = echo[at]
+            at += 1
+            if fragment == rest:
+                break
+            if not fragment or not rest.isascii() or at == len(echo) or not echo[at].split():
+                return False
+            rest = rest[len(fragment):]
+            separator = " " if rest.startswith(" ") and not echo[at].startswith(" ") else ""
+            token = echo[at].split()[0]
+            if len(fragment + separator + token) <= columns:
+                return False
+            rest = rest[len(separator):]
+        else:
+            return False
+    return at == len(echo)

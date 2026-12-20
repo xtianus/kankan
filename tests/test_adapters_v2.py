@@ -1070,9 +1070,15 @@ def test_devin_delivery_captures_preserve_complete_urls_and_reject_ambiguous_wra
     draft = (SCREENS / "unknown__devin_delivery_draft.txt").read_text()
     wrapped = (SCREENS / "unknown__devin_delivery_wrapped_draft.txt").read_text()
     after = (SCREENS / "working__devin_delivery_echo.txt").read_text()
+    narrow_before = (SCREENS / "ready__devin_delivery_narrow_baseline.txt").read_text()
+    narrow_after = (SCREENS / "working__devin_delivery_wrapped_echo.txt").read_text()
     layout = "kankan-pane-capture 160 32 0 2000 2000\n"
+    narrow = "kankan-pane-capture 80 32 0 2000 2000\n"
+    capped = "kankan-pane-capture 160 32 2000 2000 2000\n"
     assert adapters.devin_composer(draft, prompt) == "draft"
     assert adapters.devin_composer(wrapped, prompt) == "ambiguous"
     assert adapters.devin_new_echo(layout + before, layout + after, prompt)
+    assert adapters.devin_new_echo(capped + before, capped + after, prompt)
+    assert adapters.devin_new_echo(narrow + narrow_before, narrow + narrow_after, prompt)
     assert not adapters.devin_new_echo(layout + before, layout.replace("160", "80") + after, prompt)
     assert not adapters.devin_new_echo(layout + before, layout + after, prompt.splitlines()[0])

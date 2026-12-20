@@ -483,6 +483,28 @@ def waiting_devin(project, fake, launchers, ignore_submits):
     return launcher, card, tmux, held
 
 
+def test_graceful_stop_allows_the_started_devin_forward_to_retry(project, fake, launchers):
+    launcher, _, tmux, held = waiting_devin(project, fake, launchers, ignore_submits=1)
+    run_until(launcher, lambda: tmux.draft == held)
+    launcher.update(lambda state: setattr(state, "stop_requested", True))
+    assert not run_steps(launcher, 25)
+    assert tmux.submitted == [PROMPT, held]
+    assert tmux.keys == [["Enter"]]
+
+
+def test_cancelled_hold_rearms_a_devin_forward_retry(project, fake, launchers):
+    launcher, card, tmux, held = waiting_devin(project, fake, launchers, ignore_submits=1)
+    run_until(launcher, lambda: tmux.draft == held)
+    hold = project.cfg.labels["hold"]
+    fake.user_label(card["id"], hold)
+    run_until(launcher, lambda: (launcher.delivery or {}).get("failed"))
+    assert tmux.keys == []
+    assert launcher.suspend_pending()
+    fake.user_label(card["id"], hold, add=False)
+    run_until(launcher, lambda: tmux.submitted == [PROMPT, held])
+    assert tmux.keys == [["Enter"]]
+
+
 @pytest.mark.parametrize("turn_ends", [False, True])
 def test_a_manual_submit_before_the_retry_is_acknowledged_once(project, fake, launchers, turn_ends):
     """A forward whose paste stayed in the composer is submitted by the member before the retry: kankan acknowledges

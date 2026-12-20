@@ -47,6 +47,7 @@ class _DeliveryAttempt(TypedDict, total=False):
     initial: bool
     retired: bool
     retry_sent: bool
+    suspension_withheld: bool
     error_text: str
 
 

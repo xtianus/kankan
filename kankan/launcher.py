@@ -339,6 +339,8 @@ class Launcher:
             state.status_silent = False
             if not (state.task and (state.screen_blocked or {}).get("card") == state.task.get("card")):
                 state.screen_blocked = None
+            elif state.screen_blocked is not None:
+                state.screen_blocked["blocked"] = False  # keep only the old episode's recovery duties
             state.harness_prompt = None
         self.update(reset)
         if previous.status_period and previous.status_period.get("pid") != os.getpid() and self.pane:
@@ -624,7 +626,7 @@ class Launcher:
         waiting = state.state == "waitinguser" or state.launcher_state == "waiting_human"
         pending = state.pending_forward
         uncertain_forward = bool(self.harness == "devin" and same and pending and pending.get("card") == record.card
-                                 and pending.get("status") == "sending" and not pending.get("retired_unsent"))
+                                 and pending.get("status") == "sending")
         replay_forward = bool(not uncertain_forward and same and pending and pending.get("card") == record.card
                               and pending.get("status") in ("queued", "sending"))
         self.task = task
@@ -930,10 +932,13 @@ class Launcher:
         return self.exit_now
 
     def delivery_screen(self, cls: Classification) -> Classification:
-        if self.harness == "devin" and self.delivery is not None and cls.state in ("unknown", "ready", "working"):
-            draft = devindelivery.composer(self, self.delivery.get("text"))
-            if draft in ("draft", "ambiguous"):
+        if self.harness == "devin" and cls.state in ("unknown", "ready", "working"):
+            delivery = self.delivery
+            draft = devindelivery.composer(self, delivery.get("text") if delivery is not None else None)
+            if delivery is not None and draft in ("draft", "ambiguous"):
                 return Classification(draft)
+            if draft != "empty" and (cls.state == "ready" or delivery is not None):
+                return Classification("unknown")
         return cls
 
     def lease_revoked(self) -> bool:
@@ -1578,6 +1583,11 @@ class Launcher:
                 if self.harness == "devin":
                     state.suspend_requested = None
             self.update(cancel_suspension)
+            delivery = self.delivery
+            if delivery and delivery.get("suspension_withheld") and devindelivery.composer(
+                    self, delivery.get("text")) == "draft":
+                self.save_delivery({**delivery, "failed": False, "label_set": False, "suspension_withheld": False})
+                self.clear_card_label("error", "delivery")
         self.delivery_label_removed(card)
         from kankan import forward
         forward.acknowledge(self)

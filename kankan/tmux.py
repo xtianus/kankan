@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import re
 import subprocess
-import time
 import uuid
 from typing import Dict, List, Optional
 
+from kankan import clock
 from kankan.errors import KankanError, Status
 
 FORBIDDEN_KEYS = {"escape", "esc", "c-c", "c-z", "c-\\", "c-d"}
@@ -129,7 +129,7 @@ class Tmux:
             self.run(["delete-buffer", "-b", buffer], check=False)
         if submit_key:
             if text and submit_delay_seconds:
-                time.sleep(submit_delay_seconds)
+                clock.sleep(submit_delay_seconds)
             self.send_keys(pane, [submit_key])
 
     def send_keys(self, pane: Optional[str], keys: List[str]) -> None:

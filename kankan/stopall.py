@@ -195,7 +195,7 @@ def _state_line(project: Project, name: str) -> str:
     work = f"{task.get('kind', 'task')} {task.get('short', task.get('card', ''))}" if task else messages.STOP_NO_TASK
     screen = state.screen_blocked or {}
     delivery = state.delivery
-    if screen.get("blocked") or screen.get("logged"):
+    if screen.get("blocked", screen.get("logged")):
         shown = "screen-blocked"
     elif delivery and delivery.get("failed") and delivery.get("devin"):
         shown = "delivery failed"

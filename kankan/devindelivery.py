@@ -104,7 +104,7 @@ def check(launcher: Launcher, cls: Classification, delivery: DeliveryState) -> N
         launcher.complete_write("confirmed")
         return
     if delivery["failed"]:
-        if cls.state != "unknown":
+        if draft != "unknown":
             publish_failure(launcher, delivery)
         return
     awaiting = launcher.awaiting
@@ -116,11 +116,10 @@ def check(launcher: Launcher, cls: Classification, delivery: DeliveryState) -> N
                      card=launcher.held_task["card"])
     if draft == "unknown":
         return  # the ordinary screen watch owns unknown layouts
-    if launcher.stop_requested() and draft == "draft" and not launcher.quiet():
-        fail(launcher, delivery, draft)
-        return
-    if delivery["attempt"] <= 1 and draft == "draft" and launcher.suspend_pending() is None:
-        return  # flush rechecks the draft and the board before it submits the key
+    if delivery["attempt"] <= 1 and draft == "draft":
+        if launcher.suspend_pending() is None:
+            return  # flush rechecks the draft and the board before it submits the key
+        delivery = {**delivery, "suspension_withheld": True}
     fail(launcher, delivery, draft)
 
 
@@ -128,6 +127,7 @@ def retry(launcher: Launcher, delivery: DeliveryState) -> None:
     from kankan.launcher import AwaitingWrite, _wall
 
     key = launcher.adapter.submit_key
+    stopping = launcher.stop_requested()
     if launcher.awaiting is not None or delivery["failed"] \
             or launcher.suspend_pending() or not launcher.quiet() or not launcher.input_allowed():
         return
@@ -137,8 +137,8 @@ def retry(launcher: Launcher, delivery: DeliveryState) -> None:
             or not current(launcher, delivery) or not launcher.quiet() \
             or composer(launcher, delivery.get("text")) != "draft":
         return
-    if launcher.stop_requested():
-        fail(launcher, delivery, "draft")
+    if not stopping and launcher.stop_requested() and unsent(launcher):
+        # Give the next pass a chance to retire an initial draft before sending another key.
         return
     if not key:
         fail(launcher, delivery, "draft")
@@ -214,10 +214,11 @@ def retire_unsent(launcher: Launcher, reason: str) -> bool:
     if delivery.get("retired"):
         return True
     _, pid, started = generation(launcher)
-    if not procutil.alive(pid, started) or not launcher.quiet() or launcher.client_input_since(delivery["sent_at"]):
-        return False
     task, lease = launcher.held_task, launcher.held_lease
     worktree = Path(task["worktree"])
+    if not procutil.alive(pid, started) or not launcher.quiet() or launcher.client_input_since(delivery["sent_at"]) \
+            or worktrees.dirty_files(worktree):
+        return False
     before = launcher.last_screen
     frozen, problem = procutil.freeze_tree(pid, started, keep=launcher.adapter.restart_keep,
                                           own=launcher.own_children(), deadline=clock.monotonic() + FREEZE_SECONDS)
