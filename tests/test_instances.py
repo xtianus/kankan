@@ -808,6 +808,7 @@ def test_state_has_the_fields_of_agents_technical_4_6(project):
     assert fields == STATE_FIELDS | {"convergence_failures", "attachment_cursor", "start_failures",
                                      "background_reminder",  # background-work T§3, until consolidated
                                      "limit_episode",  # limit-reassign T§1, until consolidated
+                                     "stop_comment", "stop_observation", "suspension_logged",  # devin-delivery T§4
                                      "partner_command_at"}  # strong-weak T§7, until consolidated
     state = load_state(project.paths, NAME)  # no file: every field has its empty value
     assert state.task is None and state.launcher_state is None and state.state is None

@@ -875,10 +875,10 @@ class Launcher:
         if screenwatch.step(self, cls):  # blocked: no write, no forwarding; the card's checks go on
             if self.task is not None:
                 self.board_check()
+            if self.stop_requested():
                 if self.completion_pending():
                     self.working(cls)
                     self.closing(cls)
-            if self.stop_requested():
                 fresh = self.screen()
                 self.check_delivery(fresh)
                 fresh = self.delivery_screen(fresh)
@@ -1159,9 +1159,9 @@ class Launcher:
         if self.stop_requested():
             self.log("stop_honoured")
             return self.stop_step(cls)
-        if self.harness == "devin" and devindelivery.composer(self) != "empty":
-            if self.last_write_text and devindelivery.composer(self, self.last_write_text) == "draft":
-                self.retire_devin_conversation()
+        if self.harness == "devin" and self.last_write_text and cls.state in ("ready", "working", "unknown") \
+                and devindelivery.composer(self, self.last_write_text) == "draft":
+            self.retire_devin_conversation()
             return self.exit_now
         hint = self.load().assignment_hint
         now = clock.monotonic()

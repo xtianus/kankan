@@ -1133,7 +1133,7 @@ def model_identity(adapter: Adapter, slug: str) -> tuple[str, str, str]:
 
 
 _DEVIN_INPUT = re.compile(r"^\s*❭ ")
-_DEVIN_ECHO = re.compile(r"^\s*│(?: |$)")
+_DEVIN_ECHO = re.compile(r"^│(?: |$)")
 _DEVIN_RULE = re.compile(r"^\s*─{5,}")
 _DEVIN_BOTTOM_RULE = re.compile(r"^\s*─{5,}\s*$")
 _DEVIN_PLACEHOLDERS = {"ask devin to build features, fix bugs, or work on your code", "guide devin while it works"}
@@ -1196,21 +1196,32 @@ def devin_new_echo(before: str, after: str, expected: str) -> bool:
         if before_size > after_size or before_size >= before_limit or after_size >= after_limit:
             return False  # history cleared or capped
         offset = max(0, after_size - after_lines) - max(0, before_size - before_lines)
+    ends = [i + 1 for i, row in enumerate(new) if row == old[-1]] if offset is None else [len(old) - offset]
+    best_size, boundary = 0, 0
+    for end in ends:
+        if not 0 < end <= len(new):
+            continue
+        size = 0
+        for earlier, current in zip(reversed(old), reversed(new[:end])):
+            if earlier != current:
+                break
+            size += 1
+        if size > best_size:
+            best_size, boundary = size, end
+    if best_size < min(2, len(old)):
+        return False
+    anchor = "\n" + "\n".join(old[-best_size:]) + "\n"
+    if not _unique_devin_rows(old, anchor) or not _unique_devin_rows(new, anchor):
+        return False
+    appended = new[boundary:]
     wanted = expected.split("\n")
-    for size in range(min(len(old), len(new)), 0, -1):
-        anchor = old[-size:]
-        if not any(row.strip() for row in anchor) or (size == 1 and len(old) > 1):
-            continue
-        positions = [i for i in range(len(new) - size + 1) if new[i:i + size] == anchor]
-        if not positions:
-            continue
-        if len(positions) != 1 or any(old[i:i + size] == anchor for i in range(len(old) - size)):
-            return False
-        if offset is not None and positions[0] != len(old) - size - offset:
-            return False
-        appended = new[positions[0] + size:]
-        return any(_matches_devin_echo(appended, i, wanted) for i in range(len(appended)))
-    return False
+    return any(_matches_devin_echo(appended, i, wanted) for i in range(len(appended)))
+
+
+def _unique_devin_rows(rows: list[str], anchor: str) -> bool:
+    transcript = "\n" + "\n".join(rows) + "\n"
+    first = transcript.find(anchor)
+    return first >= 0 and transcript.find(anchor, first + 1) < 0
 
 
 def _matches_devin_echo(rows: list[str], start: int, wanted: list[str]) -> bool:

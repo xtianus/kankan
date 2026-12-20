@@ -61,6 +61,7 @@ def send(launcher: Launcher, write: Write) -> None:
 
     def save(state: InstanceState) -> None:
         delivery["signal"] = state.signal
+        delivery["task_activity"] = state.task_activity
         state.delivery = delivery
         pending = state.pending_forward
         if write.pending_forward and pending is not None:
@@ -82,7 +83,7 @@ def activity(launcher: Launcher, delivery: DeliveryState) -> bool:
     state = launcher.load()
     observed = state.task_activity
     signal_now = state.signal
-    return bool((observed and observed["task_id"] == delivery.get("task_id")
+    return bool((observed and observed != delivery.get("task_activity") and observed["task_id"] == delivery.get("task_id")
                  and observed["at"] >= delivery.get("sent_at", float("inf")))
                 or (signal_now and signal_now.get("task_id") == delivery.get("task_id")
                     and signal_now != delivery.get("signal")))
@@ -239,7 +240,8 @@ def retire_unsent(launcher: Launcher, reason: str) -> bool:
         if devin_new_echo(delivery.get("transcript", ""), history(launcher), delivery.get("text", "")):
             return False
         targets = procutil.agent_tree(pid, started, keep=launcher.adapter.restart_keep, own=launcher.own_children())
-        if not targets or any(not procutil.stopped(target) for target, _ in targets):
+        if not targets or any(not procutil.stopped(target) for target, _ in targets) \
+                or launcher.client_input_since(delivery["sent_at"]):
             return False
         retiring = True
         for target, start in targets:

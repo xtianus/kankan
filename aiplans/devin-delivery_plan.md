@@ -35,6 +35,7 @@ Checked against `kankan-agents` at `80b980e` (0.2.114). The card branch already 
 - `tests/test_acceptance_index.py`
 - `tests/test_adapters_v2.py`
 - `tests/test_fake_agent.py`
+- `tests/test_instances.py`
 - `tests/test_launcher_delivery.py`
 - `tests/test_launcher_resume.py`
 - `tests/test_launcher_stop.py`

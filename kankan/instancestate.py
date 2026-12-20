@@ -43,6 +43,7 @@ class _DeliveryAttempt(TypedDict, total=False):
     process_start: int | None
     transcript: str
     signal: dict[str, Any] | None
+    task_activity: TaskActivity | None
     initial: bool
     retired: bool
     retry_sent: bool
