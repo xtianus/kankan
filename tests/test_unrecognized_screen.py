@@ -11,10 +11,11 @@ from kankan import alerts, boardsettings, instancestate, screenwatch
 from kankan.cards import Record
 from kankan.config import save_config
 from tests.helpers import bind_project
-from tests.launcher_fakes import make_launcher, release, run_steps
+from tests.launcher_fakes import DraftTmux, make_launcher, release, run_steps
 
 CLAUDE = "claude-opus55-medium"
 CODEX = "codex-gpt61sol-high"
+DEVIN = "devin-swe21-medium"
 PROMPT = "Run the current kankan task (kankan-implementation skill)."
 
 
@@ -47,9 +48,9 @@ def launchers(project):
         release(project, launcher)
 
 
-def reserve(project, card, instance, assignment, kind="task"):
+def reserve(project, card, instance, assignment, kind="task", holder_type=CLAUDE):
     record = Record(card=card["id"], short=card["shortLink"], stage="impl", kind=kind, holder=instance,
-                    holder_type=CLAUDE, assignment=assignment, held="assigned")
+                    holder_type=holder_type, assignment=assignment, held="assigned")
     project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
 
 
@@ -230,3 +231,54 @@ def test_trust_answered_only_under_worktree_root(project, fake, launchers, tmp_p
     events = [json.loads(line) for line in (project.paths.kankan_dir / "log.jsonl").read_text().splitlines()]
     answered = [e for e in events if e["event"] == "dialog_answered" and e.get("dialog") == "model_retirement"]
     assert answered and any("retires on" in line for line in answered[0]["text"])
+
+
+# ------------------------------------------------------------------ Devin: a pasted text kept in the composer while
+# an unrecognized screen covers it (devin-delivery F§1, T§2)
+
+def blocked_over_a_draft(project, fake, launchers, ignore_submits):
+    """A Devin task whose prompt was pasted and kept in the composer, then a dialog covering the pane for 75 s."""
+    tmux = DraftTmux(ignore_submits)
+    launcher = launchers("impl-devin-1", harness="devin", agent_type=DEVIN, tmux=tmux)
+    launcher.fresh_agent = True
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    reserve(project, card, launcher.instance, "d" * 16, holder_type=DEVIN)
+    for _ in range(10):
+        run_steps(launcher, 1)
+        if tmux.draft == PROMPT or tmux.submitted:
+            break
+    assert tmux.pastes == [PROMPT]
+    tmux.cover("unknown")
+    run_steps(launcher, 75)
+    assert project.cfg.labels["error"] in labels_of(fake, card["id"])
+    assert len(comments(fake, card["id"], "shows a screen kankan does not recognize")) == 1
+    return launcher, card, tmux
+
+
+def test_a_manual_submit_during_a_screen_block_is_not_resent(project, fake, launchers):
+    """The member submits the kept prompt by hand while the dialog hides the composer: the recovered screen shows its
+    new echo, so the delivery counts as made and the prompt goes neither out again nor as a key."""
+    launcher, card, tmux = blocked_over_a_draft(project, fake, launchers, ignore_submits=99)
+    assert tmux.keys == [] and launcher.writes != []
+    tmux.user_enter()
+    tmux.uncover()
+    run_steps(launcher, 5)
+    assert launcher.tmux.pastes == [PROMPT] and tmux.keys == [] and tmux.submitted == [PROMPT]
+    assert launcher.state == "working" and launcher.delivery is None and launcher.writes == []
+    assert project.cfg.labels["error"] not in labels_of(fake, card["id"])
+    assert comments(fake, card["id"], "the agent's screen is recognized again; the task goes on.")
+    run_steps(launcher, 20)
+    assert launcher.tmux.pastes == [PROMPT] and tmux.keys == [] and tmux.submitted == [PROMPT]
+
+
+def test_a_draft_left_through_a_screen_block_is_retried_by_the_key_alone_after_recovery(project, fake, launchers):
+    """The pending prompt is not pasted again on recovery: with the draft visible again, the first submit-only attempt
+    goes out, and the block's `Error` is removed as usual."""
+    launcher, card, tmux = blocked_over_a_draft(project, fake, launchers, ignore_submits=1)
+    assert tmux.draft == PROMPT and tmux.keys == []
+    tmux.uncover()
+    run_steps(launcher, 6)
+    assert launcher.tmux.pastes == [PROMPT] and tmux.keys == [["Enter"]] and tmux.submitted == [PROMPT]
+    assert launcher.state == "working" and launcher.delivery is None
+    assert project.cfg.labels["error"] not in labels_of(fake, card["id"])
+    assert comments(fake, card["id"], "the agent's screen is recognized again; the task goes on.")

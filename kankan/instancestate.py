@@ -36,6 +36,17 @@ class StatusLast(TypedDict):
 class _DeliveryAttempt(TypedDict, total=False):
     text: str
     sent_at: float
+    devin: bool
+    task_id: str
+    pane: str
+    pid: int
+    process_start: int | None
+    transcript: str
+    signal: dict[str, Any] | None
+    initial: bool
+    retired: bool
+    retry_sent: bool
+    error_text: str
 
 
 class DeliveryState(_DeliveryAttempt):
@@ -74,6 +85,9 @@ class InstanceState:
     synced_with: Optional[str] = None  # the integration branch tip `kankan sync` merged (workflow T§10.1)
     stop_requested: bool = False
     suspend_requested: dict[str, Any] | None = None
+    suspension_logged: dict[str, Any] | None = None  # {assignment, reason}
+    stop_observation: dict[str, Any] | None = None  # {reason, at}
+    stop_comment: dict[str, Any] | None = None  # {assignment, card, text, op}
     delivery: DeliveryState | None = None
     task_activity: TaskActivity | None = None
     turn_ended_at: Optional[float] = None  # wall time of the agent's last turn end (agents T§5.7)

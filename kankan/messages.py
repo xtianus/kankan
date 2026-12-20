@@ -694,6 +694,21 @@ DELIVERY_FAILED = ("kankan: {instance}'s agent did not take {what} twice; the ta
 DELIVERY_WHAT_PROMPT = "the task prompt"
 DELIVERY_WHAT_NEW = "the new-conversation command `{command}`"
 DELIVERY_RECOVERED = "kankan: the agent took the task; it goes on."
+DEVIN_DELIVERY_FAILED = ("kankan: {instance} could not confirm submission to Devin. "
+                         "Inspect the session (`tmux attach -t {session}`). {recovery}\n"
+                         "Last lines of the screen:\n```\n{excerpt}\n```")
+DEVIN_DELIVERY_ENTER = ("Press Enter to submit the draft you see, or remove `Error` on this card "
+                        "to give kankan a fresh pair of submit attempts.")
+DEVIN_DELIVERY_INSPECT = ("Check the composer and transcript. If the input still needs to be delivered, "
+                          "submit it manually after resolving any existing draft.")
+DEVIN_FORWARD_UNCERTAIN = ("kankan: Devin restarted while forwarding board input `{input}`. "
+                           "Check the prior work before submitting that input manually with its task context "
+                           "(`tmux attach -t {session}`). If the work already covers the input, continue the task "
+                           "in the pane. New forwards wait until this input is resolved.")
+STOP_SCREEN_REASON = "the screen was blocked"
+STOP_DELIVERY_REASON = "prompt delivery needs manual recovery"
+STOP_BLOCKED = ("kankan: {instance} stopped because {reason}. "
+                "The card stays with the instance and resumes on the next `kankan start`.")
 START_FAILED = "kankan: the agent of {instance} did not start: {reason}."
 START_FAILED_SCREEN = "{text}\nLast lines of the screen:\n```\n{excerpt}\n```"
 LIMIT_STOP_PENDING = ("kankan: {instance} has had a stop request pending for {minutes} minutes, but its agent is "

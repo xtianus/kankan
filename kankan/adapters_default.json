@@ -517,6 +517,7 @@
       "reporter": null
     },
     "submit_key": "Enter",
+    "submit_delay_seconds": 0.05,
     "queue_while_working": true,
     "ready": [
       "^\\s*❭\\s+ask devin to build features"

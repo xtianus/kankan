@@ -103,6 +103,7 @@ class Adapter:
     model_args: List[str] = field(default_factory=list)
     effort_args: List[str] = field(default_factory=list)
     exit_command: str = "/exit"
+    submit_delay_seconds: float = 0
     exit_timeout_seconds: float = 20
     start_timeout_seconds: float = 120
     models_from: _CatalogSource = field(default_factory=_CatalogSource)
@@ -527,6 +528,9 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         else:
             merged["models"] = normalize_models(merged.get("models"))
         adapter = Adapter(type=harness, **{k: v for k, v in merged.items() if not k.startswith("_")})
+        delay = adapter.submit_delay_seconds
+        if isinstance(delay, bool) or not isinstance(delay, (int, float)) or not math.isfinite(delay) or delay < 0:
+            raise ValueError("submit_delay_seconds must be a finite nonnegative number")
         adapter.catalog_skipped = skipped
         missing = [arg for arg in adapter.full_access if arg not in adapter.command]
         if missing:
@@ -1125,3 +1129,94 @@ def model_identity(adapter: Adapter, slug: str) -> tuple[str, str, str]:
     if model is None:
         return ("", "", f"?{adapter.type}:{slug}")
     return (maker(adapter, model), model["family"], model["version"].replace(".", ""))
+
+
+
+_DEVIN_INPUT = re.compile(r"^\s*❭ ")
+_DEVIN_ECHO = re.compile(r"^\s*│(?: |$)")
+_DEVIN_RULE = re.compile(r"^\s*─{5,}")
+_DEVIN_BOTTOM_RULE = re.compile(r"^\s*─{5,}\s*$")
+_DEVIN_PLACEHOLDERS = {"ask devin to build features, fix bugs, or work on your code", "guide devin while it works"}
+
+
+def _devin_rows(screen: str) -> list[str]:
+    # The generic classifier strips URLs to avoid accidental classification matches. Here they are input.
+    return [row.rstrip() for row in _CSI.sub("", _OSC.sub("", screen)).splitlines()]
+
+
+def devin_composer(screen: str, expected: Optional[str] = None) -> str:
+    """Identify an empty or fully attributable draft in the bottom Devin composer."""
+    rows = _devin_rows(screen)
+    # A rstrip above can remove the marker's space when the editor has no visible text.
+    index = next((i for i in range(len(rows) - 1, 0, -1) if _DEVIN_INPUT.match(rows[i])), None)
+    if index is None or not _DEVIN_RULE.match(rows[index - 1]):
+        return "unknown"
+    end = next((i for i in range(index + 1, len(rows)) if _DEVIN_BOTTOM_RULE.fullmatch(rows[i])), None)
+    if end is None or end + 1 >= len(rows) or " · bypass" not in rows[end + 1]:
+        return "unknown"
+    first = _DEVIN_INPUT.sub("", rows[index], count=1)
+    continuation = rows[index + 1:end]
+    if not continuation and first.casefold() in _DEVIN_PLACEHOLDERS:
+        return "empty"
+    if expected is not None and all(not row or row.startswith("  ") for row in continuation):
+        # TUI rows that could be either a soft wrap or a changed hard newline do not confer permission to submit.
+        draft = "\n".join([first, *(row[2:] for row in continuation)])
+        if draft and draft == expected:
+            return "draft"
+    return "ambiguous"
+
+
+def _devin_transcript(capture: str) -> tuple[list[str], list[int]]:
+    rows = _devin_rows(capture)
+    metadata: list[int] = []
+    if rows and rows[0].startswith("kankan-pane-capture "):
+        parts = rows.pop(0).split()[1:]
+        metadata = [int(value) for value in parts] if all(value.isdecimal() for value in parts) else [-1]
+    for index in range(len(rows) - 1, 0, -1):
+        if _DEVIN_INPUT.match(rows[index]) and _DEVIN_RULE.match(rows[index - 1]):
+            rows = rows[:index - 1]
+            break
+    while rows and (not rows[-1] or rows[-1].lstrip().startswith("● ")):
+        rows.pop()
+    return rows, metadata
+
+
+def devin_new_echo(before: str, after: str, expected: str) -> bool:
+    """Verify an exact marked echo in the appended portion of the same pane transcript."""
+    old, before_meta = _devin_transcript(before)
+    new, after_meta = _devin_transcript(after)
+    if not expected or not old or not new:
+        return False
+    offset = None
+    if before_meta or after_meta:
+        if len(before_meta) != 5 or len(after_meta) != 5 or before_meta[:2] != after_meta[:2]:
+            return False  # changed geometry can reflow both transcript and composer
+        _, _, before_size, before_limit, before_lines = before_meta
+        _, _, after_size, after_limit, after_lines = after_meta
+        if before_size > after_size or before_size >= before_limit or after_size >= after_limit:
+            return False  # history cleared or capped
+        offset = max(0, after_size - after_lines) - max(0, before_size - before_lines)
+    wanted = expected.split("\n")
+    for size in range(min(len(old), len(new)), 0, -1):
+        anchor = old[-size:]
+        if not any(row.strip() for row in anchor) or (size == 1 and len(old) > 1):
+            continue
+        positions = [i for i in range(len(new) - size + 1) if new[i:i + size] == anchor]
+        if not positions:
+            continue
+        if len(positions) != 1 or any(old[i:i + size] == anchor for i in range(len(old) - size)):
+            return False
+        if offset is not None and positions[0] != len(old) - size - offset:
+            return False
+        appended = new[positions[0] + size:]
+        return any(_matches_devin_echo(appended, i, wanted) for i in range(len(appended)))
+    return False
+
+
+def _matches_devin_echo(rows: list[str], start: int, wanted: list[str]) -> bool:
+    end = start + len(wanted)
+    if end > len(rows) or (end < len(rows) and _DEVIN_ECHO.match(rows[end])):
+        return False
+    echo = rows[start:end]
+    return all(_DEVIN_ECHO.match(row) and _DEVIN_ECHO.sub("", row, count=1) == line
+               for row, line in zip(echo, wanted))

@@ -10,9 +10,10 @@ from kankan import activation, boardsettings, instancestate
 from kankan.cards import Record
 from kankan.config import save_config
 from tests.helpers import bind_project
-from tests.launcher_fakes import make_launcher, release, run_steps
+from tests.launcher_fakes import DraftTmux, make_launcher, release, run_steps
 
 CLAUDE = "claude-opus55-medium"
+DEVIN = "devin-swe21-medium"
 PROMPT = "Run the current kankan task (kankan-implementation skill)."
 
 
@@ -50,8 +51,8 @@ def record_of(project, card_id):
     return None if value is None else Record.from_blob(value.meta)
 
 
-def reserve(project, card, instance, assignment, stage="impl", **fields):
-    record = Record(card=card["id"], short=card["shortLink"], stage=stage, holder=instance, holder_type=CLAUDE,
+def reserve(project, card, instance, assignment, stage="impl", holder_type=CLAUDE, **fields):
+    record = Record(card=card["id"], short=card["shortLink"], stage=stage, holder=instance, holder_type=holder_type,
                     assignment=assignment, held="assigned", **fields)
     project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
     return record
@@ -298,3 +299,175 @@ def test_idle_launcher_refuses_later_registry_takeover_before_activation(project
     assert err.value.status == Status.CONFIG_ERROR and err.value.data["board_registry"] == "different-registry"
     assert launcher.tmux.pastes == []
     assert record_of(project, card["id"]).held == "assigned"
+
+
+# ------------------------------------------------------------------ Devin: a pasted text kept in the composer
+# (devin-delivery F§1 and F§5, T§1-3): the pane is a DraftTmux, which keeps the pasted text until a submit takes it.
+
+def devin_task(project, fake, launchers, ignore_submits=0, title="Task"):
+    """A Devin instance with a card assigned and a fresh agent, so that the task prompt is the first paste."""
+    tmux = DraftTmux(ignore_submits)
+    launcher = launchers("impl-devin-1", harness="devin", agent_type=DEVIN, tmux=tmux)
+    launcher.fresh_agent = True
+    card = fake.add_card(project.cfg.lists["impl"], title)
+    reserve(project, card, launcher.instance, "d" * 16, holder_type=DEVIN)
+    return launcher, card, tmux
+
+
+def run_until(launcher, condition, limit=40):
+    for _ in range(limit):
+        if condition():
+            return
+        run_steps(launcher, 1)
+    assert condition()
+
+
+def delivery_errors(fake, card_id):
+    return [text for text in fake.card_comments(card_id) if "could not confirm submission to Devin" in text]
+
+
+def acknowledgements(fake, card_id):
+    return [text for text in fake.card_comments(card_id) if "forwarded to the agent" in text]
+
+
+def screen_blocks(fake, card_id):
+    return [text for text in fake.card_comments(card_id) if "shows a screen kankan does not recognize" in text]
+
+
+def test_a_devin_pasted_prompt_is_submitted_by_the_key_alone_without_a_second_paste(project, fake, launchers):
+    """The paste's Enter is lost: the composer keeps the prompt, which is no unrecognized screen. After the confirmation
+    interval kankan sends `Enter` alone; Devin takes the text, its echo confirms the delivery, nothing is pasted twice."""
+    launcher, card, tmux = devin_task(project, fake, launchers, ignore_submits=1)
+    run_until(launcher, lambda: tmux.draft == PROMPT)
+    assert tmux.paste_calls == [(PROMPT, "Enter", 0.05)]  # the Devin adapter's submit delay goes with the paste
+    run_steps(launcher, 5)
+    assert tmux.keys == [] and launcher.delivery is not None and not launcher.delivery["failed"]
+    run_steps(launcher, 40)
+    assert tmux.pastes == [PROMPT] and tmux.keys == [["Enter"]] and tmux.submitted == [PROMPT]
+    assert launcher.state == "working" and launcher.delivery is None and launcher.writes == []
+    assert project.cfg.labels["error"] not in fake.state["cards"][card["id"]]["idLabels"]
+    assert instancestate.load_state(project.paths, launcher.instance).screen_blocked is None
+
+
+def test_a_devin_draft_gets_one_submit_only_retry_then_the_delivery_error(project, fake, launchers):
+    """Both submits are lost: one `Enter` alone, no second paste, and then `Error` for the delivery with the
+    instruction to submit the draft by hand, never a screen block."""
+    launcher, card, tmux = devin_task(project, fake, launchers, ignore_submits=99)
+    run_steps(launcher, 70)
+    assert tmux.pastes == [PROMPT] and tmux.keys == [["Enter"]] and tmux.draft == PROMPT
+    assert project.cfg.labels["error"] in fake.state["cards"][card["id"]]["idLabels"]
+    errors = delivery_errors(fake, card["id"])
+    assert len(errors) == 1 and "Press Enter to submit the draft you see" in errors[0]
+    assert f"❭ {PROMPT}" in errors[0]
+    assert screen_blocks(fake, card["id"]) == []
+    assert instancestate.load_state(project.paths, launcher.instance).screen_blocked is None
+    assert launcher.delivery["failed"] is True
+
+
+def test_removing_the_delivery_error_with_the_same_draft_allows_a_fresh_pair_of_submit_only_attempts(
+        project, fake, launchers):
+    launcher, card, tmux = devin_task(project, fake, launchers, ignore_submits=99)
+    run_steps(launcher, 70)
+    error = project.cfg.labels["error"]
+    assert error in fake.state["cards"][card["id"]]["idLabels"] and tmux.keys == [["Enter"]]
+    fake.user_label(card["id"], error, add=False)
+    launcher.next_board_check = 0.0
+    run_steps(launcher, 70)
+    assert tmux.pastes == [PROMPT] and tmux.keys == [["Enter"]] * 3  # a pair more, the text never pasted again
+    assert error in fake.state["cards"][card["id"]]["idLabels"] and len(delivery_errors(fake, card["id"])) == 2
+    assert screen_blocks(fake, card["id"]) == []
+    tmux.user_enter()  # the member submits by hand: the delivery is confirmed and the error goes
+    run_steps(launcher, 4)
+    assert launcher.state == "working" and launcher.delivery is None and tmux.submitted == [PROMPT]
+    assert error not in fake.state["cards"][card["id"]]["idLabels"]
+    assert tmux.pastes == [PROMPT]
+
+
+def test_an_edited_or_uncertain_draft_is_left_untouched(project, fake, launchers):
+    """The member typed into the kept draft: kankan cannot attribute the composer to its paste, so it sends neither the
+    key nor the text again and reports the delivery with the inspect instruction."""
+    launcher, card, tmux = devin_task(project, fake, launchers, ignore_submits=99)
+    run_until(launcher, lambda: tmux.draft == PROMPT)
+    tmux.type(" and a correction")
+    run_steps(launcher, 40)
+    assert tmux.pastes == [PROMPT] and tmux.keys == [] and tmux.draft == PROMPT + " and a correction"
+    errors = delivery_errors(fake, card["id"])
+    assert len(errors) == 1 and "Check the composer and transcript" in errors[0]
+    assert project.cfg.labels["error"] in fake.state["cards"][card["id"]]["idLabels"]
+    assert screen_blocks(fake, card["id"]) == []
+    # nothing changes afterwards either
+    run_steps(launcher, 30)
+    assert tmux.pastes == [PROMPT] and tmux.keys == [] and len(delivery_errors(fake, card["id"])) == 1
+
+
+def test_an_old_echo_of_the_same_text_does_not_confirm_a_new_draft(project, fake, launchers):
+    """The transcript already holds an earlier submission of the same text: only a new echo counts, so the unsent draft
+    is retried and reported, never taken for delivered."""
+    launcher, card, tmux = devin_task(project, fake, launchers, ignore_submits=99)
+    tmux.echo(PROMPT)
+    run_steps(launcher, 70)
+    assert tmux.submitted == [] and tmux.pastes == [PROMPT] and tmux.keys == [["Enter"]]
+    assert launcher.delivery is not None and launcher.delivery["failed"] is True
+    assert len(delivery_errors(fake, card["id"])) == 1
+
+
+def test_the_submit_only_retry_waits_for_the_attached_user_to_stop_typing(project, fake, launchers):
+    """Operations F§10 test 20 for the retry: a client that typed within ``write_quiet_seconds`` postpones the key."""
+    from kankan import launcher as launcher_mod
+    launcher, card, tmux = devin_task(project, fake, launchers, ignore_submits=1)
+    run_until(launcher, lambda: tmux.draft == PROMPT)
+    tmux.activity = launcher_mod._wall()
+    run_steps(launcher, 17)  # past the confirmation interval, inside the quiet period
+    assert tmux.keys == [] and tmux.draft == PROMPT
+    run_steps(launcher, 12)
+    assert tmux.keys == [["Enter"]] and tmux.pastes == [PROMPT]
+    run_steps(launcher, 4)
+    assert tmux.submitted == [PROMPT] and launcher.state == "working"
+
+
+def waiting_devin(project, fake, launchers, ignore_submits):
+    """A Devin instance that took its task prompt and waits for a member (``waiting_human``), with the member's reply
+    queued as a forward of one line; the pane's next draft is ignored as ``ignore_submits`` says."""
+    launcher, card, tmux = devin_task(project, fake, launchers, ignore_submits=[0, ignore_submits])
+    run_until(launcher, lambda: launcher.state == "working" and launcher.delivery is None and tmux.submitted)
+    tmux.finish()
+    task_id = launcher.task["id"]
+    instancestate.write_signal(project.paths, launcher.instance, task_id, "waiting")
+    run_steps(launcher, 3)
+    assert launcher.state == "waiting_human"
+    held = "New comments on the card: use option B."
+
+    def queue(state):
+        state.pending_forward = {"card": card["id"], "task_id": task_id, "text": held, "status": "queued",
+                                 "cursor": "6b0000000000000000000001", "attachment_cursor": None,
+                                 "newest": "c1", "op_id": f"fwd-{task_id}-c1", "head": None}
+    instancestate.update_state(project.paths, launcher.instance, queue)
+    return launcher, card, tmux, held
+
+
+@pytest.mark.parametrize("turn_ends", [False, True])
+def test_a_manual_submit_before_the_retry_is_acknowledged_once(project, fake, launchers, turn_ends):
+    """A forward whose paste stayed in the composer is submitted by the member before the retry: kankan acknowledges
+    it once, sends no key and no second paste, also when Devin finished a short turn before the next poll."""
+    launcher, card, tmux, held = waiting_devin(project, fake, launchers, ignore_submits=99)
+    run_until(launcher, lambda: tmux.draft == held)
+    run_steps(launcher, 3)
+    assert tmux.keys == [] and launcher.delivery is not None and launcher.delivery["text"] == held
+    tmux.user_enter()
+    if turn_ends:
+        tmux.finish()
+    run_steps(launcher, 3)
+    assert tmux.submitted == [PROMPT, held] and tmux.pastes == [PROMPT, held] and tmux.keys == []
+    assert len(acknowledgements(fake, card["id"])) == 1
+    assert instancestate.load_state(project.paths, launcher.instance).pending_forward is None
+    run_steps(launcher, 20)  # nothing more is sent or acknowledged
+    assert tmux.pastes == [PROMPT, held] and tmux.keys == []
+    assert len(acknowledgements(fake, card["id"])) == 1
+    assert project.cfg.labels["error"] not in fake.state["cards"][card["id"]]["idLabels"]
+
+
+def test_a_devin_forward_kept_in_the_composer_is_retried_by_the_key_alone(project, fake, launchers):
+    launcher, card, tmux, held = waiting_devin(project, fake, launchers, ignore_submits=1)
+    run_steps(launcher, 40)
+    assert tmux.pastes == [PROMPT, held] and tmux.keys == [["Enter"]] and tmux.submitted == [PROMPT, held]
+    assert len(acknowledgements(fake, card["id"])) == 1

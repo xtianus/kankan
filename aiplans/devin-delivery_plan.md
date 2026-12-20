@@ -14,12 +14,14 @@ Checked against `kankan-agents` at `80b980e` (0.2.114). The card branch already 
 
 - `aispecs/devin-delivery_spec_functional.md`
 - `aispecs/devin-delivery_spec_technical.md`
+- `aispecs/devin-harness_spec_technical.md`
 - `docs/adapter-notes.md`
 - `docs/developer-manual.md`
 - `docs/user-manual.md`
 - `kankan/VERSION`
 - `kankan/adapters.py`
 - `kankan/adapters_default.json`
+- `kankan/devindelivery.py`
 - `kankan/forward.py`
 - `kankan/instancestate.py`
 - `kankan/launcher.py`

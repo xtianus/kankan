@@ -231,6 +231,42 @@ def acknowledge(launcher: Launcher) -> None:
     launcher.log("forwarded", card=task["card"])
 
 
+def reconcile_uncertain(launcher: Launcher) -> None:
+    """Resume the assigned card without replaying a forward that might have reached the previous pane."""
+    from kankan import devindelivery
+    from kankan.adapters import devin_new_echo
+
+    pending = launcher.load().pending_forward
+    task = launcher.held_task
+    if not pending or pending.get("task_id") != task["id"] or not pending.get("uncertain") \
+            or pending.get("status") != "sending":
+        return
+    if "recovery_transcript" not in pending:
+        return  # the restarted agent has yet to receive its ordinary resume prompt
+    op_id = forward_op_id(pending)
+    if devin_new_echo(pending["recovery_transcript"], devindelivery.history(launcher), pending["text"]):
+        confirm(launcher, op_id)
+        launcher.clear_card_label("error", "delivery")
+        launcher.log("delivery_recovered", card=task["card"])
+        return
+    error = launcher.project.cfg.labels["error"]
+    cause = launcher.store.cause(task["card"], error)
+    if cause == "screen" or (cause == "delivery" and pending.get("recovery_published")):
+        return
+    text = messages.DEVIN_FORWARD_UNCERTAIN.format(input=pending["newest"], session=launcher.session)
+    try:
+        labels.set_label(launcher.project, task["card"], error, "delivery", launcher.store, comment=text,
+                         op_id=f"delivery-uncertain-{op_id}", attribution=launcher.attribution(text))
+    except KankanError as err:
+        launcher.log("label_failed", error=err.message)
+        return
+
+    def published(state: InstanceState) -> None:
+        if state.pending_forward == pending:
+            state.pending_forward["recovery_published"] = True
+    launcher.update(published)
+
+
 def step(launcher: Launcher, cls: Classification) -> None:
     """One step of a ``waitinguser`` instance."""
     sig = launcher.take_signal()
@@ -241,6 +277,8 @@ def step(launcher: Launcher, cls: Classification) -> None:
         # HOLD or a user move while waiting with a dirty worktree: the request goes first (agents T§5.6)
         if launcher.send_suspension(cls):
             _clear_waiting_labels(launcher)
+        return
+    if (launcher.load().pending_forward or {}).get("uncertain"):
         return
     now = clock.monotonic()
     if now >= launcher.next_comment_poll:

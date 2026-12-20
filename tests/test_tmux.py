@@ -59,3 +59,18 @@ def test_sessions_with_option_in_one_call(tmux_server, tmp_path):
     tmux_server.new_session("two", str(tmp_path), ["sleep", "60"])
     tmux_server.set_option("one", "@kankan_repo", "/x/y")
     assert tmux_server.sessions_with_option("@kankan_repo") == {"one": "/x/y", "two": ""}
+
+
+def test_paste_waits_the_submit_delay_before_a_nonempty_submit_key(monkeypatch):
+    from kankan.tmux import Tmux
+
+    events = []
+    tmux = Tmux()
+    monkeypatch.setattr(tmux, "run", lambda args, **kwargs: events.append(args[0]))
+    monkeypatch.setattr(tmux, "send_keys", lambda pane, keys: events.append("submit"))
+    monkeypatch.setattr("kankan.tmux.time.sleep", lambda seconds: events.append(seconds))
+    tmux.paste("%1", "message", "Enter", 0.05)
+    assert events == ["load-buffer", "paste-buffer", "delete-buffer", 0.05, "submit"]
+    events.clear()
+    tmux.paste("%1", "message", None, 0.05)
+    assert events == ["load-buffer", "paste-buffer", "delete-buffer"]

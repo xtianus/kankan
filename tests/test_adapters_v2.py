@@ -1024,3 +1024,55 @@ def test_inspector_home_is_validated_like_the_model_check_home(tmp_path):
                   {"env": "HOME", "from": 3}):
         with pytest.raises(Exception):
             load_adapter(project(tmp_path, {"claude": {"inspector_home": value}}), "claude")
+
+
+def test_devin_composer_checks_complete_multiline_draft():
+    from kankan.adapters import devin_composer
+
+    screen = """────────────────────
+❭ First line
+  Second line
+────────────────────
+SWE-2.1 Medium · bypass
+"""
+    assert devin_composer(screen, "First line\nSecond line") == "draft"
+    assert devin_composer(screen, "First line\nChanged line") == "ambiguous"
+    assert devin_composer(screen, "First line") == "ambiguous"
+
+
+def test_devin_echo_requires_unique_appended_transcript():
+    from kankan.adapters import devin_new_echo
+
+    before = "header\n│ old prompt\nanswer\n"
+    assert devin_new_echo(before, "│ old prompt\nanswer\n│ new prompt\nworking\n", "new prompt")
+    assert not devin_new_echo(before, before, "old prompt")
+    assert not devin_new_echo(before, "│ old prompt\nanswer\n│ edited\n", "new prompt")
+    assert devin_new_echo(before, before + "│ first\n│ second\n", "first\nsecond")
+
+
+def test_submit_delay_seconds_is_validated_and_kept_when_an_override_omits_it(agent_path, isolated_home):
+    from tests.helpers import enable_devin
+
+    enable_devin(agent_path)
+    _merge_user_override(isolated_home, "devin", {"exit_command": "/exit"})
+    assert load_adapter(None, "devin").submit_delay_seconds == 0.05
+    for invalid in (True, -1, "bad"):
+        _merge_user_override(isolated_home, "devin", {"submit_delay_seconds": invalid})
+        with pytest.raises((ValueError, KankanError)):
+            load_adapter(None, "devin")
+
+
+def test_devin_delivery_captures_preserve_complete_urls_and_reject_ambiguous_wraps():
+    prompt = ("Reply with OK and do not use tools. This is a scratch delivery layout check.\n"
+              "Keep this sample URL unchanged: https://example.com/kankan-devin-delivery-sample-extension.\n"
+              "Second paragraph marker.")
+    before = (SCREENS / "ready__devin_delivery_baseline.txt").read_text()
+    draft = (SCREENS / "unknown__devin_delivery_draft.txt").read_text()
+    wrapped = (SCREENS / "unknown__devin_delivery_wrapped_draft.txt").read_text()
+    after = (SCREENS / "working__devin_delivery_echo.txt").read_text()
+    layout = "kankan-pane-capture 160 32 0 2000 2000\n"
+    assert adapters.devin_composer(draft, prompt) == "draft"
+    assert adapters.devin_composer(wrapped, prompt) == "ambiguous"
+    assert adapters.devin_new_echo(layout + before, layout + after, prompt)
+    assert not adapters.devin_new_echo(layout + before, layout.replace("160", "80") + after, prompt)
+    assert not adapters.devin_new_echo(layout + before, layout + after, prompt.splitlines()[0])

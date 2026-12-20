@@ -160,3 +160,58 @@ def test_stop_while_the_resume_waits_for_reconciliation(project, fake_trello, la
     assert launcher.tmux.pastes == ["/exit"]
     assert launcher.reconcile_step(launcher.screen()) is True
     assert Record.from_blob(project.refs.read(card_ref(card["id"])).meta).holder == launcher.instance
+
+
+def test_a_blocked_started_task_ends_the_graceful_stop_and_resumes_on_start(project, fake_trello, launcher):
+    card = start_task(project, fake_trello, launcher)
+    launcher.tmux.show("an unrecognized terminal")
+    request_stop(project, launcher.instance)
+    launcher.unknown_since = -100000
+    assert run_steps(launcher, 1) is True
+    assert Record.from_blob(project.refs.read(card_ref(card["id"])).meta).holder == launcher.instance
+    state = launcher.load()
+    assert state.stop_observation["reason"] == "screen"
+    assert state.task["card"] == card["id"]
+    release(project, launcher)
+    resumed = make_launcher(project, launcher.instance, state=None)
+    try:
+        resumed.resume_held()
+        assert resumed.task["card"] == card["id"]
+        assert resumed.task["resumed"]
+    finally:
+        release(project, resumed)
+
+
+@pytest.mark.parametrize("reason", ["stop", "hold", "moved"])
+def test_an_unsent_initial_prompt_is_given_back_on_graceful_stop_hold_and_move(
+        project, fake_trello, launcher, monkeypatch, reason):
+    card = start_task(project, fake_trello, launcher)
+    launcher.harness = "devin"
+    launcher.delivery = {"kind": "prompt", "attempt": 1, "n": 0, "failed": False,
+                         "label_set": False, "devin": True, "initial": True}
+    from kankan import devindelivery
+    monkeypatch.setattr(devindelivery, "unsent", lambda unused: True)
+    monkeypatch.setattr(devindelivery, "retire_unsent", lambda unused, action: True)
+    monkeypatch.setattr(devindelivery, "action_still_applies", lambda unused, action: True)
+    if reason == "hold":
+        fake_trello.user_label(card["id"], project.cfg.labels["hold"])
+    elif reason == "moved":
+        fake_trello.user_move(card["id"], project.cfg.lists["blocked"])
+    assert launcher.give_back(reason)
+    assert Record.from_blob(project.refs.read(card_ref(card["id"])).meta).holder is None
+    if reason == "hold":
+        assert project.cfg.labels["hold"] in fake_trello.state["cards"][card["id"]]["idLabels"]
+    if reason == "moved":
+        assert fake_trello.state["cards"][card["id"]]["idList"] == project.cfg.lists["blocked"]
+
+
+def test_unsent_draft_is_kept_when_retirement_cannot_be_proven(project, fake_trello, launcher, monkeypatch):
+    card = start_task(project, fake_trello, launcher)
+    launcher.harness = "devin"
+    launcher.delivery = {"kind": "prompt", "attempt": 1, "n": 0, "failed": False,
+                         "label_set": False, "devin": True, "initial": True}
+    from kankan import devindelivery
+    monkeypatch.setattr(devindelivery, "retire_unsent", lambda unused, action: False)
+    assert not launcher.give_back("stop")
+    assert Record.from_blob(project.refs.read(card_ref(card["id"])).meta).holder == launcher.instance
+    assert launcher.delivery is not None

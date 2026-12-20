@@ -670,6 +670,29 @@ ACCEPTANCE = {
         13: ("devin_model_check:the_sandbox_links_only_the_credentials_into_a_private_home",
              "devin_model_check:the_check_runs_devin_in_that_home_with_the_model_uid_and_no_effort"),
     },
+    "devin-delivery": {
+        1: (
+            "launcher_delivery:a_devin_draft_gets_one_submit_only_retry_then_the_delivery_error",
+            "launcher_delivery:removing_the_delivery_error_with_the_same_draft_allows_a_fresh_pair_of_submit_only_attempts",
+            "adapters_v2:submit_delay_seconds_is_validated_and_kept_when_an_override_omits_it",
+            "tmux:paste_waits_the_submit_delay_before_a_nonempty_submit_key",
+        ),
+        2: (
+            "launcher_delivery:a_manual_submit_before_the_retry_is_acknowledged_once",
+            "launcher_delivery:an_edited_or_uncertain_draft_is_left_untouched",
+            "unrecognized_screen:a_manual_submit_during_a_screen_block_is_not_resent",
+        ),
+        3: (
+            "launcher_stop:an_unsent_initial_prompt_is_given_back_on_graceful_stop_hold_and_move",
+            "launcher_resume:an_uncertain_forward_after_a_restart_waits_for_manual_delivery",
+        ),
+        4: (
+            "launcher_stop:a_blocked_started_task_ends_the_graceful_stop_and_resumes_on_start",
+            "stop_start:graceful_stop_names_the_blocked_state_and_comments_once",
+        ),
+        5: ("suspension:repeated_board_checks_log_one_suspend_requested",),
+        6: (),
+    },
     "thorough-review": {
         1: ("skill_texts:reviewer_skill_reports_every_problem",
             "effective_skills:skill_show_header_comment_format_and_outside_any_project_prints_default"),
@@ -776,10 +799,12 @@ ACCEPTANCE = {
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
             'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8,
             'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
-            'partner-tests': 7, 'inspector': 4}
+            'partner-tests': 7, 'inspector': 4, 'devin-delivery': 6}
+SECTION_TITLES = {'devin-delivery': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
-               ("thorough-review", 3): "Thorough review report"}
+               ("thorough-review", 3): "Thorough review report",
+               ("devin-delivery", 6): "Devin delivery and live prompt delivery"}
 
 @cache
 def _test_functions(module: str) -> set[str]:
@@ -794,7 +819,7 @@ def test_acceptance_index_has_every_number() -> None:
     for spec, section in SECTIONS.items():
         path = ROOT / "aispecs" / f"{spec}_spec_functional.md"
         text = path.read_text(encoding="utf-8")
-        _, heading, rest = text.partition(f"## {section}. Acceptance tests\n")
+        _, heading, rest = text.partition(f"## {section}. {SECTION_TITLES.get(spec, 'Acceptance tests')}\n")
         assert heading, path
         scenarios = rest.split("\n## ", 1)[0]
         numbers = {int(number) for number in re.findall(r"^(\d+)\.", scenarios, re.MULTILINE)}

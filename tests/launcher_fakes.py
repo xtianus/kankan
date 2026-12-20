@@ -17,6 +17,7 @@ class FakeTmux:
         self.harness = harness
         self.text = SCREENS[harness]["ready"]
         self.pastes = []
+        self.paste_calls = []  # (text, submit key, submit delay) of each paste
         self.keys = []
         self.activity = None  # wall time of the attached user's last keystroke
         self.on_paste = None  # called with the text: the agent's reaction
@@ -28,8 +29,13 @@ class FakeTmux:
     def capture(self, pane):
         return self.text
 
-    def paste(self, pane, text, submit_key="Enter"):
+    def capture_history(self, pane, lines=2000):
+        """The pane's scrollback and screen (``tmux capture-pane -S``); the screen alone unless a fake keeps more."""
+        return self.text
+
+    def paste(self, pane, text, submit_key="Enter", submit_delay_seconds=0):
         self.pastes.append(text)
+        self.paste_calls.append((text, submit_key, submit_delay_seconds))
         if self.on_paste is not None:
             self.on_paste(text)
 
@@ -53,12 +59,118 @@ class FakeTmux:
         return [args[-1] for args in self.runs if args and args[0] == "send-keys"]
 
 
-def make_launcher(project, name, *, harness="claude", agent_type="claude-opus55-medium", state="idle"):
+class DraftTmux(FakeTmux):
+    """A Devin pane whose composer keeps what is pasted until a submit succeeds (devin-delivery T§1), in the layout of
+    Devin 3000.17.20: the usage banner, the transcript rows (``│ text``), the composer between two rules and the
+    footer. A pasted text and its Enter, or an Enter sent by ``send_keys``, is ignored while fewer submits than
+    ``ignore_submits`` were ignored for that draft (an int for every draft, or a list for the successive drafts, then
+    0); a submitted text is echoed in the transcript and in the scrollback ``capture_history`` returns, and Devin
+    works. ``user_enter`` is a person's Enter in the attached pane: never ignored. ``cover`` shows another screen
+    over the composer, which keeps its draft."""
+
+    RULE = "─" * 40
+    FOOTER = "  SWE-2.1 Medium · bypass"
+
+    def __init__(self, ignore_submits=0):
+        super().__init__("devin")
+        self.ignore_submits = ignore_submits
+        self.draft = ""
+        self.mode = "ready"  # "working" while Devin works on a submitted text
+        self.transcript = []
+        self.scrollback = ["Devin CLI v3000.17.20"]
+        self.submitted = []  # the texts Devin took
+        self.refusals = 0  # submits ignored, all drafts
+        self.drafts = 0  # drafts begun
+        self.refused = 0  # submits ignored for the current draft
+        self.covering = None
+        self.render()
+
+    def render(self):
+        rows = self.draft.split("\n") if self.draft else []
+        if rows:
+            composer = ["❭ " + rows[0]] + ["  " + row for row in rows[1:]]
+        elif self.mode == "working":
+            composer = ["❭ Guide Devin while it works"]
+        else:
+            composer = ["❭ Ask Devin to build features, fix bugs, or work on your code"]
+        lines = [SCREENS["devin"]["ready"].split("\n")[0], *self.transcript]
+        if self.mode == "working":
+            lines.append("⠋ Thinking · 3s (esc twice to interrupt)")
+        self.text = "\n".join([*lines, self.RULE, *composer, self.RULE, self.FOOTER])
+
+    def capture(self, pane):
+        return self.covering if self.covering is not None else self.text
+
+    def capture_history(self, pane, lines=2000):
+        return "\n".join(self.scrollback)
+
+    def cover(self, text):
+        self.covering = SCREENS["devin"].get(text, text)
+
+    def uncover(self):
+        self.covering = None
+
+    def finish(self):
+        """Devin ends its turn: the ready screen, the draft kept."""
+        self.mode = "ready"
+        self.render()
+
+    def echo(self, text):
+        """The text of an earlier submission, as the transcript and the scrollback keep it."""
+        rows = ["│ " + row for row in text.split("\n")]
+        self.transcript += rows
+        self.scrollback += rows
+        self.render()
+
+    def type(self, text):
+        """Keys or a paste into the composer: a new draft when it is empty, else appended to it."""
+        if not self.draft:
+            self.drafts += 1
+            self.refused = 0
+        self.draft += text
+        self.render()
+
+    def allowed_refusals(self):
+        if isinstance(self.ignore_submits, list):
+            index = self.drafts - 1
+            return self.ignore_submits[index] if 0 <= index < len(self.ignore_submits) else 0
+        return self.ignore_submits
+
+    def enter(self, forced=False):
+        if not self.draft:
+            return
+        if not forced and self.refused < self.allowed_refusals():
+            self.refused += 1
+            self.refusals += 1
+            return
+        text, self.draft = self.draft, ""
+        self.submitted.append(text)
+        self.mode = "working"
+        self.echo(text)
+
+    def user_enter(self):
+        self.enter(forced=True)
+
+    def paste(self, pane, text, submit_key="Enter", submit_delay_seconds=0):
+        if text:
+            self.type(text)
+        if submit_key == "Enter":
+            self.enter()
+        super().paste(pane, text, submit_key, submit_delay_seconds)
+
+    def send_keys(self, pane, keys):
+        super().send_keys(pane, keys)
+        for key in keys:
+            if key == "Enter":
+                self.enter()
+
+
+def make_launcher(project, name, *, harness="claude", agent_type="claude-opus55-medium", state="idle", tmux=None):
     """A launcher of ``name`` (created when missing) that holds its lease, with a fake tmux and no agent: ready to
-    ``step``; ``fresh_agent`` False, so a task starts with the new-conversation command."""
+    ``step``; ``fresh_agent`` False, so a task starts with the new-conversation command. ``tmux`` replaces the fake."""
     if project.refs.read(f"refs/agent-instances/{name}") is None:
         instances.create(project, name, agent_type)
-    tmux = FakeTmux(harness)
+    tmux = tmux if tmux is not None else FakeTmux(harness)
     launcher = Launcher(project, tmux, name)
     launcher.lease = instances.occupy(project, name)
     instances.ensure_worktree(project, name)
