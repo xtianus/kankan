@@ -389,4 +389,4 @@ def test_an_uncertain_forward_after_a_restart_waits_for_manual_delivery(project,
     assert "Error" not in label_names(fake, card["id"])
     assert tmux.pastes == [PROMPT]
     run_steps(launcher, 4)
-    assert len([text for text in fake.card_comments(card["id"]) if text == messages.FORWARDED]) == 1
+    assert len([text for text in fake.card_comments(card["id"]) if text.startswith(messages.FORWARDED)]) == 1

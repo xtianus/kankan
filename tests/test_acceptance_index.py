@@ -684,6 +684,7 @@ ACCEPTANCE = {
         ),
         3: (
             "launcher_stop:an_unsent_initial_prompt_is_given_back_on_graceful_stop_hold_and_move",
+            "launcher_delivery:unsent_devin_release_rechecks_the_frozen_process_and_worktree",
             "launcher_resume:an_uncertain_forward_after_a_restart_waits_for_manual_delivery",
         ),
         4: (

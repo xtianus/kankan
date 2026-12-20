@@ -1,6 +1,7 @@
 """The launcher's task start and confirmed delivery (agents technical §5.5), in-process with a fake tmux and virtual
 time: activation from the hint or the record scan, the new-conversation command then the prompt, confirmation, the
 second attempt and `Error`, a stop before the prompt, the attached user's typing, and signals (agents T§5.3)."""
+import subprocess
 import time
 
 import pytest
@@ -421,10 +422,45 @@ def test_the_submit_only_retry_waits_for_the_attached_user_to_stop_typing(projec
     tmux.activity = launcher_mod._wall()
     run_steps(launcher, 17)  # past the confirmation interval, inside the quiet period
     assert tmux.keys == [] and tmux.draft == PROMPT
+    tmux.activity -= 30  # client activity uses wall time, independent of the test clock
     run_steps(launcher, 12)
     assert tmux.keys == [["Enter"]] and tmux.pastes == [PROMPT]
     run_steps(launcher, 4)
     assert tmux.submitted == [PROMPT] and launcher.state == "working"
+
+
+@pytest.mark.parametrize("obstacle", [None, "dirty checkout", "manual submit"])
+def test_unsent_devin_release_rechecks_the_frozen_process_and_worktree(
+        project, fake, launchers, monkeypatch, obstacle):
+    from pathlib import Path
+    from kankan import procutil
+
+    launcher, card, tmux = devin_task(project, fake, launchers, ignore_submits=99)
+    with subprocess.Popen(["sleep", "30"]) as process:
+        launcher.agent = process
+        try:
+            run_until(launcher, lambda: tmux.draft == PROMPT)
+            launcher.update(lambda state: setattr(state, "stop_requested", True))
+            if obstacle == "dirty checkout":
+                (Path(launcher.held_task["worktree"]) / "work.txt").write_text("private work")
+            elif obstacle == "manual submit":
+                freeze = procutil.freeze_tree
+
+                def freeze_and_submit(*args, **kwargs):
+                    result = freeze(*args, **kwargs)
+                    tmux.user_enter()
+                    return result
+                monkeypatch.setattr(procutil, "freeze_tree", freeze_and_submit)
+            launcher.screen()
+            assert launcher.give_back("stop") is (obstacle is None)
+            assert record_of(project, card["id"]).holder == (launcher.instance if obstacle else None)
+            assert (process.poll() is None) is (obstacle is not None)
+            if obstacle:
+                assert not procutil.stopped(process.pid)
+        finally:
+            if process.poll() is None:
+                process.kill()
+            launcher.agent = None
 
 
 def waiting_devin(project, fake, launchers, ignore_submits):
