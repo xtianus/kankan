@@ -57,6 +57,8 @@ The disposable Trello board and clone used kankan 0.2.118, Devin `3000.17.27 (42
 
 The fresh pane showed one submitted echo of `Run the current kankan task (kankan-implementation skill).` and one of the unique forwarded member reply. Devin ran `kankan task --json`, posted the scratch question via `kankan ask`, and waited for the reply. The board recorded one forward acknowledgement and one Devin comment with the agreed confirmation marker. The successful run recorded two deliveries and zero submit retries. The scripted Devin tests cover the forced retry cases.
 
+The 0.2.119 review fixes were checked in a separate 160×40 pane with the free `swe-2-1-medium` model. A one-line prompt and a two-line prompt each matched their draft and produced one fresh transcript echo after a single Enter. This pane check used no Trello board.
+
 ## Codex 0.173.0 startup and status
 
 Observed in tmux 3.4 on 2026-12-03. The loading splash shows `? for shortcuts` under the composer and can drop input submitted during startup. The full interface appears after two to four seconds and shows `← for agents · ? for shortcuts`. The shipped adapter uses the full hint as its *ready* pattern. A mouse selection in an attached tmux client (tmux `mouse on`) replaces the hint with `^c copy · enter copy & follow · esc clear` until the next key typed, which clears the selection and is taken as input; observed with Codex 0.177.4 on 2026-12-15, the adapter also accepts this footer as *ready*. Working and usage-limit patterns take precedence when the hint stays visible.
