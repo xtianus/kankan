@@ -241,20 +241,30 @@ def manual_turn_start(launcher: Launcher, recovery_sent_at: float) -> float:
     return max(recovery_sent_at, activity) if activity is not None else recovery_sent_at
 
 
-def reconcile_uncertain(launcher: Launcher, cls: Classification) -> None:
-    """Resume the assigned card without replaying a forward that might have reached the previous pane."""
+def uncertain_pending(state: InstanceState) -> dict[str, Any] | None:
+    """The current assignment's held forward, once the new pane has a recovery baseline."""
+    task, pending = state.task, state.pending_forward
+    if task and pending and pending.get("task_id") == task["id"] and pending.get("card") == task["card"] \
+            and pending.get("uncertain") and pending.get("status") == "sending" and "recovery_transcript" in pending:
+        return pending
+    return None
+
+
+def uncertain_echo(launcher: Launcher, pending: dict[str, Any]) -> bool:
     from kankan import devindelivery
     from kankan.adapters import devin_new_echo
 
-    pending = launcher.load().pending_forward
+    return devin_new_echo(pending["recovery_transcript"], devindelivery.history(launcher), pending["text"])
+
+
+def reconcile_uncertain(launcher: Launcher, cls: Classification) -> None:
+    """Resume the assigned card without replaying a forward that might have reached the previous pane."""
+    pending = uncertain_pending(launcher.load())
     task = launcher.held_task
-    if not pending or pending.get("task_id") != task["id"] or not pending.get("uncertain") \
-            or pending.get("status") != "sending":
-        return
-    if "recovery_transcript" not in pending:
+    if pending is None:
         return  # the restarted agent has yet to receive its ordinary resume prompt
     op_id = forward_op_id(pending)
-    if devin_new_echo(pending["recovery_transcript"], devindelivery.history(launcher), pending["text"]):
+    if uncertain_echo(launcher, pending):
         from kankan import approvalwait
 
         sent = pending.get("recovery_sent_at")

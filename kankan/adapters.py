@@ -530,8 +530,9 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
             merged["models"] = normalize_models(merged.get("models"))
         adapter = Adapter(type=harness, **{k: v for k, v in merged.items() if not k.startswith("_")})
         delay = adapter.submit_delay_seconds
-        if isinstance(delay, bool) or not isinstance(delay, (int, float)) or not math.isfinite(delay) or delay < 0:
-            raise ValueError("submit_delay_seconds must be a finite nonnegative number")
+        # Bound seconds before any conversion to the platform's sleep interval.
+        if isinstance(delay, bool) or not isinstance(delay, (int, float)) or not 0 <= delay <= 2_147_483_647:
+            raise ValueError("submit_delay_seconds must be a number from 0 to 2147483647")
         adapter.catalog_skipped = skipped
         missing = [arg for arg in adapter.full_access if arg not in adapter.command]
         if missing:

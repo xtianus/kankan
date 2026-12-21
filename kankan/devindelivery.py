@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import signal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -99,10 +100,19 @@ def evidence(launcher: Launcher, cls: Classification, delivery: DeliveryState) -
     draft = composer(launcher, expected)
     echo = (cls.state in ("ready", "working") or draft != "unknown") and devin_new_echo(
         delivery.get("transcript", ""), history(launcher), expected)
-    # Activity belongs to the task and can come from the preceding turn while a draft is visible.
-    if echo or (draft not in ("draft", "ambiguous") and activity(launcher, delivery)):
+    # Only a fresh initial prompt has no preceding turn that could account for task activity.
+    initial = delivery.get("initial") and not (launcher.task or {}).get("resumed")
+    if echo or (initial and draft == "empty" and activity(launcher, delivery)):
         return "confirmed"
     return draft
+
+
+def operator_input(launcher: Launcher, sent_at: float) -> bool:
+    """Treat same-second activity and an unavailable session as uncertain."""
+    if not launcher.session:
+        return True
+    observed = launcher.tmux.session_activity(launcher.session)
+    return observed is None or observed >= math.floor(sent_at)
 
 
 def check(launcher: Launcher, cls: Classification, delivery: DeliveryState) -> None:
@@ -127,7 +137,7 @@ def check(launcher: Launcher, cls: Classification, delivery: DeliveryState) -> N
                      card=launcher.held_task["card"])
     if draft == "unknown":
         return  # the ordinary screen watch owns unknown layouts
-    if draft == "draft" and launcher.client_input_since(delivery["sent_at"]):
+    if draft == "draft" and operator_input(launcher, delivery["sent_at"]):
         if not launcher.quiet():
             return
         draft = "ambiguous"  # the pane can hide edits consisting only of trailing spaces
@@ -150,7 +160,7 @@ def retry(launcher: Launcher, delivery: DeliveryState) -> None:
     check(launcher, cls, delivery)
     if cls.state not in ("ready", "working", "unknown") or launcher.delivery is not delivery \
             or not current(launcher, delivery) or not launcher.quiet() \
-            or launcher.client_input_since(delivery["sent_at"]) \
+            or operator_input(launcher, delivery["sent_at"]) \
             or composer(launcher, delivery.get("text")) != "draft":
         return
     if not stopping and launcher.stop_requested() and unsent(launcher):
@@ -232,7 +242,7 @@ def retire_unsent(launcher: Launcher, reason: str) -> bool:
     _, pid, started = generation(launcher)
     task, lease = launcher.held_task, launcher.held_lease
     worktree = Path(task["worktree"])
-    if not procutil.alive(pid, started) or not launcher.quiet() or launcher.client_input_since(delivery["sent_at"]) \
+    if not procutil.alive(pid, started) or not launcher.quiet() or operator_input(launcher, delivery["sent_at"]) \
             or worktrees.dirty_files(worktree):
         return False
     before = launcher.last_screen
@@ -252,13 +262,13 @@ def retire_unsent(launcher: Launcher, reason: str) -> bool:
         cls = launcher.screen()
         if cls.state not in ("ready", "working", "unknown") or before != launcher.last_screen \
                 or not unsent(launcher) or not procutil.alive(pid, started) \
-                or not procutil.stopped(pid) or launcher.client_input_since(delivery["sent_at"]):
+                or not procutil.stopped(pid) or operator_input(launcher, delivery["sent_at"]):
             return False
         if devin_new_echo(delivery.get("transcript", ""), history(launcher), delivery.get("text", "")):
             return False
         targets = procutil.agent_tree(pid, started, keep=launcher.adapter.restart_keep, own=launcher.own_children())
         if not targets or any(not procutil.stopped(target) for target, _ in targets) \
-                or launcher.client_input_since(delivery["sent_at"]):
+                or operator_input(launcher, delivery["sent_at"]):
             return False
         retiring = True
         for target, start in targets:

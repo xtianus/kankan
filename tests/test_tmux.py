@@ -1,3 +1,6 @@
+import os
+import pty
+import subprocess
 import time
 
 import pytest
@@ -74,3 +77,35 @@ def test_paste_waits_the_submit_delay_before_a_nonempty_submit_key(monkeypatch):
     events.clear()
     tmux.paste("%1", "message", None, 0.05)
     assert events == ["load-buffer", "paste-buffer", "delete-buffer"]
+
+
+def test_session_activity_retains_terminal_input_after_detach(tmux_server, tmp_path):
+    session = "activity"
+    tmux_server.new_session(session, str(tmp_path), ["cat"])
+    master, terminal = pty.openpty()
+    try:
+        with subprocess.Popen(["tmux", "-L", tmux_server.socket, "attach-session", "-t", session],
+                              stdin=terminal, stdout=terminal, stderr=terminal,
+                              env={**os.environ, "TERM": "xterm"}) as client:
+            try:
+                assert wait_for(lambda: tmux_server.client_activity(session) is not None)
+                attached_at = tmux_server.session_activity(session)
+                assert attached_at is not None
+                assert wait_for(lambda: time.time() >= attached_at + 1)
+                pane = tmux_server.pane_of_session(session)
+                tmux_server.paste(pane, "automated input")
+                assert tmux_server.session_activity(session) == attached_at
+                os.write(master, b" ")
+                assert wait_for(lambda: (tmux_server.session_activity(session) or 0) > attached_at)
+                typed_at = tmux_server.session_activity(session)
+                tmux_server.run(["detach-client", "-s", session])
+                assert client.wait(timeout=5) == 0
+                assert tmux_server.client_activity(session) is None
+                assert tmux_server.session_activity(session) == typed_at
+            finally:
+                if client.poll() is None:
+                    client.terminate()
+    finally:
+        os.close(terminal)
+        os.close(master)
+    assert tmux_server.session_activity("missing") is None

@@ -584,3 +584,32 @@ def test_earlier_turn_activity_does_not_confirm_an_edited_devin_forward(project,
     run_until(launcher, lambda: launcher.load().pending_forward is None)
     assert launcher.load().comment_cursor[card["id"]] == "6b0000000000000000000001"
     assert len(acknowledgements(fake, card["id"])) == 1
+
+
+def test_forward_activity_without_an_attributable_echo_does_not_confirm(monkeypatch):
+    from types import SimpleNamespace
+    from kankan import devindelivery
+    from kankan.adapters import Classification
+
+    launcher = SimpleNamespace(task={"resumed": False})
+    delivery = {"text": "a member reply", "initial": False}
+    monkeypatch.setattr(devindelivery, "current", lambda *args: True)
+    monkeypatch.setattr(devindelivery, "history", lambda *args: "")
+    monkeypatch.setattr(devindelivery, "devin_new_echo", lambda *args: False)
+    monkeypatch.setattr(devindelivery, "activity", lambda *args: True)
+    for draft in ("unknown", "empty"):
+        monkeypatch.setattr(devindelivery, "composer", lambda *args: draft)
+        assert devindelivery.evidence(launcher, Classification("unknown"), delivery) == draft
+
+
+def test_devin_operator_input_counts_same_second_and_detached_activity():
+    from types import SimpleNamespace
+    from kankan import devindelivery
+
+    tmux = SimpleNamespace(session_activity=lambda session: 100.0)
+    launcher = SimpleNamespace(session="session", tmux=tmux)
+    assert devindelivery.operator_input(launcher, 100.9)
+    tmux.session_activity = lambda session: 99.0
+    assert not devindelivery.operator_input(launcher, 100.9)
+    tmux.session_activity = lambda session: None
+    assert devindelivery.operator_input(launcher, 100.9)

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
-from kankan import build, clock, inspector_dispatch, inspectorstate, partners, procutil
+from kankan import build, clock, forward, inspector_dispatch, inspectorstate, partners, procutil
 from kankan.config import Paths, atomic_write_json, file_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import RefStore, seat_ref
@@ -197,7 +197,8 @@ def _state_line(project: Project, name: str) -> str:
     delivery = state.delivery
     if screen.get("blocked", screen.get("logged")):
         shown = "screen-blocked"
-    elif delivery and delivery.get("failed") and delivery.get("devin"):
+    elif (delivery and delivery.get("failed") and delivery.get("devin")) or (
+            delivery is None and forward.uncertain_pending(state)):
         shown = "delivery failed"
     else:
         shown = state.launcher_state or "starting"

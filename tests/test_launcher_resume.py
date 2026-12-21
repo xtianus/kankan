@@ -508,3 +508,49 @@ def test_the_delivery_cleanup_is_scoped_to_its_assignment(project, fake, made, m
     launcher.next_cleanup_retry = 0.0
     launcher.retry_delivery_cleanup()
     assert "Error" not in label_names(fake, card["id"])
+
+
+@pytest.mark.parametrize("outage", [False, True])
+def test_uncertain_restarted_forward_stops_with_assignment_retained(project, fake, made, monkeypatch, outage):
+    from kankan import stopall
+    launcher, tmux, card, held, op_id, head = uncertain_restart(project, fake, made, monkeypatch)
+    assert "delivery failed" in stopall._state_line(project, launcher.instance)
+    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(state, "stop_requested", True))
+    if outage:
+        launcher.board_unreachable = True
+        launcher.next_registry_check = float("inf")
+    assert launcher.step()
+    assert record_of(project, card["id"]).holder == launcher.instance
+    assert launcher.load().pending_forward["uncertain"]
+    assert launcher.load().stop_observation["reason"] == "delivery"
+
+
+def test_uncertain_forward_echo_during_outage_prevents_terminal_stop(project, fake, made, monkeypatch):
+    launcher, tmux, card, held, op_id, head = uncertain_restart(project, fake, made, monkeypatch)
+    tmux.scrollback.extend(("", f"│ {held}"))
+    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(state, "stop_requested", True))
+    launcher.board_unreachable = True
+    launcher.next_registry_check = float("inf")
+    assert not launcher.step()
+    assert launcher.load().pending_forward["uncertain"]
+
+
+def test_restart_clears_the_delivery_error_left_by_a_retired_initial_prompt(project, fake, made, monkeypatch):
+    name = "impl-devin-1"
+    card = fake.add_card(project.cfg.lists["impl"], "Retired initial prompt")
+    activated(project, card, name=name)
+    error = project.cfg.labels["error"]
+    fake.user_label(card["id"], error)
+
+    def retired(state):
+        state.delivery = {"kind": "prompt", "attempt": 2, "n": 1, "failed": True, "label_set": True,
+                          "devin": True, "initial": True, "retired": True}
+        state.record_cause(card["id"], error, "delivery")
+
+    instancestate.update_state(project.paths, name, retired)
+    launcher, seen = restarted(project, made, monkeypatch, name=name, tmux=DevinTmux(),
+                               adapter=load_adapter(project.main_checkout, "devin"))
+    assert seen["state"].delivery_cleanup["card"] == card["id"]
+    launcher.retry_delivery_cleanup(immediate=True)
+    assert "Error" not in label_names(fake, card["id"])
+    assert launcher.load().delivery_cleanup is None

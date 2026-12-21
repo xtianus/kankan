@@ -146,6 +146,12 @@ class Tmux:
         values = [float(v) for v in proc.stdout.split() if v.strip().isdigit()] if proc.returncode == 0 else []
         return max(values) if values else None
 
+    def session_activity(self, session: str) -> Optional[float]:
+        """Last session activity, retained after clients detach, in whole epoch seconds."""
+        proc = self.run(["display-message", "-p", "-t", f"={session}:", "#{session_activity}"], check=False)
+        value = proc.stdout.strip()
+        return float(value) if proc.returncode == 0 and value.isdigit() else None
+
     def buffers(self) -> List[str]:
         proc = self.run(["list-buffers", "-F", "#{buffer_name}"], check=False)
         return proc.stdout.split() if proc.returncode == 0 else []

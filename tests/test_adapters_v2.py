@@ -1097,10 +1097,11 @@ def test_submit_delay_seconds_is_validated_and_kept_when_an_override_omits_it(ag
     enable_devin(agent_path)
     _merge_user_override(isolated_home, "devin", {"exit_command": "/exit"})
     assert load_adapter(None, "devin").submit_delay_seconds == 0.05
-    for invalid in (True, -1, "bad"):
+    for invalid in (True, -1, "bad", float("nan"), float("inf"), 2_147_483_648, 1e20, 10**400):
         _merge_user_override(isolated_home, "devin", {"submit_delay_seconds": invalid})
-        with pytest.raises((ValueError, KankanError)):
+        with pytest.raises(KankanError, match="submit_delay_seconds") as err:
             load_adapter(None, "devin")
+        assert err.value.status == Status.CONFIG_ERROR
 
 
 def test_devin_delivery_captures_preserve_complete_urls_and_reject_ambiguous_wraps():

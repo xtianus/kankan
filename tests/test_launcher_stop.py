@@ -290,3 +290,17 @@ def test_a_pending_completion_is_not_cut_short_by_a_delivery_failure_during_a_bo
     request_stop(project, launcher.instance)
     launcher.next_registry_check = 0.0
     assert run_steps(launcher, 1) is False
+
+
+def test_retired_draft_label_failure_keeps_assignment(project, fake_trello, launcher, monkeypatch):
+    card = start_task(project, fake_trello, launcher)
+    launcher.harness = "devin"
+    launcher.delivery = {"kind": "prompt", "attempt": 2, "n": 1, "failed": True,
+                         "label_set": True, "devin": True, "initial": True, "retired": True}
+    monkeypatch.setattr(devindelivery, "retire_unsent", lambda unused, action: True)
+    monkeypatch.setattr(devindelivery, "action_still_applies", lambda unused, action: True)
+    monkeypatch.setattr(launcher, "clear_card_label", lambda *args: False)
+    assert not launcher.give_back("hold")
+    assert launcher.exit_now
+    assert launcher.delivery["retired"]
+    assert Record.from_blob(project.refs.read(card_ref(card["id"])).meta).holder == launcher.instance

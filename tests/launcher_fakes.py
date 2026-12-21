@@ -45,6 +45,9 @@ class FakeTmux:
     def client_activity(self, session):
         return self.activity
 
+    def session_activity(self, session):
+        return self.activity if self.activity is not None else 0
+
     def pane_pipe(self, pane):
         return False
 

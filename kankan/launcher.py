@@ -636,6 +636,8 @@ class Launcher:
             s.task = task
             s.signal = None
             s.suspend_requested = None
+            if same and s.delivery and s.delivery.get("retired"):
+                self.remember_delivery_cleanup(s)
             s.delivery = None
             if not same:
                 s.suspension_logged = None
@@ -902,9 +904,11 @@ class Launcher:
             return self.idle(cls)
         if self.task is not None:
             self.board_check()
-        if self.stop_requested() and self.delivery and self.delivery.get("devin") and self.delivery["failed"] \
-                and not self.completion_pending():
-            return self.stop_blocked("delivery")
+        if self.stop_requested() and not self.completion_pending():
+            from kankan import forward
+            if (self.delivery and self.delivery.get("devin") and self.delivery["failed"]) \
+                    or (self.delivery is None and self.harness == "devin" and forward.uncertain_pending(self.load())):
+                return self.stop_blocked("delivery")
         if self.exit_now:
             return True
         if self.reconcile is not None and self.task is not None:
@@ -939,11 +943,15 @@ class Launcher:
         delivery = self.delivery
         failed = stopping and delivery is not None and delivery.get("devin") and delivery["failed"]
         recovered = failed and delivery is not None and devindelivery.evidence(self, cls, delivery) == "confirmed"
+        from kankan import forward
+        uncertain = forward.uncertain_pending(self.load()) if stopping and self.harness == "devin" and delivery is None else None
+        uncertain_recovered = uncertain is not None and forward.uncertain_echo(self, uncertain)
         blocked = self.state not in ("starting", "stopping", "logged_out") \
             and screenwatch.step(self, self.delivery_screen(cls), publish=False)
         if blocked and stopping:
             return self.stop_blocked("screen", release=False)
-        if failed and not recovered and not self.completion_pending():
+        if ((failed and not recovered) or (uncertain is not None and not uncertain_recovered)) \
+                and not self.completion_pending():
             return self.stop_blocked("delivery", release=False)
         return False
 
@@ -1768,8 +1776,9 @@ class Launcher:
         is not yet sent is given back; a ``waitinguser`` holder on a question card or with a clean worktree is
         released directly; otherwise the suspension request is sent (now or at the next ready screen)."""
         devin_delivery = bool(self.delivery and self.delivery.get("devin"))
-        if devin_delivery and self.unstarted() and self.give_back(reason):
-            return
+        if devin_delivery and self.unstarted():
+            if self.give_back(reason) or self.exit_now:
+                return
         if not devin_delivery and self.unstarted():
             if not self.give_back(reason):  # retried at the next board check
                 if self.unsent_pending is None:
@@ -1828,7 +1837,9 @@ class Launcher:
                 self.log("board_check_failed", error=err.message)
                 self.exit_now = True
                 return False
-            self.clear_card_label("error", "delivery")
+            if not self.clear_card_label("error", "delivery"):
+                self.exit_now = True  # the retired draft is journaled for the next launcher
+                return False
         released = activation.release_active(self.project, self.held_lease, task["card"], reason, unsent=True)
         self.log("released_unsent", card=task["card"], reason=reason, released=released)
         if not released and activation.still_held(self.project, self.held_lease, task["card"]):
