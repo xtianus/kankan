@@ -142,10 +142,8 @@ def test_stop_graceful_waits_and_prints_states(project, fake_trello, holders, tm
 
 
 def test_stop_state_line_prioritizes_screen_block(project, monkeypatch):
-    from types import SimpleNamespace
-
-    state = SimpleNamespace(task=None, launcher_state="working", screen_blocked={"blocked": True},
-                            delivery={"failed": True, "devin": True})
+    state = instancestate.InstanceState(task=None, launcher_state="working", screen_blocked={"blocked": True},
+                                        delivery={"failed": True, "devin": True})
     monkeypatch.setattr(instancestate, "load_state", lambda paths, name: state)
     assert "screen-blocked" in stopall._state_line(project, "impl-devin-1")
     state.screen_blocked = None
