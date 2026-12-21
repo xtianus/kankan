@@ -34,7 +34,7 @@ Observed on 2026-12-17 with `devin 3000.17.20 (5f23852263c1)`; see [devin-harnes
 - **Ready and working:** Ready shows `❭ Ask Devin to build features, fix bugs, or work on your code` and a `<model label> · bypass` footer. Working shows `Thinking · 1s (esc twice to interrupt)` and `❭ Guide Devin while it works`; messages queue while working. A usage banner such as `Pro · 100% remaining (resets in 9h 24m)` is always present.
 - **Conversation and input:** One `Enter` sent immediately after typed text was ignored. Observed on 2026-12-18 in a 160×45 tmux pane with `swe-2-1-medium` (free): a bracketed paste (`tmux paste-buffer -p`) followed at once by `Enter` submits on a ready screen. During the first second after the start the footer says `Starting session…` above the same composer: a paste then stays in the composer and its `Enter` is lost, and a later paste submits both texts joined; kankan's first write waits `ready_settle_seconds` (10 s by default) of ready screen. The submitted prompt is echoed on a line starting with `│ ` above the reply, and a summary of it appears in the composer's upper rule. Tool calls show as `✓ <summary>`. While `/clear` is typed a completion list opens below the composer; `Enter` runs it, printing `✓ New session` and the start screen. `/exit` ends the program at once. The interactive program reads the user's instruction files. `ready__devin_composer.txt` and `working__devin_thinking.txt` are captures of that run.
 - **Skills:** User skills live in `~/.config/devin/skills`, one folder per skill.
-- **Not observed:** Usage-limit and quota screens and the prompt-cache lifetime. A run through kankan on a test board ([developer manual §3.5](developer-manual.md#35-live-run-with-real-agents)), where a real Devin agent takes an analysis card, is deferred to the release check by the user's decision of 2026-12-18: it needs the installed kankan replaced, which the agents running on the development board use.
+- **Not observed:** Usage-limit and quota screens and the prompt-cache lifetime.
 
 ## Devin paste and submit (2026-12-20)
 
@@ -50,6 +50,12 @@ With Devin `3000.17.20 (5f23852263c1)`, the bench run used scratch directories a
 The four missed submits left the marked prompt on Devin's `❭` composer row with no submitted echo or startup footer. Two were first prompts (both three lines, both 80×24). The others were later prompts on the free model, one single-line at 160×45 and one three-line at 80×24. In all four, one later Enter without another paste produced the submitted echo. A separate control on the free model at 160×45 deliberately omitted the first Enter. The three-line text stayed in the composer, and an Enter sent alone produced the echo.
 
 The run confirms that a missed Enter can occur after startup and during an existing session. The trial order and the limited sample do not establish the effects of pane size, model or line count, the cause of the missed Enter, or the minimum reliable delay.
+
+## Devin candidate submission (2026-12-21)
+
+The disposable Trello board and clone used kankan 0.2.118, Devin `3000.17.27 (42de450d5a72)`, and the free `swe-2-1-medium` model at 200×50. The dispatcher identity and the agent's CLI wrapper both reported the candidate version. The first Devin login shell picked up the development CLI through its shell startup files. A scratch `BASH_ENV` put the candidate wrapper first on PATH in that shell, and the disposable instance was restarted.
+
+The fresh pane showed one submitted echo of `Run the current kankan task (kankan-implementation skill).`. The audit log recorded one delivery on this attempt and zero submit retries. Devin ran `kankan task --json`, posted the scratch question via `kankan ask`, and the launcher entered `waiting_human`. The member reply and its forward acknowledgement are pending.
 
 ## Codex 0.173.0 startup and status
 
