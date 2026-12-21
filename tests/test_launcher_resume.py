@@ -326,9 +326,8 @@ class DevinTmux(FakeTmux):
 
     def submitted(self, text):
         """The composer's text is submitted: its echo joins the transcript and Devin works."""
-        self.scrollback.append(f"│ {text}")
+        self.scrollback.extend(("", f"│ {text}"))
         self.show("working")
-        self.text += "\n  SWE-2.1 Medium · bypass"
 
 
 def test_an_uncertain_forward_after_a_restart_waits_for_manual_delivery(project, fake, made, monkeypatch):
