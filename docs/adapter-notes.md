@@ -61,6 +61,8 @@ The 0.2.119 review fixes were checked in a separate 160×40 pane with the free `
 
 The 0.2.120 check used the same Devin build, model and pane size. The candidate's tmux paste and 50 ms delay produced a fresh attributable echo for each of two prompts, including a two-line second prompt. The earlier prompt did not match the second capture's baseline. Neither submission needed a retry. This check used a private tmux server and no Trello board.
 
+The 0.2.121 check on commit `cc394e5` used Devin 3000.17.27 and the free `swe-2-1-medium` model in a private 160×40 pane. A one-line prompt and a two-line prompt each produced a fresh attributable echo without a retry. The captured 80-column transcript is covered by a regression that rejects both interpretations of an ambiguous line break.
+
 ## Codex 0.173.0 startup and status
 
 Observed in tmux 3.4 on 2026-12-03. The loading splash shows `? for shortcuts` under the composer and can drop input submitted during startup. The full interface appears after two to four seconds and shows `← for agents · ? for shortcuts`. The shipped adapter uses the full hint as its *ready* pattern. A mouse selection in an attached tmux client (tmux `mouse on`) replaces the hint with `^c copy · enter copy & follow · esc clear` until the next key typed, which clears the selection and is taken as input; observed with Codex 0.177.4 on 2026-12-15, the adapter also accepts this footer as *ready*. Working and usage-limit patterns take precedence when the hint stays visible.
