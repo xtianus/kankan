@@ -1,4 +1,4 @@
-# Devin prompt delivery and graceful stop (not implemented)
+# Devin prompt delivery and graceful stop
 
 This proposal changes [agents F§5.6](workflowagents_spec_functional.md#56-the-agents-terminal), [agents F§5.7](workflowagents_spec_functional.md#57-unrecognized-screens), [agents F§7.3](workflowagents_spec_functional.md#73-kankan-stop), [agents F§7.6](workflowagents_spec_functional.md#76-stop-requests-and-usage-limits) and [agents F§12](workflowagents_spec_functional.md#12-acceptance-tests). It extends the existing give-back behavior for [workflow F§12](workflow_spec_functional.md#12-hold) and [workflow F§13.1](workflow_spec_functional.md#131-cards-moved-by-the-user).
 

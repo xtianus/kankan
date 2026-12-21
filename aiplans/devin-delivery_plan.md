@@ -13,6 +13,7 @@ Checked against `kankan-agents` at `80b980e` (0.2.114). The card branch already 
 ## Affected files
 
 - `aiknowledge/architecture.md`
+- `aiplans/devin-delivery_plan.md`
 - `aispecs/devin-delivery_spec_functional.md`
 - `aispecs/devin-delivery_spec_technical.md`
 - `aispecs/devin-harness_spec_technical.md`
@@ -31,7 +32,12 @@ Checked against `kankan-agents` at `80b980e` (0.2.114). The card branch already 
 - `kankan/stopall.py`
 - `kankan/tmux.py`
 - `tests/fakes/fake_agent.py`
-- `tests/fixtures/screens/*__devin_*.txt`
+- `tests/fixtures/screens/ready__devin_delivery_baseline.txt`
+- `tests/fixtures/screens/ready__devin_delivery_narrow_baseline.txt`
+- `tests/fixtures/screens/unknown__devin_delivery_draft.txt`
+- `tests/fixtures/screens/unknown__devin_delivery_wrapped_draft.txt`
+- `tests/fixtures/screens/working__devin_delivery_echo.txt`
+- `tests/fixtures/screens/working__devin_delivery_wrapped_echo.txt`
 - `tests/launcher_fakes.py`
 - `tests/test_acceptance_index.py`
 - `tests/test_adapters_v2.py`

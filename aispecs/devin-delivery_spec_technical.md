@@ -1,4 +1,4 @@
-# Devin prompt delivery and graceful stop technical specification (not implemented)
+# Devin prompt delivery and graceful stop technical specification
 
 Implements [devin-delivery F§§1–5](devin-delivery_spec_functional.md). It updates [agents T§4.6](workflowagents_spec_technical.md#46-instance-state), [T§5.2](workflowagents_spec_technical.md#52-the-step), [T§5.5](workflowagents_spec_technical.md#55-writes-and-confirmed-delivery), [T§5.6](workflowagents_spec_technical.md#56-suspension), [T§5.9](workflowagents_spec_technical.md#59-unrecognized-screens) and [T§7.3](workflowagents_spec_technical.md#73-kankan-stop), and refines the use of [workflow T§12.1](workflow_spec_technical.md#121-claim-order) and [T§20.3](workflow_spec_technical.md#203-forwarding-comments). The timing choice uses [devin-harness T§1](devin-harness_spec_technical.md#1-evidence) and the [scratch pane results](../docs/adapter-notes.md#devin-paste-and-submit-2026-12-20).
 

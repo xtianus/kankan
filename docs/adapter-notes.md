@@ -55,7 +55,7 @@ The run confirms that a missed Enter can occur after startup and during an exist
 
 The disposable Trello board and clone used kankan 0.2.118, Devin `3000.17.27 (42de450d5a72)`, and the free `swe-2-1-medium` model at 200×50. The dispatcher identity and the agent's CLI wrapper both reported the candidate version. The first Devin login shell picked up the development CLI through its shell startup files. A scratch `BASH_ENV` put the candidate wrapper first on PATH in that shell, and the disposable instance was restarted.
 
-The fresh pane showed one submitted echo of `Run the current kankan task (kankan-implementation skill).`. The audit log recorded one delivery on this attempt and zero submit retries. Devin ran `kankan task --json`, posted the scratch question via `kankan ask`, and the launcher entered `waiting_human`. The member reply and its forward acknowledgement are pending.
+The fresh pane showed one submitted echo of `Run the current kankan task (kankan-implementation skill).` and one of the unique forwarded member reply. Devin ran `kankan task --json`, posted the scratch question via `kankan ask`, and waited for the reply. The board recorded one forward acknowledgement and one Devin comment with the agreed confirmation marker. The successful run recorded two deliveries and zero submit retries. The scripted Devin tests cover the forced retry cases.
 
 ## Codex 0.173.0 startup and status
 
