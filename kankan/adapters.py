@@ -11,6 +11,7 @@ import re
 import math
 import shutil
 import string
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
@@ -1141,7 +1142,7 @@ _DEVIN_PLACEHOLDERS = {"ask devin to build features, fix bugs, or work on your c
 
 def _devin_rows(screen: str) -> list[str]:
     # The generic classifier strips URLs to avoid accidental classification matches. Here they are input.
-    return [row.rstrip() for row in _CSI.sub("", _OSC.sub("", screen)).splitlines()]
+    return [row.rstrip(" ") for row in _CSI.sub("", _OSC.sub("", screen)).split("\n")]
 
 
 def devin_composer(screen: str, expected: Optional[str] = None) -> str:
@@ -1159,11 +1160,28 @@ def devin_composer(screen: str, expected: Optional[str] = None) -> str:
     if not continuation and first.casefold() in _DEVIN_PLACEHOLDERS:
         return "empty"
     if expected is not None and all(not row or row.startswith("  ") for row in continuation):
-        # TUI rows that could be either a soft wrap or a changed hard newline do not confer permission to submit.
-        draft = "\n".join([first, *(row[2:] for row in continuation)])
-        if draft and draft == expected:
+        lines = [first, *(row[2:] for row in continuation)]
+        columns = min(len(rows[index - 1]), len(rows[end])) - 2
+        if lines[-1] and expected == "\n".join(lines) and _devin_hard_breaks(lines, columns):
             return "draft"
     return "ambiguous"
+
+
+def _devin_display_width(text: str) -> int:
+    return sum(2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in text)
+
+
+def _devin_hard_breaks(lines: list[str], columns: int) -> bool:
+    """Every row boundary of a composer draft is a typed newline: the terminal would not have wrapped there."""
+    for previous, current in zip(lines, lines[1:]):
+        if not previous or not current:
+            continue  # a blank line is never the product of a wrap
+        stripped = current.lstrip()
+        head = current[:len(current) - len(stripped)] + stripped.split()[0] if stripped else current
+        separator = "" if current[0].isspace() else " "
+        if _devin_display_width(previous) + len(separator) + _devin_display_width(head) >= columns:
+            return False  # the next word could have been wrapped here: indistinguishable from a soft wrap
+    return True
 
 
 def _devin_transcript(capture: str) -> tuple[list[str], list[int]]:
@@ -1208,7 +1226,10 @@ def devin_new_echo(before: str, after: str, expected: str) -> bool:
             if earlier != current:
                 break
             size += 1
-        if size > best_size:
+        # The rows before the echo must all be the previous capture's: whatever the scroll removed from its head
+        # (the new capture then starts inside the old one), or all of it. A matching tail below a different head
+        # is a redraw, which cannot show that the echo was appended.
+        if size == end and size > best_size:
             best_size, boundary = size, end
     if best_size < min(2, len(old)):
         return False

@@ -389,3 +389,122 @@ def test_an_uncertain_forward_after_a_restart_waits_for_manual_delivery(project,
     assert tmux.pastes == [PROMPT]
     run_steps(launcher, 4)
     assert len([text for text in fake.card_comments(card["id"]) if text.startswith(messages.FORWARDED)]) == 1
+
+
+def uncertain_restart(project, fake, made, monkeypatch):
+    """A restarted Devin pane holding an uncertain forward (journal `sending`, head recorded) whose resume prompt was
+    delivered; the screen is ready again and no turn end is on record. Returns the launcher, its tmux, the card, the
+    held text, the op-id and the journal's head."""
+    name, head = "impl-devin-1", "a" * 40
+    card = fake.add_card(project.cfg.lists["impl"], "Forwarded before the restart")
+    activated(project, card, name=name)
+    before = instancestate.load_state(project.paths, name).task["id"]
+    held, cursor = "New comments on the card: use option B.", "6b0000000000000000000001"
+    op_id = f"fwd-{before}-c1"
+
+    def waiting(state):
+        state.state, state.launcher_state = "waitinguser", "waiting_human"
+        state.pending_forward = {"card": card["id"], "task_id": before, "text": held, "status": "sending",
+                                 "cursor": cursor, "attachment_cursor": None, "newest": "c1", "op_id": op_id,
+                                 "head": head}
+    instancestate.update_state(project.paths, name, waiting)
+    tmux = DevinTmux()
+    launcher, _ = restarted(project, made, monkeypatch, name=name, tmux=tmux,
+                            adapter=load_adapter(project.main_checkout, "devin"))
+    run_steps(launcher, 6)
+    pending = instancestate.load_state(project.paths, name).pending_forward
+    assert tmux.pastes == [PROMPT] and "recovery_transcript" in pending and "recovery_sent_at" in pending
+    tmux.show("ready")
+    run_steps(launcher, 3)
+    instancestate.update_state(project.paths, name, lambda state: setattr(state, "turn_ended_at", None))
+    launcher.last_cls = "ready"
+    return launcher, tmux, card, held, op_id, head
+
+
+@pytest.mark.parametrize("keypress", [None, -5.0, 3.0])
+def test_a_restarted_manual_forward_arms_its_approval_wait_and_records_the_short_turn(
+        project, fake, made, monkeypatch, keypress):
+    """Devin delivery T§2 and approval-wait T§2: the exact echo of a forward the member submitted by hand after a
+    restart is confirmed with the bookkeeping of any other forward: the turn is armed with the original op-id and the
+    journal's head, and the ready screen records the short turn. The member's own Enter is the delivery, not a later
+    intervention: terminal input after it still ends the turn, input before the resume prompt counts for nothing."""
+    from kankan import approvalwait
+    launcher, tmux, card, held, op_id, head = uncertain_restart(project, fake, made, monkeypatch)
+    sent = instancestate.load_state(project.paths, launcher.instance).pending_forward["recovery_sent_at"]
+    armed = []
+    real = approvalwait.arm
+
+    def spy(launcher_, op, wall):
+        pending = launcher_.load().pending_forward
+        armed.append((op, wall, pending["head"], pending["status"], launcher_.screen().state))
+        return real(launcher_, op, wall)
+    monkeypatch.setattr(approvalwait, "arm", spy)
+    tmux.activity = None if keypress is None else sent + keypress
+    assert launcher.load().turn_ended_at is None
+    tmux.scrollback.extend(("", f"│ {held}"))  # the member's Enter: the echo appears, the screen stays ready
+    run_steps(launcher, 3)
+    start = sent if keypress is None or keypress < 0 else sent + keypress
+    assert armed == [(op_id, start, head, "sending", "ready")]
+    assert launcher.load().turn_ended_at is not None  # the short turn
+    assert instancestate.load_state(project.paths, launcher.instance).pending_forward is None
+    assert not launcher.client_input_since(start)
+    tmux.activity = start + 1  # anything typed after it is an intervention
+    assert launcher.client_input_since(start)
+
+
+def test_a_restarted_manual_forward_without_a_recovery_baseline_is_not_armed(project, fake, made, monkeypatch):
+    from kankan import approvalwait
+    launcher, tmux, card, held, op_id, head = uncertain_restart(project, fake, made, monkeypatch)
+    instancestate.update_state(project.paths, launcher.instance,
+                               lambda state: state.pending_forward.pop("recovery_sent_at"))
+    monkeypatch.setattr(approvalwait, "arm", lambda *args: pytest.fail("armed without a stable baseline"))
+    tmux.scrollback.extend(("", f"│ {held}"))
+    run_steps(launcher, 3)
+    assert instancestate.load_state(project.paths, launcher.instance).pending_forward is None
+    assert launcher.load().turn_ended_at is not None
+
+
+@pytest.mark.parametrize("newer", [False, True])
+def test_a_restarted_forward_removes_its_delivery_error_after_a_transient_failure(
+        project, fake, made, monkeypatch, newer):
+    """Devin delivery T§3: the confirmation keeps a cleanup obligation until the cause-checked removal succeeds, across
+    a failed board call; a delivery error published meanwhile is newer and is never removed by it."""
+    launcher, tmux, card, held, op_id, head = uncertain_restart(project, fake, made, monkeypatch)
+    assert "Error" in label_names(fake, card["id"])
+    real = project.trello.remove_label
+    monkeypatch.setattr(project.trello, "remove_label", failing)
+    tmux.scrollback.extend(("", f"│ {held}"))
+    run_steps(launcher, 3)
+    state = instancestate.load_state(project.paths, launcher.instance)
+    assert state.pending_forward is None and state.comment_cursor[card["id"]] == "6b0000000000000000000001"
+    assert "Error" in label_names(fake, card["id"])
+    assert state.delivery_cleanup["card"] == card["id"]
+    if newer:
+        instancestate.update_state(project.paths, launcher.instance, lambda s: setattr(s, "delivery", {
+            "kind": "forward", "attempt": 2, "n": 2, "failed": True, "label_set": True}))
+    monkeypatch.setattr(project.trello, "remove_label", real)
+    run_steps(launcher, 8)  # past wait_poll_seconds
+    state = instancestate.load_state(project.paths, launcher.instance)
+    assert state.delivery_cleanup is None
+    assert ("Error" in label_names(fake, card["id"])) is newer
+
+
+def test_the_delivery_cleanup_is_scoped_to_its_assignment(project, fake, made, monkeypatch):
+    launcher, tmux, card, held, op_id, head = uncertain_restart(project, fake, made, monkeypatch)
+    real = project.trello.remove_label
+    monkeypatch.setattr(project.trello, "remove_label", failing)
+    tmux.scrollback.extend(("", f"│ {held}"))
+    run_steps(launcher, 3)
+    obligation = instancestate.load_state(project.paths, launcher.instance).delivery_cleanup
+    assert obligation["assignment"] == launcher.task["assignment"]
+    monkeypatch.setattr(project.trello, "remove_label", real)
+    other = {**obligation, "assignment": "f" * 16}
+    instancestate.update_state(project.paths, launcher.instance, lambda s: setattr(s, "delivery_cleanup", other))
+    launcher.next_cleanup_retry = 0.0
+    launcher.retry_delivery_cleanup()
+    assert instancestate.load_state(project.paths, launcher.instance).delivery_cleanup is None
+    assert "Error" in label_names(fake, card["id"])  # another assignment's obligation never removes this error
+    instancestate.update_state(project.paths, launcher.instance, lambda s: setattr(s, "delivery_cleanup", obligation))
+    launcher.next_cleanup_retry = 0.0
+    launcher.retry_delivery_cleanup()
+    assert "Error" not in label_names(fake, card["id"])

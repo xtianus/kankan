@@ -91,6 +91,8 @@ class InstanceState:
     stop_observation: dict[str, Any] | None = None  # {reason, at}
     stop_comment: dict[str, Any] | None = None  # {assignment, card, text, op}
     delivery: DeliveryState | None = None
+    # {card, assignment} for a confirmed Devin delivery whose delivery error still needs removal (devin-delivery T§2)
+    delivery_cleanup: dict[str, Any] | None = None
     task_activity: TaskActivity | None = None
     turn_ended_at: Optional[float] = None  # wall time of the agent's last turn end (agents T§5.7)
     # strong-weak T§7: wall time the last `kankan partner` command of the instance returned, which a request of the

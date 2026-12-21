@@ -463,7 +463,7 @@ def test_unsent_devin_release_rechecks_the_frozen_process_and_worktree(
             launcher.agent = None
 
 
-def waiting_devin(project, fake, launchers, ignore_submits):
+def waiting_devin(project, fake, launchers, ignore_submits, held="New comments on the card: use option B."):
     """A Devin instance that took its task prompt and waits for a member (``waiting_human``), with the member's reply
     queued as a forward of one line; the pane's next draft is ignored as ``ignore_submits`` says."""
     launcher, card, tmux = devin_task(project, fake, launchers, ignore_submits=[0, ignore_submits])
@@ -473,8 +473,6 @@ def waiting_devin(project, fake, launchers, ignore_submits):
     instancestate.write_signal(project.paths, launcher.instance, task_id, "waiting")
     run_steps(launcher, 3)
     assert launcher.state == "waiting_human"
-    held = "New comments on the card: use option B."
-
     def queue(state):
         state.pending_forward = {"card": card["id"], "task_id": task_id, "text": held, "status": "queued",
                                  "cursor": "6b0000000000000000000001", "attachment_cursor": None,
@@ -530,4 +528,59 @@ def test_a_devin_forward_kept_in_the_composer_is_retried_by_the_key_alone(projec
     launcher, card, tmux, held = waiting_devin(project, fake, launchers, ignore_submits=1)
     run_steps(launcher, 40)
     assert tmux.pastes == [PROMPT, held] and tmux.keys == [["Enter"]] and tmux.submitted == [PROMPT, held]
+    assert len(acknowledgements(fake, card["id"])) == 1
+
+
+def test_a_devin_forward_with_an_ambiguous_line_break_gets_no_retry(project, fake, launchers):
+    from pathlib import Path
+
+    held = ("Reply with OK and do not use tools. This is a scratch delivery layout check.\n"
+            "Keep this sample URL unchanged: https://example.com/kankan-devin-delivery-\n"
+            "sample-extension.\nSecond paragraph marker.")
+    launcher, card, tmux, _ = waiting_devin(project, fake, launchers, ignore_submits=99, held=held)
+    run_until(launcher, lambda: tmux.draft == held)
+    # This capture also renders the edited draft with the break in the URL removed.
+    tmux.draft = held.replace("delivery-\n", "delivery-")
+    tmux.cover((Path(__file__).parent / "fixtures/screens/unknown__devin_delivery_wrapped_draft.txt").read_text())
+
+    run_until(launcher, lambda: (launcher.delivery or {}).get("failed"))
+    assert tmux.keys == [] and tmux.pastes == [PROMPT, held]
+    assert acknowledgements(fake, card["id"]) == []
+
+
+def test_a_devin_draft_with_a_possible_invisible_edit_gets_no_retry(project, fake, launchers, monkeypatch):
+    from kankan import launcher as launcher_mod
+
+    launcher, card, tmux = devin_task(project, fake, launchers, ignore_submits=99)
+    run_until(launcher, lambda: tmux.draft == PROMPT)
+    tmux.type(" ")
+    sent_at = launcher.delivery["sent_at"]
+    tmux.activity = sent_at + 1
+    monkeypatch.setattr(launcher_mod, "_wall", lambda: sent_at + 60)
+
+    run_until(launcher, lambda: (launcher.delivery or {}).get("failed"))
+    assert tmux.keys == [] and tmux.submitted == []
+    assert "Check the composer and transcript" in delivery_errors(fake, card["id"])[0]
+
+
+def test_earlier_turn_activity_does_not_confirm_an_edited_devin_forward(project, fake, launchers):
+    launcher, card, tmux, held = waiting_devin(project, fake, launchers, ignore_submits=99)
+    run_until(launcher, lambda: tmux.draft == held)
+    delivery = launcher.delivery
+    before = launcher.load().comment_cursor.get(card["id"])
+    tmux.type(" edited by a member")
+    launcher.update(lambda state: setattr(state, "task_activity", {
+        "task_id": launcher.held_task["id"], "turn": "earlier-turn", "at": delivery["sent_at"] + 1,
+    }))
+
+    run_until(launcher, lambda: (launcher.delivery or {}).get("failed"))
+    assert launcher.load().comment_cursor.get(card["id"]) == before
+    assert launcher.load().pending_forward["status"] == "sending"
+    assert acknowledgements(fake, card["id"]) == []
+    assert tmux.submitted == [PROMPT] and tmux.keys == []
+
+    tmux.draft = held
+    tmux.user_enter()
+    run_until(launcher, lambda: launcher.load().pending_forward is None)
+    assert launcher.load().comment_cursor[card["id"]] == "6b0000000000000000000001"
     assert len(acknowledgements(fake, card["id"])) == 1

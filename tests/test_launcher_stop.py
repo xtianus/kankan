@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from kankan.refstore import card_ref
-from kankan import boardsettings, instancestate
+from kankan import boardsettings, devindelivery, instancestate, screenwatch
+from kankan.errors import KankanError, Status
 from kankan.cards import Record
 from kankan.config import save_config
 from tests.helpers import bind_project
@@ -215,3 +216,77 @@ def test_unsent_draft_is_kept_when_retirement_cannot_be_proven(project, fake_tre
     assert not launcher.give_back("stop")
     assert Record.from_blob(project.refs.read(card_ref(card["id"])).meta).holder == launcher.instance
     assert launcher.delivery is not None
+
+
+def outage(project, monkeypatch):
+    """The board is unreachable: its snapshot fails at every registry check."""
+    def down(*args, **kwargs):
+        raise KankanError(Status.NETWORK_ERROR, "Trello timed out")
+    monkeypatch.setattr(project.board, "snapshot", down)
+
+
+def failed_devin_delivery(launcher):
+    launcher.harness = "devin"
+    launcher.delivery = {"kind": "forward", "attempt": 2, "n": 1, "failed": True, "label_set": False, "devin": True,
+                         "task_id": launcher.task["id"], "text": "held", "error_text": "could not confirm"}
+    instancestate.update_state(launcher.project.paths, launcher.instance,
+                               lambda state: setattr(state, "delivery", launcher.delivery))
+
+
+def test_a_known_devin_delivery_failure_ends_a_graceful_stop_during_a_board_outage(
+        project, fake_trello, launcher, monkeypatch):
+    """Devin delivery T§4: the failure is local evidence; the stop keeps the card, publishes nothing to the board and
+    does not wait for a board that cannot be reached."""
+    card = start_task(project, fake_trello, launcher)
+    failed_devin_delivery(launcher)
+    checks = []
+    monkeypatch.setattr(devindelivery, "evidence", lambda l, cls, delivery: checks.append(delivery))
+    monkeypatch.setattr(screenwatch, "step", lambda *args, **kwargs: False)
+    outage(project, monkeypatch)
+    request_stop(project, launcher.instance)
+    launcher.next_registry_check = 0.0
+    assert run_steps(launcher, 1) is True
+    assert checks == [launcher.delivery]
+    assert launcher.load().stop_observation["reason"] == "delivery"
+    assert Record.from_blob(project.refs.read(card_ref(card["id"])).meta).holder == launcher.instance
+    assert launcher.load().task["card"] == card["id"] and launcher.load().delivery["failed"]
+    assert project.cfg.labels["error"] not in fake_trello.state["cards"][card["id"]]["idLabels"]
+
+
+def test_a_recheck_that_confirms_the_devin_delivery_keeps_the_stop_waiting_during_a_board_outage(
+        project, fake_trello, launcher, monkeypatch):
+    start_task(project, fake_trello, launcher)
+    failed_devin_delivery(launcher)
+    monkeypatch.setattr(screenwatch, "step", lambda *args, **kwargs: False)
+    monkeypatch.setattr(devindelivery, "evidence", lambda *args: "confirmed")
+    outage(project, monkeypatch)
+    request_stop(project, launcher.instance)
+    launcher.next_registry_check = 0.0
+    assert run_steps(launcher, 1) is False
+    assert launcher.load().stop_observation is None
+
+
+def test_a_screen_block_is_reported_before_the_delivery_failure_during_a_board_outage(
+        project, fake_trello, launcher, monkeypatch):
+    start_task(project, fake_trello, launcher)
+    failed_devin_delivery(launcher)
+    monkeypatch.setattr(devindelivery, "evidence", lambda *args: None)
+    monkeypatch.setattr(screenwatch, "step", lambda *args, **kwargs: True)
+    outage(project, monkeypatch)
+    request_stop(project, launcher.instance)
+    launcher.next_registry_check = 0.0
+    assert run_steps(launcher, 1) is True
+    assert launcher.load().stop_observation["reason"] == "screen"
+
+
+def test_a_pending_completion_is_not_cut_short_by_a_delivery_failure_during_a_board_outage(
+        project, fake_trello, launcher, monkeypatch):
+    start_task(project, fake_trello, launcher)
+    failed_devin_delivery(launcher)
+    instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "done")
+    monkeypatch.setattr(devindelivery, "evidence", lambda *args: None)
+    monkeypatch.setattr(screenwatch, "step", lambda *args, **kwargs: False)
+    outage(project, monkeypatch)
+    request_stop(project, launcher.instance)
+    launcher.next_registry_check = 0.0
+    assert run_steps(launcher, 1) is False

@@ -195,7 +195,7 @@ def forward_op_id(pending: dict[str, Any]) -> str:
     return str(pending.get("op_id") or f"fwd-{pending['task_id']}-{pending.get('newest')}")
 
 
-def confirm(launcher: Launcher, op_id: str) -> None:
+def confirm(launcher: Launcher, op_id: str, *, clean_delivery: bool = False) -> None:
     """Commit cursor advancement with the delivery status before acknowledging it on the board."""
     task = launcher.held_task
 
@@ -207,6 +207,8 @@ def confirm(launcher: Launcher, op_id: str) -> None:
             if pending.get("attachment_cursor") is not None:
                 state.attachment_cursor[card] = max(state.attachment_cursor.get(card, ""), pending["attachment_cursor"])
             pending["status"] = "confirmed"
+            if clean_delivery:
+                launcher.remember_delivery_cleanup(state)
     launcher.update(save)
     acknowledge(launcher)
 
@@ -231,7 +233,15 @@ def acknowledge(launcher: Launcher) -> None:
     launcher.log("forwarded", card=task["card"])
 
 
-def reconcile_uncertain(launcher: Launcher) -> None:
+def manual_turn_start(launcher: Launcher, recovery_sent_at: float) -> float:
+    """The wall time the recovered turn began: the member's own Enter, when the last terminal input came after the
+    resume prompt (that keypress is the delivery, not a later intervention); any input after it still ends the
+    turn's eligibility (approval-wait T§2.4)."""
+    activity = launcher.tmux.client_activity(launcher.session) if launcher.session else None
+    return max(recovery_sent_at, activity) if activity is not None else recovery_sent_at
+
+
+def reconcile_uncertain(launcher: Launcher, cls: Classification) -> None:
     """Resume the assigned card without replaying a forward that might have reached the previous pane."""
     from kankan import devindelivery
     from kankan.adapters import devin_new_echo
@@ -245,8 +255,18 @@ def reconcile_uncertain(launcher: Launcher) -> None:
         return  # the restarted agent has yet to receive its ordinary resume prompt
     op_id = forward_op_id(pending)
     if devin_new_echo(pending["recovery_transcript"], devindelivery.history(launcher), pending["text"]):
-        confirm(launcher, op_id)
-        launcher.clear_card_label("error", "delivery")
+        from kankan import approvalwait
+
+        sent = pending.get("recovery_sent_at")
+        if sent is None:  # no stable baseline for the turn: it gets no approval-wait recovery
+            launcher.log("approval_turn_skipped", card=task["card"], reason="recovery_unavailable")
+        else:
+            # the original journal (op, head) and the recovery's own capture time; before the journal is acknowledged
+            approvalwait.arm(launcher, op_id, manual_turn_start(launcher, float(sent)))
+        if cls.state == "ready":
+            launcher.last_cls = "working"  # a short turn is recorded by the next ready screen
+        confirm(launcher, op_id, clean_delivery=True)
+        launcher.retry_delivery_cleanup(immediate=True)
         launcher.log("delivery_recovered", card=task["card"])
         if launcher.state == "waiting_human":
             launcher.set_state("working")

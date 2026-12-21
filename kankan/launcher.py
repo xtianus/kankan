@@ -144,6 +144,7 @@ class Launcher:
         self.limit_stop_since: Optional[float] = None
         self.limit_stop_reported = False
         self.next_board_check = 0.0
+        self.next_cleanup_retry = 0.0
         self.next_registry_check = 0.0
         self.registry_loss: Optional[KankanError] = None
         self.board_unreachable = False
@@ -845,10 +846,7 @@ class Launcher:
         procutil.reap_adopted(self.own_children())
         cls = self.screen() if self.agent is not None or self.state != "starting" else Classification("unknown")
         if not self.board_ready(cls):
-            if self.state not in ("starting", "stopping", "logged_out") \
-                    and screenwatch.step(self, self.delivery_screen(cls), publish=False) and self.stop_requested():
-                return self.stop_blocked("screen", release=False)
-            return False
+            return self.outage_step(cls)
         self.check_code()
         self.fallback_duties()
         cls = self.login_step(cls)
@@ -857,9 +855,11 @@ class Launcher:
                 self.board_check()
             return self.stop_requested()  # agents T§7.6: a stop exits at once, keeping the card
         self.check_delivery(cls)
+        if self.task is not None:
+            self.retry_delivery_cleanup()
         if self.harness == "devin" and self.task is not None and cls.state in ("ready", "working"):
             from kankan import forward
-            forward.reconcile_uncertain(self)
+            forward.reconcile_uncertain(self, cls)
         cls = self.delivery_screen(cls)
         dialog = self.answer_dialogs(cls)
         if self.state == "stopping":
@@ -930,6 +930,22 @@ class Launcher:
         elif self.state == "closing":
             self.closing(cls)
         return self.exit_now
+
+    def outage_step(self, cls: Classification) -> bool:
+        """The board is unreachable: only local evidence and the pane are served. A graceful stop rechecks a failed
+        Devin delivery against the screen and the transcript (publishing nothing), then keeps the card and exits,
+        reporting an actual screen block before the delivery failure (devin-delivery T§4)."""
+        stopping = self.stop_requested()
+        delivery = self.delivery
+        failed = stopping and delivery is not None and delivery.get("devin") and delivery["failed"]
+        recovered = failed and delivery is not None and devindelivery.evidence(self, cls, delivery) == "confirmed"
+        blocked = self.state not in ("starting", "stopping", "logged_out") \
+            and screenwatch.step(self, self.delivery_screen(cls), publish=False)
+        if blocked and stopping:
+            return self.stop_blocked("screen", release=False)
+        if failed and not recovered and not self.completion_pending():
+            return self.stop_blocked("delivery", release=False)
+        return False
 
     def delivery_screen(self, cls: Classification) -> Classification:
         if self.harness == "devin" and cls.state in ("unknown", "ready", "working"):
@@ -1427,7 +1443,15 @@ class Launcher:
         self.awaiting = None
         write = self.writes.pop(0) if self.writes else None
         if self.delivery is not None:
-            self.save_delivery(None)
+            self.delivery = None
+
+            def clear_delivery(state: InstanceState) -> None:
+                state.delivery = None
+                if self.harness == "devin" and write is not None and write.kind == "prompt" \
+                        and not (state.pending_forward or {}).get("uncertain"):
+                    self.remember_delivery_cleanup(state)
+
+            self.update(clear_delivery)
         if write is not None and write.kind == "prompt":
             self.log("prompt_delivered", card=(self.task or {}).get("card"))
             self.qa_prompted = True
@@ -1444,9 +1468,9 @@ class Launcher:
                     self.project.trello.comment_once(self.task["card"], messages.FORWARDED, write.forwarded)
                 except KankanError as err:
                     self.log("comment_failed", error=err.message)
-            clear_delivery_error = (not (self.load().pending_forward or {}).get("uncertain")
-                                    if self.harness == "devin" else self.delivery_failures > 0)
-            if self.task and clear_delivery_error:
+            if self.harness == "devin":
+                self.retry_delivery_cleanup(immediate=True)
+            elif self.task and self.delivery_failures > 0:
                 self.clear_card_label("error", "delivery")
             self.ready_since = None
             if self.state != "suspending":
@@ -1506,13 +1530,53 @@ class Launcher:
                 self.reset_delivery()
             self.log("delivery_retry_requested", card=card.id)
 
-    def clear_card_label(self, key: str, cause: str) -> None:
+    def clear_card_label(self, key: str, cause: str) -> bool:
+        """Remove the label the launcher set for ``cause``; False when the board refused (the label may remain)."""
         if self.task is None:
-            return
+            return True
         try:
             labels.clear_label(self.project, self.task["card"], self.project.cfg.labels[key], cause, self.store)
         except KankanError as err:
             self.log("label_failed", error=err.message)
+            return False
+        return True
+
+    def remember_delivery_cleanup(self, state: InstanceState) -> None:
+        """A confirmed delivery removes its `Error` (cause ``delivery``): the obligation is journaled first, so that a
+        board failure or a restart does not leave the error on a card whose delivery succeeded (devin-delivery T§3)."""
+        task = self.task
+        if task is None or state.cause(task["card"], self.project.cfg.labels["error"]) != "delivery":
+            return
+        state.delivery_cleanup = {"card": task["card"], "assignment": task.get("assignment")}
+
+    def newer_delivery_error(self, state: InstanceState) -> bool:
+        """A delivery error published after the confirmation (a failed delivery or an uncertain forward's report)."""
+        pending = state.pending_forward
+        return bool((state.delivery and (state.delivery.get("failed") or state.delivery.get("label_set")))
+                    or (pending and pending.get("status") == "sending" and pending.get("recovery_published")))
+
+    def retry_delivery_cleanup(self, *, immediate: bool = False) -> None:
+        """Remove the journaled delivery `Error` once the board accepts it, at most every ``wait_poll_seconds``; the
+        obligation is dropped, never executed, when the task or card changed or a newer delivery error exists."""
+        now = clock.monotonic()
+        if not immediate and now < self.next_cleanup_retry:
+            return
+        self.next_cleanup_retry = now + self.setting("wait_poll_seconds")
+        state = self.load()
+        obligation = state.delivery_cleanup
+        if obligation is None:
+            return
+        task = self.task
+
+        def drop() -> None:
+            self.update(lambda s: setattr(s, "delivery_cleanup", None) if s.delivery_cleanup == obligation else None)
+
+        if task is None or task["card"] != obligation["card"] \
+                or task.get("assignment") != obligation.get("assignment") or self.newer_delivery_error(state):
+            drop()
+            return
+        if self.clear_card_label("error", "delivery"):
+            drop()
 
     # ------------------------------------------------------------------ the card (agents T§5.2 step 9)
     def board_check(self, *, force: bool = False) -> None:

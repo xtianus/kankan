@@ -69,6 +69,7 @@ def send(launcher: Launcher, write: Write) -> None:
             pending.setdefault("head", head)
         if pending and pending.get("uncertain") and "recovery_transcript" not in pending:
             pending["recovery_transcript"] = transcript
+            pending["recovery_sent_at"] = sent_at
 
     launcher.update(save)
     launcher.delivery = delivery
@@ -89,16 +90,26 @@ def activity(launcher: Launcher, delivery: DeliveryState) -> bool:
                     and signal_now != delivery.get("signal")))
 
 
-def check(launcher: Launcher, cls: Classification, delivery: DeliveryState) -> None:
-    if not current(launcher, delivery) or delivery.get("retired"):
-        return
-    if cls.state not in ("ready", "working", "unknown", "draft", "ambiguous"):
-        return
+def evidence(launcher: Launcher, cls: Classification, delivery: DeliveryState) -> str | None:
+    """Return confirmation or the composer state, using only the pane and local task state."""
+    if not current(launcher, delivery) or delivery.get("retired") \
+            or cls.state not in ("ready", "working", "unknown", "draft", "ambiguous"):
+        return None
     expected = delivery.get("text", "")
     draft = composer(launcher, expected)
     echo = (cls.state in ("ready", "working") or draft != "unknown") and devin_new_echo(
         delivery.get("transcript", ""), history(launcher), expected)
-    if echo or (draft != "draft" and activity(launcher, delivery)):
+    # Activity belongs to the task and can come from the preceding turn while a draft is visible.
+    if echo or (draft not in ("draft", "ambiguous") and activity(launcher, delivery)):
+        return "confirmed"
+    return draft
+
+
+def check(launcher: Launcher, cls: Classification, delivery: DeliveryState) -> None:
+    draft = evidence(launcher, cls, delivery)
+    if draft is None:
+        return
+    if draft == "confirmed":
         if cls.state == "ready":
             launcher.last_cls = "working"
         launcher.complete_write("confirmed")
@@ -116,6 +127,10 @@ def check(launcher: Launcher, cls: Classification, delivery: DeliveryState) -> N
                      card=launcher.held_task["card"])
     if draft == "unknown":
         return  # the ordinary screen watch owns unknown layouts
+    if draft == "draft" and launcher.client_input_since(delivery["sent_at"]):
+        if not launcher.quiet():
+            return
+        draft = "ambiguous"  # the pane can hide edits consisting only of trailing spaces
     if delivery["attempt"] <= 1 and draft == "draft":
         if launcher.suspend_pending() is None:
             return  # flush rechecks the draft and the board before it submits the key
@@ -135,6 +150,7 @@ def retry(launcher: Launcher, delivery: DeliveryState) -> None:
     check(launcher, cls, delivery)
     if cls.state not in ("ready", "working", "unknown") or launcher.delivery is not delivery \
             or not current(launcher, delivery) or not launcher.quiet() \
+            or launcher.client_input_since(delivery["sent_at"]) \
             or composer(launcher, delivery.get("text")) != "draft":
         return
     if not stopping and launcher.stop_requested() and unsent(launcher):

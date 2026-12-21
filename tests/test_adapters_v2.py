@@ -1040,6 +1040,25 @@ SWE-2.1 Medium · bypass
     assert devin_composer(screen, "First line") == "ambiguous"
 
 
+def test_devin_composer_refuses_a_draft_whose_line_breaks_or_padding_are_not_attributable():
+    from kankan.adapters import devin_composer
+
+    rule = "─" * 40
+    first, second = "x" * 36, "tail"
+
+    def screen(*rows: str) -> str:
+        return "\n".join([rule, *rows, rule, "SWE-2.1 Medium · bypass", ""])
+
+    # a typed break after a long line could equally be the terminal's wrap of an edited draft with no break
+    assert devin_composer(screen(f"❭ {first}", f"  {second}"), f"{first}\n{second}") == "ambiguous"
+    assert devin_composer(screen(f"❭ {first[:10]}", f"  {second}"), f"{first[:10]}\n{second}") == "draft"
+    assert devin_composer(screen("❭ short", "", "  tail"), "short\n\ntail") == "draft"
+    # the rows are stripped of padding: a typed trailing space cannot be told from none
+    assert devin_composer(screen("❭ short", "  tail"), "short \ntail") == "ambiguous"
+    assert devin_composer(screen("❭ short", "  tail"), "short\ntail ") == "ambiguous"
+    assert devin_composer(screen("❭ short", "  tail", ""), "short\ntail\n") == "ambiguous"
+
+
 def test_devin_echo_requires_unique_appended_transcript():
     from kankan.adapters import devin_new_echo
 
@@ -1048,6 +1067,28 @@ def test_devin_echo_requires_unique_appended_transcript():
     assert not devin_new_echo(before, before, "old prompt")
     assert not devin_new_echo(before, "│ old prompt\nanswer\n│ edited\n", "new prompt")
     assert devin_new_echo(before, before + "│ first\n│ second\n", "first\nsecond")
+
+
+def test_devin_echo_requires_the_retained_prefix_of_the_previous_capture():
+    from kankan.adapters import devin_new_echo
+
+    def capture(counters: str, rows: str) -> str:
+        return f"kankan-pane-capture 80 32 {counters}\n{rows}"
+
+    old = "old prefix\n● anchor A\nanchor B\n"
+    # an in-place redraw keeps a short tail and repeats the prompt below it: nothing shows the echo was appended
+    assert not devin_new_echo(capture("0 2000 2000", old), capture("0 2000 2000", "new prefix\nanchor B\n│ reply\n"), "reply")
+    old = "old prefix\nanchor A\nanchor B\n"
+    assert not devin_new_echo(capture("0 2000 2000", old),
+                              capture("0 2000 2000", "new prefix\nanchor A\nanchor B\n│ reply\n"), "reply")
+    assert not devin_new_echo(capture("2000 2000 2000", old),
+                              capture("2000 2000 2000", "new prefix\nanchor A\nanchor B\n│ reply\n"), "reply")
+    assert devin_new_echo(capture("0 2000 2000", old),
+                          capture("0 2000 2000", old + "│ reply\n"), "reply")
+    # a scroll of one row drops the head of the previous capture, and the rest stays the same
+    assert devin_new_echo(capture("2 2000 3", old), capture("4 2000 3", "anchor A\nanchor B\n│ reply\n"), "reply")
+    assert devin_new_echo(capture("2000 2000 2000", old),
+                          capture("2000 2000 2000", "anchor A\nanchor B\n│ reply\n"), "reply")
 
 
 def test_submit_delay_seconds_is_validated_and_kept_when_an_override_omits_it(agent_path, isolated_home):
