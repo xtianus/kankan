@@ -4,6 +4,7 @@ added only by the activation that set ``implementer_type`` (workflow T§8.1); a 
 with its task (derived ``working``, agents T§5.3); a resume finding a dirty worktree on another branch keeps the card
 with `Error` and checks again once the `Error` is removed (workflow T§19.3; the fresh path is the instance block of
 ``test_dirty_worktree.py``). In-process with a fake tmux and virtual time."""
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -421,13 +422,12 @@ def uncertain_restart(project, fake, made, monkeypatch):
     return launcher, tmux, card, held, op_id, head
 
 
-@pytest.mark.parametrize("keypress", [None, -5.0, 3.0])
-def test_a_restarted_manual_forward_arms_its_approval_wait_and_records_the_short_turn(
-        project, fake, made, monkeypatch, keypress):
-    """Devin delivery T§2 and approval-wait T§2: the exact echo of a forward the member submitted by hand after a
-    restart is confirmed with the bookkeeping of any other forward: the turn is armed with the original op-id and the
-    journal's head, and the ready screen records the short turn. The member's own Enter is the delivery, not a later
-    intervention: terminal input after it still ends the turn, input before the resume prompt counts for nothing."""
+@pytest.mark.parametrize("case", ["none", "before", "same_second", "after", "detached_after", "unavailable"])
+def test_a_restarted_manual_forward_arms_its_approval_wait_only_without_later_terminal_input(
+        project, fake, made, monkeypatch, case):
+    """Devin delivery T§2 and approval-wait T§2: the exact echo confirms the held forward and records its short turn.
+    The approval wait is armed only when tmux proves that no terminal input happened at or after the recovery
+    baseline; visible, detached, same-second or unreadable input cannot be attributed to the submit key alone."""
     from kankan import approvalwait
     launcher, tmux, card, held, op_id, head = uncertain_restart(project, fake, made, monkeypatch)
     sent = instancestate.load_state(project.paths, launcher.instance).pending_forward["recovery_sent_at"]
@@ -439,17 +439,45 @@ def test_a_restarted_manual_forward_arms_its_approval_wait_and_records_the_short
         armed.append((op, wall, pending["head"], pending["status"], launcher_.screen().state))
         return real(launcher_, op, wall)
     monkeypatch.setattr(approvalwait, "arm", spy)
-    tmux.activity = None if keypress is None else sent + keypress
+    base = math.floor(sent)
+    if case == "before":
+        tmux.activity = base - 1
+    elif case in ("same_second", "after", "detached_after"):
+        tmux.activity = base + (0 if case == "same_second" else 1)
+    if case == "detached_after":
+        monkeypatch.setattr(tmux, "client_activity", lambda session: None)
+    elif case == "unavailable":
+        monkeypatch.setattr(tmux, "session_activity", lambda session: None)
     assert launcher.load().turn_ended_at is None
-    tmux.scrollback.extend(("", f"│ {held}"))  # the member's Enter: the echo appears, the screen stays ready
+    tmux.scrollback.extend(("", f"│ {held}"))  # the echo appears, the screen stays ready
     run_steps(launcher, 3)
-    start = sent if keypress is None or keypress < 0 else sent + keypress
-    assert armed == [(op_id, start, head, "sending", "ready")]
+    if case in ("none", "before"):
+        assert armed == [(op_id, sent, head, "sending", "ready")]
+    else:
+        assert armed == []
     assert launcher.load().turn_ended_at is not None  # the short turn
     assert instancestate.load_state(project.paths, launcher.instance).pending_forward is None
-    assert not launcher.client_input_since(start)
-    tmux.activity = start + 1  # anything typed after it is an intervention
-    assert launcher.client_input_since(start)
+    if case in ("none", "before"):
+        assert not launcher.client_input_since(sent)
+        tmux.activity = sent + 1  # anything typed after the recovered turn started is an intervention
+        assert launcher.client_input_since(sent)
+
+
+def test_two_terminal_inputs_between_polls_do_not_arm_the_recovered_approval_wait(
+        project, fake, made, monkeypatch):
+    """Review 3: the member submits the held forward and types again before the next launcher poll. Tmux exposes only
+    the second input's timestamp, so it cannot be mistaken for the submission boundary."""
+    from kankan import approvalwait
+    launcher, tmux, card, held, op_id, head = uncertain_restart(project, fake, made, monkeypatch)
+    sent = instancestate.load_state(project.paths, launcher.instance).pending_forward["recovery_sent_at"]
+    monkeypatch.setattr(approvalwait, "arm", lambda *args: pytest.fail("armed with an ambiguous terminal boundary"))
+    base = math.floor(sent)
+    tmux.activity = base + 1  # the submit key, overwritten in tmux by the later input before kankan polls
+    tmux.scrollback.extend(("", f"│ {held}"))
+    tmux.activity = base + 2  # the only timestamp kankan can see: the member's second input
+    run_steps(launcher, 3)
+    assert instancestate.load_state(project.paths, launcher.instance).pending_forward is None
+    assert launcher.load().turn_ended_at is not None
 
 
 def test_a_restarted_manual_forward_without_a_recovery_baseline_is_not_armed(project, fake, made, monkeypatch):

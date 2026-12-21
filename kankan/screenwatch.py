@@ -2,9 +2,11 @@
 kankan does not recognize, the `Error` and comment on the held card once it is blocked, the alert A7 without a card,
 the recovery, and the `keys:` answers a board member gives on the card.
 
-The episode lives in the instance state's ``screen_blocked = {since, fingerprint, reported, comment_id, error_set,
-cursor, keys_done}``: ``since`` (wall time) is set at the first unrecognized classification and the episode ends at
-the first recognized one; a change from one unrecognized screen to another keeps it."""
+The episode lives in the instance state's ``screen_blocked = {since, fingerprint, reported, comment_id,
+error_set, cursor, keys_done, card, blocked, logged, block_logged}``: ``since`` (wall time) is set at the first
+unrecognized classification; ``blocked`` is the locally active block and clears at the first recognized
+classification, while the rest of the episode stays until its board recovery finishes. A change from one
+unrecognized screen to another keeps it."""
 
 from __future__ import annotations
 
@@ -74,8 +76,12 @@ def step(launcher: Launcher, cls: Classification, *, publish: bool = True) -> bo
     now = clock.now().timestamp()
     if cls.state != "unknown":
         launcher.unknown_since = None
-        if episode is not None and publish:
-            _recover(launcher, episode)
+        if episode is not None:
+            if episode.get("blocked") or "blocked" not in episode:
+                episode["blocked"] = False
+                _save(launcher, episode)
+            if publish:
+                _recover(launcher, episode)
         return False
     if launcher.unknown_since is None:  # the duration is measured in this process (a restart starts it again)
         launcher.unknown_since = clock.monotonic()

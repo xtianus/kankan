@@ -1066,7 +1066,36 @@ def test_devin_echo_requires_unique_appended_transcript():
     assert devin_new_echo(before, "│ old prompt\nanswer\n│ new prompt\nworking\n", "new prompt")
     assert not devin_new_echo(before, before, "old prompt")
     assert not devin_new_echo(before, "│ old prompt\nanswer\n│ edited\n", "new prompt")
-    assert devin_new_echo(before, before + "│ first\n│ second\n", "first\nsecond")
+
+
+def test_devin_echo_confirms_only_attributable_hard_rows():
+    from kankan.adapters import devin_new_echo
+
+    def capture(rows: str, width: int = 80) -> str:
+        return f"kankan-pane-capture {width} 32 0 2000 2000\n{rows}"
+
+    before = "header\nanswer\n"
+    assert devin_new_echo(capture(before), capture(before + "│ first\n│ second\n"), "first\nsecond")
+    assert not devin_new_echo(before, before + "│ first\n│ second\n", "first\nsecond")
+    assert not devin_new_echo(capture(before, 0), capture(before + "│ reply\n", 0), "reply")
+    long, tail = "x" * 70, "tailend123"
+    rows = f"│ start\n│ {long}\n│ {tail}\n"
+    assert not devin_new_echo(capture(before), capture(before + rows), f"start\n{long}\n{tail}")
+    assert not devin_new_echo(capture(before), capture(before + rows), f"start\n{long} {tail}")
+
+
+def test_devin_echo_uses_conservative_unicode_widths():
+    from kankan.adapters import devin_new_echo
+
+    first, tail = "\u754c" * 35, "tailend123"
+    rows = f"│ {first}\n│ {tail}\n"
+    before = "header\nanswer\n"
+
+    def capture(text: str) -> str:
+        return f"kankan-pane-capture 80 32 0 2000 2000\n{text}"
+
+    assert devin_new_echo(capture(before), capture(before + "│ café\n│ second\n"), "café\nsecond")
+    assert not devin_new_echo(capture(before), capture(before + rows), f"{first}\n{tail}")
 
 
 def test_devin_echo_requires_the_retained_prefix_of_the_previous_capture():
@@ -1121,6 +1150,8 @@ def test_devin_delivery_captures_preserve_complete_urls_and_reject_ambiguous_wra
     assert adapters.devin_composer(wrapped, prompt) == "ambiguous"
     assert adapters.devin_new_echo(layout + before, layout + after, prompt)
     assert adapters.devin_new_echo(capped + before, capped + after, prompt)
-    assert adapters.devin_new_echo(narrow + narrow_before, narrow + narrow_after, prompt)
+    assert not adapters.devin_new_echo(narrow + narrow_before, narrow + narrow_after, prompt)
+    edited = prompt.replace("delivery-sample-extension.", "delivery-\nsample-extension.")
+    assert not adapters.devin_new_echo(narrow + narrow_before, narrow + narrow_after, edited)
     assert not adapters.devin_new_echo(layout + before, layout.replace("160", "80") + after, prompt)
     assert not adapters.devin_new_echo(layout + before, layout + after, prompt.splitlines()[0])

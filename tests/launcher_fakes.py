@@ -105,7 +105,7 @@ class DraftTmux(FakeTmux):
         return self.covering if self.covering is not None else self.text
 
     def capture_history(self, pane, lines=2000):
-        return "\n".join(self.scrollback)
+        return f"kankan-pane-capture 160 40 0 2000 {lines}\n" + "\n".join(self.scrollback)
 
     def cover(self, text):
         self.covering = SCREENS["devin"].get(text, text)

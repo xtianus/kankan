@@ -680,6 +680,7 @@ ACCEPTANCE = {
         2: (
             "launcher_delivery:a_manual_submit_before_the_retry_is_acknowledged_once",
             "launcher_delivery:an_edited_or_uncertain_draft_is_left_untouched",
+            "launcher_delivery:an_edited_devin_forward_with_an_ambiguous_echo_is_not_acknowledged",
             "unrecognized_screen:a_manual_submit_during_a_screen_block_is_not_resent",
         ),
         3: (

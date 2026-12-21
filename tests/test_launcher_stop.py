@@ -304,3 +304,45 @@ def test_retired_draft_label_failure_keeps_assignment(project, fake_trello, laun
     assert launcher.exit_now
     assert launcher.delivery["retired"]
     assert Record.from_blob(project.refs.read(card_ref(card["id"])).meta).holder == launcher.instance
+
+
+def test_a_board_action_cancelled_during_label_cleanup_resumes_with_a_fresh_agent(
+        project, fake_trello, launcher, monkeypatch):
+    """The live action is checked again after the retired draft's delivery `Error` cleanup: a cancellation during
+    that board call keeps the assignment and resumes its prompt in a fresh agent instead of releasing the card."""
+    card = start_task(project, fake_trello, launcher)
+    launcher.harness = "devin"
+    launcher.delivery = {"kind": "prompt", "attempt": 2, "n": 1, "failed": True,
+                         "label_set": True, "devin": True, "initial": True, "retired": True}
+    error = project.cfg.labels["error"]
+    hold = project.cfg.labels["hold"]
+    fake_trello.user_label(card["id"], error)
+    fake_trello.user_label(card["id"], hold)
+    launcher.store.record_cause(card["id"], error, "delivery")
+    monkeypatch.setattr(devindelivery, "unsent", lambda unused: True)
+    monkeypatch.setattr(devindelivery, "retire_unsent", lambda unused, action: True)
+    real_remove = project.trello.remove_label
+
+    def remove_then_cancel(*args):
+        result = real_remove(*args)
+        fake_trello.user_label(card["id"], hold, add=False)
+        return result
+
+    monkeypatch.setattr(project.trello, "remove_label", remove_then_cancel)
+    restarted = []
+    restart_fresh = launcher.restart_fresh
+
+    def fresh_spy():
+        restarted.append(True)
+        restart_fresh()
+
+    monkeypatch.setattr(launcher, "restart_fresh", fresh_spy)
+    launcher.user_action("hold")
+    assert restarted == [True]
+    assert Record.from_blob(project.refs.read(card_ref(card["id"])).meta).holder == launcher.instance
+    assert error not in fake_trello.state["cards"][card["id"]]["idLabels"]
+    assert launcher.delivery is None
+    assert launcher.resume_state == "working" and not launcher.prompt_sent
+    assert len(launcher.writes) == 1 and launcher.writes[0].kind == "prompt" and launcher.writes[0].initial
+    state = launcher.load()
+    assert state.suspend_requested is None and state.suspension_logged is None

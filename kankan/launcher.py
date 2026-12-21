@@ -1777,7 +1777,7 @@ class Launcher:
         released directly; otherwise the suspension request is sent (now or at the next ready screen)."""
         devin_delivery = bool(self.delivery and self.delivery.get("devin"))
         if devin_delivery and self.unstarted():
-            if self.give_back(reason) or self.exit_now:
+            if self.give_back(reason) or self.exit_now or self.delivery is None:
                 return
         if not devin_delivery and self.unstarted():
             if not self.give_back(reason):  # retried at the next board check
@@ -1829,6 +1829,9 @@ class Launcher:
         if retire:
             if not devindelivery.retire_unsent(self, reason):
                 return False
+            if not self.clear_card_label("error", "delivery"):
+                self.exit_now = True  # the retired draft is journaled for the next launcher
+                return False
             try:
                 if not devindelivery.action_still_applies(self, reason):
                     self.restart_after_draft()
@@ -1836,9 +1839,6 @@ class Launcher:
             except KankanError as err:
                 self.log("board_check_failed", error=err.message)
                 self.exit_now = True
-                return False
-            if not self.clear_card_label("error", "delivery"):
-                self.exit_now = True  # the retired draft is journaled for the next launcher
                 return False
         released = activation.release_active(self.project, self.held_lease, task["card"], reason, unsent=True)
         self.log("released_unsent", card=task["card"], reason=reason, released=released)

@@ -11,7 +11,6 @@ import re
 import math
 import shutil
 import string
-import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
@@ -1168,19 +1167,30 @@ def devin_composer(screen: str, expected: Optional[str] = None) -> str:
     return "ambiguous"
 
 
-def _devin_display_width(text: str) -> int:
-    return sum(2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in text)
+def _devin_display_width(text: str) -> int | None:
+    """A conservative upper bound in terminal cells, unknown when a character has no portable width."""
+    width = 0
+    for char in text:
+        if not char.isprintable():
+            return None
+        width += 1 if char.isascii() else 2
+    return width
 
 
-def _devin_hard_breaks(lines: list[str], columns: int) -> bool:
-    """Every row boundary of a composer draft is a typed newline: the terminal would not have wrapped there."""
+def _devin_hard_breaks(lines: list[str], columns: int | None) -> bool:
+    """Every row boundary is a typed newline: the terminal would not have wrapped there."""
     for previous, current in zip(lines, lines[1:]):
         if not previous or not current:
             continue  # a blank line is never the product of a wrap
+        if columns is None or columns <= 0:
+            return False
         stripped = current.lstrip()
         head = current[:len(current) - len(stripped)] + stripped.split()[0] if stripped else current
         separator = "" if current[0].isspace() else " "
-        if _devin_display_width(previous) + len(separator) + _devin_display_width(head) >= columns:
+        previous_width = _devin_display_width(previous)
+        head_width = _devin_display_width(head)
+        if previous_width is None or head_width is None \
+                or previous_width + len(separator) + head_width >= columns:
             return False  # the next word could have been wrapped here: indistinguishable from a soft wrap
     return True
 
@@ -1211,9 +1221,9 @@ def devin_new_echo(before: str, after: str, expected: str) -> bool:
     if before_meta or after_meta:
         if len(before_meta) != 5 or len(after_meta) != 5 or before_meta[:2] != after_meta[:2]:
             return False  # changed geometry can reflow both transcript and composer
-        width, _, before_size, before_limit, before_lines = before_meta
+        width, height, before_size, before_limit, before_lines = before_meta
         _, _, after_size, after_limit, after_lines = after_meta
-        if before_size > after_size:
+        if width <= 2 or height <= 0 or before_size > after_size:
             return False
         if before_size < before_limit and after_size < after_limit:
             offset = max(0, after_size - after_lines) - max(0, before_size - before_lines)
@@ -1256,27 +1266,6 @@ def _matches_devin_echo(rows: list[str], start: int, wanted: list[str], width: i
         if not _DEVIN_ECHO.match(row):
             break
         echo.append(_DEVIN_ECHO.sub("", row, count=1))
-    return wanted == echo or (width is not None and _devin_wrapped_echo(echo, wanted, width - 2))
-
-
-def _devin_wrapped_echo(echo: list[str], wanted: list[str], columns: int) -> bool:
-    """Rejoin an observed transcript wrap only where the continued token could not fit."""
-    at = 0
-    for line in wanted:
-        rest = line
-        while at < len(echo) and rest.startswith(echo[at]):
-            fragment = echo[at]
-            at += 1
-            if fragment == rest:
-                break
-            if not fragment or not rest.isascii() or at == len(echo) or not echo[at].split():
-                return False
-            rest = rest[len(fragment):]
-            separator = " " if rest.startswith(" ") and not echo[at].startswith(" ") else ""
-            token = echo[at].split()[0]
-            if len(fragment + separator + token) <= columns:
-                return False
-            rest = rest[len(separator):]
-        else:
-            return False
-    return at == len(echo)
+    if wanted != echo:
+        return False
+    return len(echo) == 1 or _devin_hard_breaks(echo, width - 2 if width is not None else None)

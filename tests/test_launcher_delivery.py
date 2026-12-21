@@ -548,6 +548,33 @@ def test_a_devin_forward_with_an_ambiguous_line_break_gets_no_retry(project, fak
     assert acknowledgements(fake, card["id"]) == []
 
 
+def test_an_edited_devin_forward_with_an_ambiguous_echo_is_not_acknowledged(
+        project, fake, launchers, monkeypatch):
+    from pathlib import Path
+
+    screens = Path(__file__).parent / "fixtures/screens"
+    held = ("Reply with OK and do not use tools. This is a scratch delivery layout check.\n"
+            "Keep this sample URL unchanged: https://example.com/kankan-devin-delivery-sample-extension.\n"
+            "Second paragraph marker.")
+    launcher, card, tmux, _ = waiting_devin(project, fake, launchers, ignore_submits=99, held=held)
+    layout = "kankan-pane-capture 80 32 0 2000 2000\n"
+    baseline = layout + (screens / "ready__devin_delivery_narrow_baseline.txt").read_text()
+    submitted = layout + (screens / "working__devin_delivery_wrapped_echo.txt").read_text()
+    monkeypatch.setattr(tmux, "capture_history", lambda *args: baseline)
+    run_until(launcher, lambda: tmux.draft == held)
+    tmux.draft = held.replace("delivery-sample", "delivery-\nsample")
+    tmux.user_enter()
+    tmux.cover(submitted.removeprefix(layout))
+    monkeypatch.setattr(tmux, "capture_history", lambda *args: submitted)
+    run_until(launcher, lambda: (launcher.delivery or {}).get("failed"))
+
+    state = launcher.load()
+    assert state.pending_forward["status"] == "sending"
+    assert state.comment_cursor.get(card["id"], "") < state.pending_forward["cursor"]
+    assert acknowledgements(fake, card["id"]) == []
+    assert tmux.pastes == [PROMPT, held] and tmux.keys == []
+
+
 def test_a_devin_draft_with_a_possible_invisible_edit_gets_no_retry(project, fake, launchers, monkeypatch):
     from kankan import launcher as launcher_mod
 

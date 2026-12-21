@@ -233,14 +233,6 @@ def acknowledge(launcher: Launcher) -> None:
     launcher.log("forwarded", card=task["card"])
 
 
-def manual_turn_start(launcher: Launcher, recovery_sent_at: float) -> float:
-    """The wall time the recovered turn began: the member's own Enter, when the last terminal input came after the
-    resume prompt (that keypress is the delivery, not a later intervention); any input after it still ends the
-    turn's eligibility (approval-wait T§2.4)."""
-    activity = launcher.tmux.client_activity(launcher.session) if launcher.session else None
-    return max(recovery_sent_at, activity) if activity is not None else recovery_sent_at
-
-
 def uncertain_pending(state: InstanceState) -> dict[str, Any] | None:
     """The current assignment's held forward, once the new pane has a recovery baseline."""
     task, pending = state.task, state.pending_forward
@@ -265,14 +257,16 @@ def reconcile_uncertain(launcher: Launcher, cls: Classification) -> None:
         return  # the restarted agent has yet to receive its ordinary resume prompt
     op_id = forward_op_id(pending)
     if uncertain_echo(launcher, pending):
-        from kankan import approvalwait
+        from kankan import approvalwait, devindelivery
 
         sent = pending.get("recovery_sent_at")
         if sent is None:  # no stable baseline for the turn: it gets no approval-wait recovery
             launcher.log("approval_turn_skipped", card=task["card"], reason="recovery_unavailable")
+        elif devindelivery.operator_input(launcher, float(sent)):
+            # The last input could be a second keypress after submission, even if the client detached.
+            launcher.log("approval_turn_skipped", card=task["card"], reason="terminal_input_uncertain")
         else:
-            # the original journal (op, head) and the recovery's own capture time; before the journal is acknowledged
-            approvalwait.arm(launcher, op_id, manual_turn_start(launcher, float(sent)))
+            approvalwait.arm(launcher, op_id, float(sent))
         if cls.state == "ready":
             launcher.last_cls = "working"  # a short turn is recorded by the next ready screen
         confirm(launcher, op_id, clean_delivery=True)
