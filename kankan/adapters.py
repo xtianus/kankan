@@ -103,6 +103,7 @@ class Adapter:
     model_args: List[str] = field(default_factory=list)
     effort_args: List[str] = field(default_factory=list)
     exit_command: str = "/exit"
+    submit_delay_seconds: float = 0
     exit_timeout_seconds: float = 20
     start_timeout_seconds: float = 120
     models_from: _CatalogSource = field(default_factory=_CatalogSource)
@@ -527,6 +528,10 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         else:
             merged["models"] = normalize_models(merged.get("models"))
         adapter = Adapter(type=harness, **{k: v for k, v in merged.items() if not k.startswith("_")})
+        delay = adapter.submit_delay_seconds
+        # Bound seconds before any conversion to the platform's sleep interval.
+        if isinstance(delay, bool) or not isinstance(delay, (int, float)) or not 0 <= delay <= 2_147_483_647:
+            raise ValueError("submit_delay_seconds must be a number from 0 to 2147483647")
         adapter.catalog_skipped = skipped
         missing = [arg for arg in adapter.full_access if arg not in adapter.command]
         if missing:
@@ -1125,3 +1130,142 @@ def model_identity(adapter: Adapter, slug: str) -> tuple[str, str, str]:
     if model is None:
         return ("", "", f"?{adapter.type}:{slug}")
     return (maker(adapter, model), model["family"], model["version"].replace(".", ""))
+
+
+
+_DEVIN_INPUT = re.compile(r"^\s*❭ ")
+_DEVIN_ECHO = re.compile(r"^│(?: |$)")
+_DEVIN_RULE = re.compile(r"^\s*─{5,}")
+_DEVIN_BOTTOM_RULE = re.compile(r"^\s*─{5,}\s*$")
+_DEVIN_PLACEHOLDERS = {"ask devin to build features, fix bugs, or work on your code", "guide devin while it works"}
+
+
+def _devin_rows(screen: str) -> list[str]:
+    # The generic classifier strips URLs to avoid accidental classification matches. Here they are input.
+    return [row.rstrip(" ") for row in _CSI.sub("", _OSC.sub("", screen)).split("\n")]
+
+
+def devin_composer(screen: str, expected: Optional[str] = None) -> str:
+    """Identify an empty or fully attributable draft in the bottom Devin composer."""
+    rows = _devin_rows(screen)
+    # A rstrip above can remove the marker's space when the editor has no visible text.
+    index = next((i for i in range(len(rows) - 1, 0, -1) if _DEVIN_INPUT.match(rows[i])), None)
+    if index is None or not _DEVIN_RULE.match(rows[index - 1]):
+        return "unknown"
+    end = next((i for i in range(index + 1, len(rows)) if _DEVIN_BOTTOM_RULE.fullmatch(rows[i])), None)
+    if end is None or end + 1 >= len(rows) or " · bypass" not in rows[end + 1]:
+        return "unknown"
+    first = _DEVIN_INPUT.sub("", rows[index], count=1)
+    continuation = rows[index + 1:end]
+    if not continuation and first.casefold() in _DEVIN_PLACEHOLDERS:
+        return "empty"
+    if expected is not None and all(not row or row.startswith("  ") for row in continuation):
+        lines = [first, *(row[2:] for row in continuation)]
+        columns = min(len(rows[index - 1]), len(rows[end])) - 2
+        if lines[-1] and expected == "\n".join(lines) and _devin_hard_breaks(lines, columns):
+            return "draft"
+    return "ambiguous"
+
+
+def _devin_display_width(text: str) -> int | None:
+    """A conservative upper bound in terminal cells, unknown when a character has no portable width."""
+    width = 0
+    for char in text:
+        if not char.isprintable():
+            return None
+        width += 1 if char.isascii() else 2
+    return width
+
+
+def _devin_hard_breaks(lines: list[str], columns: int | None) -> bool:
+    """Every row boundary is a typed newline: the terminal would not have wrapped there."""
+    for previous, current in zip(lines, lines[1:]):
+        if not previous or not current:
+            continue  # a blank line is never the product of a wrap
+        if columns is None or columns <= 0:
+            return False
+        stripped = current.lstrip()
+        head = current[:len(current) - len(stripped)] + stripped.split()[0] if stripped else current
+        separator = "" if current[0].isspace() else " "
+        previous_width = _devin_display_width(previous)
+        head_width = _devin_display_width(head)
+        if previous_width is None or head_width is None \
+                or previous_width + len(separator) + head_width >= columns:
+            return False  # the next word could have been wrapped here: indistinguishable from a soft wrap
+    return True
+
+
+def _devin_transcript(capture: str) -> tuple[list[str], list[int]]:
+    rows = _devin_rows(capture)
+    metadata: list[int] = []
+    if rows and rows[0].startswith("kankan-pane-capture "):
+        parts = rows.pop(0).split()[1:]
+        metadata = [int(value) for value in parts] if all(value.isdecimal() for value in parts) else [-1]
+    for index in range(len(rows) - 1, 0, -1):
+        if _DEVIN_INPUT.match(rows[index]) and _DEVIN_RULE.match(rows[index - 1]):
+            rows = rows[:index - 1]
+            break
+    while rows and (not rows[-1] or rows[-1].lstrip().startswith("● ")):
+        rows.pop()
+    return rows, metadata
+
+
+def devin_new_echo(before: str, after: str, expected: str) -> bool:
+    """Verify an exact marked echo in the appended portion of the same pane transcript."""
+    old, before_meta = _devin_transcript(before)
+    new, after_meta = _devin_transcript(after)
+    if not expected or not old or not new:
+        return False
+    offset = None
+    width = None
+    if before_meta or after_meta:
+        if len(before_meta) != 5 or len(after_meta) != 5 or before_meta[:2] != after_meta[:2]:
+            return False  # changed geometry can reflow both transcript and composer
+        width, height, before_size, before_limit, before_lines = before_meta
+        _, _, after_size, after_limit, after_lines = after_meta
+        if width <= 2 or height <= 0 or before_size > after_size:
+            return False
+        if before_size < before_limit and after_size < after_limit:
+            offset = max(0, after_size - after_lines) - max(0, before_size - before_lines)
+    ends = [i + 1 for i, row in enumerate(new) if row == old[-1]] if offset is None else [len(old) - offset]
+    best_size, boundary = 0, 0
+    for end in ends:
+        if not 0 < end <= len(new):
+            continue
+        size = 0
+        for earlier, current in zip(reversed(old), reversed(new[:end])):
+            if earlier != current:
+                break
+            size += 1
+        # The rows before the echo must all be the previous capture's: whatever the scroll removed from its head
+        # (the new capture then starts inside the old one), or all of it. A matching tail below a different head
+        # is a redraw, which cannot show that the echo was appended.
+        if size == end and size > best_size:
+            best_size, boundary = size, end
+    if best_size < min(2, len(old)):
+        return False
+    anchor = "\n" + "\n".join(old[-best_size:]) + "\n"
+    if not _unique_devin_rows(old, anchor) or not _unique_devin_rows(new, anchor):
+        return False
+    appended = new[boundary:]
+    wanted = expected.split("\n")
+    return any(_matches_devin_echo(appended, i, wanted, width) for i in range(len(appended)))
+
+
+def _unique_devin_rows(rows: list[str], anchor: str) -> bool:
+    transcript = "\n" + "\n".join(rows) + "\n"
+    first = transcript.find(anchor)
+    return first >= 0 and transcript.find(anchor, first + 1) < 0
+
+
+def _matches_devin_echo(rows: list[str], start: int, wanted: list[str], width: int | None) -> bool:
+    if not _DEVIN_ECHO.match(rows[start]) or (start > 0 and _DEVIN_ECHO.match(rows[start - 1])):
+        return False
+    echo: list[str] = []
+    for row in rows[start:]:
+        if not _DEVIN_ECHO.match(row):
+            break
+        echo.append(_DEVIN_ECHO.sub("", row, count=1))
+    if wanted != echo:
+        return False
+    return len(echo) == 1 or _devin_hard_breaks(echo, width - 2 if width is not None else None)

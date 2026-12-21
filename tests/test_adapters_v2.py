@@ -1024,3 +1024,134 @@ def test_inspector_home_is_validated_like_the_model_check_home(tmp_path):
                   {"env": "HOME", "from": 3}):
         with pytest.raises(Exception):
             load_adapter(project(tmp_path, {"claude": {"inspector_home": value}}), "claude")
+
+
+def test_devin_composer_checks_complete_multiline_draft():
+    from kankan.adapters import devin_composer
+
+    screen = """────────────────────
+❭ First line
+  Second line
+────────────────────
+SWE-2.1 Medium · bypass
+"""
+    assert devin_composer(screen, "First line\nSecond line") == "draft"
+    assert devin_composer(screen, "First line\nChanged line") == "ambiguous"
+    assert devin_composer(screen, "First line") == "ambiguous"
+
+
+def test_devin_composer_refuses_a_draft_whose_line_breaks_or_padding_are_not_attributable():
+    from kankan.adapters import devin_composer
+
+    rule = "─" * 40
+    first, second = "x" * 36, "tail"
+
+    def screen(*rows: str) -> str:
+        return "\n".join([rule, *rows, rule, "SWE-2.1 Medium · bypass", ""])
+
+    # a typed break after a long line could equally be the terminal's wrap of an edited draft with no break
+    assert devin_composer(screen(f"❭ {first}", f"  {second}"), f"{first}\n{second}") == "ambiguous"
+    assert devin_composer(screen(f"❭ {first[:10]}", f"  {second}"), f"{first[:10]}\n{second}") == "draft"
+    assert devin_composer(screen("❭ short", "", "  tail"), "short\n\ntail") == "draft"
+    # the rows are stripped of padding: a typed trailing space cannot be told from none
+    assert devin_composer(screen("❭ short", "  tail"), "short \ntail") == "ambiguous"
+    assert devin_composer(screen("❭ short", "  tail"), "short\ntail ") == "ambiguous"
+    assert devin_composer(screen("❭ short", "  tail", ""), "short\ntail\n") == "ambiguous"
+
+
+def test_devin_echo_requires_unique_appended_transcript():
+    from kankan.adapters import devin_new_echo
+
+    before = "header\n│ old prompt\nanswer\n"
+    assert devin_new_echo(before, "│ old prompt\nanswer\n│ new prompt\nworking\n", "new prompt")
+    assert not devin_new_echo(before, before, "old prompt")
+    assert not devin_new_echo(before, "│ old prompt\nanswer\n│ edited\n", "new prompt")
+
+
+def test_devin_echo_confirms_only_attributable_hard_rows():
+    from kankan.adapters import devin_new_echo
+
+    def capture(rows: str, width: int = 80) -> str:
+        return f"kankan-pane-capture {width} 32 0 2000 2000\n{rows}"
+
+    before = "header\nanswer\n"
+    assert devin_new_echo(capture(before), capture(before + "│ first\n│ second\n"), "first\nsecond")
+    assert not devin_new_echo(before, before + "│ first\n│ second\n", "first\nsecond")
+    assert not devin_new_echo(capture(before, 0), capture(before + "│ reply\n", 0), "reply")
+    long, tail = "x" * 70, "tailend123"
+    rows = f"│ start\n│ {long}\n│ {tail}\n"
+    assert not devin_new_echo(capture(before), capture(before + rows), f"start\n{long}\n{tail}")
+    assert not devin_new_echo(capture(before), capture(before + rows), f"start\n{long} {tail}")
+
+
+def test_devin_echo_uses_conservative_unicode_widths():
+    from kankan.adapters import devin_new_echo
+
+    first, tail = "\u754c" * 35, "tailend123"
+    rows = f"│ {first}\n│ {tail}\n"
+    before = "header\nanswer\n"
+
+    def capture(text: str) -> str:
+        return f"kankan-pane-capture 80 32 0 2000 2000\n{text}"
+
+    assert devin_new_echo(capture(before), capture(before + "│ café\n│ second\n"), "café\nsecond")
+    assert not devin_new_echo(capture(before), capture(before + rows), f"{first}\n{tail}")
+
+
+def test_devin_echo_requires_the_retained_prefix_of_the_previous_capture():
+    from kankan.adapters import devin_new_echo
+
+    def capture(counters: str, rows: str) -> str:
+        return f"kankan-pane-capture 80 32 {counters}\n{rows}"
+
+    old = "old prefix\n● anchor A\nanchor B\n"
+    # an in-place redraw keeps a short tail and repeats the prompt below it: nothing shows the echo was appended
+    assert not devin_new_echo(capture("0 2000 2000", old), capture("0 2000 2000", "new prefix\nanchor B\n│ reply\n"), "reply")
+    old = "old prefix\nanchor A\nanchor B\n"
+    assert not devin_new_echo(capture("0 2000 2000", old),
+                              capture("0 2000 2000", "new prefix\nanchor A\nanchor B\n│ reply\n"), "reply")
+    assert not devin_new_echo(capture("2000 2000 2000", old),
+                              capture("2000 2000 2000", "new prefix\nanchor A\nanchor B\n│ reply\n"), "reply")
+    assert devin_new_echo(capture("0 2000 2000", old),
+                          capture("0 2000 2000", old + "│ reply\n"), "reply")
+    # a scroll of one row drops the head of the previous capture, and the rest stays the same
+    assert devin_new_echo(capture("2 2000 3", old), capture("4 2000 3", "anchor A\nanchor B\n│ reply\n"), "reply")
+    assert devin_new_echo(capture("2000 2000 2000", old),
+                          capture("2000 2000 2000", "anchor A\nanchor B\n│ reply\n"), "reply")
+
+
+def test_submit_delay_seconds_is_validated_and_kept_when_an_override_omits_it(agent_path, isolated_home):
+    from tests.helpers import enable_devin
+
+    enable_devin(agent_path)
+    _merge_user_override(isolated_home, "devin", {"exit_command": "/exit"})
+    assert load_adapter(None, "devin").submit_delay_seconds == 0.05
+    for invalid in (True, -1, "bad", float("nan"), float("inf"), 2_147_483_648, 1e20, 10**400):
+        _merge_user_override(isolated_home, "devin", {"submit_delay_seconds": invalid})
+        with pytest.raises(KankanError, match="submit_delay_seconds") as err:
+            load_adapter(None, "devin")
+        assert err.value.status == Status.CONFIG_ERROR
+
+
+def test_devin_delivery_captures_preserve_complete_urls_and_reject_ambiguous_wraps():
+    prompt = ("Reply with OK and do not use tools. This is a scratch delivery layout check.\n"
+              "Keep this sample URL unchanged: https://example.com/kankan-devin-delivery-sample-extension.\n"
+              "Second paragraph marker.")
+    before = (SCREENS / "ready__devin_delivery_baseline.txt").read_text()
+    draft = (SCREENS / "unknown__devin_delivery_draft.txt").read_text()
+    wrapped = (SCREENS / "unknown__devin_delivery_wrapped_draft.txt").read_text()
+    after = (SCREENS / "working__devin_delivery_echo.txt").read_text()
+    narrow_before = (SCREENS / "ready__devin_delivery_narrow_baseline.txt").read_text()
+    narrow_after = (SCREENS / "working__devin_delivery_wrapped_echo.txt").read_text()
+    layout = "kankan-pane-capture 160 32 0 2000 2000\n"
+    narrow = "kankan-pane-capture 80 32 0 2000 2000\n"
+    capped = "kankan-pane-capture 160 32 2000 2000 2000\n"
+    assert adapters.devin_composer(draft, prompt) == "draft"
+    assert adapters.devin_composer(wrapped, prompt) == "ambiguous"
+    assert adapters.devin_new_echo(layout + before, layout + after, prompt)
+    assert adapters.devin_new_echo(capped + before, capped + after, prompt)
+    assert not adapters.devin_new_echo(narrow + narrow_before, narrow + narrow_after, prompt)
+    edited = prompt.replace("delivery-sample-extension.", "delivery-\nsample-extension.")
+    assert not adapters.devin_new_echo(narrow + narrow_before, narrow + narrow_after, edited)
+    assert not adapters.devin_new_echo(layout + before, layout.replace("160", "80") + after, prompt)
+    assert not adapters.devin_new_echo(layout + before, layout + after, prompt.splitlines()[0])

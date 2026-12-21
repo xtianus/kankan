@@ -23,6 +23,17 @@ Input written during the delay is read as dialog keys (a prompt's Enter tries th
 the notice is on screen.
 With "status", Codex's trust window states blocked, then clear without app=codex once answered; a Codex `/new` states idle and nothing after the location dialog's answer, and a value equal to
 the last one stated is not written again (Codex 0.174).
+Devin draft mode ("devin_draft": true, devin only): the composer is a real editable one, as in Devin 3000.17.20. The
+fake enables bracketed paste (ESC[?2004h) and reads raw keys. A paste (ESC[200~ ... ESC[201~) fills the composer, shown
+as ``❭ text`` between the two rules (more lines indented), and nothing is echoed until a submit succeeds; a paste into
+a non-empty draft is appended to it. Printable keys append, Backspace deletes, Ctrl-U clears, Enter submits (a real
+keypress in an attached pane works as well as ``tmux send-keys``). A submit is ignored, leaving the draft as it is, while
+fewer than ``ignore_submits`` were ignored for that draft (an int for every draft, or a list per successive draft, then
+0) or when it comes less than ``ignore_submit_within`` seconds after the paste ended. Ignored submits are logged as
+"submit_ignored" (n, text); a "paste" is logged with its text and a "draft_key" for each editing key. A successful
+submit logs "input" (line = the draft, its lines joined by newlines), shows the text in the transcript as ``│ line``
+rows under the usage banner of the ready and working screens, and consumes the next step as any prompt does. An empty
+draft's submit shows the ready screen. A scenario without "devin_draft" keeps the line-oriented input.
 Commands run with the inherited environment (KANKAN_SEAT or KANKAN_INSTANCE, KANKAN_SESSION...). In ``do`` argv
 items and in ``shell``, ``{turn}`` is replaced by the Q&A turn token found in the received prompt (``turn `<token>```)
 or, when the prompt names none and the agent is a v0.2 instance (KANKAN_INSTANCE set) or the step or scenario says
@@ -83,7 +94,7 @@ SCREENS = {
                   "\n❭ Ask Devin to build features, fix bugs, or work on your code\n" + "─" * 40 +
                   "\n  SWE-2.1 Medium · bypass"),
         "working": ("  Pro · 100% remaining (resets in 9h 24m)\n⠋ Thinking · {n}s (esc twice to interrupt)\n" + "─" * 40 +
-                    "\n❭ Guide Devin while it works\n" + "─" * 40),
+                    "\n❭ Guide Devin while it works\n" + "─" * 40 + "\n  SWE-2.1 Medium · bypass"),
         "trust": "Refusing to run in an untrusted workspace",
         "limit": "  You've hit your usage limit · resets 11pm",
         "unknown": "Press any key to continue...",
@@ -191,6 +202,11 @@ def main() -> int:
     def on_sigint(signum, frame):
         log("sigint")
     signal.signal(signal.SIGINT, on_sigint)
+    draft = None
+    if agent_type == "devin" and scenario.get("devin_draft"):
+        draft = DevinDraft(screens, scenario, log)
+        screens = draft.screens
+        show = draft.wrap_show(show)
     log("start", type=agent_type, pid=os.getpid(), cwd=os.getcwd(), seat=os.environ.get("KANKAN_SEAT"),
         instance=os.environ.get("KANKAN_INSTANCE"), argv=sys.argv[1:])
     if scenario.get("trust"):
@@ -210,6 +226,8 @@ def main() -> int:
     if agent_type == "codex" and scenario.get("splash"):
         show(screens["splash"])
         discard_input(float(scenario["splash"]))
+    if draft:
+        draft.start()
     start_screen = "unknown" if scenario.get("no_ready") else scenario.get("start_screen", "ready")
     show(screens[start_screen])
     if start_screen == "ready":
@@ -223,12 +241,19 @@ def main() -> int:
         time.sleep(float(scenario["retirement"]))  # Codex shows it a few seconds after first looking ready
         retirement_dialog(screens, show, log)
     while True:
-        line = sys.stdin.readline()
-        if not line:
-            log("eof")
-            emit_status("clear")
-            return 0
-        text = line.rstrip("\n")
+        if draft:
+            text = draft.read_submit(lambda: show(draft.draft_screen()))
+            if text is None:
+                log("eof")
+                emit_status("clear")
+                return 0
+        else:
+            line = sys.stdin.readline()
+            if not line:
+                log("eof")
+                emit_status("clear")
+                return 0
+            text = line.rstrip("\n")
         log("input", line=text)
         if text == '/exit':
             log('exit_command')
@@ -262,7 +287,7 @@ def main() -> int:
         if not step.get("silent_work"):
             emit_status("working")
         status_line(scenario, log, step)  # Claude Code runs it after each request, also during a turn
-        run_step(step, screens, show, log, text, scenario)
+        run_step(step, screens, show, log, text, scenario, draft)
         status_line(scenario, log, step)
         emit_status("done")
         if step.get("exit"):
@@ -274,6 +299,189 @@ def main() -> int:
             retirement_dialog(screens, show, log)
         else:
             show(screens[final])
+
+
+class DevinDraft:
+    """Devin's editable composer for the scripted fake (see the module docstring, "Devin draft mode")."""
+
+    PASTE_START = "\x1b[200~"
+    PASTE_END = "\x1b[201~"
+
+    def __init__(self, screens, scenario, log):
+        self.log = log
+        self.base = screens["devin"] if "devin" in screens else screens
+        self.transcript = []
+        self.screens = _TranscriptScreens(self.base, self.transcript)
+        self.rule = "─" * 40
+        self.footer = self.base["ready"].split("\n")[-1]
+        self.banner = self.base["ready"].split("\n")[0]
+        ignore = scenario.get("ignore_submits", 0)
+        self.ignore = list(ignore) if isinstance(ignore, list) else None
+        self.ignore_default = 0 if self.ignore is not None else int(ignore)
+        self.within = float(scenario.get("ignore_submit_within", 0))
+        self.text = ""
+        self.buffer = ""
+        self.paste_text = ""
+        self.draft_index = -1  # the draft being edited (counts the drafts begun)
+        self.ignored = 0
+        self.paste_end = 0.0
+        self.in_paste = False
+        self.pending = b""
+        self.decoder = None
+        self.fd = sys.stdin.fileno()
+        self.tty = os.isatty(self.fd)
+
+    def start(self):
+        """Raw keys without echo (Enter arrives as ``\\r``, a pasted newline as ``\\n``) and bracketed paste on."""
+        import codecs
+        self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        if self.tty:
+            import termios
+            import tty
+            tty.setcbreak(self.fd, termios.TCSANOW)
+            attrs = termios.tcgetattr(self.fd)
+            attrs[0] &= ~(termios.ICRNL | termios.INLCR)
+            termios.tcsetattr(self.fd, termios.TCSANOW, attrs)
+            sys.stdout.write("\x1b[?2004h")
+            sys.stdout.flush()
+
+    def wrap_show(self, show):
+        return show
+
+    def draft_screen(self):
+        rows = self.text.split("\n")
+        composer = ["❭ " + rows[0]] + ["  " + row for row in rows[1:]]
+        return "\n".join([self.banner] + self.transcript + [self.rule] + composer + [self.rule, self.footer])
+
+    def allowed_ignores(self):
+        if self.ignore is None:
+            return self.ignore_default
+        return int(self.ignore[self.draft_index]) if 0 <= self.draft_index < len(self.ignore) else 0
+
+    def read_submit(self, redraw):
+        """Edit the composer from the keys received until a submit succeeds; return its text (lines joined by newlines,
+        empty for an empty draft), or None at end of input."""
+        while True:
+            submitted = self.process(redraw)
+            if submitted is not None:
+                return submitted
+            data = os.read(self.fd, 4096)
+            if not data:
+                return None
+            self.pending += data
+
+    def process(self, redraw):
+        text = self.decoder.decode(self.pending)
+        self.pending = b""
+        self.buffer += text
+        while self.buffer:
+            buffer = self.buffer
+            if buffer.startswith(self.PASTE_START):
+                self.buffer = buffer[len(self.PASTE_START):]
+                self.in_paste = True
+                self.paste_text = ""
+                continue
+            if self.in_paste:
+                end = buffer.find(self.PASTE_END)
+                if end < 0:
+                    keep = max((n for n in range(1, len(self.PASTE_END)) if buffer.endswith(self.PASTE_END[:n])),
+                               default=0)
+                    self.paste_text += buffer[:len(buffer) - keep]
+                    self.buffer = buffer[len(buffer) - keep:]
+                    return None
+                self.paste_text += buffer[:end]
+                self.buffer = buffer[end + len(self.PASTE_END):]
+                self.in_paste = False
+                self.add_paste(self.paste_text.replace("\r\n", "\n").replace("\r", "\n"))
+                redraw()
+                continue
+            char = buffer[0]
+            if char == "\x1b":
+                if len(buffer) == 1 or (buffer[1] == "[" and len(buffer) < 3) or self.PASTE_START.startswith(buffer):
+                    return None  # an incomplete sequence: wait for the rest
+                end = 2
+                if buffer[1] == "[":
+                    while end < len(buffer) and not "@" <= buffer[end] <= "~":
+                        end += 1
+                    if end >= len(buffer):
+                        return None
+                    end += 1
+                self.buffer = buffer[end:]
+                continue
+            self.buffer = buffer[1:]
+            if char in ("\r", "\n"):
+                submitted = self.submit(redraw)
+                if submitted is not None:
+                    return submitted
+            elif char in ("\x7f", "\x08"):
+                self.log("draft_key", key="backspace")
+                self.text = self.text[:-1]
+                redraw()
+            elif char == "\x15":
+                self.log("draft_key", key="clear")
+                self.text = ""
+                redraw()
+            elif char >= " ":
+                self.begin_draft()
+                self.log("draft_key", key=char)
+                self.text += char
+                redraw()
+        return None
+
+    def begin_draft(self):
+        if not self.text:
+            self.draft_index += 1
+            self.ignored = 0
+
+    def add_paste(self, text):
+        joined = bool(self.text)
+        self.begin_draft()
+        self.text += text
+        self.paste_end = time.monotonic()
+        self.log("paste", text=text, joined=joined)
+
+    def submit(self, redraw):
+        if not self.text:
+            return ""  # an empty composer: the caller shows the ready screen
+        too_soon = time.monotonic() - self.paste_end < self.within
+        if self.ignored < self.allowed_ignores() or too_soon:
+            self.ignored += 1
+            self.log("submit_ignored", n=self.ignored, text=self.text, too_soon=too_soon)
+            redraw()
+            return None
+        text, self.text = self.text, ""
+        self.transcript.extend("│ " + row for row in text.split("\n"))
+        self.log("submit", text=text, ignored=self.ignored)
+        return text
+
+
+class _Screen(str):
+    """A screen text with the transcript rows under its banner line. ``format`` fills the placeholders of the screen
+    itself only, so that braces in the transcript stay as typed."""
+
+    def __new__(cls, text, transcript):
+        head, _, rest = text.partition("\n")
+        value = super().__new__(cls, "\n".join([head, *transcript, rest]))
+        value.template, value.transcript = text, list(transcript)
+        return value
+
+    def format(self, *args, **kwargs):
+        head, _, rest = self.template.partition("\n")
+        return "\n".join([head.format(*args, **kwargs), *self.transcript, rest.format(*args, **kwargs)])
+
+
+class _TranscriptScreens(dict):
+    """The Devin screens; the ready and working ones carry the transcript rows under the usage banner."""
+
+    def __init__(self, base, transcript):
+        super().__init__(base)
+        self.transcript = transcript
+
+    def __getitem__(self, name):
+        text = super().__getitem__(name)
+        if name in ("ready", "working") and self.transcript:
+            return _Screen(text, self.transcript)
+        return text
 
 
 def read_key():
@@ -381,7 +589,7 @@ def substitute(step, prompt, scenario=None, log=lambda event, **fields: None):
     return fill
 
 
-def run_step(step, screens, show, log, prompt="", scenario=None):
+def run_step(step, screens, show, log, prompt="", scenario=None, draft=None):
     """Show the step's screen, run its commands, wait, optionally read input."""
     fill = substitute(step, prompt, scenario, log)
     screen = step.get("screen", "working")
@@ -405,8 +613,8 @@ def run_step(step, screens, show, log, prompt="", scenario=None):
     while time.time() < deadline:
         time.sleep(0.1)
     if step.get("wait_input"):
-        line = sys.stdin.readline()
-        log("input", line=line.rstrip("\n"), during=screen)
+        line = draft.read_submit(lambda: None) if draft else sys.stdin.readline()
+        log("input", line=(line or "").rstrip("\n"), during=screen)
     if step.get("after_screen"):
         show(screens[step["after_screen"]].format(n=2))
         time.sleep(float(step.get("after_sleep", 0)))

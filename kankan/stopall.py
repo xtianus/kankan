@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
-from kankan import build, clock, inspector_dispatch, inspectorstate, partners, procutil
+from kankan import build, clock, forward, inspector_dispatch, inspectorstate, partners, procutil
 from kankan.config import Paths, atomic_write_json, file_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import RefStore, seat_ref
@@ -193,7 +193,16 @@ def _state_line(project: Project, name: str) -> str:
     state = instancestate.load_state(project.paths, name)
     task = state.task
     work = f"{task.get('kind', 'task')} {task.get('short', task.get('card', ''))}" if task else messages.STOP_NO_TASK
-    return messages.STOP_STATE_LINE.format(instance=name, state=state.launcher_state or "starting", work=work)
+    screen = state.screen_blocked or {}
+    delivery = state.delivery
+    if screen.get("blocked", screen.get("logged")):
+        shown = "screen-blocked"
+    elif (delivery and delivery.get("failed") and delivery.get("devin")) or (
+            delivery is None and forward.uncertain_pending(state)):
+        shown = "delivery failed"
+    else:
+        shown = state.launcher_state or "starting"
+    return messages.STOP_STATE_LINE.format(instance=name, state=shown, work=work)
 
 
 def _stop_dispatcher(project: Project, tmux: Tmux, graceful: bool, report: Dict[str, Any]) -> None:
@@ -253,6 +262,7 @@ def stop_all(project: Project, *, graceful: bool = False, confirm: Confirm, say:
         refuse_other_code(project, inv.alive)
     if not confirm(describe(inv, graceful) + "\n" + messages.STOP_PROCEED):
         return {"cancelled": True}
+    stop_started = clock.now().timestamp()
     alerts.reset(project)
     previous = load_record(project.paths) or {}
     atomic_write_json(record_path(project.paths), {"autostart": bool(inv.unit or previous.get("autostart")),
@@ -319,6 +329,17 @@ def stop_all(project: Project, *, graceful: bool = False, confirm: Confirm, say:
                 report["sessions_closed"].append(name)
     final = inventory(project, tmux)
     report["stopped"] = [name for name in inv.alive if final.liveness.get(name) in ("dead", "free")]
+    if graceful:
+        observations = {}
+        for name in report["stopped"]:
+            instance_state = instancestate.load_state(project.paths, name)
+            observation = instance_state.stop_observation
+            if isinstance(observation, dict) and observation.get("reason") in ("screen", "delivery"):
+                at = observation.get("at")
+                if isinstance(at, (int, float)) and at >= stop_started:
+                    observations[name] = observation["reason"]
+        if observations:
+            report["stop_observations"] = observations
     if not report["interrupted"]:
         for name in final.alive:
             report["remaining"].append({"what": messages.STOP_INSTANCE_RUNNING.format(instance=name),
@@ -355,6 +376,9 @@ def report_text(report: Dict[str, Any]) -> str:
         return "\n".join(lines)
     verb = messages.STOP_DONE_GRACEFUL if report["graceful"] else messages.STOP_DONE_NOW
     lines.append(verb.format(instances=", ".join(report["stopped"]) or "none"))
+    for name, reason in report.get("stop_observations", {}).items():
+        diagnosis = "screen-blocked" if reason == "screen" else "delivery failed"
+        lines.append(f"{name}: {diagnosis}")
     if report["already_stopped"]:
         lines.append(messages.STOP_ALREADY.format(instances=", ".join(report["already_stopped"])))
     if report["sessions_closed"]:

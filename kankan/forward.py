@@ -195,7 +195,7 @@ def forward_op_id(pending: dict[str, Any]) -> str:
     return str(pending.get("op_id") or f"fwd-{pending['task_id']}-{pending.get('newest')}")
 
 
-def confirm(launcher: Launcher, op_id: str) -> None:
+def confirm(launcher: Launcher, op_id: str, *, clean_delivery: bool = False) -> None:
     """Commit cursor advancement with the delivery status before acknowledging it on the board."""
     task = launcher.held_task
 
@@ -207,6 +207,8 @@ def confirm(launcher: Launcher, op_id: str) -> None:
             if pending.get("attachment_cursor") is not None:
                 state.attachment_cursor[card] = max(state.attachment_cursor.get(card, ""), pending["attachment_cursor"])
             pending["status"] = "confirmed"
+            if clean_delivery:
+                launcher.remember_delivery_cleanup(state)
     launcher.update(save)
     acknowledge(launcher)
 
@@ -229,6 +231,69 @@ def acknowledge(launcher: Launcher) -> None:
             state.pending_forward = None
     launcher.update(clear)
     launcher.log("forwarded", card=task["card"])
+
+
+def uncertain_pending(state: InstanceState) -> dict[str, Any] | None:
+    """The current assignment's held forward, once the new pane has a recovery baseline."""
+    task, pending = state.task, state.pending_forward
+    if task and pending and pending.get("task_id") == task["id"] and pending.get("card") == task["card"] \
+            and pending.get("uncertain") and pending.get("status") == "sending" and "recovery_transcript" in pending:
+        return pending
+    return None
+
+
+def uncertain_echo(launcher: Launcher, pending: dict[str, Any]) -> bool:
+    from kankan import devindelivery
+    from kankan.adapters import devin_new_echo
+
+    return devin_new_echo(pending["recovery_transcript"], devindelivery.history(launcher), pending["text"])
+
+
+def reconcile_uncertain(launcher: Launcher, cls: Classification) -> None:
+    """Resume the assigned card without replaying a forward that might have reached the previous pane."""
+    pending = uncertain_pending(launcher.load())
+    task = launcher.held_task
+    if pending is None:
+        return  # the restarted agent has yet to receive its ordinary resume prompt
+    op_id = forward_op_id(pending)
+    if uncertain_echo(launcher, pending):
+        from kankan import approvalwait, devindelivery
+
+        sent = pending.get("recovery_sent_at")
+        if sent is None:  # no stable baseline for the turn: it gets no approval-wait recovery
+            launcher.log("approval_turn_skipped", card=task["card"], reason="recovery_unavailable")
+        elif devindelivery.operator_input(launcher, float(sent)):
+            # The last input could be a second keypress after submission, even if the client detached.
+            launcher.log("approval_turn_skipped", card=task["card"], reason="terminal_input_uncertain")
+        else:
+            approvalwait.arm(launcher, op_id, float(sent))
+        if cls.state == "ready":
+            launcher.last_cls = "working"  # a short turn is recorded by the next ready screen
+        confirm(launcher, op_id, clean_delivery=True)
+        launcher.retry_delivery_cleanup(immediate=True)
+        launcher.log("delivery_recovered", card=task["card"])
+        if launcher.state == "waiting_human":
+            launcher.set_state("working")
+        return
+    error = launcher.project.cfg.labels["error"]
+    cause = launcher.store.cause(task["card"], error)
+    if cause == "screen" or (cause == "delivery" and pending.get("recovery_published")):
+        return
+    held = pending["text"]
+    text = messages.DEVIN_FORWARD_UNCERTAIN.format(input=pending["newest"], session=launcher.session)
+    if len(held) <= 4000:
+        text += "\n\n" + "\n".join(f"    {line}" for line in held.split("\n"))
+    try:
+        labels.set_label(launcher.project, task["card"], error, "delivery", launcher.store, comment=text,
+                         op_id=f"delivery-uncertain-{op_id}", attribution=launcher.attribution(text))
+    except KankanError as err:
+        launcher.log("label_failed", error=err.message)
+        return
+
+    def published(state: InstanceState) -> None:
+        if state.pending_forward == pending:
+            state.pending_forward["recovery_published"] = True
+    launcher.update(published)
 
 
 def step(launcher: Launcher, cls: Classification) -> None:
@@ -264,7 +329,7 @@ def step(launcher: Launcher, cls: Classification) -> None:
         launcher.log("forward_dropped_stale", card=pending.get("card"))
         launcher.update(lambda s: setattr(s, "pending_forward", None))
         pending = None
-    if pending and pending.get("status") in ("queued", "sending"):
+    if pending and not pending.get("uncertain") and pending.get("status") in ("queued", "sending"):
         from kankan.launcher import Write
         text = str(pending["text"])
         if task.get("resumed") and launcher.fresh_agent:

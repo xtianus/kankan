@@ -7,6 +7,7 @@ import subprocess
 import uuid
 from typing import Dict, List, Optional
 
+from kankan import clock
 from kankan.errors import KankanError, Status
 
 FORBIDDEN_KEYS = {"escape", "esc", "c-c", "c-z", "c-\\", "c-d"}
@@ -99,6 +100,12 @@ class Tmux:
     def capture(self, pane: str) -> str:
         return self.run(["capture-pane", "-p", "-t", pane]).stdout
 
+    def capture_history(self, pane: str, lines: int = 2000) -> str:
+        """Bounded history with the pane geometry and scrollback counters from the same command queue."""
+        layout = "kankan-pane-capture #{pane_width} #{pane_height} #{history_size} #{history_limit} " + str(lines)
+        return self.run(["display-message", "-p", "-t", pane, layout, ";",
+                         "capture-pane", "-p", "-t", pane, "-S", str(-lines)]).stdout
+
     def pane_pipe(self, pane: str) -> bool:
         proc = self.run(["display-message", "-p", "-t", pane, "#{pane_pipe}"], check=False)
         return proc.returncode == 0 and proc.stdout.strip() == "1"
@@ -109,7 +116,8 @@ class Tmux:
     def pipe_close(self, pane: str) -> None:
         self.run(["pipe-pane", "-t", pane], check=False)
 
-    def paste(self, pane: Optional[str], text: str, submit_key: Optional[str] = "Enter") -> None:
+    def paste(self, pane: Optional[str], text: str, submit_key: Optional[str] = "Enter",
+              submit_delay_seconds: float = 0) -> None:
         """Send ``text`` whole through a uniquely named buffer, deleted after use, then submit. ``pane`` is None for
         a launcher outside tmux, which tests' fake ``Tmux`` objects accept; this one refuses it."""
         pane = _pane(pane)
@@ -120,6 +128,8 @@ class Tmux:
         finally:
             self.run(["delete-buffer", "-b", buffer], check=False)
         if submit_key:
+            if text and submit_delay_seconds:
+                clock.sleep(submit_delay_seconds)
             self.send_keys(pane, [submit_key])
 
     def send_keys(self, pane: Optional[str], keys: List[str]) -> None:
@@ -135,6 +145,12 @@ class Tmux:
         proc = self.run(["list-clients", "-t", f"={session}", "-F", "#{client_activity}"], check=False)
         values = [float(v) for v in proc.stdout.split() if v.strip().isdigit()] if proc.returncode == 0 else []
         return max(values) if values else None
+
+    def session_activity(self, session: str) -> Optional[float]:
+        """Last session activity, retained after clients detach, in whole epoch seconds."""
+        proc = self.run(["display-message", "-p", "-t", f"={session}:", "#{session_activity}"], check=False)
+        value = proc.stdout.strip()
+        return float(value) if proc.returncode == 0 and value.isdigit() else None
 
     def buffers(self) -> List[str]:
         proc = self.run(["list-buffers", "-F", "#{buffer_name}"], check=False)
