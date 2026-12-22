@@ -2209,7 +2209,8 @@ class Launcher:
         self.resume_label = self.resume_window = None
 
     def owned_limit_labels(self, card_id: str) -> Set[str]:
-        """The labels this instance's state says it applied on ``card_id`` for this assignment's ``limit``."""
+        """Own current-assignment limit labels and legacy unassigned causes on the held card, never other
+        assignments."""
         causes = self.load().label_causes.get(card_id, {})
         assignment = str(self.task.get("assignment") or "") if self.task is not None else ""
         return {label_id for label_id, entry in causes.items()
@@ -2298,6 +2299,9 @@ class Launcher:
             if not self.clear_limit_labels(card, keep=new_label):
                 return
             if new_label in present:
+                cause = self.load().label_causes.get(card, {}).get(new_label, {})
+                if new_label in owned and "assignment" not in cause:
+                    self.store.record_cause(card, new_label, "limit", {"assignment": str(task.get("assignment") or "")})
                 self.resume_label = new_label if new_label in owned else None
                 self.resume_window = cls.resume_window
                 return

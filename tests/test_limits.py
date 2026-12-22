@@ -1148,6 +1148,27 @@ def test_owned_label_recovered_after_cache_loss(project, fake, launchers):
     assert card["id"] not in instancestate.load_state(project.paths, launcher.instance).label_causes
 
 
+def test_legacy_label_unchanged_estimate_migrates_assignment(project, fake, launchers):
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show("limit")
+    run_steps(launcher, 2)
+    original = resume_names(fake, card)
+    assert len(original) == 1
+    causes = instancestate.load_state(project.paths, launcher.instance).label_causes[card["id"]]
+    label_id = next(iter(causes))
+    launcher.store.record_cause(card["id"], label_id, "limit")
+    launcher.resume_label = launcher.resume_window = None
+    run_steps(launcher, 2)
+    assert resume_names(fake, card) == original
+    causes = instancestate.load_state(project.paths, launcher.instance).label_causes[card["id"]]
+    assert causes[label_id]["assignment"] == launcher.task["assignment"]
+    launcher.tmux.show("working")
+    run_steps(launcher, 3)
+    assert resume_names(fake, card) == []
+    assert card["id"] not in instancestate.load_state(project.paths, launcher.instance).label_causes
+
+
 @pytest.mark.parametrize("observation", ["working", "missing", "changed"])
 def test_legacy_limit_label_reconciled(project, fake, launchers, observation):
     launcher = launchers()
