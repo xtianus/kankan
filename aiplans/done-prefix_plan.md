@@ -12,7 +12,7 @@ Checked against `kankan-agents` 5ac41c7 (merged into the card branch): the lost-
    - `tests/test_dispatcher_cycle.py`: one cycle cleans `Done` and `Blocked` (check 4), leaves `👷 D` in a user list while the cleanup alone keeps `✅ C` in `Done` (check 5), leaves a `Done` card held by a live instance (check 6), leaves a card archived between the snapshot and the live read, and a second cycle writes no title;
    - `tests/test_reconcile.py`: the report lists both leftovers, `--fix` removes them without moving or commenting on the cards, and check 5 holds. Give the `Blocked` card no block comment, so that it is not a stranded card.
 3. **Documents.** Extend C11 in `aispecs/kanban_requirements.md`, link the new technical specification from the stale-prefix rule of `aispecs/workflow_spec_technical.md` §4.6, map the six acceptance checks in `tests/test_acceptance_index.py`, and remove "(not implemented)" from both specification titles.
-4. **Finish.** Increment `kankan/VERSION` in the same commit. Run the focused test files, `.venv/bin/mypy`, then the full suite as in the [developer manual §1](../docs/developer-manual.md#1-setup-and-tests).
+4. **Finish.** Increment `kankan/VERSION` in the same commit. Run the focused test files, `.venv/bin/mypy`, then the full suite as in the [developer manual §1](../docs/developer-manual.md#1-setup-and-tests). The `harness` fixture of `tests/test_inspector_run.py` ends the fake harness its deadline test leaves running, which otherwise makes `test_freeze_tree_stops_and_thaws_the_agent_tree` fail when both run on one worker.
 
 ## Affected files
 
@@ -27,6 +27,7 @@ Checked against `kankan-agents` 5ac41c7 (merged into the card branch): the lost-
 - `kankan/prefix.py`
 - `tests/test_acceptance_index.py`
 - `tests/test_dispatcher_cycle.py`
+- `tests/test_inspector_run.py`
 - `tests/test_launcher_delivery.py`
 - `tests/test_prefix.py`
 - `tests/test_reconcile.py`
