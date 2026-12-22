@@ -434,3 +434,33 @@ def test_devin_typed_resume_at_or_above_the_top_of_the_pane_keeps_the_wait(proje
     run_steps(launcher, 3)
     assert panes and set(panes) == {launcher.pane}
     assert_still_waiting(project, fake, launcher, card)
+
+
+@pytest.mark.parametrize('mark', ['│', '┃'])
+@pytest.mark.parametrize('prompt', ['answer\nresume', 'resume'])
+def test_devin_history_failure_defers_resume_decision(project, fake, launchers, mark, prompt):
+    from kankan.errors import KankanError, Status
+
+    launcher, card = devin_waiting(project, fake, launchers)
+    rows = devin_rows(mark, prompt)
+    visible = devin_screen(rows[-1:])
+    history = 'kankan-pane-capture 80 40 1 2000 2000\n' + devin_screen(rows)
+    calls = []
+
+    def capture(pane, lines=2000):
+        calls.append(pane)
+        if len(calls) == 1:
+            raise KankanError(Status.INTERNAL_ERROR, 'history unavailable')
+        return history
+
+    launcher.tmux.capture_history = capture
+    launcher.tmux.show(visible)
+    run_steps(launcher, 1)
+    assert_still_waiting(project, fake, launcher, card)
+    assert not events(project, 'resume_not_answer') and not resumed_comments(fake, card)
+    assert events(project, 'resume_check_deferred')[-1]['error'] == 'history unavailable'
+    run_steps(launcher, 1)
+    if prompt == 'resume':
+        assert_still_waiting(project, fake, launcher, card)
+    else:
+        assert_answered(project, fake, launcher, card)

@@ -1164,6 +1164,7 @@ _DEVIN_ECHO = re.compile(r"^[│┃](?: |$)")  # Devin 3000.17 and 3000.18 (devi
 _DEVIN_ECHO_TIME = re.compile(r" {2,}[0-9]{1,2}:[0-9]{2}$")
 _DEVIN_RULE = re.compile(r"^─{5,}")
 _DEVIN_BOTTOM_RULE = re.compile(r"^─{5,}\s*$")
+_DEVIN_USAGE = re.compile(r"^\s*\w[\w ]* · [0-9]+% remaining(?: \(resets in [^()]*\))?\s*$")  # any plan
 _DEVIN_WORKING_PLACEHOLDER = "guide devin while it works"
 _DEVIN_PLACEHOLDERS = {"ask devin to build features, fix bugs, or work on your code", _DEVIN_WORKING_PLACEHOLDER}
 
@@ -1189,7 +1190,12 @@ def devin_working_composer(screen: str) -> bool:
     """The bottom Devin composer is empty and shows the placeholder of a turn at work (devin-echo T§3)."""
     rows = _devin_rows(screen)
     span = _devin_composer_span(rows)
-    return span is not None and span[1] == span[0] + 1 \
+    if span is None:
+        return False
+    trailing = rows[span[1] + 2:]
+    if trailing and _DEVIN_USAGE.fullmatch(trailing[0]):
+        trailing = trailing[1:]
+    return all(not row.strip() for row in trailing) and span[1] == span[0] + 1 \
         and _DEVIN_INPUT.sub("", rows[span[0]], count=1).casefold() == _DEVIN_WORKING_PLACEHOLDER
 
 

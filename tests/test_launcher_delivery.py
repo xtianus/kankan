@@ -761,3 +761,15 @@ def test_board_enter_confirms_unchanged_devin_forward_by_echo(project, fake, lau
     assert tmux.submitted == [PROMPT, held]
     assert len(acknowledgements(fake, card["id"])) == 1
     assert launcher.load().pending_forward is None
+
+
+def test_old_working_box_above_unknown_controls_does_not_confirm_forward(project, fake, launchers):
+    launcher, card, tmux, held = waiting_devin(project, fake, launchers, ignore_submits=99, layout='unknown')
+    run_until(launcher, lambda: tmux.draft == held)
+    rule = '─' * 40
+    tmux.cover('\n'.join([rule, '❭ Guide Devin while it works', rule, 'SWE-2.1 Medium · bypass',
+                           rule, '» Type here', rule, 'unknown footer']))
+    run_until(launcher, lambda: (launcher.delivery or {}).get('failed'))
+    assert acknowledgements(fake, card['id']) == []
+    assert tmux.submitted == [PROMPT] and tmux.draft == held
+    assert 'Check the composer and transcript' in delivery_errors(fake, card['id'])[0]

@@ -340,20 +340,28 @@ def step(launcher: Launcher, cls: Classification) -> None:
     from kankan import approvalwait
     from kankan.adapters import last_submitted_prompt
 
-    def submitted_prompt() -> Optional[str]:
+    def submitted_prompt() -> tuple[bool, Optional[str]]:
         if launcher.adapter.type == "devin":  # the pane can hide the prompt's first rows or all of it (devin-echo T§4)
             from kankan import devindelivery
-            prompt = last_submitted_prompt(launcher.adapter, devindelivery.history(launcher))
+            try:
+                history = devindelivery.history(launcher)
+            except KankanError as err:
+                launcher.log("resume_check_deferred", error=err.message)
+                return False, None
+            prompt = last_submitted_prompt(launcher.adapter, history)
             if prompt is not None:
-                return prompt
-        return last_submitted_prompt(launcher.adapter, launcher.last_screen)
+                return True, prompt
+        return True, last_submitted_prompt(launcher.adapter, launcher.last_screen)
 
     # resume-prompt T§3: a resume prompt is no answer, nor the classifier's reversal of a recovered approval wait
-    if cls.state == "working" and (launcher.waiting_saw_ready or launcher.recovered is not None) \
-            and is_resume_prompt(submitted_prompt()):
-        launcher.recovered = None
-        resume_not_answer(launcher, "resume_prompt")
-        return
+    if cls.state == "working" and (launcher.waiting_saw_ready or launcher.recovered is not None):
+        captured, prompt = submitted_prompt()
+        if not captured:
+            return
+        if is_resume_prompt(prompt):
+            launcher.recovered = None
+            resume_not_answer(launcher, "resume_prompt")
+            return
     if approvalwait.reverted(launcher, cls):  # approval-wait T§2.4: the screen took the recovery back
         return
     if cls.state == "ready":

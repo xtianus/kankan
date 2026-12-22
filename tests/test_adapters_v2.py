@@ -1272,3 +1272,16 @@ def test_devin_working_excerpt_inside_draft_is_not_composer():
     assert not adapters.devin_working_composer(screen)
     assert adapters.devin_composer(screen) != "empty"
     assert adapters.devin_composer(screen, text) != "empty"
+
+
+def test_devin_working_composer_rejects_controls_after_footer():
+    working = (SCREENS / 'working__devin_echo_line.txt').read_text().rstrip('\n')
+    usage = 'Pro · 60% remaining (resets in 9h 7m)'
+    controls = '──────\n» Type here\n──────\nunknown footer'
+    for suffix in ('', '\n\n', '\n' + usage, '\n' + usage + '\n\n',
+                   '\nTeams · 7% remaining (resets in 2d 3h)', '\nPro · 60% remaining'):
+        assert adapters.devin_working_composer(working + suffix)
+    for suffix in ('\n' + controls, '\n' + usage + '\n' + controls, '\n\n' + controls):
+        screen = working + suffix
+        assert not adapters.devin_working_composer(screen)
+        assert adapters.devin_composer(screen) == 'empty'
