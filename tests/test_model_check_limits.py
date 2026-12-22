@@ -297,6 +297,12 @@ def test_an_unclassified_timeout_is_kept(project, fake_trello, agent_path, tmp_p
     assert boardsettings.check_status(project, opus) == "timeout"
 
 
+def setting_cards(project, fix):
+    checks = []
+    doctor._setting_cards(project, fix, checks.append)
+    return checks
+
+
 def test_doctor_reports_the_limit_read_only_and_clears_the_stale_error_when_fixing(
         project, fake_trello, agent_path, tmp_path, monkeypatch, isolated_home, claude):
     """T§4: without a dispatcher, `doctor --no-fix` reports the classified outcome and writes nothing; `doctor`
@@ -310,14 +316,14 @@ def test_doctor_reports_the_limit_read_only_and_clears_the_stale_error_when_fixi
     assert all(has_error(project, fake, card_id) for card_id in cards)
     write_user_adapters(isolated_home, {"claude": {"model_rejected": claude.model_rejected}})
     probed = len(probes(calls))
-    checks = doctor._setting_cards(project, fix=False)
+    checks = setting_cards(project, fix=False)
     assert any(c.name == f"model:{OPUS}" and "needed" in c.detail for c in checks)
     assert len(probes(calls)) == probed and all(has_error(project, fake, card_id) for card_id in cards)
-    checks = doctor._setting_cards(project, fix=True)
+    checks = setting_cards(project, fix=True)
     assert len(probes(calls)) == probed + 1
     assert not any(has_error(project, fake, card_id) for card_id in cards)
     assert len(alert_comments(project, fake)) == 1
-    checks = doctor._setting_cards(project, fix=False)
+    checks = setting_cards(project, fix=False)
     [line] = [c for c in checks if c.name == f"model:{OPUS}"]
     assert "usage limit" in line.detail and line.action == messages.DOCTOR_MODEL_RETRY
     assert len(probes(calls)) == probed + 1

@@ -12,6 +12,18 @@ from kankan import tune
 ROOT = Path(__file__).resolve().parents[1]
 # Targets are module stems and test names without the test_ prefix.
 ACCEPTANCE = {
+    "doctor-output": {
+        1: ("doctor:doctor_shows_a_harness_before_its_login_check_answers",),
+        2: ("phase_settings:run_checks_reports_each_type_before_the_next_is_tried",
+            "doctor:doctor_reports_the_first_model_before_the_second_is_tried"),
+        3: ("doctor:doctor_cli_manual_steps_and_suggestions",),
+        4: ("doctor:doctor_cli_plain_success",),
+        5: ("doctor:doctor_cli_json_is_one_envelope", "doctor:doctor_board_list_limit_only_during_repair"),
+        6: ("doctor:doctor_keeps_the_credentials_finding_when_the_board_stops_answering",),
+        7: ("doctor:doctor_cli_keeps_findings_on_fatal_board_error",),
+        8: ("doctor:doctor_cli_repairs_after_stdout_reader_closes",),
+        9: ("doctor:doctor_shows_the_earlier_findings_before_asking_about_older_caches",),
+    },
     "skip-affected-files": {
         1: ("dispatcher_crash:skip_affected_files_check_added_and_ticked_claims_waiting_card",
             "dispatcher_crash:skip_affected_files_check_ticked_in_place_claims_waiting_card",
@@ -866,7 +878,8 @@ ACCEPTANCE = {
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
             'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8, 'setting-confirmation': 4,
             'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
-            'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3}
+            'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3,
+            'doctor-output': 5}
 SECTION_TITLES = {'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
