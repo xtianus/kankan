@@ -12,6 +12,14 @@ from kankan import tune
 ROOT = Path(__file__).resolve().parents[1]
 # Targets are module stems and test names without the test_ prefix.
 ACCEPTANCE = {
+    "skip-affected-files": {
+        1: ("dispatcher_crash:skip_affected_files_check_added_and_ticked_claims_waiting_card",
+            "launcher_activation:activation_releases_reservation_when_skip_affected_files_check_unticked"),
+        2: ("dispatcher_crash:skip_affected_files_check_respects_dependency_then_waits_after_untick",),
+        3: ("overlap:opted_in_card_proceeds_and_still_blocks_later_cards",),
+        4: ("dispatcher_crash:skip_affected_files_check_added_and_ticked_claims_waiting_card",
+            "dispatcher_crash:skip_affected_files_check_default_yes_and_live_untick"),
+    },
     "workflow": {
         1: (
             "agentcmds:kankan_question_routes_and_deletes_empty_branch",
@@ -817,8 +825,8 @@ ACCEPTANCE = {
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
             'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8, 'setting-confirmation': 4,
             'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
-            'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5}
-SECTION_TITLES = {'devin-delivery': 'Acceptance scenarios'}
+            'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'skip-affected-files': 3}
+SECTION_TITLES = {'devin-delivery': 'Acceptance scenarios', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
                ("thorough-review", 3): "Thorough review report",

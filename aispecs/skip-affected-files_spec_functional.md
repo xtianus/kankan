@@ -1,4 +1,4 @@
-# Skip affected files check — functional specification (not implemented)
+# Skip affected files check — functional specification
 
 This feature extends [workflow F§4.3](workflow_spec_functional.md#43-card-checklists), [workflow F§8](workflow_spec_functional.md#8-implementation-order-and-overlapping-cards) and [overlap-wait F§2](overlap-wait_spec_functional.md#2-the-comment-on-a-waiting-card).
 

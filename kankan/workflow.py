@@ -473,7 +473,9 @@ def overlaps(project: Project, snapshot: Snapshot, records: Mapping[str, Record]
         label = label_branch(card, record) or cfg.integration_branch
         inputs.append(overlap.OverlapInput(card.id, card.short, files(record, label), label,
                                            record.claim_order if record else None,
-                                           record.integration_branch if record else None, True, kind == "task"))
+                                           record.integration_branch if record else None, True, kind == "task",
+                                           skip_affected_files_check=checklists.option(
+                                               card, checklists.SKIP_AFFECTED_FILES_CHECK, settings)))
     for card_id, record in records.items():
         if card_id in seen or card_id in on_hold or record.claim_order is None:
             continue

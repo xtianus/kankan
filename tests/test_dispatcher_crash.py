@@ -445,7 +445,9 @@ def test_overlap_comment_names_the_blocker_once_and_clears_state(project, fake):
     assert comment.split("\n\n`kankan:")[0] == (
         f"kankan: this card waits for https://trello.com/c/{a['shortLink']} (Earlier task), started earlier, because "
         "both change `kankan/trello.py`. It will be taken once that card is put on `HOLD`, reaches Done or Blocked "
-        "or leaves the workflow, or when the affected files of either plan no longer overlap.")
+        "or leaves the workflow, or when the affected files of either plan no longer overlap. "
+        "To proceed despite the overlap, tick `skip affected files check` in `Workflow` "
+        "(add the item first if it is missing).")
     assert dispatcherstate.load(project.paths).overlap_reported[b["id"]] == a["shortLink"]
 
     fake.user_move(a["id"], project.cfg.lists["done"])
@@ -844,3 +846,70 @@ def test_assignment_is_skipped_when_the_card_input_changes_under_the_lock(projec
     monkeypatch.setattr(type(project.board), "card", card)
     report = dispatcher.cycle(project, actor, start=Starts())
     assert state["n"] >= 1 and raw["id"] not in {assignment.card for assignment in report.assignments}
+
+
+def skip_affected_item(project, fake, card):
+    from kankan import checklists
+    checklists.ensure_items(project.board, project.trello.card(card["id"]), checklists.WORKFLOW,
+                            [("skip affected files check", True)])
+    return next(item["id"] for checklist in fake.state["checklists"].values()
+                if checklist["idCard"] == card["id"] for item in checklist["checkItems"]
+                if item["name"] == "skip affected files check")
+
+
+def test_skip_affected_files_check_added_and_ticked_claims_waiting_card(project, fake):
+    a = overlap_card(project, fake, "Earlier", ["src/shared.py"], order=1)
+    b = overlap_card(project, fake, "Waiting", ["src/shared.py"])
+    actor = dispatcher.occupy_lease(project)
+    for _ in range(2):
+        report = dispatcher.cycle(project, actor, start=Starts())
+        assert report.reasons[b["id"]] == f"overlaps {a['shortLink']}"
+    comment, = overlap_comments(fake, b)
+    assert "tick `skip affected files check` in `Workflow` (add the item first if it is missing)" in comment
+    assert dispatcherstate.load(project.paths).overlap_reported[b["id"]] == a["shortLink"]
+    skip_affected_item(project, fake, b)
+    report = dispatcher.cycle(project, actor, start=Starts())
+    assert b["id"] in {assignment.card for assignment in report.assignments}
+    assert b["id"] not in report.reasons
+    assert b["id"] not in dispatcherstate.load(project.paths).overlap_reported
+    assert overlap_comments(fake, b) == [comment]
+    assert fake.state["cards"][a["id"]]["idList"] == project.cfg.lists["review"]
+
+
+def test_skip_affected_files_check_default_yes_and_live_untick(project, fake, monkeypatch):
+    write_settings(project.main_checkout, {"workflow.skip-affected-files-check": "yes"})
+    overlap_card(project, fake, "Earlier", ["src/shared.py"], order=1)
+    b = overlap_card(project, fake, "Default yes", ["src/shared.py"])
+    actor = dispatcher.occupy_lease(project)
+    report = dispatcher.cycle(project, actor, start=Starts())
+    assert b["id"] in {assignment.card for assignment in report.assignments}
+    c = overlap_card(project, fake, "Live untick", ["src/shared.py"])
+    item = skip_affected_item(project, fake, c)
+    real_assign = dispatcher.assign
+
+    def untick_before_assign(project, card, *args, **kwargs):
+        if card.id == c["id"]:
+            fake.user_tick_check_item(c["id"], item, False)
+        return real_assign(project, card, *args, **kwargs)
+
+    monkeypatch.setattr(dispatcher, "assign", untick_before_assign)
+    report = dispatcher.cycle(project, actor, start=Starts())
+    assert c["id"] not in {assignment.card for assignment in report.assignments}
+    assert record_of(project, c["id"]).holder is None
+
+
+def test_skip_affected_files_check_respects_dependency_then_waits_after_untick(project, fake):
+    a = overlap_card(project, fake, "Earlier", ["src/shared.py"], order=1)
+    b = overlap_card(project, fake, "Waiting", ["src/shared.py"])
+    dependency = fake.add_card(project.cfg.lists["review"], "Dependency")
+    fake.add_attachment(b["id"], dependency["url"])
+    item = skip_affected_item(project, fake, b)
+    actor = dispatcher.occupy_lease(project)
+    report = dispatcher.cycle(project, actor, start=Starts())
+    assert b["id"] in report.reasons and "depend" in report.reasons[b["id"]].lower()
+    assert not overlap_comments(fake, b)
+    fake.user_tick_check_item(b["id"], item, False)
+    fake.user_move(dependency["id"], project.cfg.lists["done"])
+    report = dispatcher.cycle(project, actor, start=Starts())
+    assert report.reasons[b["id"]] == f"overlaps {a['shortLink']}"
+    assert len(overlap_comments(fake, b)) == 1

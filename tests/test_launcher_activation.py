@@ -515,3 +515,19 @@ def test_hold_removed_during_work_interrupts_nothing_and_orders_the_next_dispatc
     assert record_of(project, b["id"]).claim_order == 2
     ctx = dispatcher.context(project, project.board.snapshot(LIVE))
     assert ctx.overlaps[b["id"]].short_link == a["shortLink"]
+
+
+def test_activation_releases_reservation_when_skip_affected_files_check_unticked(project, fake, leases):
+    from kankan import auditlog
+    a, b, lease = held_overlap_assignment(project, fake, leases)
+    fake.user_label(a["id"], project.cfg.labels["hold"], add=False)
+    tick_only_use(project, b["id"], "skip affected files check")
+    item = next(item["id"] for checklist in fake.state["checklists"].values()
+                if checklist["idCard"] == b["id"] for item in checklist["checkItems"]
+                if item["name"] == "skip affected files check")
+    fake.user_tick_check_item(b["id"], item, False)
+    assert activation.activate(project, lease, b["id"], "a" * 16) is None
+    released = [e for e in auditlog.read(project.paths) if e["event"] == "activation_released"]
+    assert released[-1]["reason"] == f"overlaps {a['shortLink']}"
+    record = record_of(project, b["id"])
+    assert record.holder is None and record.claim_order is None

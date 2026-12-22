@@ -1,4 +1,4 @@
-# Skip affected files check — technical specification (not implemented)
+# Skip affected files check — technical specification
 
 Implements [skip-affected-files F§1–3](skip-affected-files_spec_functional.md). Extends [workflow T§4.3](workflow_spec_technical.md#43-checklists), [workflow T§12.3](workflow_spec_technical.md#123-dispatch-rule) and [overlap-wait T§2](overlap-wait_spec_technical.md#2-the-comment).
 
