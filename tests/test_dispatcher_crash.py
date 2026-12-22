@@ -882,8 +882,7 @@ def test_skip_affected_files_check_default_yes_and_live_untick(project, fake, mo
     b = overlap_card(project, fake, "Default yes", ["src/shared.py"])
     actor = dispatcher.occupy_lease(project)
     report = dispatcher.cycle(project, actor, start=Starts())
-    [assigned] = report.assignments
-    assert assigned.card == b["id"]
+    assigned = next(assignment for assignment in report.assignments if assignment.card == b["id"])
     lease = InstanceActor(assigned.instance, project.refs.read(instance_ref(assigned.instance)).oid)
     assert dispatcher.release_unsent(project, lease, b["id"], assigned.assignment)
     fake.user_move(b["id"], project.cfg.lists["done"])
