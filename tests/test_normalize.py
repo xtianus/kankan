@@ -275,3 +275,24 @@ def test_normalization_off_or_list_archived_pauses(project, fake):
     report = run(project)
     assert report.normalized == [] and "read" not in report.errors
     assert card_of(fake, raw["id"])["name"] == "Task"
+
+
+@pytest.mark.parametrize("selected", [True, False])
+def test_skip_affected_files_default_and_preserved_selection(project, fake, selected):
+    option = checklists.SKIP_AFFECTED_FILES_CHECK
+    norm = project.cfg.lists["normalization"]
+    first = fake.add_card(norm, "Default")
+    run(project)
+    assert not items(fake, first["id"], checklists.WORKFLOW)[option]
+    write_settings(project.paths.repo, {"workflow.skip-affected-files-check": True})
+    second = fake.add_card(norm, "Configured")
+    run(project)
+    assert items(fake, second["id"], checklists.WORKFLOW)[option]
+    for checklist in fake.state["checklists"].values():
+        if checklist["idCard"] == second["id"] and checklist["name"] == checklists.WORKFLOW:
+            for item in checklist["checkItems"]:
+                if item["name"] == option:
+                    item["state"] = "complete" if selected else "incomplete"
+    card_of(fake, second["id"])["name"] = "Configured"
+    run(project)
+    assert items(fake, second["id"], checklists.WORKFLOW)[option] is selected

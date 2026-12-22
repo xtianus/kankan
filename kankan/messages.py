@@ -188,7 +188,9 @@ TUNE_REFUSED = "invalid setting `{key}` in {file}: `{value}` ({values}); fix it 
 
 OVERLAP_WAIT = ("kankan: this card waits for {url}{title}, started earlier, because both change {files}. "
                 "It will be taken once that card is put on `HOLD`, reaches Done or Blocked or leaves the workflow, "
-                "or when the affected files of either plan no longer overlap.")
+                "or when the affected files of either plan no longer overlap. "
+                "To proceed despite the overlap, tick `skip affected files check` in `Workflow` "
+                "(add the item first if it is missing).")
 OVERLAP_WAIT_MORE = "and {n} more"
 
 # dependency-waits T§3: the routine comment on a card waiting for its dependencies
