@@ -38,7 +38,7 @@ Checked against `kankan-agents` at `fdbf2ff` (kankan 0.2.124): the devin-teamrev
 ## 6. Verification
 
 - `.venv/bin/mypy` exits 0. The full suite passes with `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`.
-- Live check of functional test 7 on a disposable board, following [developer manual §3.5](../docs/developer-manual.md#35-live-run-with-real-agents) with the candidate build isolated from the development board. Record in the adapter notes the Devin version, the number of submissions and acknowledgements, and the time from `pane_write` to `prompt_delivered` in the log.
+- Live check of functional test 7 on a disposable board, following [developer manual §3.5](../docs/developer-manual.md#35-live-run-with-real-agents) with the candidate build isolated from the development board. Record in the adapter notes the Devin version, the number of submissions and acknowledgements, and the time from `pane_write` to `prompt_delivered` in the log. On 2026-12-22 the user accepted the recorded run, in which the bot stood in for the board member, as sufficient for this card.
 
 ## Affected files
 
