@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence, Union
 
-from kankan import attachments, build, clock, faults, gitutil, procutil
+from kankan import attachments, build, clock, faults, gitutil, inspector_dispatch, inspector_publish, procutil
 from kankan.boardreader import LIVE, max_age
 from kankan.config import Paths, atomic_write_json, file_lock, project_lock, read_json
 from kankan.errors import KankanError, Status
@@ -29,7 +29,7 @@ from kankan.refstore import (INSTANCE_PREFIX, Create, Delete, Op, RefValue, Upda
 from kankan.tmux import Tmux
 from kankan.trello import Card, Snapshot
 from kankan import (alerts, boardsettings, cards, fastpoll, cardsections, cardsections_feedback, config,
-                       controlcards, deps, dirtyworktree, dispatcherstate, ibranches, instances, instancestate, labels,
+                       controlcards, deps, dirtyworktree, dispatcherstate, ibranches, inspector, instances, instancestate, labels,
                        limit_reassign, login, messages, model_catalog, normalize, notify, overlap, prefix, teamreview,
                        tmux_names, trello, unheld, workflow, worktrees)
 from kankan.adapters import Adapter, adapter_types, load_adapter, maker, named_catalog
@@ -196,9 +196,14 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
     return min(roomy, key=preference)
 
 
+INSPECTOR_GATED = "Inspector fix card not complete yet"
+
+
 def decide(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
     """Eligibility (workflow T§5.4 rules 1–10), then the type rules (rule 11): the type that takes the card, or the
     first reason it waits."""
+    if inspector_publish.gated(ctx.project, card):  # a fix card whose publication is not complete (inspector T§3)
+        return INSPECTOR_GATED
     reason = workflow.eligibility(card, ctx.records.get(card.id), phase, ctx.snapshot, ctx)
     if reason != workflow.ELIGIBLE:
         return reason
@@ -979,7 +984,8 @@ def _label_reports(cycle: Cycle) -> None:
                 if error in fresh.label_ids:
                     project.trello.comment_once(card.id, text, op_id)
                 else:
-                    labels.set_label(project, card.id, error, "integration_label", cycle.store, text, op_id)
+                    labels.set_label(project, card.id, error, "integration_label", cycle.store, text, op_id,
+                                     attribution=inspector.no_agent("; ".join(problems), "integration"))
             dispatcherstate.update(project.paths, lambda state: state.ilabel_reported.__setitem__(card.id, key))
         elif not problems and card.id in reported:
             _clear_ilabel(cycle, card.id)
@@ -1030,7 +1036,8 @@ def _branch_reports(cycle: Cycle) -> None:
             if error in fresh.label_ids:
                 project.trello.comment_once(card.id, text, op_id)
             else:
-                labels.set_label(project, card.id, error, cause, cycle.store, text, op_id)
+                labels.set_label(project, card.id, error, cause, cycle.store, text, op_id,
+                                 attribution=inspector.no_agent(f"{cause}: {detail}"))
         dispatcherstate.update(project.paths, lambda state: state.branch_reported.__setitem__(card.id, key))
     for card_id, value in reported.items():
         if card_id not in seen:
@@ -1193,6 +1200,12 @@ def _settings(cycle: Cycle) -> None:
     boardsettings.run_needed_checks(project)
     catalog_refresh(project)
     login.coordinate(project, is_dispatcher=True, tmux=cycle.tmux)
+
+
+def _inspector(cycle: Cycle) -> None:
+    """The Inspector (inspector T§2): occurrences ended, outcomes posted, at most one run, fix cards published. After
+    the error reports and the settings, before phase dispatch; it takes no claim and no phase slot."""
+    inspector_dispatch.step(cycle.project, cycle.snapshot, cycle.records)
 
 
 CATALOG_DAY_SECONDS = 24 * 3600  # devin-harness T§4: a named catalog is read at least once a day
@@ -1599,6 +1612,7 @@ STEPS: list[tuple[str, Step]] = [
     ("repairs", _repairs),
     ("resume_gc", _resume_gc),
     ("settings", _settings),
+    ("inspector", _inspector),
     ("obsolete_instances", _obsolete),
     ("dispatch", _dispatch),
     ("overlap_reports", _overlap_reports),

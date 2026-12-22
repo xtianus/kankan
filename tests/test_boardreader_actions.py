@@ -48,6 +48,20 @@ def test_check_item_actions_and_list_move_actions_are_live_and_unstored(env):
     assert stored(reader) == before and (reader.state_dir / "board-marks.json").read_bytes() == marks
 
 
+def test_check_item_history_is_live_and_unstored(env):
+    fake, client, reader, _, _, _, card = env
+    checklist = client.create_checklist(card["id"], "kankan")
+    item = client.create_check_item(checklist.id, "Merge into main", False, 1, card_id=card["id"])
+    fake.user_tick_check_item(card["id"], item.id)
+    before = stored(reader)
+    reads = action_reads(fake)
+    for _ in range(2):
+        history = reader.check_item_history(card["id"], "2000-01-01T00:00:00Z")
+    assert action_reads(fake) == reads + 2
+    assert [(a.member_id, a.data["checklist"]["id"]) for a in history] == [(fake.owner["id"], checklist.id)]
+    assert stored(reader) == before
+
+
 def card_items(card):
     return [(item.name, item.state) for checklist in card.checklists for item in checklist.items]
 

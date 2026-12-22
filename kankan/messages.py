@@ -140,6 +140,8 @@ TUNE_DESCRIPTIONS = {
     "push_main": "Push the integration branch to origin after each integration.",
     "main_moved_retries": "How many times an integration is retried when the integration branch moved meanwhile.",
     "delete_card_branches": "Delete a card's branch once it is integrated and the card is in Done.",
+    "inspector_enabled": ("Let an Inspector agent of another harness diagnose each new card Error and create a fix "
+                          "card for it."),
     "overlap_ignore": "Paths or globs left out of the check of overlapping cards in Implementation.",
     "overlap_small_bytes": ("Files of at most this many bytes on the integration branch are left out of the check "
                             "of overlapping cards; 0 turns this off."),
@@ -185,7 +187,7 @@ TUNE_CONSEQUENCE_OVERRULED = "another file overrules it"
 TUNE_REFUSED = "invalid setting `{key}` in {file}: `{value}` ({values}); fix it before running kankan commands"
 
 OVERLAP_WAIT = ("kankan: this card waits for {url}{title}, started earlier, because both change {files}. "
-                "It will be taken once that card reaches Done or Blocked or leaves the workflow, "
+                "It will be taken once that card is put on `HOLD`, reaches Done or Blocked or leaves the workflow, "
                 "or when the affected files of either plan no longer overlap.")
 OVERLAP_WAIT_MORE = "and {n} more"
 
@@ -457,6 +459,7 @@ SETTINGS_APPLIED = "kankan: applied: {changes}, from the next task"
 SETTINGS_CHANGE = "{old} → {new}"
 SETTINGS_INVALID = "kankan: {problem}; still using {current}"
 SETTINGS_FIXED = "kankan: fixed; still using {current}"
+SETTINGS_UNCHANGED = "kankan: unchanged; still using {current}"
 SETTINGS_NONE = "no teammate"
 SETTINGS_UNKNOWN = "kankan: unknown setting `{name}`"
 SETTINGS_DUPLICATE = "kankan: duplicate card `{name}`: keep one open card of that name in the `kankan` list"
@@ -692,6 +695,21 @@ DELIVERY_FAILED = ("kankan: {instance}'s agent did not take {what} twice; the ta
 DELIVERY_WHAT_PROMPT = "the task prompt"
 DELIVERY_WHAT_NEW = "the new-conversation command `{command}`"
 DELIVERY_RECOVERED = "kankan: the agent took the task; it goes on."
+DEVIN_DELIVERY_FAILED = ("kankan: {instance} could not confirm submission to Devin. "
+                         "Inspect the session (`tmux attach -t {session}`). {recovery}\n"
+                         "Last lines of the screen:\n```\n{excerpt}\n```")
+DEVIN_DELIVERY_ENTER = ("Press Enter to submit the draft you see, or remove `Error` on this card "
+                        "to give kankan a fresh pair of submit attempts.")
+DEVIN_DELIVERY_INSPECT = ("Check the composer and transcript. If the input still needs to be delivered, "
+                          "submit it manually after resolving any existing draft.")
+DEVIN_FORWARD_UNCERTAIN = ("kankan: Devin restarted while forwarding board input `{input}`. "
+                           "Check the prior work before submitting that input manually with its task context "
+                           "(`tmux attach -t {session}`). If the work already covers the input, continue the task "
+                           "in the pane. New forwards wait until this input is resolved.")
+STOP_SCREEN_REASON = "the screen was blocked"
+STOP_DELIVERY_REASON = "prompt delivery needs manual recovery"
+STOP_BLOCKED = ("kankan: {instance} stopped because {reason}. "
+                "The card stays with the instance and resumes on the next `kankan start`.")
 START_FAILED = "kankan: the agent of {instance} did not start: {reason}."
 START_FAILED_SCREEN = "{text}\nLast lines of the screen:\n```\n{excerpt}\n```"
 LIMIT_STOP_PENDING = ("kankan: {instance} has had a stop request pending for {minutes} minutes, but its agent is "
@@ -1047,6 +1065,15 @@ PARTNER_CONTEXT_REVIEWS = "## Review reports"
 PARTNER_CONTEXT_ATTACHMENTS = "## Attachments"
 PARTNER_CONTEXT_COMMENTS = "## Comments, oldest first"
 PARTNER_CONTEXT_NONE = "(none)"
+TEAMREVIEW_PREAMBLE = (
+    "You are working in a disposable copy of the repository. Do not change the repository: "
+    "no file edits, commits, pushes, branch or configuration changes, and no kankan commands. "
+    "You may run the tests the request asks for. Give your findings within {budget} minute(s) of starting, even if the review is incomplete. "
+    "You will be stopped at the {minutes}-minute time limit; an answer not given by then is lost. "
+    "Read the files the request names rather than exploring the whole repository.\n\n"
+)
+TEAMREVIEW_PROMPT_UNREADABLE = "cannot read team review prompt {path}: {error}"
+TEAMREVIEW_NEEDS_PROMPT = "`{type}`: full-access team review command needs `--file`"
 TEAMREVIEW_READY = "team review in {cwd}, with {seconds} seconds per teammate"
 TEAMREVIEW_NO_TEAMMATE = "no teammate available for team review"
 TEAMREVIEW_OWN_HARNESS = "{harness}: own harness"
@@ -1344,6 +1371,12 @@ STATUS_IBRANCH_DELETED = "{branch}: deleted (the next card labelled with it crea
 STATUS_IBRANCH_CHECKED_OUT = "warning: {branch} is checked out in {path}: only kankan may move it"
 STATUS_SETTINGS_PROBLEM = "Settings: {problem}"
 STATUS_FAST_POLL = "fast-poll windows: {windows}"
+STATUS_INSPECTOR = "Inspections:"
+STATUS_INSPECTOR_ERROR = "  the Inspector journal cannot be read: {reason}"
+STATUS_INSPECTOR_FIX = "fix card {card}"
+STATUS_INSPECTOR_LINK_FAILED = "the link on the source card could not be posted: {reason}"
+STATUS_INSPECTOR_UNCERTAIN = "the fix card's creation is uncertain (kankan reconcile)"
+STATUS_INSPECTOR_WAIT = "waiting: {reason}"
 STATUS_SETTINGS_PROGRESS = "{harness}: `{value}` in force, choice in progress on {card}"
 STATUS_FAST_POLL_WINDOW = "{name} ({left} s left)"
 ADAPTER_NEEDS_HARNESS = "a saved screen needs --harness <harness>"
@@ -1381,6 +1414,12 @@ RECONCILE_RESUME_DELETED = "unused or expired"
 RECONCILE_DONE_LABELS = "kankan's labels removed from a card in Done"
 RECONCILE_PREFIX_REMOVED = "instance prefix removed"
 RECONCILE_TEAMREVIEW = "leftover team review worktree removed"
+RECONCILE_INSPECTOR_ADOPTED = "Inspector fix card found by its marker and adopted"
+RECONCILE_INSPECTOR_COMPLETED = "Inspector fix card publication completed (no dispatcher was running)"
+RECONCILE_INSPECTOR_DETAIL = "{reason} (marker `{marker}`, list {list})"
+RECONCILE_REMEDY_INSPECTOR = ("an unresolved creation: keep one card carrying the marker in that list, then `kankan reconcile "
+                              "--fix` adopts it; an incomplete card: the dispatcher finishes it")
+RECONCILE_REMEDY_INSPECTOR_JOURNAL = "fix or remove <git common dir>/kankan/inspector/journal.json"
 RECONCILE_PARTNERS = "partner attempts of a removed instance ended and deleted"
 RECONCILE_STRANDED_FIXED = "{short} moved from {list} to the top of Analysis"
 RECONCILE_STRANDED_MOVED = ("kankan: this card was moved from {list} back to the top of Analysis: its work was done in "
@@ -1831,6 +1870,7 @@ SETTINGS_RENAMED = "kankan: {harness}: `{old}` renamed `{new}`"
 SETTINGS_NO_LONGER_FREE = ("kankan: {harness}: `{type}` is no longer free; choose another type, or name it again in "
                            "`kankan up` to accept its cost")
 SETTINGS_COST_ACCEPTED = "kankan: applied: `{type}`, cost accepted, from the next task"
+SETTINGS_HELP_CONFIRM = "kankan answers every completed choice with a comment naming the full types, also when nothing changed."
 SETTINGS_HELP_DEVIN = "devin: choose free or paid models first, then a single model or a fusion of a lead and a sidekick."
 TEAMREVIEW_SAME_MODEL = "`{type}`: same model as the caller"
 TEAMREVIEW_NOT_FREE = "`{type}`: no longer free"

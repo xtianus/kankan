@@ -59,6 +59,7 @@ class FakeTrello:
         self.response_date = "auto"
         self.shuffled_comment_ids = False  # comment IDs of one second out of creation order, as on Trello
         self._last_now = None
+        self.clock_offset = timedelta(0)  # how far the server's clock is ahead: ``pass_time``
         # C1 with nested comment actions (alerts T§30.2 step 4): "serve" as Trello does, "refuse" (400) or "ignore"
         # (answered without ``actions``), for the client's fallback
         self.nested_comments = "serve"
@@ -106,9 +107,15 @@ class FakeTrello:
                 self.faults.append([method.upper(), pattern, None, skip])
             self.faults.append([method.upper(), pattern, fault, times])
 
+    def pass_time(self, seconds: float) -> None:
+        """Let ``seconds`` pass on the server's clock: what is already recorded becomes that much older, and later
+        dates and ``Date`` headers come after it, so the order of everything stays."""
+        with self.lock:
+            self.clock_offset += timedelta(seconds=seconds)
+
     def _now(self) -> str:
         """Trello's dates have milliseconds; here they also strictly increase, so no two actions tie."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(timezone.utc) + self.clock_offset
         now = now.replace(microsecond=now.microsecond // 1000 * 1000)
         if self._last_now is not None and now <= self._last_now:
             now = self._last_now + timedelta(milliseconds=1)
@@ -127,6 +134,9 @@ class FakeTrello:
             action = self.state["comments"].get(value)
             if action is not None:
                 return action["date"]
+            created = next((c for c in self.state.get("creations", {}).values() if c.get("id") == value), None)
+            if created is not None:
+                return created["date"]
             return datetime.fromtimestamp(int(value[:8], 16), timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
         return value
 
@@ -238,6 +248,10 @@ class FakeTrello:
                     "closed": False, "dateLastActivity": self._now(), "attachments": [],
                     "idMemberCreator": creator or self.owner["id"], "idMembers": []}
             self.state["cards"][card["id"]] = card
+            # the creation action keeps the list the card was created in, whatever moves it later (Inspector T§3)
+            self.state.setdefault("creations", {})[card["id"]] = {"list": list_id, "date": self._now(),
+                                                                  "board": lst["idBoard"], "by": card["idMemberCreator"],
+                                                                  "id": self.new_id()}
             return card
 
     def _next_attachment_pos(self, card_id: str) -> float:
@@ -405,7 +419,11 @@ class FakeTrello:
                 pass
 
             def date_time_string(self, timestamp=None):
-                return super().date_time_string(timestamp) if fake.response_date == "auto" else (fake.response_date or "")
+                if fake.response_date != "auto":
+                    return fake.response_date or ""
+                if timestamp is None:
+                    timestamp = time.time() + fake.clock_offset.total_seconds()
+                return super().date_time_string(timestamp)
 
             def _handle(self, method):
                 parsed = urlparse(self.path)
@@ -643,6 +661,12 @@ class FakeTrello:
                     rows += [a for a in st.get("card_actions", {}).get(card_id, [])
                              if a["type"] == "updateCheckItemStateOnCard"]
                 return self._action_page(rows, p)
+            if len(parts) == 3 and parts[2] == "actions" and method == "GET" and p.get("filter") == "createCard":
+                # the creation stays after the card is archived or deleted (Inspector T§3)
+                return self._action_page([{"id": c.get("id") or card_id, "type": "createCard", "idMemberCreator": c.get("by"),
+                                           "date": c["date"], "data": {"card": {"id": card_id}, "list": {"id": c["list"]}}}
+                                          for card_id, c in st.get("creations", {}).items()
+                                          if c.get("board") == board["id"]], p)
             if len(parts) == 3 and parts[2] == "actions" and method == "GET" and p.get("filter") == "commentCard":
                 return self._comment_actions({c["id"] for c in st["cards"].values() if c["idBoard"] == board["id"]}, p)
             if len(parts) == 3 and parts[2] == "memberships" and method == "GET":
@@ -656,6 +680,11 @@ class FakeTrello:
                 fields = [f for f in p.get("fields", "").split(",") if f]
                 return 200, [{k: v for k, v in self._card_out(c, False, checklists=False).items()
                               if not fields or k == "id" or k in fields} for c in reversed(rows)]
+            if len(parts) == 4 and parts[2:] == ["cards", "all"] and method == "GET":
+                rows = sorted((c for c in st["cards"].values() if c["idBoard"] == board["id"]), key=lambda c: c["id"])
+                fields = [f for f in p.get("fields", "").split(",") if f]
+                return 200, [{k: v for k, v in self._card_out(c, False, checklists=False).items()
+                              if not fields or k == "id" or k in fields} for c in rows]
             if len(parts) == 3 and parts[2] == "labels" and method == "GET":
                 labels = sorted((l for l in st["labels"].values() if l["idBoard"] == board["id"]), key=lambda l: l["id"])
                 if p.get("before"):
@@ -865,7 +894,10 @@ class FakeTrello:
                 return self._card_actions(card["id"], p)
             if parts[2:] == ["actions"] and method == "GET" and "createCard" in p.get("filter", ""):
                 creator = self.members[card["idMemberCreator"]]
+                creation = st.get("creations", {}).get(card["id"], {})
                 return 200, [{"id": card["id"], "type": "createCard", "idMemberCreator": creator["id"],
+                              "date": creation.get("date", self._now()),
+                              "data": {"list": {"id": creation.get("list", card["idList"])}},
                               "memberCreator": {"id": creator["id"], "username": creator["username"]}}]
             if parts[2:] == ["actions"] and method == "GET":
                 return self._comment_actions({card["id"]}, p)

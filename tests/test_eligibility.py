@@ -242,3 +242,11 @@ def test_awaiting_approval_unheld_card_waits_and_tick_advances(project, fake):
     assert decide(project, analysed["id"], "analysis") == "claude-opus55-high"
     fake.user_comment(revised["id"], "Please keep the old API.")
     assert decide(project, revised["id"]) == "claude-opus55-medium"  # eligible to revise the plan
+
+
+def test_a_dependency_on_hold_still_blocks(project, fake):
+    a = fake.add_card(project.cfg.lists["impl"], "Dependency")
+    b = fake.add_card(project.cfg.lists["impl"], "Dependent")
+    fake.user_label(a["id"], project.cfg.labels["hold"])
+    fake.add_attachment(b["id"], f"https://trello.com/c/{a['shortLink']}")
+    assert decide(project, b["id"]) == "dependency"

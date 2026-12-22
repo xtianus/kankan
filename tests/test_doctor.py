@@ -499,9 +499,7 @@ def stub_catalog(tmp_path, isolated_home, harness, *slugs, fail=False):
 
 
 def age_cards(fake):
-    stamp = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
-    for raw in fake.state["cards"].values():
-        raw["dateLastActivity"] = stamp
+    fake.pass_time(60)
 
 
 def checklist_items(fake, card_id, name):

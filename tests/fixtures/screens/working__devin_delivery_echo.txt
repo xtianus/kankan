@@ -1,0 +1,17 @@
+
+⠀⣴⣾⣶⡄⠀⠀⠀⠀
+⠀⠛⠿⠟⠻⣶⣾⣶⡄  Devin CLI
+⠀⣤⣶⣦⣴⠿⢿⠿⠃  v3000.17.27
+⠀⠻⢿⠿⠃⠀⠀⠀⠀
+
+ Pro · 98% remaining (resets in 9h 7m)
+
+│ Reply with OK and do not use tools. This is a scratch delivery layout check.
+│ Keep this sample URL unchanged: https://example.com/kankan-devin-delivery-sample-extension.
+│ Second paragraph marker.
+
+⠀⣄ Thinking · 2s (esc twice to interrupt)
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Reply with OK and do not use tools. Thi… ─
+❭ Guide Devin while it works
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+SWE-2.1 Medium · bypass                                                                                          Type @ to mention files and add them as context

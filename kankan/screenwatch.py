@@ -2,9 +2,11 @@
 kankan does not recognize, the `Error` and comment on the held card once it is blocked, the alert A7 without a card,
 the recovery, and the `keys:` answers a board member gives on the card.
 
-The episode lives in the instance state's ``screen_blocked = {since, fingerprint, reported, comment_id, error_set,
-cursor, keys_done}``: ``since`` (wall time) is set at the first unrecognized classification and the episode ends at
-the first recognized one; a change from one unrecognized screen to another keeps it."""
+The episode lives in the instance state's ``screen_blocked = {since, fingerprint, reported, comment_id,
+error_set, cursor, keys_done, card, blocked, logged, block_logged}``: ``since`` (wall time) is set at the first
+unrecognized classification; ``blocked`` is the locally active block and clears at the first recognized
+classification, while the rest of the episode stays until its board recovery finishes. A change from one
+unrecognized screen to another keeps it."""
 
 from __future__ import annotations
 
@@ -67,7 +69,7 @@ def _age(seconds: float) -> str:
     return "less than a minute" if seconds < 60 else f"{int(seconds // 60)} minutes"
 
 
-def step(launcher: Launcher, cls: Classification) -> bool:
+def step(launcher: Launcher, cls: Classification, *, publish: bool = True) -> bool:
     """The watch, once per step outside the start: True while the instance is blocked."""
     state = launcher.load()
     episode: Optional[Dict[str, Any]] = state.screen_blocked
@@ -75,7 +77,11 @@ def step(launcher: Launcher, cls: Classification) -> bool:
     if cls.state != "unknown":
         launcher.unknown_since = None
         if episode is not None:
-            _recover(launcher, episode)
+            if episode.get("blocked") or "blocked" not in episode:
+                episode["blocked"] = False
+                _save(launcher, episode)
+            if publish:
+                _recover(launcher, episode)
         return False
     if launcher.unknown_since is None:  # the duration is measured in this process (a restart starts it again)
         launcher.unknown_since = clock.monotonic()
@@ -87,6 +93,11 @@ def step(launcher: Launcher, cls: Classification) -> bool:
         launcher.log("screen_unrecognized", lines=lines(launcher.last_screen))
     if clock.monotonic() - launcher.unknown_since < launcher.setting("screen_blocked_minutes") * 60:
         return False
+    if not episode.get("blocked"):
+        episode["blocked"] = True
+        _save(launcher, episode)
+    if not publish:
+        return True
     if not episode.get("logged"):
         _blocked(launcher, episode)
     elif episode.get("error_set"):
@@ -103,7 +114,9 @@ def _blocked(launcher: Launcher, episode: Dict[str, Any]) -> None:
     episode["logged"] = True
     episode["reported"] = fingerprint(launcher.last_screen)
     excerpt = "\n".join(lines(launcher.last_screen))
-    launcher.log("screen_blocked", card=(launcher.task or {}).get("card"), lines=lines(launcher.last_screen))
+    if not episode.get("block_logged"):
+        episode["block_logged"] = True
+        launcher.log("screen_blocked", card=(launcher.task or {}).get("card"), lines=lines(launcher.last_screen))
     if launcher.task is None:
         _save(launcher, episode)
         alerts.post(launcher.project, "screen_unrecognized", messages.SCREEN_ALERT.format(excerpt=excerpt),
@@ -121,7 +134,12 @@ def _blocked(launcher: Launcher, episode: Dict[str, Any]) -> None:
                                           session=session)
     op_id = f"screen-{launcher.task['id']}-{int(since)}"
     try:
-        labels.set_label(launcher.project, card_id, launcher.project.cfg.labels["error"], "screen", launcher.store)
+        labels.set_label(launcher.project, card_id, launcher.project.cfg.labels["error"], "screen", launcher.store,
+                         attribution=launcher.attribution(text))
+        episode["error_set"] = True
+        delivery = launcher.delivery
+        if delivery and delivery.get("devin") and delivery["label_set"]:
+            launcher.save_delivery({**delivery, "label_set": False})
         comment = launcher.project.trello.comment_once(
             card_id, f"{text} {notify.mention(launcher.project, card_id)}".rstrip(), op_id)
         episode.update(error_set=True, comment_id=comment.id, cursor=comment.date or "")
@@ -134,17 +152,17 @@ def _blocked(launcher: Launcher, episode: Dict[str, Any]) -> None:
 def _recover(launcher: Launcher, episode: Dict[str, Any]) -> None:
     """Recognized again: the episode's `Error` removed (when kankan's cause is still recorded: a removal by hand
     stays), the recovery comment, the episode closed. Pending writes go out at the next ready screen."""
-    launcher.update(lambda s: setattr(s, "screen_blocked", None))
-    launcher.log("screen_recognized", blocked=bool(episode.get("logged")))
     card_id = episode.get("card")
-    if not episode.get("error_set") or not card_id:
-        return
-    try:
-        labels.clear_label(launcher.project, card_id, launcher.project.cfg.labels["error"], "screen", launcher.store)
-        launcher.project.trello.comment_once(card_id, messages.SCREEN_RECOVERED,
-                                             f"screen-ok-{card_id}-{int(float(episode['since']))}")
-    except KankanError as err:
-        launcher.log("label_failed", error=err.message)
+    if episode.get("error_set") and card_id:
+        try:
+            labels.clear_label(launcher.project, card_id, launcher.project.cfg.labels["error"], "screen", launcher.store)
+            launcher.project.trello.comment_once(card_id, messages.SCREEN_RECOVERED,
+                                                 f"screen-ok-{card_id}-{int(float(episode['since']))}")
+        except KankanError as err:
+            launcher.log("label_failed", error=err.message)
+            return
+    launcher.update(lambda s: setattr(s, "screen_blocked", None))
+    launcher.log("screen_recognized", blocked=bool(episode.get("blocked") or episode.get("logged")))
 
 
 def _keys_poll(launcher: Launcher, episode: Dict[str, Any]) -> None:

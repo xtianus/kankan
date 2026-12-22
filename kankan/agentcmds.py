@@ -444,11 +444,16 @@ def _label_and_wait(ctx: AgentContext, text: str, label_key: str, cause: str, te
     record_activity(ctx)
     op_id = f"{cause}-" + hashlib.sha1(f"{ctx.task['id']}\0{text}".encode()).hexdigest()[:16]
     body = _note_line(template.format(instance=ctx.instance, text=text), cache_note(ctx))
+    # the failure-time capture of an `fail` (inspector T§1), taken while this instance still owns its pane and before
+    # the project lock; None for `ask` and while the Inspector is off
+    attribution = cards.error_attribution(project, text, instance=ctx.instance, task=ctx.task,
+                                          worktree=ctx.worktree) if label_key == "error" else None
     with project_lock(project.paths):
         fresh, _, _ = locked_card(ctx)
         label = project.cfg.labels[label_key]
         if label not in fresh.label_ids:  # a label already there (the user's, or another cause's) keeps its cause
-            labels.set_label(project, ctx.card_id, label, cause, instancestate.Store(project.paths, ctx.instance))
+            labels.set_label(project, ctx.card_id, label, cause, instancestate.Store(project.paths, ctx.instance),
+                             attribution=attribution)
         comment = project.trello.comment_once(ctx.card_id, fit(_with_mention(project, ctx.card_id, body)), op_id)
     _cursor(ctx, comment)
     ctx.log(cause)
