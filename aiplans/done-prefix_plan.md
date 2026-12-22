@@ -2,6 +2,8 @@
 
 Implements the [functional specification](../aispecs/done-prefix_spec_functional.md) and the [technical specification](../aispecs/done-prefix_spec_technical.md). Write the tests of each step first and see them fail.
 
+Checked against `kankan-agents` 5ac41c7 (merged into the card branch): the lost-task branch of `board_check`, `clear_prefix`, `remove_stale_prefixes` and `diag._detect` still behave as the technical specification describes. `clear_prefix` already leaves the title to another holder and to an unreadable record; step 1 keeps both. A usage-limit reassignment ends the stalled task through `drop_reassigned_task`, which this change does not touch. The version to increment is 0.2.139.
+
 1. **Lost task** ([T§2](../aispecs/done-prefix_spec_technical.md#2-a-lost-task)). In `kankan/launcher.py`, choose `clear_prefix` in the lost-task branch of `board_check` from the record read there, and give `clear_prefix` the instance-only transform, a new function in `kankan/prefix.py` with its cases in `tests/test_prefix.py` (`👷 A`, `✅ 👷 A`, `👷 ✅ A`, `✅ A`, a variation selector, a missing space). Update both docstrings. Tests in `tests/test_launcher_delivery.py`:
    - an ordinary integration task (no `integration_closeout`, no signal pending) whose record has `stage=done`, a merge and the pending move: after a first forced `board_check` the record is gone, the task is still held and the title still has `👷 `; the second ends the task and the title has no prefix (check 1). The same with the card moved to a user list between the two (check 2);
    - a record that names another holder, and one that names this instance with another session: the title is unchanged (check 3);
