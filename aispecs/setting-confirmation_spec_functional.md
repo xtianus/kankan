@@ -1,4 +1,4 @@
-# Confirmation of setting choices — functional specification (not implemented)
+# Confirmation of setting choices — functional specification
 
 This feature changes [agents F§4.3](workflowagents_spec_functional.md#43-when-a-change-applies), [setting-tree F§5](setting-tree_spec_functional.md#5-reaction-times), [setting-tree F§6](setting-tree_spec_functional.md#6-validity-and-the-value-in-force) and [devin-harness F§8](devin-harness_spec_functional.md#8-setting-cards). The changes are listed in [§5](#5-changes-to-the-current-specification).
 

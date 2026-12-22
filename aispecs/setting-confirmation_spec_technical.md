@@ -1,4 +1,4 @@
-# Confirmation of setting choices — technical specification (not implemented)
+# Confirmation of setting choices — technical specification
 
 Implements [setting-confirmation F§§2–4](setting-confirmation_spec_functional.md#2-the-confirmation-comment). Extends [agents T§3.2](workflowagents_spec_technical.md#32-reading-and-judging), [setting-tree T§3](setting-tree_spec_technical.md#3-judgement) and [setting-tree T§5](setting-tree_spec_technical.md#5-help-text).
 

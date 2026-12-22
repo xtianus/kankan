@@ -30,6 +30,7 @@ The technical specification was simplified, without changing the functional one:
 - kankan/messages.py
 - kankan/VERSION
 - tests/live/test_trello_live.py
+- tests/fakes/fake_trello.py
 - tests/test_boardreader_actions.py
 - tests/test_static_reads.py
 - tests/test_acceptance_index.py

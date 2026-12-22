@@ -424,14 +424,25 @@ def comment_order(comment: Any) -> Tuple[str, str]:
     return (comment.date, comment.id) if isinstance(comment, Comment) else (comment.get("date", ""), comment["id"])
 
 
+def _shifted(date: str, milliseconds: int) -> str:
+    """``date`` moved by ``milliseconds``, in Trello's format."""
+    parsed = _iso_date(date)
+    if parsed is None:
+        raise KankanError(Status.TRELLO_ERROR, f"Trello actions: a malformed date {date!r}")
+    moved = parsed + timedelta(milliseconds=milliseconds)
+    return moved.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moved.microsecond // 1000:03d}Z"
+
+
 def just_after(date: str) -> str:
     """The date one millisecond after ``date``, in Trello's format: an exclusive ``before`` that still includes the
     actions of ``date`` itself (board-reads T§4)."""
-    parsed = _iso_date(date)
-    if parsed is None:
-        raise KankanError(Status.TRELLO_ERROR, f"Trello comments: a malformed date {date!r}")
-    later = parsed + timedelta(milliseconds=1)
-    return later.strftime("%Y-%m-%dT%H:%M:%S.") + f"{later.microsecond // 1000:03d}Z"
+    return _shifted(date, 1)
+
+
+def just_before(date: str) -> str:
+    """The date one millisecond before ``date``, in Trello's format: an exclusive ``since`` that still includes the
+    actions of ``date`` itself."""
+    return _shifted(date, -1)
 
 
 def _comment_actions_valid(actions: Any) -> bool:
@@ -1308,6 +1319,29 @@ class TrelloClient:
             if not isinstance(cursor, str) or not cursor or ("before" in params and cursor >= params["before"]):
                 raise KankanError(Status.TRELLO_ERROR, "Trello card list moves: invalid page cursor")
             params["before"] = cursor
+
+    def check_item_history(self, card_id: str, since: str, page: int = 1000) -> List[Action]:
+        """M11 from ``since`` (an ISO 8601 date, inclusive): every check-item state change of the card, newest first by
+        date, read in pages of ``page`` actions (setting-confirmation T§1). A malformed answer or a full page that
+        brings nothing new is a ``TRELLO_ERROR``: the history is complete or unknown, never partial."""
+        params = {"filter": "updateCheckItemStateOnCard", "fields": "type,idMemberCreator,date,data",
+                  "limit": str(page), "since": just_before(since)}
+        found: dict[str, Action] = {}
+        while True:
+            rows = self._ok("GET", f"/1/cards/{card_id}/actions", params)
+            if not isinstance(rows, list):
+                raise KankanError(Status.TRELLO_ERROR, "Trello card check-item history: a malformed answer")
+            actions = [_action(row) for row in rows]
+            if any(not action.member_id or _iso_date(action.date) is None for action in actions):
+                raise KankanError(Status.TRELLO_ERROR, "Trello card check-item history: a malformed action")
+            known = len(found)
+            found.update((action.id, action) for action in actions)
+            if len(rows) < page:
+                matching = [action for action in found.values() if action.type == "updateCheckItemStateOnCard"]
+                return sorted(matching, key=lambda action: (action.date, action.id), reverse=True)
+            if len(found) == known:
+                raise KankanError(Status.TRELLO_ERROR, "Trello card check-item history: a page without progress")
+            params["before"] = just_after(min(actions, key=lambda action: action.date).date)
 
     @_reports("card", card="card_id")
     def remove_label(self, card_id: str, label_id: str) -> None:
