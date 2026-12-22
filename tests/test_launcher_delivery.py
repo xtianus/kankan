@@ -734,10 +734,11 @@ def test_devin_excerpt_draft_is_not_acknowledged(project, fake, launchers):
     rule = "─" * 40
     held = "reply\n" + rule + "\n❭ Guide Devin while it works\n" + rule + "\n  SWE-2.1 Medium · bypass"
     launcher, card, tmux, _ = waiting_devin(project, fake, launchers, ignore_submits=99, held=held)
+    run_until(launcher, lambda: tmux.draft == held)
     run_steps(launcher, 40)
     assert acknowledgements(fake, card["id"]) == []
-    assert tmux.submitted == [PROMPT]
-    assert launcher.load().pending_forward is not None
+    assert tmux.submitted == [PROMPT] and tmux.draft == held
+    assert launcher.load().pending_forward["status"] == "sending"
 
 
 def test_board_keys_changed_unknown_devin_forward_is_not_confirmed(project, fake, launchers):
