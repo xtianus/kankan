@@ -20,7 +20,7 @@ from kankan.config import Paths, atomic_write_json, project_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import RefValue, Update, card_ref
 from kankan.trello import Card, Snapshot
-from kankan import boardsettings, cards, checklists, messages, notify, prefix, workflow
+from kankan import boardsettings, cards, checklists, inspector_publish, messages, notify, prefix, workflow
 from kankan.cards import Record
 
 if TYPE_CHECKING:
@@ -112,6 +112,8 @@ class Normalizer:
                             if card.list_id == list_id and not card.closed), key=lambda card: card.pos)
             for card in queue:
                 seen.add(card.id)
+                if inspector_publish.gated(self.project, card):  # a fix card still being published (inspector T§3)
+                    continue
                 try:
                     self._one(card, entries)
                 except KankanError as err:

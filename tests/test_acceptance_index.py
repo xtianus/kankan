@@ -504,7 +504,7 @@ ACCEPTANCE = {
         ),
         12: (
             "partners_e2e:parallel_delegation_with_a_timeout_a_retry_a_takeover_and_the_outcome_note_before_done",
-            "partners_e2e:question_cards_delegate_nothing_and_the_skills_send_plain_merges_alone",
+            "partners_e2e:question_cards_delegate_nothing_and_plain_merge_can_delegate_tests",
         ),
     },
     "partner-continue": {
@@ -670,6 +670,34 @@ ACCEPTANCE = {
         13: ("devin_model_check:the_sandbox_links_only_the_credentials_into_a_private_home",
              "devin_model_check:the_check_runs_devin_in_that_home_with_the_model_uid_and_no_effort"),
     },
+    "devin-delivery": {
+        1: (
+            "launcher_delivery:a_devin_draft_gets_one_submit_only_retry_then_the_delivery_error",
+            "launcher_delivery:removing_the_delivery_error_with_the_same_draft_allows_a_fresh_pair_of_submit_only_attempts",
+            "adapters_v2:submit_delay_seconds_is_validated_and_kept_when_an_override_omits_it",
+            "tmux:paste_waits_the_submit_delay_before_a_nonempty_submit_key",
+        ),
+        2: (
+            "launcher_delivery:a_manual_submit_before_the_retry_is_acknowledged_once",
+            "launcher_delivery:an_edited_or_uncertain_draft_is_left_untouched",
+            "launcher_delivery:an_edited_devin_forward_with_an_ambiguous_echo_is_not_acknowledged",
+            "unrecognized_screen:a_manual_submit_during_a_screen_block_is_not_resent",
+        ),
+        3: (
+            "launcher_stop:an_unsent_initial_prompt_is_given_back_on_graceful_stop_hold_and_move",
+            "launcher_delivery:unsent_devin_release_rechecks_the_frozen_process_and_worktree",
+            "launcher_resume:an_uncertain_forward_after_a_restart_waits_for_manual_delivery",
+        ),
+        4: (
+            "launcher_stop:a_blocked_started_task_ends_the_graceful_stop_and_resumes_on_start",
+            "launcher_delivery:graceful_stop_allows_the_started_devin_forward_to_retry",
+            "stop_start:stop_state_line_prioritizes_screen_block",
+            "stop_start:stop_report_includes_observed_reason",
+        ),
+        5: ("suspension:repeated_board_checks_log_one_suspend_requested",
+            "launcher_delivery:cancelled_hold_rearms_a_devin_forward_retry"),
+        6: (),
+    },
     "thorough-review": {
         1: ("skill_texts:reviewer_skill_reports_every_problem",
             "effective_skills:skill_show_header_comment_format_and_outside_any_project_prints_default"),
@@ -680,14 +708,108 @@ ACCEPTANCE = {
             "effective_skills:override_replaces_and_keeps_shipped_front_matter_when_missing"),
         5: ("skill_texts:user_manual_describes_thorough_review_reports",),
     },
+    "inspector": {
+        1: (
+            "inspector_dispatch:the_failed_harness_is_excluded_and_ties_go_by_name",
+            "inspector_dispatch:an_actionable_run_publishes_one_linked_fix_card",
+            "inspector_publish:normalization_destination_gets_no_forced_items",
+            "inspector:agent_fail_passes_the_attempt_that_failed",
+        ),
+        2: (
+            "inspector_dispatch:tiers_fall_back_to_implementation_then_any_type",
+            "inspector_dispatch:unavailable_candidates_are_skipped_with_their_reason",
+            "inspector_dispatch:status_lists_waiting_inspections",
+        ),
+        3: (
+            "inspector:convergence_and_branch_reports_have_no_agent",
+            "inspector:no_agent_attempt_records_why_there_is_no_screen",
+            "inspector_publish:screen_evidence_falls_back_to_the_inspectors_transcript",
+            "inspector_dispatch:an_unknown_failed_harness_gets_one_comment_and_no_run",
+        ),
+        4: (
+            "inspector:a_label_added_by_hand_opens_nothing",
+            "inspector:a_control_card_opens_nothing",
+            "inspector:a_recorded_fix_card_or_an_in_flight_marker_opens_nothing",
+            "inspector:cards_outside_the_eligible_lists_open_nothing",
+        ),
+        5: ("inspector_dispatch:hold_and_a_closed_destination_explain_the_wait",),
+        6: (
+            "inspector_dispatch:one_unexpected_exit_is_retried_then_the_second_fails",
+            "inspector_dispatch:an_inconclusive_run_comments_and_creates_no_card",
+            "inspector_publish:a_fix_needing_an_external_action_names_who_can_act",
+        ),
+        7: (
+            "inspector:a_second_report_while_the_label_is_present_opens_nothing",
+            "inspector_dispatch:removing_error_closes_the_inspection_and_stops_its_run",
+            "inspector_dispatch:moving_the_source_out_of_the_eligible_lists_closes_it",
+            "inspector_dispatch:a_created_fix_card_survives_the_recovery_of_its_source",
+        ),
+        8: (
+            "inspector_publish:replay_after_a_crash_between_steps_completes_without_duplicates",
+            "inspector_publish:an_ambiguous_create_is_never_sent_twice_and_is_adopted_by_marker",
+            "inspector:hand_removal_then_a_kankan_write_ends_the_old_occurrence_and_opens_a_new_one",
+        ),
+        9: (
+            "inspector_publish:render_quotes_evidence_redacts_and_keeps_the_marker",
+            "inspector:error_write_opens_one_occurrence_with_redacted_evidence",
+        ),
+        10: ("inspector_publish:analysis_destination_publishes_a_complete_card_once",),
+        11: (
+            "inspector_publish:the_tenth_open_card_stops_creation_until_one_leaves",
+            "inspector_publish:normalization_to_analysis_frees_a_slot",
+            "inspector_publish:a_card_that_left_and_came_back_between_polls_is_out",
+        ),
+        12: (
+            "inspector:off_by_default_writes_the_label_and_touches_nothing_else",
+            "inspector_dispatch:turned_off_keeps_queued_inspections_waiting",
+            "inspector_dispatch:turned_off_still_finishes_an_existing_fix_card",
+        ),
+    },
+    "partner-tests": {
+        1: ("skill_texts:partner_test_runs_and_outcome_order",),
+        2: ("skill_texts:partner_test_runs_and_outcome_order",),
+        3: (
+            "skill_texts:partner_test_runs_and_outcome_order",
+            "partners:the_prompts_hold_the_test_run_paragraph_and_the_lead_wording",
+        ),
+        4: ("partners_e2e:review_test_attempt_keeps_clean_commit_and_blocks_changes",),
+        5: ("partners_e2e:integration_test_attempt_blocks_integrate_and_retests_after_sync",),
+        6: (
+            "partners:every_partner_subcommand_works_in_review_and_integration",
+            "partners:the_new_releasing_commands_refuse_while_a_partner_runs",
+            "partners_e2e:hold_stops_review_test_attempt_before_yield",
+            "partner_ending:end_task_ends_the_partners_of_a_reviewer_and_an_integrator",
+            "partner_ending:recovering_a_dead_reviewer_or_integrator_ends_its_partners_and_keeps_the_records",
+            "partner_ending:an_immediate_stop_ends_the_attempts_of_a_reviewer_and_an_integrator",
+            "limit_reassign:a_stalled_integrators_reassignment_waits_for_its_partner_runner",
+        ),
+        7: ("partners_e2e:question_cards_delegate_nothing_and_plain_merge_can_delegate_tests",),
+        8: (
+            "task_json:workflow_partners_in_review_and_integration_follow_their_own_item",
+            "partners:start_is_refused_naming_the_phases_item_when_it_is_ticked",
+        ),
+        9: ("partners:the_prompts_hold_the_test_run_paragraph_and_the_lead_wording",),
+        10: ("partners:a_usage_limit_fails_the_attempt_and_leaves_the_type_out",),
+        11: ("partners_e2e:an_integrator_follows_a_policy_changed_after_a_reread",),
+        12: ("partners_e2e:hold_stops_implementation_test_attempt_before_yield",),
+        13: (
+            "tune_settings:the_partner_items_of_review_and_integration_are_workflow_defaults",
+            "task_json:workflow_partners_of_a_phase_follow_its_workflow_default",
+            "task_json:workflow_partners_in_review_and_integration_follow_their_own_item",
+            "partners_e2e:review_skip_does_not_disable_implementation_partner",
+        ),
+    },
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
             'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8,
-            'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6}
+            'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
+            'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5}
+SECTION_TITLES = {'devin-delivery': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
-               ("thorough-review", 3): "Thorough review report"}
+               ("thorough-review", 3): "Thorough review report",
+               ("devin-delivery", 6): "Devin delivery and live prompt delivery"}
 
 @cache
 def _test_functions(module: str) -> set[str]:
@@ -702,7 +824,7 @@ def test_acceptance_index_has_every_number() -> None:
     for spec, section in SECTIONS.items():
         path = ROOT / "aispecs" / f"{spec}_spec_functional.md"
         text = path.read_text(encoding="utf-8")
-        _, heading, rest = text.partition(f"## {section}. Acceptance tests\n")
+        _, heading, rest = text.partition(f"## {section}. {SECTION_TITLES.get(spec, 'Acceptance tests')}\n")
         assert heading, path
         scenarios = rest.split("\n## ", 1)[0]
         numbers = {int(number) for number in re.findall(r"^(\d+)\.", scenarios, re.MULTILINE)}

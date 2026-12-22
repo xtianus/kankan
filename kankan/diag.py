@@ -263,6 +263,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
         "integration": integration_branches(project),
         "settings_problems": project.settings.problems(),
         "fast_poll": fast_poll_windows(project),
+        "inspector": _inspector_entries(project, snap),
         "settings_in_progress": settings_in_progress(project, settings_state) if not adapter_error else [],
     }
 
@@ -361,6 +362,38 @@ def _phase_line(phase: str, types: List[Dict[str, Any]], default: int) -> str:
     return messages.STATUS_PHASE.format(phase=phase, entries=entries, descriptions=descriptions)
 
 
+def _inspector_entries(project: Project, snap: Any) -> List[Dict[str, Any]]:
+    """Inspector T§4: the queued, running and waiting inspections and the fix cards whose publication is incomplete,
+    from the journal alone, each with its source card's short link when the snapshot has it."""
+    from kankan import inspector_dispatch
+    entries = inspector_dispatch.status_entries(project)
+    for entry in entries:
+        card = snap.cards.get(entry.get("card")) if entry.get("card") else None
+        entry["short"] = card.short if card is not None else None
+    return entries
+
+
+def inspector_lines(entries: List[Dict[str, Any]]) -> List[str]:
+    lines: List[str] = []
+    for entry in entries:
+        if entry.get("state") == "error":
+            lines.append(messages.STATUS_INSPECTOR_ERROR.format(reason=entry.get("reason")))
+            continue
+        details = [entry["state"]]
+        if entry.get("agent_type"):
+            details.append(str(entry["agent_type"]))
+        if entry.get("fix_card"):
+            details.append(messages.STATUS_INSPECTOR_FIX.format(card=entry["fix_card"]))
+        if entry.get("link_failed"):
+            details.append(messages.STATUS_INSPECTOR_LINK_FAILED.format(reason=entry["link_failed"]))
+        if entry.get("uncertain"):
+            details.append(messages.STATUS_INSPECTOR_UNCERTAIN)
+        if entry.get("wait"):
+            details.append(messages.STATUS_INSPECTOR_WAIT.format(reason=entry["wait"]))
+        lines.append(f"  {entry.get('short') or entry.get('card')}  " + ", ".join(details))
+    return lines
+
+
 def status_text(data: Dict[str, Any]) -> str:
     lines: List[str] = []
     board = data["board"]
@@ -418,6 +451,10 @@ def status_text(data: Dict[str, Any]) -> str:
     for entry in data.get("settings_in_progress") or []:
         lines.append(messages.STATUS_SETTINGS_PROGRESS.format(harness=entry["harness"], card=entry["card"],
                                                               value=entry["value"] or "none"))
+    inspections = inspector_lines(data.get("inspector") or [])
+    if inspections:
+        lines.append(messages.STATUS_INSPECTOR)
+        lines += inspections
     windows = data.get("fast_poll") or []
     if windows:
         lines.append(messages.STATUS_FAST_POLL.format(windows=", ".join(
@@ -822,8 +859,48 @@ def reconcile(project: Project, fix: bool = False) -> List[Issue]:
         raw = cards.parse_records(project)
         liveness = _instance_liveness(project)
     detected = _detect(project, snap, raw, liveness)
+    inspections = _inspector_issues(project, fix)
+    fixed += [issue for issue in inspections if issue.fixed]
+    detected.issues.extend(issue for issue in inspections if not issue.fixed)
     _remedies(project, detected, fix, failures)
     return fixed + detected.issues
+
+
+def _inspector_issues(project: Project, fix: bool) -> List[Issue]:
+    """Inspector T§3–§4: the fix card creations of unknown outcome and the publications not complete yet; with ``fix``,
+    a creation whose card is found by its marker and verified by its creation action is adopted first, and while no
+    dispatcher runs the publications of known fix cards are continued (the dispatcher otherwise does it)."""
+    from kankan import inspector_publish, inspectorstate, login
+    issues: List[Issue] = []
+    try:
+        if fix:
+            for entry in inspector_publish.unresolved(project):
+                try:
+                    if entry["fix_card"] is None and inspector_publish.reconcile(
+                            project, entry["occurrence"]) == inspectorstate.CREATE_CREATED:
+                        adopted = messages.RECONCILE_INSPECTOR_ADOPTED
+                        issues.append(Issue("inspector_fix_card_adopted", entry["source"], adopted, True))
+                except (KankanError, ValueError) as err:
+                    project.log("inspector_publish_failed", occurrence=entry["occurrence"], error=str(err))
+        if fix and not login.dispatcher_alive(project.paths):
+            for entry in inspector_publish.unresolved(project):
+                if entry["fix_card"] is None:
+                    continue
+                try:
+                    source = project.board.card(entry["source"], LIVE)
+                    inspector_publish.advance(project, entry["occurrence"], source)
+                    if not any(e["occurrence"] == entry["occurrence"] for e in inspector_publish.unresolved(project)):
+                        completed = messages.RECONCILE_INSPECTOR_COMPLETED
+                        issues.append(Issue("inspector_publication_completed", entry["source"], completed, True))
+                except (KankanError, ValueError) as err:
+                    project.log("inspector_publish_failed", occurrence=entry["occurrence"], error=str(err))
+        for entry in inspector_publish.unresolved(project):
+            detail = messages.RECONCILE_INSPECTOR_DETAIL.format(reason=entry["reason"], marker=entry["marker"],
+                                                                list=entry["list"])
+            issues.append(Issue("inspector_publication", entry["source"], detail))
+    except KankanError as err:
+        issues.append(Issue("inspector_journal", "inspector", err.message))
+    return issues
 
 
 def _list_name(snap: Snapshot, list_id: Optional[str]) -> str:
@@ -932,7 +1009,8 @@ REMEDY_KINDS = frozenset({
     "holder_not_alive", "instance_dead", "instance_unavailable", "reassignment_pending", "record_list_mismatch",
     "record_of_gone_card", "stale_prefix", "stranded_card", "attachment_dir_without_record", "done_without_merge",
     "unsatisfiable_dependency", "several_branches", "stale_blocked_worktree", "old_label", "push_failed",
-    "integration_branch_checked_out", "foreign_commit", "binding_invalid", "malformed_record"})
+    "integration_branch_checked_out", "foreign_commit", "binding_invalid", "malformed_record", "inspector_publication",
+    "inspector_journal"})
 _HOLDER_KINDS = frozenset({"holder_not_alive", "record_list_mismatch", "record_of_gone_card"})
 _FIXABLE_KINDS = frozenset({"stale_prefix", "stranded_card", "attachment_dir_without_record"})
 _UNREASONED_KINDS = frozenset({"stale_prefix", "attachment_dir_without_record"})
@@ -1010,6 +1088,10 @@ def _remedies(project: Project, detected: _Detected, fix: bool, failures: Mappin
             text = messages.RECONCILE_REMEDY_DOCTOR
         elif kind == "malformed_record":
             text = messages.RECONCILE_REMEDY_MALFORMED
+        elif kind == "inspector_publication":
+            text = messages.RECONCILE_REMEDY_INSPECTOR
+        elif kind == "inspector_journal":
+            text = messages.RECONCILE_REMEDY_INSPECTOR_JOURNAL
         else:
             text = messages.RECONCILE_REMEDY_UNKNOWN
         issue.remedy = text

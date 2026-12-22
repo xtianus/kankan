@@ -104,13 +104,13 @@ COMMANDS = {
     "kankan-implementation": ["kankan done --plan", "kankan done --skip-review", "kankan answer --turn",
                               "kankan handoff --turn", "kankan make-task --turn", "kankan yield", "Review outcome:",
                               "git merge --no-ff", "kankan wait --json", "kankan ask"],
-    "kankan-review": ["git diff", "kankan changes --file", "kankan done"],
-    "kankan-integration": ["kankan sync", "kankan verify --tested", "kankan integrate --tested", "kankan tests-failed --file",
+    "kankan-review": ["kankan-partners", "git diff", "kankan changes --file", "kankan done"],
+    "kankan-integration": ["kankan-partners", "kankan sync", "kankan verify --tested", "kankan integrate --tested", "kankan tests-failed --file",
                            "kankan block", "kankan done", "main_moved"],
     "kankan-teamreview": ["kankan teamreview --file", "kankan note", "Team review outcome:", "kankan ask", "timeout"],
     "kankan-partners": ["kankan partner list", "kankan partner start --type", "--brief", "kankan partner wait",
                         "kankan partner stop --all", "Partner outcome:", "no partner available",
-                        "no subtask delegated", "taken over:", "git diff", "usage_limit", "attention"],
+                        "no subtask delegated", "taken over:", "test runs:", "git diff", "usage_limit", "attention"],
 }
 
 

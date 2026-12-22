@@ -209,3 +209,21 @@ def test_skills_say_a_resume_prompt_is_never_an_answer():
         text = skill_text(skill)
         assert "Resumed at" not in text, skill
         assert "(a new conversation or the task prompt, not a resume prompt), run `kankan wait --json`" in text, skill
+
+
+def test_partner_test_runs_and_outcome_order():
+    partners = skill_text("kankan-partners")
+    assert "## Test runs" in partners and "## In review and integration" in partners
+    assert "test runs: <p> by partners, <s> taken over" in partners
+    assert "After the last test run and before the command giving the card on" in partners
+    assert "A report of failing tests is a result" in partners
+    implementation = skill_text("kankan-implementation")
+    assert "post the `Partner outcome:` note after the last run" in implementation
+    assert "short plain-merge note" in implementation
+    integration = skill_text("kankan-integration")
+    assert "counts the runs of every path of the task together" in integration
+    assert "Partner outcome (replaces the earlier note):" in integration
+    assert "--untracked-files=all" in partners
+    assert "git rev-parse HEAD" in partners and "git diff --cached" in partners  # review 2: commit and index too
+    assert "git ls-files --stage -z" in partners and "literal,exclude" in partners and "joined by `&&`" in partners  # review 3: literal paths, symlinks, failures
+    assert "the report's commit is the one recorded" in partners

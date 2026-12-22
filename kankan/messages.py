@@ -67,7 +67,8 @@ UP_DESCRIPTION = (
     "and integration and names the teamreview teammates;\n"
     "<phase>=... overrides one phase (impl or implementation), teamreview=... the teammates, and an empty "
     "teamreview= clears them.\n"
-    "partners=... names the partners implementers may hand subtasks to (never taken from the shared list), and an "
+    "partners=... names the partners the agents of implementation, review and integration may hand subtasks to "
+    "(never taken from the shared list), and an "
     "empty partners= clears them.\n"
     "A type given without a maximum gets 5. Without arguments, `kankan up` reuses the saved configuration.\n\n"
     "Example:\n  kankan up claude-opus55-medium,codex-gpt61sol-high:2 integration=claude-sonnet5-medium")
@@ -139,6 +140,8 @@ TUNE_DESCRIPTIONS = {
     "push_main": "Push the integration branch to origin after each integration.",
     "main_moved_retries": "How many times an integration is retried when the integration branch moved meanwhile.",
     "delete_card_branches": "Delete a card's branch once it is integrated and the card is in Done.",
+    "inspector_enabled": ("Let an Inspector agent of another harness diagnose each new card Error and create a fix "
+                          "card for it."),
     "overlap_ignore": "Paths or globs left out of the check of overlapping cards in Implementation.",
     "overlap_small_bytes": ("Files of at most this many bytes on the integration branch are left out of the check "
                             "of overlapping cards; 0 turns this off."),
@@ -156,7 +159,7 @@ TUNE_DESCRIPTIONS = {
     "tail_lines": "Number of non-blank screen lines read to tell an agent's state.",
     "teamreview_timeout_minutes": "Minutes a team review round may take before it is stopped.",
     "partner_timeout_minutes": "Minutes a partner's attempt may take before it is stopped and counts as failed.",
-    "partner_max_parallel": "Partner attempts an implementer may run at once in one task.",
+    "partner_max_parallel": "Partner attempts an agent of implementation, review or integration may run at once in one task.",
     "login_poll_minutes": "Minutes between the checks of the harnesses' logins.",
     "login_attempt_minutes": "Minutes a sign-in attempt started from the Login card waits for the user.",
     "login_probe_seconds": "Seconds a probe of a harness that was logged out may take to show it works again.",
@@ -448,8 +451,8 @@ SETTINGS_HELP = (_TREE_HELP + "It is the model version and effort that harness r
 SETTINGS_TEAMREVIEW_HELP = (_TREE_HELP + "The types are the teammates team review asks. An empty checklist: that "
                             "harness is not a teammate. A change applies from the next team review; an invalid card "
                             "keeps the last valid value with `Error` until it is fixed.")
-SETTINGS_PARTNERS_HELP = (_TREE_HELP + "The types are the partners an implementer may hand subtasks to, its own "
-                          "harness included. An empty checklist: that harness offers no partner. A change applies "
+SETTINGS_PARTNERS_HELP = (_TREE_HELP + "The types are the partners an agent of implementation, review or integration may hand subtasks "
+                          "to, its own harness included. An empty checklist: that harness offers no partner. A change applies "
                           "from the next partner started; an invalid card keeps the last valid value with `Error` "
                           "until it is fixed.")
 SETTINGS_APPLIED = "kankan: applied: {changes}, from the next task"
@@ -472,7 +475,7 @@ SETTINGS_REJECTED = ("kankan: {harness} rejected `{type}`: {message}\n{harness} 
 SETTINGS_REJECTED_BY_KEY = {
     "teamreview": ("kankan: {harness} rejected `{type}`: {message}\nTeam review skips the {harness} teammate until "
                    "another item is ticked or {harness} changes version."),
-    "partners": ("kankan: {harness} rejected `{type}`: {message}\nImplementers cannot hand subtasks to the {harness} "
+    "partners": ("kankan: {harness} rejected `{type}`: {message}\nAgents cannot hand subtasks to the {harness} "
                  "partner until another item is ticked or {harness} changes version."),
 }
 # claude-model-checks F§2: a usage limit met by the model checks, and a logout they confirmed
@@ -691,6 +694,21 @@ DELIVERY_FAILED = ("kankan: {instance}'s agent did not take {what} twice; the ta
 DELIVERY_WHAT_PROMPT = "the task prompt"
 DELIVERY_WHAT_NEW = "the new-conversation command `{command}`"
 DELIVERY_RECOVERED = "kankan: the agent took the task; it goes on."
+DEVIN_DELIVERY_FAILED = ("kankan: {instance} could not confirm submission to Devin. "
+                         "Inspect the session (`tmux attach -t {session}`). {recovery}\n"
+                         "Last lines of the screen:\n```\n{excerpt}\n```")
+DEVIN_DELIVERY_ENTER = ("Press Enter to submit the draft you see, or remove `Error` on this card "
+                        "to give kankan a fresh pair of submit attempts.")
+DEVIN_DELIVERY_INSPECT = ("Check the composer and transcript. If the input still needs to be delivered, "
+                          "submit it manually after resolving any existing draft.")
+DEVIN_FORWARD_UNCERTAIN = ("kankan: Devin restarted while forwarding board input `{input}`. "
+                           "Check the prior work before submitting that input manually with its task context "
+                           "(`tmux attach -t {session}`). If the work already covers the input, continue the task "
+                           "in the pane. New forwards wait until this input is resolved.")
+STOP_SCREEN_REASON = "the screen was blocked"
+STOP_DELIVERY_REASON = "prompt delivery needs manual recovery"
+STOP_BLOCKED = ("kankan: {instance} stopped because {reason}. "
+                "The card stays with the instance and resumes on the next `kankan start`.")
 START_FAILED = "kankan: the agent of {instance} did not start: {reason}."
 START_FAILED_SCREEN = "{text}\nLast lines of the screen:\n```\n{excerpt}\n```"
 LIMIT_STOP_PENDING = ("kankan: {instance} has had a stop request pending for {minutes} minutes, but its agent is "
@@ -960,9 +978,16 @@ DONE_HELP = "hand over an analysis file, or declare the phase's work done (agent
 CHANGES_HELP = "attach a review report and send the card back (agent command)"
 TEAMREVIEW_HELP = "prepare a snapshot and teammate commands for team review (agent command)"
 TEAMREVIEW_SKIP_OPTION = "skip teamreview in {phase}"
-PARTNERS_SKIP_OPTION = "skip partner in implementation"  # strong-weak T§4
+PARTNERS_SKIP_OPTION = "skip partner in {phase}"  # strong-weak T§4, partner-tests T§2: one item per phase
+
+
+def partner_skip_item(phase: str) -> str:
+    """The `Workflow` item that turns partners off in ``phase`` (partner-tests T§2)."""
+    return PARTNERS_SKIP_OPTION.format(phase=PHASE_NAMES[phase])
+
+
 # strong-weak T§5–§9: the `kankan partner` command, its refusals and the partner's prompt
-PARTNER_HELP = "start, continue, wait for and stop partners that take implementation subtasks (agent command)"
+PARTNER_HELP = "start, continue, wait for and stop partners that take subtasks of a task (agent command)"
 PARTNER_LIST_HELP = "the partner types available in this task, the limits and the attempts so far"
 PARTNER_START_HELP = "hand a subtask to a partner"
 PARTNER_START_TYPE_HELP = "the partner's agent type, one of `kankan partner list`'s available types"
@@ -975,9 +1000,8 @@ PARTNER_STOP_HELP = "stop attempts and every process they started"
 PARTNER_STOP_ID_HELP = "the attempts to stop"
 PARTNER_STOP_ALL_HELP = "stop every running attempt of the task"
 PARTNER_COMMAND_REFUSED = "partners run no kankan agent command; report to your lead instead"
-PARTNER_SKIPPED = ("strong-weak collaboration is off in this task (`skip partner in implementation`): "
-                   "work alone")
-PARTNER_SKIPPED_REASON = "`skip partner in implementation` is ticked or is the workflow default"
+PARTNER_SKIPPED = "strong-weak collaboration is off in this task (`{item}`): work alone"
+PARTNER_SKIPPED_REASON = "`{item}` is ticked or is the workflow default"
 PARTNER_TYPE_UNAVAILABLE = "{type} is not an available partner type; available: {available}"
 PARTNER_NONE_AVAILABLE = "none"
 PARTNER_BRIEF_INVALID = "the brief {path} must be a readable regular file of at most {limit} bytes"
@@ -1009,13 +1033,19 @@ PARTNER_RULES = (
     "- Never commit, change branch, stash, reset or clean the worktree: the lead checks and commits your work.\n"
     "- Change only the files your brief allows; other files may be in use by other partners.\n"
     "- Run the tests your brief asks for, and only those.\n"
+    "- When your brief asks only for a test run, change no tracked file and leave only files the repository "
+    "ignores. Report the command, the tested state (`git rev-parse HEAD` and whether `git status --porcelain` showed "
+    "uncommitted changes), the verdict the output supports, the counts when the test runner shows them, and each "
+    "failing test with its error and likely cause. Read the whole output; when the test runner shows nothing more, its "
+    "exit status with the verdict it supports is a usable report. When a failing test may come from the machine's "
+    "load, run it once more on its own and report both results: the run's verdict stays the same.\n"
     "- End with a short report as your final message: what you did, the files you changed, the tests you ran and "
     "their results, and anything left open or that you could not do.\n"
 )
 PARTNER_PREAMBLE = (
     "# You are a partner\n\n"
-    "An implementer (the lead) hands you one subtask of its kankan card. You are not the implementer: the kankan task, "
-    "its card and its protocol are the lead's.\n\n" + PARTNER_RULES
+    "A kankan agent (the lead: the card's implementer, reviewer or integrator) hands you one subtask of its card. You "
+    "are not the lead: the kankan task, its card and its protocol are the lead's.\n\n" + PARTNER_RULES
 )
 PARTNER_CONTINUE_PREAMBLE = (
     "# Continue your partner subtask\n\n"
@@ -1331,6 +1361,12 @@ STATUS_IBRANCH_DELETED = "{branch}: deleted (the next card labelled with it crea
 STATUS_IBRANCH_CHECKED_OUT = "warning: {branch} is checked out in {path}: only kankan may move it"
 STATUS_SETTINGS_PROBLEM = "Settings: {problem}"
 STATUS_FAST_POLL = "fast-poll windows: {windows}"
+STATUS_INSPECTOR = "Inspections:"
+STATUS_INSPECTOR_ERROR = "  the Inspector journal cannot be read: {reason}"
+STATUS_INSPECTOR_FIX = "fix card {card}"
+STATUS_INSPECTOR_LINK_FAILED = "the link on the source card could not be posted: {reason}"
+STATUS_INSPECTOR_UNCERTAIN = "the fix card's creation is uncertain (kankan reconcile)"
+STATUS_INSPECTOR_WAIT = "waiting: {reason}"
 STATUS_SETTINGS_PROGRESS = "{harness}: `{value}` in force, choice in progress on {card}"
 STATUS_FAST_POLL_WINDOW = "{name} ({left} s left)"
 ADAPTER_NEEDS_HARNESS = "a saved screen needs --harness <harness>"
@@ -1368,6 +1404,12 @@ RECONCILE_RESUME_DELETED = "unused or expired"
 RECONCILE_DONE_LABELS = "kankan's labels removed from a card in Done"
 RECONCILE_PREFIX_REMOVED = "instance prefix removed"
 RECONCILE_TEAMREVIEW = "leftover team review worktree removed"
+RECONCILE_INSPECTOR_ADOPTED = "Inspector fix card found by its marker and adopted"
+RECONCILE_INSPECTOR_COMPLETED = "Inspector fix card publication completed (no dispatcher was running)"
+RECONCILE_INSPECTOR_DETAIL = "{reason} (marker `{marker}`, list {list})"
+RECONCILE_REMEDY_INSPECTOR = ("an unresolved creation: keep one card carrying the marker in that list, then `kankan reconcile "
+                              "--fix` adopts it; an incomplete card: the dispatcher finishes it")
+RECONCILE_REMEDY_INSPECTOR_JOURNAL = "fix or remove <git common dir>/kankan/inspector/journal.json"
 RECONCILE_PARTNERS = "partner attempts of a removed instance ended and deleted"
 RECONCILE_STRANDED_FIXED = "{short} moved from {list} to the top of Analysis"
 RECONCILE_STRANDED_MOVED = ("kankan: this card was moved from {list} back to the top of Analysis: its work was done in "

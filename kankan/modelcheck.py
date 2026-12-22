@@ -6,6 +6,7 @@ import json
 import os
 import re
 import signal
+import shutil
 import subprocess
 import tempfile
 import time
@@ -137,10 +138,70 @@ TOML_STRING = re.compile(r"""=\s*["']([^"'\n]*)["']""")
 XDG_ROOTS = ('XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME')
 
 
-def check_sandbox(model_check_home: Mapping[str, Any] | None) -> CheckSandbox:
+def _file_secrets(original: Path, name: str) -> set[str]:
+    """Every string value of one credential file (its whole text too); none when it cannot be read."""
+    secrets: set[str] = set()
+    try:
+        raw = original.read_text()
+        secrets.add(raw.strip())
+
+        def collect(value: object) -> None:
+            if isinstance(value, str):
+                secrets.add(value)
+            elif isinstance(value, dict):
+                for item in value.values():
+                    collect(item)
+            elif isinstance(value, list):
+                for item in value:
+                    collect(item)
+        if name.endswith('.toml'):
+            # devin-harness T§9: Devin's credentials are TOML: each quoted value is a secret of its own
+            secrets.update(value for value in TOML_STRING.findall(raw) if len(value) >= 8)
+        else:
+            collect(json.loads(raw))
+    except (OSError, ValueError):
+        pass
+    return secrets
+
+
+def credential_values(model_check_home: Mapping[str, Any] | None) -> set[str]:
+    """The secrets of an adapter's credential files (``model_check_home``), read where ``check_sandbox`` links them
+    from, without preparing a sandbox: the values a capture must never carry (inspector T§1)."""
+    if not model_check_home:
+        return set()
+    origin = model_check_home.get('from')
+    source = Path(os.path.expanduser(origin)) if origin \
+        else Path(os.environ.get(model_check_home['env'], str(Path.home()/'.codex')))
+    secrets: set[str] = set()
+    for name in model_check_home.get('files', []):
+        if (source/name).is_file():
+            secrets.update(_file_secrets(source/name, name))
+    return secrets
+
+
+class _FixedDirectory(tempfile.TemporaryDirectory[str]):
+    """A resettable private directory owned by an attempt."""
+
+    def __init__(self, path: Path) -> None:
+        if path.is_symlink():
+            path.unlink()
+        elif path.exists():
+            shutil.rmtree(path)
+        path.mkdir(mode=0o700, parents=True)
+        self.name = str(path)
+
+    def cleanup(self) -> None:
+        path = Path(self.name)
+        if path.is_symlink():
+            path.unlink()
+        else:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def check_sandbox(model_check_home: Mapping[str, Any] | None, parent: Path | None = None) -> CheckSandbox:
     """Prepare a model check's sandbox for an adapter's ``model_check_home`` (``{"env": ..., "files": [...], "from": ...}``)."""
-    work = _isolated_directory('kankan-model-check-')
-    home = _isolated_directory('kankan-model-home-')
+    work = _isolated_directory('kankan-model-check-') if parent is None else _FixedDirectory(parent / 'work')
+    home = _isolated_directory('kankan-model-home-') if parent is None else _FixedDirectory(parent / 'home')
     env = dict(os.environ)
     secrets: set[str] = set()
     if model_check_home:
@@ -153,26 +214,7 @@ def check_sandbox(model_check_home: Mapping[str, Any] | None) -> CheckSandbox:
             original = source / name
             if original.is_file():
                 # A CLI failure can echo credential data; none of it belongs in the result cache.
-                try:
-                    raw = original.read_text()
-                    secrets.add(raw.strip())
-
-                    def collect(value: object) -> None:
-                        if isinstance(value, str):
-                            secrets.add(value)
-                        elif isinstance(value, dict):
-                            for item in value.values():
-                                collect(item)
-                        elif isinstance(value, list):
-                            for item in value:
-                                collect(item)
-                    if name.endswith('.toml'):
-                        # devin-harness T§9: Devin's credentials are TOML: each quoted value is a secret of its own
-                        secrets.update(value for value in TOML_STRING.findall(raw) if len(value) >= 8)
-                    else:
-                        collect(json.loads(raw))
-                except (OSError, ValueError):
-                    pass
+                secrets.update(_file_secrets(original, name))
                 target = Path(home.name)/name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.symlink_to(original.resolve())

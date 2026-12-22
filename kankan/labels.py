@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, MutableMapping, Protocol
 
-from kankan import clock
+from kankan import clock, inspector
 from kankan.boardreader import LIVE
 from kankan.config import project_lock
 from kankan.errors import KankanError
@@ -54,9 +54,16 @@ def drop_cause(causes: Causes, card_id: str, label_id: str) -> None:
 
 
 def set_label(project: Project, card_id: str, label_id: str, cause: str, store: CauseStore | None,
-              comment: str | None = None, op_id: str | None = None) -> None:
-    """Add one label, record why in ``store`` (the setter's state), and optionally comment, once per ``op_id``."""
-    project.trello.add_label(card_id, label_id)
+              comment: str | None = None, op_id: str | None = None,
+              attribution: inspector.Attribution | None = None) -> None:
+    """Add one label, record why in ``store`` (the setter's state), and optionally comment, once per ``op_id``.
+
+    A workflow ``Error`` passes its failure-time ``attribution``: with ``inspector_enabled`` on, the write may open an
+    Inspector occurrence (inspector T§1)."""
+    if label_id == project.cfg.labels.get("error") and attribution is not None:
+        inspector.write_error(project, card_id, cause, attribution, lambda: project.trello.add_label(card_id, label_id))
+    else:
+        project.trello.add_label(card_id, label_id)
     if store is not None:
         store.record_cause(card_id, label_id, cause)
     if comment:
@@ -69,9 +76,13 @@ def clear_label(project: Project, card_id: str, label_id: str, cause: str | None
     None); return True if removed. A label the user set has no recorded cause and stays (workflow T§4.2)."""
     if store is not None and cause is not None and store.cause(card_id, label_id) != cause:
         return False
+    is_error = label_id == project.cfg.labels.get("error")
+    open_occurrence = inspector.open_occurrence(project, card_id) if is_error else None  # before the removal
     project.trello.remove_label(card_id, label_id)
     if store is not None:
         store.forget_cause(card_id, label_id)
+    if is_error:
+        inspector.end_on_removal(project, card_id, open_occurrence)
     project.log("label_cleared", card=card_id, label=label_id, cause=cause)
     return True
 

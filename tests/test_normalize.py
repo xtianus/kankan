@@ -70,6 +70,7 @@ def test_normalization_steps_and_stays(project, fake):
     assert set(checklists.WORKFLOW_ITEMS) <= set(workflow)
     assert workflow["skip review phase"] and not workflow["skip analysis phase"]
     assert workflow["skip partner in implementation"]  # strong-weak F§3: its workflow default
+    assert not workflow["skip partner in review"] and not workflow["skip partner in integration"]  # partner-tests F§3.1
     assert f"only use {CLAUDE} for analysis" in workflow and not workflow["only use codex for review"]
     assert member["id"] in card["idMembers"]
     assert len([c for c in fake.card_comments(raw["id"]) if "this card is normalized" in c]) == 1
@@ -161,6 +162,35 @@ def test_edited_workflow_defaults_apply_only_to_newly_normalized_cards(project, 
         "automatically approve technical specification",
     }
     assert items(fake, first, checklists.WORKFLOW)["skip review phase"]
+
+
+def test_card_normalized_earlier_gets_the_new_partner_items_when_normalized_again(project, fake):
+    """partner-tests T§2, workflow F§5.1: a card waiting with `✅ ` on HOLD keeps its checklist as the user left it (the
+    two phase items stay absent); once back in `Normalization` without `✅ ` it gets them with the workflow defaults,
+    its own ticks stay and no item is added twice."""
+    write_settings(project.paths.repo, {"workflow.skip-partner-in-review": True})
+    raw = fake.add_card(project.cfg.lists["normalization"], "Task")
+    run(project)
+    assert card_of(fake, raw["id"])["name"] == NORMALIZED + "Task"
+    gone = ("skip partner in review", "skip partner in integration")
+    for checklist in fake.state["checklists"].values():
+        if checklist["idCard"] == raw["id"] and checklist["name"] == checklists.WORKFLOW:
+            checklist["checkItems"] = [i for i in checklist["checkItems"] if i["name"] not in gone]
+            for item in checklist["checkItems"]:
+                if item["name"] == "skip review phase":
+                    item["state"] = "complete"  # the user's tick
+    run(project)
+    waiting = items(fake, raw["id"], checklists.WORKFLOW)
+    assert not set(gone) & set(waiting) and waiting["skip review phase"]
+    card_of(fake, raw["id"])["name"] = "Task"
+    run(project)
+    workflow = items(fake, raw["id"], checklists.WORKFLOW)
+    assert workflow["skip partner in review"] and not workflow["skip partner in integration"]
+    assert workflow["skip review phase"]
+    assert set(checklists.WORKFLOW_ITEMS) <= set(workflow)
+    names = [item["name"] for c in fake.state["checklists"].values()
+             if c["idCard"] == raw["id"] and c["name"] == checklists.WORKFLOW for item in c["checkItems"]]
+    assert len(names) == len(set(names))
 
 
 def test_hold_removed_routes_without_requiring_items(project, fake):

@@ -21,9 +21,11 @@ def test_question_followup_handoff_and_make_task(git_repo, fake_trello, monkeypa
     project = initialize(git_repo, fake_trello, monkeypatch, tmux_server, scenarios, scripts)
     cfg = project.cfg
 
-    def question(name):
+    def question(name, *, hold=False):
         card = fake_trello.add_card(cfg.lists["kankan"], name)
         fake_trello.user_label(card["id"], cfg.labels["question"])
+        if hold:
+            fake_trello.user_label(card["id"], cfg.labels["hold"])
         fake_trello.user_move(card["id"], cfg.lists["analysis"])
         return card["id"]
 
@@ -37,7 +39,11 @@ def test_question_followup_handoff_and_make_task(git_repo, fake_trello, monkeypa
     assert wait_for(lambda: posted(first, "Follow-up answer"), 65), diagnostics(project, scenarios)
     fake_trello.user_label(first, cfg.labels["question"], add=False)
     assert wait_for(lambda: posted(first, "Agreed work") and fake_trello.card_list(first) in (cfg.lists["normalization"], cfg.lists["analysis"]), 65), diagnostics(project, scenarios)
-    second = question("Can you produce a report?")
+    # Dispatch refreshes the board after routing questions. Keep this card from being claimed in Analysis
+    # if it appears between those two steps. The test only scripts the implementation agent.
+    second = question("Can you produce a report?", hold=True)
+    assert wait_for(lambda: fake_trello.card_list(second) == cfg.lists["impl"], 90), diagnostics(project, scenarios)
+    fake_trello.user_label(second, cfg.labels["hold"], add=False)
     assert wait_for(lambda: fake_trello.card_list(second) == cfg.lists["review"], 90), diagnostics(project, scenarios)
     record = project.refs.read(card_ref(second)).meta
     assert cfg.labels["question"] not in fake_trello.state["cards"][second]["idLabels"]

@@ -260,3 +260,21 @@ def test_a_model_check_usage_limit_pauses_its_harness_and_names_the_cause(projec
 
 def fake_card(project, card_id):
     return project.board.snapshot(LIVE).cards[card_id]
+
+
+def test_instance_limit_reason_and_precedence(project, fake, types):
+    plain = card(project, fake)
+    restricted = card(project, fake, ticks=["only use claude for implementation"])
+    limited = [view("review-claude-2", CLAUDE, "limited"), view("analysis-claude-1", CLAUDE, "limited"),
+               view("impl-claude-2", CLAUDE, "idle")]
+    reason = "claude usage limit (analysis-claude-1)"
+    for ident in (plain, restricted):
+        assert choose(project, types, ident, phase_types={"impl": [CLAUDE]}, views=limited) == reason
+    assert choose(project, types, plain, phase_types={"impl": [CLAUDE, CODEX]}, views=limited) == CODEX
+    assert choose(project, types, plain, phase_types={"impl": [CLAUDE]}, views=limited,
+                  check=lambda _: "needed") == dispatcher.NOT_VERIFIED
+    ctx = replace(ctx_for(project, types, {"impl": [CLAUDE]}, views=limited),
+                  check_limits={"claude": "model check limit"})
+    assert dispatcher.choose_type(ctx.snapshot.cards[plain], "impl", ctx) == "model check limit"
+    assert choose(project, types, plain, phase_types={"impl": [CLAUDE, CODEX]}, views=limited +
+                  [view("impl-codex-1", CODEX, "waitinguser")]) == dispatcher.MAX_REACHED

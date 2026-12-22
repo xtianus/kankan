@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NoReturn, Optional, Set
 
-from kankan import build, clock, fastpoll, faults, partners, procutil
+from kankan import build, clock, devindelivery, fastpoll, faults, partners, procutil
 from kankan.agentstatus import Event, OscChannel, match
 from kankan.boardreader import LIVE, max_age
 from kankan.config import atomic_write_json, check_registry, project_lock
@@ -88,6 +88,7 @@ class Write:
     forwarded: Optional[str] = None  # a question turn's op-id: "forwarded to the agent" once confirmed (workflow T§11.3)
     pending_forward: bool = False
     question_label_removed: bool = False
+    initial: bool = False
 
 
 class AgentStartError(KankanError):
@@ -143,6 +144,7 @@ class Launcher:
         self.limit_stop_since: Optional[float] = None
         self.limit_stop_reported = False
         self.next_board_check = 0.0
+        self.next_cleanup_retry = 0.0
         self.next_registry_check = 0.0
         self.registry_loss: Optional[KankanError] = None
         self.board_unreachable = False
@@ -155,6 +157,7 @@ class Launcher:
         self.login_check: Optional[login.Check] = None
         self.login_in_until = 0.0
         self.last_screen = ""
+        self.last_screen_task: Optional[str] = None  # the task held when ``last_screen`` was read (inspector T§1)
         self.last_write_at: Optional[float] = None  # wall time of kankan's last write (agents T§5.9)
         self.last_write_mono: Optional[float] = None
         self.unknown_since: Optional[float] = None  # monotonic start of the current unrecognized screen
@@ -211,6 +214,17 @@ class Launcher:
     def setting(self, key: str) -> Any:
         return self.project.settings.get(key)
 
+    def attribution(self, detail: str, task: Optional[Dict[str, Any]] = None) -> Any:
+        """The Inspector's failure-time attribution of an ``Error`` this launcher reports (inspector T§1): the failing
+        task's type, the screen last read while that very task was held (a screen read under another assignment is
+        never passed: ``cards.error_attribution`` then reads the pane under its ownership check) and the HEAD of the
+        task's own checkout."""
+        task = task if task is not None else self.task
+        mine = task is not None and self.last_screen_task is not None and self.last_screen_task == task.get("id")
+        return cards.error_attribution(
+            self.project, detail, instance=self.instance, task=task,
+            screen=(self.last_screen or None) if mine else None, worktree=(task or {}).get("worktree"))
+
     def log(self, event: str, /, **fields: Any) -> None:
         self.project.log(event, instance=self.instance, **fields)
 
@@ -252,6 +266,7 @@ class Launcher:
     def screen(self) -> Classification:
         text = self.tmux.capture(self.pane) if self.pane is not None else ""
         self.last_screen = text or ""
+        self.last_screen_task = self.task.get("id") if self.task else None
         return classify(self.adapter, self.last_screen, self.setting("tail_lines"), clock.now())
 
     def quiet(self) -> bool:
@@ -283,7 +298,7 @@ class Launcher:
             if now - self.settle_ready < self.setting("ready_settle_seconds"):
                 return False
             self.settled = True
-        return ready and self.quiet()
+        return ready and self.quiet() and (self.harness != "devin" or devindelivery.composer(self) == "empty")
 
     def forget_turn(self) -> None:
         """Approval-wait T§2.1: a later write to the pane, a signal, a suspension, the end of the task or a restart
@@ -293,7 +308,10 @@ class Launcher:
 
     def paste(self, text: str) -> None:
         self.forget_turn()
-        self.tmux.paste(self.pane, text, self.adapter.submit_key)
+        if self.adapter.submit_delay_seconds:
+            self.tmux.paste(self.pane, text, self.adapter.submit_key, self.adapter.submit_delay_seconds)
+        else:
+            self.tmux.paste(self.pane, text, self.adapter.submit_key)
         self.fresh_agent = False
         self.last_write_at, self.last_write_mono, self.last_write_text = _wall(), clock.monotonic(), text
         self.log("pane_write", text=text[:200])
@@ -320,8 +338,10 @@ class Launcher:
         def reset(state: InstanceState) -> None:
             state.status_period = None
             state.status_silent = False
-            state.delivery = None
-            state.screen_blocked = None
+            if not (state.task and (state.screen_blocked or {}).get("card") == state.task.get("card")):
+                state.screen_blocked = None
+            elif state.screen_blocked is not None:
+                state.screen_blocked["blocked"] = False  # keep only the old episode's recovery duties
             state.harness_prompt = None
         self.update(reset)
         if previous.status_period and previous.status_period.get("pid") != os.getpid() and self.pane:
@@ -347,6 +367,7 @@ class Launcher:
         # the held task first, so that ``starting`` is written with it (derived ``working``, agents T§5.3): the
         # dispatcher never sees this instance idle while it resumes a card
         self.resume_held(previous)
+        self.post_stop_comment()
         self.set_state("starting")
         if self.pane is not None:
             current = self.tmux.run(["display-message", "-p", "-t", self.pane, "#{session_name}"]).stdout.strip()
@@ -463,7 +484,8 @@ class Launcher:
         if self.task is not None:
             try:
                 labels.set_label(self.project, self.task["card"], self.project.cfg.labels["error"], "startup",
-                                 self.store, comment=text, op_id=f"startup-{self.task['id']}")
+                                 self.store, comment=text, op_id=f"startup-{self.task['id']}",
+                                 attribution=self.attribution(text))
             except KankanError as err:
                 self.log("label_failed", error=err.message)
         raise AgentStartError(Status.NEEDS_ACTION, text)
@@ -564,8 +586,13 @@ class Launcher:
             if state.task is not None:
                 from kankan import qa
                 qa.dropped(self, previous)
-                self.update(lambda s: setattr(s, "task", None))
                 self.log("task_dropped", task=previous.get("id"))
+            def clear(s: InstanceState) -> None:
+                s.task = None
+                s.delivery = None
+                s.screen_blocked = None
+                s.suspension_logged = None
+            self.update(clear)
             return
         record = held[0]
         restarts = 0
@@ -599,7 +626,9 @@ class Launcher:
                 qa.drop_orphan(self.project, record.card, previous["conversation"])
         waiting = state.state == "waitinguser" or state.launcher_state == "waiting_human"
         pending = state.pending_forward
-        replay_forward = bool(same and pending and pending.get("card") == record.card
+        uncertain_forward = bool(self.harness == "devin" and same and pending and pending.get("card") == record.card
+                                 and pending.get("status") == "sending")
+        replay_forward = bool(not uncertain_forward and same and pending and pending.get("card") == record.card
                               and pending.get("status") in ("queued", "sending"))
         self.task = task
 
@@ -607,6 +636,12 @@ class Launcher:
             s.task = task
             s.signal = None
             s.suspend_requested = None
+            if same and s.delivery and s.delivery.get("retired"):
+                self.remember_delivery_cleanup(s)
+            s.delivery = None
+            if not same:
+                s.suspension_logged = None
+                s.screen_blocked = None
             if record.kind != "question":
                 s.question_checkout = False
             pending = s.pending_forward
@@ -615,7 +650,12 @@ class Launcher:
                 pending["task_id"] = task["id"]
                 if pending.get("status") == "sending":
                     pending.setdefault("head", None)  # approval-wait T§2.1: a legacy journal has no usable baseline
-                    pending["status"] = "queued"
+                    if uncertain_forward:
+                        pending["uncertain"] = True
+                        pending.pop("recovery_transcript", None)
+                        pending.pop("recovery_published", None)
+                    else:
+                        pending["status"] = "queued"
         self.update(put)
         self.log("task_resumed", card=record.card, task=task["id"], waiting=waiting)
         if integrated:
@@ -632,7 +672,9 @@ class Launcher:
         if record.kind == "question":
             self.resume_question(task, record)
             return
-        if replay_forward or (waiting and not self.new_input(record)):
+        if replay_forward or (waiting and not uncertain_forward and not self.new_input(record)
+                              and not (self.harness == "devin" and self.store.cause(
+                                  record.card, self.project.cfg.labels["error"]) == "delivery")):
             self.resume_state = "waiting_human"
             self.waiting_saw_ready = True
             return
@@ -680,7 +722,8 @@ class Launcher:
             # the `Error` was removed that fails again comments anew
             labels.set_label(self.project, task["card"], self.project.cfg.labels["error"], failure.cause, self.store,
                              comment=failure.comment,
-                             op_id=f"resume-{failure.cause}-{task['assignment']}-{self.reconcile_attempt}")
+                             op_id=f"resume-{failure.cause}-{task['assignment']}-{self.reconcile_attempt}",
+                             attribution=self.attribution(failure.comment, task))
         except KankanError as err:
             self.log("label_failed", error=err.message)
 
@@ -805,7 +848,7 @@ class Launcher:
         procutil.reap_adopted(self.own_children())
         cls = self.screen() if self.agent is not None or self.state != "starting" else Classification("unknown")
         if not self.board_ready(cls):
-            return False
+            return self.outage_step(cls)
         self.check_code()
         self.fallback_duties()
         cls = self.login_step(cls)
@@ -814,6 +857,12 @@ class Launcher:
                 self.board_check()
             return self.stop_requested()  # agents T§7.6: a stop exits at once, keeping the card
         self.check_delivery(cls)
+        if self.task is not None:
+            self.retry_delivery_cleanup()
+        if self.harness == "devin" and self.task is not None and cls.state in ("ready", "working"):
+            from kankan import forward
+            forward.reconcile_uncertain(self, cls)
+        cls = self.delivery_screen(cls)
         dialog = self.answer_dialogs(cls)
         if self.state == "stopping":
             return self.stop_step(cls)
@@ -828,10 +877,18 @@ class Launcher:
         if dialog:
             return False
         if screenwatch.step(self, cls):  # blocked: no write, no forwarding; the card's checks go on
-            if self.state == "idle":
-                return self.stop_requested()
             if self.task is not None:
                 self.board_check()
+            if self.stop_requested():
+                if self.completion_pending():
+                    self.working(cls)
+                    self.closing(cls)
+                fresh = self.screen()
+                self.check_delivery(fresh)
+                fresh = self.delivery_screen(fresh)
+                if fresh.state == "unknown":
+                    return self.stop_blocked("screen")
+                screenwatch.step(self, fresh)
             return self.exit_now
         self.track_turn(cls)
         self.track_limit(cls)
@@ -847,6 +904,11 @@ class Launcher:
             return self.idle(cls)
         if self.task is not None:
             self.board_check()
+        if self.stop_requested() and not self.completion_pending():
+            from kankan import forward
+            if (self.delivery and self.delivery.get("devin") and self.delivery["failed"]) \
+                    or (self.delivery is None and self.harness == "devin" and forward.uncertain_pending(self.load())):
+                return self.stop_blocked("delivery")
         if self.exit_now:
             return True
         if self.reconcile is not None and self.task is not None:
@@ -872,6 +934,36 @@ class Launcher:
         elif self.state == "closing":
             self.closing(cls)
         return self.exit_now
+
+    def outage_step(self, cls: Classification) -> bool:
+        """The board is unreachable: only local evidence and the pane are served. A graceful stop rechecks a failed
+        Devin delivery against the screen and the transcript (publishing nothing), then keeps the card and exits,
+        reporting an actual screen block before the delivery failure (devin-delivery T§4)."""
+        stopping = self.stop_requested()
+        delivery = self.delivery
+        failed = stopping and delivery is not None and delivery.get("devin") and delivery["failed"]
+        recovered = failed and delivery is not None and devindelivery.evidence(self, cls, delivery) == "confirmed"
+        from kankan import forward
+        uncertain = forward.uncertain_pending(self.load()) if stopping and self.harness == "devin" and delivery is None else None
+        uncertain_recovered = uncertain is not None and forward.uncertain_echo(self, uncertain)
+        blocked = self.state not in ("starting", "stopping", "logged_out") \
+            and screenwatch.step(self, self.delivery_screen(cls), publish=False)
+        if blocked and stopping:
+            return self.stop_blocked("screen", release=False)
+        if ((failed and not recovered) or (uncertain is not None and not uncertain_recovered)) \
+                and not self.completion_pending():
+            return self.stop_blocked("delivery", release=False)
+        return False
+
+    def delivery_screen(self, cls: Classification) -> Classification:
+        if self.harness == "devin" and cls.state in ("unknown", "ready", "working"):
+            delivery = self.delivery
+            draft = devindelivery.composer(self, delivery.get("text") if delivery is not None else None)
+            if delivery is not None and draft in ("draft", "ambiguous"):
+                return Classification(draft)
+            if draft != "empty" and (cls.state == "ready" or delivery is not None):
+                return Classification("unknown")
+        return cls
 
     def lease_revoked(self) -> bool:
         """Every poll interval: the instance ref still names this session (agents T§5.2 step 2)."""
@@ -1053,15 +1145,53 @@ class Launcher:
             self.set_state("stopping")
         if self.agent is None or self.agent.poll() is not None:
             return True
-        if not self.exit_sent and cls.state == "ready" and self.quiet():
+        if not self.exit_sent and cls.state == "ready" and self.quiet() \
+                and (self.harness != "devin" or devindelivery.composer(self) == "empty"):
             self.paste(self.adapter.exit_command)
             self.exit_sent = True
         return self.stop_deadline is not None and clock.monotonic() >= self.stop_deadline
+
+    def stop_blocked(self, reason: str, *, release: bool = True) -> bool:
+        """A blocked pane cannot finish its turn during graceful stop."""
+        self.update(lambda state: setattr(state, "stop_observation", {"reason": reason, "at": _wall()}))
+        task = self.task
+        if task is None or not activation.still_held(self.project, self.held_lease, task["card"]):
+            return True
+        if release and self.unstarted() and self.give_back("stop"):
+            return True
+        detail = messages.STOP_DELIVERY_REASON if reason == "delivery" else messages.STOP_SCREEN_REASON
+        text = messages.STOP_BLOCKED.format(instance=self.instance, reason=detail)
+        operation = {"assignment": task["assignment"], "card": task["card"], "text": text,
+                     "op": f"stop-blocked-{task['id']}"}
+
+        def remember(state: InstanceState) -> None:
+            if not state.stop_comment or state.stop_comment.get("assignment") != task["assignment"]:
+                state.stop_comment = operation
+
+        self.update(remember)
+        self.post_stop_comment()
+        return True
+
+    def post_stop_comment(self) -> None:
+        operation = self.load().stop_comment
+        if operation is None or self.task is None or operation.get("assignment") != self.task.get("assignment"):
+            return
+        try:
+            with self.project.trello.deadline(clock.monotonic() + 2.0):
+                self.project.trello.comment_once(operation["card"], operation["text"], operation["op"])
+        except KankanError as err:
+            self.log("comment_failed", error=err.message)
+            return
+        self.update(lambda state: setattr(state, "stop_comment", None))
 
     def idle(self, cls: Classification) -> bool:
         if self.stop_requested():
             self.log("stop_honoured")
             return self.stop_step(cls)
+        if self.harness == "devin" and self.last_write_text and cls.state in ("ready", "working", "unknown") \
+                and devindelivery.composer(self, self.last_write_text) == "draft":
+            self.retire_devin_conversation()
+            return self.exit_now
         hint = self.load().assignment_hint
         now = clock.monotonic()
         candidates: List[tuple[str, str]] = []
@@ -1145,7 +1275,7 @@ class Launcher:
         self.delivery_failures = 0
         self.prompt_sent = False
         self.reset_delivery()
-        prompt = Write("prompt", activation.task_prompt(task["phase"]))
+        prompt = Write("prompt", activation.task_prompt(task["phase"]), initial=True)
         self.writes = [prompt] if self.fresh_agent else [Write("new_conversation", self.adapter.new_conversation),
                                                          prompt]
         if not restarted:
@@ -1159,9 +1289,14 @@ class Launcher:
         if not self.writes:
             return self.exit_now
         if self.stop_requested() and self.unstarted():
-            self.give_back("stop")
-            self.log("stop_honoured")
-            return True
+            released = self.give_back("stop")
+            if released or not self.prompt_sent:
+                self.log("stop_honoured")
+                return True
+        if self.delivery and self.delivery.get("devin"):
+            if not self.delivery["failed"] and not self.exit_now:
+                devindelivery.retry(self, self.delivery)
+            return self.exit_now
         if self.awaiting is not None or (self.delivery and self.delivery["failed"]):
             return self.exit_now
         if not self.can_write(cls) or clock.monotonic() < self.next_flush:
@@ -1179,6 +1314,9 @@ class Launcher:
                 return self.exit_now
             if not self.input_allowed():
                 return self.exit_now
+        if self.harness == "devin" and write.kind == "prompt":
+            devindelivery.send(self, write)
+            return self.exit_now
         config = self.adapter.status
         channel_confirms = config is not None and bool(config.confirm.get(write.kind))
         if write.kind == "prompt" or channel_confirms:
@@ -1234,8 +1372,11 @@ class Launcher:
 
     def unstarted(self) -> bool:
         """The task's prompt is still to be sent for the first time: the card can go back unstarted."""
+        if self.harness == "devin" and devindelivery.unsent(self):
+            return True
         return self.unsent_pending is not None or (not self.prompt_sent and not (self.task or {}).get("resumed")
-                                                   and any(write.kind == "prompt" for write in self.writes))
+                                                   and any(write.kind == "prompt" and (self.harness != "devin"
+                                                           or write.initial) for write in self.writes))
 
     def save_delivery(self, delivery: Optional[DeliveryState]) -> None:
         self.delivery = delivery
@@ -1261,6 +1402,9 @@ class Launcher:
 
     def check_delivery(self, cls: Classification) -> None:
         if self.delivery is None:
+            return
+        if self.delivery.get("devin"):
+            devindelivery.check(self, cls, self.delivery)
             return
         if self.delivery["failed"]:
             if cls.state == "working":
@@ -1299,12 +1443,23 @@ class Launcher:
                 self.report_delivery_failure(kind)
 
     def complete_write(self, reason: str) -> None:
-        sent_wall = self.awaiting.wall_at if self.awaiting is not None else _wall()
+        delivery = self.delivery
+        sent_wall = delivery.get("sent_at") if delivery and delivery.get("devin") else None
+        if sent_wall is None:
+            sent_wall = self.awaiting.wall_at if self.awaiting is not None else _wall()
         self.close_status_period(reason)
         self.awaiting = None
         write = self.writes.pop(0) if self.writes else None
         if self.delivery is not None:
-            self.save_delivery(None)
+            self.delivery = None
+
+            def clear_delivery(state: InstanceState) -> None:
+                state.delivery = None
+                if self.harness == "devin" and write is not None and write.kind == "prompt" \
+                        and not (state.pending_forward or {}).get("uncertain"):
+                    self.remember_delivery_cleanup(state)
+
+            self.update(clear_delivery)
         if write is not None and write.kind == "prompt":
             self.log("prompt_delivered", card=(self.task or {}).get("card"))
             self.qa_prompted = True
@@ -1321,7 +1476,9 @@ class Launcher:
                     self.project.trello.comment_once(self.task["card"], messages.FORWARDED, write.forwarded)
                 except KankanError as err:
                     self.log("comment_failed", error=err.message)
-            if self.task and self.delivery_failures:
+            if self.harness == "devin":
+                self.retry_delivery_cleanup(immediate=True)
+            elif self.task and self.delivery_failures > 0:
                 self.clear_card_label("error", "delivery")
             self.ready_since = None
             if self.state != "suspending":
@@ -1341,7 +1498,8 @@ class Launcher:
                                                session=self.session, prompt=activation.task_prompt(task["phase"]))
         try:
             labels.set_label(self.project, task["card"], self.project.cfg.labels["error"], "delivery", self.store,
-                             comment=text, op_id=f"delivery-{task['id']}-{self.delivery_failures}")
+                             comment=text, op_id=f"delivery-{task['id']}-{self.delivery_failures}",
+                             attribution=self.attribution(text, task))
             failed["label_set"] = True
         except KankanError as err:
             self.log("label_failed", error=err.message)
@@ -1371,16 +1529,62 @@ class Launcher:
         delivery = self.delivery
         if delivery and delivery["failed"] and delivery["label_set"] \
                 and self.project.cfg.labels["error"] not in card.label_ids:
-            self.reset_delivery()
+            if delivery.get("devin"):
+                if (self.load().screen_blocked or {}).get("blocked") or self.store.cause(
+                        card.id, self.project.cfg.labels["error"]) != "delivery":
+                    return
+                self.save_delivery({**delivery, "attempt": 0, "failed": False, "label_set": False})
+            else:
+                self.reset_delivery()
             self.log("delivery_retry_requested", card=card.id)
 
-    def clear_card_label(self, key: str, cause: str) -> None:
+    def clear_card_label(self, key: str, cause: str) -> bool:
+        """Remove the label the launcher set for ``cause``; False when the board refused (the label may remain)."""
         if self.task is None:
-            return
+            return True
         try:
             labels.clear_label(self.project, self.task["card"], self.project.cfg.labels[key], cause, self.store)
         except KankanError as err:
             self.log("label_failed", error=err.message)
+            return False
+        return True
+
+    def remember_delivery_cleanup(self, state: InstanceState) -> None:
+        """A confirmed delivery removes its `Error` (cause ``delivery``): the obligation is journaled first, so that a
+        board failure or a restart does not leave the error on a card whose delivery succeeded (devin-delivery T§3)."""
+        task = self.task
+        if task is None or state.cause(task["card"], self.project.cfg.labels["error"]) != "delivery":
+            return
+        state.delivery_cleanup = {"card": task["card"], "assignment": task.get("assignment")}
+
+    def newer_delivery_error(self, state: InstanceState) -> bool:
+        """A delivery error published after the confirmation (a failed delivery or an uncertain forward's report)."""
+        pending = state.pending_forward
+        return bool((state.delivery and (state.delivery.get("failed") or state.delivery.get("label_set")))
+                    or (pending and pending.get("status") == "sending" and pending.get("recovery_published")))
+
+    def retry_delivery_cleanup(self, *, immediate: bool = False) -> None:
+        """Remove the journaled delivery `Error` once the board accepts it, at most every ``wait_poll_seconds``; the
+        obligation is dropped, never executed, when the task or card changed or a newer delivery error exists."""
+        now = clock.monotonic()
+        if not immediate and now < self.next_cleanup_retry:
+            return
+        self.next_cleanup_retry = now + self.setting("wait_poll_seconds")
+        state = self.load()
+        obligation = state.delivery_cleanup
+        if obligation is None:
+            return
+        task = self.task
+
+        def drop() -> None:
+            self.update(lambda s: setattr(s, "delivery_cleanup", None) if s.delivery_cleanup == obligation else None)
+
+        if task is None or task["card"] != obligation["card"] \
+                or task.get("assignment") != obligation.get("assignment") or self.newer_delivery_error(state):
+            drop()
+            return
+        if self.clear_card_label("error", "delivery"):
+            drop()
 
     # ------------------------------------------------------------------ the card (agents T§5.2 step 9)
     def board_check(self, *, force: bool = False) -> None:
@@ -1443,8 +1647,19 @@ class Launcher:
         if self.unsent_pending is not None:  # the user undid the change before the card could be given back
             self.log("give_back_cancelled", card=card_id, reason=self.unsent_pending)
             self.unsent_pending = None
-            self.writes = self.unsent_writes or [Write("prompt", activation.task_prompt(task["phase"]))]
+            self.writes = self.unsent_writes or [Write("prompt", activation.task_prompt(task["phase"]), initial=True)]
             self.unsent_writes = []
+        if self.load().suspension_logged is not None:
+            def cancel_suspension(state: InstanceState) -> None:
+                state.suspension_logged = None
+                if self.harness == "devin":
+                    state.suspend_requested = None
+            self.update(cancel_suspension)
+            delivery = self.delivery
+            if delivery and delivery.get("suspension_withheld") and devindelivery.composer(
+                    self, delivery.get("text")) == "draft":
+                self.save_delivery({**delivery, "failed": False, "label_set": False, "suspension_withheld": False})
+                self.clear_card_label("error", "delivery")
         self.delivery_label_removed(card)
         from kankan import forward
         forward.acknowledge(self)
@@ -1560,7 +1775,11 @@ class Launcher:
         """`HOLD`, a move, an archive or the `question` label on the held card (workflow T§19): a task whose prompt
         is not yet sent is given back; a ``waitinguser`` holder on a question card or with a clean worktree is
         released directly; otherwise the suspension request is sent (now or at the next ready screen)."""
-        if self.unstarted():
+        devin_delivery = bool(self.delivery and self.delivery.get("devin"))
+        if devin_delivery and self.unstarted():
+            if self.give_back(reason) or self.exit_now or self.delivery is None:
+                return
+        if not devin_delivery and self.unstarted():
             if not self.give_back(reason):  # retried at the next board check
                 if self.unsent_pending is None:
                     self.unsent_writes = list(self.writes)  # `/clear` too when it was not sent yet
@@ -1575,18 +1794,23 @@ class Launcher:
                 self.reconcile = None
                 self.end_task(clear_prefix=True)
             return
-        if self.writes:  # the prompt was sent: the task counts as started, retries are cancelled
+        if self.writes and not devin_delivery:  # Devin reconciles a write before suspending
             self.writes.clear()
             self.reset_delivery()
-        if self.state == "waiting_human" and self.release_waiting(reason):
+        if not devin_delivery and self.state == "waiting_human" and self.release_waiting(reason):
             return
-        task_id = self.held_task["id"]
+        task = self.held_task
+        marker = {"assignment": task["assignment"], "reason": reason}
 
-        def mark(state: InstanceState) -> None:
+        def mark(state: InstanceState) -> bool:
             if not state.suspend_requested and not (state.task or {}).get("suspend_cause"):
-                state.suspend_requested = {"task_id": task_id, "reason": reason}
-        self.update(mark)
-        self.log("suspend_requested", reason=reason)
+                state.suspend_requested = {"task_id": task["id"], "reason": reason}
+                if state.suspension_logged != marker:
+                    state.suspension_logged = marker
+                    return True
+            return False
+        if self.update(mark):
+            self.log("suspend_requested", reason=reason)
 
     def release_waiting(self, reason: str) -> bool:
         if activation.release_active(self.project, self.held_lease, self.held_task["card"], reason):
@@ -1601,16 +1825,54 @@ class Launcher:
         instance but could not be released (a dirty worktree, a lost transaction); a record that names another
         holder ends the task here."""
         task = self.held_task
+        retire = bool(self.delivery and self.delivery.get("devin"))
+        if retire:
+            if not devindelivery.retire_unsent(self, reason):
+                return False
+            if not self.clear_card_label("error", "delivery"):
+                self.exit_now = True  # the retired draft is journaled for the next launcher
+                return False
+            try:
+                if not devindelivery.action_still_applies(self, reason):
+                    self.restart_after_draft()
+                    return False
+            except KankanError as err:
+                self.log("board_check_failed", error=err.message)
+                self.exit_now = True
+                return False
         released = activation.release_active(self.project, self.held_lease, task["card"], reason, unsent=True)
         self.log("released_unsent", card=task["card"], reason=reason, released=released)
         if not released and activation.still_held(self.project, self.held_lease, task["card"]):
             self.log("give_back_failed", card=task["card"], reason=reason)
+            if retire:
+                self.exit_now = True
             return False
         self.writes.clear()
         self.reset_delivery()
         self.unsent_pending = None
         self.end_task(clear_prefix=released)
+        if retire and reason != "stop":
+            self.restart_fresh()
         return True
+
+    def restart_after_draft(self) -> None:
+        self.restart_fresh()
+        self.resume_state = "working"
+        self.writes = [Write("prompt", activation.task_prompt(self.held_task["phase"]), initial=True)]
+        self.prompt_sent = False
+
+    def retire_devin_conversation(self) -> None:
+        agent = self.agent
+        if agent is None:
+            return
+        survivors = procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid),
+                                                  grace=self.kill_grace(), keep=self.adapter.restart_keep,
+                                                  own=self.own_children())
+        agent.poll()
+        if survivors:
+            self.exit_now = True
+        else:
+            self.restart_fresh()
 
     def suspend_pending(self) -> Optional[Dict[str, Any]]:
         pending = self.load().suspend_requested
@@ -1621,7 +1883,7 @@ class Launcher:
     def send_suspension(self, cls: Classification) -> bool:
         """The pending suspension request is pasted when the screen allows it: True when sent."""
         pending = self.suspend_pending()
-        if pending is None or not self.can_write(cls, queue=True):
+        if pending is None or (self.delivery and self.delivery.get("devin")) or not self.can_write(cls, queue=True):
             return False
         reason = messages.SUSPEND_REASONS.get(str(pending.get("reason")), str(pending.get("reason")))
         self.paste(messages.SUSPEND_REQUEST.format(reason=reason))
@@ -1770,7 +2032,8 @@ class Launcher:
                 if cls.background else messages.NO_SIGNAL
             try:
                 labels.set_label(self.project, self.task["card"], self.project.cfg.labels["error"], "inactivity",
-                                 self.store, comment=comment, op_id=f"inactive-{self.task['id']}")
+                                 self.store, comment=comment, op_id=f"inactive-{self.task['id']}",
+                                 attribution=self.attribution(comment))
             except KankanError as err:
                 self.log("label_failed", error=err.message)
 
@@ -1986,6 +2249,7 @@ class Launcher:
             s.task = None
             s.pending_forward = None
             s.suspend_requested = None
+            s.suspension_logged = None
             s.signal = None
             s.harness_prompt = None
         self.update(clear)
@@ -2015,6 +2279,7 @@ class Launcher:
             s.task = None
             s.pending_forward = None
             s.suspend_requested = None
+            s.suspension_logged = None
             s.signal = None
             s.harness_prompt = None
             s.question_checkout = False

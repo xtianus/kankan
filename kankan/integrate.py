@@ -596,7 +596,10 @@ def _main_moved(ctx: AgentContext, branch: str) -> NoReturn:
             labels.set_label(project, ctx.card_id, project.cfg.labels["error"], "main_moved",
                              instancestate.Store(project.paths, ctx.instance),
                              comment=messages.MAIN_MOVED_LIMIT.format(count=count, branch=branch),
-                             op_id=f"mainmoved-{ctx.task['id']}")
+                             op_id=f"mainmoved-{ctx.task['id']}",
+                             attribution=cards.error_attribution(
+                                 project, messages.MAIN_MOVED_LIMIT.format(count=count, branch=branch),
+                                 instance=ctx.instance, task=ctx.task, worktree=ctx.worktree))
         except KankanError as err:
             project.log("label_failed", card=ctx.card_id, error=err.message)
     raise KankanError(Status.MAIN_MOVED, messages.MAIN_MOVED.format(branch=branch), {"attempt": count})

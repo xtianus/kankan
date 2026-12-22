@@ -11,7 +11,7 @@ from kankan import build, clock
 from kankan.boardreader import LIVE
 from kankan.config import file_lock
 from kankan.errors import KankanError
-from kankan import labels, messages, notify
+from kankan import cards, labels, messages, notify
 from kankan.instancestate import InstanceState, Store, instances_dir, load_state, update_state
 
 if TYPE_CHECKING:
@@ -78,7 +78,8 @@ def _report_locked(project: Project, instance: str, launcher: Dict[str, Any], in
         project.log("code_mismatch", instance=instance, card=card_id, **versions)
         return
     if error not in card.label_ids:
-        labels.set_label(project, card_id, error, CAUSE, Store(project.paths, instance))
+        labels.set_label(project, card_id, error, CAUSE, Store(project.paths, instance),
+                         attribution=cards.error_attribution(project, text, instance=instance, task=state.task))
     project.trello.comment_once(card_id, f"{text} {notify.mention(project, card_id)}".rstrip(), op_id)
 
     def record(current: InstanceState) -> None:

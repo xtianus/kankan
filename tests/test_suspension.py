@@ -585,3 +585,33 @@ def test_claude_exact_expiry_prevails_over_the_estimate(project, fake, launchers
     run_steps(launcher, 1)
     assert launcher.load().turn_ended_at + promptcache.lifetime_seconds(launcher.adapter) > time.time()
     assert name_of(fake, card["id"]) == COLD + "Task"
+
+
+def test_repeated_board_checks_log_one_suspend_requested(project, fake, launchers, monkeypatch):
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    events = []
+    original_log = launcher.log
+
+    def capture(event, **fields):
+        events.append((event, fields))
+        original_log(event, **fields)
+
+    monkeypatch.setattr(launcher, "log", capture)
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    launcher.tmux.show("working")
+    run_steps(launcher, 20)
+    assert sum(event == "suspend_requested" for event, _ in events) == 1
+    release(project, launcher)
+
+    resumed = make_launcher(project, launcher.instance, state=None)
+    try:
+        monkeypatch.setattr(resumed, "log", capture)
+        resumed.resume_held()
+        resumed.agent_ready()
+        resumed.tmux.show("working")
+        run_steps(resumed, 12)
+        assert sum(event == "suspend_requested" for event, _ in events) == 1
+        assert record_of(project, card["id"]).holder == resumed.instance
+    finally:
+        release(project, resumed)

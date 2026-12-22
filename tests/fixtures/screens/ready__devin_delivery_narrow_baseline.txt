@@ -1,0 +1,13 @@
+
+⠀⣴⣾⣶⡄⠀⠀⠀⠀
+⠀⠛⠿⠟⠻⣶⣾⣶⡄  Devin CLI
+⠀⣤⣶⣦⣴⠿⢿⠿⠃  v3000.17.27
+⠀⠻⢿⠿⠃⠀⠀⠀⠀
+
+ Pro · 98% remaining (resets in 9h 7m)
+
+ ● /tmp/devin-layout
+────────────────────────────────────────────────────────────────────────────────
+❭ Ask Devin to build features, fix bugs, or work on your code
+────────────────────────────────────────────────────────────────────────────────
+SWE-2.1 Medium · bypass  Set "show_hints": false in your config to hide these t…
