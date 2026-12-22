@@ -993,7 +993,7 @@ def _devin_usage_reset(lines: list[str], now: datetime) -> Optional[tuple[dateti
     """Read exhausted buckets from Devin's /usage response below the quota banner."""
     text = "\n".join(lines)
     reports = re.findall(
-        r"(?m)^┃[ \t]+/usage(?:[ \t]+[0-9]{1,2}:[0-9]{2})?[ \t]*$"
+        r"(?m)^[│┃][ \t]+/usage(?:[ \t]+[0-9]{1,2}:[0-9]{2})?[ \t]*$"
         r"\n(?:[ \t]*\n)*[ \t]*Usage[ \t]*$((?:\n[ \t]*(?:Daily|Weekly)[ \t]+[^\n]*)+)",
         text,
     )

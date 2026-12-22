@@ -67,4 +67,5 @@ Checked against `kankan-agents` at `fdbf2ff` (kankan 0.2.124): the devin-teamrev
 - `aispecs/devin-delivery_spec_technical.md`
 - `aispecs/devin-harness_spec_technical.md`
 - `aispecs/resume-prompt_spec_technical.md`
+- `aispecs/workflowagents_spec_technical.md`
 - `aiknowledge/architecture.md`
