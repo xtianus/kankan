@@ -58,13 +58,15 @@ The lead reads the report and judges it, and may read the attempt's saved output
 - **About time:** an expired wait or timeout, a passed deadline, or an event that had not happened yet when the test checked. Only such an error may be judged caused by load. When every failing test of the run has one, the lead may give the same run (the same tests on the same state) to a partner once more, as a new test run, and the newer run's verdict replaces the older one.
 - **About unexpected state:** an extra or missing process, file, record or value that waiting would not change. It is not load, and the run is not repeated just to see whether it fails again.
 
+When the output does not show whether waiting would have changed what the test found, the error does not tell.
+
 The run is repeated for load only once. A test that fails in the same way in the repeated run does not fail because of load, whatever its error says.
 
 When a failure is not caused by load, or its error does not tell:
 - in implementation, the lead finds the cause before the next full run. When the report is not enough, it asks a partner for a run that records what earlier tests leave behind (processes, files, environment), on the smallest group of tests that reproduces the failure, or on the full suite when no smaller group does;
 - in review and integration, the lead reports the failure as today and includes the evidence from the partner's report (in integration, the card goes back to `Implementation` as today).
 
-The lead judges a run it took over ([§4.3](#43-failed-attempts-and-taking-over)) by the same rules.
+The lead judges a run it took over ([§4.3](#43-failed-attempts-and-taking-over)) by the same rules, and a repeated run goes to a partner when one is usable at that moment ([§2](#2-when-a-partner-is-usable)), otherwise the lead runs it itself.
 
 ### 4.3 Failed attempts and taking over
 
