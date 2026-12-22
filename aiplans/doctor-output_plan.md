@@ -2,6 +2,8 @@
 
 Implements the [functional](../aispecs/doctor-output_spec_functional.md) (`F§`) and [technical](../aispecs/doctor-output_spec_technical.md) (`T§`) specifications. Each step starts with its tests. Commit once, at the end.
 
+Checked against integration commit `d5e1a69`: the doctor entry point, board settings checks and test seams match the specification. Cover the existing abbreviated `--j` parsing when checking the CLI output path.
+
 ## 1. Report each model check
 
 - Test in `tests/test_phase_settings.py`: F§5 test 2, plus a type whose check is not due.
