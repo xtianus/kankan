@@ -44,6 +44,7 @@ Implements [obsolete labels F](../aispecs/obsolete-labels_spec_functional.md) as
 - tests/test_destroy_trello.py
 - tests/test_doctor.py
 - tests/test_acceptance_index.py
+- tests/test_partners.py
 - aispecs/obsolete-labels_spec_functional.md
 - aispecs/obsolete-labels_spec_technical.md
 - aispecs/kanban_requirements.md

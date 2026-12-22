@@ -385,7 +385,8 @@ def test_every_partner_subcommand_works_in_review_and_integration(project, fake_
     listed = lead.ok("partner", "list")
     assert listed["skipped"] is None and CODEX_PARTNER in [t["type"] for t in listed["available"]]
     started = lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say ran"))
-    assert lead.ok("partner", "wait")["ended"] == [started["id"]]
+    # by ID: without one, `wait` watches only the running attempts, and this one may have ended already
+    assert lead.ok("partner", "wait", "--id", str(started["id"]))["ended"] == [started["id"]]
     assert wait_final(project, lead)["status"] == "done"
     continued = lead.ok("partner", "continue", "--id", "1", "--brief", brief(tmp_path, "say again", name="next.md"))
     assert continued["continues"] == 1 and wait_final(project, lead, continued["id"])["status"] == "done"
