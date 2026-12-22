@@ -19,12 +19,13 @@ def card_with(*lists):
     return card
 
 
-def test_workflow_items_are_the_sixteen_of_the_specification_in_order():
+def test_workflow_items_are_the_seventeen_of_the_specification_in_order():
     assert checklists.USER_COMMANDS == "User Commands"
+    assert checklists.SKIP_AFFECTED_FILES_CHECK == "skip affected files check"
     assert checklists.WORKFLOW_ITEMS == (
         "skip functional specification", "skip technical specification", "skip implementation plan",
         "skip analysis phase", "skip review phase", "skip all tests", "skip full test suite and kankan verify",
-        "skip teamreview in analysis", "skip teamreview in implementation",
+        "skip affected files check", "skip teamreview in analysis", "skip teamreview in implementation",
         "skip partner in implementation",  # strong-weak F§3
         "skip partner in review", "skip partner in integration",  # partner-tests F§3.1
         "automatically approve functional specifications", "automatically approve technical specification",
@@ -242,3 +243,17 @@ def test_ensure_items_does_nothing_for_a_deleted_card(fake, trello, reader, card
     before = len(fake.requests)
     checklists.ensure_items(reader, snapshot, "Workflow", [("skip review phase", False)])
     assert not [r for r in fake.requests[before:] if r[0] in ("POST", "PUT", "DELETE")]
+
+
+def test_skip_affected_files_check_default_and_explicit_untick(tmp_path):
+    option = checklists.SKIP_AFFECTED_FILES_CHECK
+    missing = (card_with(), card_with(("Workflow", 1, [])))
+    settings = tune.Settings.load(tmp_path)
+    assert all(not checklists.option(card, option, settings) for card in missing)
+    folder = tmp_path / "kankan.tune"
+    folder.mkdir()
+    (folder / "config.properties").write_text("workflow.skip-affected-files-check=yes\n")
+    settings = tune.Settings.load(tmp_path)
+    assert all(checklists.option(card, option, settings) for card in missing)
+    unticked = card_with(("Workflow", 1, [(option, "incomplete", 1)]))
+    assert not checklists.option(unticked, option, settings)
