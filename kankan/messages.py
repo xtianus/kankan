@@ -1359,6 +1359,8 @@ STATUS_BLOCKED = "      blocked: {kind} since {since}"
 STATUS_DEPENDENCY_DETAIL = "      {short}  {title}  {detail}"
 STATUS_DEPENDENCY_ELSEWHERE = ("      dependency {dependency} was integrated into {branch}, not yet into {target}: merge "
                                "it with a merge request when this card needs its work")
+STATUS_OPTIONAL = "{key}={types}"  # one argument of `kankan up`
+STATUS_OPTIONAL_UNAVAILABLE = "{key} unavailable"  # never a valid argument of `kankan up`
 STATUS_SETTINGS = "Setting cards:"
 STATUS_SETTING_ERROR = "  Error on {name}"
 STATUS_KANKAN_LIST_MISSING = "the kankan list is archived or deleted: the last valid settings stay (`kankan doctor`)"

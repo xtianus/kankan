@@ -19,10 +19,10 @@ from kankan.errors import KankanError, Status
 from kankan.refstore import INSTANCE_PREFIX, card_ref
 from kankan.trello import Card, Snapshot
 from kankan.adapters import Adapter
-from kankan.model_catalog import AgentType
-from kankan import (adapters, boardsettings, cards, cardsections, config, controlcards, deps, dispatcherstate,
-                    ibranches, instances, instancestate, login, messages, notify, prefix, promptcache, tune, workflow,
-                    worktrees)
+from kankan.model_catalog import AgentType, parse_type
+from kankan import (adapters, boardconfig, boardsettings, cards, cardsections, config, controlcards, deps,
+                    dispatcherstate, ibranches, instances, instancestate, login, messages, notify, prefix, promptcache,
+                    tune, workflow, worktrees)
 
 if TYPE_CHECKING:
     from kankan.tmux import Tmux
@@ -255,6 +255,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
             "adapter_error": adapter_error,
             "list_warning": None if kankan_list is not None and not kankan_list.closed
             else messages.STATUS_KANKAN_LIST_MISSING,
+            **_optional_settings(project, settings_state, None if adapter_error else loaded),
         },
         "login": login.status_lines(project),
         # claude-model-checks F§2: the harnesses a model check's usage limit pauses, even with no card waiting
@@ -270,10 +271,44 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
     }
 
 
+def _optional_settings(project: Project, state: boardconfig.SettingsState, loaded: Optional[Mapping[str, Adapter]]
+                       ) -> Dict[str, Optional[List[str]]]:
+    """Status-settings T§1: the types in force on each optional card, in harness order; None for a list that cannot be
+    determined in full. ``loaded`` is None when the harness definitions failed to load."""
+    if loaded is None:
+        return {key: None for key in boardconfig.OPTIONAL_KEYS}
+    all_specs = boardsettings.specs(project, state, loaded)
+    return {key: _optional_choice(project, state, all_specs[key], loaded) for key in boardconfig.OPTIONAL_KEYS}
+
+
+def _optional_choice(project: Project, state: boardconfig.SettingsState, spec: boardconfig.CardSpec,
+                     loaded: Mapping[str, Adapter]) -> Optional[List[str]]:
+    """The types in force on one optional card, or None when any choice is unusable: `boardsettings.optional_types`
+    drops such a choice, and copying the shortened list to `kankan up` would deselect it."""
+    agents, key = project.cfg.agents, spec.key
+    saved = boardsettings.saved_optional(agents, key)
+    choices: Dict[str, Optional[str]] = {name.split("-", 1)[0]: name for name in saved}
+    if (key in agents and agents[key] != saved) or len(choices) != len(saved):
+        return None  # malformed: entries `saved_optional` filtered out, or two types of one harness
+    choices.update(state.settings.get(key, {}).get("value", {}))
+    if any(name and harness not in loaded for harness, name in choices.items()):
+        return None  # `in_force` knows only the loaded harnesses
+    names: List[str] = []
+    for harness, name in boardconfig.in_force(state, spec).items():
+        if not name:
+            continue
+        try:
+            if parse_type(name, loaded).harness != harness:
+                return None
+        except KankanError:
+            return None
+        names.append(name)
+    return names
+
+
 def settings_in_progress(project: Project, state: Any) -> List[Dict[str, Any]]:
     """Setting-tree T§8: the harnesses whose setting checklist is a choice in progress, with the value in force, from
     ``board-settings.json`` (no Trello read)."""
-    from kankan import boardconfig
     found: List[Dict[str, Any]] = []
     all_specs = boardsettings.specs(project, state, boardsettings.adapters_for(project))
     for key, record in state.settings.items():
@@ -427,6 +462,10 @@ def status_text(data: Dict[str, Any]) -> str:
             for note in row["dependencies_elsewhere"]:
                 lines.append(messages.STATUS_DEPENDENCY_ELSEWHERE.format(**note))
     settings = data["settings"]
+    for key in boardconfig.OPTIONAL_KEYS:
+        names = settings[key]
+        lines.append(messages.STATUS_OPTIONAL_UNAVAILABLE.format(key=key) if names is None
+                     else messages.STATUS_OPTIONAL.format(key=key, types=",".join(names)))
     lines.append(messages.STATUS_SETTINGS)
     lines += [f"  {line}" for line in settings["effective"]]
     if settings["adapter_error"]:
