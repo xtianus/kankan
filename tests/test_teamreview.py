@@ -343,6 +343,7 @@ def test_prompt_budget(agents, tmp_path):
     prompt = tmp_path / "prompt"
     prompt.write_bytes(b"request")
     result = agent.ok("teamreview", "--file", str(prompt))
+    assert result["timeout_seconds"] == 1800
     assert "within 20 minute(s)" in messages.TEAMREVIEW_PREAMBLE.format(budget=20, minutes=30)
     assert "30-minute time limit" in messages.TEAMREVIEW_PREAMBLE.format(budget=20, minutes=30)
     assert combined_path(agents.project, result).read_bytes() == (
