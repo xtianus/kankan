@@ -10,8 +10,8 @@ Implements the [functional](../aispecs/doctor-output_spec_functional.md) (`F§`)
 
 ## 2. Report each finding from `doctor`
 
-- Tests in `tests/test_doctor.py`: F§5 tests 1, 6 and 9 through `doctor.run(..., found=...)`.
-- Add `Found` and the `found` parameter to the six functions and to `run` (T§1). Use `say` and `checked` in `_setting_cards` and split `_check_lines` (T§2).
+- Tests in `tests/test_doctor.py`: F§5 tests 1, 6 and 9 through `doctor.run(..., found=...)`, and the `doctor` half of test 2 (T§5).
+- Add `Found` and the `found` parameter to the functions it lists and to `run` (T§1). Use `say` and `checked` in `_setting_cards` and split `_check_lines` (T§2).
 - Adapt the direct calls and the `run_checks` stub listed in T§5.
 - **Files:** `kankan/doctor.py`, `tests/test_doctor.py`, `tests/test_devin_board.py`, `tests/test_model_check_limits.py`, `tests/test_codex_model_checks.py`.
 
@@ -31,7 +31,7 @@ Implements the [functional](../aispecs/doctor-output_spec_functional.md) (`F§`)
 ## 5. Verify
 
 - Run `.venv/bin/mypy`, then the full suite, as in [developer manual §1](../docs/developer-manual.md#1-setup-and-tests).
-- Run `kankan doctor --no-fix --offline` from the worktree's `.venv` in a terminal and check that the lines appear one by one. Repeat it with `| head -3`.
+- Run `kankan doctor --no-fix`, which writes nothing, from the worktree's `.venv` in a terminal and check that the lines appear one by one, with pauses at the logins and the board. Repeat it with `| head -3; echo "${PIPESTATUS[0]}"`: no traceback, and the exit status is `doctor`'s.
 
 ## Affected files
 

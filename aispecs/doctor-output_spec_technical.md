@@ -4,15 +4,16 @@ Implements the [functional specification](doctor-output_spec_functional.md) (cit
 
 ## 1. The `found` callback
 
-**Implements F§2 items 1, 2 and 6.** `doctor.py` gains `Found = Callable[[Check], None]`. The functions that wait between two findings take a required last parameter `found: Found`, call it once per finding as soon as it is made, and return `None`: `machine_checks`, `check_harnesses`, `project_checks`, `online_checks`, `_setting_cards`, `_refresh_model_catalogs`. A finding has one path out, so none can be both returned and reported.
+**Implements F§2 items 1, 2 and 6.** `doctor.py` gains `Found = Callable[[Check], None]`. The functions that wait between two findings take a required last parameter `found: Found`, call it once per finding as soon as it is made, and return `None`: `machine_checks`, `check_harnesses`, `project_checks`, `online_checks`, `_repair_lists_and_labels`, `_setting_cards`, `_refresh_model_catalogs`, `_control_cards_in_phases`. A finding has one path out, so none can be both returned and reported.
 
-The other check functions keep returning a `Check` or a list, and their caller passes each item to `found`. They are local and quick, or one repair (`_repair_lists_and_labels`, `_control_cards_in_phases`, `controlcards.run`).
+The other check functions keep returning a `Check` or a list, and their caller passes each item to `found`. They are local and quick. `controlcards.run`, shared with the dispatcher, also keeps returning its list: projects have few `integration:` branches, so its findings may come together (F§2 item 1).
 
 `run(cwd, *, fix, online, ask, interactive, found: Found = _ignore) -> List[Check]` keeps its return value. Its own callback appends the check to the list, then calls the caller's `found`. The live agents run, which uses the list, is unchanged.
 
 - `machine_checks` calls its checks in today's order, one at a time. In `check_harnesses` the `harness:` finding is reported before the login check starts.
 - `project_checks` turns each early return into `found(...)` and `return`. Its `except KankanError` around `online_checks` reports the `board` finding; the online findings already reported stay in the list (F§2 item 6). `BOARD_TOO_MANY_LISTS` is still raised.
 - `online_checks` reports `credentials`, `account` and `binding` one by one.
+- `_repair_lists_and_labels` reports its findings where it now appends them: those known before the repair are shown before it starts, also when the repair ends with `BOARD_TOO_MANY_LISTS`.
 - `_refresh_model_catalogs` reports each harness's findings before it asks the next harness.
 
 ## 2. Setting cards and model checks
@@ -35,9 +36,9 @@ The other check functions keep returning a `Check` or a list, and their caller p
 - **Without `--json`:** passes a `found` that prints `check_line` on stdout with `flush=True`, then prints `closing_lines`. With a `MANUAL` finding it raises `NEEDS_ACTION` with `DOCTOR_MANUAL_NEEDED` alone as the message, which `main` prints on stderr. Otherwise it returns `(data, None)`.
 - **With `--json`:** passes no `found`. The message and `data` are built as today.
 
-`CommandResult` accepts `tuple[CommandData, str | None]`. A `None` message means that the handler has already printed its text: `main` prints nothing for it on success without `--json`. An empty string keeps its meaning (print the data as JSON). The envelope of a `None` message carries `""`.
+`CommandResult` accepts `tuple[CommandData, str | None]`. A `None` message means that the handler has already printed its text: `main` prints nothing for it on success without `--json`. An empty string keeps its meaning (print the data as JSON). `main` tests for `None` on the handler's own message, before it builds the envelope, where a `None` message becomes `""`.
 
-**Closed output (F§3).** The findings and the closing lines are printed by one helper. On `OSError` it points the stdout file descriptor at `os.devnull` with `os.dup2` and goes on, so later prints and the flush at exit succeed and no exception reaches the repair in progress. The exit status is computed as usual.
+**Closed output (F§3).** The findings and the closing lines are printed by one helper. On `OSError` it points the stdout file descriptor at `os.devnull` with `os.dup2` and goes on, so later prints and the flush at exit succeed. If the redirection fails too (a stdout without a descriptor), it ignores the error and stops printing. No exception reaches the repair in progress. The exit status is computed as usual.
 
 The question of `check_caches` is unchanged. The flush of each finding puts the earlier ones above it.
 
@@ -45,7 +46,7 @@ The question of `check_caches` is unchanged. The flush of each finding puts the 
 
 New tests in `tests/test_doctor.py` unless stated, with the fake board and stubbed commands. A test that checks "already shown" reads what `found` or stdout received from inside the stub of the slow step; no test sleeps.
 - F§5 test 1: a stub of `doctor._run` records the findings reported when the login command is called.
-- F§5 test 2, in `tests/test_phase_settings.py`: with two types needing a check, a stub of `_run_check` records the `checked` calls so far. A type whose check is not due is reported too, and the returned statuses equal the reported ones.
+- F§5 test 2, in `tests/test_phase_settings.py`: with two types needing a check, a stub of `_run_check` records the `checked` calls so far. A type whose check is not due is reported too, in its place, and the returned statuses equal the reported ones. In `tests/test_doctor.py`, a stub of `run_checks` that calls `checked` twice sees the first `model:` finding already reported before the second call.
 - F§5 tests 3, 4, 5 and 7: `cli.main` with `capsys`, comparing stdout, stderr and the exit status. Test 5 covers both outcomes.
 - F§5 test 6: the fake board fails after the credentials read; `run`'s list and the reported findings are equal and hold `credentials` and `board`.
 - F§5 test 8: a subprocess or a real pipe whose reading end is closed after the first line, since `capsys` has no file descriptor to redirect.
