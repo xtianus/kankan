@@ -2,6 +2,8 @@
 
 Implement the [approved functional specification](../aispecs/fast-poll-indicator_spec_functional.md) and its [technical specification](../aispecs/fast-poll-indicator_spec_technical.md).
 
+Checked against `kankan-agents` (`a9b02aa`): the plan remains sound; setting-confirmation evidence (`boardsettings._evidence`) and Devin catalog sync (`settings_setup.sync_catalog`) are included in effective-name projection and settlement.
+
 ## 1. Establish the title mutation contract
 
 - Check the existing single-card read and rename response on the live test board. Cover rename activity timestamps and a read and rename by ID after archival. Update the fake to match the verified behavior.
@@ -11,7 +13,7 @@ Implement the [approved functional specification](../aispecs/fast-poll-indicator
 ## 2. Integrate with polling and settings
 
 - Reconcile title ownership from `fastpoll.py`, with due checks in the dispatcher and launcher fallback. Extend `test_fastpoll_step.py` for both paths. Test overlapping windows, final-window expiry, global disable, moves, archival, deletion and retries across an outage.
-- Use effective names in settings discovery and judgement, setup and migration, control-card discovery and displayed titles. Tie the projection to the board reader's cache invalidation and keep the existing settlement baseline when a rename changes the activity timestamp. Test a read that straddles removal, an otherwise-due setting, subsequent checklist edits, unchanged feedback and title-write counts. Exercise task and status display with an indicator on a moved card awaiting cleanup.
+- Use effective names in settings discovery and judgement (including setting-confirmation tick history in `boardsettings._evidence`), setup, Devin catalog sync (`settings_setup.sync_catalog`), migration, control-card discovery and displayed titles. Tie the projection to the board reader's cache invalidation and keep the existing settlement baseline when a rename changes the activity timestamp. Test a read that straddles removal, an otherwise-due setting, subsequent checklist edits, unchanged confirmation feedback and title-write counts. Exercise task and status display with an indicator on a moved card awaiting cleanup.
 
 ## 3. Verify and prepare the implementation commit
 
