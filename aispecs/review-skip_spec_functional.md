@@ -20,7 +20,7 @@ With the default rules, an objection is skipped in two cases:
 | less than `certain` (`very unlikely`, `unlikely`, `possible`, `likely`) | less than `serious` (`minor`, `moderate`) | more than `medium` (`large`) |
 
 - The ratings the reviewer wrote decide. The implementer does not change them, whatever the subject of the objection. A reviewer who considers a problem important, for example a security problem, says so by rating its effects `serious` or `critical`, which the default rules never skip.
-- An objection without a summary, or whose summary lacks a rating a rule needs or uses a word outside the scales, does not meet that rule.
+- The rating is the scale value an item of the summary begins with (`Likelihood: unlikely, the window lasts a few seconds` is `unlikely`). When the summary, or an item a rule needs, is missing or does not begin with a value of its scale, the objection does not meet that rule.
 - An objection that a board member asks to fix, in a comment on the card, is never skipped (§5).
 - The rules apply to every report the implementer judges, including the last report of a cycle when the user moves the card back to `Implementation` to have it handled.
 
@@ -43,16 +43,16 @@ skip_objections_when=likelihood < possible and effects < serious and fix effort 
 | rating of `fix effort`, lowest first | `trivial`, `small`, `medium`, `large` |
 
 - An item a rule does not mention can have any rating: `effects = minor and fix effort >= medium` skips minor problems with at least a medium fix, however likely. An item may appear twice in a rule to give a range.
-- Upper and lower case are the same, and the spaces around `;` and the comparisons are optional.
+- Upper and lower case are the same, the spaces around `;` and the comparisons are optional, and several spaces inside `fix effort` or `very unlikely` count as one.
 - An empty value (`skip_objections_when=`) means that no objection is skipped.
-- A value that does not follow the syntax, or that contains a rule no objection can meet (such as `likelihood < very unlikely`), is invalid as a whole: `kankan status` and `kankan doctor` report it and the default rules apply, as for the other settings.
+- A value that does not follow the syntax is invalid as a whole. So is a value with an empty rule, also when it comes from a `;` at the beginning or at the end, and a value with a rule whose conditions leave no rating of an item (`likelihood < very unlikely`, or `effects < moderate and effects > minor`). `kankan status` and `kankan doctor` report an invalid value and the default rules apply. As for the other settings, this holds for an invalid value of `config.local.properties` even when the one of `config.properties` is valid.
 - Like the other settings, it is listed with its description and default in both files, and a saved change applies without restarting anything: from the next time an implementer reads its task.
 
 Projects that do not set it get the default rules when kankan is updated.
 
 ## 4. What the implementer comments
 
-The review outcome comment gains the number of skipped objections, always present, and lists them:
+The first line of the review outcome comment gains the number of skipped objections (`0 skipped` when there are none), and the comment lists them:
 
 > Review outcome: review_2.md by codex-gpt62sol-high: 5 objections, 1 not valid, 2 skipped
 >
@@ -65,17 +65,17 @@ The review outcome comment gains the number of skipped objections, always presen
 
 - Each skipped objection is listed with its number and title in the report, its three ratings as the reviewer wrote them, and the rule it met. These are the reason why it was skipped.
 - The total counts every numbered objection, skipped ones included. A skipped objection is not counted as not valid.
-- The list of skipped objections, with its request to the reviewers, is left out when none is skipped.
+- Without skipped objections, the comment has no such list.
 
 When every objection of a report is skipped, the implementer has nothing to fix: it posts the outcome comment and hands the card on as usual, and the card goes to `Review`.
 
 ## 5. What the next reviewers do
 
-A reviewer reads the outcome comments of the card. It does not raise again a problem that one of them lists as skipped, not even in other words or with other ratings. When the skipped problems are the only ones left, the review finds no problems and the card goes to `Integration`.
+A reviewer reads the outcome comments of the card. It does not raise again a problem that one of them lists as skipped, not even in other words or with other ratings. When the skipped problems are the only ones left, the review finds no problems and the card goes to `Integration`. A skip lasts for the whole life of the card: changing or emptying the setting later affects the reports judged afterwards and does not reopen what was already skipped.
 
 A skipped problem may be raised again in two cases:
 
-- **A board member asked to fix it.** The user who disagrees with a skip writes a comment on the card naming the objection (for example "fix objection 4 of review_2.md"). The next implementer that works on the card fixes it. If the next agent of the card is a reviewer, it raises the problem in its report, quoting the request, and the implementer then fixes it whatever its ratings.
+- **A board member asked to fix it.** The user who disagrees with a skip writes a comment on the card naming the objection (for example "fix objection 4 of review_2.md"). The request counts from the next time an agent of the card reads its task, and holds for the rest of the card's life: an implementer fixes the problem, a reviewer that finds it still present raises it, quoting the request, and no implementer skips it again. On a card already in `Integration` or `Done`, no agent acts on the comment until the user moves the card back to `Implementation`.
 - **Changes made after the skip made it more likely or its effects worse.** The reviewer says in the objection what changed, and the implementer compares the new ratings with the rules as for any objection.
 
 A correct objection that the implementer judged and left unfixed for another reason may still be raised again, as before.
@@ -95,7 +95,7 @@ The user manual describes, where it explains the review of a card, that the impl
 
 1. In a project that does not set `skip_objections_when`, the implementer of a card is given the two default rules.
 2. Setting `skip_objections_when=effects = minor and fix effort >= medium` gives the implementer that rule only, from the next time it reads its task and without a restart. A value in `config.local.properties` wins over one in `config.properties`. With an empty value the implementer is given no rule.
-3. Each of these values is reported by `kankan status` and `kankan doctor`, and the default rules apply: an unknown item, an unknown comparison, a rating of another item's scale, an empty rule between two `;`, a condition without a rating, and `likelihood < very unlikely`.
+3. Each of these values is reported by `kankan status` and `kankan doctor`, and the default rules apply: an unknown item, an unknown comparison, a rating of another item's scale, an empty rule between two `;`, a `;` at the end, a condition without a rating, `likelihood < very unlikely`, and `effects < moderate and effects > minor`. An invalid value in `config.local.properties` also gives the default rules when `config.properties` has a valid one.
 4. `kankan skill show kankan-implementation` prints a skill that tells the implementer to compare the ratings of each objection with the rules before judging the report, to skip those that meet one unless a board member asked for the fix, and to post the outcome comment of §4.
 5. `kankan skill show kankan-review` prints a skill that tells the reviewer not to raise a skipped problem again, with the two exceptions of §5.
 6. Live check: with the default rules, a card comes back to `Implementation` with a report of three objections rated `unlikely`/`moderate`/`medium`, `possible`/`minor`/`large` and `likely`/`serious`/`small`. The implementer fixes only the third, the outcome comment counts 3 objections and 2 skipped and lists the two with their ratings and rules, and the next review raises neither of them. After a board member comments asking to fix the first, and the card is moved back to `Implementation`, the implementer fixes it.
