@@ -357,7 +357,8 @@ def waits_for(cards: Sequence[OverlapInput]) -> dict[str, Wait]:
     waits for a started card *D* (a task card with a claim order, in any list, ``Normalization`` included) when *D*'s
     order is lower than *C*'s (an unstarted card counts as claimed now, so it waits for every started card it overlaps;
     two unstarted cards never hold each other back), they have the same integration branch, and an affected file of
-    each overlaps one of the other's. When several cards hold *C* back, the earliest claim is named."""
+    each overlaps one of the other's. When several cards hold *C* back, the earliest claim is named. The caller leaves
+    out the cards on `HOLD` (``workflow.overlaps``)."""
     started = sorted(((card.claim_order, card) for card in cards if card.task and card.files and card.claim_order is not None),
                      key=lambda pair: pair[0])  # earliest claim first
     waiting: dict[str, Wait] = {}

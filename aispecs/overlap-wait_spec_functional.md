@@ -14,8 +14,9 @@ The overlap check also compares every file of the affected-files lists. Some fil
 
 When a card in `Implementation` starts waiting for an earlier started card it overlaps ([workflow F§8](workflow_spec_functional.md#8-implementation-order-and-overlapping-cards)), kankan comments on the waiting card once:
 
-> kankan: this card waits for https://trello.com/c/iPnUvHut (Fast purge of test lists within the Trello rate limit), started earlier, because both change `kankan/trello.py`, `tests/test_trello.py`. It will be taken once that card reaches Done or Blocked or leaves the workflow, or when the affected files of either plan no longer overlap.
+> kankan: this card waits for https://trello.com/c/iPnUvHut (Fast purge of test lists within the Trello rate limit), started earlier, because both change `kankan/trello.py`, `tests/test_trello.py`. It will be taken once that card is put on `HOLD`, reaches Done or Blocked or leaves the workflow, or when the affected files of either plan no longer overlap.
 
+- A card on `HOLD` holds back no other card ([hold-overlap F§2](hold-overlap_spec_functional.md#2-while-the-earlier-card-is-on-hold)), so it is never the card named.
 - The comment names the card it waits for, with its link and title, and the entries of the waiting card's affected-files list that overlap the other card's, in the order of the waiting card's plan. At most 10 entries are named, followed by "and 3 more" when there are more.
 - Files left out of the check (§3) are never named.
 - There is **one comment per card waited for**: if the card later waits for a different card (the first one finished, then another earlier card overlaps), kankan comments again, naming the new one. A card that waits again for a card it already waited for earlier gets no new comment.

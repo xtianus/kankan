@@ -4,7 +4,7 @@ Implements [overlap-wait F](overlap-wait_spec_functional.md). Changes [workflow 
 
 ## 1. The dispatch rule returns the shared entries
 
-**Implements F§2 (the files named).** `overlap.waits_for` returns `dict[str, Wait]` instead of `dict[str, str]`, where `Wait` is a frozen dataclass `(short_link: str, card_id: str, shared: tuple[str, ...])`. `shared` holds the entries of the waiting card's (already filtered, §3) files that overlap at least one entry of the card waited for, in plan order, without duplicates. `workflow.overlaps` and `workflow.Context.overlaps` carry `Wait`; the `OVERLAPS` reason still formats `short_link`, so `kankan status`, the status JSON and the eligibility reasons are unchanged.
+**Implements F§2 (the files named).** `overlap.waits_for` returns `dict[str, Wait]` instead of `dict[str, str]`, where `Wait` is a frozen dataclass `(short_link: str, card_id: str, shared: tuple[str, ...])`. `shared` holds the entries of the waiting card's (already filtered, §3) files that overlap at least one entry of the card waited for, in plan order, without duplicates. `workflow.overlaps` leaves cards on `HOLD` out of the inputs it gives `waits_for` ([hold-overlap T§1](hold-overlap_spec_technical.md#1-held-cards-are-left-out-of-the-overlap-inputs)). `workflow.overlaps` and `workflow.Context.overlaps` carry `Wait`; the `OVERLAPS` reason still formats `short_link`, so `kankan status`, the status JSON and the eligibility reasons are unchanged.
 
 ## 2. The comment
 

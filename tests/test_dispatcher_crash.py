@@ -442,7 +442,10 @@ def test_overlap_comment_names_the_blocker_once_and_clears_state(project, fake):
         assert report.reasons[b["id"]] == f"overlaps {a['shortLink']}"
     comment, = overlap_comments(fake, b)
     assert f"https://trello.com/c/{a['shortLink']}" in comment
-    assert "Earlier task" in comment and "`kankan/trello.py`" in comment and "VERSION" not in comment
+    assert comment.split("\n\n`kankan:")[0] == (
+        f"kankan: this card waits for https://trello.com/c/{a['shortLink']} (Earlier task), started earlier, because "
+        "both change `kankan/trello.py`. It will be taken once that card is put on `HOLD`, reaches Done or Blocked "
+        "or leaves the workflow, or when the affected files of either plan no longer overlap.")
     assert dispatcherstate.load(project.paths).overlap_reported[b["id"]] == a["shortLink"]
 
     fake.user_move(a["id"], project.cfg.lists["done"])
@@ -489,6 +492,107 @@ def test_overlap_comment_omits_the_title_when_the_blocker_is_missing(project, fa
     dispatcher._overlap_reports(cycle)
     comment, = overlap_comments(fake, b)
     assert "waits for https://trello.com/c/missing1, started earlier" in comment
+
+
+def context_overlaps(project):
+    return dispatcher.context(project, project.board.snapshot(LIVE)).overlaps
+
+
+def hold_holder(project, raw, files, order, stage="impl"):
+    """A started card whose record is held, active, by ``impl-claude-1``; no files means no plan."""
+    branch = plan_branch(project, raw["shortLink"], files) if files else None
+    store(project, Record(card=raw["id"], short=raw["shortLink"], stage=stage, claim_order=order, branch=branch,
+                          plan={"path": "plan.md"} if files else None, holder="impl-claude-1", held="active",
+                          holder_type=CLAUDE, assignment="a" * 16, session="s"))
+
+
+@pytest.mark.parametrize("where", ["impl", "analysis", "review", "integration", "normalization"])
+def test_a_card_on_hold_frees_its_files_until_hold_is_removed(project, fake, where):
+    """Hold-overlap F§6 tests 1, 2 and 7: a started card on `HOLD`, in any workflow list, blocks no other card."""
+    hold = project.cfg.labels["hold"]
+    a = fake.add_card(project.cfg.lists[where], "A")
+    b = fake.add_card(project.cfg.lists["impl"], "B")
+    for raw, order in ((a, 1), (b, None)):
+        stage = "impl" if raw is b or where == "normalization" else where
+        store(project, Record(card=raw["id"], short=raw["shortLink"], stage=stage, claim_order=order,
+                              branch=plan_branch(project, raw["shortLink"], ["kankan/launcher.py"]),
+                              plan={"path": "plan.md"}))
+    before = record_of(project, a["id"]).to_dict()
+
+    assert context_overlaps(project)[b["id"]].short_link == a["shortLink"]
+    fake.user_label(a["id"], hold)
+    assert context_overlaps(project) == {}
+    fake.user_label(a["id"], hold, add=False)
+    assert context_overlaps(project)[b["id"]].short_link == a["shortLink"]
+    assert record_of(project, a["id"]).to_dict() == before
+
+
+def test_a_suspending_card_on_hold_blocks_no_other(project, fake):
+    """Hold-overlap F§6 test 3: the label counts even while the holder's agent has not given the card back."""
+    fd = idle_instance(project, "impl-claude-1")
+    try:
+        a = fake.add_card(project.cfg.lists["impl"], "A")
+        b = fake.add_card(project.cfg.lists["impl"], "B")
+        hold_holder(project, a, ["kankan/launcher.py"], 1)
+        store(project, Record(card=b["id"], short=b["shortLink"], stage="impl",
+                              branch=plan_branch(project, b["shortLink"], ["kankan/launcher.py"]),
+                              plan={"path": "plan.md"}))
+        actor = dispatcher.occupy_lease(project)
+        report = dispatcher.cycle(project, actor, start=Starts())
+        assert report.reasons[b["id"]] == f"overlaps {a['shortLink']}"
+
+        fake.user_label(a["id"], project.cfg.labels["hold"])
+        report = dispatcher.cycle(project, actor, start=Starts())
+        assert [assignment.card for assignment in report.assignments] == [b["id"]]
+        assert record_of(project, b["id"]).claim_order == 2
+        record = record_of(project, a["id"])
+        assert (record.holder, record.held, record.claim_order) == ("impl-claude-1", "active", 1)
+    finally:
+        os.close(fd)
+
+
+def test_with_the_earliest_blocker_on_hold_the_next_one_is_named(project, fake):
+    """Hold-overlap F§6 test 4."""
+    a = overlap_card(project, fake, "First blocker", ["src/shared.py"], order=1)
+    d = overlap_card(project, fake, "Second blocker", ["src/shared.py"], order=2)
+    b = overlap_card(project, fake, "Waiting task", ["src/shared.py"])
+    assert context_overlaps(project)[b["id"]].short_link == a["shortLink"]
+
+    fake.user_label(a["id"], project.cfg.labels["hold"])
+    report = dispatcher.cycle(project, dispatcher.occupy_lease(project), start=Starts())
+    assert report.reasons[b["id"]] == f"overlaps {d['shortLink']}"
+    comment, = overlap_comments(fake, b)
+    assert d["shortLink"] in comment and a["shortLink"] not in comment
+
+
+def test_a_wait_that_returns_after_hold_gets_no_second_comment(project, fake):
+    """Hold-overlap F§6 test 5: no implementer is free, so B stays unassigned."""
+    project.cfg.agents["phases"]["impl"] = [{"type": CLAUDE, "max": 1}]
+    save_config(project.paths, project.cfg)
+    hold = project.cfg.labels["hold"]
+    fd = idle_instance(project, "impl-claude-1")
+    try:
+        busy = fake.add_card(project.cfg.lists["impl"], "Busy")
+        hold_holder(project, busy, [], 3)
+        a = overlap_card(project, fake, "Earlier task", ["src/shared.py"], order=1)
+        b = overlap_card(project, fake, "Waiting task", ["src/shared.py"])
+        actor = dispatcher.occupy_lease(project)
+
+        report = dispatcher.cycle(project, actor, start=Starts())
+        assert report.reasons[b["id"]] == f"overlaps {a['shortLink']}"
+        comment, = overlap_comments(fake, b)
+
+        fake.user_label(a["id"], hold)
+        report = dispatcher.cycle(project, actor, start=Starts())
+        assert report.reasons[b["id"]] == "max reached"
+        assert b["id"] not in dispatcherstate.load(project.paths).overlap_reported
+
+        fake.user_label(a["id"], hold, add=False)
+        report = dispatcher.cycle(project, actor, start=Starts())
+        assert report.reasons[b["id"]] == f"overlaps {a['shortLink']}"
+        assert overlap_comments(fake, b) == [comment]
+    finally:
+        os.close(fd)
 
 
 @pytest.mark.parametrize("filename, setting, value, waits", [

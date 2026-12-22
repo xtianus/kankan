@@ -1,4 +1,4 @@
-# Cards on `HOLD` hold back no other card — technical specification (not implemented)
+# Cards on `HOLD` hold back no other card — technical specification
 
 Implements [hold-overlap F](hold-overlap_spec_functional.md). Changes [workflow T§12.3](workflow_spec_technical.md#123-dispatch-rule), [workflow T§19.1](workflow_spec_technical.md#191-hold) and [overlap-wait T§1](overlap-wait_spec_technical.md#1-the-dispatch-rule-returns-the-shared-entries).
 

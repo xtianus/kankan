@@ -1,4 +1,4 @@
-# Cards on `HOLD` hold back no other card — functional specification (not implemented)
+# Cards on `HOLD` hold back no other card — functional specification
 
 While a started card is on `HOLD`, its affected files no longer make other cards wait in `Implementation`.
 

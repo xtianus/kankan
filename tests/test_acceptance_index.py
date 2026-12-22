@@ -56,6 +56,7 @@ ACCEPTANCE = {
         11: (
             "eligibility:eligibility_reason_order",
             "dispatcher_crash:active_overlapping_cards_finish_then_earlier_claim_goes_first",
+            "dispatcher_crash:a_card_on_hold_frees_its_files_until_hold_is_removed",
             "overlap:cards_without_files_and_cards_that_are_not_tasks_overlap_nothing",
             "status:status_waiting_reasons_and_dependency_integrated_elsewhere",
             "dispatcher_crash:a_card_waiting_for_an_overlap_is_taken_once_the_earlier_card_leaves",
