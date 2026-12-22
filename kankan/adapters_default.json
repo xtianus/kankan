@@ -603,7 +603,7 @@
       "--respect-workspace-trust",
       "false",
       "--permission-mode",
-      "normal",
+      "dangerous",
       "--model",
       "{model}",
       "-p"
