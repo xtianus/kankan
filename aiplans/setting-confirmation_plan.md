@@ -16,7 +16,7 @@ The technical specification was simplified, without changing the functional one:
 2. **Evaluation.** The `confirm` record, the optional evidence, the "unchanged" comment, `SettingsAction.mention` and the probe fix in `boardconfig.py`; the texts in `messages.py`. Pure tests in `test_settingtree.py`.
 3. **Collection.** Evidence before the lock in `boardsettings.apply_read`, the mention rule in `_drain_one`, `replaced` in `record_tree`.
 4. **Construction.** `settings_setup.py` reports replaced checklists, sets the baseline of a created card and appends the help sentence.
-5. **Board tests.** The new file `test_setting_confirmation.py` holds the acceptance cases and the recovery cases of [technical §5](../aispecs/setting-confirmation_spec_technical.md#5-verification). The helper `age` of `test_phase_settings.py` also ages the recorded actions, since the judgement now reads their dates. Existing tests that count comments after a user's round trip are adapted. The Devin example is in `test_devin_board.py`. Map the cases in `test_acceptance_index.py`.
+5. **Board tests.** The new file `test_setting_confirmation.py` holds the acceptance cases and the recovery cases of [technical §5](../aispecs/setting-confirmation_spec_technical.md#5-verification). The helper `age` of `test_phase_settings.py` moves the fake board's clock (`FakeTrello.pass_time`), since the judgement now reads the dates of the actions too. Existing tests that count comments after a user's round trip are adapted. The Devin example is in `test_devin_board.py`. Map the cases in `test_acceptance_index.py`.
 6. **Documents.** Help sentence and behaviour in the user manual, persisted fields in `aiknowledge/boardsettings.md`, implementation marks removed from both specifications, `VERSION` incremented.
 7. Run mypy, the focused tests and then the full suite as the workflow allows.
 
@@ -49,3 +49,4 @@ The technical specification was simplified, without changing the functional one:
 - docs/user-manual.md
 - aiknowledge/trello.md
 - aiknowledge/boardsettings.md
+- aiknowledge/testing.md
