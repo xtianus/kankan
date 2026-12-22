@@ -7,16 +7,19 @@ Implements [hold-overlap F](../aispecs/hold-overlap_spec_functional.md) and [hol
 In `tests/test_dispatcher_crash.py`, beside the other overlap tests and with their helpers (`overlap_card`, `overlap_comments`, `plan_branch`, `idle_instance`, `record_of`):
 
 - `test_a_card_on_hold_frees_its_files_until_hold_is_removed`, parametrized over `impl`, `analysis`, `review`, `integration` and `normalization`. Started card A (`claim_order=1`) is in the list, unstarted card B in `Implementation`, with the same file. Build `dispatcher.context(project, project.board.snapshot(LIVE))` three times: B waits for A; with `HOLD` on A `overlaps` is empty; with the label removed B waits for A again. A's record is equal before and after. The `normalization` case creates that list with `fake.add_list` when the fixture has none.
-- `test_a_suspending_card_on_hold_blocks_no_other_and_later_work_goes_on`, with full cycles. A is `held=active` by `impl-claude-1`, whose lease the test holds with `idle_instance` (close the descriptor in `finally`). First cycle: B has `overlaps A`. `HOLD` on A: B is assigned with claim order 2, while A's record keeps its holder, `held=active` and claim order 1. `HOLD` removed: the next cycle leaves B's assignment alone. Then store B's record without its holder fields (as after a return for fixes): B has `overlaps A`.
+- `test_a_suspending_card_on_hold_blocks_no_other`, with full cycles. A is `held=active` by `impl-claude-1`, whose lease the test holds with `idle_instance` (close the descriptor in `finally`). First cycle: B has `overlaps A`. `HOLD` on A: B is assigned with claim order 2, while A's record keeps its holder, `held=active` and claim order 1. Work in progress is covered by the activation test below, because an assignment alone is still a reservation.
 - `test_with_the_earliest_blocker_on_hold_the_next_one_is_named`: A (order 1, `HOLD`), D (order 2), B unstarted, all overlapping. B has `overlaps D` and exactly one comment, which names D and not A.
 - `test_a_wait_that_returns_after_hold_gets_no_second_comment`: the only implementer slot (`max` 1) is taken by another card's active holder, so B stays unassigned. B waits for A and gets the comment; with `HOLD` on A the reason of B is one of the capacity reasons, not an overlap, and `overlap_reported` no longer has B; with the label removed B has `overlaps A` and still one comment.
 - In `test_overlap_comment_names_the_blocker_once_and_clears_state`, compare the comment with the full text of F§4 (allowing for the op-id marker line).
 
-In `tests/test_launcher_activation.py`, `test_activation_follows_the_hold_of_an_overlapping_blocker`: B is reserved with `claim_order` and `claim_assignment` of the assignment and overlaps earlier card A. Without `HOLD` on A, `activate` returns None and B's record has no holder and no claim order. Reserved again with `HOLD` on A, it is activated. The plan branch helper is written as in the other two files.
+In `tests/test_launcher_activation.py`, two tests. In both, earlier card A (`claim_order=1`) is on `HOLD` when B, which overlaps it, is reserved with `claim_order=2` and the `claim_assignment` of that assignment (`reserve`). The plan branch helper is written as in the other two files.
+
+- `test_hold_removed_before_activation_gives_the_card_back`: remove `HOLD` from A, then `activate` returns None, the logged reason is `overlaps A`, and B's record has no holder and no claim order.
+- `test_hold_removed_during_work_interrupts_nothing_and_orders_the_next_dispatch`: with `HOLD` still on A, `activate` succeeds and B is `held=active`. Remove `HOLD` from A: a dispatcher cycle leaves B's record active with the same holder and session. Release B with `activation.release_active`, which keeps the claim order (2). `dispatcher.context` then has B waiting for A.
 
 In `tests/test_eligibility.py`, `test_a_dependency_on_hold_still_blocks`: B has A attached, A is in `Implementation` on `HOLD`: `decide` gives `dependency`.
 
-Run them and see that those on held blockers fail for the expected reason (`overlaps …` still present). The dependency test and the first half of the activation test describe behaviour that must not change, so they pass already.
+Run them and see that those on held blockers fail for the expected reason (`overlaps …` still present). The dependency test and the activation test that gives the card back describe behaviour that must not change, so they pass already.
 
 ## 2. The rule
 

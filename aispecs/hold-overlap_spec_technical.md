@@ -9,7 +9,7 @@ Implements [hold-overlap F](hold-overlap_spec_functional.md). Changes [workflow 
 The function first collects the IDs of the snapshot's cards that carry the `HOLD` label (`cfg.labels["hold"]` in `label_ids`), in any list, and skips these cards in both loops. The snapshot contains the open cards of every list, so it answers for the record-only cards too. The consequences:
 
 - A card on `HOLD` is never a blocker. Its record is not consulted, so a record still `held=active` makes no difference (F§2, an agent still suspending).
-- A card on `HOLD` in `Implementation` is not computed as a waiter either. `workflow.eligibility` returns `hold` (rule 2) before it looks at overlaps (rule 9), so its reason does not change.
+- A card on `HOLD` in `Implementation` is not computed as a waiter either. Its reason does not change: `workflow.eligibility` looks at overlaps last but one (rule 9), after returning `held` for a card with a holder, `reassigning` during a limit reassignment, and `hold` for any other card with the label.
 - A record whose card is not in the snapshot (archived, deleted or moved to another board, before convergence removes the record) counts as not on `HOLD`: it keeps blocking, as today.
 - The plan of a card on `HOLD` is not read, so an unreadable one is not logged as `overlap_files_unreadable` while the label is there.
 
@@ -48,7 +48,7 @@ An active task is never rechecked for overlaps, so nothing interrupts it. When i
 
 All with the fake Trello and a real Git repository. None needs a live board.
 
-- `tests/test_dispatcher_crash.py`: a held blocker in each workflow list, `Implementation` and outside it, no longer appears in the overlaps, and does again once the label is removed, with its record unchanged (F§6 tests 1, 2 and 7); full cycles with a holder still active (tests 3 and 6), with a second blocker (test 4) and with no free implementer (test 5); the text of the comment (test 9).
-- `tests/test_launcher_activation.py`: an assignment made while the blocker was on `HOLD` is activated while the label is there, and given back when it was removed before the activation (F§3).
+- `tests/test_dispatcher_crash.py`: a held blocker in each workflow list, `Implementation` and outside it, no longer appears in the overlaps, and does again once the label is removed, with its record unchanged (F§6 tests 1, 2 and 7); full cycles with a holder still active (test 3), with a second blocker (test 4) and with no free implementer (test 5); the text of the comment (test 9).
+- `tests/test_launcher_activation.py`: an assignment made while the blocker was on `HOLD` is given back when the label is removed before the activation; activated with the label still there, it stays active after the label is removed, and once released with its claim order it waits for the blocker (F§3, F§6 test 6).
 - `tests/test_eligibility.py`: a dependency on `HOLD` still gives `dependency` (test 8).
 - `tests/test_overlap.py` is unchanged: the pure rule does not change.
