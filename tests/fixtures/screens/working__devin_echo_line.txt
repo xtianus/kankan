@@ -1,0 +1,15 @@
+
+⠀⣴⣾⣶⡄⠀⠀⠀⠀
+⠀⠛⠿⠟⠻⣶⣾⣶⡄  Devin CLI
+⠀⣤⣶⣦⣴⠿⢿⠿⠃  v3000.18.2
+⠀⠻⢿⠿⠃⠀⠀⠀⠀
+
+ Pro · 62% remaining (resets in 20h 51m)
+
+┃ Reply with OK and do not use tools. This is a scratch delivery layout check.                                                                            12:09
+
+⡆⠀ Thinking · 0s (esc twice to interrupt)
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Reply with OK and do not use tools. Thi… ─
+❭ Guide Devin while it works
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+SWE-2.1 Medium · bypass                                                                                                                                hjkl /vim
