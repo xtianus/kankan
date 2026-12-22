@@ -508,7 +508,7 @@ def _doctor_print(text: str, stream: TextIO, *, end: str = "\n") -> bool:
             escaped = text.encode(encoding, errors="backslashreplace").decode(encoding)
             print(escaped, end=end, file=stream, flush=True)
         return True
-    except OSError:
+    except (OSError, ValueError):
         try:
             with open(os.devnull, "w") as sink:
                 os.dup2(sink.fileno(), stream.fileno())
