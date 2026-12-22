@@ -1,4 +1,4 @@
-# Devin teammates that answer — technical specification (not implemented)
+# Devin teammates that answer — technical specification
 
 Implements [devin-teamreview F§1–§4](devin-teamreview_spec_functional.md). It changes [skills T§9.1](workflowskills_spec_technical.md#91-kankan-teamreview) (the prompt given to the teammates, the skip without `--file`, the shipped Devin template, the "read-only" wording of the shipped templates) and [devin-harness T§1](devin-harness_spec_technical.md#1-evidence) and [T§2](devin-harness_spec_technical.md#2-the-adapter) (the `teamreview` row). Those sections are not edited in place. This pair supersedes them on these points until the user asks for consolidation.
 

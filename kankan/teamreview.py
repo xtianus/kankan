@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import stat
 import shutil
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -15,7 +16,7 @@ from kankan.config import FileLockTimeout, Paths, file_lock, project_lock
 from kankan.errors import KankanError, Status
 from kankan.trello import Card
 from kankan import boardsettings, checklists, instances, login, messages, worktrees
-from kankan.adapters import Adapter, expand, load_adapter, model_identity
+from kankan.adapters import Adapter, expand, has_full_access, load_adapter, model_identity
 from kankan.model_catalog import parse_type
 
 if TYPE_CHECKING:
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
 PREFIX = "teamreview-"
 WRAPPER = Path(__file__).resolve().parent / "scripts" / "teamreview-run.sh"
 MARKER = "kankan-teamreview"
+PROMPT_NAME = "kankan-teamreview-prompt.md"
 
 
 @dataclass(frozen=True)
@@ -210,6 +212,9 @@ def teammates(project: Project, caller_harness: str, prompt_file: Path | None = 
             if boardsettings.cost_refused(project, boardsettings.TEAMREVIEW, agent_type):
                 notes.append(messages.TEAMREVIEW_NOT_FREE.format(type=agent_type.name))  # devin-harness T§8
                 continue
+            if prompt_file is None and has_full_access(adapter, adapter.teamreview):
+                notes.append(messages.TEAMREVIEW_NEEDS_PROMPT.format(type=agent_type.name))
+                continue
             argv = expand(adapter.teamreview, model=agent_type.model, effort=agent_type.effort)
             if not argv:
                 notes.append(messages.TEAMREVIEW_NO_COMMAND.format(harness=harness))
@@ -240,19 +245,55 @@ def teammates(project: Project, caller_harness: str, prompt_file: Path | None = 
                       project.settings.get("teamreview_timeout_minutes") * 60, available, notes)
 
 
+def budget_minutes(minutes: int) -> int:
+    return max(1, minutes * 2 // 3)
+
+
+def _read_prompt(prompt_file: Path) -> bytes:
+    try:
+        resolved = prompt_file.expanduser().resolve()
+        st = os.stat(resolved)
+        if not stat.S_ISREG(st.st_mode):
+            raise KankanError(Status.NEEDS_ACTION, messages.TEAMREVIEW_PROMPT_UNREADABLE.format(
+                path=prompt_file, error="not a regular file"))
+        return resolved.read_bytes()
+    except OSError as err:
+        raise KankanError(Status.NEEDS_ACTION, messages.TEAMREVIEW_PROMPT_UNREADABLE.format(
+            path=prompt_file, error=err)) from err
+
+
+def _write_prompt(project: Project, path: Path, data: bytes, minutes: int) -> Path:
+    admin = _registration(project, path)
+    if admin is None:
+        raise KankanError(Status.INTERNAL_ERROR, messages.TEAMREVIEW_REGISTRATION.format(path=path))
+    target = admin / PROMPT_NAME
+    preamble = messages.TEAMREVIEW_PREAMBLE.format(budget=budget_minutes(minutes), minutes=minutes).encode("utf-8")
+    try:
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(preamble)
+            handle.write(data)
+    except OSError as err:
+        raise KankanError(Status.INTERNAL_ERROR, messages.TEAMREVIEW_COPY_FAILED.format(error=err)) from err
+    return target
+
+
 def prepare(ctx: AgentContext, prompt_file: Path | None = None) -> TeamReview:
     """Prepare the round outside the project lock and recheck the card before publishing it."""
     project = ctx.project
     with snapshot_lock(project.paths, ctx.instance):
         _bound_card(ctx)
+        prompt_data = _read_prompt(prompt_file) if prompt_file is not None else None
         path = _snapshot(project, ctx.instance, _path(project, ctx.instance))
         try:
+            combined = (_write_prompt(project, path, prompt_data, project.settings.get("teamreview_timeout_minutes"))
+                        if prompt_data is not None else None)
             card = _bound_card(ctx)
             item = messages.TEAMREVIEW_SKIP_OPTION.format(phase=messages.PHASE_NAMES[ctx.phase])
             skip_reason = item if checklists.option(card, item, project.settings) else None
-            return teammates(project, ctx.lease.harness, prompt_file, cwd=path, skip_reason=skip_reason,
+            return teammates(project, ctx.lease.harness, combined, cwd=path, skip_reason=skip_reason,
                              caller_type=ctx.lease.type)
-        except KankanError:
+        except Exception:
             _remove_snapshot(project, path)
             raise
 

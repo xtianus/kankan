@@ -445,6 +445,12 @@ def _required(adapter: Adapter, *names: str) -> list[str]:
     return [name for name in names if name != "effort" or not effort_in_model(adapter)]
 
 
+def has_full_access(adapter: Adapter, argv: list[str]) -> bool:
+    """Whether ``argv`` holds the adapter's full-access arguments as a contiguous sequence; False when it has none."""
+    access = adapter.full_access
+    return bool(access) and any(argv[i:i + len(access)] == access for i in range(len(argv) - len(access) + 1))
+
+
 def _check_partner(adapter: Adapter) -> None:
     """Validate placeholders, the full-access argument sequence and template dependencies (partner-continue T§2)."""
     for key, allowed, required in (
@@ -461,7 +467,7 @@ def _check_partner(adapter: Adapter) -> None:
             if placeholders.count(name) > 1:
                 raise ValueError(f"{key} must contain {{{name}}} at most once")
         access = adapter.full_access
-        if argv and access and not any(argv[i:i + len(access)] == access for i in range(len(argv))):
+        if argv and access and not has_full_access(adapter, argv):
             raise ValueError(f"{key} must contain the full-access arguments {' '.join(access)}")
         if key != "partner" and argv and not adapter.partner:
             raise ValueError(f"{key} needs a partner template")

@@ -1,4 +1,4 @@
-# Devin teammates that answer — functional specification (not implemented)
+# Devin teammates that answer — functional specification
 
 This fix lets Devin teammates answer team reviews. It amends [skills F§4](workflowskills_spec_functional.md#4-team-review) (review requests) and [skills F§10](workflowskills_spec_functional.md#10-out-of-scope) (teammates changing files is no longer prevented for Devin, only forbidden) and [devin-harness F§1](devin-harness_spec_functional.md) (Devin agents run with full access), and it keeps [devin-harness F§13](devin-harness_spec_functional.md#13-out-of-scope) (no `--sandbox`, no `autonomous` mode) unchanged.
 

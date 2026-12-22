@@ -2,6 +2,7 @@
 the shipped defaults and the catalog cache of the versioned v2 cache directory."""
 import json
 import sys
+from dataclasses import replace
 from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
@@ -874,6 +875,36 @@ def test_shipped_partner_templates_are_full_access_argument_lists(shipped):
         for argv in (adapter.partner, adapter.partner_fork, adapter.partner_continue):
             assert set(adapter.full_access) <= set(argv)
             assert not {"<", ">", "|", "&&", ";", "<<", "2>&1"} & set(argv)
+
+
+def test_the_shipped_devin_team_review_has_full_access_and_the_model_check_does_not(shipped):
+    devin = load_adapter(None, "devin")
+    assert devin.teamreview[devin.teamreview.index("--permission-mode") + 1] == "dangerous"
+    assert "normal" not in devin.teamreview
+    assert adapters.has_full_access(devin, devin.teamreview)
+    assert devin.model_check[devin.model_check.index("--permission-mode") + 1] == "normal"
+
+
+def test_a_layer_overriding_the_devin_team_review_keeps_its_value(tmp_path):
+    template = ["devin", "--permission-mode", "normal", "--model", "{model}", "-p"]
+    devin = load_adapter(project(tmp_path, {"devin": {"teamreview": template}}), "devin")
+    assert devin.teamreview == template
+    assert not adapters.has_full_access(devin, devin.teamreview)
+
+
+@pytest.mark.parametrize("access, argv, expected", [
+    (["--mode", "full"], ["h", "--mode", "full", "-p"], True),
+    (["--mode", "full"], ["h", "--mode", "full"], True),
+    (["--mode", "full"], ["h", "--mode", "-p", "full"], False),
+    (["--mode", "full"], ["h", "full", "--mode"], False),
+    (["--mode", "full"], ["--mode"], False),
+    (["--mode", "full"], [], False),
+    ([], ["h", "--mode", "full"], False),
+    ([], [], False),
+])
+def test_has_full_access_needs_a_contiguous_non_empty_sequence(shipped, access, argv, expected):
+    adapter = replace(load_adapter(None, "devin"), full_access=access)
+    assert adapters.has_full_access(adapter, argv) is expected
 
 
 def test_partner_keys_survive_an_adapter_copy(shipped):
