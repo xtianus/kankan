@@ -1067,7 +1067,7 @@ PARTNER_CONTEXT_NONE = "(none)"
 TEAMREVIEW_PREAMBLE = (
     "You are working in a disposable copy of the repository. Do not change the repository: "
     "no file edits, commits, pushes, branch or configuration changes, and no kankan commands. "
-    "You may run the tests the request asks for. Give your findings by {budget} minutes. "
+    "You may run the tests the request asks for. Give your findings within {budget} minute(s) of starting, even if the review is incomplete. "
     "You will be stopped at the {minutes}-minute time limit; an answer not given by then is lost. "
     "Read the files the request names rather than exploring the whole repository.\n\n"
 )

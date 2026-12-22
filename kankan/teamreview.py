@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import os
 import shlex
-import stat
 import shutil
+import stat
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -252,12 +252,16 @@ def budget_minutes(minutes: int) -> int:
 def _read_prompt(prompt_file: Path) -> bytes:
     try:
         resolved = prompt_file.expanduser().resolve()
-        st = os.stat(resolved)
-        if not stat.S_ISREG(st.st_mode):
-            raise KankanError(Status.NEEDS_ACTION, messages.TEAMREVIEW_PROMPT_UNREADABLE.format(
-                path=prompt_file, error="not a regular file"))
-        return resolved.read_bytes()
-    except OSError as err:
+        fd = os.open(resolved, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise KankanError(Status.NEEDS_ACTION, messages.TEAMREVIEW_PROMPT_UNREADABLE.format(
+                    path=prompt_file, error="not a regular file"))
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                return handle.read()
+        finally:
+            os.close(fd)
+    except (OSError, RuntimeError) as err:
         raise KankanError(Status.NEEDS_ACTION, messages.TEAMREVIEW_PROMPT_UNREADABLE.format(
             path=prompt_file, error=err)) from err
 
@@ -270,9 +274,12 @@ def _write_prompt(project: Project, path: Path, data: bytes, minutes: int) -> Pa
     preamble = messages.TEAMREVIEW_PREAMBLE.format(budget=budget_minutes(minutes), minutes=minutes).encode("utf-8")
     try:
         fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(preamble)
-            handle.write(data)
+        try:
+            with os.fdopen(fd, "wb", closefd=False) as handle:
+                handle.write(preamble)
+                handle.write(data)
+        finally:
+            os.close(fd)
     except OSError as err:
         raise KankanError(Status.INTERNAL_ERROR, messages.TEAMREVIEW_COPY_FAILED.format(error=err)) from err
     return target
@@ -293,8 +300,11 @@ def prepare(ctx: AgentContext, prompt_file: Path | None = None) -> TeamReview:
             skip_reason = item if checklists.option(card, item, project.settings) else None
             return teammates(project, ctx.lease.harness, combined, cwd=path, skip_reason=skip_reason,
                              caller_type=ctx.lease.type)
-        except Exception:
-            _remove_snapshot(project, path)
+        except BaseException:
+            try:
+                _remove_snapshot(project, path)
+            except Exception:
+                pass
             raise
 
 

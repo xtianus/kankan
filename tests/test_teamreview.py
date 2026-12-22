@@ -1,9 +1,10 @@
 """Team review's CLI, detached snapshot and local teammate commands."""
 
+import errno
 import json
 import os
-import stat
 import shlex
+import stat
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -216,7 +217,13 @@ def test_teamreview_wrapper_redirects_prompt_to_stdin_and_preserves_exit_code(ag
     assert all(teammate["argv"][2] == str(combined) for teammate in result["teammates"])
     assert shlex.split(codex["display"]) == argv
     run = subprocess.run(argv, cwd=result["cwd"], capture_output=True, timeout=5)
-    expected = messages.TEAMREVIEW_PREAMBLE.format(budget=10, minutes=15).encode() + data
+    preamble = messages.TEAMREVIEW_PREAMBLE.format(budget=10, minutes=15)
+    for rule in ("disposable copy", "no file edits", "commits", "pushes", "no kankan commands",
+                 "run the tests", "within 10 minute(s) of starting", "review is incomplete",
+                 "15-minute time limit", "answer not given by then is lost", "files the request names"):
+        assert rule in preamble
+    assert preamble.endswith("\n\n")
+    expected = preamble.encode() + data
     assert run.returncode == 23 and run.stdout == os.fsencode(result["cwd"]) + b"\n" + expected
 
 
@@ -336,11 +343,13 @@ def test_prompt_budget(agents, tmp_path):
     prompt = tmp_path / "prompt"
     prompt.write_bytes(b"request")
     result = agent.ok("teamreview", "--file", str(prompt))
+    assert "within 20 minute(s)" in messages.TEAMREVIEW_PREAMBLE.format(budget=20, minutes=30)
+    assert "30-minute time limit" in messages.TEAMREVIEW_PREAMBLE.format(budget=20, minutes=30)
     assert combined_path(agents.project, result).read_bytes() == (
         messages.TEAMREVIEW_PREAMBLE.format(budget=20, minutes=30).encode() + b"request")
 
 
-@pytest.mark.parametrize("kind", ["missing", "directory", "fifo"])
+@pytest.mark.parametrize("kind", ["missing", "directory", "fifo", "symlink_loop"])
 @pytest.mark.parametrize("previous", [False, True])
 def test_unreadable_prompt_preserves_snapshot(agents, tmp_path, kind, previous):
     _, agent = activate(agents)
@@ -353,10 +362,14 @@ def test_unreadable_prompt_preserves_snapshot(agents, tmp_path, kind, previous):
         prompt.mkdir()
     elif kind == "fifo":
         os.mkfifo(prompt)
+    elif kind == "symlink_loop":
+        other = tmp_path / "other"
+        prompt.symlink_to(other)
+        other.symlink_to(prompt)
     _, result = agent.run("teamreview", "--file", str(prompt))
     assert result["status"] == "needs_action"
     assert str(prompt) in result["message"]
-    if kind != "missing":
+    if kind in ("directory", "fifo"):
         assert result["message"] == messages.TEAMREVIEW_PROMPT_UNREADABLE.format(
             path=prompt, error="not a regular file")
     if previous:
@@ -365,22 +378,50 @@ def test_unreadable_prompt_preserves_snapshot(agents, tmp_path, kind, previous):
         assert not snapshot.exists()
 
 
-def test_prompt_write_failure_removes_snapshot(agents, tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["open", "write"])
+def test_prompt_write_failure_removes_snapshot(agents, tmp_path, monkeypatch, failure):
     _, agent = activate(agents)
     prompt = tmp_path / "prompt"
     prompt.write_text("request")
     original_open = os.open
+    original_fdopen = os.fdopen
+    opened = []
 
     def fail_prompt(path, flags, *args, **kwargs):
         if Path(path).name == teamreview.PROMPT_NAME:
-            raise OSError("injected write failure")
+            if failure == "open":
+                raise OSError("injected write failure")
+            fd = original_open(path, flags, *args, **kwargs)
+            opened.append(fd)
+            return fd
         return original_open(path, flags, *args, **kwargs)
 
+    class FailingHandle:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def write(self, data):
+            raise OSError("injected write failure")
+
+    def fail_write(fd, *args, **kwargs):
+        if opened and fd == opened[-1]:
+            return FailingHandle()
+        return original_fdopen(fd, *args, **kwargs)
+
     monkeypatch.setattr(teamreview.os, "open", fail_prompt)
+    monkeypatch.setattr(teamreview.os, "fdopen", fail_write)
     _, result = agent.run("teamreview", "--file", str(prompt))
     assert result["status"] == "internal_error"
     assert result["message"] == messages.TEAMREVIEW_COPY_FAILED.format(error="injected write failure")
     assert not (agent.worktree.parent / (teamreview.PREFIX + agent.instance)).exists()
+    if failure == "write":
+        assert opened
+        with pytest.raises(OSError) as exc:
+            os.fstat(opened[0])
+        assert exc.value.errno == errno.EBADF
 
 
 def test_prompt_cleanup_and_replacement(agents, tmp_path):
@@ -484,3 +525,23 @@ def test_devin_override_without_prompt(agents, agent_path, tmp_path, monkeypatch
     else:
         assert [t.argv for t in result.teammates] == [["devin", "--permission-mode", "normal",
                                                      "--model", devin.model, "-p"]]
+
+
+@pytest.mark.parametrize("error_type", [RuntimeError, OSError])
+def test_prepare_cleans_snapshot_on_unexpected_exception(agents, tmp_path, monkeypatch, error_type):
+    _, agent = activate(agents)
+    prompt = tmp_path / "prompt"
+    prompt.write_text("request")
+    error = error_type("injected teammate failure")
+
+    def fail(*args, **kwargs):
+        raise error
+
+    from kankan import agentcmds
+    agent.env()
+    ctx = agentcmds.context("teamreview", project=agents.project)
+    monkeypatch.setattr(teamreview, "teammates", fail)
+    with pytest.raises(error_type) as exc:
+        teamreview.prepare(ctx, prompt)
+    assert exc.value is error
+    assert not (agent.worktree.parent / (teamreview.PREFIX + agent.instance)).exists()
