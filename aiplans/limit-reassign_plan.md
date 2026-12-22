@@ -38,6 +38,7 @@ Use this worktree's environment per the [developer manual §1](../docs/developer
 - kankan/VERSION
 - tests/test_limit_reassign.py
 - tests/test_limits.py
+- tests/test_phase_settings.py
 - tests/test_acceptance_index.py
 - tests/helpers.py
 - aispecs/limit-reassign_spec_technical.md

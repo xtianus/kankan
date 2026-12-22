@@ -7,7 +7,7 @@ import pytest
 
 from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
-from kankan import boardsettings, dispatcher, instancestate, login
+from kankan import boardsettings, clock, dispatcher, instancestate, login
 from kankan.cards import Record
 from kankan.config import save_config
 from tests.helpers import bind_project
@@ -552,14 +552,16 @@ def test_reminder_recorded_before_the_paste(project, fake, launchers):
             raise RuntimeError("tmux went away")
         paste(pane, text, submit_key)
     launcher.tmux.paste = failing
-    run_steps(launcher, 55)
+    run_steps(launcher, 1)
+    launcher.ready_since = clock.monotonic() - 61
     with pytest.raises(RuntimeError):
-        run_steps(launcher, 10)
+        run_steps(launcher, 1)
     assert launcher.load().background_reminder == launcher.task["assignment"]
     launcher.tmux.paste = paste
-    run_steps(launcher, 50)
+    run_steps(launcher, 1)
     assert "Error" not in label_names(fake, card["id"])  # a full inactivity time again
-    run_steps(launcher, 15)
+    launcher.ready_since = clock.monotonic() - 61
+    run_steps(launcher, 1)
     assert reminders(launcher) == 0
     assert len(comments_with(fake, card["id"], background_error(launcher))) == 1
 
