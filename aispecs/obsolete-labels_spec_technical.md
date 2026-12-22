@@ -7,16 +7,14 @@ Implements the [functional specification](obsolete-labels_spec_functional.md) (c
 **Implements F§2 (dynamic labels).** `labels.py` gains `is_dynamic(name: str, harnesses: Collection[str]) -> bool`, a pure function of the name. It is true for:
 - a `Resume` label: `resume_time(name)` is not `None`;
 - `impl: <type>`: the name starts with `IMPL_LABEL_PREFIX` and the rest, unstripped, fully matches `model_catalog.TYPE_PATTERN` with its harness in `harnesses`;
-- a bare `<type>`: the whole name fully matches `TYPE_PATTERN`, its harness is in `harnesses`, its model fully matches `MODEL_PARTS` with a non-empty version, and its effort is in `devin_catalog.EFFORTS`. The stricter test keeps user labels such as `claude-code-review`.
+- a bare `<type>`: the whole name fully matches `TYPE_PATTERN`, its harness is in `harnesses`, its model fully matches `MODEL_PARTS` with a non-empty version, and its effort is in `devin_catalog.EFFORTS`. The stricter test keeps user labels such as `claude-code-review`. It needs no rule for Devin's digitless models or its `default` effort: bare labels were set only up to version 0.2.72, before Devin was supported, and `EFFORTS` holds every effort of the other harnesses.
 
 `harnesses` is `adapters.adapter_types(project.main_checkout, installed_only=False)`, so an optional harness that is not installed counts. `model_catalog.parse_type`, which binds a card to a type, is not used: it refuses models and efforts the catalog has withdrawn and reads the catalogs.
-
-The labels of `config.json` (`cfg.labels`) are excluded by ID as well, in case the user renamed one to a dynamic name.
 
 ## 2. Finding the obsolete labels
 
 **Implements F§2 (cards that count), F§4.** `labels.obsolete_labels(project) -> list[Label]`, sorted by name:
-1. `project.board.snapshot(LIVE)`: the dynamic labels on none of its cards are the candidates. Without candidates it returns an empty list and reads nothing more. The snapshot holds every open card, those of archived lists included (observed 2026-12-15, [live-list-purge T](live-list-purge_spec_technical.md)).
+1. `project.board.snapshot(LIVE)`: the dynamic labels on none of its cards are the candidates, except the labels of `config.json` (`cfg.labels`), excluded by ID in case the user renamed one to a dynamic name. Without candidates it returns an empty list and reads nothing more. The snapshot holds every open card, those of archived lists included (observed 2026-12-15, [live-list-purge T](live-list-purge_spec_technical.md)).
 2. `project.board.closed_cards()` (C10): candidates on an archived card are dropped. A full page raises `NEEDS_ACTION`, see [§3](#3-the-doctor-check).
 3. `project.board.snapshot(LIVE)` again: candidates that are gone or that an open card carries now are dropped.
 
@@ -24,6 +22,8 @@ The two snapshots around the archived-cards read cover a card archived or restor
 
 **Concurrency.** The deletions follow the last read at once. Activation adds the implementer label outside the project lock ([workflow T§3.4](workflow_spec_technical.md#34-locks)), so no lock closes the window between the read and the deletion:
 - a label deleted before activation adds it to the card makes `add_label` fail; the `label` after-lock step stays pending and its retry creates the label again;
+- a `Resume` label deleted before the launcher adds it to the card makes `launcher.refresh_resume_label` fail before it records the window, so its next refresh creates the label again. The dispatcher's `Resume` collection already has the same race;
+- `kankan make-task` logs a failed implementer label without retrying: the card stays without it, as if the user had removed it;
 - a label added in the window is lost from the card, as F§4 accepts.
 
 ## 3. The doctor check
@@ -47,8 +47,8 @@ No new endpoint. [`kanban_requirements.md`](kanban_requirements.md) changes in t
 
 ## 5. Test strategy
 
-- `tests/test_labels.py`: a table of names for `is_dynamic` (F§6 tests 2 and 4); `obsolete_labels` with labels on the four kinds of card of F§6 test 3; no archived-cards read without candidates; a card archived, and one restored, during the archived-cards read keeps its label.
-- `tests/test_doctor.py`, with `doctor.run` on the fake board: F§6 tests 1, 5, 6 and 7. Test 6 lowers the `limit` of `closed_cards` as `tests/test_destroy_board.py` does; test 7 makes the second `delete_label` fail.
+- `tests/test_labels.py`: a table of names for `is_dynamic` (F§6 tests 2 and 4); `obsolete_labels` with labels on the four kinds of card of F§6 test 3; no archived-cards read without candidates; a card archived, and one restored, during the archived-cards read keeps its label, and so does an open card that receives the label during that read; a label of `cfg.labels` renamed to a dynamic name stays.
+- `tests/test_doctor.py`, with `doctor.run` on the fake board: F§6 tests 1, 5, 6 and 7. Test 6 lowers the `limit` of `closed_cards` as `tests/test_destroy_board.py` does; test 7 makes the second `delete_label` fail by patching `TrelloClient`, as `tests/test_destroy_run.py` does. The fake board needs no change.
 - `tests/test_destroy_trello.py`: the full page error carries the reason.
 
 The seven acceptance tests are registered in `tests/test_acceptance_index.py` under `obsolete-labels`. No live test: the endpoints are already covered by `tests/live/`.

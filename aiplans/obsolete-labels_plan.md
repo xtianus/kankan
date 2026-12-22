@@ -4,7 +4,7 @@ Implements [obsolete labels F](../aispecs/obsolete-labels_spec_functional.md) as
 
 ## 1. Recognize and find the labels (T§1, T§2)
 
-- `tests/test_labels.py`: the name table of `is_dynamic`; `obsolete_labels` for labels on no card, on an open card in a kankan list, in a user list and in an archived list, and on an archived card; no `cards/closed` request without candidates; a card archived or restored while `closed_cards` runs (wrap the reader's `closed_cards`).
+- `tests/test_labels.py`: the name table of `is_dynamic`; `obsolete_labels` for labels on no card, on an open card in a kankan list, in a user list and in an archived list, and on an archived card; no `cards/closed` request without candidates; a card archived, restored or given the label while `closed_cards` runs (wrap the reader's `closed_cards`); a label of `cfg.labels` renamed to a dynamic name.
 - `kankan/labels.py`: `is_dynamic` and `obsolete_labels`. Update the module docstring. `model_catalog`, `devin_catalog` and `adapters` do not import `labels`, so module-level imports create no cycle.
 
 ## 2. Reason of the full archived page (T§3)
