@@ -925,7 +925,7 @@ def test_comment_pages_of_1000_with_ties_at_the_boundary(fake, board):
     # 40 groups of 30 comments sharing a millisecond: the first page of 1000 ends inside a group
     made = [fake.user_comment(card["id"], f"m{i}", date=f"2026-12-01T10:00:{i // 30:02d}.000Z") for i in range(1200)]
     before = fake.request_count
-    got = client(fake).read_comments(card["id"]).payload
+    got = client(fake, timeout=5, max_retries=0).read_comments(card["id"]).payload
     assert sorted(a["id"] for a in got) == sorted(m["id"] for m in made) and len(got) == 1200
     assert [(a["date"], a["id"]) for a in got] == sorted((a["date"], a["id"]) for a in got)
     assert fake.request_count - before == 2
@@ -937,7 +937,7 @@ def test_comment_page_counts(fake, board, count, requests):
     for i in range(count):
         fake.user_comment(card["id"], f"m{i}", date=f"2026-12-01T{i // 3600:02d}:{(i // 60) % 60:02d}:{i % 60:02d}.000Z")
     before = fake.request_count
-    assert len(client(fake).read_comments(card["id"]).payload) == count
+    assert len(client(fake, timeout=5, max_retries=0).read_comments(card["id"]).payload) == count
     assert fake.request_count - before == requests
 
 
@@ -946,7 +946,7 @@ def test_comment_pages_without_progress_fail(fake, board):
     for i in range(1001):
         fake.user_comment(card["id"], f"m{i}", date="2026-12-01T10:00:00.000Z")
     with pytest.raises(KankanError, match="could not be paged"):
-        client(fake).read_comments(card["id"])
+        client(fake, timeout=5, max_retries=0).read_comments(card["id"])
 
 
 def test_just_after_adds_one_millisecond():

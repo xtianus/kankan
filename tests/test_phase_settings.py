@@ -677,7 +677,7 @@ def test_rejected_check_sets_error_and_not_verified(project, fake_trello, agent_
     assert has_error(project, fake_trello, analysis)  # opus 5.5 high was rejected too
     # a check that does not finish: `timeout` (not verified, no `Error`), retried after the retry interval
     write_user_adapters(isolated_home, {"claude": {"model_check_timeout_seconds": 0.3,
-                                                   "model_check_retry_seconds": 0.5}})
+                                                   "model_check_retry_seconds": 3600}})
     scenario(tmp_path, monkeypatch, probe_sleep=5)
     choose(fake_trello, analysis, "claude", "claude-opus5-high")
     judge(project, fake_trello)
@@ -689,7 +689,12 @@ def test_rejected_check_sets_error_and_not_verified(project, fake_trello, agent_
     scenario(tmp_path, monkeypatch)
     boardsettings.run_checks(project)
     assert boardsettings.check_status(project, high) == "timeout"  # not due yet
-    time.sleep(0.6)
+    path = boardsettings.check_cache_path()
+    data = json.loads(path.read_text())
+    for entry in data["results"].values():
+        if "retry_at" in entry:
+            entry["retry_at"] = time.time() - 1
+    path.write_text(json.dumps(data))
     boardsettings.run_checks(project)
     assert boardsettings.check_status(project, high) == "ok"
     # another tick clears the rejection; the new type needs its own check
