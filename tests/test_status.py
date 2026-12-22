@@ -174,6 +174,10 @@ def test_status_on_a_version_1_board_names_migrate(git_repo, fake_trello, monkey
     code, out, err = run(capsys, ["status"])
     assert code == 0, err
     assert "Board: version 1" in out and "run `kankan migrate`" in out
+    assert "teamreview" not in out and "partners" not in out
+    code, out, err = run(capsys, ["status", "--json"])
+    assert code == 0, err
+    assert "teamreview" not in out and "partners" not in out
 
 
 def test_status_reports_a_board_of_another_version(project, fake_trello, capsys):
@@ -308,13 +312,16 @@ def seeded(git_repo, fake_trello, monkeypatch):
     return project
 
 
-def configure(project, phases):
-    from kankan import settings_setup
+def configure(project, phases, teamreview=(), partners=()):
+    from kankan import boardsettings, settings_setup
     from kankan.config import save_config
-    cfg = {"phases": phases}
+    from kankan.model_catalog import parse_type
+    cfg = {"phases": phases, "teamreview": list(teamreview), "partners": list(partners)}
     project.cfg.agents = cfg
     save_config(project.paths, project.cfg)
-    settings_setup.apply_seeds(project, cfg, None)
+    adapters = boardsettings.adapters_for(project)
+    parsed = {key: [parse_type(name, adapters) for name in cfg[key]] or None for key in ("teamreview", "partners")}
+    settings_setup.apply_seeds(project, cfg, parsed["teamreview"], partners=parsed["partners"])
 
 
 def entries(max_by_phase):
@@ -489,3 +496,209 @@ def test_instance_limit_reason_in_both_status_formats(project, fake_trello, caps
     finally:
         for fd in fds:
             os.close(fd)
+
+
+# ---------------------------------------------------------------------- team review and partner lines (status-settings)
+
+SONNET = "claude-sonnet5-medium"
+OPUS_HIGH = "claude-opus55-high"
+CODEX_HIGH = "codex-gpt61sol-high"
+
+
+def stored_values(project, **values):
+    """Replace the applied card values of the optional settings (harness -> type or None); {} leaves the saved seed."""
+    path = project.paths.kankan_dir / "board-settings.json"
+    state = json.loads(path.read_text())
+    for key, value in values.items():
+        state["settings"].setdefault(key, {})["value"] = value
+    path.write_text(json.dumps(state))
+
+
+def save_agents(project, **changes):
+    from kankan.config import save_config
+    project.cfg.agents.update(changes)
+    save_config(project.paths, project.cfg)
+
+
+def drop_harness(monkeypatch, harness):
+    from kankan import boardsettings
+    real = boardsettings.adapters_for
+    monkeypatch.setattr(boardsettings, "adapters_for",
+                        lambda project: {name: adapter for name, adapter in real(project).items() if name != harness})
+
+
+def optional_lines(text):
+    """The two lines immediately before `Setting cards:`."""
+    lines = text.splitlines()
+    end = lines.index(messages.STATUS_SETTINGS)
+    return lines[end - 2:end]
+
+
+def assert_settings(project, teamreview, partners):
+    """Both JSON fields and both text lines for the expected lists (None: unavailable)."""
+    data = diag.status(project)
+    assert (data["settings"]["teamreview"], data["settings"]["partners"]) == (teamreview, partners)
+    expected = [f"{key} unavailable" if names is None else f"{key}={','.join(names)}"
+                for key, names in (("teamreview", teamreview), ("partners", partners))]
+    assert optional_lines(diag.status_text(data)) == expected
+
+
+@pytest.fixture
+def optional(seeded):
+    """``seeded`` with the four phases configured and both optional lists empty."""
+    configure(seeded, entries({phase: 5 for phase in instances.PHASES}))
+    return seeded
+
+
+def test_optional_lines_show_full_types_in_harness_order_and_round_trip_through_up(seeded, capsys):
+    """Status-settings F§3 test 1: both lists, saved in reverse order, are shown in harness order, and both lines
+    parse together with `kankan up` into the same types."""
+    from kankan import agents_up, boardsettings
+    configure(seeded, entries({phase: 5 for phase in instances.PHASES}),
+              teamreview=[CODEX_HIGH, OPUS_HIGH], partners=[CODEX, SONNET])
+    teamreview, partners = [OPUS_HIGH, CODEX_HIGH], [SONNET, CODEX]
+    assert_settings(seeded, teamreview, partners)
+    lines = optional_lines(diag.status_text(diag.status(seeded)))
+    wanted = agents_up.parse_wanted(lines)
+    _, parsed_teamreview, parsed_partners = agents_up.validate(wanted, boardsettings.adapters_for(seeded))
+    assert [t.name for t in parsed_teamreview] == teamreview and [t.name for t in parsed_partners] == partners
+    code, out, err = run(capsys, ["status", "--json"])
+    assert code == 0, err
+    settings = json.loads(out)["data"]["settings"]
+    assert (settings["teamreview"], settings["partners"]) == (teamreview, partners)
+
+
+def test_optional_lines_with_nothing_selected_are_explicit_clearing_assignments(optional, capsys):
+    """Status-settings F§3 test 2: both empty lists keep both assignments, which `kankan up` reads as [], not None."""
+    from kankan import agents_up
+    assert_settings(optional, [], [])
+    wanted = agents_up.parse_wanted(optional_lines(diag.status_text(diag.status(optional))))
+    assert wanted.teamreview == [] and wanted.partners == []
+    code, out, err = run(capsys, ["status", "--json"])
+    assert code == 0, err
+    settings = json.loads(out)["data"]["settings"]
+    assert settings["teamreview"] == [] and settings["partners"] == []
+
+
+def test_optional_lines_show_the_applied_override_and_deselection_not_the_saved_lists(optional):
+    """Status-settings F§3 test 2: an applied override and an applied deselection win over differing saved lists."""
+    save_agents(optional, teamreview=[OPUS, CODEX], partners=[SONNET, CODEX])
+    stored_values(optional, teamreview={"claude": OPUS_HIGH}, partners={"claude": None, "codex": None})
+    assert_settings(optional, [OPUS_HIGH, CODEX], [])
+
+
+def test_optional_lines_keep_the_last_applied_choice_while_an_edit_is_pending(optional):
+    """Status-settings F§1: a choice in progress leaves the last applied choice visible."""
+    save_agents(optional, teamreview=[CODEX], partners=[])
+    stored_values(optional, teamreview={"claude": None, "codex": CODEX_HIGH}, partners={})
+    path = optional.paths.kankan_dir / "board-settings.json"
+    state = json.loads(path.read_text())
+    state["settings"]["teamreview"]["progress"] = ["codex"]
+    path.write_text(json.dumps(state))
+    assert_settings(optional, [CODEX_HIGH], [])
+
+
+@pytest.mark.parametrize("flags", [[], ["--verbose"]])
+def test_optional_lines_follow_the_integration_rows(optional, fake_trello, capsys, flags):
+    """Status-settings F§1: the lines come after the integration instance, waiting card and dependency rows, directly
+    before `Setting cards:`."""
+    card = fake_trello.add_card(optional.cfg.lists["integration"], "Waiting integration")
+    target = fake_trello.add_card(optional.cfg.lists["review"], "Pending target")
+    detail = {"short": target["shortLink"], "title": target["name"], "state": "pending", "problems": [], "cycle": []}
+
+    def save(state):
+        state.reasons = {card["id"]: workflow.DEPENDENCY}
+        state.dependency_details = {card["id"]: {"phase": "integration", "dependencies": [detail]}}
+
+    dispatcherstate.update(optional.paths, save)
+    instances.create(optional, "integration-claude-1", OPUS)
+    code, out, err = run(capsys, ["status", *flags])
+    assert code == 0, err
+    lines = out.splitlines()
+    assert optional_lines(out) == ["teamreview=", "partners="]
+    start = lines.index("teamreview=")
+    for needle in ("integration-claude-1", card["shortLink"], target["shortLink"]):
+        assert any(needle in line for line in lines[:start]), needle
+
+
+def test_a_stale_type_makes_only_its_list_unavailable(optional):
+    """Status-settings F§3 test 4: a type no longer offered hides the whole list it is in, not the other one."""
+    stored_values(optional, teamreview={"claude": "claude-opus9-medium", "codex": CODEX},
+                  partners={"claude": SONNET, "codex": None})
+    assert_settings(optional, None, [SONNET])
+
+
+def test_a_type_stored_under_another_harness_is_unavailable(optional):
+    stored_values(optional, teamreview={"claude": CODEX}, partners={"claude": None, "codex": CODEX})
+    assert_settings(optional, None, [CODEX])
+
+
+@pytest.mark.parametrize("saved, stored, expected", [
+    ([CODEX], {}, None),  # a saved choice alone
+    ([], {"codex": CODEX}, None),  # a stored selection alone
+    ([CODEX], {"codex": None}, []),  # an applied deselection overrides the saved type
+], ids=["saved", "stored", "deselected"])
+def test_a_choice_of_an_absent_harness(optional, monkeypatch, saved, stored, expected):
+    """Status-settings F§3 test 4: a selection of a harness that is not installed makes the list unavailable."""
+    save_agents(optional, teamreview=[], partners=saved)
+    stored_values(optional, teamreview={}, partners=stored)
+    drop_harness(monkeypatch, "codex")
+    assert_settings(optional, [], expected)
+
+
+def test_a_choice_of_an_absent_harness_survives_clearing_the_saved_list(seeded, fake_trello, monkeypatch):
+    """Status-settings T§1: `kankan up` clearing the list keeps the absent harness's stored selection, so the list
+    stays unavailable."""
+    from kankan import boardconfig, boardsettings, settings_setup
+    configure(seeded, entries({phase: 5 for phase in instances.PHASES}), partners=[CODEX])
+    fake_trello.pass_time(boardconfig.SETTLE_SECONDS + 20)
+    boardsettings.refresh(seeded)  # judged: the choice is stored, not only the seed
+    drop_harness(monkeypatch, "codex")
+    cfg = {**seeded.cfg.agents, "partners": []}
+    save_agents(seeded, partners=[])
+    settings_setup.apply_seeds(seeded, cfg, None, partners=[])
+    state = json.loads((seeded.paths.kankan_dir / "board-settings.json").read_text())
+    assert state["settings"]["partners"]["value"]["codex"] == CODEX
+    assert_settings(seeded, [], None)
+
+
+@pytest.mark.parametrize("saved", [
+    "claude-opus55-medium", [OPUS, 3], [OPUS, "claude"], [OPUS, OPUS_HIGH],
+], ids=["not-a-list", "not-a-string", "no-dash", "two-of-a-harness"])
+def test_malformed_saved_data_makes_only_its_list_unavailable(optional, saved):
+    save_agents(optional, teamreview=saved, partners=[SONNET])
+    stored_values(optional, teamreview={}, partners={})
+    assert_settings(optional, None, [SONNET])
+
+
+def test_a_missing_saved_list_is_empty(optional):
+    del optional.cfg.agents["teamreview"]
+    save_agents(optional, partners=[SONNET])
+    stored_values(optional, teamreview={}, partners={})
+    assert_settings(optional, [], [SONNET])
+
+
+def test_optional_lines_without_adapters_are_unavailable(optional, monkeypatch):
+    """Status-settings F§3 test 3: with no harness definitions neither line offers a clearing assignment."""
+    from kankan import boardsettings
+    from kankan.errors import KankanError, Status
+
+    def broken(project):
+        raise KankanError(Status.CONFIG_ERROR, "no harness definitions")
+
+    monkeypatch.setattr(boardsettings, "adapters_for", broken)
+    assert_settings(optional, None, None)
+    data = diag.status(optional)
+    assert data["settings"]["adapter_error"] == "no harness definitions"
+    text = diag.status_text(data)
+    assert "teamreview=" not in text and "partners=" not in text
+    assert "no harness definitions" in text
+
+
+def test_optional_lines_on_an_unbound_board(optional, fake_trello):
+    """Status-settings F§2: the normal report has the settings even when the board is unbound."""
+    save_agents(optional, teamreview=[CODEX], partners=[SONNET])
+    stored_values(optional, teamreview={}, partners={})
+    fake_trello.state["boards"][optional.cfg.board_id]["desc"] = ""
+    assert diag.status(optional)["board"]["bound"] is False
+    assert_settings(optional, [CODEX], [SONNET])

@@ -1,4 +1,4 @@
-# Optional agent settings in kankan status (not implemented)
+# Optional agent settings in kankan status
 
 Implements [status-settings F§§1–3](status-settings_spec_functional.md) and extends [operations T§9.1](workflowops_spec_technical.md#91-kankan-status) and [status-format T§§1–2](status-format_spec_technical.md#1-data-diagstatus).
 

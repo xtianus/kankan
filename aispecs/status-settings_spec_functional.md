@@ -1,4 +1,4 @@
-# Optional agent settings in kankan status (not implemented)
+# Optional agent settings in kankan status
 
 [Card 184](https://trello.com/c/vojVQAq6) extends [operations F§9.1](workflowops_spec_functional.md#91-user-commands) and supersedes the exclusion of these two lines in [status-format F§5](status-format_spec_functional.md#5-out-of-scope).
 
