@@ -8,7 +8,7 @@ The evidence is the card's own history of check-item state changes ([M11](kanban
 
 `TrelloClient.check_item_history(card_id, since)`, with its live `BoardReader` delegate, returns every `updateCheckItemStateOnCard` action from the date `since` inclusive, newest first. It asks for one millisecond before `since`, because Trello's bound is exclusive. It reads pages of 1000 and continues with `before` set one millisecond after the oldest date of the page, so that actions with the same date are not lost, and drops repeated IDs. A malformed answer or a page that brings nothing new is a `TRELLO_ERROR`: a history is complete or unknown, never partial. `check_item_actions` and its callers do not change.
 
-`boardsettings.apply_read`, when it writes, collects the evidence before it takes the project lock, for each open setting card that has a cursor (§2), is settled (`boardconfig.settled_activity`) and has a `last_activity` other than the one last covered. This holds for `poll`, `refresh` and both reads of a construction. A preview (`write=False`) makes no request. The evidence is the list of actions of members other than kankan's account (`notify.kankan_member_id`), each with its ID, date and `data.checklist.id`, or "unknown" when the read failed. A failure is logged (`settings_history_failed`) and never stops the ordinary judgement.
+`boardsettings.apply_read`, when it writes, collects the evidence before it takes the project lock, for each open setting card that has a cursor (§2), is settled (`boardconfig.settled_activity`) and has a `last_activity` other than the one last covered. This holds for `poll`, `refresh` and both reads of a construction. A preview (`write=False`) makes no request. The evidence is the list of actions of members other than kankan's account (`notify.kankan_member_id`), each with its ID, date and `data.checklist.id`, or "unknown" when the read failed. An action without a checklist ID still counts as the user's: only `replaced` (§2) cannot apply to it. A failure is logged (`settings_history_failed`) and never stops the ordinary judgement.
 
 Dates of actions and of `dateLastActivity` are never compared with each other: they differ by some milliseconds in either direction. An action less than 10 seconds older than the read's response `Date`, or newer than it, makes the card unsettled for this judgement. This covers a tick made between a cached read of the cards and the read of the history.
 
@@ -52,7 +52,7 @@ When the history is unknown, `covered` stays, so the next read tries again also 
 ## 4. Accepted limitations
 
 - A user's tick on a checklist during the few seconds in which kankan replaces its path gets no "unchanged" comment.
-- A crash between that replacement and `record_tree` can leave one "unchanged" comment for ticks made before it.
+- A crash, or a stall of more than 10 seconds, between that replacement and `record_tree` can leave one "unchanged" comment for ticks made before it.
 - An edit of an existing card before the first read after the upgrade is not confirmed.
 - While Trello refuses the history, each read of the list repeats the request for the cards whose activity changed, without a longer pause.
 

@@ -40,6 +40,8 @@ The technical specification was simplified, without changing the functional one:
 - tests/test_settingtree_board.py
 - tests/test_setting_confirmation.py
 - tests/test_devin_board.py
+- tests/test_doctor.py
+- tests/test_up.py
 - aispecs/kanban_requirements.md
 - aispecs/setting-confirmation_spec_functional.md
 - aispecs/setting-confirmation_spec_technical.md

@@ -426,3 +426,6 @@ def test_live_check_item_history_of_a_card(live_board, run_prefix):
     page = client._ok("GET", f"/1/cards/{card.id}/actions", dict(params, limit="2"))
     assert [r["id"] for r in page] == [r["id"] for r in rows[:2]]
     assert [a.id for a in client.check_item_history(card.id, middle, page=2)] == [r["id"] for r in rows[:2]]
+    client.delete_checklist(second.id, card_id=card.id)  # the actions of a deleted checklist keep its ID too
+    left = client.check_item_history(card.id, rows[-1]["date"])
+    assert [(a.id, a.data["checklist"]["id"]) for a in left] == [(r["id"], r["data"]["checklist"]["id"]) for r in rows]

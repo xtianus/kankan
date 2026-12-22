@@ -217,7 +217,7 @@ def _valid_confirm(entry: Any) -> bool:
     return (isinstance(entry, dict) and isinstance(entry.get("key"), str) and activity(entry.get("since")) is not None
             and isinstance(entry.get("seen"), list) and isinstance(entry.get("replaced"), dict)
             and all(activity(date) is not None for date in entry["replaced"].values())
-            and (entry.get("covered") is None or isinstance(entry["covered"], str)))
+            and "covered" in entry and (entry["covered"] is None or isinstance(entry["covered"], str)))
 
 
 def new_confirm(key: str, since: str) -> dict[str, Any]:

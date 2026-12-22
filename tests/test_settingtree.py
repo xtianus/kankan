@@ -458,8 +458,14 @@ def test_confirmation_baseline_and_removed_card(key: str | None) -> None:
     assert "confirm" not in removed.state.cards.get("c1", {})
 
 
-def test_malformed_confirmation_is_dropped() -> None:
-    state = boardconfig.SettingsState.from_dict({"cards": {"c1": {"confirm": {"key": "impl", "since": 12}}}})
+@pytest.mark.parametrize("damage", [{"since": 12}, {"replaced": {"k1": "never"}}, {"seen": None}, {"covered": 1}, None])
+def test_malformed_confirmation_is_dropped(damage: dict[str, object] | None) -> None:
+    entry = boardconfig.new_confirm("impl", NOW.isoformat())
+    if damage is None:
+        del entry["covered"]
+    else:
+        entry.update(damage)
+    state = boardconfig.SettingsState.from_dict({"cards": {"c1": {"confirm": entry}}})
     assert "confirm" not in state.cards["c1"]
 
 

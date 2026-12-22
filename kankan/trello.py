@@ -1332,13 +1332,13 @@ class TrelloClient:
             if not isinstance(rows, list):
                 raise KankanError(Status.TRELLO_ERROR, "Trello card check-item history: a malformed answer")
             actions = [_action(row) for row in rows]
-            if any(not action.member_id or _iso_date(action.date) is None for action in actions):
+            if any(action.type != "updateCheckItemStateOnCard" or not action.member_id or _iso_date(action.date) is None
+                   for action in actions):
                 raise KankanError(Status.TRELLO_ERROR, "Trello card check-item history: a malformed action")
             known = len(found)
             found.update((action.id, action) for action in actions)
             if len(rows) < page:
-                matching = [action for action in found.values() if action.type == "updateCheckItemStateOnCard"]
-                return sorted(matching, key=lambda action: (action.date, action.id), reverse=True)
+                return sorted(found.values(), key=lambda action: (action.date, action.id), reverse=True)
             if len(found) == known:
                 raise KankanError(Status.TRELLO_ERROR, "Trello card check-item history: a page without progress")
             params["before"] = just_after(min(actions, key=lambda action: action.date).date)

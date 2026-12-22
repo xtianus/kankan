@@ -330,7 +330,8 @@ def test_check_item_history_full_page_without_progress_is_an_error(fake, board):
     assert err.value.status == Status.TRELLO_ERROR
 
 
-@pytest.mark.parametrize("damage", [{"id": ""}, {"date": ""}, {"date": "yesterday"}, {"idMemberCreator": ""}])
+@pytest.mark.parametrize("damage", [{"id": ""}, {"date": ""}, {"date": "yesterday"}, {"idMemberCreator": ""},
+                                    {"type": ""}])
 def test_check_item_history_malformed_action_is_an_error(fake, board, monkeypatch, damage):
     trello = client(fake)
     row = {"id": "a1", "type": "updateCheckItemStateOnCard", "date": at(1), "idMemberCreator": "m1", "data": {}}

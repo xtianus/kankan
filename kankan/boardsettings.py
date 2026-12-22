@@ -200,10 +200,10 @@ def _evidence(project: Project, read: SettingsRead) -> dict[str, Optional[list[b
         try:
             me = notify.kankan_member_id(project)
             evidence[card.id] = [
-                boardconfig.UserTick(action.id, action.date, str(action.data["checklist"]["id"]))
+                boardconfig.UserTick(action.id, action.date, str((action.data.get("checklist") or {}).get("id") or ""))
                 for action in project.board.check_item_history(card.id, entry["since"]) if action.member_id != me]
-        except (KankanError, KeyError, TypeError) as err:
-            project.log("settings_history_failed", card=card.id, error=str(err))
+        except KankanError as err:
+            project.log("settings_history_failed", card=card.id, error=err.message)
             evidence[card.id] = None
     return evidence
 

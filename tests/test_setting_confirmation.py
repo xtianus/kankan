@@ -233,6 +233,16 @@ def test_a_refused_history_is_read_again_and_confirms_once(project, fake_trello)
     silent(project, fake_trello, impl, [unchanged(*IMPL_TYPES)])
 
 
+def test_a_tick_without_its_checklist_is_still_confirmed(project, fake_trello):
+    impl = started(project, fake_trello)
+    round_trip(fake_trello, impl)
+    for action in fake_trello.state["card_actions"][impl]:
+        action["data"].pop("checklist", None)
+    judge(project, fake_trello)
+    assert comments(fake_trello, impl) == [unchanged(*IMPL_TYPES)]
+    silent(project, fake_trello, impl, [unchanged(*IMPL_TYPES)])
+
+
 def test_a_label_edit_posts_nothing(project, fake_trello):
     impl = started(project, fake_trello)
     fake_trello.user_label(impl, fake_trello.add_label(project.cfg.board_id, "mine", "blue")["id"])
@@ -292,7 +302,8 @@ def test_a_disabled_fast_poll_window_still_confirms(git_repo, fake_trello, monke
     monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
     impl = started(project, fake_trello)
     round_trip(fake_trello, impl)
-    judge(project, fake_trello)
+    age(fake_trello)
+    assert boardsettings.poll(project) is None  # the dispatcher's read, at its usual pace
     assert comments(fake_trello, impl) == [unchanged(*IMPL_TYPES)]
 
 
