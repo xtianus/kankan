@@ -12,10 +12,10 @@ A second cause gives the same false report on every version: a reply with a line
 
 ## 2. What the user sees
 
-1. A message that Devin accepted is confirmed within the confirmation interval, with no `Error` and no "could not confirm" comment. This holds for the first prompt of a task, the prompt of a resumed task and a forwarded reply, and for the message layouts of Devin 3000.17 and 3000.18.
+1. A message that Devin accepted is confirmed within the confirmation interval, with no `Error` and no "could not confirm" comment, apart from the limits of §4. This holds for the first prompt of a task, the prompt of a resumed task and a forwarded reply, and for the message layouts of Devin 3000.17 and 3000.18.
 2. The length of the message does not matter. A message wrapped by Devin is confirmed like a short one. A submitted message that differs from what kankan sent only in spaces or line breaks counts as that message.
 3. When kankan cannot find the message in the conversation, but Devin started working after the message was sent, the message is no longer in the composer and nobody used the terminal in the meantime, the message is confirmed. This covers a future change in how Devin draws messages, within the limits of §4.
-4. A `resume` typed in the terminal of a waiting Devin agent is recognized as a resume prompt, never as an answer, in both layouts. An answer of several lines that ends with the line `resume` is an answer.
+4. A `resume` typed in the terminal of a waiting Devin agent is recognized as a resume prompt, never as an answer, in both layouts. An answer of several lines that ends with the line `resume` is an answer, also when a blank line comes before it.
 
 ## 3. What does not change
 
@@ -29,6 +29,7 @@ A second cause gives the same false report on every version: a reply with a line
 
 - If a message is lost entirely on its way to Devin and at that moment Devin starts working on its own, rule 3 confirms a message that Devin never received. A lost message has never been observed: a missed Enter leaves the text in the composer.
 - If Devin draws messages in an unknown way and also finishes its turn within about a second, kankan sees neither the message nor the work, and the existing report appears.
+- If Devin finishes its turn before kankan looks again and its output is so long that the message has left the part of the conversation kankan reads (2,000 lines), the existing report appears.
 - A reply that was being delivered when kankan restarted is confirmed only by finding it in the new conversation, because the resumed task makes Devin work anyway. With an unknown layout it keeps the existing report and instructions.
 
 ## 5. Acceptance tests

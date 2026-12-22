@@ -17,11 +17,11 @@ Implements [devin-echo functional](../aispecs/devin-echo_spec_functional.md) and
 
 - Tests in `tests/test_adapters_v2.py` for `devin_working_composer`, and in `tests/test_launcher_delivery.py` for the unknown layout with and without terminal activity. `test_forward_activity_without_an_attributable_echo_does_not_confirm` uses a stand-in launcher: give it a ready screen and keep its meaning.
 - `kankan/adapters.py` and `kankan/devindelivery.py`: technical §3.
-- Cover the initial prompt, the resumed prompt and the forward in both known layouts, with a turn that ends before the next poll, a wrapped forward, and a forward with edited words. In `tests/test_launcher_resume.py`, cover the uncertain forward after a restart: not acknowledged by the working resume prompt, acknowledged by its own wrapped echo. Run `tests/test_unrecognized_screen.py`, `tests/test_launcher_stop.py` and `tests/test_suspension.py` too, since they use the same fake. Check that the retry, manual-submit, give-back and stop tests pass without changes to their expectations, apart from those listed in technical §5.
+- Cover the initial prompt, the resumed prompt and the forward in both known layouts, with a turn that ends before the next poll, a wrapped forward, and a forward with edited words. In `tests/test_launcher_resume.py`, cover the uncertain forward after a restart: not acknowledged by the working resume prompt, acknowledged by its own wrapped echo. Run `tests/test_unrecognized_screen.py` too, since it uses the same fake, and the Devin cases of `tests/test_launcher_stop.py` and `tests/test_suspension.py`. Check that the retry, manual-submit, give-back and stop tests pass without changes to their expectations, apart from those listed in technical §5.
 
 ## 4. Recognize a typed `resume`
 
-- Tests: `last_submitted_prompt` in `tests/test_adapters_v2.py`, and a waiting Devin instance in `tests/test_resume_prompt.py`, for both layouts, with `resume` alone and as the last line of an answer.
+- Tests: `last_submitted_prompt` in `tests/test_adapters_v2.py`, and a waiting Devin instance in `tests/test_resume_prompt.py`, for both layouts, with `resume` alone and as the last line of an answer, also after a blank line.
 - `kankan/adapters_default.json` and `kankan/adapters.py`: technical §4.
 
 ## 5. Documents, index and version
