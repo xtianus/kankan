@@ -1,6 +1,6 @@
 # Cards on `HOLD` hold back no other card — implementation plan
 
-Implements [hold-overlap F](../aispecs/hold-overlap_spec_functional.md) and [hold-overlap T](../aispecs/hold-overlap_spec_technical.md). Runtime code stays standard library only. Checked against `26kankan-pb3QjPEX` at `fdbf2ff`; a throwaway prototype of the change in `workflow.overlaps` passed with the existing tests of `test_dispatcher_crash.py`, `test_overlap.py`, `test_eligibility.py` and `test_launcher_activation.py`, and with drafts of the tests on the held blocker in each list, the suspending holder, the returning wait and the activation. The other tests of step 1 and the new comment text were not tried.
+Implements [hold-overlap F](../aispecs/hold-overlap_spec_functional.md) and [hold-overlap T](../aispecs/hold-overlap_spec_technical.md). Runtime code stays standard library only. Checked again before the implementation against `kankan-agents` at `a9b02aa`, which is merged into the card branch and changes nothing the plan relies on. During the analysis, at `fdbf2ff`, a throwaway prototype of the change in `workflow.overlaps` passed with the existing tests of `test_dispatcher_crash.py`, `test_overlap.py`, `test_eligibility.py` and `test_launcher_activation.py`, and with drafts of the tests on the held blocker in each list, the suspending holder, the returning wait and the activation. The other tests of step 1 and the new comment text were not tried.
 
 ## 1. Tests first
 
@@ -26,7 +26,7 @@ Run them and see that those on held blockers fail for the expected reason (`over
 - `kankan/workflow.py`, `overlaps`: compute the set of card IDs of `snapshot.cards` whose `label_ids` contain `cfg.labels["hold"]`; skip them in the loop over the snapshot's cards and in the loop over the records. Say in the docstring that a card on `HOLD`, in any list, takes no part (T§1).
 - `kankan/overlap.py`: only the docstring of `waits_for` changes, to say that the caller leaves out cards on `HOLD`.
 - `kankan/messages.py`, `OVERLAP_WAIT`: "It will be taken once that card is put on `HOLD`, reaches Done or Blocked or leaves the workflow, or when …" (F§4).
-- `kankan/VERSION`: the next patch number after the one on the integration branch at the time of the commit (`0.2.125` at planning).
+- `kankan/VERSION`: the next patch number after the one on the integration branch at the time of the commit (`0.2.126`, after `0.2.125` at `a9b02aa`).
 
 ## 3. Specifications and documents
 
