@@ -211,6 +211,28 @@ def test_skills_say_a_resume_prompt_is_never_an_answer():
         assert "(a new conversation or the task prompt, not a resume prompt), run `kankan wait --json`" in text, skill
 
 
+def test_partner_skill_judges_load_on_evidence():
+    """partner-tests F§4.2, F§7.14-15: load is judged from the error kind, never from an isolated pass."""
+    section = skill_text("kankan-partners").split("## Test runs\n", 1)[1].split("\n## ", 1)[0].strip()
+    report, outcome = section.split("\n\n")[:2]
+    assert "each failing test with its error and likely cause" in report
+    assert "whether the error is about time or about unexpected state, or that the output does not tell" in report
+    assert "quoting the values that show it" in report
+    assert "A failing test whose isolated rerun passed still makes the run fail." in outcome
+    assert "If you judge from the report that a failure comes from load" not in outcome
+    for sentence in (
+        "A pass in isolation alone is not evidence of load: a test that depends on what ran before it also passes alone.",
+        "Judge load only when the error is about time: an expired wait or timeout, a passed deadline, or an event that had not happened yet when the test checked.",
+        "When every failing test has such an error, you may give the same run on the same state to a partner once more as a new run, whose verdict replaces the older one.",
+        "An error showing unexpected state (an extra or missing process, file, record or value that waiting would not change) is not load, and the run is not repeated just to see whether it fails again.",
+        "When the output does not show whether waiting would have changed what the test found, the error does not tell.",
+        "A test that fails in the same way in the repeated run is not load, whatever its error says.",
+        "For a failure that is not load, or whose error does not tell, the implementer finds the cause before the next full run; when the report is not enough, it asks a partner for a run that records what earlier tests leave behind (processes, files, environment), on the smallest group of tests that reproduces the failure, or on the full suite when no smaller group does.",
+        "A reviewer or integrator reports the failure as usual and includes the evidence from the partner's report.",
+    ):
+        assert sentence in outcome
+
+
 def test_partner_test_runs_and_outcome_order():
     partners = skill_text("kankan-partners")
     assert "## Test runs" in partners and "## In review and integration" in partners

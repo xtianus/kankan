@@ -2,7 +2,7 @@
 
 **Specification:** [functional](../aispecs/partner-tests_spec_functional.md) and [technical](../aispecs/partner-tests_spec_technical.md). References `F§n` and `T§n` point to them. This plan covers only the amendment about failures that may come from load: F§4.2, F§6 examples 2 and 8, F§7 items 9, 14 and 15, F§8, and T§1, T§5–§8. The rest of the feature is implemented, and its plan is in Git history.
 
-**Checked against `kankan-agents` 64e40a3**, version 0.2.141. The integration branch changed test-suite speed infrastructure, not the files of this plan. The change is text that agents read, plus its tests: how kankan runs partners, the isolated rerun, the verdict and failed-attempt rules, the test-failure counter and the order of team review and tests stay as they are.
+**Checked against `kankan-agents` 64e40a3**, version 0.2.141. The integration branch changed test-suite speed infrastructure and advanced `kankan/VERSION`; apart from that version line, it changed none of the files of this plan. The change is text that agents read, plus its tests: how kankan runs partners, the isolated rerun, the verdict and failed-attempt rules, the test-failure counter and the order of team review and tests stay as they are.
 
 Keep the added text short, since every lead and partner reads it. Create the worktree's own `.venv` first ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)). Write the tests of each step before its text and see them fail.
 
@@ -34,7 +34,7 @@ Tests: `tests/test_skill_texts.py`, a new `test_partner_skill_judges_load_on_evi
 ## 4. Manual and version (T§7)
 
 - `docs/user-manual.md` §4.2, the paragraph that starts "Every test run of the implementation, review and integration phases": the report also says whether each error is about time or about unexpected state, and the agent has a failed run repeated because of load only once, and only when the errors are about time.
-- `kankan/VERSION`: increment.
+- `kankan/VERSION`: increment above the integration branch's 0.2.141, to 0.2.142.
 
 ## 5. Checks
 
