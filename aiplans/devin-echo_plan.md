@@ -53,7 +53,6 @@ Checked against `kankan-agents` at `fdbf2ff` (kankan 0.2.124): the devin-teamrev
 - `tests/test_launcher_delivery.py`
 - `tests/test_launcher_resume.py`
 - `tests/test_resume_prompt.py`
-- `tests/test_unrecognized_screen.py`
 - `tests/test_fake_agent.py`
 - `tests/test_acceptance_index.py`
 - `docs/user-manual.md`
