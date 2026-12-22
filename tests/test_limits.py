@@ -1042,3 +1042,234 @@ def test_a_genuine_limit_visible_at_the_next_assignment_stalls_the_held_card(pro
     episode = limit_reassign.episode(launcher)
     assert episode is not None and episode["card"] == second["id"] and "retire" not in episode
     assert not [text for text in launcher.tmux.pastes if text.startswith("Run the current kankan task")]
+
+
+def resume_names(fake, card):
+    return [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")]
+
+
+def test_limit_label_tracks_missing_changed_and_restored_estimates(project, fake, launchers):
+    """A confirmed missing estimate clears the label; unknown screens do not, and restoration works."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    first = "  ⎿  You've hit your session limit · resets 11pm\n" + "─" * 30 + "\n❯ "
+    second = first.replace("11pm", "10pm")
+    missing = "  ⎿  You've hit your session limit\n" + "─" * 30 + "\n❯ "
+    launcher.tmux.show(first)
+    run_steps(launcher, 2)
+    original = resume_names(fake, card)
+    assert len(original) == 1
+    launcher.tmux.show("unknown")
+    run_steps(launcher, 2)
+    assert resume_names(fake, card) == original
+    launcher.tmux.show(missing)
+    run_steps(launcher, 2)
+    assert launcher.state == "limited" and resume_names(fake, card) == []
+    run_steps(launcher, 5)
+    assert resume_names(fake, card) == []
+    launcher.tmux.show(first)
+    run_steps(launcher, 2)
+    assert resume_names(fake, card) == original
+    launcher.tmux.show(second)
+    run_steps(launcher, 2)
+    changed = resume_names(fake, card)
+    assert len(changed) == 1 and changed != original
+    launcher.tmux.show(first)
+    run_steps(launcher, 2)
+    assert resume_names(fake, card) == original
+
+
+@pytest.mark.parametrize("operation", ["clear_label", "set_label"])
+def test_limit_label_replacement_retries_a_failed_write(project, fake, launchers, monkeypatch, operation):
+    """A failed replacement is logged and a later observation leaves one correct label."""
+    from kankan import labels
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    first = "  ⎿  You've hit your session limit · resets 11pm\n" + "─" * 30 + "\n❯ "
+    launcher.tmux.show(first)
+    run_steps(launcher, 2)
+    original = resume_names(fake, card)
+    assert len(original) == 1
+    real = getattr(labels, operation)
+    failed = []
+
+    def fail_once(*args, **kwargs):
+        if not failed:
+            failed.append(True)
+            raise KankanError(Status.INTERNAL_ERROR, "injected label failure")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(labels, operation, fail_once)
+    launcher.tmux.show(first.replace("11pm", "10pm"))
+    run_steps(launcher, 1)
+    assert failed
+    old_id = next(label_id for label_id in fake.state["labels"]
+                  if fake.state["labels"][label_id]["name"] == original[0])
+    causes = instancestate.load_state(project.paths, launcher.instance).label_causes
+    if operation == "clear_label":
+        assert resume_names(fake, card) == original
+        assert causes[card["id"]][old_id]["cause"] == "limit"
+    else:
+        assert resume_names(fake, card) == []
+        assert old_id not in causes.get(card["id"], {})
+    assert any(entry.get("event") == "label_failed" for entry in auditlog.read(project.paths))
+    for _ in range(10):
+        run_steps(launcher, 1)
+        current = resume_names(fake, card)
+        if len(current) == 1 and current != original:
+            break
+    assert len(current) == 1 and current != original
+
+
+def test_owned_label_recovered_after_cache_loss(project, fake, launchers):
+    """A restarted launcher's empty in-memory cache must reconcile its persisted ownership."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show("limit")
+    run_steps(launcher, 2)
+    original = resume_names(fake, card)
+    assert len(original) == 1
+    assert instancestate.load_state(project.paths, launcher.instance).label_causes[card["id"]]
+    launcher.resume_label = launcher.resume_window = None
+    run_steps(launcher, 2)
+    assert resume_names(fake, card) == original
+    launcher.tmux.show("  ⎿  You've hit your session limit\n" + "─" * 30 + "\n❯ ")
+    run_steps(launcher, 3)
+    assert resume_names(fake, card) == []
+    assert card["id"] not in instancestate.load_state(project.paths, launcher.instance).label_causes
+
+
+def test_failed_end_limit_removal_is_retried(project, fake, launchers, monkeypatch):
+    from kankan import labels
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show("limit")
+    run_steps(launcher, 2)
+    assert resume_names(fake, card)
+    real = labels.clear_label
+    failed = []
+
+    def fail_once(*args, **kwargs):
+        if not failed:
+            failed.append(True)
+            raise KankanError(Status.INTERNAL_ERROR, "injected removal failure")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(labels, "clear_label", fail_once)
+    launcher.tmux.show("working")
+    run_steps(launcher, 1)
+    assert failed
+    assert any(e.get("event") == "label_failed" for e in auditlog.read(project.paths))
+    for _ in range(10):
+        run_steps(launcher, 1)
+        if not resume_names(fake, card):
+            break
+    assert resume_names(fake, card) == []
+
+
+def test_passed_estimate_does_not_remove_stalled_label(project, fake, launchers, monkeypatch):
+    from datetime import timedelta
+    from kankan import clock
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show("limit")
+    run_steps(launcher, 2)
+    original = resume_names(fake, card)
+    assert len(original) == 1
+    now = clock.now()
+    monkeypatch.setattr(clock, "now", lambda: now + timedelta(days=2))
+    run_steps(launcher, 3)
+    assert launcher.state == "limited" and resume_names(fake, card) == original
+
+
+def test_equivalent_limit_windows_keep_owned_label_without_writes(project, fake, launchers, monkeypatch):
+    from kankan import labels
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    screen = "  ⎿  You've hit your session limit · resets 11pm\n" + "─" * 30 + "\n❯ "
+    launcher.tmux.show(screen)
+    run_steps(launcher, 2)
+    original = resume_names(fake, card)
+    assert len(original) == 1
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("an equivalent estimate must not replace the label")
+
+    monkeypatch.setattr(labels, "clear_label", unexpected)
+    monkeypatch.setattr(labels, "set_label", unexpected)
+    launcher.tmux.show(screen.replace("11pm", "11:00pm"))
+    run_steps(launcher, 3)
+    launcher.tmux.show(screen)
+    run_steps(launcher, 3)
+    assert resume_names(fake, card) == original
+
+
+def test_absent_owned_label_is_forgotten_without_removal(project, fake, launchers, monkeypatch):
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show("limit")
+    run_steps(launcher, 2)
+    label_id = next(i for i in fake.state["cards"][card["id"]]["idLabels"]
+                    if fake.state["labels"][i]["name"].startswith("Resume "))
+    fake.user_label(card["id"], label_id, add=False)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("already absent label must be verified before forgetting its cause")
+
+    monkeypatch.setattr(project.trello, "remove_label", unexpected)
+    launcher.tmux.show("  ⎿  You've hit your session limit\n" + "─" * 30 + "\n❯ ")
+    run_steps(launcher, 3)
+    assert label_id not in instancestate.load_state(project.paths, launcher.instance).label_causes.get(card["id"], {})
+
+
+def test_failed_cleanup_retried_on_logout(project, fake, launchers, monkeypatch):
+    from kankan import labels
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show("limit")
+    run_steps(launcher, 2)
+    assert resume_names(fake, card)
+    real = labels.clear_label
+    failures = []
+
+    def fail_once(*args, **kwargs):
+        if not failures:
+            failures.append(True)
+            raise KankanError(Status.INTERNAL_ERROR, "injected cleanup failure")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(labels, "clear_label", fail_once)
+    launcher.adapter = dataclasses.replace(launcher.adapter, login_check_confirms=True, login_check=["false"],
+                                           login_restart=False)
+    launcher.tmux.show("logged_out")
+    assert confirm(launcher, "logged_out")
+    for _ in range(10):
+        run_steps(launcher, 1)
+        if failures and not resume_names(fake, card):
+            break
+    assert failures and resume_names(fake, card) == []
+
+
+def test_pending_removal_does_not_clear_newly_applicable_label(project, fake, launchers, monkeypatch):
+    from kankan import labels
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show("limit")
+    run_steps(launcher, 2)
+    original = resume_names(fake, card)
+    real = labels.clear_label
+    failures = []
+
+    def fail_once(*args, **kwargs):
+        if not failures:
+            failures.append(True)
+            raise KankanError(Status.INTERNAL_ERROR, "injected cleanup failure")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(labels, "clear_label", fail_once)
+    launcher.tmux.show("  ⎿  You've hit your session limit\n" + "─" * 30 + "\n❯ ")
+    run_steps(launcher, 1)
+    assert failures
+    launcher.tmux.show("limit")
+    run_steps(launcher, 5)
+    assert resume_names(fake, card) == original
