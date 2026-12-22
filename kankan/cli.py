@@ -10,7 +10,7 @@ import time
 import traceback
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable, NoReturn, TypeAlias
+from typing import Any, Callable, NoReturn, TextIO, TypeAlias
 
 from kankan import __version__, auditlog
 from kankan.boardreader import LIVE
@@ -498,6 +498,25 @@ def _cmd_destroy(args: argparse.Namespace) -> CommandResult:
 COMMANDS["destroy"] = _cmd_destroy
 
 
+def _doctor_print(text: str, stream: TextIO, *, end: str = "\n") -> bool:
+    """Print doctor output without interrupting checks when the output is unavailable."""
+    try:
+        try:
+            print(text, end=end, file=stream, flush=True)
+        except UnicodeEncodeError:
+            encoding = stream.encoding or "ascii"
+            escaped = text.encode(encoding, errors="backslashreplace").decode(encoding)
+            print(escaped, end=end, file=stream, flush=True)
+        return True
+    except OSError:
+        try:
+            with open(os.devnull, "w") as sink:
+                os.dup2(sink.fileno(), stream.fileno())
+        except (OSError, ValueError):
+            pass
+        return False
+
+
 def _cmd_doctor(args: argparse.Namespace) -> CommandResult:
     """``kankan doctor [--no-fix] [--offline]`` (operations technical §4): exempt from the board-version refusal (a
     clone of another version is told what to run); ``needs_action`` when a manual step remains."""
@@ -505,7 +524,8 @@ def _cmd_doctor(args: argparse.Namespace) -> CommandResult:
     interactive = not args.no_fix and sys.stdin.isatty() and not args.json
 
     def ask(question: str) -> bool:
-        print(question, end="", file=sys.stderr, flush=True)
+        if not _doctor_print(question, sys.stderr, end=""):
+            return False
         try:
             return input().strip().lower() in ("y", "yes")
         except EOFError:
@@ -515,17 +535,8 @@ def _cmd_doctor(args: argparse.Namespace) -> CommandResult:
 
     def print_line(line: str) -> None:
         nonlocal output_closed
-        if output_closed:
-            return
-        try:
-            print(line, flush=True)
-        except OSError:
-            output_closed = True
-            try:
-                with open(os.devnull, "w") as sink:
-                    os.dup2(sink.fileno(), sys.stdout.fileno())
-            except (OSError, ValueError):
-                pass
+        if not output_closed:
+            output_closed = not _doctor_print(line, sys.stdout)
 
     if args.json:
         checks = doctor.run(Path(os.getcwd()), fix=not args.no_fix, online=not args.offline, ask=ask,
@@ -957,5 +968,9 @@ def main(argv: list[str] | None = None) -> int:
         if not already_printed:
             print(out["message"] or json.dumps(out["data"], default=str))
     else:
-        print(f"{out['status']}: {out['message']}", file=sys.stderr)
+        message = f"{out['status']}: {out['message']}"
+        if command == "doctor":
+            _doctor_print(message, sys.stderr)
+        else:
+            print(message, file=sys.stderr)
     return code

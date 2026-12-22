@@ -38,9 +38,9 @@ The other check functions keep returning a `Check` or a list, and their caller p
 
 `CommandResult` accepts `tuple[CommandData, str | None]`. A `None` message means that the handler has already printed its text: `main` prints nothing for it on success without `--json`. An empty string keeps its meaning (print the data as JSON). `main` tests for `None` on the handler's own message, before it builds the envelope, where a `None` message becomes `""`.
 
-**Closed output (F§3).** The findings and the closing lines are printed by one helper. On `OSError` it points the stdout file descriptor at `os.devnull` with `os.dup2` and goes on, so later prints and the flush at exit succeed. If the redirection fails too (a stdout without a descriptor), it ignores the error and stops printing. No exception reaches the repair in progress. The exit status is computed as usual.
+**Closed output (F§3).** One helper prints findings, closing lines, the cache prompt and text errors. It escapes characters that the output encoding cannot represent. On a write error, it redirects the affected stream descriptor to `os.devnull` with `os.dup2` so buffer flushing at exit succeeds. If redirection also fails, it ignores the error. A failed findings write stops further findings and closing lines. If the cache prompt cannot be written, the run continues without deleting caches. The exit status is computed as usual, including when both streams share a closed pipe.
 
-The question of `check_caches` is unchanged. The flush of each finding puts the earlier ones above it.
+Flushing each finding puts the earlier findings above the cache prompt.
 
 ## 5. Test strategy
 

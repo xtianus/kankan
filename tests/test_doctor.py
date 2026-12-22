@@ -931,18 +931,25 @@ def test_doctor_cli_json_is_one_envelope(monkeypatch, capsys, manual):
 
 
 def test_doctor_cli_keeps_findings_on_fatal_board_error(project, fake_trello, monkeypatch, capsys):
+    import sys
+
     monkeypatch.chdir(project.paths.repo)
+    monkeypatch.setattr(sys, "stderr", sys.stdout)
     del fake_trello.state["lists"][project.cfg.lists["review"]]
     fake_trello.inject("POST", "^/1/lists$", "too_many_lists")
 
     assert cli.main(["doctor"]) == 14
-    output = capsys.readouterr()
-    assert any("credentials" in line for line in output.out.splitlines())
-    assert "Manual steps:" not in output.out and "Suggestions:" not in output.out
-    assert "Too many lists in board:" in output.err
+    lines = capsys.readouterr().out.splitlines()
+    board_checks = {"credentials", "account", "binding", "labels"}
+    assert [fields[1] for line in lines[:-1] if len(fields := line.split()) > 1 and fields[1] in board_checks] == [
+        "credentials", "account", "binding", "labels",
+    ]
+    assert "Manual steps:" not in lines and "Suggestions:" not in lines
+    assert lines[-1].startswith("needs_action: Too many lists in board:")
 
 
-def test_doctor_cli_repairs_after_stdout_reader_closes(project, fake_trello, monkeypatch, capsys):
+@pytest.mark.parametrize("merge_streams", [False, True])
+def test_doctor_cli_repairs_after_stdout_reader_closes(project, fake_trello, monkeypatch, capsys, merge_streams):
     import sys
 
     monkeypatch.chdir(project.paths.repo)
@@ -957,11 +964,51 @@ def test_doctor_cli_repairs_after_stdout_reader_closes(project, fake_trello, mon
             found(first)
             assert reader.readline().rstrip("\n") == doctor.check_line(first)
             reader.close()
-            found(doctor.Check("tmux", doctor.OK, "tmux is available"))
+            found(doctor.Check("tmux", doctor.MANUAL, "needs repair", "repair tmux"))
 
         patch.setattr(sys, "stdout", writer)
+        if merge_streams:
+            patch.setattr(sys, "stderr", os.fdopen(os.dup(writer.fileno()), "w"))
         patch.setattr(doctor, "machine_checks", machine_checks)
-        assert cli.main(["doctor"]) == 0
+        try:
+            assert cli.main(["doctor"]) == 14
+        finally:
+            if merge_streams:
+                sys.stderr.close()
 
     assert len(board_cards(fake_trello, project, "Implementation Agents")) == 1
+    assert capsys.readouterr().err == ("" if merge_streams else "needs_action: manual steps needed\n")
+
+
+def test_doctor_cli_escapes_findings_that_stdout_cannot_encode(monkeypatch, capsys):
+    import io
+    import sys
+
+    first = doctor.Check("git", doctor.OK, "Git → installed")
+    second = doctor.Check("tmux", doctor.OK, "tmux is available")
+    install_doctor_findings(monkeypatch, [first, second])
+    data = io.BytesIO()
+    with io.TextIOWrapper(data, encoding="ascii") as output, monkeypatch.context() as patch:
+        patch.setattr(sys, "stdout", output)
+        assert cli.main(["doctor"]) == 0
+        assert data.getvalue().decode("ascii").splitlines() == [
+            doctor.check_line(first).replace("→", r"\u2192"),
+            doctor.check_line(second),
+        ]
     assert capsys.readouterr().err == ""
+
+
+def test_doctor_reports_each_setting_card_before_the_next_is_repaired(project, monkeypatch):
+    reported = []
+
+    def ensure(project, *, say):
+        say("first card repaired")
+        assert [check.detail for check in by_name(reported, "setting-cards")] == ["first card repaired"]
+        say("second card repaired")
+        return ["first card repaired", "second card repaired"]
+
+    monkeypatch.setattr(settings_setup, "ensure", ensure)
+    doctor._setting_cards(project, True, reported.append)
+    assert [check.detail for check in by_name(reported, "setting-cards")] == [
+        "first card repaired", "second card repaired",
+    ]
