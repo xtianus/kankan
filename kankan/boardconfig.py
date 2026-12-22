@@ -22,7 +22,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Mapping, Optional
+from typing import Any, Collection, Mapping, NamedTuple, Optional, Sequence
 
 from kankan import clock
 from kankan.trello import Card, SettingsRead
@@ -46,6 +46,17 @@ CONTROL_PREFIX = "Integration "  # control cards `Integration <branch>` of the b
 SETTLE_SECONDS = 10  # a card is judged only when its last activity is at least this old (agents F§4.3)
 
 TREE_FIELDS = ("user_activity", "own_activity", "own_fp")
+
+class UserTick(NamedTuple):
+    """A board member's tick or untick of a check item, from the card's history (setting-confirmation T§1)."""
+    id: str
+    date: str
+    checklist_id: str
+
+
+# setting-confirmation T§1: per card whose history was asked for, the members' ticks since its cursor, or None when the
+# read failed; a card that was not asked for is absent
+Evidence = Mapping[str, Optional[Sequence[UserTick]]]
 
 Values = dict[str, Optional[str]]  # harness -> type name; None on an optional card: not a teammate or partner
 
@@ -85,13 +96,15 @@ class SettingsAction:
     card_id: str
     revision: int
     text: str = ""
+    mention: bool = True  # False: the comment reports no problem, so nobody is mentioned while the card has `Error`
 
 
 @dataclass
 class SettingsState:
     """``board-settings.json``. ``settings``: per key, the judged card (``card_id``, ``fingerprint``, ``revision``,
     ``invalid``) and the value in force (``value``). ``cards``: per card, its judgement (``key``, ``structural``
-    problems, ``probes``: rejected model checks per harness, ``invalid``) and who set its ``Error``. ``retiring``: per
+    problems, ``probes``: rejected model checks per harness, ``invalid``), who set its ``Error`` and ``confirm``, the
+    cursor of the members' ticks already answered (setting-confirmation T§2). ``retiring``: per
     phase, the harnesses whose checklist is deleted once no holder of theirs remains. ``limit_episodes``: per harness,
 the active usage-limit episode of the model checks (claude-model-checks T§3: ``id``, ``contributors``, ``cause``,
 ``reset``, ``alert``), numbered by ``limit_counter``. ``trees``: per card, the activity left by kankan's own tree
@@ -155,6 +168,8 @@ writes (setting-tree T§3: ``user_activity``, ``own_activity``, ``own_fp``), so 
             if not isinstance(record, dict) or not isinstance(record.get("probes", {}), dict) \
                     or not isinstance(record.get("structural", []), list):
                 raise ValueError("invalid card record")
+            if "confirm" in record and not _valid_confirm(record["confirm"]):
+                del record["confirm"]  # only dropped: the next read starts a new baseline
         for harnesses in state.retiring.values():
             if not isinstance(harnesses, list) or not all(isinstance(h, str) for h in harnesses):
                 raise ValueError("invalid retiring harnesses")
@@ -197,6 +212,45 @@ def activity(value: Any) -> Optional[datetime]:
         return None
 
 
+def _valid_confirm(entry: Any) -> bool:
+    """Whether ``entry`` is a usable ``confirm`` record (setting-confirmation T§2)."""
+    return (isinstance(entry, dict) and isinstance(entry.get("key"), str) and activity(entry.get("since")) is not None
+            and isinstance(entry.get("seen"), list) and isinstance(entry.get("replaced"), dict)
+            and all(activity(date) is not None for date in entry["replaced"].values())
+            and "covered" in entry and (entry["covered"] is None or isinstance(entry["covered"], str)))
+
+
+def new_confirm(key: str, since: str) -> dict[str, Any]:
+    """A ``confirm`` record that starts at ``since``: earlier ticks are never answered (setting-confirmation T§2)."""
+    return {"key": key, "since": since, "seen": [], "covered": None, "replaced": {}}
+
+
+def outstanding(entry: Mapping[str, Any], ticks: Sequence[UserTick]) -> list[UserTick]:
+    """The ``ticks`` the card's comments have not answered yet: later than the cursor of ``entry`` and than kankan's
+    last replacement of their checklist (setting-confirmation T§2)."""
+    since = activity(entry["since"])
+    result: list[UserTick] = []
+    for tick in ticks:
+        date, replaced = activity(tick.date), activity(entry["replaced"].get(tick.checklist_id))
+        if date is None or since is None or date < since or tick.id in entry["seen"]:
+            continue
+        if replaced is None or date > replaced:
+            result.append(tick)
+    return result
+
+
+def _answered(entry: dict[str, Any], ticks: Sequence[UserTick]) -> None:
+    """Move the cursor of ``entry`` past ``ticks``, keeping the IDs of its exact date."""
+    dates = {tick.id: date for tick in ticks if (date := activity(tick.date)) is not None}
+    if not dates:
+        return
+    since, newest = activity(entry["since"]), max(dates.values())
+    if since is None or newest >= since:
+        kept = entry["seen"] if newest == since else []
+        entry["seen"] = sorted({*kept, *(ident for ident, date in dates.items() if date == newest)})
+        entry["since"] = newest.isoformat()
+
+
 def item_name(value: str) -> str:
     return re.sub(r"\s+", "", value)
 
@@ -235,6 +289,13 @@ def settled_activity(card: Card, trees: Mapping[str, Any]) -> Optional[datetime]
         return timestamp
     user = activity(entry.get("user_activity"))
     return min(user, timestamp) if user is not None else timestamp
+
+
+def _recent(ticks: Sequence[UserTick], date: datetime) -> bool:
+    """Whether a member ticked less than ``SETTLE_SECONDS`` before ``date``, or after it: the read of the cards may be
+    older than the read of the history (setting-confirmation T§1)."""
+    return any(when is None or (date - when).total_seconds() < SETTLE_SECONDS
+               for when in (activity(tick.date) for tick in ticks))
 
 
 def _schema(spec: CardSpec) -> list[Any]:
@@ -301,10 +362,12 @@ def applied_text(old: Mapping[str, Optional[str]], new: Mapping[str, Optional[st
 
 
 def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardSpec],
-             owned_branches: frozenset[str] = frozenset()) -> Evaluation:
+             owned_branches: frozenset[str] = frozenset(), evidence: Optional[Evidence] = None) -> Evaluation:
     """Judge the settled cards of the ``kankan`` list (agents T§3.2, workflow T§4.4); no I/O or local clock.
     ``owned_branches`` are the integration branches with an ownership ref: their `Integration <branch>` control cards
-    are reserved."""
+    are reserved. ``evidence`` holds the members' ticks of the cards (setting-confirmation T§1): those that change no
+    value are answered with an "unchanged" comment."""
+    evidence = evidence or {}
     state = copy.deepcopy(state)
     actions: list[SettingsAction] = []
 
@@ -329,7 +392,8 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
         if card.closed or card.name in controls:
             continue
         timestamp = settled_activity(card, state.trees)
-        fresh = timestamp is None or (date - timestamp).total_seconds() < SETTLE_SECONDS
+        fresh = timestamp is None or (date - timestamp).total_seconds() < SETTLE_SECONDS \
+            or _recent(evidence.get(card.id) or (), date)
         if card.name in RESERVED:
             reserved[card.name].append(card)
             if fresh:
@@ -339,6 +403,8 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
         if key is not None and key not in specs:
             key = None
         (groups if key else unknown).setdefault(key or card.name, []).append(card)
+        if key and state.cards.get(card.id, {}).get("confirm", {}).get("key") != key:
+            state.cards.setdefault(card.id, {})["confirm"] = new_confirm(key, date.isoformat())
         building = any(intent.get("card_id") == card.id for intent in state.construction.values())
         if fresh or building or (key and key in state.construction):
             if key:
@@ -349,11 +415,12 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
             if old_key:
                 unsettled.add(old_key)
 
-    def action(kind: str, card_id: str, record: dict[str, Any], text: str = "", ident: Optional[str] = None) -> None:
+    def action(kind: str, card_id: str, record: dict[str, Any], text: str = "", ident: Optional[str] = None,
+               mention: bool = True) -> None:
         revision = record.get("revision", 0)
         ident = ident or fingerprint([card_id, record.get("fingerprint"), revision, kind, text])
         if not any(p.get("id") == ident for p in state.pending):
-            entry = SettingsAction(ident, kind, card_id, revision, text)
+            entry = SettingsAction(ident, kind, card_id, revision, text, mention)
             state.pending.append(dataclasses.asdict(entry))
             actions.append(entry)
 
@@ -380,6 +447,30 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
         if feedback and (old_fp != fp or was_invalid != invalid):
             action("comment", card.id, record, feedback, ident)
 
+    def confirm(cards: Collection[Card], spec: CardSpec, commented: bool, progress: bool) -> None:
+        """Setting-confirmation T§3: settle the members' ticks of the judged ``cards`` of one key. ``commented``: the
+        judgement answered them with another comment (or the card is invalid); otherwise they get the "unchanged" one,
+        once no checklist is in ``progress``."""
+        for card in cards:
+            entry = state.cards[card.id]["confirm"]
+            ticks = evidence.get(card.id)
+            if ticks is None:
+                # not read: nothing new, or unknown, and then an answer covers what the history would tell later
+                if commented and entry["covered"] != card.last_activity:
+                    entry.update(since=date.isoformat(), seen=[])
+                continue
+            entry["covered"] = card.last_activity
+            due = outstanding(entry, ticks)
+            if progress and not commented:
+                continue
+            if due and not commented:
+                current = in_force(state, spec)
+                names = [c.name for c in sorted(card.checklists, key=lambda c: c.pos) if c.name in current]
+                text = messages.SETTINGS_UNCHANGED.format(current=display({name: current[name] for name in names}))
+                action("comment", card.id, state.cards[card.id], text,
+                       fingerprint([card.id, "unchanged", sorted(tick.id for tick in due)]), mention=False)
+            _answered(entry, ticks)
+
     for key, spec in specs.items():
         if key in unsettled:
             continue
@@ -387,6 +478,7 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
         record = state.settings.setdefault(key, {})
         fp = fingerprint([[_inputs(card) for card in sorted(matches, key=lambda c: c.id)], _schema(spec)])
         if record.get("fingerprint") == fp:
+            confirm(matches, spec, bool(record.get("invalid")), bool(record.get("progress")))
             continue
         was_invalid = record.get("invalid", False)
         revision = record.get("revision", 0) + 1
@@ -401,6 +493,7 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
             for card in matches:
                 card_error(card, key, [spec.title], fp, revision, messages.SETTINGS_DUPLICATE.format(name=spec.title),
                            f"duplicate-{card.id}-{name_hash(spec.title)}")
+            confirm(matches, spec, True, False)
             continue
         card = matches[0]
         new, problems, progress = _validate(card, spec)
@@ -421,11 +514,14 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
             feedback = applied_text(old, new)
             if feedback is None and was_invalid:
                 feedback = messages.SETTINGS_FIXED.format(current=display(new))
-            # A rejected model check belongs to the type it rejected: a new tick clears it.
+            # A rejected model check belongs to the type it rejected: another type in force clears it, a choice in
+            # progress does not.
+            current = {**old, **new}
             entry = state.cards.setdefault(card.id, {})
             entry["probes"] = {h: probe for h, probe in entry.get("probes", {}).items()
-                               if new.get(h) is not None and probe.get("type") == new.get(h)}
+                               if current.get(h) is not None and probe.get("type") == current.get(h)}
         card_error(card, key, problems, fp, revision, feedback)
+        confirm(matches, spec, feedback is not None, bool(progress))
     for title, cards in reserved.items():
         reserved_key = RESERVED[title]
         if not (cards or reserved_key in state.settings) or title in unsettled_names:
@@ -456,6 +552,8 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
     present = {c.id for c in read.cards if not c.closed and c.name not in controls}
     state.trees = {card_id: entry for card_id, entry in state.trees.items() if card_id in present}
     for ident, record in state.cards.items():
+        if ident not in present:
+            record.pop("confirm", None)
         if ident not in present and record.get("key") not in unsettled:
             record["structural"] = []
             record["probes"] = {}

@@ -585,6 +585,18 @@ ACCEPTANCE = {
         14: ("fastpoll:f9_14_an_activity_older_than_the_horizon_opens_no_window_and_is_judged_by_the_usual_poll",
              "fastpoll:activity_older_than_the_opening_horizon_opens_nothing"),
     },
+    "setting-confirmation": {
+        1: ("setting_confirmation:1_the_sidekick_ticked_again_is_confirmed_with_every_full_type",),
+        2: ("setting_confirmation:2_a_quick_untick_and_tick_is_confirmed",),
+        3: ("setting_confirmation:3_a_change_and_a_round_trip_give_only_the_applied_comment",),
+        4: ("setting_confirmation:4_a_choice_in_progress_waits_and_its_completion_is_confirmed",
+            "setting_confirmation:4_a_choice_in_progress_delays_the_confirmation_of_another_checklist"),
+        5: ("setting_confirmation:5_a_repaired_card_gets_the_fixed_comment_only",),
+        6: ("setting_confirmation:6_up_naming_the_ticked_types_posts_nothing",
+            "setting_confirmation:6_a_withdrawn_type_is_rewritten_without_an_unchanged_comment"),
+        7: ("setting_confirmation:7_a_comment_of_the_user_posts_nothing",),
+        8: ("setting_confirmation:8_an_emptied_optional_checklist_is_left_out_of_the_list",),
+    },
     "setting-tree": {
         1: ("settingtree:read_complete_shows_only_the_path",
             "settingtree:codex_single_family_is_automatic_and_starts_at_the_version"),
@@ -818,7 +830,7 @@ ACCEPTANCE = {
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
-            'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8,
+            'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8, 'setting-confirmation': 4,
             'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
             'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5}
 SECTION_TITLES = {'devin-delivery': 'Acceptance scenarios'}

@@ -149,10 +149,7 @@ def ticks(fake, project):
 
 def judged(project, fake, seconds=boardconfig.SETTLE_SECONDS + 20):
     """Every setting card old enough to be judged (agents F§4.3) and judged, as on a project configured a while ago."""
-    from datetime import datetime, timedelta, timezone
-    stamp = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
-    for raw in fake.state["cards"].values():
-        raw["dateLastActivity"] = stamp
+    fake.pass_time(seconds)
     boardsettings.refresh(Project.open(project.paths.repo))
 
 

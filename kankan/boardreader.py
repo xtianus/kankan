@@ -716,6 +716,11 @@ class BoardReader:
         """The card's check-item state changes, newest first (workflow technical §15.6): read live, never stored."""
         return self.client.check_item_actions(card_id, limit)
 
+    def check_item_history(self, card_id: str, since: str) -> List[Action]:
+        """Every check-item state change of the card from ``since`` (inclusive), newest first, in pages
+        (setting-confirmation T§1): read live, never stored."""
+        return self.client.check_item_history(card_id, since)
+
     def board_activity(self, since: Optional[str], limit: int = 1000) -> ActivityRead:
         """The board's check-item state changes and comments after ``since``, newest first (fast-poll T§2): read
         live, never stored, and unrelated to the comment log's unit and cursor."""
