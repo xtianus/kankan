@@ -338,3 +338,42 @@ def test_workflow_rename_after_cleanup_respects_user_restored_fire(setup_titles)
     fake.user_rename(card["id"], "🔥 Review Agents")
     titles.mutate_workflow_title(project, card["id"], lambda name: "👷 " + name)
     assert card["name"] == "👷 🔥 Review Agents"
+
+
+def test_title_lock_uses_deterministic_bounded_buckets(setup_titles):
+    project, _, _, _ = setup_titles
+    directory = project.paths.kankan_dir / "title-locks"
+    with titles.title_lock(project, "same-card"):
+        pass
+    first = set(directory.iterdir())
+    with titles.title_lock(project, "same-card"):
+        pass
+    assert set(directory.iterdir()) == first
+    for number in range(256):
+        with titles.title_lock(project, f"card-{number}"):
+            pass
+    files = list(directory.iterdir())
+    assert len(files) <= 64
+    assert all(path.name.startswith("bucket-") and path.name.endswith(".lock") for path in files)
+
+
+def test_reconcile_prunes_only_closed_stale_fences(setup_titles, monkeypatch):
+    project, _, card, openings = setup_titles
+    now = 10000.0
+    monkeypatch.setattr(titles.time, "time", lambda: now)
+    stale = now - titles._STALE_FENCE_SECONDS - 1
+    entries = {
+        "suppressed": {"suppressed_opening_id": "old"},
+        "stale-removal": {"recent_removal": {"mark": stale}},
+        "stale-ack": {"ack": {"mark": stale}},
+        "fresh": {"recent_removal": {"mark": now}, "ack": {"mark": now}},
+        card["id"]: {"suppressed_opening_id": openings[card["id"]]},
+    }
+    for card_id, entry in entries.items():
+        titles._update_entry(project, card_id, lambda current, entry=entry: current.update(entry))
+    titles.reconcile(project)
+    remaining = titles.view(project).entries
+    assert set(remaining) == {"fresh", card["id"]}
+    assert remaining["fresh"]["recent_removal"]["mark"] == now
+    assert remaining["fresh"]["ack"]["mark"] == now
+    assert remaining[card["id"]]["suppressed_opening_id"] == openings[card["id"]]

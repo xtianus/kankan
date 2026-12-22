@@ -485,3 +485,28 @@ def test_tree_step_under_indicator_preserves_pre_rename_settled_activity(project
     assert shown(fake_trello, impl, "codex") == [("61", True)] + [(v, False) for v in variants_of_61(project)]
     recorded = boardsettings.load(project).trees[impl]["user_activity"]
     assert boardconfig.activity(recorded) == boardconfig.activity(ticked_at)
+
+
+def test_ensure_keeps_straddling_indicator_name_after_removal_retirement(project, fake_trello, clock, monkeypatch):
+    impl = indicated(project, fake_trello, clock)
+    original_drain = boardsettings.drain_actions
+    first = True
+
+    def drain_with_removal(project):
+        nonlocal first
+        if first:
+            first = False
+            clock.offset += WINDOW + 1
+            observe_kankan(project, clock)
+            assert title_of(fake_trello, impl) == IMPL
+            mark = fastpoll_titles.view(project).entries[impl]["recent_removal"]["mark"]
+            live = project.board.card(impl, LIVE)
+            assert live is not None
+            fastpoll_titles.retire_observed(project, [live], {impl: mark + 1})
+            assert fastpoll_titles.view(project).entries.get(impl, {}).get("recent_removal") is None
+        original_drain(project)
+
+    monkeypatch.setattr(boardsettings, "drain_actions", drain_with_removal)
+    settings_setup.ensure(project)
+    read = project.board.settings_cards(boardsettings.kankan_list(project), LIVE)
+    assert [card.id for card in read.cards if not card.closed and card.name == IMPL] == [impl]

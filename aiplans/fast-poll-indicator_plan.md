@@ -23,6 +23,7 @@ Checked against `kankan-agents` (`a9b02aa`): the plan remains sound; setting-con
 
 ## Affected files
 
+- `aiknowledge/architecture.md`
 - `aispecs/fast-poll-indicator_spec_functional.md`
 - `aispecs/fast-poll-indicator_spec_technical.md`
 - `aispecs/kanban_requirements.md`

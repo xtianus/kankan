@@ -386,7 +386,7 @@ def poll(project: Project, interval: Optional[int] = None) -> Optional[KankanErr
         view_before = fastpoll_titles.view(project)
         read = project.board.settings_cards(kankan_list(project), max_age(interval))
         _judge(project, read, view_before=view_before)
-        tree_step(project, read)
+        tree_step(project, read, view_before=view_before)
         fastpoll.observe(project, read.cards)
     except KankanError as err:
         project.log("settings_read_failed", error=err.message)
@@ -497,7 +497,8 @@ def _tree_plan(card: Card, spec: CardSpec, values: boardconfig.Values) -> list[t
     return plan
 
 
-def tree_step(project: Project, read: SettingsRead) -> None:
+def tree_step(project: Project, read: SettingsRead, *,
+              view_before: Optional[fastpoll_titles.JournalView] = None) -> None:
     """Setting-tree T§4: bring the checklists of the setting cards of ``read`` to their layout, and convert the flat
     ones (T§6). Skipped while ``up`` or ``doctor`` holds the construction lock. Each card is read live before the
     writes; the user's activity of that read is kept for the judgement (``record_tree``)."""
@@ -512,7 +513,7 @@ def tree_step(project: Project, read: SettingsRead) -> None:
         state = load(project)
         all_specs = specs(project, state, adapters_for(project))
         building = {intent.get("card_id") for intent in state.construction.values()}
-        effective_names, _, _ = _projection(project, read)
+        effective_names, _, _ = _projection(project, read, view_before=view_before)
         titles: dict[str, int] = {}
         for card in read.cards:
             name = effective_names.get(card.id, card.name)
@@ -545,6 +546,14 @@ def _remember_complete(project: Project, state: SettingsState, card: Card, spec:
             remember_path(project, card.id, harness, read.type, path)
 
 
+def tree_user_activity(project: Project, card: Card, trees: Mapping[str, Any], effective_name: str) -> str:
+    settled = boardconfig.settled_activity(card, trees, fastpoll_titles.title_acks(project),
+                                           effective_name=effective_name)
+    return (settled.isoformat()
+            if settled is not None and settled != boardconfig.activity(card.last_activity)
+            else card.last_activity)
+
+
 def _tree_card(project: Project, card_id: str, spec: CardSpec) -> None:
     read_sent = time.time()
     live = project.board.card(card_id, LIVE)
@@ -552,7 +561,6 @@ def _tree_card(project: Project, card_id: str, spec: CardSpec) -> None:
         return
     state = load(project)
     eff = fastpoll_titles.effective_name(live.id, live.name, fastpoll_titles.view(project), sent_at=read_sent)
-    settled = boardconfig.settled_activity(live, state.trees, fastpoll_titles.title_acks(project), effective_name=eff)
     plan = _tree_plan(live, spec, boardconfig.in_force(state, spec))
     if not plan:
         return
@@ -560,9 +568,7 @@ def _tree_card(project: Project, card_id: str, spec: CardSpec) -> None:
         apply_tree_ops(project, card_id, checklist.id, ops)
         if comment:
             project.trello.comment_once(card_id, comment, f"tree-{card_id}-{checklist.id}")
-    record_tree(project, card_id, settled.isoformat()
-                if settled is not None and settled != boardconfig.activity(live.last_activity)
-                else live.last_activity)
+    record_tree(project, card_id, tree_user_activity(project, live, state.trees, eff))
 
 
 def refresh(project: Project) -> SettingsRead:

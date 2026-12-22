@@ -99,13 +99,14 @@ def _construct(project: Project, named: Collection[str], optional: Mapping[str, 
 
     list_id = boardsettings.kankan_list(project)
     with construction_lock(project):
+        view_before = fastpoll_titles.view(project)
         read = project.board.settings_cards(list_id, LIVE)
         if not read.list_available:
             raise KankanError(Status.CONFIG_ERROR, messages.SETTINGS_LIST_UNAVAILABLE)
-        boardsettings.apply_read(project, read)
+        effective, _, _ = boardsettings._projection(project, read, view_before=view_before)
+        boardsettings.apply_read(project, read, view_before=view_before)
         boardsettings.drain_actions(project)
         adapters = boardsettings.adapters_for(project)
-        effective = _effective_names(project, read.cards)
         for key in KEYS:
             state = boardsettings.load(project)
             spec = boardsettings.specs(project, state, adapters)[key]
@@ -127,9 +128,10 @@ def _construct(project: Project, named: Collection[str], optional: Mapping[str, 
                 supplied = True
             _build(project, list_id, spec, cards[0] if cards else None, current, wanted, report, progress,
                    supplied=supplied)
+        view_before = fastpoll_titles.view(project)
         read = project.board.settings_cards(list_id, LIVE)
-        boardsettings.apply_read(project, read)
-        boardsettings.tree_step(project, read)  # converts the flat checklists (setting-tree T§6)
+        boardsettings.apply_read(project, read, view_before=view_before)
+        boardsettings.tree_step(project, read, view_before=view_before)  # converts the flat checklists (setting-tree T§6)
         boardsettings.ensure_list_members(project, read)
         boardsettings.drain_actions(project)
     return reports
@@ -218,14 +220,9 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
         state.construction.pop(key, None)
         boardsettings._save(project, state)
     if wrote:
-        settled = (boardconfig.settled_activity(existing, state.trees, fastpoll_titles.title_acks(project),
-                    effective_name=_effective_names(project, [existing])[existing.id]) if existing else None)
-        boardsettings.record_tree(project, card.id,
-                                  settled.isoformat()
-                                  if settled is not None and existing is not None
-                                  and settled != boardconfig.activity(existing.last_activity)
-                                  else (existing.last_activity if existing else _now_activity(project, card.id)),
-                                  replaced)
+        activity = (boardsettings.tree_user_activity(project, existing, state.trees, spec.title)
+                    if existing is not None else _now_activity(project, card.id))
+        boardsettings.record_tree(project, card.id, activity, replaced)
     shown = boardconfig.display({h: wanted.get(h) for h in spec.harnesses})
     if existing is None:
         report(messages.SETTINGS_CREATED.format(title=spec.title, values=shown))
@@ -342,12 +339,13 @@ def sync_catalog(project: Project, harness: str) -> bool:
 
 
 def _sync_catalog(project: Project, harness: str) -> bool:
+    view_before = fastpoll_titles.view(project)
     read = project.board.settings_cards(boardsettings.kankan_list(project), LIVE)
     if not read.list_available:
         return False
     # Not judged first: the checklists still show the old catalog's paths, which the new tree would call invalid.
     state = boardsettings.load(project)
-    effective = _effective_names(project, read.cards)
+    effective, _, _ = boardsettings._projection(project, read, view_before=view_before)
     for key, spec in boardsettings.specs(project, state, boardsettings.adapters_for(project)).items():
         if harness not in spec.harnesses:
             continue
@@ -360,12 +358,9 @@ def _sync_catalog(project: Project, harness: str) -> bool:
                                    boardconfig.in_force(state, spec).get(harness), spec.seeds.get(harness), None,
                                    creating=False)
         if wrote != "none":
-            settled = boardconfig.settled_activity(cards[0], state.trees, fastpoll_titles.title_acks(project),
-                                                   effective_name=effective.get(cards[0].id, cards[0].name))
-            boardsettings.record_tree(project, cards[0].id,
-                                      settled.isoformat()
-                                      if settled is not None and settled != boardconfig.activity(cards[0].last_activity)
-                                      else cards[0].last_activity,
+            activity = boardsettings.tree_user_activity(project, cards[0], state.trees,
+                                                        effective.get(cards[0].id, cards[0].name))
+            boardsettings.record_tree(project, cards[0].id, activity,
                                       [checklists[0].id] if wrote == "path" else [])
     boardsettings.drain_actions(project)
     return True

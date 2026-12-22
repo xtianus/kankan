@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional
@@ -17,6 +18,8 @@ from kankan.config import Paths, atomic_write_json, file_lock, read_json
 if TYPE_CHECKING:
     from kankan.project import Project
 
+_LOCK_BUCKETS = 64
+_STALE_FENCE_SECONDS = 3600.0
 _malformed_logged: set[str] = set()
 
 
@@ -32,7 +35,8 @@ def _journal_lock(project: Project) -> Any:
 def title_lock(project: Project, card_id: str) -> Any:
     directory = project.paths.kankan_dir / "title-locks"
     directory.mkdir(parents=True, exist_ok=True)
-    return file_lock(directory / f"{card_id}.lock", what="card title lock")
+    bucket = hashlib.sha256(card_id.encode("utf-8")).digest()[0] % _LOCK_BUCKETS
+    return file_lock(directory / f"bucket-{bucket:02d}.lock", what="card title lock")
 
 
 def _load_raw(project: Project) -> dict[str, Any]:
@@ -484,6 +488,22 @@ def _observed_manual_removal(card_id: str, entry: dict[str, Any], openings: Mapp
     return prefix.leading_fires(card.name) <= int(entry.get("confirmed_source_fires", 0))
 
 
+def _prune_stale(entries: dict[str, dict[str, Any]], openings: Mapping[str, str], now: float) -> bool:
+    changed = False
+    for card_id, entry in entries.items():
+        if entry.get("state", "none") != "none" or card_id in openings:
+            continue
+        if entry.get("suppressed_opening_id") is not None:
+            entry["suppressed_opening_id"] = None
+            changed = True
+        for field in ("recent_removal", "ack"):
+            fence = entry.get(field)
+            if isinstance(fence, dict) and now - float(fence.get("mark", now)) > _STALE_FENCE_SECONDS:
+                entry[field] = None
+                changed = True
+    return changed
+
+
 def reconcile(project: Project, observed_cards: Optional[Iterable[Card]] = None) -> None:
     """Reconcile fast-poll title indicators for all due cards (fast-poll-indicator T§2–§3)."""
     from kankan import fastpoll
@@ -498,3 +518,8 @@ def reconcile(project: Project, observed_cards: Optional[Iterable[Card]] = None)
         if not manual and not _is_due(card_id, entry, openings, now):
             continue
         _reconcile_one(project, card_id, force=manual)
+    if _prune_stale(copy.deepcopy(view(project).entries), openings, now):
+        with _journal_lock(project):
+            data = _load_raw(project)
+            if _prune_stale(data["entries"], openings, now):
+                _save_raw(project, data)

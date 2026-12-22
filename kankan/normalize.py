@@ -50,10 +50,6 @@ def notifying(project: Project, card_id: str, text: str) -> str:
     return f"{mentions} {text}" if mentions else text
 
 
-def normalized(card: Card) -> bool:
-    return card.name.startswith(NORMALIZED)
-
-
 def merge_request(card: Card, record: Optional[Record]) -> bool:
     return (record is not None and record.kind == "merge_request") or bool(workflow.MERGE_REQUEST_MARKER.search(card.desc))
 
