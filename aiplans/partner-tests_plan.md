@@ -2,7 +2,7 @@
 
 **Specification:** [functional](../aispecs/partner-tests_spec_functional.md) and [technical](../aispecs/partner-tests_spec_technical.md). References `F§n` and `T§n` point to them. This plan covers only the amendment about failures that may come from load: F§4.2, F§6 examples 2 and 8, F§7 items 9, 14 and 15, F§8, and T§1, T§5–§8. The rest of the feature is implemented, and its plan is in Git history.
 
-**Checked against `kankan-agents` 193ecac**, version 0.2.140. The change is text that agents read, plus its tests: how kankan runs partners, the isolated rerun, the verdict and failed-attempt rules, the test-failure counter and the order of team review and tests stay as they are.
+**Checked against `kankan-agents` 64e40a3**, version 0.2.141. The integration branch changed test-suite speed infrastructure, not the files of this plan. The change is text that agents read, plus its tests: how kankan runs partners, the isolated rerun, the verdict and failed-attempt rules, the test-failure counter and the order of team review and tests stay as they are.
 
 Keep the added text short, since every lead and partner reads it. Create the worktree's own `.venv` first ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)). Write the tests of each step before its text and see them fail.
 
