@@ -12,7 +12,7 @@ from kankan.config import atomic_write_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import INSTANCE_PREFIX
 from kankan import agents_up, alerts, boardconfig, boardsettings, build, dispatcherstate, instances, instancestate, tmux_names
-from kankan import settings_setup
+from kankan import diag, settings_setup
 from kankan.config import discover, file_lock, load_config
 from kankan.project import Project
 from tests.helpers import NoTmux
@@ -638,3 +638,86 @@ def test_up_text_marks_the_free_devin_types(project, agent_path):  # devin-harne
     only_others = agents_up.validate(agents_up.parse_wanted([f"impl={OPUS}:1,{CODEX}:1"]), adapters)[0]
     assert agents_up.free_types(adapters, [t for types in only_others.values() for t in types]) == []
     assert "free models" not in agents_up.up_text({**report, "free": []})
+
+
+def status_assignment(project, key):
+    """Capture one complete assignment from the status report."""
+    lines = diag.status_text(diag.status(Project.open(project.paths.repo))).splitlines()
+    matches = [line for line in lines if line.startswith(f"{key}=")]
+    assert len(matches) == 1, f"missing or duplicate {key} assignment in status"
+    return matches[0]
+
+
+def optional_effective(project, key):
+    project = Project.open(project.paths.repo)
+    state = boardsettings.load(project)
+    specs = boardsettings.specs(project, state, boardsettings.adapters_for(project))
+    return [value for value in boardconfig.in_force(state, specs[key]).values() if value]
+
+
+def test_status_assignments_replay_independently(project, fake_trello):
+    """Copied assignments restore each applied choice, a board override of the saved lists here, without changing the
+    other optional setting."""
+    run_up(project, [*FULL[:-1], f"teamreview={OPUS_HIGH},{CODEX}", f"partners={SONNET}"])
+    judged(project, fake_trello)
+    path = project.paths.kankan_dir / "board-settings.json"
+    state = json.loads(path.read_text())
+    state["settings"]["teamreview"]["value"]["claude"] = OPUS
+    state["settings"]["partners"]["value"]["claude"] = OPUS_LOW
+    atomic_write_json(path, state)
+    lines = {key: status_assignment(project, key) for key in ("teamreview", "partners")}
+    assert lines == {"teamreview": f"teamreview={OPUS},{CODEX}", "partners": f"partners={OPUS_LOW}"}
+    run_up(project, [f"teamreview={OPUS_LOW}", f"partners={CODEX}"])
+    judged(project, fake_trello)
+    for key, other, expected, unchanged in (("teamreview", "partners", [OPUS, CODEX], [CODEX]),
+                                             ("partners", "teamreview", [OPUS_LOW], [OPUS, CODEX])):
+        run_up(project, [lines[key]])
+        judged(project, fake_trello)
+        reopened = Project.open(project.paths.repo)
+        assert saved(reopened)[key] == expected
+        assert optional_effective(reopened, key) == expected
+        assert saved(reopened)[other] == unchanged
+        assert optional_effective(reopened, other) == unchanged
+
+
+@pytest.mark.parametrize("key,other", [("teamreview", "partners"), ("partners", "teamreview")])
+def test_status_empty_assignment_clears_only_its_setting(project, fake_trello, key, other):
+    """A copied empty assignment clears its list and preserves the other judged choice."""
+    run_up(project, [*FULL[:-1], "teamreview=", "partners="])
+    judged(project, fake_trello)
+    line = status_assignment(project, key)
+    assert line == f"{key}="
+    run_up(project, [f"teamreview={OPUS}", f"partners={CODEX}"])
+    judged(project, fake_trello)
+    unchanged = [CODEX] if other == "partners" else [OPUS]
+    run_up(project, [line])
+    judged(project, fake_trello)
+    reopened = Project.open(project.paths.repo)
+    assert saved(reopened)[key] == [] and optional_effective(reopened, key) == []
+    assert saved(reopened)[other] == unchanged and optional_effective(reopened, other) == unchanged
+
+
+@pytest.mark.parametrize("key", ["teamreview", "partners"])
+def test_status_read_preserves_cost_refusal_until_assignment_replayed(project, fake_trello, agent_path, key):
+    """Reading a refused choice is read-only; replaying it accepts its cost for that setting."""
+    from kankan.model_catalog import parse_type
+    from tests.helpers import enable_devin
+    from tests.test_devin_settings import FREE, SWE, change_cost
+
+    enable_devin(agent_path)
+    run_up(project, [*FULL[:-1], f"{key}={FREE}"])
+    judged(project, fake_trello)
+    change_cost(project, SWE, "High cost")
+    judged(project, fake_trello)
+    judged(project, fake_trello)
+    agent_type = parse_type(FREE, boardsettings.adapters_for(project))
+    assert boardsettings.cost_refused(project, key, agent_type)
+    path = project.paths.kankan_dir / "board-settings.json"
+    before = path.read_bytes()
+    line = status_assignment(project, key)
+    assert line == f"{key}={FREE}"
+    assert path.read_bytes() == before
+    assert boardsettings.cost_refused(project, key, agent_type)
+    report = run_up(project, [line])
+    assert report["cost_accepted"] == [f"{key}={FREE}"]
+    assert not boardsettings.cost_refused(project, key, agent_type)
