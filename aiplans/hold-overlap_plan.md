@@ -1,6 +1,6 @@
 # Cards on `HOLD` hold back no other card — implementation plan
 
-Implements [hold-overlap F](../aispecs/hold-overlap_spec_functional.md) and [hold-overlap T](../aispecs/hold-overlap_spec_technical.md). Runtime code stays standard library only. Checked against `26kankan-pb3QjPEX` at `fdbf2ff`; a throwaway prototype of steps 1 and 2 passed together with the existing tests of the four test files named below.
+Implements [hold-overlap F](../aispecs/hold-overlap_spec_functional.md) and [hold-overlap T](../aispecs/hold-overlap_spec_technical.md). Runtime code stays standard library only. Checked against `26kankan-pb3QjPEX` at `fdbf2ff`; a throwaway prototype of the change in `workflow.overlaps` passed with the existing tests of `test_dispatcher_crash.py`, `test_overlap.py`, `test_eligibility.py` and `test_launcher_activation.py`, and with drafts of the tests on the held blocker in each list, the suspending holder, the returning wait and the activation. The other tests of step 1 and the new comment text were not tried.
 
 ## 1. Tests first
 
