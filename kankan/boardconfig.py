@@ -267,28 +267,42 @@ def in_force(state: SettingsState, spec: CardSpec) -> Values:
     return {harness: stored[harness] if harness in stored else spec.seeds.get(harness) for harness in spec.harnesses}
 
 
-def _inputs(card: Card) -> list[Any]:
-    return [card.id, card.name, [[c.name, c.pos, [[i.name, i.state, i.pos] for i in sorted(c.items, key=lambda i: i.pos)]]
-                                 for c in sorted(card.checklists, key=lambda c: c.pos)]]
+def _inputs(card: Card, effective_name: Optional[str] = None) -> list[Any]:
+    name = effective_name if effective_name is not None else card.name
+    return [card.id, name, [[c.name, c.pos, [[i.name, i.state, i.pos] for i in sorted(c.items, key=lambda i: i.pos)]]
+                            for c in sorted(card.checklists, key=lambda c: c.pos)]]
 
 
-def inputs_fingerprint(card: Card) -> str:
+def inputs_fingerprint(card: Card, *, effective_name: Optional[str] = None) -> str:
     """The fingerprint of what the judgement reads of ``card``: ``own_fp`` of setting-tree T§3."""
-    return fingerprint(_inputs(card))
+    return fingerprint(_inputs(card, effective_name))
 
 
-def settled_activity(card: Card, trees: Mapping[str, Any]) -> Optional[datetime]:
-    """The activity ``card`` is judged by (setting-tree T§3): its ``last_activity``, or the user's activity before
-    kankan's last tree writes when the card is unchanged since them (not later than ``own_activity``, same inputs)."""
+def settled_activity(card: Card, trees: Mapping[str, Any], title_acks: Optional[Mapping[str, Any]] = None, *,
+                     effective_name: Optional[str] = None) -> Optional[datetime]:
+    """The activity ``card`` is judged by (setting-tree T§3, fast-poll-indicator T§4): its ``last_activity``, or the
+    user's activity before kankan's latest applicable tree or title write when the card is unchanged since it."""
     timestamp = activity(card.last_activity)
-    entry = trees.get(card.id)
-    if timestamp is None or not isinstance(entry, dict):
+    if timestamp is None:
         return timestamp
-    own = activity(entry.get("own_activity"))
-    if own is None or timestamp > own or entry.get("own_fp") != inputs_fingerprint(card):
+    fp = inputs_fingerprint(card, effective_name=effective_name)
+    candidates: list[tuple[datetime, datetime]] = []
+    for entry, exact in ((trees.get(card.id), False), ((title_acks or {}).get(card.id), True)):
+        if not isinstance(entry, dict):
+            continue
+        own = activity(entry.get("own_activity"))
+        user = activity(entry.get("user_activity"))
+        if own is None or user is None or entry.get("own_fp") != fp:
+            continue
+        if exact and (timestamp != own or entry.get("raw_title") != card.name):
+            continue
+        if not exact and timestamp > own:
+            continue
+        candidates.append((own, user))
+    if not candidates:
         return timestamp
-    user = activity(entry.get("user_activity"))
-    return min(user, timestamp) if user is not None else timestamp
+    _, user = max(candidates, key=lambda candidate: candidate[0])
+    return min(user, timestamp)
 
 
 def _recent(ticks: Sequence[UserTick], date: datetime) -> bool:
@@ -362,12 +376,15 @@ def applied_text(old: Mapping[str, Optional[str]], new: Mapping[str, Optional[st
 
 
 def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardSpec],
-             owned_branches: frozenset[str] = frozenset(), evidence: Optional[Evidence] = None) -> Evaluation:
+             owned_branches: frozenset[str] = frozenset(), evidence: Optional[Evidence] = None, *,
+             effective_names: Optional[Mapping[str, str]] = None,
+             title_acks: Optional[Mapping[str, Any]] = None) -> Evaluation:
     """Judge the settled cards of the ``kankan`` list (agents T§3.2, workflow T§4.4); no I/O or local clock.
     ``owned_branches`` are the integration branches with an ownership ref: their `Integration <branch>` control cards
     are reserved. ``evidence`` holds the members' ticks of the cards (setting-confirmation T§1): those that change no
     value are answered with an "unchanged" comment."""
     evidence = evidence or {}
+    logical_names = effective_names or {}
     state = copy.deepcopy(state)
     actions: list[SettingsAction] = []
 
@@ -389,20 +406,21 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
     unsettled_names: set[str] = set()
     controls = {CONTROL_PREFIX + branch for branch in owned_branches}
     for card in read.cards:
-        if card.closed or card.name in controls:
+        logical = logical_names.get(card.id, card.name)
+        if card.closed or logical in controls:
             continue
-        timestamp = settled_activity(card, state.trees)
+        timestamp = settled_activity(card, state.trees, title_acks, effective_name=logical)
         fresh = timestamp is None or (date - timestamp).total_seconds() < SETTLE_SECONDS \
             or _recent(evidence.get(card.id) or (), date)
-        if card.name in RESERVED:
-            reserved[card.name].append(card)
+        if logical in RESERVED:
+            reserved[logical].append(card)
             if fresh:
-                unsettled_names.add(card.name)
+                unsettled_names.add(logical)
             continue
-        key = BY_TITLE.get(card.name)
+        key = BY_TITLE.get(logical)
         if key is not None and key not in specs:
             key = None
-        (groups if key else unknown).setdefault(key or card.name, []).append(card)
+        (groups if key else unknown).setdefault(key or logical, []).append(card)
         if key and state.cards.get(card.id, {}).get("confirm", {}).get("key") != key:
             state.cards.setdefault(card.id, {})["confirm"] = new_confirm(key, date.isoformat())
         building = any(intent.get("card_id") == card.id for intent in state.construction.values())
@@ -410,7 +428,7 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
             if key:
                 unsettled.add(key)
             else:
-                unsettled_names.add(card.name)
+                unsettled_names.add(logical)
             old_key = state.cards.get(card.id, {}).get("key")
             if old_key:
                 unsettled.add(old_key)
@@ -476,7 +494,8 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
             continue
         matches = groups.get(key, [])
         record = state.settings.setdefault(key, {})
-        fp = fingerprint([[_inputs(card) for card in sorted(matches, key=lambda c: c.id)], _schema(spec)])
+        fp = fingerprint([[_inputs(card, logical_names.get(card.id, card.name))
+                           for card in sorted(matches, key=lambda c: c.id)], _schema(spec)])
         if record.get("fingerprint") == fp:
             confirm(matches, spec, bool(record.get("invalid")), bool(record.get("progress")))
             continue
@@ -546,10 +565,11 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
             continue
         for card in cards:
             record = state.cards.get(card.id, {})
-            fp = fingerprint(_inputs(card))
+            fp = fingerprint(_inputs(card, logical_names.get(card.id, card.name)))
             card_error(card, name, [name], fp, record.get("revision", 0) + int(record.get("fingerprint") != fp),
                        messages.SETTINGS_UNKNOWN.format(name=name), f"unknown-{card.id}-{name_hash(name)}")
-    present = {c.id for c in read.cards if not c.closed and c.name not in controls}
+    present = {c.id for c in read.cards
+               if not c.closed and logical_names.get(c.id, c.name) not in controls}
     state.trees = {card_id: entry for card_id, entry in state.trees.items() if card_id in present}
     for ident, record in state.cards.items():
         if ident not in present:

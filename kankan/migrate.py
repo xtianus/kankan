@@ -16,7 +16,8 @@ from kankan.refstore import (CARD_PREFIX, DISPATCHER_REF, INSTANCE_PREFIX, SEAT_
                              RefValue, Update, card_ref, validate_seat, validate_short_link)
 from kankan.tmux import Tmux
 from kankan.trello import Card, Snapshot, TrelloClient
-from kankan import activation, boardconfig, config, init, instances, messages, model_catalog, settings_setup
+from kankan import (activation, boardconfig, config, fastpoll_titles, init, instances, messages, model_catalog,
+                    settings_setup)
 from kankan import tmux_names, tune, worktrees
 from kankan.adapters import Adapter, adapter_types, load_adapter
 from kankan.cards import Record
@@ -48,6 +49,11 @@ def _version(cfg: Config, desc: str) -> int:
 def _cards_in(snap: Snapshot, list_id: str) -> list[Card]:
     return sorted((card for card in snap.cards.values() if card.list_id == list_id and not card.closed),
                   key=lambda card: card.pos)
+
+
+def _effective_names(project: Project, cards: list[Card]) -> dict[str, str]:
+    """The logical names of ``cards``: raw titles with any owned fast-poll indicator projected away."""
+    return fastpoll_titles.effective_names(cards, fastpoll_titles.view(project))
 
 
 def _records(refs: RefStore, prefix: str = CARD_PREFIX) -> dict[str, RefValue]:
@@ -236,13 +242,15 @@ class Migration:
         if "ticks" in self.journal:
             return
         cards = self.project.board.settings_cards(self.cfg.lists["kankan"], LIVE).cards
+        effective = _effective_names(self.project, cards)
         originals: dict[str, Card] = {}
         for card in cards:
-            if card.closed or card.name not in OLD_SETTINGS:
+            name = effective.get(card.id, card.name)
+            if card.closed or name not in OLD_SETTINGS:
                 continue
-            if card.name in originals:
-                raise KankanError(Status.NEEDS_ACTION, messages.MIGRATE_SETTING_DUPLICATE.format(title=card.name))
-            originals[card.name] = card
+            if name in originals:
+                raise KankanError(Status.NEEDS_ACTION, messages.MIGRATE_SETTING_DUPLICATE.format(title=name))
+            originals[name] = card
         self.journal["ticks"] = {title: _ticks(originals[title], adapters) if title in originals else {}
                                  for title in (OLD_IMPL, OLD_REVIEW)}
         self.journal["old_settings_cards"] = [card.id for card in originals.values()]
@@ -346,7 +354,9 @@ class Migration:
 
     def seed_card(self, list_id: str, title: str, ticks: dict[str, str]) -> None:
         def matches() -> list[Card]:
-            return [c for c in self.project.board.settings_cards(list_id, LIVE).cards if c.name == title and not c.closed]
+            cards = self.project.board.settings_cards(list_id, LIVE).cards
+            effective = _effective_names(self.project, cards)
+            return [c for c in cards if effective.get(c.id, c.name) == title and not c.closed]
 
         cards = matches()
         if len(cards) > 1:

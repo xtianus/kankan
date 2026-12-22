@@ -7,11 +7,14 @@ leaves the list. An activity opens or extends a window only while it is younger 
 ``fast_window_seconds + settings_poll_seconds + wait_poll_seconds``, so a first activity noticed at the usual pace
 still opens a full window while one left over from a stopped kankan opens none. The state lives in ``<gcd>/kankan/fast-poll.json`` under
 the short flock ``fast-poll.lock``, never held during a Trello request. The file is never required: a missing or
-malformed one is empty state, and deleting it only closes the windows. Nothing is ever written to the board."""
+malformed one is empty state, and deleting it only closes the windows. This module writes nothing to the board; the
+title indicator of the open windows is ``fastpoll_titles``'s, run after each observation (fast-poll-indicator T§3).
+Each window has an ``opening_id``, kept while the window is extended and new at each opening (T§2)."""
 
 from __future__ import annotations
 
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -83,8 +86,12 @@ def _load(project: Project) -> dict[str, Any]:
         for card_id, record in windows.items():
             if (isinstance(record, dict) and record.get("kind") in (SETTINGS, CONTROL)
                     and _number(record.get("noticed_at")) is not None):  # earlier versions' ``activity_at`` is dropped
-                state["windows"][card_id] = {"kind": record["kind"], "name": str(record.get("name") or ""),
-                                             "noticed_at": float(record["noticed_at"])}
+                window = {"kind": record["kind"], "name": str(record.get("name") or ""),
+                          "noticed_at": float(record["noticed_at"])}
+                opening_id = record.get("opening_id")
+                if isinstance(opening_id, str) and opening_id:
+                    window["opening_id"] = opening_id
+                state["windows"][card_id] = window
         return state
     except (OSError, ValueError, TypeError) as err:
         if str(path) not in _malformed_logged:
@@ -117,6 +124,29 @@ def windows(project: Project) -> list[Window]:
     """The windows not yet expired, soonest to close first; none while ``fast_window_seconds`` is 0. A changed
     duration applies at once: the expiry is computed at each call."""
     return _open(_load(project), _duration(project), time.time())
+
+
+def _opening_id(record: dict[str, Any]) -> str:
+    """The record's opening identifier; a record of an earlier version has one derived from ``noticed_at``, stored
+    before that time is first extended."""
+    return str(record.get("opening_id") or f"legacy-{record['noticed_at']}")
+
+
+def open_openings(project: Project, now: Optional[float] = None) -> dict[str, str]:
+    """The opening identifier of each open window, by card ID."""
+    state = _load(project)
+    current = time.time() if now is None else now
+    return {w.card_id: _opening_id(state["windows"][w.card_id])
+            for w in _open(state, _duration(project), current)}
+
+
+def drop_window(project: Project, card_id: str, why: str) -> None:
+    """Close the card's window, if it has one."""
+    with _lock(project):
+        state = _load(project)
+        if card_id in state["windows"]:
+            _close(project, state, [card_id], why)
+            _save(project, state)
 
 
 def backing_off(project: Project) -> bool:
@@ -158,16 +188,18 @@ def failed(project: Project, err: KankanError) -> None:
 def _watched(project: Project, cards: Iterable[Card]) -> dict[str, tuple[str, str]]:
     """The cards of ``cards`` that can have a window: the setting cards (by their title, or by the card the
     judgement recorded for a key) and the control cards (``control-cards.json``), with their kind and title."""
-    from kankan import boardconfig, boardsettings, controlcards  # both import this module
+    from kankan import boardconfig, boardsettings, controlcards, fastpoll_titles  # they import this module
+    journal = fastpoll_titles.view(project)
     judged = {record.get("card_id") for record in boardsettings.load(project).settings.values()
               if isinstance(record, dict)}
     control = set(controlcards.load(project.paths)["cards"].values())
     result: dict[str, tuple[str, str]] = {}
     for card in cards:
+        name = fastpoll_titles.effective_name(card, journal)
         if card.id in control:
-            result[card.id] = (CONTROL, card.name)
-        elif card.name.strip() in boardconfig.BY_TITLE or card.id in judged:
-            result[card.id] = (SETTINGS, card.name)
+            result[card.id] = (CONTROL, name)
+        elif name.strip() in boardconfig.BY_TITLE or card.id in judged:
+            result[card.id] = (SETTINGS, name)
     return result
 
 
@@ -204,7 +236,15 @@ def observe(project: Project, kankan_cards: Iterable[Card]) -> None:
     ``fast_poll_seconds`` across processes, read the board's ticks, unticks and comments since the cursor and open or
     extend the windows of the setting and control cards a board member acted on younger than the opening horizon,
     setting their ``noticed_at`` to the time of this read. Never raises a Trello error: a failed read starts the
-    back-off."""
+    back-off. Then, whatever the outcome and with no lock held, reconcile the title indicators
+    (fast-poll-indicator T§3)."""
+    from kankan import fastpoll_titles  # imports this module
+    observed = list(kankan_cards)
+    _observe(project, observed)
+    fastpoll_titles.reconcile(project, observed)
+
+
+def _observe(project: Project, kankan_cards: Iterable[Card]) -> None:
     cards = [card for card in kankan_cards if not card.closed]
     present = {card.id for card in cards}
     duration, now = _duration(project), time.time()
@@ -270,9 +310,14 @@ def observe(project: Project, kankan_cards: Iterable[Card]) -> None:
             kind, name = watched[card_id]
             record = state["windows"].get(card_id)
             if record is None:
-                state["windows"][card_id] = {"kind": kind, "name": name, "noticed_at": read_at}
+                state["windows"][card_id] = {"kind": kind, "name": name, "noticed_at": read_at,
+                                             "opening_id": uuid.uuid4().hex}
                 project.log("fast_poll_open", card=card_id, name=name, kind=kind)
             else:
+                # an expired record not yet closed starts a new opening; otherwise keep the id, set before
+                # ``noticed_at`` moves
+                expired_now = record["noticed_at"] + duration <= read_at
+                record["opening_id"] = uuid.uuid4().hex if expired_now else _opening_id(record)
                 record["noticed_at"] = max(record["noticed_at"], read_at)
                 record["name"] = name
         if newest > state["cursor"]:
@@ -283,10 +328,22 @@ def observe(project: Project, kankan_cards: Iterable[Card]) -> None:
 def step(project: Project, actor: Optional[Actor] = None) -> None:
     """Fast-poll T§5: while a window is open and no back-off is in force, one shared snapshot at
     ``fast_poll_seconds``, the activity read, then the settings read at the fast interval (a settings window) and,
-    for the dispatcher (``actor``), the ticks of the control cards with a window."""
-    from kankan import boardsettings, controlcards  # both import this module
+    for the dispatcher (``actor``), the ticks of the control cards with a window. Title work that is due
+    (fast-poll-indicator T§3) runs even with no open window or under back-off; with none due, an idle step makes no
+    request."""
+    from kankan import fastpoll_titles  # imports this module
+    title_due = fastpoll_titles.due(project)  # independent of the windows and the back-off
     if not windows(project) or backing_off(project):
+        if title_due:
+            fastpoll_titles.reconcile(project)
         return
+    _check_windows(project, actor)
+    if fastpoll_titles.due(project):  # for example a window that expired during the settings read
+        fastpoll_titles.reconcile(project)
+
+
+def _check_windows(project: Project, actor: Optional[Actor]) -> None:
+    from kankan import boardsettings, controlcards  # both import this module
     interval = _interval(project)
     try:
         snap = project.board.snapshot(max_age(interval))

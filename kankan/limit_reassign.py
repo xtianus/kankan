@@ -22,6 +22,7 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
 
+from kankan import fastpoll_titles
 from kankan import (checklists, clock, faults, gitutil, instancestate, messages, partners, prefix, procutil,
                     worktrees)
 from kankan.boardreader import LIVE
@@ -927,9 +928,8 @@ def finish_release(project: Project, card_id: str) -> bool:
         for label_id in data.get("labels") or []:
             if label_id in card.label_ids:
                 project.trello.remove_label(card_id, label_id)
-        plain = prefix.plain_title(card.name)
-        if plain != card.name:
-            project.trello.set_card_name(card_id, plain)
+        fastpoll_titles.mutate_workflow_title(
+            project, card_id, lambda eff: prefix.plain_title(eff) if prefix.plain_title(eff) != eff else None)
         faults.point("limit_reassign_before_comment")
         text = messages.LIMIT_REASSIGN_DONE.format(instance=data.get("previous") or data.get("instance"),
                                                    work=_work_text(data))

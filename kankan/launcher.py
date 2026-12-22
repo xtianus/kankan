@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NoReturn, Optional, Set
 
-from kankan import build, clock, devindelivery, fastpoll, faults, partners, procutil
+from kankan import build, clock, devindelivery, fastpoll, fastpoll_titles, faults, partners, procutil
 from kankan.agentstatus import Event, OscChannel, match
 from kankan.boardreader import LIVE, max_age
 from kankan.config import atomic_write_json, check_registry, project_lock
@@ -1045,7 +1045,8 @@ class Launcher:
     def fallback_duties(self) -> None:
         """While no dispatcher is alive, a launcher reads the setting cards (agents T§3.2) and may be elected login
         coordinator (agents T§8); with a dispatcher alive both are the dispatcher's. While a setting card's fast-poll
-        window is open, the settings read runs every ``fast_poll_seconds`` (fast-poll T§5)."""
+        window is open, the settings read runs every ``fast_poll_seconds`` (fast-poll T§5). Due title work of the
+        fast-poll indicator has its own check, apart from the settings read's interval (fast-poll-indicator T§3)."""
         now = clock.monotonic()
         if now >= self.next_duties:
             self.next_duties = now + fastpoll.settings_interval(self.project)
@@ -1054,6 +1055,11 @@ class Launcher:
                     boardsettings.poll(self.project)
             except KankanError as err:
                 self.log("settings_fallback_failed", status=err.status.value, error=err.message)
+        if fastpoll_titles.due(self.project) and not login.dispatcher_alive(self.project.paths):
+            try:
+                fastpoll_titles.reconcile(self.project)
+            except KankanError as err:
+                self.log("fast_poll_title_fallback_failed", status=err.status.value, error=err.message)
         if self.pane is not None and isinstance(self.tmux, Tmux):  # the coordinator drives real tmux sessions
             self.coordinator = login.coordinate(self.project, is_dispatcher=False, tmux=self.tmux)
 
@@ -1913,12 +1919,10 @@ class Launcher:
         if self.load().prefix_written.get(card_id) == want:
             return
         try:
-            fresh = self.project.board.card(card_id, LIVE)
-            if fresh is None or fresh.closed:
+            if fastpoll_titles.mutate_workflow_title(self.project, card_id,
+                                                     lambda name: want + prefix.plain_title(name),
+                                                     live_check=lambda fresh: not fresh.closed) is None:
                 return
-            title = want + prefix.plain_title(fresh.name)
-            if title != fresh.name:
-                self.project.trello.set_card_name(card_id, title)
         except KankanError as err:
             self.log("prefix_failed", error=err.message)
             return
@@ -1939,9 +1943,8 @@ class Launcher:
             if holder is not None and holder != self.instance:
                 self.log("prefix_left_to_holder", card=card_id, holder=holder)
             else:
-                fresh = self.project.board.card(card_id, LIVE)
-                if fresh is not None and not fresh.closed and prefix.plain_title(fresh.name) != fresh.name:
-                    self.project.trello.set_card_name(card_id, prefix.plain_title(fresh.name))
+                fastpoll_titles.mutate_workflow_title(self.project, card_id, prefix.plain_title,
+                                                      live_check=lambda fresh: not fresh.closed)
         except KankanError as err:
             self.log("prefix_failed", error=err.message)
         self.update(lambda state: state.prefix_written.pop(card_id, None))
