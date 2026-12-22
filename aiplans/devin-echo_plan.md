@@ -23,8 +23,8 @@ Checked against `kankan-agents` at `fdbf2ff` (kankan 0.2.124): the devin-teamrev
 
 ## 4. Recognize a typed `resume`
 
-- Tests: `last_submitted_prompt` in `tests/test_adapters_v2.py`, and a waiting Devin instance in `tests/test_resume_prompt.py`, for both layouts, with `resume` alone and as the last line of an answer, also after a blank line.
-- `kankan/adapters_default.json` and `kankan/adapters.py`: technical §4.
+- Tests: `last_submitted_prompt` in `tests/test_adapters_v2.py`, and a waiting Devin instance in `tests/test_resume_prompt.py`, for both layouts, with `resume` alone and as the last line of an answer, also after a blank line and with the first rows of the answer above the visible pane.
+- `kankan/adapters_default.json`, `kankan/adapters.py` and `kankan/forward.py`: technical §4.
 
 ## 5. Documents, index and version
 
@@ -45,6 +45,7 @@ Checked against `kankan-agents` at `fdbf2ff` (kankan 0.2.124): the devin-teamrev
 - `kankan/adapters.py`
 - `kankan/adapters_default.json`
 - `kankan/devindelivery.py`
+- `kankan/forward.py`
 - `kankan/VERSION`
 - `tests/launcher_fakes.py`
 - `tests/fakes/fake_agent.py`

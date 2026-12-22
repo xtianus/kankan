@@ -364,24 +364,67 @@ def test_a_comment_posted_during_the_resume_turn_is_forwarded_when_ready(project
     assert not resumed_comments(fake, card)
 
 
-@pytest.mark.parametrize("mark", ["│", "┃"])
-@pytest.mark.parametrize("prompt", ["resume", "answer\nresume", "answer\n\nresume"])
-def test_devin_typed_resume_and_multiline_answer(project, fake, launchers, mark, prompt):
+def devin_rows(mark, prompt):
+    """The rows Devin draws for a submitted ``prompt``; the 3000.18 layout shows the time on the first row."""
+    rows = [mark + (" " + row if row else "") for row in prompt.split("\n")]
+    if mark == "┃":
+        rows[0] += "  11:34"
+    return rows
+
+
+def devin_waiting(project, fake, launchers):
     from kankan.adapters import load_adapter
 
     launcher = launchers()
     card = waiting(project, fake, launcher)
     launcher.adapter = load_adapter(None, "devin")
     launcher.tmux.activity = LATER
-    rows = "\n".join(mark + (" " + row if row else "") for row in prompt.split("\n"))
-    if mark == "┃":
-        rows = rows.replace("\n", "  11:34\n", 1) if "\n" in rows else rows + "  11:34"
-    launcher.tmux.show(rows + "\n⡆⠀ Thinking · 0s (esc twice to interrupt)\n"
-                       + "─" * 80 + "\n❭ Guide Devin while it works\n" + "─" * 80
-                       + "\nSWE-2.1 Medium · bypass\n")
+    return launcher, card
+
+
+def devin_screen(rows):
+    return ("\n".join(rows) + "\n⡆⠀ Thinking · 0s (esc twice to interrupt)\n"
+            + "─" * 80 + "\n❭ Guide Devin while it works\n" + "─" * 80
+            + "\nSWE-2.1 Medium · bypass\n")
+
+
+def assert_answered(project, fake, launcher, card):
+    assert launcher.state == "working" and derived(project, launcher) == "working"
+    assert "Answer needed" not in names(fake, card)
+
+
+@pytest.mark.parametrize("mark", ["│", "┃"])
+@pytest.mark.parametrize("prompt", ["resume", "answer\nresume", "answer\n\nresume"])
+def test_devin_typed_resume_and_multiline_answer(project, fake, launchers, mark, prompt):
+    launcher, card = devin_waiting(project, fake, launchers)
+    launcher.tmux.show(devin_screen(devin_rows(mark, prompt)))
     run_steps(launcher, 3)
     if prompt == "resume":
         assert_still_waiting(project, fake, launcher, card)
     else:
-        assert launcher.state == "working" and derived(project, launcher) == "working"
-        assert "Answer needed" not in names(fake, card)
+        assert_answered(project, fake, launcher, card)
+
+
+@pytest.mark.parametrize("mark", ["│", "┃"])
+@pytest.mark.parametrize("prompt, hidden", [("answer\nresume", 1), ("answer\n\nresume", 1), ("answer\n\nresume", 2)])
+def test_devin_clipped_multiline_answer_ends_the_wait(project, fake, launchers, mark, prompt, hidden):
+    """devin-echo F§2.4: the first ``hidden`` rows of the answer have scrolled above the visible pane."""
+    launcher, card = devin_waiting(project, fake, launchers)
+    rows = devin_rows(mark, prompt)
+    visible = devin_screen(rows[hidden:])
+    history = "\n".join(["kankan-pane-capture 80 40 1 2000 2000", *rows[:hidden], visible])
+    launcher.tmux.capture_history = lambda pane, lines=2000: history
+    launcher.tmux.show(visible)
+    run_steps(launcher, 3)
+    assert_answered(project, fake, launcher, card)
+
+
+@pytest.mark.parametrize("mark", ["│", "┃"])
+def test_devin_typed_resume_at_the_top_of_the_pane_keeps_the_wait(project, fake, launchers, mark):
+    launcher, card = devin_waiting(project, fake, launchers)
+    visible = devin_screen(devin_rows(mark, "resume"))
+    history = "\n".join(["kankan-pane-capture 80 40 1 2000 2000", "  I still wait for your answer.", visible])
+    launcher.tmux.capture_history = lambda pane, lines=2000: history
+    launcher.tmux.show(visible)
+    run_steps(launcher, 3)
+    assert_still_waiting(project, fake, launcher, card)
