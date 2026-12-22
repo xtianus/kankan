@@ -1281,7 +1281,8 @@ def test_devin_working_composer_rejects_controls_after_footer():
     for suffix in ('', '\n\n', '\n' + usage, '\n' + usage + '\n\n',
                    '\nTeams · 7% remaining (resets in 2d 3h)', '\nPro · 60% remaining'):
         assert adapters.devin_working_composer(working + suffix)
-    for suffix in ('\n' + controls, '\n' + usage + '\n' + controls, '\n\n' + controls):
+    for suffix in ('\n' + controls, '\n' + usage + '\n' + controls, '\n\n' + controls,
+                   '\n\n' + usage, '\n' + usage + '\n' + usage):
         screen = working + suffix
         assert not adapters.devin_working_composer(screen)
         assert adapters.devin_composer(screen) == 'empty'

@@ -462,5 +462,6 @@ def test_devin_history_failure_defers_resume_decision(project, fake, launchers, 
     run_steps(launcher, 1)
     if prompt == 'resume':
         assert_still_waiting(project, fake, launcher, card)
+        assert [e['reason'] for e in events(project, 'resume_not_answer')] == ['resume_prompt']
     else:
         assert_answered(project, fake, launcher, card)
