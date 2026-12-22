@@ -224,6 +224,7 @@ def test_partner_skill_judges_load_on_evidence():
         "A pass in isolation alone is not evidence of load: a test that depends on what ran before it also passes alone.",
         "Judge load only when the error is about time: an expired wait or timeout, a passed deadline, or an event that had not happened yet when the test checked.",
         "When every failing test has such an error, you may give the same run on the same state to a partner once more as a new run, whose verdict replaces the older one.",
+        "A run is repeated for load only once.",
         "An error showing unexpected state (an extra or missing process, file, record or value that waiting would not change) is not load, and the run is not repeated just to see whether it fails again.",
         "When the output does not show whether waiting would have changed what the test found, the error does not tell.",
         "A test that fails in the same way in the repeated run is not load, whatever its error says.",

@@ -34,7 +34,7 @@ Tests: `tests/test_skill_texts.py`, a new `test_partner_skill_judges_load_on_evi
 ## 4. Manual and version (T§7)
 
 - `docs/user-manual.md` §4.2, the paragraph that starts "Every test run of the implementation, review and integration phases": the report also says whether each error is about time or about unexpected state, and the agent has a failed run repeated because of load only once, and only when the errors are about time.
-- `kankan/VERSION`: increment above the integration branch's 0.2.141, to 0.2.142.
+- `kankan/VERSION`: increment above the integration branch's 0.2.141, and again in each later commit that changes the installed program.
 
 ## 5. Checks
 
