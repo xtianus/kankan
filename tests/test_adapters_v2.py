@@ -3,7 +3,7 @@ the shipped defaults and the catalog cache of the versioned v2 cache directory."
 import json
 import sys
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from importlib import resources
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -1044,6 +1044,39 @@ def test_devin_quota_diagnostic_with_ready_composer():
 
     assert result.state == "limit"
     assert result.resume_at == NOW.replace(hour=15, minute=0)
+
+
+def test_devin_daily_quota_exhausted_banner():
+    ready = (SCREENS / "ready__devin_prose_mentions_limit.txt").read_text()
+    diagnostic = (
+        " ▲ Quota exhausted\n"
+        "   Your daily usage quota has been exhausted. Visit https://app.devin.ai/settings/usage "
+        "to purchase on-demand usage or turn on auto-reload.\n"
+    )
+    adapter = load_adapter(None, "devin")
+    screen = ready.replace("❭ Ask Devin", f"{diagnostic}❭ Ask Devin", 1)
+
+    result = classify(adapter, screen, 30, NOW, timezone.utc)
+
+    assert result.state == "limit"
+    assert result.resume_at is None
+    prose = screen.replace("▲ Quota exhausted", "The earlier warning was ▲ Quota exhausted")
+    assert classify(adapter, prose).state == "ready"
+
+    usage = (
+        "┃ /usage                       14:53\n"
+        "\n"
+        " Usage\n"
+        " Daily           ■■■■■  100% used · resets in 18h 6m\n"
+        " Weekly          ■■■■■  51% used · resets in 4d 18h\n"
+        "\n"
+    )
+    screen = screen.replace("❭ Ask Devin", f"{usage}❭ Ask Devin", 1)
+    result = classify(adapter, screen, 30, NOW, timezone.utc)
+
+    assert result.state == "limit"
+    assert result.resume_at == NOW + timedelta(hours=18, minutes=6)
+    assert result.resume_window == "resets in 18h 6m"
 
 
 @pytest.mark.parametrize("harness, previous", [(h, p) for h in ("claude", "codex", "devin")
