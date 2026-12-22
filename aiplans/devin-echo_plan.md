@@ -2,10 +2,12 @@
 
 Implements [devin-echo functional](../aispecs/devin-echo_spec_functional.md) and [technical](../aispecs/devin-echo_spec_technical.md). Each step starts with its failing tests. Commit once, after step 5. Run mypy and the focused tests during the steps, and the full suite once at the end.
 
+Checked against `kankan-agents` at `fdbf2ff` (kankan 0.2.124): the devin-teamreview change merged there touches neither the echo and composer code nor `prompt_line`, and the tests and manual sections named below are unchanged. The installed Devin is still 3000.18.2 (b22fc24837bd).
+
 ## 1. Fixtures and fakes
 
 - Capture the three 3000.18.2 screens of technical §5 from a real Devin in a private tmux server (`tmux -L <name>`, scratch folder, free model `swe-2-1-medium`), with the prompt of the existing `*devin_delivery*` fixtures. Remove the folder path from the captures. If the installed build is newer, record its version and compare its layout with technical §1 before going on. If Devin is unavailable, build the screens from the excerpts of technical §1 and say so in the handoff.
-- `tests/launcher_fakes.py`: give `DraftTmux` a layout option: 3000.18 (default), 3000.17 and unknown (no mark kankan knows). Its `type` and `user_enter` update the session activity (technical §5). Check that each caller of `type` means a person. `tests/test_launcher_resume.py` has its own transcript rows: use the new layout there and keep one old-layout case.
+- `tests/launcher_fakes.py`: give `DraftTmux` a layout option: 3000.18 (default), 3000.17 and unknown (no mark kankan knows). Its `type` and `user_enter` update the session activity (technical §5), while kankan's own `paste` and `send_keys` do not, so `paste` must not go through the public `type`. Check that each caller of `type` means a person. `tests/test_launcher_resume.py` has its own transcript rows: use the new layout there and keep one old-layout case.
 - `tests/fakes/fake_agent.py`: draw the 3000.18 layout and update its docstring and `tests/test_fake_agent.py`.
 
 ## 2. Read the echo in both layouts
