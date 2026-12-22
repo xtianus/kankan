@@ -728,3 +728,35 @@ def test_devin_operator_input_counts_same_second_and_detached_activity():
     assert not devindelivery.operator_input(launcher, 100.9)
     tmux.session_activity = lambda session: None
     assert devindelivery.operator_input(launcher, 100.9)
+
+
+def test_devin_excerpt_draft_is_not_acknowledged(project, fake, launchers):
+    rule = "─" * 40
+    held = "reply\n" + rule + "\n❭ Guide Devin while it works\n" + rule + "\n  SWE-2.1 Medium · bypass"
+    launcher, card, tmux, _ = waiting_devin(project, fake, launchers, ignore_submits=99, held=held)
+    run_steps(launcher, 40)
+    assert acknowledgements(fake, card["id"]) == []
+    assert tmux.submitted == [PROMPT]
+    assert launcher.load().pending_forward is not None
+
+
+def test_board_keys_changed_unknown_devin_forward_is_not_confirmed(project, fake, launchers):
+    launcher, card, tmux, held = waiting_devin(project, fake, launchers, ignore_submits=99, layout="unknown")
+    run_until(launcher, lambda: tmux.draft == held)
+    launcher.send_user_key("x")
+    launcher.send_user_key("Enter")
+    run_until(launcher, lambda: (launcher.delivery or {}).get("failed"))
+    assert tmux.submitted == [PROMPT, held + "x"]
+    assert "Check the composer and transcript" in delivery_errors(fake, card["id"])[0]
+    assert acknowledgements(fake, card["id"]) == []
+    assert launcher.load().pending_forward["status"] == "sending"
+
+
+def test_board_enter_confirms_unchanged_devin_forward_by_echo(project, fake, launchers):
+    launcher, card, tmux, held = waiting_devin(project, fake, launchers, ignore_submits=99)
+    run_until(launcher, lambda: tmux.draft == held)
+    launcher.send_user_key("Enter")
+    run_steps(launcher, 3)
+    assert tmux.submitted == [PROMPT, held]
+    assert len(acknowledgements(fake, card["id"])) == 1
+    assert launcher.load().pending_forward is None

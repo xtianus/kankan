@@ -46,6 +46,8 @@ Checked against `kankan-agents` at `fdbf2ff` (kankan 0.2.124): the devin-teamrev
 - `kankan/adapters_default.json`
 - `kankan/devindelivery.py`
 - `kankan/forward.py`
+- `kankan/instancestate.py`
+- `kankan/launcher.py`
 - `kankan/VERSION`
 - `tests/launcher_fakes.py`
 - `tests/fakes/fake_agent.py`

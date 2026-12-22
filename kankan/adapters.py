@@ -1158,11 +1158,12 @@ def model_identity(adapter: Adapter, slug: str) -> tuple[str, str, str]:
 
 
 
-_DEVIN_INPUT = re.compile(r"^\s*❭ ")
+# Draft continuation rows are indented; only column-zero markers delimit the real composer.
+_DEVIN_INPUT = re.compile(r"^❭ ")
 _DEVIN_ECHO = re.compile(r"^[│┃](?: |$)")  # Devin 3000.17 and 3000.18 (devin-echo T§1)
 _DEVIN_ECHO_TIME = re.compile(r" {2,}[0-9]{1,2}:[0-9]{2}$")
-_DEVIN_RULE = re.compile(r"^\s*─{5,}")
-_DEVIN_BOTTOM_RULE = re.compile(r"^\s*─{5,}\s*$")
+_DEVIN_RULE = re.compile(r"^─{5,}")
+_DEVIN_BOTTOM_RULE = re.compile(r"^─{5,}\s*$")
 _DEVIN_WORKING_PLACEHOLDER = "guide devin while it works"
 _DEVIN_PLACEHOLDERS = {"ask devin to build features, fix bugs, or work on your code", _DEVIN_WORKING_PLACEHOLDER}
 

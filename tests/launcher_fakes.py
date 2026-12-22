@@ -171,6 +171,15 @@ class DraftTmux(FakeTmux):
             self.enter()
         super().paste(pane, text, submit_key, submit_delay_seconds)
 
+    def run(self, args, **kwargs):
+        result = super().run(args, **kwargs)
+        if args[:2] == ["send-keys", "-t"]:
+            if len(args) == 5 and args[3] == "-l":
+                self.append(args[4])
+            elif args[-1] == "Enter":
+                self.enter(forced=True)
+        return result
+
     def send_keys(self, pane, keys):
         super().send_keys(pane, keys)
         for key in keys:

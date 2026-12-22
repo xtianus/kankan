@@ -20,7 +20,7 @@ Implements [devin-echo F§§2–5](devin-echo_spec_functional.md). It replaces, 
 - The binary contains only the time format `%H:%M`.
 - The composer, its placeholders, the rules and the footer still match `devin_composer`: a one-line and a multi-line unsent draft are both `draft`. After `/clear` the transcript stays in the scrollback and the new echo is appended to it.
 - `last_submitted_prompt` returns `None` on a working 3000.18.2 screen, so a typed `resume` is not recognized.
-- `paste-buffer` and `send-keys` leave tmux `session_activity` unchanged, so it shows only what a person does.
+- `paste-buffer` and `send-keys` leave tmux `session_activity` unchanged, so it shows only what a person does in an attached terminal.
 
 ## 2. Reading the echo
 
@@ -36,13 +36,14 @@ In `kankan/adapters.py`:
 
 ## 3. Confirmation from a working composer
 
-Add `devin_working_composer(screen)` to `adapters.py`: true when the bottom composer, recognized with the checks of `devin_composer`, is empty and shows the working placeholder `guide devin while it works`. `devin_composer` keeps its results, because its callers compare them with `empty`.
+Add `devin_working_composer(screen)` to `adapters.py`: true when the bottom composer, recognized with the checks of `devin_composer`, is empty and shows the working placeholder `guide devin while it works`. The input mark and both rules of the composer are recognized only at column 0: Devin indents the continuation rows of a draft by two spaces, so a screen excerpt pasted into a draft is never taken for the composer around it. `devin_composer` and the transcript of `devin_new_echo` use the same patterns. `devin_composer` keeps its results, because its callers compare them with `empty`.
 
 `devindelivery.evidence` returns `confirmed` also when all of these hold:
 
 - the existing guards pass (same task, pane and process, delivery not retired, screen state in the accepted list);
 - `devin_working_composer(launcher.last_screen)` is true;
-- `operator_input(launcher, delivery["sent_at"])` is false. An unavailable activity reading counts as input, as today.
+- `operator_input(launcher, delivery["sent_at"])` is false. An unavailable activity reading counts as input, as today;
+- the delivery has no `board_keys`. `Launcher.send_user_key` records it on the pending Devin delivery before it sends a key of a `keys:` comment, because `send-keys` leaves the session activity unchanged. It blocks only this rule: the echo still confirms, and the retry and the release of a draft keep their own checks.
 
 `send` pastes only on a `ready` screen with an empty composer. A working composer afterwards, with no terminal use, means that the text left the composer as a turn. The placeholder is read inside the composer, so working text left in the transcript cannot confirm. The rule applies to every prompt kind and after a retry, whose `sent_at` stays that of the first send. The order is: new echo, working composer, then the existing task activity rule for a fresh initial prompt. The confirmed write goes through the unchanged `complete_write` path.
 
@@ -56,8 +57,8 @@ An override of `prompt_line` in a user or project file still replaces the shippe
 ## 5. Tests
 
 - **Fixtures.** Add 3000.18.2 captures to `tests/fixtures/screens/`: a ready baseline, a working screen with a one-line echo, and a working 80-column screen with a wrapped multi-line echo. Keep the 3000.17 captures as the old layout.
-- **Matcher** (`tests/test_adapters_v2.py`): both marks; time present, absent, a text ending in a time, and a text whose own final time was deleted and equals the displayed one (refused); wrapped lines, an unbroken run and a blank line; edited words, an old echo and a redrawn head refused; a text of whitespace refused; the working composer against the ready one, a draft, and working text above a ready composer; `last_submitted_prompt` for `resume` alone and as the last line of a longer prompt, with and without a blank line before it, in both layouts, and a framed Claude composer read as before.
+- **Matcher** (`tests/test_adapters_v2.py`): both marks; time present, absent, a text ending in a time, and a text whose own final time was deleted and equals the displayed one (refused); wrapped lines, an unbroken run and a blank line; edited words, an old echo and a redrawn head refused; a text of whitespace refused; the working composer against the ready one, a draft, working text above a ready composer, and a draft holding an excerpt of a working screen; `last_submitted_prompt` for `resume` alone and as the last line of a longer prompt, with and without a blank line before it, in both layouts, and a framed Claude composer read as before.
 - **Waiting agent** (`tests/test_resume_prompt.py`): `resume` alone and as the last line of an answer, with the whole block visible and with its first rows above the pane, and `resume` entirely above the pane, in both layouts.
 - **Tests whose expectation changes**, because spacing no longer matters for an echo: `test_devin_echo_confirms_only_attributable_hard_rows`, `test_devin_echo_uses_conservative_unicode_widths` (its width cases move to `devin_composer`), the two wrapped assertions of `test_devin_delivery_captures_preserve_complete_urls_and_reject_ambiguous_wraps`, and `test_an_edited_devin_forward_with_an_ambiguous_echo_is_not_acknowledged` in `tests/test_launcher_delivery.py`, which becomes an acknowledged forward. A new test with changed words takes its place in the acceptance index.
-- **Launcher** (`tests/test_launcher_delivery.py`, `tests/test_launcher_resume.py`): `DraftTmux` draws the 3000.18 layout by default and the old or an unknown one on request. Cover the initial prompt, the resumed prompt and the forward in both known layouts, and the unknown layout with and without terminal activity. `DraftTmux.type` and `user_enter` stand for a person, so they update the session activity; otherwise an edited reply would be confirmed by §3 in the test. In the known layouts, one case per prompt kind ends the turn before the next poll, which proves that the echo alone is enough. After a restart with an uncertain forward, a working resume prompt does not acknowledge it, and its own wrapped echo does. `tests/fakes/fake_agent.py` draws the new layout, so the end-to-end tests use it.
+- **Launcher** (`tests/test_launcher_delivery.py`, `tests/test_launcher_resume.py`): `DraftTmux` draws the 3000.18 layout by default and the old or an unknown one on request. Cover the initial prompt, the resumed prompt and the forward in both known layouts, the unknown layout with and without terminal activity or board keys, and an unsent draft holding an excerpt of a working screen. `DraftTmux.type` and `user_enter` stand for a person, so they update the session activity; otherwise an edited reply would be confirmed by §3 in the test. In the known layouts, one case per prompt kind ends the turn before the next poll, which proves that the echo alone is enough. After a restart with an uncertain forward, a working resume prompt does not acknowledge it, and its own wrapped echo does. `tests/fakes/fake_agent.py` draws the new layout, so the end-to-end tests use it.
 - **Live.** Repeat [devin-delivery F§5](devin-delivery_spec_functional.md#5-acceptance-scenarios) scenario 6 with a member reply wider than the pane.

@@ -1261,3 +1261,14 @@ def test_devin_new_layout_captures_confirm_echoes():
     assert adapters.devin_new_echo(read("ready__devin_echo_baseline"), read("working__devin_echo_line"), line)
     assert adapters.devin_new_echo(read("ready__devin_echo_narrow_baseline"),
                                    read("working__devin_echo_wrapped"), prompt)
+
+
+def test_devin_working_excerpt_inside_draft_is_not_composer():
+    from kankan import adapters
+    rule = "─" * 40
+    text = "reply\n" + rule + "\n❭ Guide Devin while it works\n" + rule + "\n  SWE-2.1 Medium · bypass"
+    screen = "\n".join([rule, "❭ reply", *["  " + row for row in text.splitlines()[1:]],
+                        rule, "  SWE-2.1 Medium · bypass"])
+    assert not adapters.devin_working_composer(screen)
+    assert adapters.devin_composer(screen) != "empty"
+    assert adapters.devin_composer(screen, text) != "empty"

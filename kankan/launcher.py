@@ -321,6 +321,8 @@ class Launcher:
         since the user chose it (kankan's own writes never send it)."""
         if self.pane is None:
             return
+        if self.delivery and self.delivery.get("devin") and not self.delivery.get("board_keys"):
+            self.save_delivery({**self.delivery, "board_keys": True})
         self.forget_turn()
         self.tmux.run(["send-keys", "-t", self.pane, *(["-l"] if len(key) == 1 else []), key])
         self.last_write_at, self.last_write_mono, self.last_write_text = _wall(), clock.monotonic(), key
