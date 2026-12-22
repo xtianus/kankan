@@ -2,6 +2,8 @@
 
 Implements [devin-teamreview functional](../aispecs/devin-teamreview_spec_functional.md) and [technical](../aispecs/devin-teamreview_spec_technical.md) specifications. Card `dacAgsV2`. The existing specification files ([skills T§9.1](../aispecs/workflowskills_spec_technical.md#91-kankan-teamreview), [devin-harness T§1–§2](../aispecs/devin-harness_spec_technical.md)) are not edited: the new pair supersedes them on these points until the user asks for consolidation. Drop the "(not implemented)" mark from both new files when done.
 
+Checked against `kankan-agents` at `a4724d0` (`0.2.121`), merged into the card branch. `kankan/teamreview.py`, `tests/test_teamreview.py`, `_check_partner` in `kankan/adapters.py`, `devin.teamreview` in `kankan/adapters_default.json`, and the `TEAMREVIEW_*` messages in `kankan/messages.py` are unchanged; the plan remains sound with `kankan/VERSION` incremented from `0.2.121` to `0.2.122`.
+
 ## Step 1 — the shipped Devin template and the full-access helper
 
 - In `kankan/adapters_default.json`, change `devin.teamreview` from `--permission-mode normal` to `--permission-mode dangerous` (technical §2). Leave `model_check` on `normal`.
@@ -42,7 +44,7 @@ Implements [devin-teamreview functional](../aispecs/devin-teamreview_spec_functi
 - `docs/adapter-notes.md` (Devin "Print and permissions" bullet): add the evidence of technical §1, and say that team review uses `dangerous` for that reason.
 - `docs/user-manual.md` §4.2: add one or two sentences on the rules and time budget kankan gives every teammate. Add that Devin's read-only access is an instruction, with access to the user's branches, settings and remotes, and that users can untick Devin on `Team Review Agents`.
 - `docs/developer-manual.md` §3.5: add the Devin team review check of technical §4.
-- `kankan/VERSION`: 0.2.95 → 0.2.96 (or the next number at implementation time).
+- `kankan/VERSION`: 0.2.121 → 0.2.122 (or the next number at implementation time).
 - `aispecs/kanban_requirements.md`: no change.
 
 ## Step 4 — verification
