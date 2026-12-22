@@ -2,7 +2,7 @@
 
 A reviewer reports every problem of the change in its first report, and each problem in its report opens with a short plain-language summary that a board member can read without going into the code. To find them all, the reviewer goes through the whole change repeatedly until a complete pass finds nothing new.
 
-Sections 2.1 to 2.4, the second paragraph of section 5 and acceptance tests 7 to 11 are **not implemented** yet. The rest is implemented.
+Sections 2.1 to 2.4, the second paragraph of section 5 and acceptance tests 6 to 10 are **not implemented** yet. The rest is implemented.
 
 This revises [skills F§3.4](workflowskills_spec_functional.md#34-kankan-review) (what the review skill tells the reviewer) and complements the review and its report as [workflow F§6.6](workflow_spec_functional.md#66-review) describes them, with the routing of [review loops F§1](review-loops_spec_functional.md#1-review-routing) (four reports per cycle), which stay as they are.
 
@@ -34,33 +34,34 @@ A report lists **every** problem the reviewer finds in the change, however many 
 
 ### 2.1 Repeated passes
 
-A review consists of several passes. In each pass the reviewer goes through the whole change again, looking for problems it has not listed yet. The passes look at the change from different sides, so that a later one is not a repetition of the first.
+A review consists of several passes. In each pass the reviewer goes through the whole change again, looking for problems it has not listed yet. Each pass looks at the change from another side: whether it does everything the specification asks, how the code behaves when something fails or arrives in an unusual order, and whether the tests, the documents and the project's own rules are respected.
 
-- The review ends when a complete pass finds no new problem. It has at least two passes, also when the first one finds nothing: a card is declared free of problems only after two complete passes without a finding.
+- The review ends after the first complete pass that finds no new problem, but it always has at least two passes. A card is therefore declared free of problems only after two complete passes without a finding.
 - After 6 passes the review ends even if the last one still found something, and the reviewer sends what it has.
 - The card gets one report with the problems of all passes, ordered by severity as before. Nothing is sent to the implementer between passes.
+- A review that is suspended or passed to another reviewer before it ends starts again from the first pass.
 - These rules hold for every review of a card, whatever the reviewer's harness, model and effort.
 
 A review therefore takes several times longer than a single reading. In exchange the card should go back to `Implementation` fewer times.
 
 ### 2.2 Related problems
 
-When the reviewer finds a problem, it looks for the same mistake elsewhere in the change and for other situations in which the same rule fails, and reports them in the same report. The requested change covers all the situations found, so that the fix does not leave a variant of the problem for the next review.
+When the reviewer finds a problem, it looks for the same kind of mistake elsewhere in the change, and for other circumstances in which the same piece of code goes wrong, and reports them in the same report. The requested change covers all the situations found, so that the fix does not leave a variant of the problem for the next review.
 
 ### 2.3 Later reviews of the same card
 
 A later review covers the whole change again, not only the fixes. Each fix is reviewed as new code, including what it may have broken.
 
-A problem of an earlier report that the implementer judged correct but left unfixed, or judged not valid, is not raised again. It is raised again only when:
+The review outcome comment tells the reviewer what was decided. Besides the objections judged not valid, it lists each objection that is correct but was left unfixed, with the reason.
 
-- the reason given in the review outcome is wrong, or no longer holds because the code has changed since; or
-- the problem was judged correct and its effects are `serious` or `critical`.
-
-The objection then says which report raised it and why the implementer's answer does not settle it. A problem that the implementer says is fixed, but which is still present, is raised again as before. When only problems that are not to be raised again remain, the review has found no problems and the card goes to `Integration`.
+- A problem listed there is not raised again, unless the reason given is wrong or no longer holds because the code has changed since. The objection then names the report that raised it and says why the answer does not settle it.
+- A problem is raised again in this way only once. After the implementer has answered it a second time, it is settled for the later reviews, and the board member can read both positions on the card.
+- A problem that should have been fixed but is still present is raised again as before. So is a problem without an answer, such as one of a fourth report that nobody judged.
+- When only settled problems remain, the review has found no problems and the card goes to `Integration`.
 
 ### 2.4 The passes on the card
 
-Before the card leaves `Review`, the reviewer comments how many passes it made and how many new problems each one found, for example `Review passes: 3 (4, 2, 0 new objections)`. The comment is posted also when the review finds no problems (`Review passes: 2 (0, 0 new objections)`). A review ended by the limit of §2.1 says so: `Review passes: 6, limit reached (5, 3, 2, 2, 1, 1 new objections)`. A board member can tell from it whether the reviewer looked again.
+Just before it sends the report or declares the card free of problems, the reviewer comments how many passes it made and how many new problems each one found, for example `Review passes: 3 (4, 2, 0 new objections)`. The comment is posted also when the review finds no problems (`Review passes: 2 (0, 0 new objections)`). A review ended by the limit of §2.1 says so: `Review passes: 6, limit reached (5, 3, 2, 2, 1, 1 new objections)`. A board member can tell from it whether the reviewer looked again.
 
 ## 3. The summary of each objection
 
@@ -83,14 +84,14 @@ The summary is written in English, like the rest of the report.
 
 - kankan attaches the report as before, with its header naming the reviewer ([workflow F§6.6](workflow_spec_functional.md#66-review)), and routes the card as before ([review loops F§1](review-loops_spec_functional.md#1-review-routing)). Whether the objections have a summary, or a correct one, affects neither the attachment nor the card's move; the existing checks on the report file (such as its size) are unchanged.
 - These are rules of the default review skill. A repository that overrides the review skill in `kankan.tune` ([skills F§7](workflowskills_spec_functional.md#7-kankantune-overriding-and-extending-skills)) keeps the review depth, passes and report format of its own skill; one that only extends it gets these rules followed by its extension. Card instructions for the review phase, which may say how deeply to review ([workflow F§11.6](workflow_spec_functional.md#116-precedence)), prevail over them as over any working step of the skill.
-- The implementer judges and counts the objections and posts the review outcome for every report it judges, as before ([skills F§4.1](workflowskills_spec_functional.md#41-review-outcomes)).
+- The implementer judges and counts the objections and posts the review outcome for every report it judges, as before ([skills F§4.1](workflowskills_spec_functional.md#41-review-outcomes)). The comment only gains the list of the correct objections left unfixed (§2.3).
 - Team review, in analysis and implementation, is unchanged: teammates' findings have no summary.
 
 ## 5. The user manual
 
 The user manual's description of the review phase says that, with the default review skill, a reviewer reports every problem it finds in the change in one report, minor ones included, and that each objection opens with a plain-language summary (when it happens, likelihood, effects and fix effort), so that a board member can weigh a report without reading the code; a repository's own review skill or the card's instructions may ask otherwise.
 
-It also says that the reviewer repeats its reading until a complete pass finds nothing new, that the `Review passes` comment shows the result, and that a problem the implementer decided to leave unfixed is not raised again except as §2.3 allows.
+It also says that the reviewer repeats its reading until a complete pass finds nothing new, that the `Review passes` comment shows the result, and that a problem the implementer has answered is not raised again except as §2.3 allows.
 
 ## 6. Acceptance tests
 
@@ -99,16 +100,16 @@ It also says that the reviewer repeats its reading until a complete pass finds n
 3. Live check: a card whose branch carries at least six planted problems spread over several changed files, one of them minor, gets a first review report listing all six, from most severe to least severe. Every objection opens with a summary in English whose four items show as separate lines when the attachment is viewed on the board, each scale value being one of those of §3, and the minor problem's `Effects:` begins with `minor`.
 4. A report whose objections have no summary, written by a reviewer following a `kankan.tune` override of `kankan-review` that asks for none, is attached with its header and the card moves as before.
 5. The user manual's review phase mentions the exhaustive report and the summary of each objection.
-7. The default review skill printed by `kankan skill show kankan-review` tells the reviewer to repeat complete passes until one finds nothing new, with at least 2 and at most 6 passes, and to send a single report.
-8. The same text tells the reviewer to look for related problems (§2.2), to review fixes as new code, and when a problem of an earlier report may be raised again (§2.3).
-9. The same text gives the `Review passes` comment in its three forms (problems found, none found, limit reached) and requires it before the card leaves `Review`.
-10. Live check: the first implementation of the card `fuhySwye` is reviewed again with the new skill. Six problems are known to be in it, of which the original first report named one. The new first report names at least four of the six, and the card has a `Review passes` comment with at least two passes, the last with 0 new objections or the limit stated.
-11. The user manual's review phase mentions the repeated passes, the `Review passes` comment and the problems that are not raised again.
+6. The default review skill printed by `kankan skill show kankan-review` tells the reviewer to repeat complete passes until one finds nothing new, with at least 2 and at most 6 passes, and to send a single report.
+7. The same text tells the reviewer to look for related problems (§2.2), to review fixes as new code, and when a problem of an earlier report may be raised again (§2.3). The default implementation skill tells the implementer to list in the outcome comment the correct objections left unfixed, each with its reason.
+8. The same text gives the `Review passes` comment in its three forms (problems found, none found, limit reached) and requires it before the card leaves `Review`.
+9. Live check: the first implementation of the card `fuhySwye`, which is kept in this repository's history, is reviewed again with the new skill. Six problems are known to be in it, of which the original first report named one. The new first report names at least four of the six, and the card has a `Review passes` comment with at least two passes, the last with 0 new objections or the limit stated.
+10. The user manual's review phase mentions the repeated passes, the `Review passes` comment and the problems that are not raised again after the implementer's answer.
 
 ## 7. Out of scope
 
 - Any new check by kankan of the report's content or of its summaries, and any refusal of a report because summaries are missing. The same holds for the passes: kankan does not count them, and a missing `Review passes` comment does not stop the card.
 - Choosing the reviewer's model or effort: the board's setting cards do that. A stronger effort remains the user's way to get a deeper review.
-- Rules by which the implementer skips objections: the card "Implementer skip some review items" covers them.
+- Rules by which the implementer decides to skip an objection: the card "Implementer skip some review items" covers them.
 - Summaries in team review findings, in the implementer's review outcome comment, or in the card's comments.
 - Changing the number of reports in a review cycle.
