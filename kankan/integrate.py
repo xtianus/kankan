@@ -458,9 +458,8 @@ def card_merged(repo: Path, branch: str, short: str) -> Optional[str]:
 
 def merge_message(card: Card, record: Record, tested: str, project: Optional[Project] = None) -> str:
     """Workflow T§10.4 step 6, with `Kankan-Merge-Request` for a merge-request card (§15.5)."""
-    title = (fastpoll_titles.effective_title(
-        project, card.id, card.name, sent_at=project.board.last_card_sent_at.get(card.id))
-        if project is not None else prefix.plain_title(card.name)) or record.short
+    title = (fastpoll_titles.effective_title(project, card) if project is not None
+             else prefix.plain_title(card.name)) or record.short
     trailers = f"Kankan-Card: {record.short}\nKankan-Tested: {tested}\n"
     if record.kind == "merge_request" and record.merge_request and record.merge_request.get("source"):
         trailers += f"Kankan-Merge-Request: {record.merge_request['source']}\n"

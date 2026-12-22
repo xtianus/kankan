@@ -40,6 +40,7 @@ Checked against `kankan-agents` (`a9b02aa`): the plan remains sound; setting-con
 - `kankan/fastpoll.py`
 - `kankan/fastpoll_titles.py`
 - `kankan/init.py`
+- `kankan/inspector_dispatch.py`
 - `kankan/integrate.py`
 - `kankan/launcher.py`
 - `kankan/limit_reassign.py`
@@ -54,5 +55,6 @@ Checked against `kankan-agents` (`a9b02aa`): the plan remains sound; setting-con
 - `tests/test_fastpoll.py`
 - `tests/test_fastpoll_step.py`
 - `tests/test_fastpoll_titles.py`
+- `tests/test_inspector_dispatch.py`
 - `tests/test_prefix.py`
 - `tests/test_settingtree_board.py`

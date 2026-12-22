@@ -83,9 +83,12 @@ def view(project: Project) -> JournalView:
     return JournalView(copy.deepcopy(_load_raw(project)["entries"]))
 
 
-def effective_name(card_id: str, raw_name: str, journal: JournalView, *,
-                   sent_at: Optional[float] = None) -> str:
-    entry = journal.entries.get(card_id)
+def effective_name(card: Card, journal: JournalView) -> str:
+    """The title of ``card`` without the indicator kankan owns. ``journal`` must be read after the card: an
+    indicator that left the title since then is recognized by the ``recent_removal`` fence, which applies to the
+    rows whose own read was sent no later than its mark (fast-poll-indicator T§4)."""
+    raw_name, sent_at = card.name, card.sent_at
+    entry = journal.entries.get(card.id)
     if entry is None:
         return raw_name
     state = entry.get("state")
@@ -101,21 +104,22 @@ def effective_name(card_id: str, raw_name: str, journal: JournalView, *,
     return raw_name
 
 
-def effective_title(project: Project, card_id: str, raw_name: str, journal: Optional[JournalView] = None, *,
-                    sent_at: Optional[float] = None) -> str:
-    return prefix.plain_title(effective_name(card_id, raw_name, journal if journal is not None else view(project),
-                                             sent_at=sent_at))
+def effective_names(cards: Iterable[Card], journal: JournalView) -> dict[str, str]:
+    """``effective_name`` of each of ``cards``, by card ID."""
+    return {card.id: effective_name(card, journal) for card in cards}
 
 
-def has_workflow_prefix(card_id: str, raw_name: str, journal: JournalView, *,
-                        sent_at: Optional[float] = None) -> bool:
-    name = effective_name(card_id, raw_name, journal, sent_at=sent_at)
+def effective_title(project: Project, card: Card, journal: Optional[JournalView] = None) -> str:
+    return prefix.plain_title(effective_name(card, journal if journal is not None else view(project)))
+
+
+def has_workflow_prefix(card: Card, journal: JournalView) -> bool:
+    name = effective_name(card, journal)
     return prefix.plain_title(name) != name
 
 
-def has_instance_prefix(card_id: str, raw_name: str, journal: JournalView, *,
-                        sent_at: Optional[float] = None) -> bool:
-    return prefix.has_instance_prefix(effective_name(card_id, raw_name, journal, sent_at=sent_at))
+def has_instance_prefix(card: Card, journal: JournalView) -> bool:
+    return prefix.has_instance_prefix(effective_name(card, journal))
 
 
 def title_acks(project: Project, journal: Optional[JournalView] = None) -> dict[str, dict[str, Any]]:
@@ -123,45 +127,43 @@ def title_acks(project: Project, journal: Optional[JournalView] = None) -> dict[
     return {cid: dict(entry["ack"]) for cid, entry in current.entries.items() if isinstance(entry.get("ack"), dict)}
 
 
-def _retire(entries: dict[str, dict[str, Any]], cards: Iterable[Card], sent: Mapping[str, float]) -> bool:
+def _retire(entries: dict[str, dict[str, Any]], cards: Iterable[Card]) -> bool:
     changed = False
     for card in cards:
         entry = entries.get(card.id, {})
-        rem = entry.get("recent_removal")
-        if isinstance(rem, dict) and sent.get(card.id, float("-inf")) > rem.get("mark", float("inf")):
-            entry["recent_removal"] = None
-            changed = True
+        sent_at = card.sent_at if card.sent_at is not None else float("-inf")
         ack = entry.get("ack")
         if isinstance(ack, dict):
             current, own = activity(card.last_activity), activity(ack.get("own_activity"))
-            if (sent.get(card.id, float("-inf")) > ack.get("mark", float("-inf"))
+            if (sent_at > ack.get("mark", float("-inf"))
                     and (ack.get("raw_title") != card.name or (current is not None and own is not None and current > own))):
                 entry["ack"] = None
                 changed = True
     return changed
 
 
-def retire_observed(project: Project, cards: Iterable[Card], card_sent_at: Mapping[str, float]) -> None:
+def retire_observed(project: Project, cards: Iterable[Card]) -> None:
+    """Drop the rename acknowledgements that ``cards`` show as replaced. ``recent_removal`` stays: a read sent before
+    the removal can still be in progress elsewhere, so only its age retires it (``_prune_stale``)."""
     observed = list(cards)
-    if not _retire(view(project).entries, observed, card_sent_at):
+    if not _retire(view(project).entries, observed):
         return
     with _journal_lock(project):
         data = _load_raw(project)
-        if _retire(data["entries"], observed, card_sent_at):
+        if _retire(data["entries"], observed):
             _save_raw(project, data)
 
 
 def mutate_workflow_title(project: Project, card_id: str, transform: Callable[[str], Optional[str]], *,
                           live_check: Optional[Callable[[Card], bool]] = None) -> Optional[Card]:
     with title_lock(project, card_id):
-        read_sent = time.time()
         fresh = project.board.card(card_id, LIVE)
         if fresh is None or (live_check is not None and not live_check(fresh)):
             return None
         entry = view(project).entries.get(card_id, {})
         if entry.get("state") in ("pending_add", "pending_remove"):
             _recover_pending(project, card_id, fresh, entry)
-        inner = effective_name(card_id, fresh.name, view(project), sent_at=read_sent)
+        inner = effective_name(fresh, view(project))
         has_fire = inner != fresh.name
         changed = transform(inner)
         if changed is None or changed == inner:
@@ -268,7 +270,11 @@ def _schedule_retry(project: Project, card_id: str) -> None:
     _update_entry(project, card_id, lambda entry: entry.__setitem__("retry_at", deadline))
 
 
-def _retire_ownership(entry: dict[str, Any], *, suppress: Optional[str] = None) -> None:
+def _retire_ownership(entry: dict[str, Any], *, suppress: Optional[str] = None, decorated: Optional[str] = None,
+                      mark: Optional[float] = None) -> None:
+    """``decorated`` is the title with the indicator that reads sent until ``mark`` can still show."""
+    if decorated is not None and mark is not None:
+        entry["recent_removal"] = {"decorated": decorated, "mark": mark}
     entry["state"] = "none"
     entry["confirmed_source"] = None
     entry["confirmed_target"] = None
@@ -320,10 +326,8 @@ def _recover_pending(project: Project, card_id: str, fresh: Card,
                 cur["opening_id"] = pending.get("opening_id")
                 cur["pending"] = None
                 cur["retry_at"] = None
-                cur["recent_removal"] = None
             else:
-                _retire_ownership(cur)
-                cur["recent_removal"] = {"decorated": source, "mark": _removal_mark(project, card_id)}
+                _retire_ownership(cur, decorated=source, mark=_removal_mark(project, card_id))
             if fresh.last_activity and pending.get("pre_user_activity") and pending.get("pre_effective_fp"):
                 cur["ack"] = {
                     "user_activity": pending["pre_user_activity"],
@@ -345,11 +349,12 @@ def _recover_pending(project: Project, card_id: str, fresh: Card,
         cur["retry_at"] = None
         if op == "add":
             _retire_ownership(cur, suppress=pending.get("opening_id")
-                              if prefix.leading_fires(fresh.name) > prefix.leading_fires(source) else None)
+                              if prefix.leading_fires(fresh.name) > prefix.leading_fires(source) else None,
+                              decorated=target, mark=fresh.sent_at)
         elif prefix.leading_fires(fresh.name) > cur.get("confirmed_source_fires", 0):
             cur["state"] = "owned"
         else:
-            _retire_ownership(cur)
+            _retire_ownership(cur, decorated=source, mark=fresh.sent_at)
     return _update_entry(project, card_id, third), True
 
 
@@ -402,7 +407,8 @@ def _reconcile_one(project: Project, card_id: str, *, force: bool = False) -> No
                 return
             if entry.get("state") == "owned":
                 if prefix.leading_fires(fresh.name) <= entry.get("confirmed_source_fires", 0):
-                    _update_entry(project, card_id, lambda cur: _retire_ownership(cur, suppress=opening_id))
+                    _update_entry(project, card_id, lambda cur: _retire_ownership(
+                        cur, suppress=opening_id, decorated=cur.get("confirmed_target"), mark=fresh.sent_at))
                 elif entry.get("opening_id") != opening_id or entry.get("retry_at") is not None:
                     _update_entry(project, card_id,
                                   lambda cur: cur.update(opening_id=opening_id, retry_at=None))
@@ -434,7 +440,6 @@ def _reconcile_one(project: Project, card_id: str, *, force: bool = False) -> No
                 cur["opening_id"] = opening_id
                 cur["pending"] = None
                 cur["retry_at"] = None
-                cur["recent_removal"] = None
                 _maybe_ack(cur, pre_user, pre_fp, fresh.last_activity, renamed.last_activity, target, _removal_mark(project, card_id))
             _update_entry(project, card_id, confirm_add)
             return
@@ -444,7 +449,8 @@ def _reconcile_one(project: Project, card_id: str, *, force: bool = False) -> No
                 _update_entry(project, card_id, lambda cur: cur.__setitem__("retry_at", None))
             return
         if prefix.leading_fires(fresh.name) <= entry.get("confirmed_source_fires", 0):
-            _update_entry(project, card_id, _retire_ownership)
+            _update_entry(project, card_id, lambda cur: _retire_ownership(
+                cur, decorated=cur.get("confirmed_target"), mark=fresh.sent_at))
             return
         target_removed = prefix.remove_one_fire(fresh.name)
         if target_removed is None or target_removed == fresh.name:
@@ -456,6 +462,10 @@ def _reconcile_one(project: Project, card_id: str, *, force: bool = False) -> No
                        "pre_effective_fp": pre_fp}
         _update_entry(project, card_id, lambda cur: cur.update(state="pending_remove", pending=pending_doc,
                                                                retry_at=None))
+        reopened = fastpoll.open_openings(project).get(card_id) if eligible else None
+        if reopened is not None:  # nothing was sent: the indicator now belongs to the new window
+            _update_entry(project, card_id, lambda cur: cur.update(state="owned", pending=None, opening_id=reopened))
+            return
         try:
             renamed = project.trello.set_card_name(card_id, target_removed, retry=False)
         except KankanError as err:
@@ -467,23 +477,20 @@ def _reconcile_one(project: Project, card_id: str, *, force: bool = False) -> No
             return
 
         def confirm_remove(cur: dict[str, Any]) -> None:
-            _retire_ownership(cur)
-            cur["recent_removal"] = {"decorated": fresh.name, "mark": _removal_mark(project, card_id)}
+            _retire_ownership(cur, decorated=fresh.name, mark=_removal_mark(project, card_id))
             _maybe_ack(cur, pre_user, pre_fp, fresh.last_activity, renamed.last_activity, target_removed, _removal_mark(project, card_id))
         _update_entry(project, card_id, confirm_remove)
 
 
 def _observed_manual_removal(card_id: str, entry: dict[str, Any], openings: Mapping[str, str],
-                             observed: Mapping[str, Card], sent_at: Mapping[str, float],
-                             project: Project) -> bool:
+                             observed: Mapping[str, Card], project: Project) -> bool:
     if entry.get("state") != "owned" or card_id not in openings:
         return False
     card = observed.get(card_id)
     if card is None or card.closed:
         return False
     mark = project.board.card_mark(card_id)
-    card_sent = sent_at.get(card_id)
-    if mark is not None and card_sent is not None and card_sent <= mark:
+    if mark is not None and card.sent_at is not None and card.sent_at <= mark:
         return False
     return prefix.leading_fires(card.name) <= int(entry.get("confirmed_source_fires", 0))
 
@@ -511,10 +518,9 @@ def reconcile(project: Project, observed_cards: Optional[Iterable[Card]] = None)
     openings = fastpoll.open_openings(project, now)
     entries = view(project).entries
     observed = {card.id: card for card in observed_cards} if observed_cards is not None else {}
-    sent_at = project.board.last_card_sent_at
     for card_id in sorted(openings.keys() | entries.keys()):
         entry = entries.get(card_id, {})
-        manual = _observed_manual_removal(card_id, entry, openings, observed, sent_at, project)
+        manual = _observed_manual_removal(card_id, entry, openings, observed, project)
         if not manual and not _is_due(card_id, entry, openings, now):
             continue
         _reconcile_one(project, card_id, force=manual)

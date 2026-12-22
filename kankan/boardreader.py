@@ -114,7 +114,6 @@ class BoardReader:
         self.state_dir: Optional[Path] = Path(state_dir) if state_dir is not None else None
         self.client: TrelloClient = client
         self.board_id: Optional[str] = board_id
-        self.last_card_sent_at: Dict[str, float] = {}
 
     def card_mark(self, card_id: str) -> Optional[float]:
         return self._marks().get(f"card:{card_id}") if self.state_dir is not None else None
@@ -451,33 +450,28 @@ class BoardReader:
         board = self._board(fresh)
         for attempt in range(2):
             marks = self._marks()
-            snap = decode_snapshot(board.payload, board.response_date, self.board_id)
+            snap = decode_snapshot(board.payload, board.response_date, self.board_id, board.sent_at)
             dates = [board.response_date]
-            sent_at: Dict[str, float] = {}
             stale = []
             for card_id in list(snap.cards):
                 key = f"card:{card_id}"
                 unit = self._load(key)
                 part = unit if unit is not None and unit.sent_at > board.sent_at else board
-                sent_at[card_id] = part.sent_at
                 if part.sent_at < not_before or part.sent_at <= marks.get(key, float("-inf")):
                     stale.append(card_id)  # freshness first: a stale unit never removes a card
                     continue
                 if part is unit:
                     dates.append(unit.response_date)
-                    self._apply(snap, card_id, decode_card(unit.payload))
+                    self._apply(snap, card_id, decode_card(unit.payload, unit.sent_at))
             if not stale:
                 snap.response_date = _oldest(dates)
-                self.last_card_sent_at = {cid: sent_at[cid] for cid in snap.cards}
                 return snap
             if len(stale) <= BOARD_PATCH_MAX or attempt == 1:
                 for card_id in stale:
                     read = self._card_read(card_id)
-                    sent_at[card_id] = read.sent_at
                     dates.append(read.response_date)
-                    self._apply(snap, card_id, decode_card(read.payload))
+                    self._apply(snap, card_id, decode_card(read.payload, read.sent_at))
                 snap.response_date = _oldest(dates)
-                self.last_card_sent_at = {cid: sent_at[cid] for cid in snap.cards}
                 return snap
             board = self._board(LIVE)
         raise AssertionError("unreachable")
@@ -528,16 +522,19 @@ class BoardReader:
         board unit when they satisfy ``fresh`` and the card's mark, otherwise read (C1, which also fills the thread
         unit). A short link reads live."""
         if not _CARD_ID.match(card_id or ""):
-            return decode_card(self.client.read_card(card_id).payload) if self.state_dir is None \
-                else self._card_by_short(card_id)[0]
-        return decode_card(self._card_read(card_id, _fresh(fresh)).payload)
+            if self.state_dir is not None:
+                return self._card_by_short(card_id)[0]
+            read = self.client.read_card(card_id)
+        else:
+            read = self._card_read(card_id, _fresh(fresh))
+        return decode_card(read.payload, read.sent_at)
 
     def _card_by_short(self, short: str, whole_thread: bool = False) -> Tuple[Optional[Card], Optional[List[Comment]]]:
         """A short link read live: the card, and its thread when the same request brought it whole."""
         asked = ["card", "thread"] if whole_thread else ["card"]
         units = self._fetch_units(asked, lambda: self._card_fetch(short, whole_thread=whole_thread))
         card_read = next((read for key, read in units.items() if key.startswith("card:")), None)
-        card = decode_card(card_read.payload) if card_read is not None else None
+        card = decode_card(card_read.payload, card_read.sent_at) if card_read is not None else None
         thread = next((read for key, read in units.items() if key.startswith("thread:")), None)
         return card, [decode_comment(raw) for raw in thread.payload] if thread is not None else None
 
@@ -584,7 +581,8 @@ class BoardReader:
         deleted card is ``(None, [])``. A short link reads live."""
         if not _CARD_ID.match(card_id or ""):
             if self.state_dir is None:
-                card = decode_card(self.client.read_card(card_id).payload)
+                read = self.client.read_card(card_id)
+                card = decode_card(read.payload, read.sent_at)
                 return (card, self.thread(card.id, LIVE)) if card is not None else (None, [])
             card, comments = self._card_by_short(card_id, whole_thread=True)
             if card is None:
@@ -641,7 +639,7 @@ class BoardReader:
             return fetched
         units = self._read_units([card_key, thread_key], fresh, "cards", fetch, cached)
         card_read = units.get(card_key)
-        card = decode_card(card_read.payload) if card_read is not None else None
+        card = decode_card(card_read.payload, card_read.sent_at) if card_read is not None else None
         if card is None:
             return None, []
         if thread_key in units:

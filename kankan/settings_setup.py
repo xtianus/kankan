@@ -30,10 +30,7 @@ Written = Literal["none", "layout", "path"]
 
 def _effective_names(project: Project, cards: Collection[Card]) -> dict[str, str]:
     """The logical names of ``cards``: raw titles with any owned fast-poll indicator projected away."""
-    journal = fastpoll_titles.view(project)
-    return {card.id: fastpoll_titles.effective_name(card.id, card.name, journal,
-                                                    sent_at=project.board.last_card_sent_at.get(card.id))
-            for card in cards}
+    return fastpoll_titles.effective_names(cards, fastpoll_titles.view(project))
 
 
 def _titled_card(project: Project, cards: Collection[Card], title: str) -> Optional[Card]:
@@ -99,12 +96,11 @@ def _construct(project: Project, named: Collection[str], optional: Mapping[str, 
 
     list_id = boardsettings.kankan_list(project)
     with construction_lock(project):
-        view_before = fastpoll_titles.view(project)
         read = project.board.settings_cards(list_id, LIVE)
         if not read.list_available:
             raise KankanError(Status.CONFIG_ERROR, messages.SETTINGS_LIST_UNAVAILABLE)
-        effective, acks, _ = boardsettings._projection(project, read, view_before=view_before)
-        boardsettings.apply_read(project, read, view_before=view_before)
+        effective, acks = boardsettings._projection(project, read)
+        boardsettings.apply_read(project, read)
         boardsettings.drain_actions(project)
         adapters = boardsettings.adapters_for(project)
         for key in KEYS:
@@ -128,10 +124,9 @@ def _construct(project: Project, named: Collection[str], optional: Mapping[str, 
                 supplied = True
             _build(project, list_id, spec, cards[0] if cards else None, current, wanted, report, progress,
                    supplied=supplied, title_acks=acks)
-        view_before = fastpoll_titles.view(project)
         read = project.board.settings_cards(list_id, LIVE)
-        boardsettings.apply_read(project, read, view_before=view_before)
-        boardsettings.tree_step(project, read, view_before=view_before)  # converts the flat checklists (setting-tree T§6)
+        boardsettings.apply_read(project, read)
+        boardsettings.tree_step(project, read)  # converts the flat checklists (setting-tree T§6)
         boardsettings.ensure_list_members(project, read)
         boardsettings.drain_actions(project)
     return reports
@@ -339,13 +334,12 @@ def sync_catalog(project: Project, harness: str) -> bool:
 
 
 def _sync_catalog(project: Project, harness: str) -> bool:
-    view_before = fastpoll_titles.view(project)
     read = project.board.settings_cards(boardsettings.kankan_list(project), LIVE)
     if not read.list_available:
         return False
     # Not judged first: the checklists still show the old catalog's paths, which the new tree would call invalid.
     state = boardsettings.load(project)
-    effective, acks, _ = boardsettings._projection(project, read, view_before=view_before)
+    effective, acks = boardsettings._projection(project, read)
     for key, spec in boardsettings.specs(project, state, boardsettings.adapters_for(project)).items():
         if harness not in spec.harnesses:
             continue

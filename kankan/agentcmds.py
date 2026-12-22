@@ -1308,8 +1308,7 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
         "task_id": current.get("id"), "phase": phase, "kind": kind,
         **({"step": step} if step is not None else {}),
         "workflow": workflow,
-        "card_id": card.id, "short": card.short, "title": fastpoll_titles.effective_title(
-            project, card.id, card.name, sent_at=project.board.last_card_sent_at.get(card.id)), "url": card.url,
+        "card_id": card.id, "short": card.short, "title": fastpoll_titles.effective_title(project, card), "url": card.url,
         "desc": desc, "card_instructions": instructions, "card_instructions_error": problems,
         "checklist": [{"checklist": name, "name": item.name.strip(), "ticked": item.state == "complete"}
                       for name in (checklists.WORKFLOW, checklists.USER_COMMANDS)

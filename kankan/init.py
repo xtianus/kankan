@@ -9,7 +9,6 @@ kankan's account, the test command and documentation globs, the default integrat
 
 from __future__ import annotations
 
-import time
 
 import os
 import re
@@ -211,7 +210,7 @@ def stranded(paths: Paths, cfg: Config, snap: Snapshot) -> List[str]:
     workflow_lists = phase_lists | ({lists["blocked"]} - {""})
     cards = sorted((card for card in snap.cards.values() if not card.closed), key=lambda card: card.pos)
     journal = fastpoll_titles.view_paths(paths)
-    effective = {card.id: fastpoll_titles.effective_name(card.id, card.name, journal, sent_at=time.time()) for card in cards}
+    effective = fastpoll_titles.effective_names(cards, journal)
     held = [card for card in cards if card.list_id in phase_lists and prefix.plain_title(effective[card.id]) != effective[card.id]
             and not effective[card.id].startswith(prefix.PREFIXES["normalized"].rstrip())]
     if held:
@@ -323,7 +322,7 @@ def ensure_lists(cfg: Config, client: TrelloClient, snap: Snapshot, ask: _Asker,
             cards = [card for card in snap.cards.values() if card.list_id == current.id and not card.closed]
             if cards:
                 journal = fastpoll_titles.view_paths(paths) if paths is not None else None
-                card_names = [fastpoll_titles.effective_name(card.id, card.name, journal, sent_at=time.time()) if journal is not None
+                card_names = [fastpoll_titles.effective_name(card, journal) if journal is not None
                               else card.name for card in cards]
                 raise KankanError(Status.NEEDS_ACTION, messages.INIT_NORMALIZATION_NOT_EMPTY.format(
                     cards=", ".join(f"{card.short} ({prefix.plain_title(name)})"

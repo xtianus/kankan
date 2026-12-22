@@ -920,12 +920,11 @@ def remove_stale_prefixes(project: Project, snapshot: Snapshot, holder_alive: Ca
     cards whose prefix was removed. Only workflow prefixes count and are removed: an owned fast-poll marker
     stays (fast-poll-indicator T§2)."""
     journal = fastpoll_titles.view(project)
-    sent_at = project.board.last_card_sent_at
     phase_lists = {project.cfg.lists[phase] for phase in instances.PHASES}
     removed: list[str] = []
     for card in list(snapshot.cards.values()):
         if (card.list_id not in phase_lists
-                or not fastpoll_titles.has_workflow_prefix(card.id, card.name, journal, sent_at=sent_at.get(card.id))
+                or not fastpoll_titles.has_workflow_prefix(card, journal)
                 or holder_alive(card.id)):
             continue
         with project_lock(project.paths):

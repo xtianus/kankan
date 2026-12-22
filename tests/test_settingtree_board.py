@@ -2,6 +2,7 @@
 the flat conversion of an existing board, the construction lock, a racing user tick, the fast pace and the judgement
 of a card with the fast-poll indicator (fast-poll-indicator F§3 check 6)."""
 
+import dataclasses
 import threading
 import types
 
@@ -418,12 +419,10 @@ def test_ac6_a_read_of_the_decorated_name_completing_after_removal_is_still_reco
     impl = indicated(project, fake_trello, clock)
     read = project.board.settings_cards(boardsettings.kankan_list(project), LIVE)
     assert [c.name for c in read.cards if c.id == impl] == [FIRE + IMPL]
-    sent_at = dict(project.board.last_card_sent_at)  # when that read was sent
     clock.offset += WINDOW + 1
     observe_kankan(project, clock)
     assert title_of(fake_trello, impl) == IMPL
     comments = fake_trello.card_comments(impl)
-    project.board.last_card_sent_at = sent_at
     boardsettings.apply_read(project, read)  # the read of before the removal is judged now
     assert not has_error(project, fake_trello, impl)
     assert fake_trello.card_comments(impl) == comments
@@ -453,20 +452,18 @@ def test_straddling_read_after_removal_and_fence_retirement_still_recognizes_set
     fake_trello.user_comment(analysis, "a note")
     observe_kankan(project, clock)
     assert title_of(fake_trello, analysis) == FIRE + ANALYSIS
-    view_before = fastpoll_titles.view(project)
     read = project.board.settings_cards(boardsettings.kankan_list(project), LIVE)
     assert [c.name for c in read.cards if c.id == analysis] == [FIRE + ANALYSIS]
-    sent_at = dict(project.board.last_card_sent_at)
     clock.offset += WINDOW + 1
     observe_kankan(project, clock)  # removes the indicator
     assert title_of(fake_trello, analysis) == ANALYSIS
-    mark = fastpoll_titles.view(project).entries[analysis]["recent_removal"]["mark"]
-    fastpoll_titles.retire_observed(project, [project.board.card(analysis, LIVE)], {analysis: mark + 1})
-    assert fastpoll_titles.view(project).entries.get(analysis, {}).get("recent_removal") is None
+    fastpoll_titles.retire_observed(project, [project.board.card(analysis, LIVE)])
+    assert fastpoll_titles.view(project).entries[analysis]["recent_removal"] is not None
+    fresh = project.board.settings_cards(boardsettings.kankan_list(project), LIVE)
+    boardsettings.apply_read(project, fresh)
     comments = fake_trello.card_comments(analysis)
-    project.board.last_card_sent_at = sent_at
-    assert boardsettings._projection(project, read, view_before=view_before)[0][analysis] == ANALYSIS
-    boardsettings.apply_read(project, read, view_before=view_before)
+    assert boardsettings._projection(project, read)[0][analysis] == ANALYSIS
+    boardsettings.apply_read(project, read)
     assert not has_error(project, fake_trello, analysis)
     assert fake_trello.card_comments(analysis) == comments
 
@@ -499,11 +496,10 @@ def test_ensure_keeps_straddling_indicator_name_after_removal_retirement(project
             clock.offset += WINDOW + 1
             observe_kankan(project, clock)
             assert title_of(fake_trello, impl) == IMPL
-            mark = fastpoll_titles.view(project).entries[impl]["recent_removal"]["mark"]
             live = project.board.card(impl, LIVE)
             assert live is not None
-            fastpoll_titles.retire_observed(project, [live], {impl: mark + 1})
-            assert fastpoll_titles.view(project).entries.get(impl, {}).get("recent_removal") is None
+            fastpoll_titles.retire_observed(project, [live])
+            assert fastpoll_titles.view(project).entries[impl]["recent_removal"] is not None
         original_drain(project)
 
     monkeypatch.setattr(boardsettings, "drain_actions", drain_with_removal)
@@ -529,3 +525,30 @@ def test_tree_write_preserves_activity_when_ack_retires_mid_write(project, fake_
     step(project)
     assert impl not in fastpoll_titles.title_acks(project)
     assert boardconfig.activity(boardsettings.load(project).trees[impl]["user_activity"]) == boardconfig.activity(ticked_at)
+
+
+def test_restored_fire_projects_by_each_reads_send_time(project, fake_trello, clock):
+    impl = indicated(project, fake_trello, clock)
+    old = project.board.settings_cards(boardsettings.kankan_list(project), LIVE)
+    clock.offset += WINDOW + 1
+    observe_kankan(project, clock)
+    fake_trello.user_rename(impl, FIRE + IMPL)
+    fresh = project.board.settings_cards(boardsettings.kankan_list(project), LIVE)
+    mark = fastpoll_titles.view(project).entries[impl]["recent_removal"]["mark"]
+    fresh = dataclasses.replace(fresh, cards=[dataclasses.replace(c, sent_at=mark + 1) for c in fresh.cards])
+    boardsettings.apply_read(project, fresh)
+    assert boardsettings._projection(project, fresh)[0][impl] == FIRE + IMPL
+    assert boardsettings._projection(project, old)[0][impl] == IMPL
+
+
+def test_missing_titles_during_removal(project, fake_trello, clock, monkeypatch):
+    impl = indicated(project, fake_trello, clock)
+    original = project.board.settings_cards
+    def read_then_remove(*args):
+        old = original(*args)
+        clock.offset += WINDOW + 1
+        observe_kankan(project, clock)
+        boardsettings.apply_read(project, original(*args))
+        return old
+    monkeypatch.setattr(project.board, "settings_cards", read_then_remove)
+    assert IMPL not in settings_setup.missing_titles(project)

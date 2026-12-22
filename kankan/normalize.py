@@ -93,9 +93,7 @@ class Normalizer:
         self._offered: Optional[list[str]] = None
 
     def _normalized(self, card: Card) -> bool:
-        name = fastpoll_titles.effective_name(
-            card.id, card.name, fastpoll_titles.view(self.project),
-            sent_at=self.project.board.last_card_sent_at.get(card.id))
+        name = fastpoll_titles.effective_name(card, fastpoll_titles.view(self.project))
         return name.startswith(NORMALIZED)
 
     @property

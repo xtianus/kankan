@@ -81,11 +81,13 @@ def test_recent_removal_fences_projection(setup_titles):
     titles.reconcile(project)
     journal = titles.view(project)
     mark = journal.entries[card["id"]]["recent_removal"]["mark"]
-    assert titles.effective_name(card["id"], "🔥 Review Agents", journal, sent_at=mark) == "Review Agents"
-    assert titles.effective_name(card["id"], "🔥 Review Agents", journal, sent_at=mark + 1) == "🔥 Review Agents"
     observed = project.board.card(card["id"], LIVE)
-    titles.retire_observed(project, [observed], {card["id"]: mark + 1})
-    assert titles.view(project).entries.get(card["id"], {}).get("recent_removal") is None
+    decorated = dataclasses.replace(observed, name="🔥 Review Agents", sent_at=mark)
+    assert titles.effective_name(decorated, journal) == "Review Agents"
+    assert titles.effective_name(dataclasses.replace(decorated, sent_at=mark + 1), journal) == "🔥 Review Agents"
+    observed = project.board.card(card["id"], LIVE)
+    titles.retire_observed(project, [dataclasses.replace(observed, sent_at=mark + 1)])
+    assert titles.view(project).entries[card["id"]]["recent_removal"] is not None
 
 
 def test_concurrent_reconcilers_write_once(setup_titles):
@@ -276,9 +278,9 @@ def test_stale_read_does_not_retire_newer_ack(setup_titles):
     titles.reconcile(project)
     ack = titles.view(project).entries[card["id"]]["ack"]
     old = dataclasses.replace(project.board.card(card["id"], LIVE), name="Review Agents")
-    titles.retire_observed(project, [old], {card["id"]: ack["mark"] - 1})
+    titles.retire_observed(project, [dataclasses.replace(old, sent_at=ack["mark"] - 1)])
     assert titles.view(project).entries[card["id"]]["ack"] == ack
-    titles.retire_observed(project, [old], {card["id"]: ack["mark"] + 1})
+    titles.retire_observed(project, [dataclasses.replace(old, sent_at=ack["mark"] + 1)])
     assert titles.view(project).entries[card["id"]]["ack"] is None
 
 
@@ -390,3 +392,51 @@ def test_prune_preserves_suppression_from_window_opened_mid_reconcile(setup_titl
     monkeypatch.setattr(titles, "_reconcile_one", reconcile_one)
     titles.reconcile(project)
     assert titles.view(project).entries[new_card]["suppressed_opening_id"] == "new-opening"
+
+
+def test_window_reopens_before_remove_put(setup_titles, monkeypatch):
+    project, fake, card, openings = setup_titles
+    titles.reconcile(project)
+    openings.clear()
+    update = titles._update_entry
+
+    def reopening(project, card_id, updater):
+        entry = update(project, card_id, updater)
+        if entry["state"] == "pending_remove":
+            openings[card_id] = "opening-2"
+        return entry
+
+    monkeypatch.setattr(titles, "_update_entry", reopening)
+    titles.reconcile(project)
+    entry = titles.view(project).entries[card["id"]]
+    assert len(writes(fake, card)) == 1
+    assert (entry["state"], entry["opening_id"], entry["pending"]) == ("owned", "opening-2", None)
+    monkeypatch.setattr(titles, "_update_entry", update)
+    openings.clear()
+    titles.reconcile(project)
+    assert card["name"] == "Review Agents"
+    assert len(writes(fake, card)) == 2
+
+
+def test_fresh_card_reads_preserve_restored_user_fire(setup_titles):
+    project, fake, card, openings = setup_titles
+    titles.reconcile(project)
+    openings.clear()
+    titles.reconcile(project)
+    fake.user_rename(card["id"], "🔥 Review Agents")
+    direct = project.board.card(card["id"], LIVE)
+    thread = project.board.card_thread(card["id"], LIVE)[0]
+    snapshot = project.board.snapshot(LIVE)
+    row = snapshot.cards[card["id"]]
+    for observed in (direct, thread, row):
+        assert observed.sent_at is not None
+        assert titles.effective_title(project, observed) == "🔥 Review Agents"
+
+
+def test_manual_removal_preserves_old_read_projection(setup_titles):
+    project, fake, card, openings = setup_titles
+    titles.reconcile(project)
+    old = project.board.card(card["id"], LIVE)
+    fake.user_rename(card["id"], "Review Agents")
+    titles.reconcile(project, [project.board.card(card["id"], LIVE)])
+    assert titles.effective_name(old, titles.view(project)) == "Review Agents"

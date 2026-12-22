@@ -190,13 +190,12 @@ def _watched(project: Project, cards: Iterable[Card]) -> dict[str, tuple[str, st
     judgement recorded for a key) and the control cards (``control-cards.json``), with their kind and title."""
     from kankan import boardconfig, boardsettings, controlcards, fastpoll_titles  # they import this module
     journal = fastpoll_titles.view(project)
-    sent_at = project.board.last_card_sent_at
     judged = {record.get("card_id") for record in boardsettings.load(project).settings.values()
               if isinstance(record, dict)}
     control = set(controlcards.load(project.paths)["cards"].values())
     result: dict[str, tuple[str, str]] = {}
     for card in cards:
-        name = fastpoll_titles.effective_name(card.id, card.name, journal, sent_at=sent_at.get(card.id))
+        name = fastpoll_titles.effective_name(card, journal)
         if card.id in control:
             result[card.id] = (CONTROL, name)
         elif name.strip() in boardconfig.BY_TITLE or card.id in judged:

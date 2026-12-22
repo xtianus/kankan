@@ -53,10 +53,7 @@ def _cards_in(snap: Snapshot, list_id: str) -> list[Card]:
 
 def _effective_names(project: Project, cards: list[Card]) -> dict[str, str]:
     """The logical names of ``cards``: raw titles with any owned fast-poll indicator projected away."""
-    journal = fastpoll_titles.view(project)
-    return {card.id: fastpoll_titles.effective_name(card.id, card.name, journal,
-                                                    sent_at=project.board.last_card_sent_at.get(card.id))
-            for card in cards}
+    return fastpoll_titles.effective_names(cards, fastpoll_titles.view(project))
 
 
 def _records(refs: RefStore, prefix: str = CARD_PREFIX) -> dict[str, RefValue]:

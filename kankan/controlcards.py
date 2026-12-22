@@ -103,10 +103,9 @@ def _same(first: str, second: str) -> bool:
 def _find(project: Project, snapshot: Snapshot, list_id: str, name: str) -> Optional[Card]:
     """An open card of that logical name in the `kankan` list: one created before a crash lost its ID."""
     journal = fastpoll_titles.view(project)
-    sent_at = dict(project.board.last_card_sent_at)
     return next((card for card in sorted(snapshot.cards.values(), key=lambda card: card.pos)
                  if card.list_id == list_id and not card.closed
-                 and fastpoll_titles.effective_name(card.id, card.name, journal, sent_at=sent_at.get(card.id)) == name),
+                 and fastpoll_titles.effective_name(card, journal) == name),
                 None)
 
 

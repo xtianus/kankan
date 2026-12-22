@@ -173,7 +173,6 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
     cfg = project.reload_config()
     snap = project.board.snapshot(max_age(project.settings.get("poll_seconds")))
     journal = fastpoll_titles.view(project)
-    sent_at = project.board.last_card_sent_at
     board: Dict[str, Any] = {"version": config.BOARD_VERSION, "bound": True, "problem": None}
     try:
         config.check_registry(cfg, snap.desc)
@@ -230,7 +229,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
                      if dep_context.dependency_applies(card, records.get(card.id)) else [])
             if reason is None and not notes:
                 continue
-            entry: Dict[str, Any] = {"card": card.id, "short": card.short, "title": fastpoll_titles.effective_title(project, card.id, card.name, journal, sent_at=sent_at.get(card.id)),
+            entry: Dict[str, Any] = {"card": card.id, "short": card.short, "title": fastpoll_titles.effective_title(project, card, journal),
                                      "reason": reason, "dependencies_elsewhere": notes}
             details = state.dependency_details.get(card.id, {})
             if reason == workflow.DEPENDENCY and isinstance(details, dict) and details.get("phase") == phase:
@@ -712,7 +711,6 @@ def _stranded(project: Project, snap: Snapshot, records: Dict[str, Any], livenes
     clone). ``(card, why)``."""
     cfg = project.cfg
     journal = fastpoll_titles.view(project)
-    sent_at = project.board.last_card_sent_at
     phase_lists = {cfg.lists[phase] for phase in instances.PHASES}
     blocked = _blocked_worktrees(project)
     result: List[tuple[Card, str]] = []
@@ -721,7 +719,7 @@ def _stranded(project: Project, snap: Snapshot, records: Dict[str, Any], livenes
             continue
         record = records.get(card.id)
         if card.list_id in phase_lists:
-            if record is None and fastpoll_titles.has_instance_prefix(card.id, card.name, journal, sent_at=sent_at.get(card.id)):  # `✅ ` is no instance's
+            if record is None and fastpoll_titles.has_instance_prefix(card, journal):  # `✅ ` is no instance's
                 result.append((card, "another_clone"))
             elif record is not None and record.holder and liveness.get(record.holder, "free") in ("dead", "free") \
                     and not (project.paths.worktree_root / record.holder).exists():
@@ -795,12 +793,11 @@ def _detect(project: Project, snap: Snapshot, raw: Dict[str, Any], liveness: Dic
                 short=record.short, state=data.get("state"), instance=data.get("instance")),
                                 instance=data.get("instance")))
     journal = fastpoll_titles.view(project)
-    sent_at = project.board.last_card_sent_at
     phase_lists = {cfg.lists[phase] for phase in instances.PHASES}
     for card in sorted(snap.cards.values(), key=lambda c: c.pos):
         held = records.get(card.id)
         holder_alive = held is not None and held.holder is not None and liveness.get(held.holder) == "alive"
-        if card.list_id in phase_lists and fastpoll_titles.has_instance_prefix(card.id, card.name, journal, sent_at=sent_at.get(card.id)) and not holder_alive:
+        if card.list_id in phase_lists and fastpoll_titles.has_instance_prefix(card, journal) and not holder_alive:
             issues.append(Issue("stale_prefix", card.id, messages.RECONCILE_STALE_PREFIX.format(short=card.short)))
     for card, why in _stranded(project, snap, records, liveness):
         issues.append(Issue("stranded_card", card.id, messages.RECONCILE_STRANDED.format(
