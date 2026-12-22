@@ -305,9 +305,11 @@ def test_doctor_reports_the_codex_limit_read_only(project, fake_trello, agent_pa
                                                   isolated_home):
     message = "\n".join([LIMIT_LINE.format(reset=reset_text(tomorrow()))] * 2)
     setup_codex(project, fake_trello, tmp_path, monkeypatch, probe_exit=1, probe_message=message)
-    doctor._setting_cards(project, fix=True)
+    doctor._setting_cards(project, True, [].append)
     judge(project, fake_trello)
-    [line] = [c for c in doctor._setting_cards(project, fix=False) if c.name == f"model:{CODEX}"]
+    checks = []
+    doctor._setting_cards(project, False, checks.append)
+    [line] = [c for c in checks if c.name == f"model:{CODEX}"]
     assert "usage limit" in line.detail and line.action == messages.DOCTOR_MODEL_RETRY
 
 

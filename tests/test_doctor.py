@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from kankan import cli, gitutil
-from kankan import agents_up, boardsettings, build, config, doctor, messages, settings_setup, tune
+from kankan import adapters, agents_up, boardsettings, build, config, doctor, messages, settings_setup, tune
 from kankan.config import save_config
 from tests.helpers import bind_project, checklist_types, enable_devin
 
@@ -34,9 +34,17 @@ def project(git_repo, fake_trello, monkeypatch):
     # the machine's checks run real programs (`claude auth status`, `loginctl`): tested on their own
     monkeypatch.setattr(doctor, "machine_checks", lambda *args: [])
     checks = []
-    monkeypatch.setattr(boardsettings, "run_checks", lambda project, force=False: checks.append(force) or {})
+    monkeypatch.setattr(boardsettings, "run_checks",
+                        lambda project, force=False, checked=None: checks.append(force) or {})
     project.model_checks = checks
     return project
+
+
+def collected(function, *args):
+    """The findings ``function`` reports through its last argument."""
+    checks = []
+    function(*args, checks.append)
+    return checks
 
 
 def by_name(checks, name):
@@ -172,6 +180,7 @@ def test_doctor_board_list_limit_only_during_repair(project, fake_trello, monkey
     error = json.loads(capsys.readouterr().out)
     assert error["status"] == "needs_action"
     assert error["message"].startswith("Too many lists in board:") and "`kk: Review`" in error["message"]
+    assert "checks" not in error["data"]
 
 
 def test_doctor_leaves_list_names_alone(project, fake_trello):
@@ -218,7 +227,7 @@ def test_doctor_checks_only_the_configured_harnesses(project, monkeypatch):
     names = {check.name for check in doctor.run(project.paths.repo, fix=False, online=False)}
     assert "harness:claude" in names or "adapter:claude" in names
     assert not [name for name in names if name.endswith(":codex")], names
-    outside = {check.name for check in doctor.machine_checks(None, False, lambda _q: False, False)}
+    outside = {check.name for check in collected(doctor.machine_checks, None, False, lambda _q: False, False)}
     assert {"harness:codex", "harness:claude"} <= outside | {name.replace("adapter:", "harness:") for name in outside}
 
 
@@ -404,7 +413,7 @@ def test_doctor_names_the_agents_file_of_a_version_1_models_list(isolated_home):
     path = isolated_home / ".config" / "kankan" / "agents.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"claude": {"models": ["opus", "sonnet"]}}))
-    checks = doctor.check_harnesses(None)
+    checks = collected(doctor.check_harnesses, None, None)
     [claude] = by_name(checks, "adapter:claude")
     assert claude.status == doctor.MANUAL and str(path) in claude.detail
 
@@ -709,7 +718,7 @@ def test_reconcile_step_starts_kankan_first_when_it_is_not_running(project, monk
     try:
         if state == "running":
             fcntl.flock(lock, fcntl.LOCK_EX)
-        checks = doctor.online_checks(project, fix=False)
+        checks = collected(doctor.online_checks, project, False)
     finally:
         os.close(lock)
     [check] = by_name(checks, "reconcile")
@@ -720,6 +729,74 @@ def test_reconcile_step_starts_kankan_first_when_it_is_not_running(project, monk
         start = "kankan start" if state == "stopped" else "kankan up"
         assert check.action == messages.DOCTOR_RECONCILE_START_STEP.format(start=start)
         assert check.action.startswith(f"start kankan with {start}, then")
+
+
+# ---------------------------------------------------------------------- findings as they are found (doctor-output)
+
+def test_doctor_shows_a_harness_before_its_login_check_answers(monkeypatch):
+    """Doctor-output F§5 test 1: while the login check of a harness waits, the lines for Git, tmux, the `kankan` path
+    and that harness are reported, and its login line is not."""
+    login = list(adapters.load_adapter(None, "claude").login_check)
+    reported, at_login = [], []
+
+    def run(argv, *args, **kwargs):
+        if argv == login:
+            at_login.append([check.name for check in reported])
+
+    monkeypatch.setattr(doctor, "_run", run)
+    monkeypatch.setattr(shutil, "which", lambda command, *args, **kwargs: f"/usr/bin/{command}")
+    checks = doctor.run(None, fix=False, found=reported.append)
+    [names] = at_login
+    assert {"git", "tmux", "kankan-path", "harness:claude"} <= set(names)
+    assert "login:claude" not in names
+    assert checks == reported and by_name(checks, "login:claude")
+
+
+def test_doctor_reports_the_first_model_before_the_second_is_tried(project, monkeypatch):
+    """Doctor-output F§5 test 2, the `doctor` half: each model line is reported from `checked`."""
+    reported, seen = [], []
+
+    def run_checks(project, *, force=False, checked=None):
+        checked(OPUS, "ok")
+        seen.append([check.name for check in reported if check.name.startswith("model:")])
+        checked(CODEX, "rejected")
+        return {OPUS: "ok", CODEX: "rejected"}
+
+    monkeypatch.setattr(boardsettings, "run_checks", run_checks)
+    checks = doctor.run(project.paths.repo, fix=True, online=True, found=reported.append)
+    assert seen == [[f"model:{OPUS}"]]
+    assert checks == reported
+    assert [check.name for check in checks if check.name.startswith("model:")] == [f"model:{OPUS}", f"model:{CODEX}"]
+
+
+def test_doctor_keeps_the_credentials_finding_when_the_board_stops_answering(project, fake_trello):
+    """Doctor-output F§5 test 6: the board fails after the credentials check; the findings keep `credentials` and end
+    with the `board` finding and its manual step."""
+    fake_trello.inject("GET", r"/1/boards/", "401", times=100)
+    reported = []
+    checks = doctor.run(project.paths.repo, fix=True, online=True, found=reported.append)
+    assert checks == reported
+    assert statuses(checks, "credentials") == [doctor.OK]
+    assert (checks[-1].name, checks[-1].status, checks[-1].action) == ("board", doctor.MANUAL,
+                                                                     messages.DOCTOR_BOARD_STEP)
+
+
+def test_doctor_shows_the_earlier_findings_before_asking_about_older_caches(isolated_home, monkeypatch):
+    """Doctor-output F§5 test 9: the findings that precede the caches check are reported when the question is asked."""
+    old = isolated_home / ".cache" / "kankan" / "model-checks.json"
+    old.parent.mkdir(parents=True)
+    old.write_text("{}")
+    monkeypatch.setattr(doctor, "_run", lambda *args, **kwargs: None)
+    reported, at_question = [], []
+
+    def ask(_question):
+        at_question.append([check.name for check in reported])
+        return False
+
+    doctor.run(None, fix=True, ask=ask, interactive=True, found=reported.append)
+    [names] = at_question
+    assert {"git", "tmux", "kankan-path", "skills", "logind", "linger"} <= set(names)
+    assert "caches" not in names and reported[-1].name == "caches"
 
 
 # ---------------------------------------------------------------------- the Devin catalog (devin-harness T§4, T§5)
@@ -750,14 +827,14 @@ def failing_devin(tmp_path, monkeypatch):
 def test_doctor_warns_when_devin_s_catalog_was_never_read(project, agent_path, tmp_path, monkeypatch):
     enable_devin(agent_path, catalog=None)
     failing_devin(tmp_path, monkeypatch)
-    checks = doctor._refresh_model_catalogs(project)
+    checks = collected(doctor._refresh_model_catalogs, project)
     assert [(c.status, c.detail) for c in by_name(checks, "catalog:devin")] == [
         (doctor.WARN, messages.DEVIN_CATALOG_UNREAD.format(harness="devin"))]
 
 
 def test_doctor_reads_devin_s_catalog_and_reports_it(project, agent_path):
     enable_devin(agent_path, catalog=None)
-    checks = doctor._refresh_model_catalogs(project)
+    checks = collected(doctor._refresh_model_catalogs, project)
     assert [(c.status, c.detail) for c in by_name(checks, "catalog:devin")] == [
         (doctor.OK, messages.DOCTOR_CATALOG_REFRESHED.format(harness="devin"))]
     assert doctor._named_catalog_checks(project.main_checkout, "devin") == []
@@ -767,7 +844,7 @@ def test_doctor_warns_when_the_last_reading_is_older_than_two_days(project, agen
     enable_devin(agent_path)
     failing_devin(tmp_path, monkeypatch)
     devin_cache(ok_at=time.time_ns() - 49 * 3600 * 10 ** 9)
-    checks = doctor._refresh_model_catalogs(project)
+    checks = collected(doctor._refresh_model_catalogs, project)
     stale = [c for c in by_name(checks, "catalog:devin") if "last read" in c.detail]
     assert [(c.status, c.detail) for c in stale] == [
         (doctor.WARN, messages.DEVIN_CATALOG_STALE.format(harness="devin", age="2 days"))]
@@ -794,5 +871,97 @@ def test_doctor_names_each_model_it_cannot_name(project, agent_path):
 
 
 def test_doctor_has_no_devin_catalog_check_where_devin_is_not_installed(project):
-    assert not by_name(doctor._refresh_model_catalogs(project), "catalog:devin")
+    assert not by_name(collected(doctor._refresh_model_catalogs, project), "catalog:devin")
     assert doctor._named_catalog_checks(project.main_checkout, "claude") == []
+
+
+def test_doctor_cli_manual_steps_and_suggestions(monkeypatch, capsys):
+    findings = [
+        doctor.Check("manual", doctor.MANUAL, "needs repair", "repair this"),
+        doctor.Check("warning", doctor.WARN, "attention requested", "consider this"),
+    ]
+    install_doctor_findings(monkeypatch, findings)
+
+    assert cli.main(["doctor", "--offline"]) == 14
+    output = capsys.readouterr()
+    assert output.out.splitlines() == [
+        *(doctor.check_line(check) for check in findings),
+        "Manual steps:",
+        "  1. repair this",
+        "Suggestions:",
+        "  - consider this",
+    ]
+    assert output.err == "needs_action: manual steps needed\n"
+
+
+def install_doctor_findings(monkeypatch, findings):
+    def run(cwd, *, found=None, **options):
+        if found is not None:
+            for check in findings:
+                found(check)
+        return findings
+
+    monkeypatch.setattr(doctor, "run", run)
+
+
+@pytest.mark.parametrize("flags", [[], ["--j"]])
+def test_doctor_cli_plain_success(monkeypatch, capsys, flags):
+    findings = [doctor.Check("git", doctor.OK, "git is available")]
+    install_doctor_findings(monkeypatch, findings)
+
+    assert cli.main(["doctor", "--offline", *flags]) == 0
+    output = capsys.readouterr()
+    assert output.out.splitlines() == [doctor.check_line(findings[0])]
+    assert output.err == ""
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_doctor_cli_json_is_one_envelope(monkeypatch, capsys, manual):
+    findings = [doctor.Check("git", doctor.OK, "git is available")]
+    if manual:
+        findings.append(doctor.Check("manual", doctor.MANUAL, "needs repair", "repair this"))
+    install_doctor_findings(monkeypatch, findings)
+
+    assert cli.main(["doctor", "--json"]) == (14 if manual else 0)
+    output = capsys.readouterr()
+    envelope = json.loads(output.out)
+    assert envelope["status"] == ("needs_action" if manual else "success")
+    assert envelope["data"]["checks"] == doctor.checks_data(findings)
+    assert output.err == ""
+
+
+def test_doctor_cli_keeps_findings_on_fatal_board_error(project, fake_trello, monkeypatch, capsys):
+    monkeypatch.chdir(project.paths.repo)
+    del fake_trello.state["lists"][project.cfg.lists["review"]]
+    fake_trello.inject("POST", "^/1/lists$", "too_many_lists")
+
+    assert cli.main(["doctor"]) == 14
+    output = capsys.readouterr()
+    assert any("credentials" in line for line in output.out.splitlines())
+    assert "Manual steps:" not in output.out and "Suggestions:" not in output.out
+    assert "Too many lists in board:" in output.err
+
+
+def test_doctor_cli_repairs_after_stdout_reader_closes(project, fake_trello, monkeypatch, capsys):
+    import sys
+
+    monkeypatch.chdir(project.paths.repo)
+    [card] = board_cards(fake_trello, project, "Implementation Agents")
+    fake_trello.user_delete(card["id"])
+
+    read_fd, write_fd = os.pipe()
+    os.set_blocking(read_fd, False)
+    with os.fdopen(read_fd) as reader, os.fdopen(write_fd, "w") as writer, monkeypatch.context() as patch:
+        def machine_checks(main_checkout, fix, ask, interactive, found):
+            first = doctor.Check("git", doctor.OK, "git is available")
+            found(first)
+            assert reader.readline().rstrip("\n") == doctor.check_line(first)
+            reader.close()
+            found(doctor.Check("tmux", doctor.OK, "tmux is available"))
+
+        patch.setattr(sys, "stdout", writer)
+        patch.setattr(doctor, "machine_checks", machine_checks)
+        assert cli.main(["doctor"]) == 0
+
+    assert len(board_cards(fake_trello, project, "Implementation Agents")) == 1
+    assert capsys.readouterr().err == ""

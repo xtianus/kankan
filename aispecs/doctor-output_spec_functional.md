@@ -1,4 +1,4 @@
-# Findings of `kankan doctor` shown as they are found (not implemented) — functional specification
+# Findings of `kankan doctor` shown as they are found — functional specification
 
 `kankan doctor` shows each finding as soon as it has it, so the user sees it progress.
 

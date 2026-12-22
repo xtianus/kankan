@@ -1,4 +1,4 @@
-# Findings of `kankan doctor` shown as they are found (not implemented) — technical specification
+# Findings of `kankan doctor` shown as they are found — technical specification
 
 Implements the [functional specification](doctor-output_spec_functional.md) (cited `F§`). It changes [operations T§4](workflowops_spec_technical.md#4-kankan-doctor) ([§6](#6-changes-to-the-current-specification)). No Trello call is added, removed or changed: [`kanban_requirements.md`](kanban_requirements.md) is unchanged.
 

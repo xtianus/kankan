@@ -893,21 +893,26 @@ def effective_types(project: Project) -> list[AgentType]:
     return list(found.values())
 
 
-def run_checks(project: Project, *, force: bool = False) -> dict[str, CheckStatus]:
+def run_checks(project: Project, *, force: bool = False,
+               checked: Callable[[str, CheckStatus], None] | None = None) -> dict[str, CheckStatus]:
     """Run the checks the effective types need, in this thread (``doctor`` in the foreground, with ``force`` every
-    one); never under a lock. Returns the status of each type by name."""
+    one); never under a lock. Returns the status of each type by name. ``checked`` is called with each type's name
+    and status in turn, as soon as its check has run or was not due, before the next type's check."""
     adapters = adapters_for(project)
     types = effective_types(project)
     versions = {harness: _observe_version(adapters[harness]) for harness in {t.harness for t in types} if harness in adapters}
     logins = {harness: _login_entry(project, harness) for harness in versions}
+    statuses: dict[str, CheckStatus] = {}
     for agent_type in types:
         adapter, version = adapters.get(agent_type.harness), versions.get(agent_type.harness)
-        if adapter is None or not version or not _due(_result(adapter, agent_type), force, logins.get(agent_type.harness)):
-            continue
-        entry = _run_check(adapter, agent_type, version, force=force, login_entry=logins.get(agent_type.harness))
-        project.log("model_check", type=agent_type.name, version=version,
-                    status=entry["status"] if entry else "busy")
-    return {agent_type.name: check_status(project, agent_type) for agent_type in types}
+        if adapter is not None and version and _due(_result(adapter, agent_type), force, logins.get(agent_type.harness)):
+            entry = _run_check(adapter, agent_type, version, force=force, login_entry=logins.get(agent_type.harness))
+            project.log("model_check", type=agent_type.name, version=version,
+                        status=entry["status"] if entry else "busy")
+        status = statuses[agent_type.name] = check_status(project, agent_type)
+        if checked is not None:
+            checked(agent_type.name, status)
+    return statuses
 
 
 _RUNNING: dict[str, threading.Thread] = {}

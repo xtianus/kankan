@@ -596,6 +596,24 @@ def test_removed_harness_checklist_deleted_after_held_cards_finish(project, fake
 
 # ---------------------------------------------------------------- model checks (agents F§4.5, T§3.6)
 
+def test_run_checks_reports_each_type_before_the_next_is_tried(project, monkeypatch):
+    """Doctor-output F§5 test 2: with several types needing a check, each is reported before the next is tried; a
+    type whose check is not due is reported too, in its place, and the returned statuses equal the reported ones."""
+    up(project)
+    adapters = boardsettings.adapters_for(project)
+    checked_type = parse_type("claude-opus55-medium", adapters)  # its cached result makes its check not due
+    version = boardsettings._observe_version(adapters["claude"])
+    boardsettings._run_check(adapters["claude"], checked_type, version)
+    reported, tried = [], []
+    monkeypatch.setattr(boardsettings, "_run_check", lambda adapter, agent_type, version, **kwargs:
+                        tried.append((agent_type.name, [name for name, _status in reported])))
+    statuses = boardsettings.run_checks(project, checked=lambda name, status: reported.append((name, status)))
+    high, medium = "claude-opus55-high", "claude-opus55-medium"
+    codex, sonnet = "codex-gpt61sol-high", "claude-sonnet5-medium"
+    assert tried == [(high, []), (codex, [high, medium]), (sonnet, [high, medium, codex])]
+    assert reported == [(high, "needed"), (medium, "ok"), (codex, "needed"), (sonnet, "needed")]
+    assert list(statuses.items()) == reported
+
 # Claude Code 2.1.348's answer to an unknown model (docs/adapter-notes.md)
 REJECTED_MODEL = ("There's an issue with the selected model (claude-opus-5-5). It may not exist or you may not have "
                   "access to it. Run --model to pick a different model.")
