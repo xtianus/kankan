@@ -13,9 +13,9 @@ It changes [agents F§4.1](workflowagents_spec_functional.md#41-the-cards) to [F
 ## 2. The checklists
 
 - **Every card has one checklist per known harness**, whether or not `kankan up` named that harness for the phase. The known harnesses are those of [agents F§2](workflowagents_spec_functional.md#2-harnesses-and-adapters): `claude`, `codex`, `devin` where Devin is installed, and any harness added through an adapter. The two optional cards already work this way. On the phase cards it is new.
-- **The first item of every checklist is `<harness> enabled`**, the **switch** of that harness on that card. It is always there. If the user deletes, renames or moves it, kankan puts it back in first place, ticked when the harness is in use on that card and unticked otherwise.
+- **The first item of every checklist is `<harness> enabled`**, the **switch** of that harness on that card. It is always there. If the user deletes, renames or moves it, kankan puts it back in first place, by the rule for a missing switch in [§6](#6-validity).
 - **Switch ticked:** the choice tree ([setting-tree F](setting-tree_spec_functional.md)) follows the switch and works as it does today.
-- **Switch unticked:** the switch is the only item. The harness is **disabled** on that card.
+- **Switch unticked:** the switch is the only item. The harness is **disabled** on that card. Once kankan has applied that, the harness has no type in force there.
 
 For example, on a board started with `kankan up claude-opus55-medium`, the checklists of `Analysis Agents` show:
 
@@ -57,7 +57,7 @@ The user ticks the switch, also for a harness that `kankan up` never named for t
 
 **Maximum number of instances.** The setting cards have no maximum. A harness enabled on a phase card has the maximum that the saved `kankan up` configuration gives it for that phase. If `kankan up` did not name it there, the maximum is 5, the default of a type given to `kankan up` without one ([up-short-syntax F§1](up-short-syntax_spec_functional.md#1-shared-defaults-and-overrides)).
 
-**Order.** Where the order of the types breaks a tie ([agents F§6](workflowagents_spec_functional.md#6-capacity-and-dispatch)), the harnesses named to `kankan up` come first in its order, then those enabled only on the card.
+**Order.** Where the order of the types breaks a tie ([agents F§6](workflowagents_spec_functional.md#6-capacity-and-dispatch)), the harnesses named to `kankan up` come first in its order, then those enabled only on the card, in kankan's harness order (`claude`, `codex`, `devin`, then the added ones).
 
 **A harness that cannot run.** `kankan up` refuses a harness whose program is not installed, but a tick on a card does not go through that check. When a type in force on a setting card belongs to such a harness, the card gets `Error` and the comment "`<type>` cannot run: the program `<program>` is not installed on the machine that runs kankan; install it or untick `<harness> enabled`". The harness takes no card meanwhile, and the others go on. kankan removes the `Error` it set once the program is found, or the harness is disabled or gets another usable type. A harness that is logged out follows [agents F§8](workflowagents_spec_functional.md#8-logged-out-agents-the-login-card).
 
@@ -81,6 +81,7 @@ The table of [setting-tree F§6](setting-tree_spec_functional.md#6-validity-and-
 | switch unticked, whatever the other items | the harness is disabled | the harness is disabled: no teammate or partner |
 | switch missing | read as ticked when another item is ticked or the harness has a type in force, otherwise as unticked | the same |
 
+- In these rules a harness is **in use** on a card when it has a type in force there. A disabled harness has none, also while its instances finish their cards.
 - A second item with the switch's name is deleted. The first one counts.
 - A phase card that lacks the checklist of a harness not in use there is valid: the next `kankan up` or `kankan doctor` adds it. A missing checklist of a harness in use stays a problem, as today.
 - The "unchanged; still using …" and "fixed; still using …" comments leave out disabled harnesses. On a phase card with every harness disabled they say "no agent type".
@@ -96,11 +97,12 @@ A harness serves a phase when it is enabled on the phase's card and has a type i
 
 ## 8. Existing boards
 
-The first `kankan up`, `kankan start` or `kankan doctor` after the upgrade adds the switches and the missing checklists. It changes no value in force and posts no comment:
+The first `kankan up`, `kankan start` or `kankan doctor` after the upgrade adds the switches and the missing checklists. It changes no value in force and posts no comment. For each checklist, the first rule that applies counts:
 
+- on the phase cards, a harness that the saved `kankan up` configuration does not name for the phase gets an unticked switch as its only item, also when an earlier `kankan up` had named it and its old checklist is still there with a ticked path;
 - a harness with a type in force on a card gets a ticked switch, and its tree stays as it is, a choice in progress included;
-- on the optional cards, a harness that is no teammate or partner and has no item ticked gets an unticked switch, and the options shown under it are deleted;
-- on the phase cards, a harness that `kankan up` did not name for the phase gets a checklist with an unticked switch, also when an earlier `kankan up` had named it.
+- on the optional cards, a harness that is no teammate or partner but has items ticked gets a ticked switch and keeps its choice in progress;
+- on the optional cards, a harness that is no teammate or partner and has no item ticked gets an unticked switch, and the options shown under it are deleted.
 
 ## 9. Changes to the current specification
 
@@ -133,14 +135,14 @@ The tests assume an instance running, so that kankan reads the setting cards, an
 3. Test 2 while a Codex reviewer works on a card and another Codex reviewer waits for the user: both keep their cards and finish them. An idle Codex reviewer exits.
 4. Ticking `codex enabled` again after test 2: the first shown level appears, unticked, and the harness takes no card. `kankan status` shows "codex: not in use, choice in progress on Review Agents". Completing the path gives "applied: disabled → `<type>`, from the next task", and a Codex reviewer takes the next card.
 5. Ticking `devin enabled` on `Analysis Agents` after test 1 and completing a path: Devin analysts take cards, up to 5 instances, without a `kankan up`. `kankan status` shows the type on the `analysis` line with `max 5`.
-6. Unticking and re-ticking `claude enabled` within 2 seconds, before kankan reads the card: the path is untouched, and the card gets "unchanged; still using …". The same with 5 seconds between the two, inside an open fast-poll window: the tree restarts from the first level, the type in force stays, and no "applied" comment is posted until a new choice is complete.
+6. Unticking and re-ticking `claude enabled` within 2 seconds, before kankan reads the card: the path is untouched, and the card gets "unchanged; still using …". The same inside an open fast-poll window, re-ticking as soon as kankan has deleted the other items and before the 10 seconds are over: the tree restarts from the first level, the type in force stays, and no "applied" comment is posted until a new choice is complete.
 7. After tests 2 and 5, `kankan up` without arguments, `kankan stop` followed by `kankan start`, and `kankan doctor` leave every switch and path as they are.
 8. After test 5, `kankan up analysis=claude-opus55-high` unticks `codex enabled` and `devin enabled` on `Analysis Agents`, deletes their other items, writes the path of `claude-opus55-high` and comments the changes. The other cards do not change.
 9. `kankan up teamreview=` unticks every switch of `Team Review Agents`. `kankan up partners=claude-sonnet46-medium` ticks `claude enabled` with its path on `Partner Agents` and unticks the others.
 10. On `Team Review Agents`, unticking `claude enabled` removes the teammate from the next team review. Ticking it shows the first level, and Claude is not a teammate until a path is complete.
 11. Disabling every harness on `Integration Agents`: the comment says that no harness serves the phase, and a card in `Integration` waits with the reason `no agent type enabled`. Enabling one with a complete path lets the card be taken.
 12. Deleting `claude enabled` on a card where Claude is in use: kankan recreates it ticked, in first place, and the value in force does not change. Deleting `devin enabled` where Devin is disabled: it is recreated unticked.
-13. Enabling Codex with a complete path where the `codex` program is not installed: the card gets `Error` and the comment of [§4](#4-enabling-a-harness), and the other harnesses go on. Unticking `codex enabled` removes the `Error`.
+13. On a machine without the `codex` program, unlike the other tests, enabling Codex with a complete path: the card gets `Error` and the comment of [§4](#4-enabling-a-harness), and the other harnesses go on. Unticking `codex enabled` removes the `Error`.
 14. A board created before this feature, with Claude alone configured, Codex named by an earlier `kankan up` and later left out, one teammate, and a choice in progress on one checklist: after `kankan up` without arguments, every checklist starts with its switch as in [§8](#8-existing-boards), Codex is disabled on the phase cards, no value in force changes and no comment is posted.
 15. A card with `## agent: impl codex` waiting in `Implementation` while Codex is disabled everywhere: the heading is valid and Claude takes the card. A card normalized then gets no `only use codex …` item.
 
