@@ -1,0 +1,37 @@
+# Confirmation of setting choices — technical specification (not implemented)
+
+Implements [setting-confirmation F§§2–4](setting-confirmation_spec_functional.md#2-the-confirmation-comment). Extends [agents T§3.2](workflowagents_spec_technical.md#32-reading-and-judging), [setting-tree T§3](setting-tree_spec_technical.md#3-judgement) and [setting-tree T§5](setting-tree_spec_technical.md#5-help-text).
+
+## 1. Evidence for a judgement
+
+Use the live per-card M11 action history independently of fast polling. A checklist fingerprint misses a round trip, and activity alone includes comments. The M13 window can be disabled, expires during downtime and is observed after judgement.
+
+In [boardsettings.apply_read](../kankan/boardsettings.py), before taking the project lock for a writing evaluation, prepare evidence for open setting cards whose raw last_activity exceeds their last judged activity. Skip clearly unsettled cards using settled_activity and the response Date. Include poll, refresh and both construction reads. A preview performs no extra I/O. Use a lock-free state snapshot for this optimization only.
+
+Extend [BoardReader.check_item_actions](../kankan/boardreader.py) and [Trello's M11 read](../kankan/trello.py) with optional exclusive since and before dates. Preserve the existing default request. Read through project.board with limit 1000 and no initial upper bound. Resolve the bot with notify.kankan_member_id. Collect updateCheckItemStateOnCard actions by other identified members including deleted items, grouped by data.checklist.id. Compare parsed UTC instants. On full pages continue with before one millisecond beyond the oldest date, deduplicate by ID and detect lack of progress. Never sort events by ID to infer chronology.
+
+Require complete M11 history for this feature. Verify the extended query, timestamp precision, checklist identity, deletion survival and author fields on the live test board before relying on them. Record observations in [kanban requirements M11](kanban_requirements.md). If the service cannot supply these, resolve the contract before shipping.
+
+After history collection re-read the card live outside the lock. Defer the group on changed activity, inputs, list or closure, or if any new user action is less than ten seconds old relative to the original response Date. A tick can postdate card activity by milliseconds. Never compare those timestamps to decide whether a tick belongs to the snapshot. The final matching read closes the judgement. Later edits belong to the next judgement even if feedback is still draining.
+
+## 2. State and ordering
+
+Persist per card in SettingsState.cards a raw judged_activity for stale snapshot detection, an independent history cursor and pending checklist IDs. The cursor is an inclusive UTC lower bound plus consumed action IDs at that instant. Query from one millisecond earlier, discard older rows and known ties, then save the newest consumed date with all IDs there, merging ties. Leave an empty scan's cursor in place. Use the existing raw activity optimization only after successful coverage. Require board activity to advance between settled edit bursts.
+
+On upgrade or first use baseline existing cards at the first trusted response Date, without replaying earlier edits. Persist that boundary even for unsettled cards. Never derive it from global last_date. For newly created cards initialize at creation before building checklists. Keep normal value judgement independent of this baseline.
+
+Pass immutable evidence including expected cursor, pending state and snapshot identity into [boardconfig.evaluate](../kankan/boardconfig.py). Under the project lock reject older snapshots even with equal HTTP Dates, defer conflicting state to the next read and retain date, group settle and construction gates. Equal activity with successful coverage contributes no fresh evidence but still allows schema and fingerprint changes. Save cursor, pending choices, values and feedback journal together.
+
+On failed history, missing identity, malformed data or stalled pagination, retain ordinary evaluation. Leave coverage incomplete and retry even at equal activity for unchanged and in-progress results. For invalid or already answered judgements discard evidence before the trusted response Date, retaining that instant inclusively for later edits. Back off persistent refusals per card for five minutes and log state transitions without credentials. A retry must cover the entire outstanding interval. Never infer a user tick from activity alone.
+
+## 3. Evaluation and feedback
+
+Keep the existing fingerprint and revision semantics. Factor confirmation handling so it runs also before the identical-fingerprint continue, using saved structural status, progress and values there. Combine new evidence with the pending checklist IDs. Consume it on structural errors including duplicates, applied changes or structural repairs. Clear pending on removal or reassignment to another key. Otherwise retain it across progress on any harness. On completion enqueue once and clear it. For seed, withdrawal or catalog writes, have _tick and _sync_checklist report actual replacement of a selected path separately from layout work. Before replacement capture outstanding action IDs for that checklist against a matching live read, even during settle. Persist a construction intent with those IDs and target before writing. On confirmed replacement clear only that checklist’s pending evidence and suppress those captured IDs until the cursor passes them. Recover interrupted writes by checking the target on a live read. If history fails, retain a per-checklist cutoff at the pre-write server Date and retry history. Preserve other checklists, later actions and pending evidence through layout-only work including tree_step.
+
+Use the key record's structural invalidity for repair precedence, independently of probes and costs. Preserve a probe through progress when its type remains in force (the current new.get filter drops absent harnesses). Keep the existing check and cost reconciliation. Queue the new comment directly via evaluate's action helper, bypassing card_error's fingerprint guard, without initiating label changes. Supply an explicit fingerprint of the card ID, confirmation kind and sorted triggering action IDs (retain these with pending checklist IDs) as operation ID. Reuse pending, drain_actions, marker recovery and pruning. Mark confirmations in the journal so _drain_one omits error mentions even with active probes or costs.
+
+Build an ordered mapping from active checklists sorted by Checklist.pos to the effective values after judgement, using the same harness matching as validation. Pass it to display for quoting and empty handling. Add the template and shared help sentence to [messages](../kankan/messages.py) and append the sentence once in [settings_setup._help](../kankan/settings_setup.py), retaining the Devin paragraph and normalized description comparison.
+
+## 4. Verification
+
+Map [setting-confirmation F§4](setting-confirmation_spec_functional.md#4-acceptance-tests) to pure evaluation and fake-board integration tests. Exercise identical snapshots, repeated independent bursts, concurrent reads, crash after posting, history failure and recovery, upgrade, construction, pagination and disabled fast polling. Assert exact journal counts, ordering, stable model and cost errors, and silence across two settled reads. Verify the M11 request separately from its existing control-card callers.
