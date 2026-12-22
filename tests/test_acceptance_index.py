@@ -12,6 +12,18 @@ from kankan import tune
 ROOT = Path(__file__).resolve().parents[1]
 # Targets are module stems and test names without the test_ prefix.
 ACCEPTANCE = {
+    "doctor-output": {
+        1: ("doctor:doctor_shows_a_harness_before_its_login_check_answers",),
+        2: ("phase_settings:run_checks_reports_each_type_before_the_next_is_tried",
+            "doctor:doctor_reports_the_first_model_before_the_second_is_tried"),
+        3: ("doctor:doctor_cli_manual_steps_and_suggestions",),
+        4: ("doctor:doctor_cli_plain_success",),
+        5: ("doctor:doctor_cli_json_is_one_envelope", "doctor:doctor_board_list_limit_only_during_repair"),
+        6: ("doctor:doctor_keeps_the_credentials_finding_when_the_board_stops_answering",),
+        7: ("doctor:doctor_cli_keeps_findings_on_fatal_board_error",),
+        8: ("doctor:doctor_cli_repairs_after_stdout_reader_closes",),
+        9: ("doctor:doctor_shows_the_earlier_findings_before_asking_about_older_caches",),
+    },
     "skip-affected-files": {
         1: ("dispatcher_crash:skip_affected_files_check_added_and_ticked_claims_waiting_card",
             "dispatcher_crash:skip_affected_files_check_ticked_in_place_claims_waiting_card",
@@ -277,6 +289,8 @@ ACCEPTANCE = {
         ),
         11: (
             "limits:limit_sets_resume_label_and_stale_limit_ignored",
+            "limits:limit_label_tracks_missing_changed_and_restored_estimates",
+            "limit_reassign:offer_without_a_reset_estimate_in_every_phase",
             "choose_type:choose_type_every_rule",
         ),
         12: (
@@ -469,6 +483,72 @@ ACCEPTANCE = {
             "doctor:doctor_recreates_a_deleted_list_and_label_with_new_ids_in_the_config",
             "migrate:migrate_carries_a_v1_list_prefix_over",
             "destroy_run:bare_list_names_are_not_reported_renamed",
+        ),
+    },
+    "limit-reassign": {
+        1: (
+            "limit_reassign:offer_follows_the_stall_and_is_withdrawn_on_resume",
+            "limit_reassign:passed_estimate_keeps_label_and_offer",
+            "limit_reassign:login_stall_has_no_item_or_label",
+            "limit_reassign:unconfirmed_logout_keeps_the_offer",
+            "limit_reassign:logout_withdraws_the_offer_and_a_new_stall_gets_a_fresh_one",
+        ),
+        2: (
+            "limit_reassign:tick_saves_work_releases_and_redispatches",
+            "limit_reassign:agent_processes_are_stopped_through_the_handover_and_ended_at_retirement",
+            "limit_reassign:accepted_operation_fences_old_commands_and_admin_release",
+            "limit_reassign:a_released_conversation_stays_limited_with_its_marker_until_it_resumes",
+        ),
+        3: (
+            "limit_reassign:unfinished_merge_is_discarded_and_clean_worktree_needs_no_commit",
+            "limit_reassign:review_and_integration_keep_the_change_unchanged",
+        ),
+        4: (
+            "limit_reassign:no_other_permitted_type_unticks_and_explains",
+            "limit_reassign:conflicting_restrictions_permit_no_type",
+        ),
+        5: (
+            "limit_reassign:stale_ticks_never_force_a_release",
+            "limit_reassign:failed_withdrawal_is_retried_and_its_tick_never_acts",
+            "limit_reassign:slow_acceptance_ends_the_window_and_continues_the_agent",
+        ),
+        6: (
+            "limit_reassign:offer_without_a_reset_estimate_in_every_phase",
+            "limit_reassign:question_offer_without_a_reset_estimate",
+            "limit_reassign:replacement_activation_keeps_counters_and_card_history",
+            "limit_reassign:approval_state_survives_the_reassignment",
+            "limit_reassign:unanswered_question_is_taken_up_by_the_replacement",
+            "limit_reassign:answered_question_waits_for_new_input_after_reassignment",
+            "limit_reassign:revised_plan_wait_survives_the_reassignment",
+            "limit_reassign:already_merged_card_is_never_reassigned",
+        ),
+        7: (
+            "limit_reassign:interrupted_handover_completes_after_a_restart",
+            "limit_reassign:board_cleanup_interrupted_is_retried_by_the_dispatcher",
+            "limit_reassign:failed_handover_is_retried_live_without_a_restart",
+            "limit_reassign:failed_release_read_is_retried_live",
+        ),
+        8: (
+            "dirty_worktree:removal_drops_the_retirement_marker_of_an_instance_whose_launcher_ended",
+            "dirty_worktree:removal_after_dropping_the_marker_keeps_a_dirty_old_checkout",
+            "limit_reassign:a_stop_after_the_release_exits_without_waiting_for_the_limit",
+        ),
+        9: (
+            "limit_reassign:integration_card_is_released_and_taken_by_codex",
+            "limit_reassign:integration_recovery_before_acceptance_releases_nothing",
+        ),
+        10: (
+            "limit_reassign:estimate_changes_keep_the_same_offer",
+            "limit_reassign:failed_label_write_keeps_the_offer_and_is_retried",
+            "limit_reassign:deleted_offer_is_not_recreated_by_estimate_changes",
+            "limit_reassign:unknown_screen_keeps_label_and_offer",
+            "limits:limit_label_tracks_missing_changed_and_restored_estimates",
+        ),
+        11: (
+            "limit_reassign:instance_recovery_never_honours_the_old_tick",
+            "limit_reassign:replaced_conversation_never_honours_the_old_tick",
+            "limit_reassign:failed_handover_is_retried_live_without_a_restart",
+            "limit_reassign:interrupted_handover_completes_after_a_restart",
         ),
     },
     "strong-weak": {
@@ -866,7 +946,8 @@ ACCEPTANCE = {
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
             'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8, 'setting-confirmation': 4,
             'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
-            'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3}
+            'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3,
+            'limit-reassign': 5, 'doctor-output': 5}
 SECTION_TITLES = {'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",

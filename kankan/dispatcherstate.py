@@ -19,7 +19,7 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional, TypeVar
+from typing import Any, Callable, Mapping, Optional, TypeVar
 
 from kankan.config import Paths, atomic_write_json, file_lock, read_json
 from kankan import labels
@@ -85,8 +85,9 @@ class Store:
     def __init__(self, paths: Paths) -> None:
         self.paths = paths
 
-    def record_cause(self, card_id: str, label_id: str, cause: str) -> None:
-        update(self.paths, lambda state: labels.note_cause(state.label_causes, card_id, label_id, cause))
+    def record_cause(self, card_id: str, label_id: str, cause: str,
+                     details: Mapping[str, str] | None = None) -> None:
+        update(self.paths, lambda state: labels.note_cause(state.label_causes, card_id, label_id, cause, details))
 
     def cause(self, card_id: str, label_id: str) -> str | None:
         return labels.cause_in(load(self.paths).label_causes, card_id, label_id)

@@ -1,8 +1,8 @@
 """Reassigning a card whose holder is stalled by a usage limit (limit-reassign functional and technical specification).
 
 The launcher of the stalled holder owns the offer and the handover: it tracks the usage-limit episode of its harness
-process (``InstanceState.limit_episode``), offers the `Reassign to another agent` item while the card's `Resume`
-label is set, and on a tick quiesces the harness, saves or discards the worktree's work, detaches it and releases the
+process (``InstanceState.limit_episode``), offers the `Reassign to another agent` item independently of any
+`Resume` label, and on a tick quiesces the harness, saves or discards the worktree's work, detaches it and releases the
 card, fencing the old conversation by rotating the instance session. The dispatcher converges the board cleanup of a
 released card (item, labels, prefix, comment) and withdraws stale offers before it dispatches anything.
 
@@ -259,18 +259,22 @@ def observe_limit(launcher: Launcher, cls: Classification) -> None:
 
 
 def end_episode(launcher: Launcher, current: Optional[dict[str, Any]] = None) -> None:
-    """The agent resumed (or its process changed): the unaccepted offer of the episode is withdrawn."""
+    """The agent resumed, logged out or its process changed: the unaccepted offer of the held card is withdrawn."""
     current = current or episode(launcher)
-    if current is None:
-        return
-    card_id = current.get("card")
-    if card_id:
+    cards = []
+    if current is not None and current.get("card"):
+        cards.append(str(current["card"]))
+    if launcher.task is not None and launcher.task["card"] not in cards:
+        cards.append(str(launcher.task["card"]))
+    for card_id in cards:
         _, record = _read(launcher.project, card_id)
         data = payload(record)
-        if data is not None and data.get("episode") == current.get("id") \
-                and data.get("state") in (OFFERING, OFFERED, WITHDRAWING):
+        assignment = launcher.task.get("assignment") if launcher.task is not None else None
+        if data is not None and data.get("instance") == launcher.instance \
+                and data.get("assignment") == assignment and data.get("state") in (OFFERING, OFFERED, WITHDRAWING):
             withdraw(launcher.project, card_id, data)  # a failure leaves it ``withdrawing``: retried, never ticked
-    _set_episode(launcher, None)
+    if current is not None:
+        _set_episode(launcher, None)
 
 
 def observe_resume(launcher: Launcher) -> bool:
@@ -301,8 +305,8 @@ def pending(launcher: Launcher) -> Optional[dict[str, Any]]:
 # ---------------------------------------------------------------------- the launcher's poll (limit-reassign T§1, T§2)
 
 def poll(launcher: Launcher, cls: Classification) -> None:
-    """On the held-card poll schedule while ``limited`` with a card whose `Resume` label is set: offer the item,
-    finish an interrupted offer, read its tick and accept or reject a request. Errors are logged and retried."""
+    """On the held-card poll schedule while ``limited`` with a card: offer the item, finish an interrupted offer,
+    read its tick and accept or reject a request, independently of `Resume` labels. Errors are logged and retried."""
     now = clock.monotonic()
     if now < launcher.next_reassign_poll:
         return
@@ -324,8 +328,8 @@ def _poll(launcher: Launcher, cls: Classification) -> None:
     current = episode(launcher)
     if task is None or current is None or current.get("retire") is not None or current.get("card") != task["card"]:
         return
-    if cls.state != "limit" or not launcher.resume_label or task.get("phase") not in PHASES:
-        return  # an unrecognized or logged-out screen pauses the offer; a limit without a reset estimate has none
+    if cls.state != "limit" or task.get("phase") not in PHASES:
+        return  # an unrecognized or logged-out screen pauses the offer; a reset estimate or label is not required
     card_id = task["card"]
     _, record = _read(project, card_id)
     if record is None or record.holder != launcher.instance or record.session != launcher.held_lease.session:

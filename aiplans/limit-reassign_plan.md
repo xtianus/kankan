@@ -1,87 +1,50 @@
-# Reassign a card stalled by a usage limit — implementation plan
+# Offer reassignment without a known reset
 
-Use the approved [functional specification](../aispecs/limit-reassign_spec_functional.md) and the [technical specification](../aispecs/limit-reassign_spec_technical.md). Implement in the order below and commit after the complete feature passes validation.
+Implement the approved [limit-reassign functional specification](../aispecs/limit-reassign_spec_functional.md) using the [limit-reassign technical specification](../aispecs/limit-reassign_spec_technical.md). Keep the existing handover transaction and board protocol.
 
-Checked against `kankan-agents` at 463591c (usage-limit detection at the start of a line, and the `no_changes` policy for merges that change no file). Two points change how this plan is carried out, not its steps:
+Checked against `kankan-agents` at `d5e1a69` (kankan 0.2.135), now merged into this card branch: the plan remains sound. `adapters.classify` already rejects the weekly reset text of a monthly spend limit, so no adapter change is planned. The merged Devin `/usage` probe can make a missing reset estimate appear during the same quota episode; treat that as a label-only change that leaves the episode, operation, item and tick state intact. The merged fast-poll indicator change already routes reassignment title cleanup through `fastpoll_titles.mutate_workflow_title`; preserve that path instead of reintroducing direct title writes.
 
-- The limit evidence of step 1 locates limit lines with the anchored matcher (`adapters._limit_match` over `Adapter.limit_lines`), never with the raw `limit` patterns, so a limit sentence in the agent's own reply neither starts nor continues an episode.
-- The already-merged check of steps 2 and 3 uses the merge history of the integration branch (`integrate.card_merged`, the card's `Kankan-Card` merge on the first-parent line) besides the record's `merge` and `done` markers, rather than a separate detection. A Review or Integration WIP followed by its restoration leaves the branch tree unchanged, so the card's `diff_paths`, its policy (including `no_changes`) and its `Kankan-Tested` trailer stay what they were before the reassignment.
+## 1. Reproduce the missing offer
 
-## 1. Track and offer a usage-limit reassignment
+In [tests/test_limit_reassign.py](../tests/test_limit_reassign.py), extend the held-card and screen helpers for [limit-reassign F§5 cases 6 and 9](../aispecs/limit-reassign_spec_functional.md#5-acceptance-tests). Use the Claude monthly message from [tests/test_adapters_v2.py](../tests/test_adapters_v2.py) and a recognized limit without reset text. Verify the classification and absence of a label before asserting a single offer. Run the new cases against the current poll to isolate the failure. Cover Analysis, Implementation tasks, questions and merge requests, Review and Integration with appropriate records and checkouts.
 
-Add the typed operation state and optional record fields in `kankan/limit_reassign.py`, `kankan/cards.py` and `kankan/instancestate.py`. Extend usage-limit classification and held-card polling in `kankan/adapters.py`, its bundled screen patterns in `kankan/adapters_default.json` where needed, and `kankan/launcher.py`. Reuse `kankan/checklists.py`, `kankan/labels.py` and the existing board-client operations. Give the offer a stable identity and exact item ID, and make add and withdrawal recoverable. Extract the static type-choice logic in `kankan/dispatcher.py` so this check can ignore the implementer label without altering normal assignment. Add comments and waiting reasons to `kankan/messages.py`.
+## 2. Separate offer polling from label updates
 
-In `tests/test_adapters_v2.py`, `tests/test_limits.py` and the new `tests/test_limit_reassign.py`, cover a new limit, moved estimate, resume and immediately subsequent new limit, withdrawal of an unticked item, no offer for logout or cardless stall, ambiguous add and restart, late tick, conflicting restrictions and an alternative that is temporarily unavailable.
+Apply [limit-reassign T§1](../aispecs/limit-reassign_spec_technical.md#1-state-and-offer) in [kankan/limit_reassign.py](../kankan/limit_reassign.py) and [kankan/launcher.py](../kankan/launcher.py). Remove the label guard and update the module and poll descriptions. Handle lost estimates and partial replacement failures in `refresh_resume_label`. Keep the classifier, the poll interval and the Devin `/usage` probe unchanged; when the probe makes an estimate appear later, only the label changes.
 
-## 2. Quiesce, save and fence the assignment
+In [tests/test_limits.py](../tests/test_limits.py) cover label removal, repeated absence, equivalent estimates, same-window restoration and retries after a board error. In [tests/test_limit_reassign.py](../tests/test_limit_reassign.py) exercise case 10 with polls controlled by virtual time. For both tick states, assert unchanged episode, operation and item IDs through absent, known, changed, absent and restored estimates before processing. Prove a valid request still acts afterward. Include a failed label write, a deleted item, an unknown screen and a passed estimate. Patch `clock.now` separately from the monotonic fixture and advance it beyond the recorded absolute reset while the same stall persists. Exercise restart with a persisted owned label and failed removal followed by recovery or logout. Verify cleanup retries cannot affect another assignment. Run both files and the existing adapter regressions.
 
-Add the short process stop barrier and PID-safe recovery to `kankan/procutil.py` and its call sites in `kankan/launcher.py`. Implement validated, replayable Git operations in `kankan/worktrees.py`. Coordinate rechecks and the accepted state in `kankan/limit_reassign.py`. Reuse the force-release mutations with `kankan/admin.py` and rotate the launcher lease with `kankan/instances.py`. Apply command binding checks in `kankan/agentcmds.py`, preserve the old credential for the detached harness during retirement, and wire recovery and destructive-operation checks into `kankan/dirtyworktree.py`, `kankan/diag.py`, `kankan/stopall.py` and `kankan/destroy.py`. Use `kankan/teamreview.py` to coordinate retired snapshot cleanup. Integrate completed-merge closeout through `kankan/integrate.py`.
+## 3. Check withdrawal and safe release
 
-In `tests/test_worktrees.py` and `tests/test_limit_reassign.py`, use registered temporary worktrees to cover staged and unstaged edits, deletion and untracked files, clean state, Review and Integration restoration, merge discard and refusal on unexpected branches. Inject stops between journal writes, WIP and restoration ref updates, cleanup, detach and release. In `tests/test_procutil.py`, `tests/test_launcher_process.py`, `tests/test_launcher_resume.py`, `tests/test_launcher_stop.py`, `tests/test_admin.py`, `tests/test_fencing.py` and `tests/test_dirty_worktree.py`, cover root and child writers, lock owners, PID reuse, resume during acceptance, invalid old credentials, an externally resumed old conversation, graceful stop and interrupted retirement. Use the existing fake harness suite for lifecycle behavior.
+In [kankan/launcher.py](../kankan/launcher.py) handle confirmed logout before the early return. Use the existing episode and withdrawal helpers in [kankan/limit_reassign.py](../kankan/limit_reassign.py). Check pending handover and retirement paths before clearing state. In [tests/test_limit_reassign.py](../tests/test_limit_reassign.py) cover [limit-reassign F§5 cases 1, 4, 5 and 9–11](../aispecs/limit-reassign_spec_functional.md#5-acceptance-tests), including rejected requests, stale ticks after recovery, login transitions and failed withdrawal. After resumption, logout or conversation replacement, require a new unticked item ID on the next stall and verify the old tick cannot release it. Pin the login check result and assert `logged_out` for both tick states. Verify pending and contradicted checks leave the episode intact. Reuse the interruption tests for resumption and confirmed logout after acceptance. In `login_step` retry pending handover before login recovery, then test logout after release through retirement with no stale prompt.
 
-## 3. Converge board changes and resume phase work
+Extend case 6 through tick, dispatch and replacement activation for each eligible kind. Include preservation of approvals and counters, an unanswered question, a discarded merge request, an unfinished revision and an approval that stays queued until actionable. Check that a merged tip closes normally.
 
-Run reassignment convergence before ordinary dispatch work in `kankan/dispatcher.py`. Gate record transitions in `kankan/cards.py`, queue eligibility in `kankan/workflow.py`, final activation in `kankan/activation.py` and unheld automatic steps in `kankan/unheld.py`. Make board cleanup idempotent and preserve card placement. Keep analysis and revised-plan state and use the existing approval and comment cutoffs. Handle pending answers and handoffs and restore question input coverage with `kankan/qa.py` and `kankan/qa_answer.py`. Keep traceable results and correct stall/retirement status in `kankan/diag.py`, and clear retired forwarding via `kankan/forward.py` and launcher state. Update the bundled workflow, analysis, implementation, review and integration skills with their continuation rules.
+Trace `_limit_reassign` and `_resume_gc` in [kankan/dispatcher.py](../kankan/dispatcher.py). Both already run independently. Exercise them through dispatcher cycles in the same test file. For each Integration screen, use an unmerged card with Claude holding it and only Codex available as an alternative. Check the release with no Resume ID, WIP and restoration for scratch edits, old-session fencing, one comment, preserved queue position and cleanup. Keep the existing `fastpoll_titles.mutate_workflow_title` cleanup of the old holder's prefix intact. Run dispatcher and idle `integration-codex-1` launcher steps through activation and verify the checkout and integration prompt. Separately let Claude resume before acceptance for each screen and verify withdrawal without release. Run the reassignment and existing dispatcher cycle tests.
 
-Extend `tests/test_dispatcher_crash.py`, `tests/test_analysis_steps.py`, `tests/test_question_cards.py`, `tests/test_qa_answer.py`, `tests/test_integrate.py`, `tests/test_merge_request.py`, `tests/test_skill_texts.py` and `tests/test_status.py` for retries during each board effect, queue and title state, an approval-only wait, a delivered but unfinished revision, question closure or conversion, a partially posted answer and already completed integration. Cover analysis, implementation task, merge request, question, review and integration in `tests/test_limit_reassign.py`.
+## 4. Align documentation and verify
 
-## 4. Document the implemented behavior and validate
+Reconcile the coverage list in [limit-reassign T§7](../aispecs/limit-reassign_spec_technical.md#7-known-limitations) with the tests actually added. Update [agents F§5.4 and its acceptance coverage](../aispecs/workflowagents_spec_functional.md#54-stalled-instances), [agents T§5.8](../aispecs/workflowagents_spec_technical.md#58-usage-limits) and the [user manual](../docs/user-manual.md) to distinguish the two board effects. Check [board requirements C8 and T3](../aispecs/kanban_requirements.md) and document their independent use in the implementation commit. Increment [kankan/VERSION](../kankan/VERSION) in each program-changing commit.
 
-Update C1/C7/C8, C11, T3 and M1/M2/M11 usage as applicable in `aispecs/kanban_requirements.md` in the same commit, with the existing endpoints. Add the user-facing command to `docs/user-manual.md` and document the runtime recovery path in `docs/developer-manual.md`. Remove the implementation markers from this feature's specification pair when the behavior is verified. Increment `kankan/VERSION`.
-
-Run focused tests first, then `.venv/bin/mypy`, `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal` and `git diff --check`. The real-board release check remains the project's existing release procedure.
-
-The implementation calls `checklists`, `labels`, `instances`, `qa`, `qa_answer`, `integrate`, `forward` and `teamreview` without changing them: the launcher's own task drop clears the forwarding state, retirement removes the team review snapshot, and `kankan diag` reports an operation left pending. `dirtyworktree` reports the worktree of an instance with a pending handover or retirement as pending; `stopall`, `destroy` and manual instance recovery are left unchanged, the launcher's next start completing the operation first (see the known limitations below).
-
-## Known limitations
-
-The implementation leaves these points of the technical specification out ([limit-reassign T§7](../aispecs/limit-reassign_spec_technical.md#7-known-limitations)):
-
-- **Offer creation (§1).** The create substep is not journalled apart from `offering`: a lost add answer is recovered by adopting the one unchecked item with the reserved name, and a crash or lost answer between the add and recording its ID, followed by a member's tick of that item within the same poll interval, deletes the ticked item as stale (the member ticks the fresh offer). Ambiguous duplicates are deleted rather than deferred. A login transition pauses the offer (no acceptance on a logged-out screen) without withdrawing it; a re-login that starts a new harness process ends the episode. A withdrawal whose board write fails keeps the operation `withdrawing`: its tick is never acted on, and the launcher's poll and the dispatcher's pass retry the withdrawal.
-- **Stop barrier (§2).** The stopped PIDs are not written to the instance's recovery state: after a launcher crash while they are stopped, the next launcher's occupation ends the old agent tree as it does for any dead launcher. `instances.occupy` does not rebind an accepted record; the recovering launcher completes the operation under its own lease.
-- **Replay checks (§2, §3).** Before each Git mutation, including the replay shortcuts, a step checks that the worktree still has the card branch checked out and that the branch and `HEAD` are at the journalled tip, WIP or restoration; the restoration also checks that the worktree's content is still the WIP's (or already the restoration's) before its hard reset, and the release checks that the old checkout is clean and detached at the journalled `head`. Any mismatch stops for reconciliation without touching the files; this includes a restoration whose hard reset was interrupted half-way (some files at the WIP, others restored), which a person finishes by hand. The original index and worktree trees are not journalled, so uncommitted changes made on the card branch between a failed save attempt and its retry are saved with the retry's WIP (kept, not reported), and those made during a failed merge discard are discarded with the merge.
-- **Entry points (§4).** `kankan release --force` refuses a pending operation, `kankan diag` reports it, and the dirty-worktree check reports the instance's worktree as pending (never removed, no card taken) while an accepted handover or a retirement marker exists. Manual instance recovery and `kankan stop` fence or stop the launcher, and its next start completes the operation first (the owner's recovery path); `kankan destroy` needs every process stopped, keeps worktrees with changes by its own checks and removes the operation with the card records. Launcher startup completes an accepted operation before `resume_held`, or exits with `needs_reconciliation` and a `launcher_failed` alert when it cannot, then cleans a marked old checkout. An operation stopped this way (the card branch moved or checked out again since the journal) has no automatic exit and no command to cancel it (`release --force` refuses it): a person either puts the branch back at the journalled commit and detaches the old checkout, keeping any newer commit on another branch, so that the next start completes the handover, or removes the operation from the card's record ref by hand; until then the card stays gated and `kankan diag` reports it. While an operation is pending the launcher skips its board checks, so a move, `HOLD` or archive of the card applies only after the release.
-- **Questions (§5).** QA posting journals are not fenced by the operation gate beyond the recheck under the conversation lock before acceptance, which also rechecks `Question done` and the question label.
-- **Tests (§6).** Not covered by automated tests: a crash at the offer-add fault points, the dispatch and activation of an unanswered reassigned question end to end, `Question done` or label removal on a reassigned question, a merge request after its merge was discarded, and a stop requested after the release.
+Use this worktree's environment per the [developer manual §1](../docs/developer-manual.md#1-setup-and-tests). Run `.venv/bin/mypy` and `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`. In [tests/test_acceptance_index.py](../tests/test_acceptance_index.py), register limit-reassign F§5 cases 1–11 against the corresponding existing and new tests, and extend agents F§12 case 11 with missing-reset coverage. Run the index checks. Check the documentation links and diff. Increment `kankan/VERSION` from 0.2.135 to 0.2.136, or the next free version if the integration branch moves first.
 
 ## Affected files
 
-- aiknowledge/workflow.md
-- aispecs/kanban_requirements.md
-- aispecs/limit-reassign_spec_functional.md
-- aispecs/limit-reassign_spec_technical.md
-- docs/developer-manual.md
-- docs/user-manual.md
-- kankan/VERSION
-- kankan/activation.py
-- kankan/adapters.py
-- kankan/admin.py
-- kankan/agentcmds.py
-- kankan/cards.py
-- kankan/diag.py
-- kankan/dirtyworktree.py
-- kankan/dispatcher.py
-- kankan/gitutil.py
-- kankan/instancestate.py
-- kankan/launcher.py
 - kankan/limit_reassign.py
-- kankan/messages.py
-- kankan/procutil.py
-- kankan/qa.py
-- kankan/refstore.py
-- kankan/skills/kankan-analysis/SKILL.md
-- kankan/skills/kankan-implementation/SKILL.md
-- kankan/skills/kankan-integration/SKILL.md
-- kankan/skills/kankan-review/SKILL.md
-- kankan/skills/kankan-workflow/SKILL.md
-- kankan/unheld.py
-- kankan/workflow.py
-- kankan/worktrees.py
-- tests/test_adapters_v2.py
-- tests/test_dispatcher_cycle.py
-- tests/test_instances.py
+- kankan/launcher.py
+- kankan/labels.py
+- kankan/instancestate.py
+- kankan/dispatcherstate.py
+- kankan/VERSION
 - tests/test_limit_reassign.py
+- tests/test_limits.py
+- tests/test_phase_settings.py
 - tests/test_procutil.py
-- tests/test_records.py
-- tests/test_skill_texts.py
-- tests/test_worktrees.py
+- tests/test_trello.py
+- tests/test_acceptance_index.py
+- tests/helpers.py
+- aispecs/limit-reassign_spec_technical.md
+- aispecs/workflowagents_spec_functional.md
+- aispecs/workflowagents_spec_technical.md
+- aispecs/kanban_requirements.md
+- docs/user-manual.md

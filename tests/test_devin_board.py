@@ -59,7 +59,9 @@ def test_without_devin_nothing_changes_and_its_types_are_refused(project, fake_t
     settings_setup.ensure(project)
     for title in ("Team Review Agents", "Partner Agents", "Analysis Agents"):
         assert items(fake_trello, setting_card(project, fake_trello, title)["id"], "devin") is None
-    assert not [c for c in doctor.check_harnesses(project.main_checkout) if "devin" in c.name]
+    harness_checks = []
+    doctor.check_harnesses(project.main_checkout, None, harness_checks.append)
+    assert not [c for c in harness_checks if "devin" in c.name]
     with pytest.raises(KankanError) as refused:
         parse_type("devin-swe21-high", boardsettings.adapters_for(project))
     assert refused.value.status == Status.CONFIG_ERROR

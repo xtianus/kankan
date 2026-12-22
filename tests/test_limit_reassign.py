@@ -1,16 +1,19 @@
 """Reassigning a card whose holder is stalled by a usage limit (limit-reassign F§5), in-process with a fake tmux, the
 fake board, real Git worktrees and virtual time."""
 import subprocess
+from datetime import timedelta
 
 import pytest
 
-from kankan import boardsettings, checklists, dispatcher, faults, gitutil, instancestate, limit_reassign, worktrees
+from kankan import activation, admin, analysis, boardsettings, checklists, clock, dispatcher, faults, gitutil, instancestate, labels
+from kankan import limit_reassign, login, worktrees
+from kankan.adapters import classify, load_adapter
 from kankan.cards import Record
 from kankan.config import save_config
 from kankan.errors import KankanError
 from kankan.refstore import card_ref
 from tests.helpers import bind_project
-from tests.launcher_fakes import make_launcher, release
+from tests.launcher_fakes import FakeTmux, make_launcher, release
 from tests.launcher_fakes import run_steps as launcher_steps
 
 CLAUDE = "claude-opus55-medium"
@@ -1244,3 +1247,620 @@ def test_a_released_conversation_resuming_into_a_newer_limit_is_retired(project,
     launcher.tmux.show(RESUMED + "\n  ⎿  You've hit your session limit · resets 3am")
     run_steps(launcher, 2)
     assert restarted == [1] and limit_reassign.episode(launcher) is None and launcher.task is None
+
+
+def test_a_stop_after_the_release_exits_without_waiting_for_the_limit(project, fake, launchers):
+    """F§2: graceful stop does not wait for a card already released: the cardless, still ``limited`` launcher exits on
+    its next step, with the retirement left pending."""
+    launcher, card, path = _released_and_stalled(project, fake, launchers)
+    marker = limit_reassign.episode(launcher)["retire"]
+    assert marker is not None and not launcher_steps(launcher, 1)
+    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(state, "stop_requested", True))
+    assert launcher_steps(launcher, 1)
+    assert launcher.state == "limited" and launcher.task is None
+    assert limit_reassign.episode(launcher)["retire"] == marker
+
+
+# ---------------------------------------------------------------------- an offer without a known reset estimate
+
+# The monthly spend limit names the reset of another limit: no estimate (tests/test_adapters_v2.py).
+MONTHLY = "  ⎿  You've hit your monthly spend limit · your weekly limit resets 11am (Europe/Rome)"
+NO_RESET = "  ⎿  You've hit your session limit"
+RESETS_11 = "  ⎿  You've hit your session limit · resets 11pm"
+RESETS_10 = "  ⎿  You've hit your session limit · resets 10pm"
+LOGGED_OUT_OVER_LIMIT = RESETS_11 + "\n● Login expired · Please run /login"
+NO_ESTIMATE = pytest.mark.parametrize("screen", [MONTHLY, NO_RESET], ids=["monthly", "no-reset-text"])
+
+
+def resume_labels(fake, card_id):
+    return [name for name in label_names(fake, card_id) if name.startswith("Resume ")]
+
+
+def assert_no_estimate(screen):
+    found = classify(load_adapter(None, "claude"), screen, 30, clock.now())
+    assert (found.state, found.resume_at, found.resume_window) == ("limit", None, None)
+
+
+def show(launcher, screen, steps=8):
+    launcher.tmux.show(screen)
+    run_steps(launcher, steps)
+
+
+def offer_identity(project, fake, launcher, card_id):
+    """The episode, operation and item IDs and the tick state of the one outstanding offer."""
+    [item] = offer_items(fake, card_id)
+    data = record_of(project, card_id).limit_reassign
+    assert data["state"] == "offered" and data["item"] == item["id"]
+    assert data["episode"] == limit_reassign.episode(launcher)["id"]
+    return data["episode"], data["op"], item["id"], item["state"]
+
+
+@NO_ESTIMATE
+@pytest.mark.parametrize("stage, kind", [("analysis", "task"), ("impl", "task"), ("impl", "merge_request"),
+                                         ("review", "task"), ("integration", "task")])
+def test_offer_without_a_reset_estimate_in_every_phase(project, fake, launchers, screen, stage, kind):
+    """F§5 cases 6 and 9: a confirmed limit with no known reset offers one unticked item without a `Resume` label;
+    ticking it releases the card."""
+    assert_no_estimate(screen)
+    launcher = launchers(f"{stage}-claude-1")
+    card = held(project, fake, launcher, stage=stage, kind=kind)
+    show(launcher, screen, 16)
+    assert launcher.state == "limited"
+    assert [item["state"] for item in offer_items(fake, card["id"])] == ["incomplete"]
+    assert resume_labels(fake, card["id"]) == []
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    record = record_of(project, card["id"])
+    assert record.holder is None and record.limit_reassign is None
+    assert offer_items(fake, card["id"]) == [] and resume_labels(fake, card["id"]) == []
+
+
+@NO_ESTIMATE
+def test_question_offer_without_a_reset_estimate(project, fake, launchers, monkeypatch, screen):
+    """F§5 case 6: the same offer on a question card."""
+    from tests.test_question_cards import held_question
+    assert_no_estimate(screen)
+    launcher = launchers()
+    card, _ = held_question(project, fake, launcher, monkeypatch)
+    show(launcher, screen, 16)
+    assert [item["state"] for item in offer_items(fake, card["id"])] == ["incomplete"]
+    assert resume_labels(fake, card["id"]) == []
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    record = record_of(project, card["id"])
+    assert record.holder is None and record.limit_reassign is None
+
+
+@pytest.mark.parametrize("ticked", [False, True], ids=["unticked", "ticked"])
+@pytest.mark.parametrize("final", [RESETS_11, NO_RESET], ids=["restored", "absent"])
+def test_estimate_changes_keep_the_same_offer(project, fake, launchers, ticked, final):
+    """F§5 case 10: an estimate that is absent, known, changed, absent and restored adds, replaces and removes only the
+    label; the episode, operation, item and tick state stay, and a tick still acts afterwards."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    show(launcher, NO_RESET)
+    assert resume_labels(fake, card["id"]) == []
+    if ticked:
+        launcher.next_reassign_poll = float("inf")
+        tick(fake, card["id"])
+    identity = offer_identity(project, fake, launcher, card["id"])
+    assert identity[3] == ("complete" if ticked else "incomplete")
+    show(launcher, RESETS_11)
+    [first] = resume_labels(fake, card["id"])
+    assert offer_identity(project, fake, launcher, card["id"]) == identity
+    show(launcher, RESETS_10)
+    [changed] = resume_labels(fake, card["id"])
+    assert changed != first and offer_identity(project, fake, launcher, card["id"]) == identity
+    show(launcher, NO_RESET)
+    assert resume_labels(fake, card["id"]) == []
+    assert offer_identity(project, fake, launcher, card["id"]) == identity
+    show(launcher, RESETS_11)
+    assert resume_labels(fake, card["id"]) == [first]
+    assert offer_identity(project, fake, launcher, card["id"]) == identity
+    show(launcher, final)
+    assert offer_identity(project, fake, launcher, card["id"]) == identity
+    if not ticked:
+        tick(fake, card["id"])
+    launcher.next_reassign_poll = 0.0
+    run_steps(launcher, 8)
+    record = record_of(project, card["id"])
+    assert record.holder is None and record.limit_reassign is None
+    assert offer_items(fake, card["id"]) == [] and resume_labels(fake, card["id"]) == []
+
+
+@pytest.mark.parametrize("operation, before, after", [("set_label", NO_RESET, RESETS_11),
+                                                      ("clear_label", RESETS_11, NO_RESET)])
+def test_failed_label_write_keeps_the_offer_and_is_retried(project, fake, launchers, monkeypatch, operation, before,
+                                                           after):
+    """F§5 case 10: a failed label addition or removal leaves the offer alone and is retried."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    show(launcher, before)
+    identity = offer_identity(project, fake, launcher, card["id"])
+    real = getattr(labels, operation)
+    calls = []
+
+    def flaky(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise KankanError(limit_reassign.Status.NETWORK_ERROR, "board unavailable")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(labels, operation, flaky)
+    show(launcher, after)
+    assert len(calls) >= 2
+    assert bool(resume_labels(fake, card["id"])) == (after == RESETS_11)
+    assert offer_identity(project, fake, launcher, card["id"]) == identity
+
+
+def test_deleted_offer_is_not_recreated_by_estimate_changes(project, fake, launchers):
+    """F§5 case 10: a deleted item declines the episode, whatever the estimate does next."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    show(launcher, NO_RESET)
+    [item] = offer_items(fake, card["id"])
+    checklist = next(c for c in fake.state["checklists"].values() if item in c["checkItems"])
+    project.trello.delete_check_item(checklist["id"], item["id"], card_id=card["id"])
+    for screen in (NO_RESET, RESETS_11, RESETS_10, NO_RESET, RESETS_11):
+        show(launcher, screen)
+        assert offer_items(fake, card["id"]) == []
+        assert bool(resume_labels(fake, card["id"])) == (screen != NO_RESET)
+    assert record_of(project, card["id"]).limit_reassign is None
+
+
+@pytest.mark.parametrize("ticked", [False, True], ids=["unticked", "ticked"])
+def test_unknown_screen_keeps_label_and_offer(project, fake, launchers, ticked):
+    """F§1: an unrecognized screen pauses acceptance and does not say the estimate disappeared."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    show(launcher, RESETS_11)
+    shown = resume_labels(fake, card["id"])
+    assert shown
+    identity = offer_identity(project, fake, launcher, card["id"])
+    launcher.tmux.show("an unrecognized screen")
+    if ticked:
+        tick(fake, card["id"])
+        identity = (*identity[:3], "complete")
+    run_steps(launcher, 12)
+    assert resume_labels(fake, card["id"]) == shown
+    assert offer_identity(project, fake, launcher, card["id"]) == identity
+    assert record_of(project, card["id"]).holder == launcher.instance
+    show(launcher, RESETS_11)
+    assert (record_of(project, card["id"]).holder is None) == ticked
+
+
+def test_passed_estimate_keeps_label_and_offer(project, fake, launchers, monkeypatch):
+    """F§1, F§5 case 1: wall-clock time passing the recorded reset withdraws nothing while the stall persists."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    show(launcher, RESETS_11)
+    shown = resume_labels(fake, card["id"])
+    identity = offer_identity(project, fake, launcher, card["id"])
+    real_now = clock.now
+    monkeypatch.setattr(clock, "now", lambda *args: real_now(*args) + timedelta(days=2))
+    run_steps(launcher, 12)
+    assert resume_labels(fake, card["id"]) == shown
+    assert offer_identity(project, fake, launcher, card["id"]) == identity
+
+
+# ---------------------------------------------------------------------- login, logout and replaced conversations
+
+@pytest.fixture
+def login_check(monkeypatch):
+    """The harness's login check answers ``result[0]``: None (pending), ``in`` or ``out``."""
+    result = ["out"]
+
+    class Check:
+        def __init__(self, argv):
+            pass
+
+        def poll(self):
+            return result[0]
+
+        def cancel(self):
+            pass
+    monkeypatch.setattr(login, "Check", Check)
+    return result
+
+
+def test_login_stall_has_no_item_or_label(project, fake, launchers, login_check):
+    """F§5 case 1: a confirmed logout offers nothing."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    show(launcher, "logged_out", 16)
+    assert launcher.state == "logged_out"
+    assert offer_items(fake, card["id"]) == [] and resume_labels(fake, card["id"]) == []
+    assert record_of(project, card["id"]).limit_reassign is None
+
+
+@pytest.mark.parametrize("result", [None, "in"], ids=["pending", "contradicted"])
+def test_unconfirmed_logout_keeps_the_offer(project, fake, launchers, login_check, result):
+    """F§1: a pending or negative login check is no transition."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    show(launcher, RESETS_11)
+    identity = offer_identity(project, fake, launcher, card["id"])
+    login_check[0] = result
+    show(launcher, LOGGED_OUT_OVER_LIMIT)
+    assert launcher.state == "limited"
+    assert offer_identity(project, fake, launcher, card["id"]) == identity
+    assert resume_labels(fake, card["id"])
+
+
+@pytest.mark.parametrize("ticked", [False, True], ids=["unticked", "ticked"])
+@pytest.mark.parametrize("delete_fails", [False, True], ids=["deleted", "delete-fails-once"])
+def test_logout_withdraws_the_offer_and_a_new_stall_gets_a_fresh_one(project, fake, launchers, monkeypatch,
+                                                                    login_check, ticked, delete_fails):
+    """F§5 cases 1 and 9-11: a confirmed logout withdraws an unaccepted offer and its label; after the login a new
+    stall has a new unticked item, and the old tick releases nothing."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    show(launcher, RESETS_11)
+    identity = offer_identity(project, fake, launcher, card["id"])
+    if delete_fails:
+        real_delete = project.trello.delete_check_item
+        failures = []
+
+        def flaky_delete(*args, **kwargs):
+            if not failures:
+                failures.append(1)
+                raise KankanError(limit_reassign.Status.NETWORK_ERROR, "board unavailable")
+            return real_delete(*args, **kwargs)
+        monkeypatch.setattr(project.trello, "delete_check_item", flaky_delete)
+    if ticked:
+        tick(fake, card["id"])
+    show(launcher, "logged_out")
+    assert launcher.state == "logged_out"
+    assert offer_items(fake, card["id"]) == [] and resume_labels(fake, card["id"]) == []
+    record = record_of(project, card["id"])
+    assert record.limit_reassign is None and record.holder == launcher.instance
+    launcher.tmux.show("ready")
+    assert login.recover(project, "claude", "test", force=True)
+    run_steps(launcher, 6)
+    assert launcher.state == "working"
+    show(launcher, RESETS_11)
+    episode, op, item, state = offer_identity(project, fake, launcher, card["id"])
+    assert state == "incomplete" and episode != identity[0] and op != identity[1] and item != identity[2]
+    assert record_of(project, card["id"]).holder == launcher.instance
+
+
+def test_replaced_conversation_never_honours_the_old_tick(project, fake, launchers):
+    """F§5 case 11: another harness process (instance recovery) retires a ticked, unaccepted offer; its new stall is
+    offered afresh and unticked."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    old, new = subprocess.Popen(["sleep", "300"]), subprocess.Popen(["sleep", "300"])
+    try:
+        launcher.agent = old
+        show(launcher, NO_RESET)
+        identity = offer_identity(project, fake, launcher, card["id"])
+        tick(fake, card["id"])
+        launcher.agent = new
+        run_steps(launcher, 16)
+        episode, op, item, state = offer_identity(project, fake, launcher, card["id"])
+        assert state == "incomplete" and episode != identity[0] and op != identity[1] and item != identity[2]
+        assert record_of(project, card["id"]).holder == launcher.instance
+    finally:
+        for process in (old, new):
+            process.kill()
+            process.wait(5)
+
+
+# ---------------------------------------------------------------------- Integration from Claude to Codex (F§5 case 9)
+
+class CodexTmux(FakeTmux):
+    """A Codex pane: its adapter opens the status pipe, which this fake leaves silent."""
+
+    def __init__(self):
+        super().__init__("codex")
+
+    def pipe_open(self, pane, command):
+        pass
+
+@NO_ESTIMATE
+def test_integration_card_is_released_and_taken_by_codex(project, fake, launchers, screen):
+    """F§5 case 9: the tick releases the Integration card through the safe handover; after the board cleanup the
+    dispatcher gives it to Codex, which activates it on its branch with the integration prompt."""
+    launcher = launchers("integration-claude-1")
+    card = held(project, fake, launcher, stage="integration")
+    path = worktree(project, launcher)
+    branch = record_of(project, card["id"]).branch
+    tip = git(path, "rev-parse", "HEAD")
+    position = fake.state["cards"][card["id"]]["pos"]
+    (path / "scratch.md").write_text("draft\n")
+    codex = launchers("integration-codex-1", harness="codex", agent_type=CODEX, tmux=CodexTmux())
+    codex.tmux.on_paste = lambda text: codex.tmux.show("working") \
+        if text.startswith("Run the current kankan task") else None
+    codex.fresh_agent = True
+    old_session = launcher.held_lease.session
+    show(launcher, screen, 16)
+    assert resume_labels(fake, card["id"]) == []
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    record = record_of(project, card["id"])
+    assert record.holder is None and record.limit_reassign is None
+    assert launcher.task is None and launcher.held_lease.session != old_session
+    assert worktrees.detached(path) and worktrees.dirty_files(path) == []
+    restored = git(project.paths.repo, "rev-parse", f"refs/heads/{branch}")
+    assert git(project.paths.repo, "rev-parse", f"{restored}^^") == tip
+    assert git(project.paths.repo, "rev-parse", f"{restored}^{{tree}}") == \
+        git(project.paths.repo, "rev-parse", f"{tip}^{{tree}}")
+    assert len(comments_with(fake, card["id"], "given back for another agent")) == 1
+    assert offer_items(fake, card["id"]) == [] and resume_labels(fake, card["id"]) == []
+    assert fake.state["cards"][card["id"]]["name"] == "Task"
+    assert fake.state["cards"][card["id"]]["pos"] == position
+    dispatcher.cycle(project, start=lambda project, name: True)
+    launcher_steps(codex, 8)
+    record = record_of(project, card["id"])
+    assert record.holder == codex.instance and record.holder_type == CODEX
+    assert codex.task["phase"] == "integration" and codex.state == "working"
+    assert worktrees.current_branch(worktree(project, codex)) == branch
+    assert activation.task_prompt("integration") in codex.tmux.pastes
+
+
+@NO_ESTIMATE
+def test_integration_recovery_before_acceptance_releases_nothing(project, fake, launchers, screen):
+    """F§5 case 9: Claude resumes before the request is accepted: the ticked item goes and the card stays."""
+    launcher = launchers("integration-claude-1")
+    card = held(project, fake, launcher, stage="integration")
+    show(launcher, screen)
+    tick(fake, card["id"])
+    show(launcher, RESUMED)
+    assert launcher.state == "working"
+    assert offer_items(fake, card["id"]) == []
+    record = record_of(project, card["id"])
+    assert record.holder == launcher.instance and record.limit_reassign is None
+    assert comments_with(fake, card["id"], "given back for another agent") == []
+
+
+# ---------------------------------------------------------------------- an accepted handover and a logout
+
+@pytest.mark.parametrize("released", ["before-logout", "while-logged-out", "after-the-credentials-recovered"])
+def test_accepted_handover_completes_despite_a_logout_and_retires_after_the_login(project, fake, launchers,
+                                                                                  monkeypatch, login_check, released):
+    """limit-reassign T§1: a confirmed logout never withdraws an accepted request. Its pending handover is retried
+    while logged out, also once the credentials are back and before the login recovery; the recovery then retires the
+    cardless conversation instead of prompting it with the released task."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    path = worktree(project, launcher)
+    (path / "notes.txt").write_text("draft\n")
+    failing = [released != "before-logout"]
+    real_save = worktrees.save_wip
+
+    def save(*args, **kwargs):
+        if failing[0]:
+            raise subprocess.TimeoutExpired(["git"], 1)
+        return real_save(*args, **kwargs)
+    monkeypatch.setattr(worktrees, "save_wip", save)
+    restarts = []
+    real_restart = launcher.restart_fresh
+    monkeypatch.setattr(launcher, "restart_fresh", lambda: (restarts.append(1), real_restart()))
+    show(launcher, RESETS_11)
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    if failing[0]:
+        assert record_of(project, card["id"]).limit_reassign["state"] == "accepted"
+    else:
+        assert record_of(project, card["id"]).holder is None
+    pastes = list(launcher.tmux.pastes)
+    show(launcher, "logged_out")
+    assert login.harness_out(project, "claude") and restarts == []
+    if released == "while-logged-out":
+        record = record_of(project, card["id"])
+        assert record.limit_reassign["state"] == "accepted" and record.holder == launcher.instance
+        assert [item["state"] for item in offer_items(fake, card["id"])] == ["complete"]
+        failing[0] = False
+        run_steps(launcher, 12)
+        assert login.harness_out(project, "claude")
+        assert record_of(project, card["id"]).holder is None
+    elif released == "after-the-credentials-recovered":
+        launcher.tmux.show("ready")
+        assert login.recover(project, "claude", "test", force=True)
+        run_steps(launcher, 12)
+        record = record_of(project, card["id"])
+        assert record.limit_reassign["state"] == "accepted" and record.holder == launcher.instance
+        assert launcher.tmux.pastes == pastes and restarts == []
+        failing[0] = False
+        run_steps(launcher, 12)
+        assert record_of(project, card["id"]).holder is None
+    if released != "after-the-credentials-recovered":
+        assert limit_reassign.episode(launcher)["retire"] is not None and restarts == []
+        launcher.tmux.show("ready")
+        assert login.recover(project, "claude", "test", force=True)
+        run_steps(launcher, 6)
+    assert restarts == [1] and limit_reassign.episode(launcher) is None
+    assert launcher.task is None and launcher.state == "idle" and launcher.tmux.pastes == pastes
+    record = record_of(project, card["id"])
+    assert record.holder is None and record.limit_reassign is None
+    assert worktrees.detached(path) and worktrees.dirty_files(path) == []
+    assert len(comments_with(fake, card["id"], "given back for another agent")) == 1
+
+
+# ---------------------------------------------------------------------- instance recovery (F§5 case 11)
+
+def test_instance_recovery_never_honours_the_old_tick(project, fake, launchers):
+    """F§5 case 11: `instance recover` fences the launcher; the next one resumes the card, retires the ticked,
+    unaccepted offer and offers the new stall afresh."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    show(launcher, NO_RESET)
+    identity = offer_identity(project, fake, launcher, card["id"])
+    tick(fake, card["id"])
+    assert admin.instance_recover(project, launcher.instance)["fenced"]
+    launcher.next_lease_check = 0.0
+    assert launcher.step()
+    release(project, launcher)
+    again = launchers(launcher.instance)
+    again.tmux.on_paste = lambda text: again.tmux.show("working") \
+        if text.startswith("Run the current kankan task") else None
+    again.fresh_agent = True
+    limit_reassign.recover(again)
+    again.resume_held()
+    again.set_state("working")
+    run_steps(again, 4)
+    assert again.task["card"] == card["id"] and again.state == "working"
+    show(again, NO_RESET, 16)
+    episode, op, item, state = offer_identity(project, fake, again, card["id"])
+    assert state == "incomplete" and episode != identity[0] and op != identity[1] and item != identity[2]
+    assert record_of(project, card["id"]).holder == again.instance
+
+
+# ---------------------------------------------------------------------- what the replacement continues (F§4)
+
+@pytest.mark.parametrize("stage, kind", [("impl", "task"), ("impl", "merge_request"), ("review", "task"),
+                                         ("integration", "task")])
+def test_replacement_activation_keeps_counters_and_card_history(project, fake, launchers, stage, kind):
+    """F§4, F§5 case 6: review and test counters, the plan and the merge request survive the release and the
+    replacement's activation."""
+    launcher = launchers(f"{stage}-claude-1")
+    card = held(project, fake, launcher, stage=stage, kind=kind)
+    kept = {"review_cycle": 2, "review_seq": 3, "test_failures": 1, "plan": {"path": "aiplans/x.md"}}
+    if kind == "merge_request":
+        kept["merge_request"] = {"source": "feature", "target": "kankan-agents"}
+    set_record(project, card["id"], **kept)
+    branch = record_of(project, card["id"]).branch
+    other = launchers(f"{stage}-codex-1", harness="codex", agent_type=CODEX, tmux=CodexTmux())
+    other.tmux.on_paste = lambda text: other.tmux.show("working") \
+        if text.startswith("Run the current kankan task") else None
+    other.fresh_agent = True
+    show(launcher, NO_RESET, 16)
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    assert record_of(project, card["id"]).holder is None
+    dispatcher.cycle(project, start=lambda project, name: True)
+    launcher_steps(other, 8)
+    record = record_of(project, card["id"])
+    assert record.holder == other.instance and other.task["phase"] == stage and other.state == "working"
+    assert record.branch == branch and record.kind == kind
+    assert {name: getattr(record, name) for name in kept} == kept
+
+
+@pytest.mark.parametrize("revision", [False, True], ids=["awaiting-approval", "unfinished-revision"])
+@pytest.mark.parametrize("stage", ["analysis", "impl"])
+def test_approval_state_survives_the_reassignment(project, fake, launchers, stage, revision):
+    """F§4, F§5 case 6: the approval request and its unticked item stay. Without a revision the released card waits
+    without an agent; a revision requested before the stall lets a replacement take it."""
+    launcher = launchers(f"{stage}-claude-1")
+    card = held(project, fake, launcher, stage=stage)
+    requested = "2020-01-01T00:00:00.000Z"
+    if stage == "analysis":
+        field, name = "analysis", analysis.APPROVAL_ITEMS[analysis.FUNCTIONAL]
+        value = {"step": f"approve_{analysis.FUNCTIONAL}", "approval_requested_at": requested}
+    else:
+        field, name = "plan", analysis.REVISED_PLAN_ITEM
+        value = {"revised": True, "approval_requested_at": requested, "path": "aiplans/x.md"}
+    set_record(project, card["id"], **{field: value})
+    checklists.ensure_items(project.board, project.trello.card(card["id"]), checklists.USER_COMMANDS, [(name, False)])
+    if revision:
+        fake.user_comment(card["id"], "Please revise the second section.")
+    show(launcher, NO_RESET, 16)
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    record = record_of(project, card["id"])
+    assert record.holder is None and getattr(record, field) == value
+    live = project.board.card(card["id"], limit_reassign.LIVE)
+    assert checklists.find(live, checklists.USER_COMMANDS, name).state == "incomplete"
+    ctx = dispatcher.context(project, project.board.snapshot(limit_reassign.LIVE))
+    assert dispatcher.workflow.eligibility(live, record, stage, ctx.snapshot, ctx) == \
+        ("eligible" if revision else "awaiting approval")
+
+
+def test_unanswered_question_is_taken_up_by_the_replacement(project, fake, launchers, monkeypatch):
+    """F§4: a question reassigned before any answer is eligible at once; the replacement starts a new conversation
+    and a first turn."""
+    from kankan import qa
+    from tests.test_question_cards import held_question
+    launcher = launchers()
+    card, _ = held_question(project, fake, launcher, monkeypatch)
+    old = launcher.task["conversation"]
+    other = launchers("impl-codex-1", harness="codex", agent_type=CODEX, tmux=CodexTmux())
+    other.tmux.on_paste = lambda text: other.tmux.show("working") \
+        if text.startswith("Run the current kankan task") else None
+    other.fresh_agent = True
+    show(launcher, NO_RESET, 16)
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    record = record_of(project, card["id"])
+    assert record.holder is None and record.conversation is None
+    assert _question_eligibility(project, card) == "eligible"
+    dispatcher.cycle(project, start=lambda project, name: True)
+    launcher_steps(other, 8)
+    record = record_of(project, card["id"])
+    assert record.holder == other.instance and other.state == "working"
+    assert record.conversation == other.task["conversation"] != old
+    assert qa.read_turn(project.paths, record.conversation)["token"]
+    assert record.qa_reassigned is None
+
+
+# ---------------------------------------------------------------------- a stale holder's resumption or logout
+
+@pytest.mark.parametrize("owner", ["another-instance", "own-earlier-assignment", "own-successor-assignment"])
+@pytest.mark.parametrize("ticked", [False, True], ids=["unticked", "ticked"])
+@pytest.mark.parametrize("transition", ["resumption", "logout"])
+def test_stale_holder_withdraws_only_its_own_offer(project, fake, launchers, login_check, transition, ticked, owner):
+    """limit-reassign T§1: a launcher that has not yet seen its card's assignment end resumes or logs out. It leaves the
+    offer, tick and label of another instance or of its own successor assignment alone, and still withdraws the stale
+    offer of its own old assignment."""
+    launcher = launchers()
+    other = launchers("impl-claude-2")
+    card = held(project, fake, launcher)
+    show(launcher, RESETS_11)
+    [item] = offer_items(fake, card["id"])
+    labelled = resume_labels(fake, card["id"])
+    assert labelled
+    successor = launcher if owner == "own-successor-assignment" else other
+    holder = {"holder": successor.instance, "assignment": "1" * 16, "session": successor.held_lease.session}
+    offer = record_of(project, card["id"]).limit_reassign
+    assert launcher.task["assignment"] == offer["assignment"] != holder["assignment"]
+    if owner != "own-earlier-assignment":
+        offer = {**offer, "instance": successor.instance, "assignment": holder["assignment"],
+                 "session": holder["session"], "episode": "f" * 16}
+    set_record(project, card["id"], limit_reassign=offer, **holder)
+    if ticked:
+        tick(fake, card["id"])
+    assert launcher.task["card"] == limit_reassign.episode(launcher)["card"] == card["id"]
+    launcher.tmux.show(RESUMED if transition == "resumption" else "logged_out")
+    launcher_steps(launcher, 1)
+    assert limit_reassign.episode(launcher) is None
+    assert (launcher.state == "logged_out") == (transition == "logout")
+    record = record_of(project, card["id"])
+    assert record.holder == successor.instance and resume_labels(fake, card["id"]) == labelled
+    if owner != "own-earlier-assignment":
+        assert record.limit_reassign == offer
+        [kept] = offer_items(fake, card["id"])
+        assert kept["id"] == item["id"] and kept["state"] == ("complete" if ticked else "incomplete")
+    else:
+        assert record.limit_reassign is None and offer_items(fake, card["id"]) == []
+
+
+def test_label_that_never_gets_written_does_not_block_offer_or_release(project, fake, launchers, monkeypatch):
+    """limit-reassign T§1: with every `Resume` label addition failing from the first confirmed limit, the item is
+    still offered, and its tick releases the card with the work saved while the failure goes on."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    path = worktree(project, launcher)
+    branch = record_of(project, card["id"]).branch
+    tip = git(path, "rev-parse", "HEAD")
+    (path / "notes.txt").write_text("draft\n")
+    real_add = project.trello.add_label
+    failures = []
+
+    def failing_add(card_id, label_id, *args, **kwargs):
+        if fake.state["labels"][label_id]["name"].startswith("Resume "):
+            failures.append(label_id)
+            raise KankanError(limit_reassign.Status.NETWORK_ERROR, "board unavailable")
+        return real_add(card_id, label_id, *args, **kwargs)
+    monkeypatch.setattr(project.trello, "add_label", failing_add)
+    show(launcher, RESETS_11)
+    assert failures and resume_labels(fake, card["id"]) == []
+    assert offer_identity(project, fake, launcher, card["id"])[3] == "incomplete"
+    attempts = len(failures)
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    assert len(failures) >= attempts and resume_labels(fake, card["id"]) == []
+    record = record_of(project, card["id"])
+    assert record.holder is None and record.limit_reassign is None and launcher.task is None
+    assert offer_items(fake, card["id"]) == []
+    assert worktrees.detached(path) and worktrees.dirty_files(path) == []
+    assert git(project.paths.repo, "rev-parse", f"refs/heads/{branch}^") == tip
+    assert len(comments_with(fake, card["id"], "given back for another agent")) == 1
