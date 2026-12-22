@@ -350,9 +350,29 @@ def test_prompt_budget(agents, tmp_path):
         messages.TEAMREVIEW_PREAMBLE.format(budget=20, minutes=30).encode() + b"request")
 
 
+def test_prompt_and_result_share_one_timeout_read(agents, tmp_path, monkeypatch):
+    setting = agents.project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE
+    tune.write_value(setting, "teamreview_timeout_minutes", "30")
+    _, agent = activate(agents)
+    prompt = tmp_path / "prompt"
+    prompt.write_bytes(b"request")
+    original = teamreview._write_prompt
+
+    def write_then_retune(project, path, data, minutes):
+        target = original(project, path, data, minutes)
+        tune.write_value(setting, "teamreview_timeout_minutes", "45")
+        return target
+
+    monkeypatch.setattr(teamreview, "_write_prompt", write_then_retune)
+    result = agent.ok("teamreview", "--file", str(prompt))
+    assert result["timeout_seconds"] == 1800
+    assert combined_path(agents.project, result).read_bytes() == (
+        messages.TEAMREVIEW_PREAMBLE.format(budget=20, minutes=30).encode() + b"request")
+
+
 @pytest.mark.parametrize("kind", ["missing", "directory", "fifo", "symlink_loop"])
 @pytest.mark.parametrize("previous", [False, True])
-def test_unreadable_prompt_preserves_snapshot(agents, tmp_path, kind, previous):
+def test_unreadable_prompt_preserves_snapshot(agents, tmp_path, monkeypatch, kind, previous):
     _, agent = activate(agents)
     snapshot = agent.worktree.parent / (teamreview.PREFIX + agent.instance)
     if previous:
@@ -367,7 +387,16 @@ def test_unreadable_prompt_preserves_snapshot(agents, tmp_path, kind, previous):
         other = tmp_path / "other"
         prompt.symlink_to(other)
         other.symlink_to(prompt)
+    original_open = os.open
+    opened = []
+
+    def record_open(path, *args, **kwargs):
+        opened.append(os.fspath(path))
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(teamreview.os, "open", record_open)
     _, result = agent.run("teamreview", "--file", str(prompt))
+    assert str(prompt) not in opened
     assert result["status"] == "needs_action"
     assert str(prompt) in result["message"]
     if kind in ("directory", "fifo"):

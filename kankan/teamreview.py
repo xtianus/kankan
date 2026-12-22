@@ -190,7 +190,8 @@ def _same_model(adapter: Adapter, model: str, caller: tuple[str, str, str] | Non
 
 
 def teammates(project: Project, caller_harness: str, prompt_file: Path | None = None, *,
-              cwd: Path | None = None, skip_reason: str | None = None, caller_type: str | None = None) -> TeamReview:
+              cwd: Path | None = None, skip_reason: str | None = None, caller_type: str | None = None,
+              timeout_minutes: int | None = None) -> TeamReview:
     """Resolve effective settings and local commands, without starting a harness or running a model check. With the
     caller's ``caller_type``, a teammate running the caller's model (another harness, same maker, family and version)
     is skipped with its note (devin-harness T§7)."""
@@ -241,8 +242,8 @@ def teammates(project: Project, caller_harness: str, prompt_file: Path | None = 
                                       shlex.join(argv)))
     if not available and skip_reason is None:
         skip_reason = messages.TEAMREVIEW_NO_TEAMMATE
-    return TeamReview(str(cwd) if cwd is not None else None, skip_reason,
-                      project.settings.get("teamreview_timeout_minutes") * 60, available, notes)
+    minutes = project.settings.get("teamreview_timeout_minutes") if timeout_minutes is None else timeout_minutes
+    return TeamReview(str(cwd) if cwd is not None else None, skip_reason, minutes * 60, available, notes)
 
 
 def budget_minutes(minutes: int) -> int:
@@ -252,6 +253,9 @@ def budget_minutes(minutes: int) -> int:
 def _read_prompt(prompt_file: Path) -> bytes:
     try:
         resolved = prompt_file.expanduser().resolve()
+        if not stat.S_ISREG(os.stat(resolved).st_mode):
+            raise KankanError(Status.NEEDS_ACTION, messages.TEAMREVIEW_PROMPT_UNREADABLE.format(
+                path=prompt_file, error="not a regular file"))
         fd = os.open(resolved, os.O_RDONLY | os.O_NONBLOCK)
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -293,13 +297,14 @@ def prepare(ctx: AgentContext, prompt_file: Path | None = None) -> TeamReview:
         prompt_data = _read_prompt(prompt_file) if prompt_file is not None else None
         path = _snapshot(project, ctx.instance, _path(project, ctx.instance))
         try:
-            combined = (_write_prompt(project, path, prompt_data, project.settings.get("teamreview_timeout_minutes"))
+            timeout_minutes = project.settings.get("teamreview_timeout_minutes")
+            combined = (_write_prompt(project, path, prompt_data, timeout_minutes)
                         if prompt_data is not None else None)
             card = _bound_card(ctx)
             item = messages.TEAMREVIEW_SKIP_OPTION.format(phase=messages.PHASE_NAMES[ctx.phase])
             skip_reason = item if checklists.option(card, item, project.settings) else None
             return teammates(project, ctx.lease.harness, combined, cwd=path, skip_reason=skip_reason,
-                             caller_type=ctx.lease.type)
+                             caller_type=ctx.lease.type, timeout_minutes=timeout_minutes)
         except BaseException:
             try:
                 _remove_snapshot(project, path)
