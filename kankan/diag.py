@@ -20,9 +20,9 @@ from kankan.refstore import INSTANCE_PREFIX, card_ref
 from kankan.trello import Card, Snapshot
 from kankan.adapters import Adapter
 from kankan.model_catalog import AgentType, parse_type
-from kankan import (adapters, boardconfig, boardsettings, cards, cardsections, config, controlcards, deps, dispatcherstate,
-                    ibranches, instances, instancestate, login, messages, notify, prefix, promptcache, tune, workflow,
-                    worktrees)
+from kankan import (adapters, boardconfig, boardsettings, cards, cardsections, config, controlcards, deps,
+                    dispatcherstate, ibranches, instances, instancestate, login, messages, notify, prefix, promptcache,
+                    tune, workflow, worktrees)
 
 if TYPE_CHECKING:
     from kankan.tmux import Tmux

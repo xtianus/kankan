@@ -656,9 +656,15 @@ def optional_effective(project, key):
 
 
 def test_status_assignments_replay_independently(project, fake_trello):
-    """Copied assignments restore each judged choice without changing the other optional setting."""
-    run_up(project, [*FULL[:-1], f"teamreview={OPUS},{CODEX}", f"partners={OPUS_LOW}"])
+    """Copied assignments restore each applied choice, a board override of the saved lists here, without changing the
+    other optional setting."""
+    run_up(project, [*FULL[:-1], f"teamreview={OPUS_HIGH},{CODEX}", f"partners={SONNET}"])
     judged(project, fake_trello)
+    path = project.paths.kankan_dir / "board-settings.json"
+    state = json.loads(path.read_text())
+    state["settings"]["teamreview"]["value"]["claude"] = OPUS
+    state["settings"]["partners"]["value"]["claude"] = OPUS_LOW
+    atomic_write_json(path, state)
     lines = {key: status_assignment(project, key) for key in ("teamreview", "partners")}
     assert lines == {"teamreview": f"teamreview={OPUS},{CODEX}", "partners": f"partners={OPUS_LOW}"}
     run_up(project, [f"teamreview={OPUS_LOW}", f"partners={CODEX}"])
