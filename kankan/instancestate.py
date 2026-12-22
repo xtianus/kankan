@@ -10,7 +10,7 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, ContextManager, Dict, Optional, TypedDict, TypeVar
+from typing import Any, Callable, ContextManager, Dict, Mapping, Optional, TypedDict, TypeVar
 
 from kankan.config import Paths, atomic_write_json, file_lock, read_json
 from kankan.refstore import validate_instance
@@ -131,8 +131,9 @@ class InstanceState:
 
     # ``cards.ActorState`` (which includes ``labels.CauseStore``): label causes and convergence failure counts
 
-    def record_cause(self, card_id: str, label_id: str, cause: str) -> None:
-        labels.note_cause(self.label_causes, card_id, label_id, cause)
+    def record_cause(self, card_id: str, label_id: str, cause: str,
+                     details: Mapping[str, str] | None = None) -> None:
+        labels.note_cause(self.label_causes, card_id, label_id, cause, details)
 
     def cause(self, card_id: str, label_id: str) -> str | None:
         return labels.cause_in(self.label_causes, card_id, label_id)
@@ -159,8 +160,9 @@ class Store:
         self.paths = paths
         self.instance = instance
 
-    def record_cause(self, card_id: str, label_id: str, cause: str) -> None:
-        update_state(self.paths, self.instance, lambda state: state.record_cause(card_id, label_id, cause))
+    def record_cause(self, card_id: str, label_id: str, cause: str,
+                     details: Mapping[str, str] | None = None) -> None:
+        update_state(self.paths, self.instance, lambda state: state.record_cause(card_id, label_id, cause, details))
 
     def cause(self, card_id: str, label_id: str) -> str | None:
         return load_state(self.paths, self.instance).cause(card_id, label_id)

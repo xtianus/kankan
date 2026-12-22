@@ -107,9 +107,9 @@ class MemoryState:
         self.label_causes = {}
         self.convergence_failures = {}
 
-    def record_cause(self, card_id, label_id, cause):
+    def record_cause(self, card_id, label_id, cause, details=None):
         from kankan import labels
-        labels.note_cause(self.label_causes, card_id, label_id, cause)
+        labels.note_cause(self.label_causes, card_id, label_id, cause, details)
 
     def cause(self, card_id, label_id):
         from kankan import labels

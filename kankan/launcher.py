@@ -1638,6 +1638,7 @@ class Launcher:
             else:
                 self.end_task(clear_prefix=False)
             return
+        self.retry_limit_label_cleanup()
         try:
             snapshot = self.project.board.snapshot(LIVE if force else max_age(self.setting("wait_poll_seconds")))
             check_registry(self.project.cfg, snapshot.desc)
@@ -1690,7 +1691,6 @@ class Launcher:
         from kankan import forward
         forward.acknowledge(self)
         self.refresh_prefix(card)
-        self.retry_limit_label_cleanup()
 
     # ------------------------------------------------------------------ question cards (workflow T§11)
     def queue_turn(self, token: str) -> None:
@@ -2209,9 +2209,11 @@ class Launcher:
         self.resume_label = self.resume_window = None
 
     def owned_limit_labels(self, card_id: str) -> Set[str]:
-        """The labels this instance's state says it applied on ``card_id`` for cause ``limit``."""
+        """The labels this instance's state says it applied on ``card_id`` for this assignment's ``limit``."""
         causes = self.load().label_causes.get(card_id, {})
-        return {label_id for label_id, entry in causes.items() if entry.get("cause") == "limit"}
+        assignment = str(self.task.get("assignment") or "") if self.task is not None else ""
+        return {label_id for label_id, entry in causes.items()
+                if entry.get("cause") == "limit" and entry.get("assignment") == assignment}
 
     def clear_limit_labels(self, card_id: str, keep: Optional[str] = None) -> bool:
         """Remove or forget this assignment's owned ``limit`` labels other than ``keep``; False when one may remain.
@@ -2221,19 +2223,21 @@ class Launcher:
         task = self.task
         if task is None or task["card"] != card_id or limit_reassign.pending(self) is not None:
             return True
-        value = self.project.refs.read(card_ref(card_id))
-        record = None
-        if value is not None:
-            try:
-                record = cards.Record.from_blob(value.meta)
-            except KankanError:
-                record = None
-        if record is None:
-            return False
-        if record.holder is None and record.assignment is None and record.session is None:
-            pass
-        elif record.holder != self.instance or record.session != self.held_lease.session \
-                or record.assignment != task.get("assignment"):
+        def assignment_current() -> bool:
+            value = self.project.refs.read(card_ref(card_id))
+            record = None
+            if value is not None:
+                try:
+                    record = cards.Record.from_blob(value.meta)
+                except KankanError:
+                    record = None
+            if record is None:
+                return False
+            if record.holder is None and record.assignment is None and record.session is None:
+                return True
+            return record.holder == self.instance and record.session == self.held_lease.session \
+                and record.assignment == task.get("assignment")
+        if not assignment_current():
             return False
         owned = self.owned_limit_labels(card_id)
         if keep is not None:
@@ -2245,6 +2249,8 @@ class Launcher:
                 if card is None or label_id not in card.label_ids:
                     self.store.forget_cause(card_id, label_id)
                     continue
+                if not assignment_current():
+                    return False
                 if not labels.clear_label(self.project, card_id, label_id, "limit", self.store):
                     complete = False
             except KankanError as err:
@@ -2256,14 +2262,19 @@ class Launcher:
         """After ``end_limit`` and during logout, retry removals of owned limit labels on the held-card schedule."""
         if self.task is None or self.state == "limited":
             return
-        if self.clear_limit_labels(self.task["card"]):
+        card = self.task["card"]
+        if not self.owned_limit_labels(card):
+            self.resume_label = self.resume_window = None
+            return
+        if self.clear_limit_labels(card):
             self.resume_label = self.resume_window = None
 
     def refresh_resume_label(self, cls: Classification) -> None:
         """Track the blocking limit's estimate on the card, independently of the reassignment offer."""
         if self.task is None:
             return
-        card = self.task["card"]
+        task = self.task
+        card = task["card"]
         try:
             if cls.resume_at is None or cls.resume_window is None:
                 if self.clear_limit_labels(card):
@@ -2282,13 +2293,16 @@ class Launcher:
             if new_label in owned and new_label not in present:
                 self.store.forget_cause(card, new_label)
                 owned.discard(new_label)
+            self.resume_label = self.resume_window = None
             if not self.clear_limit_labels(card, keep=new_label):
                 return
             if new_label in present:
                 self.resume_label = new_label if new_label in owned else None
                 self.resume_window = cls.resume_window
                 return
-            labels.set_label(self.project, card, new_label, "limit", self.store)
+            details = {"assignment": str(task.get("assignment") or "")}
+            self.store.record_cause(card, new_label, "limit", details)
+            labels.set_label(self.project, card, new_label, "limit", self.store, details=details)
             self.resume_label = new_label
             self.resume_window = cls.resume_window
         except KankanError as err:

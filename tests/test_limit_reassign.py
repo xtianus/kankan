@@ -1778,3 +1778,77 @@ def test_unanswered_question_is_taken_up_by_the_replacement(project, fake, launc
     assert record.conversation == other.task["conversation"] != old
     assert qa.read_turn(project.paths, record.conversation)["token"]
     assert record.qa_reassigned is None
+
+
+# ---------------------------------------------------------------------- a stale holder's resumption or logout
+
+@pytest.mark.parametrize("owner", ["another-instance", "own-earlier-assignment", "own-successor-assignment"])
+@pytest.mark.parametrize("ticked", [False, True], ids=["unticked", "ticked"])
+@pytest.mark.parametrize("transition", ["resumption", "logout"])
+def test_stale_holder_withdraws_only_its_own_offer(project, fake, launchers, login_check, transition, ticked, owner):
+    """limit-reassign T§1: a launcher that has not yet seen its card's assignment end resumes or logs out. It leaves the
+    offer, tick and label of another instance or of its own successor assignment alone, and still withdraws the stale
+    offer of its own old assignment."""
+    launcher = launchers()
+    other = launchers("impl-claude-2")
+    card = held(project, fake, launcher)
+    show(launcher, RESETS_11)
+    [item] = offer_items(fake, card["id"])
+    labelled = resume_labels(fake, card["id"])
+    assert labelled
+    successor = launcher if owner == "own-successor-assignment" else other
+    holder = {"holder": successor.instance, "assignment": "1" * 16, "session": successor.held_lease.session}
+    offer = record_of(project, card["id"]).limit_reassign
+    assert launcher.task["assignment"] == offer["assignment"] != holder["assignment"]
+    if owner != "own-earlier-assignment":
+        offer = {**offer, "instance": successor.instance, "assignment": holder["assignment"],
+                 "session": holder["session"], "episode": "f" * 16}
+    set_record(project, card["id"], limit_reassign=offer, **holder)
+    if ticked:
+        tick(fake, card["id"])
+    assert launcher.task["card"] == limit_reassign.episode(launcher)["card"] == card["id"]
+    launcher.tmux.show(RESUMED if transition == "resumption" else "logged_out")
+    launcher_steps(launcher, 1)
+    assert limit_reassign.episode(launcher) is None
+    assert (launcher.state == "logged_out") == (transition == "logout")
+    record = record_of(project, card["id"])
+    assert record.holder == successor.instance and resume_labels(fake, card["id"]) == labelled
+    if owner != "own-earlier-assignment":
+        assert record.limit_reassign == offer
+        [kept] = offer_items(fake, card["id"])
+        assert kept["id"] == item["id"] and kept["state"] == ("complete" if ticked else "incomplete")
+    else:
+        assert record.limit_reassign is None and offer_items(fake, card["id"]) == []
+
+
+def test_label_that_never_gets_written_does_not_block_offer_or_release(project, fake, launchers, monkeypatch):
+    """limit-reassign T§1: with every `Resume` label addition failing from the first confirmed limit, the item is
+    still offered, and its tick releases the card with the work saved while the failure goes on."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    path = worktree(project, launcher)
+    branch = record_of(project, card["id"]).branch
+    tip = git(path, "rev-parse", "HEAD")
+    (path / "notes.txt").write_text("draft\n")
+    real_add = project.trello.add_label
+    failures = []
+
+    def failing_add(card_id, label_id, *args, **kwargs):
+        if fake.state["labels"][label_id]["name"].startswith("Resume "):
+            failures.append(label_id)
+            raise KankanError(limit_reassign.Status.NETWORK_ERROR, "board unavailable")
+        return real_add(card_id, label_id, *args, **kwargs)
+    monkeypatch.setattr(project.trello, "add_label", failing_add)
+    show(launcher, RESETS_11)
+    assert failures and resume_labels(fake, card["id"]) == []
+    assert offer_identity(project, fake, launcher, card["id"])[3] == "incomplete"
+    attempts = len(failures)
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    assert len(failures) >= attempts and resume_labels(fake, card["id"]) == []
+    record = record_of(project, card["id"])
+    assert record.holder is None and record.limit_reassign is None and launcher.task is None
+    assert offer_items(fake, card["id"]) == []
+    assert worktrees.detached(path) and worktrees.dirty_files(path) == []
+    assert git(project.paths.repo, "rev-parse", f"refs/heads/{branch}^") == tip
+    assert len(comments_with(fake, card["id"], "given back for another agent")) == 1

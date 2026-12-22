@@ -32,10 +32,14 @@ Use this worktree's environment per the [developer manual §1](../docs/developer
 
 - kankan/limit_reassign.py
 - kankan/launcher.py
+- kankan/labels.py
+- kankan/instancestate.py
+- kankan/dispatcherstate.py
 - kankan/VERSION
 - tests/test_limit_reassign.py
 - tests/test_limits.py
 - tests/test_acceptance_index.py
+- tests/helpers.py
 - aispecs/limit-reassign_spec_technical.md
 - aispecs/workflowagents_spec_functional.md
 - aispecs/workflowagents_spec_technical.md

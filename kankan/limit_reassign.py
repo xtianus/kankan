@@ -269,7 +269,9 @@ def end_episode(launcher: Launcher, current: Optional[dict[str, Any]] = None) ->
     for card_id in cards:
         _, record = _read(launcher.project, card_id)
         data = payload(record)
-        if data is not None and data.get("state") in (OFFERING, OFFERED, WITHDRAWING):
+        assignment = launcher.task.get("assignment") if launcher.task is not None else None
+        if data is not None and data.get("instance") == launcher.instance \
+                and data.get("assignment") == assignment and data.get("state") in (OFFERING, OFFERED, WITHDRAWING):
             withdraw(launcher.project, card_id, data)  # a failure leaves it ``withdrawing``: retried, never ticked
     if current is not None:
         _set_episode(launcher, None)
