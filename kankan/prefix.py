@@ -14,6 +14,46 @@ PREFIXES: dict[str, str] = {
 
 _EMOJI: tuple[str, ...] = tuple(text[:-1] for text in PREFIXES.values())
 _VARIATION_SELECTOR = "️"
+FAST_POLL = "\U0001F525 "
+FAST_POLL_EMOJI = "\U0001F525"
+
+
+def strip_fast_poll_once(name: str) -> str | None:
+    if not name.startswith(FAST_POLL_EMOJI):
+        return None
+    rest = name[len(FAST_POLL_EMOJI):]
+    if rest.startswith(_VARIATION_SELECTOR):
+        rest = rest[1:]
+    return rest[1:] if rest.startswith(" ") else rest
+
+
+def prepend_fast_poll(name: str) -> str:
+    return FAST_POLL + name
+
+
+def leading_fires(name: str) -> int:
+    count = 0
+    while True:
+        rest = strip_fast_poll_once(name)
+        if rest is not None:
+            count += 1
+        else:
+            rest = plain_title_once(name)
+            if rest is None:
+                return count
+        name = rest
+
+
+def remove_one_fire(name: str) -> str | None:
+    rest = name
+    while True:
+        stripped = strip_fast_poll_once(rest)
+        if stripped is not None:
+            return name[:len(name) - len(rest)] + stripped
+        workflow = plain_title_once(rest)
+        if workflow is None:
+            return None
+        rest = workflow
 
 
 def plain_title(name: str) -> str:

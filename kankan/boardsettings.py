@@ -28,7 +28,7 @@ from kankan.errors import KankanError, Status
 from kankan.modelcheck import CheckSandbox, PolledCommand, check_sandbox, classify, confirm_logged_out, tail
 from kankan.refstore import INTEGRATION_PREFIX
 from kankan.trello import Card, Checklist, SettingsRead, marker
-from kankan import boardconfig, messages, notify, settingtree
+from kankan import boardconfig, fastpoll_titles, messages, notify, settingtree
 from kankan.adapters import Adapter, adapter_types, expand, load_adapter, named_catalog, optional_harness
 from kankan.boardconfig import KEYS, OPTIONAL_KEYS, PARTNERS, PHASES, TEAMREVIEW, CardSpec, SettingsState
 from kankan.model_catalog import AgentType, offered_types, parse_type
@@ -150,11 +150,30 @@ def owned_branches(project: Project) -> frozenset[str]:
 
 # ---------------------------------------------------------------------- judgement and feedback
 
-def apply_read(project: Project, read: SettingsRead, *, write: bool = True) -> boardconfig.Evaluation:
+def _projection(
+    project: Project, read: SettingsRead, *,
+    view_before: Optional[fastpoll_titles.JournalView] = None,
+) -> tuple[dict[str, str], dict[str, dict[str, Any]], dict[str, float]]:
+    """The logical names of ``read``'s cards, the journal's rename acknowledgements and the cards' read stamps."""
+    view_after = fastpoll_titles.view(project)
+    sent_at = dict(project.board.last_card_sent_at)
+    effective_names: dict[str, str] = {}
+    for card in read.cards:
+        after = fastpoll_titles.effective_name(card.id, card.name, view_after, sent_at=sent_at.get(card.id))
+        before = after if view_before is None else fastpoll_titles.effective_name(
+            card.id, card.name, view_before, sent_at=sent_at.get(card.id))
+        changed = view_before is not None and view_before.entries.get(card.id) != view_after.entries.get(card.id)
+        effective_names[card.id] = after if changed and before != after else before
+    return effective_names, fastpoll_titles.title_acks(project, view_after), sent_at
+
+
+def apply_read(project: Project, read: SettingsRead, *, write: bool = True,
+               view_before: Optional[fastpoll_titles.JournalView] = None) -> boardconfig.Evaluation:
     """Judge ``read`` and, with ``write``, save the result (under the project lock)."""
+    effective_names, title_acks, sent_at = _projection(project, read, view_before=view_before)
     adapters = adapters_for(project)
     branches = owned_branches(project)
-    evidence = _evidence(project, read) if write else {}
+    evidence = _evidence(project, read, effective_names=effective_names, title_acks=title_acks) if write else {}
     error = project.cfg.labels["error"]
 
     def evaluate() -> boardconfig.Evaluation:
@@ -170,17 +189,22 @@ def apply_read(project: Project, read: SettingsRead, *, write: bool = True) -> b
             # devin-harness T§5: a type renamed by the Devin list is renamed before the judgement, which then reads
             # the unchanged path as the value in force rather than as the user's choice
             _renames(project, state, all_specs, adapters)
-        result = boardconfig.evaluate(read, state, all_specs, branches, evidence)
+        result = boardconfig.evaluate(read, state, all_specs, branches, evidence,
+                                      effective_names=effective_names, title_acks=title_acks)
         if write:
             _save(project, result.state)
         return result
     if not write:
         return evaluate()
     with project_lock(project.paths):
-        return evaluate()
+        result = evaluate()
+    if read.list_available:
+        fastpoll_titles.retire_observed(project, read.cards, sent_at)
+    return result
 
 
-def _evidence(project: Project, read: SettingsRead) -> dict[str, Optional[list[boardconfig.UserTick]]]:
+def _evidence(project: Project, read: SettingsRead, *, effective_names: Optional[Mapping[str, str]] = None,
+              title_acks: Optional[Mapping[str, Any]] = None) -> dict[str, Optional[list[boardconfig.UserTick]]]:
     """Setting-confirmation T§1: the board members' ticks and unticks of each settled setting card whose activity
     changed since its history was last covered; None for a card whose history could not be read. Reads Trello, so it
     runs before the project lock, on a lock-free copy of the state: ``boardconfig.evaluate`` filters the ticks again
@@ -190,11 +214,12 @@ def _evidence(project: Project, read: SettingsRead) -> dict[str, Optional[list[b
         return evidence
     state = load(project)
     for card in read.cards:
+        name = (effective_names or {}).get(card.id, card.name)
         entry = state.cards.get(card.id, {}).get("confirm")
-        if card.closed or entry is None or entry["key"] != boardconfig.BY_TITLE.get(card.name) \
+        if card.closed or entry is None or entry["key"] != boardconfig.BY_TITLE.get(name) \
                 or entry["covered"] == card.last_activity:
             continue
-        settled = boardconfig.settled_activity(card, state.trees)
+        settled = boardconfig.settled_activity(card, state.trees, title_acks, effective_name=name)
         if settled is None or (read.response_date - settled).total_seconds() < boardconfig.SETTLE_SECONDS:
             continue
         try:
@@ -328,8 +353,9 @@ def ensure_list_members(project: Project, read: SettingsRead) -> None:
             _save(project, state)
 
 
-def _judge(project: Project, read: SettingsRead) -> None:
-    apply_read(project, read)
+def _judge(project: Project, read: SettingsRead, *,
+           view_before: Optional[fastpoll_titles.JournalView] = None) -> None:
+    apply_read(project, read, view_before=view_before)
     ensure_list_members(project, read)  # before drain_actions: its comments then need no mention
     record_checks(project)
     drain_actions(project)
@@ -355,8 +381,9 @@ def poll(project: Project, interval: Optional[int] = None) -> Optional[KankanErr
         state.last_fast_read = now
         _save(project, state)
     try:
+        view_before = fastpoll_titles.view(project)
         read = project.board.settings_cards(kankan_list(project), max_age(interval))
-        _judge(project, read)
+        _judge(project, read, view_before=view_before)
         tree_step(project, read)
         fastpoll.observe(project, read.cards)
     except KankanError as err:
@@ -390,8 +417,9 @@ def record_tree(project: Project, card_id: str, user_activity: str, replaced: It
         return
     with project_lock(project.paths):
         state = load(project)
+        effective = fastpoll_titles.effective_name(card.id, card.name, fastpoll_titles.view(project))
         state.trees[card_id] = {"user_activity": user_activity, "own_activity": card.last_activity,
-                                "own_fp": boardconfig.inputs_fingerprint(card)}
+                                "own_fp": boardconfig.inputs_fingerprint(card, effective_name=effective)}
         confirm = state.cards.get(card_id, {}).get("confirm")
         if confirm is not None:
             confirm["replaced"].update({checklist_id: card.last_activity for checklist_id in replaced})
@@ -481,13 +509,16 @@ def tree_step(project: Project, read: SettingsRead) -> None:
         state = load(project)
         all_specs = specs(project, state, adapters_for(project))
         building = {intent.get("card_id") for intent in state.construction.values()}
+        effective_names, _, _ = _projection(project, read)
         titles: dict[str, int] = {}
         for card in read.cards:
+            name = effective_names.get(card.id, card.name)
             if not card.closed:
-                titles[card.name] = titles.get(card.name, 0) + 1
+                titles[name] = titles.get(name, 0) + 1
         for card in read.cards:
-            key = boardconfig.BY_TITLE.get(card.name)
-            if key is None or key not in all_specs or card.closed or titles[card.name] > 1 \
+            name = effective_names.get(card.id, card.name)
+            key = boardconfig.BY_TITLE.get(name)
+            if key is None or key not in all_specs or card.closed or titles[name] > 1 \
                     or card.id in building or key in state.construction:
                 continue
             spec = all_specs[key]
@@ -527,8 +558,9 @@ def _tree_card(project: Project, card_id: str, spec: CardSpec) -> None:
 
 def refresh(project: Project) -> SettingsRead:
     """A live judgement (``doctor``, ``up``, ``status``); errors propagate."""
+    view_before = fastpoll_titles.view(project)
     read = project.board.settings_cards(kankan_list(project), LIVE)
-    _judge(project, read)
+    _judge(project, read, view_before=view_before)
     return read
 
 

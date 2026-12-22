@@ -58,6 +58,8 @@ class FakeTrello:
         self.response_delay = 1.0  # the "delay" fault: the request is served normally after this many seconds
         self.response_date = "auto"
         self.shuffled_comment_ids = False  # comment IDs of one second out of creation order, as on Trello
+        self.rename_updates_activity = True
+        self.put_card_omits_checklists = False
         self._last_now = None
         self.clock_offset = timedelta(0)  # how far the server's clock is ahead: ``pass_time``
         # C1 with nested comment actions (alerts T§30.2 step 4): "serve" as Trello does, "refuse" (400) or "ignore"
@@ -339,6 +341,13 @@ class FakeTrello:
             card = self.state["cards"][card_id]
             before, card["idList"] = card["idList"], list_id
             self._record_list_move(card, before, member_id or self.owner["id"])
+
+    def user_rename(self, card_id: str, name: str) -> dict:
+        with self.lock:
+            card = self.state["cards"][card_id]
+            card["name"] = name
+            card["dateLastActivity"] = self._now()
+            return card
 
     def user_tick_check_item(self, card_id: str, item_id: str, ticked: bool = True, member_id: str = None) -> None:
         """A person ticking (or unticking) a check item in the Trello UI: the state changes and the action is recorded."""
@@ -816,8 +825,9 @@ class FakeTrello:
                     card["desc"] = p["desc"]
                 if "name" in p:
                     card["name"] = p["name"]
-                card["dateLastActivity"] = self._now()
-                return 200, self._card_out(card, False)
+                if self.rename_updates_activity or any(field != "name" for field in p):
+                    card["dateLastActivity"] = self._now()
+                return 200, self._card_out(card, False, checklists=not self.put_card_omits_checklists)
             if len(parts) == 2 and method == "DELETE":
                 del st["cards"][card["id"]]
                 return 200, {}

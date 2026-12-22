@@ -114,6 +114,10 @@ class BoardReader:
         self.state_dir: Optional[Path] = Path(state_dir) if state_dir is not None else None
         self.client: TrelloClient = client
         self.board_id: Optional[str] = board_id
+        self.last_card_sent_at: Dict[str, float] = {}
+
+    def card_mark(self, card_id: str) -> Optional[float]:
+        return self._marks().get(f"card:{card_id}") if self.state_dir is not None else None
 
     @classmethod
     def unbound(cls, client: TrelloClient, board_id: Optional[str] = None) -> "BoardReader":
@@ -449,11 +453,13 @@ class BoardReader:
             marks = self._marks()
             snap = decode_snapshot(board.payload, board.response_date, self.board_id)
             dates = [board.response_date]
+            sent_at: Dict[str, float] = {}
             stale = []
             for card_id in list(snap.cards):
                 key = f"card:{card_id}"
                 unit = self._load(key)
                 part = unit if unit is not None and unit.sent_at > board.sent_at else board
+                sent_at[card_id] = part.sent_at
                 if part.sent_at < not_before or part.sent_at <= marks.get(key, float("-inf")):
                     stale.append(card_id)  # freshness first: a stale unit never removes a card
                     continue
@@ -462,13 +468,16 @@ class BoardReader:
                     self._apply(snap, card_id, decode_card(unit.payload))
             if not stale:
                 snap.response_date = _oldest(dates)
+                self.last_card_sent_at = {cid: sent_at[cid] for cid in snap.cards}
                 return snap
             if len(stale) <= BOARD_PATCH_MAX or attempt == 1:
                 for card_id in stale:
                     read = self._card_read(card_id)
+                    sent_at[card_id] = read.sent_at
                     dates.append(read.response_date)
                     self._apply(snap, card_id, decode_card(read.payload))
                 snap.response_date = _oldest(dates)
+                self.last_card_sent_at = {cid: sent_at[cid] for cid in snap.cards}
                 return snap
             board = self._board(LIVE)
         raise AssertionError("unreachable")

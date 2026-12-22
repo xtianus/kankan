@@ -46,6 +46,7 @@ Checked against `kankan-agents` (`a9b02aa`): the plan remains sound; setting-con
 - `kankan/normalize.py`
 - `kankan/prefix.py`
 - `kankan/settings_setup.py`
+- `kankan/trello.py`
 - `tests/fakes/fake_trello.py`
 - `tests/live/test_trello_live.py`
 - `tests/test_acceptance_index.py`

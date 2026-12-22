@@ -363,6 +363,8 @@ Use `poll_seconds` for new board activity, `wait_poll_seconds` for replies to a 
 
 When a board member ticks or unticks an item or comments on a setting card (`Analysis Agents` and the others in the `kankan` list, including `Partner Agents`) or on a control card, kankan opens a fast-poll window on that card and checks it every `fast_poll_seconds` (3 by default) instead of at the usual pace, so a run of changes gets quick feedback. The first change is noticed at the usual pace, and the window then closes `fast_window_seconds` (30 by default) after kankan noticed the last activity, or when the card leaves the `kankan` list. A change noticed later than the window plus the usual pace after it was made opens no window; ticks and comments made by kankan itself never open or extend it, and `fast_window_seconds=0` turns the feature off. `kankan status` lists the open windows with the seconds left.
 
+While a card's fast-poll window is open, kankan puts `🔥 ` at the front of that card's title, before any other kankan prefix. It removes it when the window closes: on expiry, when fast polling is disabled, or when the card is moved or archived. Your title edits are preserved, as is any `🔥` you had already written in the title. Editing or removing the `🔥` by hand does not affect fast polling.
+
 ## Appendix A. Command reference
 
 | Command | Use |

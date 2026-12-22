@@ -1,16 +1,18 @@
 """Choice trees on the board (setting-tree T§4, T§6, T§10 "Integration"): the tree step after a user's tick or untick,
-the flat conversion of an existing board, the construction lock, a racing user tick and the fast pace."""
+the flat conversion of an existing board, the construction lock, a racing user tick, the fast pace and the judgement
+of a card with the fast-poll indicator (fast-poll-indicator F§3 check 6)."""
 
 import threading
 import types
 
 import pytest
 
-from kankan import boardsettings, fastpoll, messages, settings_setup, settingtree
+from kankan import boardsettings, fastpoll, fastpoll_titles, messages, prefix, settings_setup, settingtree
 from kankan.boardreader import LIVE
 from tests.helpers import bind_project, dispatcher_actor
-from tests.test_phase_settings import (IMPL, TEAM, card, override_models, tree_read, checklists, effective_name, has_error, judge,
-                                       kankan_comments, tree_of, up)
+from tests.test_fastpoll import renames, title_of
+from tests.test_phase_settings import (IMPL, TEAM, card, choose, override_models, tree_read, checklists, effective_name,
+                                       has_error, judge, kankan_comments, tree_of, up)
 
 WINDOW = 30
 FAST = 3
@@ -336,3 +338,108 @@ def test_a_devin_checklist_is_a_tree_of_its_own_levels_with_a_help_line(project,
     step(project)
     [(first, _), (second, _), *rest] = shown(fake_trello, team["id"], "devin")
     assert (first, second) == ("paid", "fusion") and rest and all(not ticked for _, ticked in rest)
+
+
+# ---------------------------------------------------------------------- the indicator (fast-poll-indicator T§4, T§5)
+
+FIRE = prefix.FAST_POLL
+UNCHANGED = "unchanged; still using"
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The wall clock of the windows and of the title work, moved by ``clock.offset``."""
+    import time
+    real_time = time.time
+    clock = types.SimpleNamespace(offset=0.0)
+    clock.time = lambda: real_time() + clock.offset
+    monkeypatch.setattr(fastpoll, "time", clock)
+    monkeypatch.setattr(fastpoll_titles, "time", clock)
+    return clock
+
+
+def observe_kankan(project, clock):
+    clock.offset += FAST + 1
+    snap = project.board.snapshot(LIVE)
+    fastpoll.observe(project, [c for c in snap.cards.values() if c.list_id == project.cfg.lists["kankan"]])
+
+
+def indicated(project, fake, clock):
+    """A judged board whose Implementation Agents card has the indicator, opened by a comment."""
+    impl = started(project, fake)
+    observe_kankan(project, clock)  # places the cursor
+    fake.user_comment(impl, "a note")
+    observe_kankan(project, clock)
+    assert title_of(fake, impl) == FIRE + IMPL
+    return impl
+
+
+@pytest.mark.parametrize("omits_checklists", [False, True])
+def test_ac6_the_rename_does_not_delay_the_judgement_of_an_unchanged_choice(project, fake_trello, clock,
+                                                                            omits_checklists):
+    fake_trello.put_card_omits_checklists = omits_checklists
+    impl = started(project, fake_trello)
+    observe_kankan(project, clock)
+    choose(fake_trello, impl, "codex", "codex-gpt61terra-medium")
+    fake_trello.pass_time(11)  # the choice is otherwise due
+    chosen_at = fake_trello.state["cards"][impl]["dateLastActivity"]
+    observe_kankan(project, clock)
+    assert title_of(fake_trello, impl) == FIRE + IMPL
+    assert fake_trello.state["cards"][impl]["dateLastActivity"] != chosen_at  # the rename moved the activity
+    boardsettings.refresh(project)  # at once
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61terra-medium", "card")
+    assert kankan_comments(fake_trello, impl, "applied: `codex-gpt61sol-high` → `codex-gpt61terra-medium`")
+    assert not has_error(project, fake_trello, impl)
+
+
+def test_ac6_a_later_checklist_edit_under_the_indicator_is_judged(project, fake_trello, clock):
+    impl = indicated(project, fake_trello, clock)
+    choose(fake_trello, impl, "codex", "codex-gpt61terra-medium")
+    judge(project, fake_trello)
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61terra-medium", "card")
+    assert kankan_comments(fake_trello, impl, "applied: `codex-gpt61sol-high` → `codex-gpt61terra-medium`")
+    assert title_of(fake_trello, impl) == FIRE + IMPL
+
+
+def test_ac6_the_rename_is_not_confirmed_but_a_users_round_trip_is(project, fake_trello, clock):
+    impl = indicated(project, fake_trello, clock)
+    for _ in range(2):
+        judge(project, fake_trello)
+    assert not kankan_comments(fake_trello, impl, UNCHANGED)
+    user_tick(fake_trello, impl, "claude", "medium", False)
+    user_tick(fake_trello, impl, "claude", "medium")
+    judge(project, fake_trello)
+    assert len(kankan_comments(fake_trello, impl, UNCHANGED)) == 1
+    assert title_of(fake_trello, impl) == FIRE + IMPL
+
+
+def test_ac6_a_read_of_the_decorated_name_completing_after_removal_is_still_recognized(project, fake_trello, clock):
+    impl = indicated(project, fake_trello, clock)
+    read = project.board.settings_cards(boardsettings.kankan_list(project), LIVE)
+    assert [c.name for c in read.cards if c.id == impl] == [FIRE + IMPL]
+    sent_at = dict(project.board.last_card_sent_at)  # when that read was sent
+    clock.offset += WINDOW + 1
+    observe_kankan(project, clock)
+    assert title_of(fake_trello, impl) == IMPL
+    comments = fake_trello.card_comments(impl)
+    project.board.last_card_sent_at = sent_at
+    boardsettings.apply_read(project, read)  # the read of before the removal is judged now
+    assert not has_error(project, fake_trello, impl)
+    assert fake_trello.card_comments(impl) == comments
+    assert not boardsettings.load(project).cards.get(impl, {}).get("invalid")
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61sol-high", "card")
+
+
+def test_the_indicator_costs_one_write_to_add_and_one_to_remove(project, fake_trello, clock):
+    impl = indicated(project, fake_trello, clock)
+    actor = dispatcher_actor(project)
+    for _ in range(3):
+        observe_kankan(project, clock)
+        fastpoll.step(project, actor)
+    judge(project, fake_trello)
+    assert renames(fake_trello, impl) == [FIRE + IMPL]
+    clock.offset += WINDOW + 1
+    for _ in range(3):
+        observe_kankan(project, clock)
+        fastpoll.step(project, actor)
+    assert renames(fake_trello, impl) == [FIRE + IMPL, IMPL]

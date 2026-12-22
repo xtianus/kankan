@@ -9,6 +9,7 @@ import os
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from kankan import fastpoll_titles
 from kankan import clock, gitutil
 from kankan.boardreader import LIVE
 from kankan.config import project_lock
@@ -146,9 +147,8 @@ def release_force(project: Project, card: str, force: bool) -> Dict[str, Any]:
     # the Trello writes after the lock (workflow T§3.4), as a transition's comment: the prefix and the comment
     trello_card = project.board.card(record.card, LIVE)
     if trello_card is not None:
-        plain = prefix.plain_title(trello_card.name)
-        if plain != trello_card.name:
-            project.trello.set_card_name(record.card, plain)
+        fastpoll_titles.mutate_workflow_title(
+            project, record.card, lambda eff: prefix.plain_title(eff) if prefix.plain_title(eff) != eff else None)
         try:
             project.trello.comment_once(record.card, messages.ADMIN_RELEASED, f"admin-release-{value.oid}")
         except KankanError as err:

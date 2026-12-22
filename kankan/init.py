@@ -19,7 +19,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Callable, Collection, List, Optional, Tuple, Union
 
-from kankan import auditlog, clock, gitutil
+from kankan import auditlog, clock, fastpoll_titles, gitutil
 from kankan.boardreader import LIVE, BoardReader
 from kankan.config import CredentialsNotFound, Paths, atomic_write_json, project_lock, registry_block, user_credentials_path, \
     write_registry_block
@@ -208,8 +208,10 @@ def stranded(paths: Paths, cfg: Config, snap: Snapshot) -> List[str]:
     phase_lists = {lists[key] for key in ("normalization", "analysis", "impl", "review", "integration")} - {""}
     workflow_lists = phase_lists | ({lists["blocked"]} - {""})
     cards = sorted((card for card in snap.cards.values() if not card.closed), key=lambda card: card.pos)
-    held = [card for card in cards if card.list_id in phase_lists and prefix.plain_title(card.name) != card.name
-            and not card.name.startswith(prefix.PREFIXES["normalized"].rstrip())]
+    journal = fastpoll_titles.view_paths(paths)
+    effective = {card.id: fastpoll_titles.effective_name(card.id, card.name, journal) for card in cards}
+    held = [card for card in cards if card.list_id in phase_lists and prefix.plain_title(effective[card.id]) != effective[card.id]
+            and not effective[card.id].startswith(prefix.PREFIXES["normalized"].rstrip())]
     if held:
         lines.append(messages.TAKEOVER_HELD.format(cards=", ".join(f"{card.short} ({snap.lists[card.list_id].name})"
                                                                    if card.list_id in snap.lists else card.short
@@ -307,7 +309,7 @@ def list_pos(order: List[str], key: str, present: dict[str, TList], board_lists:
 
 
 def ensure_lists(cfg: Config, client: TrelloClient, snap: Snapshot, ask: _Asker, *, list_prefix: str,
-                 old_list_prefix: str, exclude_adopt: Collection[str] = ()) -> None:
+                 old_list_prefix: str, exclude_adopt: Collection[str] = (), paths: Optional[Paths] = None) -> None:
     """Step 3: each list of the default order (``Normalization`` only when used): the saved one when open, else an
     open list named with ``list_prefix``, ``old_list_prefix`` or no prefix, in this order (offered for adoption,
     keeping its name), else created at its place, named with ``list_prefix``. Turning normalization off archives the
@@ -318,8 +320,12 @@ def ensure_lists(cfg: Config, client: TrelloClient, snap: Snapshot, ask: _Asker,
         if current is not None and not current.closed:
             cards = [card for card in snap.cards.values() if card.list_id == current.id and not card.closed]
             if cards:
+                journal = fastpoll_titles.view_paths(paths) if paths is not None else None
+                card_names = [fastpoll_titles.effective_name(card.id, card.name, journal) if journal is not None
+                              else card.name for card in cards]
                 raise KankanError(Status.NEEDS_ACTION, messages.INIT_NORMALIZATION_NOT_EMPTY.format(
-                    cards=", ".join(f"{card.short} ({prefix.plain_title(card.name)})" for card in cards)))
+                    cards=", ".join(f"{card.short} ({prefix.plain_title(name)})"
+                                    for card, name in zip(cards, card_names))))
             client.archive_list(current.id)
     order = [key for key in LIST_KEYS if cfg.normalization or key != "normalization"]
     board_lists = list(snap.lists.values())
@@ -599,7 +605,7 @@ def init(cwd: Union[str, Path], url: Optional[str], credentials: Optional[Path] 
                                              "list_prefix": list_prefix, "normalization": cfg.normalization})
         reader = BoardReader.unbound(client, cfg.board_id)
         snap = reader.snapshot(LIVE)
-        ensure_lists(cfg, client, snap, ask, list_prefix=list_prefix, old_list_prefix=old_prefix)
+        ensure_lists(cfg, client, snap, ask, list_prefix=list_prefix, old_list_prefix=old_prefix, paths=paths)
         ensure_labels(cfg, client, snap)
         if list_prefix != old_prefix:
             # renamed before the answer is saved: after a failed rename the next run finds the rest by the old prefix

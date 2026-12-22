@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
+from kankan import fastpoll_titles
 from kankan import build, gitutil
 from kankan.boardreader import LIVE, max_age
 from kankan.config import project_lock, read_json
@@ -36,7 +37,7 @@ from kankan.errors import KankanError, Status
 from kankan.refstore import RefValue, Update, card_ref
 from kankan.trello import COMMENT_MAX, MARKER_PREFIX, Attachment, Card, Comment
 from kankan import (activation, analysis, attachments, boardsettings, cards, cardsections, cardsections_feedback,
-                       checklists, instances, instancestate, labels, messages, notify, overlap, prefix,
+                       checklists, instances, instancestate, labels, messages, notify, overlap,
                        promptcache, unheld, workflow, worktrees)
 from kankan.cards import Record
 from kankan.config import LIST_NAMES
@@ -1307,7 +1308,8 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
         "task_id": current.get("id"), "phase": phase, "kind": kind,
         **({"step": step} if step is not None else {}),
         "workflow": workflow,
-        "card_id": card.id, "short": card.short, "title": prefix.plain_title(card.name), "url": card.url,
+        "card_id": card.id, "short": card.short, "title": fastpoll_titles.effective_title(
+            project, card.id, card.name, sent_at=project.board.last_card_sent_at.get(card.id)), "url": card.url,
         "desc": desc, "card_instructions": instructions, "card_instructions_error": problems,
         "checklist": [{"checklist": name, "name": item.name.strip(), "ticked": item.state == "complete"}
                       for name in (checklists.WORKFLOW, checklists.USER_COMMANDS)

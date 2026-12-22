@@ -1408,10 +1408,10 @@ class TrelloClient:
         return _card(self._ok("PUT", f"/1/cards/{card_id}", body={"closed": "true"}))
 
     @_reports("card", card="card_id")
-    def set_card_name(self, card_id: str, name: str) -> Card:
+    def set_card_name(self, card_id: str, name: str, *, retry: bool = True) -> Card:
         """C11: update a card's title (its title prefix, workflow T§4.6). Not conditional: a concurrent user edit
         can be overwritten, or overwrite it (G8)."""
-        return _card(self._ok("PUT", f"/1/cards/{card_id}", body={"name": name}))
+        return _card(self._ok("PUT", f"/1/cards/{card_id}", body={"name": name}, retry=retry))
 
     @_reports("card_set", list_="list_id")
     def create_card(self, list_id: str, name: str, desc: str = "", pos: str | int | float = "bottom") -> Card:

@@ -1,4 +1,4 @@
-# Fast-poll title indicator — functional specification (not implemented)
+# Fast-poll title indicator — functional specification
 
 ## 1. Scope
 

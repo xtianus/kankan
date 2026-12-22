@@ -429,3 +429,31 @@ def test_live_check_item_history_of_a_card(live_board, run_prefix):
     client.delete_checklist(second.id, card_id=card.id)  # the actions of a deleted checklist keep its ID too
     left = client.check_item_history(card.id, rows[-1]["date"])
     assert [(a.id, a.data["checklist"]["id"]) for a in left] == [(r["id"], r["data"]["checklist"]["id"]) for r in rows]
+
+
+def test_live_card_rename_activity_and_archived(live_board, run_prefix):
+    """Fast-poll indicator T§5: observe rename activity and rename an archived card by ID."""
+    import time
+
+    client, board, created = live_board
+    lst = client.create_list(board["id"], f"{run_prefix} rename")
+    created["lists"].append(lst.id)
+    card = client.create_card(lst.id, f"{run_prefix} rename")
+    created["cards"].append(card.id)
+    before = client.card(card.id)
+    assert before is not None
+    time.sleep(1.1)
+    renamed = client.set_card_name(card.id, f"\U0001F525 {before.name}")
+    after = client.card(card.id)
+    assert renamed.name == f"\U0001F525 {before.name}"
+    assert after is not None and after.name == renamed.name
+    assert renamed.last_activity and after.last_activity == renamed.last_activity
+    print(f"Rename advanced dateLastActivity: {renamed.last_activity != before.last_activity}")
+
+    client.archive_card(card.id)
+    archived = client.card(card.id)
+    assert archived is not None and archived.closed is True and archived.name == renamed.name
+    cleaned = client.set_card_name(card.id, before.name)
+    archived_after = client.card(card.id)
+    assert cleaned.closed is True and cleaned.name == before.name
+    assert archived_after is not None and archived_after.closed is True and archived_after.name == before.name
