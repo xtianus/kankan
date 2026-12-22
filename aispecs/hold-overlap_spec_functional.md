@@ -13,16 +13,16 @@ A card in `Implementation` waits for every card started earlier whose affected f
 A started card that carries the `HOLD` label makes no other card wait for its files.
 
 - The label alone decides. It counts as soon as kankan next reads the board, even if the agent working on the card has not yet saved its work and given the card back.
-- It counts in every list of the workflow: `Normalization`, `Analysis`, `Implementation`, `Review` and `Integration`. A started card moved to `Normalization` gets `HOLD` there from kankan ([workflow F§5.1](workflow_spec_functional.md#51-normalization)), so it stops holding back other cards until the user removes the label.
+- It counts in every list of the workflow: `Normalization`, `Analysis`, `Implementation`, `Review` and `Integration`. A started card moved to `Normalization` keeps its claim order but gets `HOLD` there from kankan ([workflow F§5.1](workflow_spec_functional.md#51-normalization)), so from then until the user removes the label it holds back no other card.
 - It does not matter who set the label, the user or kankan.
 - A waiting card that nothing else holds back becomes available to an implementer at kankan's next check of the board. If it also overlaps another started card that is earlier and not on `HOLD`, it waits for that one, and `kankan status` and the comment name that one.
-- The card on `HOLD` loses nothing: it keeps its plan, its branch and its claim order, and `kankan status` shows it with reason `hold` as before.
+- The card on `HOLD` loses nothing: it keeps its plan, its branch and its claim order, and once its agent has given it back `kankan status` shows it with reason `hold` in the phase lists, as before.
 
 ## 3. When `HOLD` is removed
 
 The usual order applies again from the next time kankan gives out implementation work, with the claim order the card had before `HOLD`:
 
-- Later cards that overlap it and are still waiting for an implementer wait for it again.
+- Later cards that overlap it and are still waiting for an implementer wait for it again. So does a card just given to an implementer that has not begun to work on it: kankan checks the order once more before the work begins, and puts the card back to wait.
 - A later card that an agent is already working on is not interrupted, in any phase. It finishes that phase. If it then returns to `Implementation` for fixes, it waits for the earlier card.
 - The card taken off `HOLD` does not wait for later cards that started meanwhile, because its claim is earlier. Two overlapping cards can therefore be worked on at the same time. This is already possible when two started cards turn out to overlap, and conflicts are resolved at integration ([workflow F§8](workflow_spec_functional.md#8-implementation-order-and-overlapping-cards)).
 
@@ -42,13 +42,13 @@ Comments already on the board keep their text. There is still one comment per ca
 
 ## 6. Acceptance tests
 
-In all tests card A is started, card B is not started, both have the same integration branch and their affected files overlap.
+In all tests card A is started, card B is not started at the beginning, both have the same integration branch and their affected files overlap. Nothing but the overlap holds B back, and an implementer is free for it unless the test says otherwise.
 
-1. A and B are in `Implementation` and A is on `HOLD`. B is given to an implementer and gets no overlap comment. `kankan status` shows A with reason `hold`.
-2. The same with A in `Review`, `Integration`, `Analysis` or `Normalization`.
+1. A and B are in `Implementation`. A waits for another reason, such as an approval, and B waits with `overlaps A`. The user puts A on `HOLD`: at the next check B is given to an implementer, and `kankan status` shows A with reason `hold`.
+2. The same with A in `Review`, `Integration`, `Analysis` or `Normalization`: B waits with `overlaps A` while A has no `HOLD`, and is given to an implementer once A has it.
 3. An agent is working on A and B waits with `overlaps A`. The user puts A on `HOLD`. B is given to an implementer at the next check, even while A's agent is still saving its work.
-4. A on `HOLD` was claimed first, started card D second and not on `HOLD`, and B overlaps both. B waits with `overlaps D` and gets one comment naming D.
-5. B waited for A and got the comment, then A was put on `HOLD` while no implementer was free. `HOLD` is removed before B is taken: B waits with `overlaps A` again, with no second comment.
+4. A was claimed first and is on `HOLD` from the beginning. Started card D was claimed second and is not on `HOLD`. B overlaps both and has no overlap comment yet. B waits with `overlaps D` and gets one comment, naming D.
+5. B waited for A and got the comment. No implementer is free. A is put on `HOLD`, and at the next check `kankan status` shows B waiting for a free implementer instead of `overlaps A`. `HOLD` is then removed: B waits with `overlaps A` again, with no second comment.
 6. B started while A was on `HOLD`, and `HOLD` is then removed. B's agent goes on with its phase, and A can be given to an agent at the same time. When B returns to `Implementation` for fixes while A is still in the workflow, B waits with `overlaps A`.
 7. After `HOLD` is put on A and removed, A's plan, branch and claim order are the same as before.
 8. B has A attached as a dependency and A is on `HOLD`: B waits with `dependency`.
