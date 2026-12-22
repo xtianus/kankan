@@ -1,15 +1,18 @@
 """The fast step of the fast-poll window (fast-poll T§5, T§7; fast-poll F§9 tests 5, 6, 9 and 10), its callers (the
-dispatcher's sleep loop, the launcher's fallback duties) and ``controlcards.ticks(only=)``."""
+dispatcher's sleep loop, the launcher's fallback duties) and ``controlcards.ticks(only=)``. Also the title indicator
+through both callers (fast-poll-indicator F§3 checks 2, 4 and 5)."""
 import json
 import types
 
 import pytest
 
-from kankan import boardsettings, checklists, controlcards, dispatcher, fastpoll, gitutil, ibranches
+from kankan import (boardsettings, checklists, controlcards, dispatcher, fastpoll, fastpoll_titles, gitutil, ibranches,
+                    launcher, login, prefix)
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError, Status
-from tests.helpers import bind_project, dispatcher_actor
+from tests.helpers import bind_project, dispatcher_actor, write_settings
 from tests.test_controlcards import commit_on
+from tests.test_fastpoll import renames, title_of
 
 WINDOW = 30
 FAST = 3
@@ -28,14 +31,16 @@ def fake(fake_trello):
 
 
 class Clock:
-    """A controllable wall clock for ``kankan.fastpoll`` (the server dates of the fake stay real, so an action's age
-    is about 0)."""
+    """A controllable wall clock for ``kankan.fastpoll`` and ``kankan.fastpoll_titles`` (the server dates of the fake
+    stay real, so an action's age is about 0)."""
 
     def __init__(self, monkeypatch):
         import time
         self.offset = 0.0
         self._real = time.time
-        monkeypatch.setattr(fastpoll, "time", types.SimpleNamespace(time=lambda: self._real() + self.offset))
+        wall = types.SimpleNamespace(time=lambda: self._real() + self.offset)
+        monkeypatch.setattr(fastpoll, "time", wall)
+        monkeypatch.setattr(fastpoll_titles, "time", wall)
 
     def advance(self, seconds):
         self.offset += seconds
@@ -276,7 +281,6 @@ def test_dispatcher_loop_runs_the_fast_step_every_interval_and_stops_at_once(pro
 
 
 def test_launcher_fallback_duties_use_the_fast_interval_during_a_settings_window(project, monkeypatch):
-    from kankan import launcher, login
     seen = []
     monkeypatch.setattr(login, "dispatcher_alive", lambda paths: False)
     monkeypatch.setattr(boardsettings, "poll", lambda project, interval=None: seen.append(interval))
@@ -290,3 +294,117 @@ def test_launcher_fallback_duties_use_the_fast_interval_during_a_settings_window
     stub.next_duties = 0.0
     launcher.Launcher.fallback_duties(stub)  # type: ignore[arg-type]
     assert stub.next_duties == 100.0 + project.settings.get("settings_poll_seconds")
+
+
+# ------------------------------------------------------------ the title indicator (fast-poll-indicator F§3, T§5)
+
+FIRE = prefix.FAST_POLL
+PATHS = ["dispatcher", "launcher"]
+
+
+def open_window(project, fake, clock, card_id):
+    """A member's comment opens the card's window, and with it the indicator."""
+    original = title_of(fake, card_id)
+    prime(project, clock)
+    fake.user_comment(card_id, "hello")
+    observe(project)
+    assert title_of(fake, card_id) == FIRE + original
+    return original
+
+
+def title_pass(path, project, monkeypatch):
+    """One pass of the dispatcher's fast step, or of a launcher's fallback duties while no dispatcher runs."""
+    if path == "dispatcher":
+        dispatcher._fast_step(project, dispatcher_actor(project))
+        return
+    monkeypatch.setattr(login, "dispatcher_alive", lambda paths: False)
+    monkeypatch.setattr(boardsettings, "poll", lambda project, interval=None: None)
+    stub = types.SimpleNamespace(project=project, next_duties=0.0, pane=None, tmux=None, coordinator=None,
+                                 setting=project.settings.get, log=lambda *a, **k: None)
+    launcher.Launcher.fallback_duties(stub)  # type: ignore[arg-type]
+
+
+def test_ac2_overlapping_windows_each_remove_their_own_indicator(project, fake, clock):
+    actor, control = control_card(project)
+    setting = fake.add_card(project.cfg.lists["kankan"], "Review Agents")["id"]
+    control_title = title_of(fake, control)
+    open_window(project, fake, clock, setting)
+    clock.advance(10)
+    fake.user_comment(control, "hello")
+    observe(project)
+    assert title_of(fake, setting) == FIRE + "Review Agents"
+    assert title_of(fake, control) == FIRE + control_title
+    clock.advance(WINDOW - 10 + 1)  # the setting card's window has expired, the control card's has not
+    fastpoll.step(project, actor)
+    assert title_of(fake, setting) == "Review Agents"
+    assert title_of(fake, control) == FIRE + control_title
+    clock.advance(10)
+    assert fastpoll.windows(project) == []
+    fastpoll.step(project, actor)  # no window is open: the due title work still runs
+    assert title_of(fake, control) == control_title
+
+
+def test_ac4_a_fire_of_the_user_survives_cleanup(project, fake, clock):
+    actor, card_id = control_card(project)
+    mine = FIRE + title_of(fake, card_id)
+    fake.user_rename(card_id, mine)
+    assert open_window(project, fake, clock, card_id) == mine
+    clock.advance(WINDOW + 1)
+    fastpoll.step(project, actor)
+    assert title_of(fake, card_id) == mine
+    fastpoll.step(project, actor)
+    assert renames(fake, card_id) == [FIRE + mine, mine]
+
+
+@pytest.mark.parametrize("backed_off", [False, True])
+@pytest.mark.parametrize("path", PATHS)
+def test_ac5_the_final_windows_expiry_cleans_up_on_both_paths(project, fake, clock, monkeypatch, path, backed_off):
+    actor, card_id = control_card(project)
+    original = open_window(project, fake, clock, card_id)
+    clock.advance(WINDOW + 1)
+    if backed_off:
+        fastpoll.failed(project, KankanError(Status.NETWORK_ERROR, "down"))
+        assert fastpoll.backing_off(project)
+    assert fastpoll.windows(project) == []
+    reads = len(activity_reads(fake))
+    title_pass(path, project, monkeypatch)
+    assert title_of(fake, card_id) == original
+    assert len(activity_reads(fake)) == reads
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_ac5_an_outage_across_expiry_is_retried_until_the_indicator_is_gone(project, fake, clock, monkeypatch, path):
+    actor, card_id = control_card(project)
+    original = open_window(project, fake, clock, card_id)
+    clock.advance(WINDOW + 1)
+    fake.inject("GET", r"/1/cards/", "503", times=100)
+    fake.inject("PUT", r"/1/cards/", "503", times=100)
+    title_pass(path, project, monkeypatch)
+    assert title_of(fake, card_id) == FIRE + original
+    sent = len(fake.requests)
+    title_pass(path, project, monkeypatch)  # the retry has its own deadline: nothing before it
+    assert len(fake.requests) == sent
+    fake.faults.clear()
+    clock.advance(project.settings.get("poll_seconds") + 1)
+    title_pass(path, project, monkeypatch)
+    assert title_of(fake, card_id) == original
+
+
+def test_ac5_a_window_opening_before_the_cleanup_retry_keeps_one_indicator(project, fake, clock):
+    write_settings(project.main_checkout, {"poll_seconds": 5})  # the retry comes while the new window is open
+    actor, card_id = control_card(project)
+    original = open_window(project, fake, clock, card_id)
+    clock.advance(WINDOW + 1)
+    fake.inject("PUT", r"/1/cards/", "503", times=100)
+    fastpoll.step(project, actor)
+    assert title_of(fake, card_id) == FIRE + original
+    fake.faults.clear()
+    fake.user_comment(card_id, "again")
+    observe(project)
+    assert [w.card_id for w in fastpoll.windows(project)] == [card_id]
+    clock.advance(6)
+    fastpoll.step(project, actor)
+    assert title_of(fake, card_id) == FIRE + original
+    clock.advance(WINDOW + 1)
+    fastpoll.step(project, actor)
+    assert title_of(fake, card_id) == original

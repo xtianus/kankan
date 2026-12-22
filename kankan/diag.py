@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
 
+from kankan import fastpoll_titles
 from kankan import gitutil
 from kankan.boardreader import LIVE, max_age
 from kankan.config import Paths, project_lock, read_json
@@ -18,10 +19,10 @@ from kankan.errors import KankanError, Status
 from kankan.refstore import INSTANCE_PREFIX, card_ref
 from kankan.trello import Card, Snapshot
 from kankan.adapters import Adapter
-from kankan.model_catalog import AgentType
-from kankan import (adapters, boardsettings, cards, cardsections, config, controlcards, deps, dispatcherstate,
-                    ibranches, instances, instancestate, login, messages, notify, prefix, promptcache, tune, workflow,
-                    worktrees)
+from kankan.model_catalog import AgentType, parse_type
+from kankan import (adapters, boardconfig, boardsettings, cards, cardsections, config, controlcards, deps,
+                    dispatcherstate, ibranches, instances, instancestate, login, messages, notify, prefix, promptcache,
+                    tune, workflow, worktrees)
 
 if TYPE_CHECKING:
     from kankan.tmux import Tmux
@@ -171,6 +172,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
     ``max_age(poll_seconds)``. ``verbose`` adds the last screen lines of the blocked instances."""
     cfg = project.reload_config()
     snap = project.board.snapshot(max_age(project.settings.get("poll_seconds")))
+    journal = fastpoll_titles.view(project)
     board: Dict[str, Any] = {"version": config.BOARD_VERSION, "bound": True, "problem": None}
     try:
         config.check_registry(cfg, snap.desc)
@@ -227,7 +229,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
                      if dep_context.dependency_applies(card, records.get(card.id)) else [])
             if reason is None and not notes:
                 continue
-            entry: Dict[str, Any] = {"card": card.id, "short": card.short, "title": prefix.plain_title(card.name),
+            entry: Dict[str, Any] = {"card": card.id, "short": card.short, "title": fastpoll_titles.effective_title(project, card, journal),
                                      "reason": reason, "dependencies_elsewhere": notes}
             details = state.dependency_details.get(card.id, {})
             if reason == workflow.DEPENDENCY and isinstance(details, dict) and details.get("phase") == phase:
@@ -253,6 +255,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
             "adapter_error": adapter_error,
             "list_warning": None if kankan_list is not None and not kankan_list.closed
             else messages.STATUS_KANKAN_LIST_MISSING,
+            **_optional_settings(project, settings_state, None if adapter_error else loaded),
         },
         "login": login.status_lines(project),
         # claude-model-checks F§2: the harnesses a model check's usage limit pauses, even with no card waiting
@@ -268,10 +271,44 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
     }
 
 
+def _optional_settings(project: Project, state: boardconfig.SettingsState, loaded: Optional[Mapping[str, Adapter]]
+                       ) -> Dict[str, Optional[List[str]]]:
+    """Status-settings T§1: the types in force on each optional card, in harness order; None for a list that cannot be
+    determined in full. ``loaded`` is None when the harness definitions failed to load."""
+    if loaded is None:
+        return {key: None for key in boardconfig.OPTIONAL_KEYS}
+    all_specs = boardsettings.specs(project, state, loaded)
+    return {key: _optional_choice(project, state, all_specs[key], loaded) for key in boardconfig.OPTIONAL_KEYS}
+
+
+def _optional_choice(project: Project, state: boardconfig.SettingsState, spec: boardconfig.CardSpec,
+                     loaded: Mapping[str, Adapter]) -> Optional[List[str]]:
+    """The types in force on one optional card, or None when any choice is unusable: `boardsettings.optional_types`
+    drops such a choice, and copying the shortened list to `kankan up` would deselect it."""
+    agents, key = project.cfg.agents, spec.key
+    saved = boardsettings.saved_optional(agents, key)
+    choices: Dict[str, Optional[str]] = {name.split("-", 1)[0]: name for name in saved}
+    if (key in agents and agents[key] != saved) or len(choices) != len(saved):
+        return None  # malformed: entries `saved_optional` filtered out, or two types of one harness
+    choices.update(state.settings.get(key, {}).get("value", {}))
+    if any(name and harness not in loaded for harness, name in choices.items()):
+        return None  # `in_force` knows only the loaded harnesses
+    names: List[str] = []
+    for harness, name in boardconfig.in_force(state, spec).items():
+        if not name:
+            continue
+        try:
+            if parse_type(name, loaded).harness != harness:
+                return None
+        except KankanError:
+            return None
+        names.append(name)
+    return names
+
+
 def settings_in_progress(project: Project, state: Any) -> List[Dict[str, Any]]:
     """Setting-tree T§8: the harnesses whose setting checklist is a choice in progress, with the value in force, from
     ``board-settings.json`` (no Trello read)."""
-    from kankan import boardconfig
     found: List[Dict[str, Any]] = []
     all_specs = boardsettings.specs(project, state, boardsettings.adapters_for(project))
     for key, record in state.settings.items():
@@ -425,6 +462,10 @@ def status_text(data: Dict[str, Any]) -> str:
             for note in row["dependencies_elsewhere"]:
                 lines.append(messages.STATUS_DEPENDENCY_ELSEWHERE.format(**note))
     settings = data["settings"]
+    for key in boardconfig.OPTIONAL_KEYS:
+        names = settings[key]
+        lines.append(messages.STATUS_OPTIONAL_UNAVAILABLE.format(key=key) if names is None
+                     else messages.STATUS_OPTIONAL.format(key=key, types=",".join(names)))
     lines.append(messages.STATUS_SETTINGS)
     lines += [f"  {line}" for line in settings["effective"]]
     if settings["adapter_error"]:
@@ -708,6 +749,7 @@ def _stranded(project: Project, snap: Snapshot, records: Dict[str, Any], livenes
     cards without a local record or `blocked-<short>` worktree that kankan blocked (their worktree is in another
     clone). ``(card, why)``."""
     cfg = project.cfg
+    journal = fastpoll_titles.view(project)
     phase_lists = {cfg.lists[phase] for phase in instances.PHASES}
     blocked = _blocked_worktrees(project)
     result: List[tuple[Card, str]] = []
@@ -716,7 +758,7 @@ def _stranded(project: Project, snap: Snapshot, records: Dict[str, Any], livenes
             continue
         record = records.get(card.id)
         if card.list_id in phase_lists:
-            if record is None and prefix.has_instance_prefix(card.name):  # `✅ ` is no instance's
+            if record is None and fastpoll_titles.has_instance_prefix(card, journal):  # `✅ ` is no instance's
                 result.append((card, "another_clone"))
             elif record is not None and record.holder and liveness.get(record.holder, "free") in ("dead", "free") \
                     and not (project.paths.worktree_root / record.holder).exists():
@@ -789,11 +831,14 @@ def _detect(project: Project, snap: Snapshot, raw: Dict[str, Any], liveness: Dic
             issues.append(Issue("reassignment_pending", card_id, messages.RECONCILE_REASSIGN_PENDING.format(
                 short=record.short, state=data.get("state"), instance=data.get("instance")),
                                 instance=data.get("instance")))
+    journal = fastpoll_titles.view(project)
     phase_lists = {cfg.lists[phase] for phase in instances.PHASES}
+    from kankan import dispatcher
+    prefix_lists = set().union(*dispatcher.stale_prefix_lists(project))
     for card in sorted(snap.cards.values(), key=lambda c: c.pos):
         held = records.get(card.id)
         holder_alive = held is not None and held.holder is not None and liveness.get(held.holder) == "alive"
-        if card.list_id in phase_lists and prefix.has_instance_prefix(card.name) and not holder_alive:
+        if card.list_id in prefix_lists and fastpoll_titles.has_instance_prefix(card, journal) and not holder_alive:
             issues.append(Issue("stale_prefix", card.id, messages.RECONCILE_STALE_PREFIX.format(short=card.short)))
     for card, why in _stranded(project, snap, records, liveness):
         issues.append(Issue("stranded_card", card.id, messages.RECONCILE_STRANDED.format(
@@ -985,9 +1030,8 @@ def _fix_stranded(project: Project, snap: Snapshot, records: Dict[str, Any], liv
                 project.trello.move_card(card.id, analysis, "top")
                 project.trello.comment_once(card.id, text.format(list=_list_name(snap, card.list_id)),
                                             f"stranded-{card.id}-{card.list_id}")
-                plain = prefix.plain_title(fresh.name)
-                if plain != fresh.name:
-                    project.trello.set_card_name(card.id, plain)
+                fastpoll_titles.mutate_workflow_title(
+                    project, card.id, lambda eff: prefix.plain_title(eff) if prefix.plain_title(eff) != eff else None)
             except KankanError as err:
                 project.log("stranded_move_failed", card=card.id, error=err.message)
                 failures[card.id] = (messages.RECONCILE_REMEDY_FAILED,

@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from kankan import gitutil
-from kankan.boardreader import BoardReader
+from kankan.boardreader import LIVE, BoardReader
 from kankan.refstore import card_ref, instance_ref
 from kankan import analysis, boardsettings, checklists, dispatcher, dispatcherstate, instances, teamreview
 from kankan.cards import Record
@@ -554,3 +554,62 @@ def test_dependency_comment_omits_pending_target_without_forgetting_it(project, 
     monkeypatch.setattr(type(project.board), "card", original)
     run(project)
     assert len(dependency_comments(fake, raw)) == 2
+
+
+def done_and_blocked_cards(project, fake, *titles):
+    lists = project.cfg.lists
+    return [fake.add_card(lists[key], title) for key, title in titles]
+
+
+def name_of(fake, card):
+    return fake.state["cards"][card["id"]]["name"]
+
+
+def test_one_cycle_removes_leftover_prefixes_in_done_and_blocked(project, fake):
+    """done-prefix F§4 check 4: a regular poll cleans `Done` and `Blocked`; a second one writes no title."""
+    done, blocked = done_and_blocked_cards(project, fake, ("done", "\U0001F477 A"), ("blocked", "\u26aa B"))
+    assert run(project).errors == {}
+    assert (name_of(fake, done), name_of(fake, blocked)) == ("A", "B")
+    writes = len([r for r in fake.requests if r[0] == "PUT"])
+    assert run(project).errors == {}
+    assert len([r for r in fake.requests if r[0] == "PUT"]) == writes
+
+
+def test_leftover_cleanup_keeps_the_mark_and_the_users_lists(project, fake):
+    """done-prefix F§4 check 5: the leftover cleanup keeps `✅ ` in `Done`, also beside a removed state prefix, and
+    does not touch a user list. In a whole cycle the normalization step then removes the `✅ ` (workflow T§6)."""
+    done_mark, done_both = done_and_blocked_cards(project, fake, ("done", "\u2705 C"), ("done", "\u2705 \U0001F477 E"))
+    mine = fake.add_list(project.cfg.board_id, "Mine")
+    user_card = fake.add_card(mine["id"], "\U0001F477 D")
+    dispatcher.remove_stale_prefixes(project, project.board.snapshot(LIVE), lambda card_id: False)
+    assert name_of(fake, done_mark) == "\u2705 C"
+    assert name_of(fake, done_both) == "\u2705 E"
+    assert name_of(fake, user_card) == "\U0001F477 D"
+    assert run(project).errors == {}
+    assert [name_of(fake, card) for card in (done_mark, done_both, user_card)] == ["C", "E", "\U0001F477 D"]
+
+
+def test_leftover_cleanup_leaves_a_done_card_held_by_a_live_instance(project, fake):
+    """done-prefix F§4 check 6: the prefix stays while a running instance holds the card."""
+    card = fake.add_card(project.cfg.lists["done"], "\U0001F477 Held")
+    fd = idle_instance(project, "integration-claude-1")
+    try:
+        store(project, Record(card=card["id"], short=card["shortLink"], stage="done",
+                              holder="integration-claude-1", holder_type=CLAUDE))
+        assert run(project).errors == {}
+        assert name_of(fake, card) == "\U0001F477 Held"
+    finally:
+        close_all([fd])
+
+
+@pytest.mark.parametrize("change", ["archived", "moved"])
+def test_leftover_cleanup_requires_the_card_open_and_in_its_snapshot_list(project, fake, change):
+    """done-prefix T§3: a card archived or moved between the snapshot and the live read is left alone."""
+    card = fake.add_card(project.cfg.lists["done"], "\U0001F477 Gone")
+    snapshot = project.board.snapshot(LIVE)
+    if change == "archived":
+        fake.user_archive(card["id"])
+    else:
+        fake.user_move(card["id"], project.cfg.lists["blocked"])
+    assert dispatcher.remove_stale_prefixes(project, snapshot, lambda card_id: False) == []
+    assert name_of(fake, card) == "\U0001F477 Gone"

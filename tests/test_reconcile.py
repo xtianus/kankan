@@ -540,3 +540,25 @@ def test_remedies_word_every_listed_kind(project, fix):
     diag._remedies(project, diag._Detected(issues, {"c1": "short1"}, liveness), fix, {})
     for issue in issues:
         assert issue.remedy and issue.remedy != messages.RECONCILE_REMEDY_UNKNOWN, issue
+
+
+def test_reconcile_reports_and_removes_leftover_prefixes_in_done_and_blocked(project, fake_trello):
+    """done-prefix F§4 checks 4 and 5: `Done` and `Blocked` leftovers are reported, then removed by `--fix` without
+    moving or commenting on the cards; `✅ ` and the user's lists keep their titles."""
+    lists = project.cfg.lists
+    done = fake_trello.add_card(lists["done"], "\U0001F477 A")
+    blocked = fake_trello.add_card(lists["blocked"], "\u26aa B")
+    both = fake_trello.add_card(lists["done"], "\u2705 \U0001F477 E")
+    marked = fake_trello.add_card(lists["done"], "\u2705 C")
+    mine = fake_trello.add_list(project.cfg.board_id, "Mine")
+    user_card = fake_trello.add_card(mine["id"], "\U0001F477 D")
+    stale = {done["id"], blocked["id"], both["id"]}
+    assert kinds(diag.reconcile(project), "stale_prefix") == stale
+    fixed = diag.reconcile(project, fix=True)
+    assert kinds(fixed, "stale_prefix_removed") == stale
+    cards = fake_trello.state["cards"]
+    assert [cards[c["id"]]["name"] for c in (done, blocked, both, marked, user_card)] == \
+        ["A", "B", "\u2705 E", "\u2705 C", "\U0001F477 D"]
+    assert (cards[done["id"]]["idList"], cards[blocked["id"]]["idList"]) == (lists["done"], lists["blocked"])
+    assert not any(fake_trello.card_comments(c["id"]) for c in (done, blocked, both))
+    assert not kinds(diag.reconcile(project, fix=True), "stale_prefix_removed")

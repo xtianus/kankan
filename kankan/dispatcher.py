@@ -28,8 +28,8 @@ from kankan.refstore import (INSTANCE_PREFIX, Create, Delete, Op, RefValue, Upda
                              instance_ref)
 from kankan.tmux import Tmux
 from kankan.trello import Card, Snapshot
-from kankan import (alerts, boardsettings, cards, fastpoll, cardsections, cardsections_feedback, config,
-                       controlcards, deps, dirtyworktree, dispatcherstate, ibranches, inspector, instances, instancestate, labels,
+from kankan import (alerts, boardsettings, cards, fastpoll, fastpoll_titles, cardsections, cardsections_feedback,
+                       config, controlcards, deps, dirtyworktree, dispatcherstate, ibranches, inspector, instances, instancestate, labels,
                        limit_reassign, login, messages, model_catalog, normalize, notify, overlap, prefix, teamreview,
                        tmux_names, trello, unheld, workflow, worktrees)
 from kankan.adapters import Adapter, adapter_types, load_adapter, maker, named_catalog
@@ -913,25 +913,53 @@ def _stale_prefixes(cycle: Cycle) -> None:
     remove_stale_prefixes(cycle.project, cycle.snapshot, cycle.holder_alive)
 
 
+def stale_prefix_lists(project: Project) -> tuple[set[str], set[str]]:
+    """The IDs of the phase lists and of the lists a finished card rests in (`blocked`, `done`), where leftover
+    prefixes are looked for (done-prefix T§3)."""
+    lists = project.cfg.lists
+    return {lists[phase] for phase in instances.PHASES}, {lists["blocked"], lists["done"]}
+
+
 def remove_stale_prefixes(project: Project, snapshot: Snapshot, holder_alive: Callable[[str], bool]) -> list[str]:
-    """Workflow T§4.6: an instance prefix on a card of a phase list that no live instance holds is removed, from a
-    live read and a fresh record under the project lock (a launcher that just activated the card keeps its prefix);
-    the `✅ ` of a card in `Normalization` is never touched here. Also run by ``kankan reconcile --fix``. Returns the
-    cards whose prefix was removed."""
-    phase_lists = {project.cfg.lists[phase] for phase in instances.PHASES}
+    """Workflow T§4.6: an instance prefix on a card of a phase list, `Blocked` or `Done` that no live instance holds
+    is removed, from a live read and a fresh record under the project lock (a launcher that just activated the card
+    keeps its prefix). In the phase lists every workflow prefix goes; in `Blocked` and `Done` only instance prefixes
+    do, and `✅ ` stays (done-prefix T§3). The `✅ ` of a card in `Normalization` is never touched here. Also run by
+    ``kankan reconcile --fix``. Returns the cards whose prefix was removed. An owned fast-poll marker stays
+    (fast-poll-indicator T§2)."""
+    journal = fastpoll_titles.view(project)
+    phase_lists, rest_lists = stale_prefix_lists(project)
     removed: list[str] = []
     for card in list(snapshot.cards.values()):
-        if card.list_id not in phase_lists or prefix.plain_title(card.name) == card.name or holder_alive(card.id):
+        if card.list_id in phase_lists:
+            candidate = fastpoll_titles.has_workflow_prefix(card, journal)
+            transform = prefix.plain_title
+        elif card.list_id in rest_lists:
+            candidate = fastpoll_titles.has_instance_prefix(card, journal)
+            transform = prefix.without_instance_prefixes
+        else:
+            continue
+        if not candidate or holder_alive(card.id):
             continue
         with project_lock(project.paths):
             value = project.refs.read(card_ref(card.id))
             holder = value.meta.get("holder") if value is not None else None
             if isinstance(holder, str) and instances.liveness(project, holder) == "alive":
                 continue
-            fresh = project.board.card(card.id, LIVE)
-            if fresh is None or fresh.list_id not in phase_lists or prefix.plain_title(fresh.name) == fresh.name:
+            stripped: list[str] = []  # filled when the title is about to be written
+
+            def strip(name: str) -> Optional[str]:
+                changed = transform(name)
+                if changed == name:
+                    return None
+                stripped.append(changed)
+                return changed
+
+            list_id = card.list_id
+            fastpoll_titles.mutate_workflow_title(
+                project, card.id, strip, live_check=lambda fresh: not fresh.closed and fresh.list_id == list_id)
+            if not stripped:
                 continue
-            project.trello.set_card_name(card.id, prefix.plain_title(fresh.name))
             project.log("stale_prefix_removed", card=card.id)
             removed.append(card.id)
     return removed
@@ -1693,6 +1721,7 @@ def main(cwd: Optional[str] = None) -> int:
         write_proc(project)
         actor = occupy_lease(project)
         project.log("dispatcher_started", pid=os.getpid())
+        next_title = 0.0  # spaces the extra fast steps of title work that stays due
         while True:
             if dispatcherstate.load(project.paths).stop_requested:
                 project.log("dispatcher_stopped")
@@ -1709,8 +1738,14 @@ def main(cwd: Optional[str] = None) -> int:
             next_fast = time.monotonic() + project.settings.get("fast_poll_seconds")
             while time.monotonic() < deadline and not dispatcherstate.load(project.paths).stop_requested:
                 time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
-                if time.monotonic() >= next_fast and time.monotonic() < deadline:
-                    next_fast = time.monotonic() + project.settings.get("fast_poll_seconds")
+                now = time.monotonic()
+                # fast-poll-indicator T§3: a final window's expiry or a retry does not wait for the next fast step
+                due_at = fastpoll_titles.next_due_at(project)
+                title_due = due_at is not None and due_at <= time.time() and now >= next_title
+                if title_due or (now >= next_fast and now < deadline):
+                    next_fast = now + project.settings.get("fast_poll_seconds")
+                    if title_due:
+                        next_title = next_fast
                     _fast_step(project, actor)
     except KankanError as err:
         project.log("dispatcher_error", status=err.status.value, error=err.message)

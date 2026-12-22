@@ -19,7 +19,8 @@ from kankan.cards import Record
 from kankan.config import save_config
 from kankan.launcher import Launcher
 from tests.helpers import bind_project
-from tests.launcher_fakes import FakeTmux, make_launcher, release, run_steps
+from tests.fakes.fake_agent import devin_echo_rows
+from tests.launcher_fakes import DraftTmux, FakeTmux, make_launcher, release, run_steps
 
 CLAUDE = "claude-opus55-medium"
 IMPL_CLAUDE = "impl: claude-opus55-medium"  # the implementer label (workflow T§8.1)
@@ -314,9 +315,10 @@ class DevinTmux(FakeTmux):
     """A restarted Devin pane: a new scrollback that starts with the earlier work, a ready composer, and the echo of
     each prompt submitted (the working screen). ``scrollback`` is what ``capture_history`` returns."""
 
-    def __init__(self):
+    def __init__(self, layout="3000.18"):
         super().__init__("devin")
-        self.scrollback = ["Devin 3000.17.20", "│ the earlier work of the previous pane"]
+        self.layout = layout
+        self.scrollback = ["Devin CLI", *devin_echo_rows("the earlier work of the previous pane", 160, layout)]
         self.on_paste = self.submitted
 
     def capture_history(self, pane, lines=2000):
@@ -325,13 +327,46 @@ class DevinTmux(FakeTmux):
     def paste(self, pane, text, submit_key="Enter", delay=0.0):
         super().paste(pane, text)
 
+    def echo(self, text):
+        self.scrollback.extend(("", *devin_echo_rows(text, 160, self.layout)))
+
     def submitted(self, text):
         """The composer's text is submitted: its echo joins the transcript and Devin works."""
-        self.scrollback.extend(("", f"│ {text}"))
+        self.echo(text)
         self.show("working")
 
 
-def test_an_uncertain_forward_after_a_restart_waits_for_manual_delivery(project, fake, made, monkeypatch):
+@pytest.mark.parametrize("layout,turn_ends", [("3000.18", False), ("3000.18", True), ("3000.17", False),
+                                              ("3000.17", True), ("unknown", False)])
+def test_the_prompt_of_a_resumed_devin_task_is_confirmed(project, fake, made, monkeypatch, layout, turn_ends):
+    """devin-echo T§§2-3: a resumed task has no task activity to confirm it, only the echo or the working composer."""
+    name = "impl-devin-1"
+    card = fake.add_card(project.cfg.lists["impl"], "Resumed on Devin")
+    activated(project, card, name=name)
+    tmux = DraftTmux(layout=layout)
+    launcher, _ = restarted(project, made, monkeypatch, name=name, tmux=tmux,
+                            adapter=load_adapter(project.main_checkout, "devin"))
+    assert launcher.task["resumed"]
+    if turn_ends:
+        tmux.on_paste = lambda text: tmux.finish()
+    for _ in range(8):
+        run_steps(launcher, 1)
+        if tmux.submitted:
+            break
+    assert tmux.submitted == [PROMPT]
+    run_steps(launcher, 3)  # well inside the confirmation interval
+    assert launcher.delivery is None and launcher.writes == []
+    assert instancestate.load_state(project.paths, name).delivery is None
+    assert "Error" not in label_names(fake, card["id"])
+    assert tmux.pastes == [PROMPT] and tmux.keys == []
+
+
+@pytest.mark.parametrize("layout,held", [
+    ("3000.18", "New comments on the card: use option B."),
+    ("3000.18", "New comments on the card: " + "please use option B " * 12),
+    ("3000.17", "New comments on the card: use option B.")], ids=["3000.18", "3000.18-wrapped", "3000.17"])
+def test_an_uncertain_forward_after_a_restart_waits_for_manual_delivery(
+        project, fake, made, monkeypatch, layout, held):
     """Devin delivery T§2: a Devin forward that was `sending` when the launcher died may or may not have been
     submitted. The restart keeps the journal `sending`, marks it `uncertain`, rebinds it to the new task ID and keeps
     its op-id; the ordinary resume prompt may be sent but neither acknowledges nor replays the forward; newer
@@ -340,7 +375,6 @@ def test_an_uncertain_forward_after_a_restart_waits_for_manual_delivery(project,
     card = fake.add_card(project.cfg.lists["impl"], "Forwarded before the restart")
     activated(project, card, name=name)
     before = instancestate.load_state(project.paths, name).task["id"]
-    held = "New comments on the card: use option B."
     cursor = "6b0000000000000000000001"
     op_id = f"fwd-{before}-c1"
 
@@ -350,7 +384,7 @@ def test_an_uncertain_forward_after_a_restart_waits_for_manual_delivery(project,
                                  "cursor": cursor, "attachment_cursor": None, "newest": "c1", "op_id": op_id,
                                  "head": None}
     instancestate.update_state(project.paths, name, waiting)
-    tmux = DevinTmux()
+    tmux = DevinTmux(layout)
     launcher, seen = restarted(project, made, monkeypatch, name=name, tmux=tmux,
                                adapter=load_adapter(project.main_checkout, "devin"))
     assert launcher.harness == "devin"
@@ -449,7 +483,7 @@ def test_a_restarted_manual_forward_arms_its_approval_wait_only_without_later_te
     elif case == "unavailable":
         monkeypatch.setattr(tmux, "session_activity", lambda session: None)
     assert launcher.load().turn_ended_at is None
-    tmux.scrollback.extend(("", f"│ {held}"))  # the echo appears, the screen stays ready
+    tmux.echo(held)  # the echo appears, the screen stays ready
     run_steps(launcher, 3)
     if case in ("none", "before"):
         assert armed == [(op_id, sent, head, "sending", "ready")]
@@ -473,7 +507,7 @@ def test_two_terminal_inputs_between_polls_do_not_arm_the_recovered_approval_wai
     monkeypatch.setattr(approvalwait, "arm", lambda *args: pytest.fail("armed with an ambiguous terminal boundary"))
     base = math.floor(sent)
     tmux.activity = base + 1  # the submit key, overwritten in tmux by the later input before kankan polls
-    tmux.scrollback.extend(("", f"│ {held}"))
+    tmux.echo(held)
     tmux.activity = base + 2  # the only timestamp kankan can see: the member's second input
     run_steps(launcher, 3)
     assert instancestate.load_state(project.paths, launcher.instance).pending_forward is None
@@ -486,7 +520,7 @@ def test_a_restarted_manual_forward_without_a_recovery_baseline_is_not_armed(pro
     instancestate.update_state(project.paths, launcher.instance,
                                lambda state: state.pending_forward.pop("recovery_sent_at"))
     monkeypatch.setattr(approvalwait, "arm", lambda *args: pytest.fail("armed without a stable baseline"))
-    tmux.scrollback.extend(("", f"│ {held}"))
+    tmux.echo(held)
     run_steps(launcher, 3)
     assert instancestate.load_state(project.paths, launcher.instance).pending_forward is None
     assert launcher.load().turn_ended_at is not None
@@ -501,7 +535,7 @@ def test_a_restarted_forward_removes_its_delivery_error_after_a_transient_failur
     assert "Error" in label_names(fake, card["id"])
     real = project.trello.remove_label
     monkeypatch.setattr(project.trello, "remove_label", failing)
-    tmux.scrollback.extend(("", f"│ {held}"))
+    tmux.echo(held)
     run_steps(launcher, 3)
     state = instancestate.load_state(project.paths, launcher.instance)
     assert state.pending_forward is None and state.comment_cursor[card["id"]] == "6b0000000000000000000001"
@@ -521,7 +555,7 @@ def test_the_delivery_cleanup_is_scoped_to_its_assignment(project, fake, made, m
     launcher, tmux, card, held, op_id, head = uncertain_restart(project, fake, made, monkeypatch)
     real = project.trello.remove_label
     monkeypatch.setattr(project.trello, "remove_label", failing)
-    tmux.scrollback.extend(("", f"│ {held}"))
+    tmux.echo(held)
     run_steps(launcher, 3)
     obligation = instancestate.load_state(project.paths, launcher.instance).delivery_cleanup
     assert obligation["assignment"] == launcher.task["assignment"]
@@ -555,7 +589,7 @@ def test_uncertain_restarted_forward_stops_with_assignment_retained(project, fak
 
 def test_uncertain_forward_echo_during_outage_prevents_terminal_stop(project, fake, made, monkeypatch):
     launcher, tmux, card, held, op_id, head = uncertain_restart(project, fake, made, monkeypatch)
-    tmux.scrollback.extend(("", f"│ {held}"))
+    tmux.echo(held)
     instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(state, "stop_requested", True))
     launcher.board_unreachable = True
     launcher.next_registry_check = float("inf")

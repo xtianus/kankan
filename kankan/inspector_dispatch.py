@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Collection, Iterable, Mapping, Optional
 
-from kankan import boardsettings, clock, inspector, inspectorstate, login
+from kankan import boardsettings, clock, fastpoll_titles, inspector, inspectorstate, login
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError
 from kankan.inspectorstate import (CREATE_CREATED, CREATE_NONE, CREATE_PREPARED, CREATE_SENDING, CREATE_UNCERTAIN,
@@ -366,7 +366,7 @@ def brief(project: Project, occ: Occurrence, card: Card) -> str:
             screen = ""
     parts = [
         "# Inspection brief",
-        f"Source card: {card.name} ({card.url})",
+        f"Source card: {fastpoll_titles.effective_title(project, card)} ({card.url})",
         f"Phase: {occ.phase or 'unknown'}",
         f"Error cause: {occ.cause}",
         f"Failed agent type: {occ.agent_type or 'none (no agent attempt failed)'}",

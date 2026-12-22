@@ -15,6 +15,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
 from importlib import resources
+from itertools import takewhile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Collection, Iterable, List, Mapping, Optional, TypedDict, cast
 
@@ -964,17 +965,24 @@ def background(adapter: Adapter, text: str) -> Optional[str]:
 def last_submitted_prompt(adapter: Adapter, text: str) -> Optional[str]:
     """The text of the last prompt submitted to the agent on a captured screen (resume-prompt T§2): of the lines matching
     ``prompt_line``, the bottom-most is the composer and is skipped, the next one up is the echo of the submitted
-    prompt, returned without the match and stripped. Only that first line is read. With fewer than two matching lines
-    it returns None."""
-    echoes: List[str] = []
-    for line in reversed(text.split("\n")):
-        for pattern in adapter.prompt_line:
-            found = _compile(pattern).search(line)
-            if found:
-                echoes.append(line[found.end():].strip())
-                break
-        if len(echoes) == 2:
-            return echoes[1]
+    prompt, returned without the match and stripped. Only that first line is read, except for Devin, which marks every
+    row of a prompt: there the whole block is returned, its rows joined by newlines (devin-echo T§4). With fewer than two
+    matching lines it returns None."""
+    lines = text.split("\n")
+    composer_seen = False
+    for index in range(len(lines) - 1, -1, -1):
+        pattern = _first(adapter.prompt_line, lines[index])
+        if pattern is None:
+            continue
+        if not composer_seen:
+            composer_seen = True
+            continue
+        if adapter.type == "devin" and _DEVIN_ECHO.match(lines[index]):
+            above = list(takewhile(_DEVIN_ECHO.match, reversed(lines[:index])))
+            block = above[::-1] + list(takewhile(_DEVIN_ECHO.match, lines[index:]))
+            return "\n".join(_devin_echo_text(block)).strip()
+        found = _compile(pattern).search(lines[index])
+        return lines[index][found.end():].strip() if found else None
     return None
 
 
@@ -985,7 +993,7 @@ def _devin_usage_reset(lines: list[str], now: datetime) -> Optional[tuple[dateti
     """Read exhausted buckets from Devin's /usage response below the quota banner."""
     text = "\n".join(lines)
     reports = re.findall(
-        r"(?m)^┃[ \t]+/usage(?:[ \t]+[0-9]{1,2}:[0-9]{2})?[ \t]*$"
+        r"(?m)^[│┃][ \t]+/usage(?:[ \t]+[0-9]{1,2}:[0-9]{2})?[ \t]*$"
         r"\n(?:[ \t]*\n)*[ \t]*Usage[ \t]*$((?:\n[ \t]*(?:Daily|Weekly)[ \t]+[^\n]*)+)",
         text,
     )
@@ -1000,6 +1008,22 @@ def _devin_usage_reset(lines: list[str], now: datetime) -> Optional[tuple[dateti
     return max(resets, default=None)
 
 
+def _count_submitted_prompts(adapter: Adapter, lines: List[str]) -> int:
+    """The prompt lines of ``lines``. The ``/usage`` that kankan itself submits below Devin's quota banner is left out:
+    it does not show that work resumed (devin-echo T§4)."""
+    count = 0
+    for index, line in enumerate(lines):
+        if not _first(adapter.prompt_line, line):
+            continue
+        if (adapter.type == "devin" and _DEVIN_ECHO.match(line)
+                and (index == 0 or not _DEVIN_ECHO.match(lines[index - 1]))
+                and (index + 1 == len(lines) or not _DEVIN_ECHO.match(lines[index + 1]))
+                and _devin_echo_text([line]) == ["/usage"]):
+            continue
+        count += 1
+    return count
+
+
 def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[datetime],
                     tz: Optional[tzinfo]) -> Optional[Classification]:
     """Use the latest limit line for both freshness and resume time (agents T§5.8)."""
@@ -1009,7 +1033,7 @@ def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[dat
         if line_pattern is None:
             continue
         below = lines[index + 1:]
-        prompts = sum(1 for line in below if _first(adapter.prompt_line, line))
+        prompts = _count_submitted_prompts(adapter, below)
         if prompts >= 2 or _first(adapter.working, "\n".join(below)) is not None:
             return None
         resumes = _resumes_above(adapter, lines[:index])
@@ -1054,7 +1078,7 @@ def _resumes_above(adapter: Adapter, lines: List[str]) -> int:
         if not _limit_match(adapter, lines[index]):
             continue
         between = lines[index + 1:end]
-        prompts = sum(1 for line in between if _first(adapter.prompt_line, line))
+        prompts = _count_submitted_prompts(adapter, between)
         if prompts >= 2 or _first(adapter.working, "\n".join(between)) is not None:
             count += 1
         end = index
@@ -1177,11 +1201,15 @@ def model_identity(adapter: Adapter, slug: str) -> tuple[str, str, str]:
 
 
 
-_DEVIN_INPUT = re.compile(r"^\s*❭ ")
-_DEVIN_ECHO = re.compile(r"^│(?: |$)")
-_DEVIN_RULE = re.compile(r"^\s*─{5,}")
-_DEVIN_BOTTOM_RULE = re.compile(r"^\s*─{5,}\s*$")
-_DEVIN_PLACEHOLDERS = {"ask devin to build features, fix bugs, or work on your code", "guide devin while it works"}
+# Draft continuation rows are indented; only column-zero markers delimit the real composer.
+_DEVIN_INPUT = re.compile(r"^❭ ")
+_DEVIN_ECHO = re.compile(r"^[│┃](?: |$)")  # Devin 3000.17 and 3000.18 (devin-echo T§1)
+_DEVIN_ECHO_TIME = re.compile(r" {2,}[0-9]{1,2}:[0-9]{2}$")
+_DEVIN_RULE = re.compile(r"^─{5,}")
+_DEVIN_BOTTOM_RULE = re.compile(r"^─{5,}\s*$")
+_DEVIN_USAGE = re.compile(r"^\s*\w[\w ]* · [0-9]+% remaining(?: \(resets in [^()]*\))?\s*$")  # any plan
+_DEVIN_WORKING_PLACEHOLDER = "guide devin while it works"
+_DEVIN_PLACEHOLDERS = {"ask devin to build features, fix bugs, or work on your code", _DEVIN_WORKING_PLACEHOLDER}
 
 
 def _devin_rows(screen: str) -> list[str]:
@@ -1189,16 +1217,38 @@ def _devin_rows(screen: str) -> list[str]:
     return [row.rstrip(" ") for row in _CSI.sub("", _OSC.sub("", screen)).split("\n")]
 
 
-def devin_composer(screen: str, expected: Optional[str] = None) -> str:
-    """Identify an empty or fully attributable draft in the bottom Devin composer."""
-    rows = _devin_rows(screen)
+def _devin_composer_span(rows: list[str]) -> tuple[int, int] | None:
+    """The input row and the bottom rule of the bottom Devin composer, None when the rows do not end with one."""
     # A rstrip above can remove the marker's space when the editor has no visible text.
     index = next((i for i in range(len(rows) - 1, 0, -1) if _DEVIN_INPUT.match(rows[i])), None)
     if index is None or not _DEVIN_RULE.match(rows[index - 1]):
-        return "unknown"
+        return None
     end = next((i for i in range(index + 1, len(rows)) if _DEVIN_BOTTOM_RULE.fullmatch(rows[i])), None)
     if end is None or end + 1 >= len(rows) or " · bypass" not in rows[end + 1]:
+        return None
+    return index, end
+
+
+def devin_working_composer(screen: str) -> bool:
+    """The bottom Devin composer is empty and shows the placeholder of a turn at work (devin-echo T§3)."""
+    rows = _devin_rows(screen)
+    span = _devin_composer_span(rows)
+    if span is None:
+        return False
+    trailing = rows[span[1] + 2:]
+    if trailing and _DEVIN_USAGE.fullmatch(trailing[0]):
+        trailing = trailing[1:]
+    return all(not row.strip() for row in trailing) and span[1] == span[0] + 1 \
+        and _DEVIN_INPUT.sub("", rows[span[0]], count=1).casefold() == _DEVIN_WORKING_PLACEHOLDER
+
+
+def devin_composer(screen: str, expected: Optional[str] = None) -> str:
+    """Identify an empty or fully attributable draft in the bottom Devin composer."""
+    rows = _devin_rows(screen)
+    span = _devin_composer_span(rows)
+    if span is None:
         return "unknown"
+    index, end = span
     first = _DEVIN_INPUT.sub("", rows[index], count=1)
     continuation = rows[index + 1:end]
     if not continuation and first.casefold() in _DEVIN_PLACEHOLDERS:
@@ -1255,13 +1305,13 @@ def _devin_transcript(capture: str) -> tuple[list[str], list[int]]:
 
 
 def devin_new_echo(before: str, after: str, expected: str) -> bool:
-    """Verify an exact marked echo in the appended portion of the same pane transcript."""
+    """Verify a marked echo of ``expected``, its whitespace aside, in the appended portion of the same pane
+    transcript (devin-echo T§2)."""
     old, before_meta = _devin_transcript(before)
     new, after_meta = _devin_transcript(after)
     if not expected or not old or not new:
         return False
     offset = None
-    width = None
     if before_meta or after_meta:
         if len(before_meta) != 5 or len(after_meta) != 5 or before_meta[:2] != after_meta[:2]:
             return False  # changed geometry can reflow both transcript and composer
@@ -1292,8 +1342,7 @@ def devin_new_echo(before: str, after: str, expected: str) -> bool:
     if not _unique_devin_rows(old, anchor) or not _unique_devin_rows(new, anchor):
         return False
     appended = new[boundary:]
-    wanted = expected.split("\n")
-    return any(_matches_devin_echo(appended, i, wanted, width) for i in range(len(appended)))
+    return any(_matches_devin_echo(appended, i, expected) for i in range(len(appended)))
 
 
 def _unique_devin_rows(rows: list[str], anchor: str) -> bool:
@@ -1302,14 +1351,20 @@ def _unique_devin_rows(rows: list[str], anchor: str) -> bool:
     return first >= 0 and transcript.find(anchor, first + 1) < 0
 
 
-def _matches_devin_echo(rows: list[str], start: int, wanted: list[str], width: int | None) -> bool:
+def _devin_echo_text(rows: list[str]) -> list[str]:
+    """The text of the rows of one echo block, without the mark and without the time Devin 3000.18 shows at the end of
+    the first row. Exactly one time is removed: a text that itself ends in a time keeps its own."""
+    texts = [_DEVIN_ECHO.sub("", row.rstrip(" "), count=1) for row in rows]
+    if rows and rows[0].startswith("┃"):
+        texts[0] = _DEVIN_ECHO_TIME.sub("", texts[0])
+    return texts
+
+
+def _matches_devin_echo(rows: list[str], start: int, expected: str) -> bool:
+    """An echo block starts at ``start`` and its whole text is ``expected``. Devin wraps long lines, so whitespace is not
+    compared: unlike a draft match, an echo match authorizes no key press and no release of the card."""
     if not _DEVIN_ECHO.match(rows[start]) or (start > 0 and _DEVIN_ECHO.match(rows[start - 1])):
         return False
-    echo: list[str] = []
-    for row in rows[start:]:
-        if not _DEVIN_ECHO.match(row):
-            break
-        echo.append(_DEVIN_ECHO.sub("", row, count=1))
-    if wanted != echo:
-        return False
-    return len(echo) == 1 or _devin_hard_breaks(echo, width - 2 if width is not None else None)
+    block = list(takewhile(_DEVIN_ECHO.match, rows[start:]))
+    wanted = "".join(expected.split())
+    return bool(wanted) and "".join("".join(_devin_echo_text(block)).split()) == wanted

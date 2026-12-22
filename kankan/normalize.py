@@ -20,6 +20,7 @@ from kankan.config import Paths, atomic_write_json, project_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import RefValue, Update, card_ref
 from kankan.trello import Card, Snapshot
+from kankan import fastpoll_titles
 from kankan import boardsettings, cards, checklists, inspector_publish, messages, notify, prefix, workflow
 from kankan.cards import Record
 
@@ -47,10 +48,6 @@ def notifying(project: Project, card_id: str, text: str) -> str:
     """A notifying comment (workflow T§20.1): the mentions due on a card without members, then the text."""
     mentions = notify.mention(project, card_id)
     return f"{mentions} {text}" if mentions else text
-
-
-def normalized(card: Card) -> bool:
-    return card.name.startswith(NORMALIZED)
 
 
 def merge_request(card: Card, record: Optional[Record]) -> bool:
@@ -94,6 +91,10 @@ class Normalizer:
         self.oids = oids
         self.done: list[tuple[str, str]] = []  # (card ID, what was done): `normalized`, `routed:<stage>`, ...
         self._offered: Optional[list[str]] = None
+
+    def _normalized(self, card: Card) -> bool:
+        name = fastpoll_titles.effective_name(card, fastpoll_titles.view(self.project))
+        return name.startswith(NORMALIZED)
 
     @property
     def offered(self) -> list[str]:
@@ -139,7 +140,7 @@ class Normalizer:
         if record is not None and record.holder is not None:
             return  # step 1: convergence releases it first
         hold = self.project.cfg.labels["hold"] in card.label_ids
-        if normalized(card):
+        if self._normalized(card):
             if not hold:
                 self.route(card)
             return
@@ -172,7 +173,7 @@ class Normalizer:
         cfg = project.cfg
         with project_lock(project.paths):
             fresh = project.board.card(card.id, LIVE)
-            if fresh is None or fresh.closed or fresh.list_id != cfg.lists.get("normalization") or normalized(fresh):
+            if fresh is None or fresh.closed or fresh.list_id != cfg.lists.get("normalization") or self._normalized(fresh):
                 return
             value = project.refs.read(card_ref(card.id))
             record = Record.from_blob(value.meta) if value is not None else None
@@ -184,7 +185,8 @@ class Normalizer:
             checklists.ensure_items(project.board, fresh, checklists.WORKFLOW,
                                     wanted_items(project, fresh, record, self.offered))
             notify.ensure_members(project, card.id)
-            project.trello.set_card_name(card.id, NORMALIZED + prefix.plain_title(fresh.name))
+            fastpoll_titles.mutate_workflow_title(
+                project, card.id, lambda eff: NORMALIZED + prefix.plain_title(eff))
             if not entries[card.id].get("commented"):
                 project.trello.comment_once(card.id, notifying(project, card.id, messages.NORMALIZED),
                                             f"normalized-{card.id}-{stay}")
@@ -208,7 +210,7 @@ class Normalizer:
         with project_lock(project.paths):
             fresh = project.board.card(card.id, LIVE)
             if fresh is None or fresh.closed or fresh.list_id != cfg.lists.get("normalization") \
-                    or cfg.labels["hold"] in fresh.label_ids or not normalized(fresh):
+                    or cfg.labels["hold"] in fresh.label_ids or not self._normalized(fresh):
                 return
             value = project.refs.read(card_ref(card.id))
             record = Record.from_blob(value.meta) if value is not None else None
@@ -223,7 +225,8 @@ class Normalizer:
                                             [(checklists.QUESTION_DONE, False)])
             else:
                 stage = "analysis"
-            fresh = project.trello.set_card_name(card.id, prefix.plain_title(fresh.name))
+            fresh = fastpoll_titles.mutate_workflow_title(
+                project, card.id, lambda eff: prefix.plain_title(eff) if eff.startswith(NORMALIZED) else None) or fresh
             route_card(project, self.actor, fresh, value, record, stage)
         project.log("card_routed", card=card.id, stage=stage)
         self.done.append((card.id, f"routed:{stage}"))
@@ -235,13 +238,14 @@ class Normalizer:
         project = self.project
         lists = {project.cfg.lists[key] for key in ("blocked", "done")}
         for card in list(self.snapshot.cards.values()):
-            if card.list_id not in lists or card.list_id == list_id or not normalized(card):
+            if card.list_id not in lists or card.list_id == list_id or not self._normalized(card):
                 continue
             with project_lock(project.paths):
                 fresh = project.board.card(card.id, LIVE)
-                if fresh is None or fresh.list_id not in lists or not normalized(fresh):
+                if fresh is None or fresh.list_id not in lists or not self._normalized(fresh):
                     continue
-                project.trello.set_card_name(card.id, fresh.name[len(NORMALIZED):])
+                fastpoll_titles.mutate_workflow_title(
+                    project, card.id, lambda eff: eff[len(NORMALIZED):] if eff.startswith(NORMALIZED) else None)
             project.log("normalized_prefix_removed", card=card.id)
 
 

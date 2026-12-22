@@ -13,7 +13,7 @@ from kankan.boardreader import LIVE
 from kankan.config import FileLockTimeout, file_lock, project_lock
 from kankan.errors import KankanError, Status
 from kankan.trello import Card, CheckItem, Checklist
-from kankan import boardconfig, boardsettings, messages, settingtree
+from kankan import boardconfig, boardsettings, fastpoll_titles, messages, settingtree
 from kankan.boardconfig import KEYS, OPTIONAL_KEYS, PARTNERS, PHASES, TEAMREVIEW, TITLES, CardSpec
 from kankan.adapters import adapter_types
 from kankan.model_catalog import AgentType
@@ -26,6 +26,17 @@ POS_STEP = 1024
 # what a synchronization wrote on a checklist: nothing, only its layout (options added or removed, the choice kept),
 # or the path of a type kankan chose (setting-confirmation T§3)
 Written = Literal["none", "layout", "path"]
+
+
+def _effective_names(project: Project, cards: Collection[Card]) -> dict[str, str]:
+    """The logical names of ``cards``: raw titles with any owned fast-poll indicator projected away."""
+    return fastpoll_titles.effective_names(cards, fastpoll_titles.view(project))
+
+
+def _titled_card(project: Project, cards: Collection[Card], title: str) -> Optional[Card]:
+    """The first open card whose logical name is ``title``."""
+    effective = _effective_names(project, cards)
+    return next((card for card in cards if effective.get(card.id, card.name) == title and not card.closed), None)
 
 
 def _quiet(_text: str) -> None:
@@ -55,7 +66,8 @@ def missing_titles(project: Project) -> list[str]:
         return []
     state = boardsettings.load(project)
     specs = boardsettings.specs(project, state, boardsettings.adapters_for(project))
-    present = {card.name for card in read.cards if not card.closed}
+    effective = _effective_names(project, read.cards)
+    present = {effective.get(card.id, card.name) for card in read.cards if not card.closed}
     return [TITLES[key] for key in KEYS
             if not (key in PHASES and not specs[key].harnesses) and TITLES[key] not in present]
 
@@ -87,6 +99,7 @@ def _construct(project: Project, named: Collection[str], optional: Mapping[str, 
         read = project.board.settings_cards(list_id, LIVE)
         if not read.list_available:
             raise KankanError(Status.CONFIG_ERROR, messages.SETTINGS_LIST_UNAVAILABLE)
+        effective, acks = boardsettings._projection(project, read)
         boardsettings.apply_read(project, read)
         boardsettings.drain_actions(project)
         adapters = boardsettings.adapters_for(project)
@@ -95,7 +108,8 @@ def _construct(project: Project, named: Collection[str], optional: Mapping[str, 
             spec = boardsettings.specs(project, state, adapters)[key]
             if key in PHASES and not spec.harnesses:
                 continue  # the phase is not configured yet
-            cards = [card for card in read.cards if card.name == TITLES[key] and not card.closed]
+            cards = [card for card in read.cards
+                     if effective.get(card.id, card.name) == TITLES[key] and not card.closed]
             if len(cards) > 1:
                 continue  # invalid user choices are not repaired by guessing
             current = boardconfig.in_force(state, spec)
@@ -109,7 +123,7 @@ def _construct(project: Project, named: Collection[str], optional: Mapping[str, 
                 wanted = {harness: chosen.get(harness) for harness in spec.harnesses}
                 supplied = True
             _build(project, list_id, spec, cards[0] if cards else None, current, wanted, report, progress,
-                   supplied=supplied)
+                   supplied=supplied, title_acks=acks)
         read = project.board.settings_cards(list_id, LIVE)
         boardsettings.apply_read(project, read)
         boardsettings.tree_step(project, read)  # converts the flat checklists (setting-tree T§6)
@@ -120,7 +134,7 @@ def _construct(project: Project, named: Collection[str], optional: Mapping[str, 
 
 def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Card], current: Mapping[str, Optional[str]],
            wanted: Mapping[str, Optional[str]], report: Callable[[str], None], progress: Callable[[str], None], *,
-           supplied: bool = False) -> None:
+           supplied: bool = False, title_acks: Optional[Mapping[str, Any]] = None) -> None:
     """Create or update the card of ``spec``. When ``supplied`` (this ``up`` names its values), the checklists are
     brought to ``wanted`` from their actual ticks, also on a card not judged yet whose value in force is the seed
     just saved; otherwise only a ``wanted`` value other than the value in force is ticked."""
@@ -135,8 +149,7 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
         progress(messages.SETTINGS_PROGRESS_CREATING.format(title=spec.title))
         card = project.trello._write_once(
             lambda: project.trello.create_card(list_id, spec.title, _help(spec), pos="bottom"),
-            lambda: next((c for c in project.board.settings_cards(list_id, LIVE).cards
-                          if c.name == spec.title and not c.closed), None))
+            lambda: _titled_card(project, project.board.settings_cards(list_id, LIVE).cards, spec.title))
     else:
         card = existing
         from kankan import cardsections
@@ -202,8 +215,9 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
         state.construction.pop(key, None)
         boardsettings._save(project, state)
     if wrote:
-        boardsettings.record_tree(project, card.id, existing.last_activity if existing else _now_activity(project, card.id),
-                                  replaced)
+        activity = (boardsettings.tree_user_activity(project, existing, state.trees, spec.title, title_acks=title_acks)
+                    if existing is not None else _now_activity(project, card.id))
+        boardsettings.record_tree(project, card.id, activity, replaced)
     shown = boardconfig.display({h: wanted.get(h) for h in spec.harnesses})
     if existing is None:
         report(messages.SETTINGS_CREATED.format(title=spec.title, values=shown))
@@ -325,10 +339,12 @@ def _sync_catalog(project: Project, harness: str) -> bool:
         return False
     # Not judged first: the checklists still show the old catalog's paths, which the new tree would call invalid.
     state = boardsettings.load(project)
+    effective, acks = boardsettings._projection(project, read)
     for key, spec in boardsettings.specs(project, state, boardsettings.adapters_for(project)).items():
         if harness not in spec.harnesses:
             continue
-        cards = [card for card in read.cards if card.name == TITLES[key] and not card.closed]
+        cards = [card for card in read.cards
+                 if effective.get(card.id, card.name) == TITLES[key] and not card.closed]
         checklists = [c for c in cards[0].checklists if c.name == harness] if len(cards) == 1 else []
         if len(checklists) != 1:
             continue
@@ -336,7 +352,9 @@ def _sync_catalog(project: Project, harness: str) -> bool:
                                    boardconfig.in_force(state, spec).get(harness), spec.seeds.get(harness), None,
                                    creating=False)
         if wrote != "none":
-            boardsettings.record_tree(project, cards[0].id, cards[0].last_activity,
+            activity = boardsettings.tree_user_activity(project, cards[0], state.trees,
+                                                        effective.get(cards[0].id, cards[0].name), title_acks=acks)
+            boardsettings.record_tree(project, cards[0].id, activity,
                                       [checklists[0].id] if wrote == "path" else [])
     boardsettings.drain_actions(project)
     return True
@@ -365,7 +383,9 @@ def ensure_instructions_card(project: Project, *, write: bool) -> Optional[str]:
     read = project.board.settings_cards(list_id, LIVE)
     if not read.list_available:
         return None
-    cards = [card for card in read.cards if card.name == boardconfig.INSTRUCTIONS_TITLE and not card.closed]
+    effective = _effective_names(project, read.cards)
+    cards = [card for card in read.cards
+             if effective.get(card.id, card.name) == boardconfig.INSTRUCTIONS_TITLE and not card.closed]
     if len(cards) > 1:
         return None
     text = instructions_text(project)
@@ -374,8 +394,8 @@ def ensure_instructions_card(project: Project, *, write: bool) -> Optional[str]:
             return messages.INSTRUCTIONS_CARD_MISSING
         project.trello._write_once(
             lambda: project.trello.create_card(list_id, boardconfig.INSTRUCTIONS_TITLE, text, pos="top"),
-            lambda: next((c for c in project.board.settings_cards(list_id, LIVE).cards
-                          if c.name == boardconfig.INSTRUCTIONS_TITLE and not c.closed), None))
+            lambda: _titled_card(project, project.board.settings_cards(list_id, LIVE).cards,
+                                 boardconfig.INSTRUCTIONS_TITLE))
         return messages.INSTRUCTIONS_CARD_CREATED
     if cardsections.normalize_help(cards[0].desc) == cardsections.normalize_help(text):
         return None
@@ -396,7 +416,9 @@ def ensure_alerts_card(project: Project, *, write: bool) -> Optional[str]:
     read = project.board.settings_cards(list_id, LIVE)
     if not read.list_available:
         return None
-    cards = [card for card in read.cards if card.name == messages.ALERTS_TITLE and not card.closed]
+    effective = _effective_names(project, read.cards)
+    cards = [card for card in read.cards
+             if effective.get(card.id, card.name) == messages.ALERTS_TITLE and not card.closed]
     if len(cards) > 1:
         return None
     if not cards:
@@ -404,8 +426,8 @@ def ensure_alerts_card(project: Project, *, write: bool) -> Optional[str]:
             return messages.ALERTS_CARD_MISSING
         created = project.trello._write_once(
             lambda: project.trello.create_card(list_id, messages.ALERTS_TITLE, messages.ALERTS_DESC, pos="top"),
-            lambda: next((c for c in project.board.settings_cards(list_id, LIVE).cards
-                          if c.name == messages.ALERTS_TITLE and not c.closed), None))
+            lambda: _titled_card(project, project.board.settings_cards(list_id, LIVE).cards,
+                                 messages.ALERTS_TITLE))
         from kankan import notify
         notify.ensure_members(project, created.id)
         return messages.ALERTS_CARD_CREATED

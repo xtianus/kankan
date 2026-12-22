@@ -12,6 +12,28 @@ from kankan import tune
 ROOT = Path(__file__).resolve().parents[1]
 # Targets are module stems and test names without the test_ prefix.
 ACCEPTANCE = {
+    "done-prefix": {
+        1: ("launcher_delivery:a_card_moved_to_done_by_the_launcher_loses_its_prefix_when_the_task_is_lost",),
+        2: ("launcher_delivery:a_card_the_user_moved_from_done_loses_its_prefix_when_the_task_is_lost",),
+        3: ("launcher_delivery:a_card_taken_by_another_holder_keeps_its_prefix_when_the_task_is_lost",),
+        4: ("dispatcher_cycle:one_cycle_removes_leftover_prefixes_in_done_and_blocked",
+            "reconcile:reconcile_reports_and_removes_leftover_prefixes_in_done_and_blocked"),
+        5: ("dispatcher_cycle:leftover_cleanup_keeps_the_mark_and_the_users_lists",
+            "reconcile:reconcile_reports_and_removes_leftover_prefixes_in_done_and_blocked"),
+        6: ("dispatcher_cycle:leftover_cleanup_leaves_a_done_card_held_by_a_live_instance",),
+    },
+    "doctor-output": {
+        1: ("doctor:doctor_shows_a_harness_before_its_login_check_answers",),
+        2: ("phase_settings:run_checks_reports_each_type_before_the_next_is_tried",
+            "doctor:doctor_reports_the_first_model_before_the_second_is_tried"),
+        3: ("doctor:doctor_cli_manual_steps_and_suggestions",),
+        4: ("doctor:doctor_cli_plain_success",),
+        5: ("doctor:doctor_cli_json_is_one_envelope", "doctor:doctor_board_list_limit_only_during_repair"),
+        6: ("doctor:doctor_keeps_the_credentials_finding_when_the_board_stops_answering",),
+        7: ("doctor:doctor_cli_keeps_findings_on_fatal_board_error",),
+        8: ("doctor:doctor_cli_repairs_after_stdout_reader_closes",),
+        9: ("doctor:doctor_shows_the_earlier_findings_before_asking_about_older_caches",),
+    },
     "skip-affected-files": {
         1: ("dispatcher_crash:skip_affected_files_check_added_and_ticked_claims_waiting_card",
             "dispatcher_crash:skip_affected_files_check_ticked_in_place_claims_waiting_card",
@@ -277,6 +299,8 @@ ACCEPTANCE = {
         ),
         11: (
             "limits:limit_sets_resume_label_and_stale_limit_ignored",
+            "limits:limit_label_tracks_missing_changed_and_restored_estimates",
+            "limit_reassign:offer_without_a_reset_estimate_in_every_phase",
             "choose_type:choose_type_every_rule",
         ),
         12: (
@@ -471,6 +495,72 @@ ACCEPTANCE = {
             "destroy_run:bare_list_names_are_not_reported_renamed",
         ),
     },
+    "limit-reassign": {
+        1: (
+            "limit_reassign:offer_follows_the_stall_and_is_withdrawn_on_resume",
+            "limit_reassign:passed_estimate_keeps_label_and_offer",
+            "limit_reassign:login_stall_has_no_item_or_label",
+            "limit_reassign:unconfirmed_logout_keeps_the_offer",
+            "limit_reassign:logout_withdraws_the_offer_and_a_new_stall_gets_a_fresh_one",
+        ),
+        2: (
+            "limit_reassign:tick_saves_work_releases_and_redispatches",
+            "limit_reassign:agent_processes_are_stopped_through_the_handover_and_ended_at_retirement",
+            "limit_reassign:accepted_operation_fences_old_commands_and_admin_release",
+            "limit_reassign:a_released_conversation_stays_limited_with_its_marker_until_it_resumes",
+        ),
+        3: (
+            "limit_reassign:unfinished_merge_is_discarded_and_clean_worktree_needs_no_commit",
+            "limit_reassign:review_and_integration_keep_the_change_unchanged",
+        ),
+        4: (
+            "limit_reassign:no_other_permitted_type_unticks_and_explains",
+            "limit_reassign:conflicting_restrictions_permit_no_type",
+        ),
+        5: (
+            "limit_reassign:stale_ticks_never_force_a_release",
+            "limit_reassign:failed_withdrawal_is_retried_and_its_tick_never_acts",
+            "limit_reassign:slow_acceptance_ends_the_window_and_continues_the_agent",
+        ),
+        6: (
+            "limit_reassign:offer_without_a_reset_estimate_in_every_phase",
+            "limit_reassign:question_offer_without_a_reset_estimate",
+            "limit_reassign:replacement_activation_keeps_counters_and_card_history",
+            "limit_reassign:approval_state_survives_the_reassignment",
+            "limit_reassign:unanswered_question_is_taken_up_by_the_replacement",
+            "limit_reassign:answered_question_waits_for_new_input_after_reassignment",
+            "limit_reassign:revised_plan_wait_survives_the_reassignment",
+            "limit_reassign:already_merged_card_is_never_reassigned",
+        ),
+        7: (
+            "limit_reassign:interrupted_handover_completes_after_a_restart",
+            "limit_reassign:board_cleanup_interrupted_is_retried_by_the_dispatcher",
+            "limit_reassign:failed_handover_is_retried_live_without_a_restart",
+            "limit_reassign:failed_release_read_is_retried_live",
+        ),
+        8: (
+            "dirty_worktree:removal_drops_the_retirement_marker_of_an_instance_whose_launcher_ended",
+            "dirty_worktree:removal_after_dropping_the_marker_keeps_a_dirty_old_checkout",
+            "limit_reassign:a_stop_after_the_release_exits_without_waiting_for_the_limit",
+        ),
+        9: (
+            "limit_reassign:integration_card_is_released_and_taken_by_codex",
+            "limit_reassign:integration_recovery_before_acceptance_releases_nothing",
+        ),
+        10: (
+            "limit_reassign:estimate_changes_keep_the_same_offer",
+            "limit_reassign:failed_label_write_keeps_the_offer_and_is_retried",
+            "limit_reassign:deleted_offer_is_not_recreated_by_estimate_changes",
+            "limit_reassign:unknown_screen_keeps_label_and_offer",
+            "limits:limit_label_tracks_missing_changed_and_restored_estimates",
+        ),
+        11: (
+            "limit_reassign:instance_recovery_never_honours_the_old_tick",
+            "limit_reassign:replaced_conversation_never_honours_the_old_tick",
+            "limit_reassign:failed_handover_is_retried_live_without_a_restart",
+            "limit_reassign:interrupted_handover_completes_after_a_restart",
+        ),
+    },
     "strong-weak": {
         1: ("up:up_partners_seed_clear_and_refusals", "up:up_preflight_covers_the_partners_harnesses"),
         2: (
@@ -595,6 +685,22 @@ ACCEPTANCE = {
         14: ("fastpoll:f9_14_an_activity_older_than_the_horizon_opens_no_window_and_is_judged_by_the_usual_poll",
              "fastpoll:activity_older_than_the_opening_horizon_opens_nothing"),
     },
+    "fast-poll-indicator": {
+        1: ("fastpoll:ac1_the_indicator_is_added_once_and_removed_at_expiry",),
+        2: ("fastpoll_step:ac2_overlapping_windows_each_remove_their_own_indicator",),
+        3: ("fastpoll:ac3_disabling_moving_or_archiving_removes_the_indicator_until_a_new_window",),
+        4: ("fastpoll:ac4_cleanup_keeps_a_saved_title_edit_and_another_prefix",
+            "fastpoll_step:ac4_a_fire_of_the_user_survives_cleanup"),
+        5: ("fastpoll_step:ac5_the_final_windows_expiry_cleans_up_on_both_paths",
+            "fastpoll_step:ac5_an_outage_across_expiry_is_retried_until_the_indicator_is_gone",
+            "fastpoll_step:ac5_a_window_opening_before_the_cleanup_retry_keeps_one_indicator"),
+        6: ("fastpoll:ac6_a_setting_ticked_under_the_indicator_is_judged_at_the_fast_interval",
+            "fastpoll:ac6_adding_and_removing_the_indicator_never_opens_or_extends_a_window",
+            "settingtree_board:ac6_the_rename_does_not_delay_the_judgement_of_an_unchanged_choice",
+            "settingtree_board:ac6_a_later_checklist_edit_under_the_indicator_is_judged",
+            "settingtree_board:ac6_the_rename_is_not_confirmed_but_a_users_round_trip_is",
+            "settingtree_board:ac6_a_read_of_the_decorated_name_completing_after_removal_is_still_recognized"),
+    },
     "setting-confirmation": {
         1: ("setting_confirmation:1_the_sidekick_ticked_again_is_confirmed_with_every_full_type",),
         2: ("setting_confirmation:2_a_quick_untick_and_tick_is_confirmed",),
@@ -702,7 +808,7 @@ ACCEPTANCE = {
         2: (
             "launcher_delivery:a_manual_submit_before_the_retry_is_acknowledged_once",
             "launcher_delivery:an_edited_or_uncertain_draft_is_left_untouched",
-            "launcher_delivery:an_edited_devin_forward_with_an_ambiguous_echo_is_not_acknowledged",
+            "launcher_delivery:an_edited_devin_forward_with_changed_words_is_not_acknowledged",
             "unrecognized_screen:a_manual_submit_during_a_screen_block_is_not_resent",
         ),
         3: (
@@ -719,6 +825,30 @@ ACCEPTANCE = {
         5: ("suspension:repeated_board_checks_log_one_suspend_requested",
             "launcher_delivery:cancelled_hold_rearms_a_devin_forward_retry"),
         6: (),
+    },
+    "devin-echo": {
+        1: ("launcher_delivery:a_devin_task_prompt_is_confirmed_in_each_layout",
+            "launcher_resume:the_prompt_of_a_resumed_devin_task_is_confirmed",
+            "launcher_delivery:a_devin_forward_is_confirmed_in_each_layout"),
+        2: ("launcher_delivery:a_devin_forward_is_confirmed_in_each_layout",
+            "launcher_delivery:a_devin_forward_submitted_with_other_line_breaks_is_acknowledged",
+            "launcher_resume:an_uncertain_forward_after_a_restart_waits_for_manual_delivery"),
+        3: ("launcher_delivery:an_unknown_devin_layout_is_confirmed_by_the_working_composer",
+            "launcher_delivery:terminal_use_keeps_an_unknown_devin_layout_unconfirmed",
+            "launcher_delivery:board_keys_changed_unknown_devin_forward_is_not_confirmed",
+            "launcher_delivery:board_enter_confirms_unchanged_devin_forward_by_echo"),
+        4: ("launcher_delivery:an_edited_devin_forward_with_changed_words_is_not_acknowledged",
+            "launcher_delivery:an_old_echo_of_the_same_text_does_not_confirm_a_new_draft",
+            "launcher_delivery:devin_excerpt_draft_is_not_acknowledged",
+            "launcher_delivery:old_working_box_above_unknown_controls_does_not_confirm_forward",
+            "adapters_v2:devin_working_excerpt_inside_draft_is_not_composer"),
+        5: ("launcher_delivery:a_devin_forward_with_an_ambiguous_line_break_gets_no_retry",),
+        6: ("adapters_v2:devin_last_submitted_prompt_reads_whole_block",
+            "resume_prompt:devin_typed_resume_and_multiline_answer",
+            "resume_prompt:devin_clipped_multiline_answer_ends_the_wait",
+            "resume_prompt:devin_history_failure_defers_resume_decision",
+            "resume_prompt:devin_typed_resume_at_or_above_the_top_of_the_pane_keeps_the_wait"),
+        7: (),
     },
     "thorough-review": {
         1: ("skill_texts:reviewer_skill_reports_every_problem",
@@ -826,12 +956,14 @@ ACCEPTANCE = {
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
             'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8, 'setting-confirmation': 4,
             'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
-            'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'skip-affected-files': 3}
-SECTION_TITLES = {'devin-delivery': 'Acceptance scenarios', 'skip-affected-files': 'Acceptance scenarios'}
+            'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3,
+            'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4}
+SECTION_TITLES = {'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
                ("thorough-review", 3): "Thorough review report",
-               ("devin-delivery", 6): "Devin delivery and live prompt delivery"}
+               ("devin-delivery", 6): "Devin delivery and live prompt delivery",
+               ("devin-echo", 7): "Devin delivery and live prompt delivery"}
 
 @cache
 def _test_functions(module: str) -> set[str]:

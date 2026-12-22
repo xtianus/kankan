@@ -36,6 +36,8 @@ LOGIN_TIMEOUT = 15
 STALE_DAYS = 7  # workflow T§16: the oldest integration not yet in the user branch
 CACHE_VERSION = 2  # this kankan's folder of ``~/.cache/kankan`` (agents T§3.6: ``v2/``)
 Ask = Callable[[str], bool]
+Found = Callable[["Check"], None]
+"""Receives each finding as soon as it is made; the functions that wait between two findings report through it."""
 
 
 @dataclass
@@ -44,6 +46,15 @@ class Check:
     status: str
     detail: Optional[str]
     action: Optional[str] = None
+
+
+def _ignore(_check: Check) -> None:
+    pass
+
+
+def _report(checks: List[Check], found: Found) -> None:
+    for check in checks:
+        found(check)
 
 
 def _version(text: str) -> Optional[tuple[int, int]]:
@@ -107,11 +118,10 @@ def check_kankan_path() -> Check:
     return Check("kankan-path", OK, found)
 
 
-def check_harnesses(main_checkout: Optional[Path], configured: Optional[Collection[str]] = None) -> List[Check]:
+def check_harnesses(main_checkout: Optional[Path], configured: Optional[Collection[str]], found: Found) -> None:
     """Each configured harness (``configured``; every harness with an adapter outside a clone or before agents are
     configured): the adapter valid (it refuses a command without its full-access arguments, agents T§2.1), its command
     on the ``PATH`` and its login (a warning)."""
-    checks: List[Check] = []
     for harness in adapters.adapter_types(main_checkout):
         if configured and harness not in configured:
             continue
@@ -119,30 +129,29 @@ def check_harnesses(main_checkout: Optional[Path], configured: Optional[Collecti
             adapter = adapters.load_adapter(main_checkout, harness)
         except KankanError as err:
             files = [str(path) for path in adapters.sources(main_checkout) if _overrides_harness(path, harness)]
-            checks.append(Check(f"adapter:{harness}", MANUAL, messages.DOCTOR_ADAPTER_INVALID.format(
+            found(Check(f"adapter:{harness}", MANUAL, messages.DOCTOR_ADAPTER_INVALID.format(
                 error=err.message, files=", ".join(files) or messages.DOCTOR_ADAPTER_SHIPPED),
                 messages.DOCTOR_FIX_ADAPTER.format(files=", ".join(files) or messages.DOCTOR_ADAPTER_SHIPPED)))
             continue
         where = shutil.which(adapter.command[0]) if adapter.command else None
         if where is None:
-            checks.append(Check(f"harness:{harness}", WARN, messages.DOCTOR_HARNESS_MISSING.format(
+            found(Check(f"harness:{harness}", WARN, messages.DOCTOR_HARNESS_MISSING.format(
                 harness=harness, command=adapter.command[0] if adapter.command else "?"),
                 messages.DOCTOR_HARNESS_INSTALL.format(harness=harness)))
             continue
-        checks.append(Check(f"harness:{harness}", OK, f"{where} ({' '.join(adapter.full_access) or 'full access'})"))
+        found(Check(f"harness:{harness}", OK, f"{where} ({' '.join(adapter.full_access) or 'full access'})"))
         if not adapter.login_check:
-            checks.append(Check(f"login:{harness}", SKIPPED, messages.DOCTOR_LOGIN_UNCHECKED))
+            found(Check(f"login:{harness}", SKIPPED, messages.DOCTOR_LOGIN_UNCHECKED))
             continue
         proc = _run(list(adapter.login_check), timeout=LOGIN_TIMEOUT)
         if proc is None:
-            checks.append(Check(f"login:{harness}", SKIPPED, messages.DOCTOR_LOGIN_NO_ANSWER.format(
+            found(Check(f"login:{harness}", SKIPPED, messages.DOCTOR_LOGIN_NO_ANSWER.format(
                 command=" ".join(adapter.login_check))))
         elif proc.returncode == 0:
-            checks.append(Check(f"login:{harness}", OK, messages.DOCTOR_LOGGED_IN))
+            found(Check(f"login:{harness}", OK, messages.DOCTOR_LOGGED_IN))
         else:
-            checks.append(Check(f"login:{harness}", WARN, messages.DOCTOR_LOGIN_FAILED.format(
+            found(Check(f"login:{harness}", WARN, messages.DOCTOR_LOGIN_FAILED.format(
                 command=" ".join(adapter.login_check)), messages.DOCTOR_LOGIN_STEP.format(command=adapter.command[0])))
-    return checks
 
 
 def _overrides_harness(path: Path, harness: str) -> bool:
@@ -278,10 +287,15 @@ def configured_harnesses(main_checkout: Optional[Path]) -> List[str]:
         return []
 
 
-def machine_checks(main_checkout: Optional[Path], fix: bool, ask: Ask, interactive: bool) -> List[Check]:
-    return [check_git(), check_tmux(), check_kankan_path(),
-            *check_harnesses(main_checkout, configured_harnesses(main_checkout)),
-            check_skills(main_checkout, fix), check_logind(), check_linger(), check_caches(fix, ask, interactive)]
+def machine_checks(main_checkout: Optional[Path], fix: bool, ask: Ask, interactive: bool, found: Found) -> None:
+    found(check_git())
+    found(check_tmux())
+    found(check_kankan_path())
+    check_harnesses(main_checkout, configured_harnesses(main_checkout), found)
+    found(check_skills(main_checkout, fix))
+    found(check_logind())
+    found(check_linger())
+    found(check_caches(fix, ask, interactive))
 
 
 # ---------------------------------------------------------------------- project, offline (operations T§4)
@@ -537,7 +551,7 @@ def check_state(project: Project) -> List[Check]:
 
 # ---------------------------------------------------------------------- project, online (operations T§4)
 
-def _repair_lists_and_labels(project: Project, fix: bool) -> List[Check]:
+def _repair_lists_and_labels(project: Project, fix: bool, found: Found) -> None:
     """The workflow lists (``Normalization`` only while used) and the `kankan` list, unarchived or recreated at their
     place, and kankan's labels recreated; the new IDs saved in ``config.json`` (read again under the lock)."""
     from kankan import init
@@ -547,19 +561,18 @@ def _repair_lists_and_labels(project: Project, fix: bool) -> List[Check]:
     archived = [key for key in keys if cfg.lists.get(key) in snap.lists and snap.lists[cfg.lists[key]].closed]
     deleted = [key for key in keys if cfg.lists.get(key) not in snap.lists]
     labels = [key for key in config.LABEL_KEYS if cfg.labels.get(key) not in snap.labels]
-    checks: List[Check] = []
     if not archived and not deleted:
-        checks.append(Check("lists", OK, messages.DOCTOR_LISTS_OK))
+        found(Check("lists", OK, messages.DOCTOR_LISTS_OK))
     names = ", ".join(config.LIST_NAMES[key] for key in archived + deleted)
     if (archived or deleted) and not fix:
-        checks.append(Check("lists", MANUAL, messages.DOCTOR_LISTS_MISSING.format(names=names), messages.DOCTOR_RUN_FIX))
+        found(Check("lists", MANUAL, messages.DOCTOR_LISTS_MISSING.format(names=names), messages.DOCTOR_RUN_FIX))
     if labels and not fix:
-        checks.append(Check("labels", MANUAL, messages.DOCTOR_LABELS_MISSING.format(
+        found(Check("labels", MANUAL, messages.DOCTOR_LABELS_MISSING.format(
             names=", ".join(config.LABEL_NAMES[key] for key in labels)), messages.DOCTOR_RUN_FIX))
     elif not labels:
-        checks.append(Check("labels", OK, messages.DOCTOR_LABELS_OK))
+        found(Check("labels", OK, messages.DOCTOR_LABELS_OK))
     if not fix or not (archived or deleted or labels):
-        return checks
+        return
     with project_lock(project.paths):
         fresh = config.load_config(project.paths)
         for key in archived:
@@ -574,71 +587,70 @@ def _repair_lists_and_labels(project: Project, fix: bool) -> List[Check]:
         project.cfg = fresh
         project.log("doctor_repaired", lists=archived + deleted, labels=labels)
     if archived or deleted:
-        checks.append(Check("lists", FIXED, messages.DOCTOR_LISTS_FIXED.format(names=names)))
+        found(Check("lists", FIXED, messages.DOCTOR_LISTS_FIXED.format(names=names)))
     if labels:
-        checks.append(Check("labels", FIXED, messages.DOCTOR_LABELS_FIXED.format(
+        found(Check("labels", FIXED, messages.DOCTOR_LABELS_FIXED.format(
             names=", ".join(config.LABEL_NAMES[key] for key in labels))))
         if "hold" in labels:
-            checks.append(Check("labels-hold", WARN, messages.DOCTOR_HOLD_RECREATED))
-    return checks
+            found(Check("labels-hold", WARN, messages.DOCTOR_HOLD_RECREATED))
 
 
-def _setting_cards(project: Project, fix: bool) -> List[Check]:
+def _setting_cards(project: Project, fix: bool, found: Found) -> None:
     """The setting cards (agents T§3): recreated and synchronized (under their construction lock, outside the project
     lock), the model checks run (outside every lock; with ``--no-fix`` only the cached results), the effective types
     printed; then the `Instructions` and `Alerts` cards and a `Login` card left without reason."""
     from kankan import boardsettings, login, settings_setup
-    checks: List[Check] = []
     if not boardsettings.configured(project.cfg.agents, "impl"):
-        checks.append(Check("setting-cards", SKIPPED, messages.DOCTOR_NO_AGENTS))
+        found(Check("setting-cards", SKIPPED, messages.DOCTOR_NO_AGENTS))
     elif fix:
-        reports = settings_setup.ensure(project)
-        checks += [Check("setting-cards", FIXED, report) for report in reports] or \
-            [Check("setting-cards", OK, messages.DOCTOR_SETTING_CARDS_OK)]
-        statuses = boardsettings.run_checks(project)
+        reports = settings_setup.ensure(
+            project, say=lambda report: found(Check("setting-cards", FIXED, report)))
+        if not reports:
+            found(Check("setting-cards", OK, messages.DOCTOR_SETTING_CARDS_OK))
+        boardsettings.run_checks(project, checked=lambda name, status: found(_model_check(name, status)))
         # claude-model-checks T§4: the fresh outcomes reach the setting cards and the episode even without a dispatcher
         boardsettings.record_checks(project)
         boardsettings.drain_actions(project)
-        checks += _check_lines(statuses)
     else:
-        checks += [Check("setting-cards", MANUAL, messages.DOCTOR_SETTING_CARD_MISSING.format(title=title),
-                         messages.DOCTOR_RUN_FIX) for title in settings_setup.missing_titles(project)]
+        for title in settings_setup.missing_titles(project):
+            found(Check("setting-cards", MANUAL, messages.DOCTOR_SETTING_CARD_MISSING.format(title=title),
+                        messages.DOCTOR_RUN_FIX))
         types = boardsettings.effective_types(project)
-        checks += _check_lines({agent_type.name: boardsettings.check_status(project, agent_type)
-                                for agent_type in types})
+        _report(_check_lines({agent_type.name: boardsettings.check_status(project, agent_type)
+                              for agent_type in types}), found)
     if boardsettings.configured(project.cfg.agents, "impl"):
-        checks += [Check("effective", OK, line) for line in boardsettings.effective_lines(project)]
+        for line in boardsettings.effective_lines(project):
+            found(Check("effective", OK, line))
     for name, ensure in (("instructions-card", settings_setup.ensure_instructions_card),
                          ("alerts-card", settings_setup.ensure_alerts_card)):
         report = ensure(project, write=fix)
         if report:
-            checks.append(Check(name, FIXED if fix else WARN, report, None if fix else messages.DOCTOR_RUN_FIX))
+            found(Check(name, FIXED if fix else WARN, report, None if fix else messages.DOCTOR_RUN_FIX))
         else:
-            checks.append(Check(name, OK, messages.DOCTOR_CARD_OK))
+            found(Check(name, OK, messages.DOCTOR_CARD_OK))
     orphan = login.card_orphan(project)
     if orphan and fix:
         project.trello.archive_card(orphan)
         login.change(project.paths, lambda record: record.update(login_card=None))
-        checks.append(Check("login-card", FIXED, messages.DOCTOR_LOGIN_CARD_ARCHIVED))
+        found(Check("login-card", FIXED, messages.DOCTOR_LOGIN_CARD_ARCHIVED))
     elif orphan:
-        checks.append(Check("login-card", WARN, messages.DOCTOR_LOGIN_CARD_ORPHAN, messages.DOCTOR_RUN_FIX))
-    return checks
+        found(Check("login-card", WARN, messages.DOCTOR_LOGIN_CARD_ORPHAN, messages.DOCTOR_RUN_FIX))
+
+
+def _model_check(name: str, status: str) -> Check:
+    if status == "ok":
+        return Check(f"model:{name}", OK, messages.DOCTOR_MODEL_OK)
+    step = {"needed": messages.DOCTOR_RUN_FIX, "rejected": messages.DOCTOR_MODEL_STEP,
+            "logged_out": messages.DOCTOR_MODEL_LOGIN}.get(status, messages.DOCTOR_MODEL_RETRY)
+    return Check(f"model:{name}", WARN, messages.DOCTOR_MODEL_STATUS.format(
+        status=messages.DOCTOR_MODEL_STATUSES.get(status, status)), step)
 
 
 def _check_lines(statuses: Mapping[str, str]) -> List[Check]:
-    checks: List[Check] = []
-    for name, status in sorted(statuses.items()):
-        if status == "ok":
-            checks.append(Check(f"model:{name}", OK, messages.DOCTOR_MODEL_OK))
-            continue
-        step = {"needed": messages.DOCTOR_RUN_FIX, "rejected": messages.DOCTOR_MODEL_STEP,
-                "logged_out": messages.DOCTOR_MODEL_LOGIN}.get(status, messages.DOCTOR_MODEL_RETRY)
-        checks.append(Check(f"model:{name}", WARN, messages.DOCTOR_MODEL_STATUS.format(
-            status=messages.DOCTOR_MODEL_STATUSES.get(status, status)), step))
-    return checks
+    return [_model_check(name, status) for name, status in sorted(statuses.items())]
 
 
-def _control_cards_in_phases(project: Project, fix: bool) -> List[Check]:
+def _control_cards_in_phases(project: Project, fix: bool, found: Found) -> None:
     """A control card found in a phase list (never dispatched there) is moved back to the bottom of `kankan`
     (workflow T§15.6)."""
     from kankan import controlcards
@@ -646,51 +658,47 @@ def _control_cards_in_phases(project: Project, fix: bool) -> List[Check]:
     cfg = project.cfg
     phase_lists = {cfg.lists[key] for key in ("normalization", *PHASES) if cfg.lists.get(key)}
     snap = project.board.snapshot(LIVE)
-    checks: List[Check] = []
     for branch, card_id in sorted(controlcards.load(project.paths)["cards"].items()):
         card = snap.cards.get(card_id)
         if card is None or card.closed or card.list_id not in phase_lists:
             continue
         if not fix:
-            checks.append(Check("control-card", WARN, messages.DOCTOR_CONTROL_CARD_IN_PHASE.format(branch=branch),
-                                messages.DOCTOR_RUN_FIX))
+            found(Check("control-card", WARN, messages.DOCTOR_CONTROL_CARD_IN_PHASE.format(branch=branch),
+                        messages.DOCTOR_RUN_FIX))
             continue
         with project_lock(project.paths):
             project.trello.move_card(card_id, cfg.lists["kankan"], "bottom")
         project.log("control_card", branch=branch, what="moved back")
-        checks.append(Check("control-card", FIXED, messages.DOCTOR_CONTROL_CARD.format(branch=branch,
-                                                                                      what="moved back to kankan")))
-    return checks
+        found(Check("control-card", FIXED, messages.DOCTOR_CONTROL_CARD.format(branch=branch,
+                                                                              what="moved back to kankan")))
 
 
-def _refresh_model_catalogs(project: Project) -> List[Check]:
+def _refresh_model_catalogs(project: Project, found: Found) -> None:
     """Refresh each harness's model catalog before the setting cards are synchronized (doctor-model-refresh T§1): outside
     every lock, one check per refreshed harness; a failure for one harness never stops the others."""
     from kankan import model_catalog
     fallbacks = {"kankan-cache": messages.DOCTOR_CATALOG_FROM_CACHE, "file": messages.DOCTOR_CATALOG_FROM_FILE,
                  "defaults": messages.DOCTOR_CATALOG_FROM_DEFAULTS}
-    checks: List[Check] = []
     for harness in adapters.adapter_types(project.main_checkout):
         name = f"catalog:{harness}"
         try:
             result = model_catalog.refresh_for_doctor(project.main_checkout, harness)
         except KankanError as err:
-            checks.append(Check(name, WARN, messages.DOCTOR_CATALOG_ERROR.format(harness=harness, error=err.message)))
+            found(Check(name, WARN, messages.DOCTOR_CATALOG_ERROR.format(harness=harness, error=err.message)))
             continue
         except (OSError, ValueError) as err:
-            checks.append(Check(name, WARN, messages.DOCTOR_CATALOG_ERROR.format(harness=harness, error=err)))
+            found(Check(name, WARN, messages.DOCTOR_CATALOG_ERROR.format(harness=harness, error=err)))
             continue
         if result is None:
             continue
         if result.source == "command":
-            checks.append(Check(name, OK, messages.DOCTOR_CATALOG_REFRESHED.format(harness=harness)))
+            found(Check(name, OK, messages.DOCTOR_CATALOG_REFRESHED.format(harness=harness)))
         elif result.source == "none":
-            checks.append(Check(name, WARN, messages.DEVIN_CATALOG_UNREAD.format(harness=harness)))
+            found(Check(name, WARN, messages.DEVIN_CATALOG_UNREAD.format(harness=harness)))
         else:
             fallback = fallbacks[result.source].format(harness=harness)
-            checks.append(Check(name, WARN, messages.DOCTOR_CATALOG_FALLBACK.format(harness=harness, fallback=fallback)))
-        checks += _named_catalog_checks(project.main_checkout, harness)
-    return checks
+            found(Check(name, WARN, messages.DOCTOR_CATALOG_FALLBACK.format(harness=harness, fallback=fallback)))
+        _report(_named_catalog_checks(project.main_checkout, harness), found)
 
 
 CATALOG_STALE_SECONDS = 48 * 3600  # devin-harness F§7: doctor warns after two days without a successful reading
@@ -732,40 +740,42 @@ def _catalog_overrides(main_checkout: Path) -> List[Check]:
             for harness, path in found if path is not None]
 
 
-def online_checks(project: Project, fix: bool) -> List[Check]:
+def online_checks(project: Project, fix: bool, found: Found) -> None:
     from kankan import controlcards, diag, init
     rest = messages.DOCTOR_SKIPPED_BOARD
     try:
         me = project.board.me(LIVE)
     except KankanError as err:
-        return [Check("credentials", MANUAL, err.message, messages.DOCTOR_REAUTH)]
-    checks = [Check("credentials", OK, messages.DOCTOR_CREDENTIALS_OK.format(user=me.get("username", "?")))]
+        found(Check("credentials", MANUAL, err.message, messages.DOCTOR_REAUTH))
+        return
+    found(Check("credentials", OK, messages.DOCTOR_CREDENTIALS_OK.format(user=me.get("username", "?"))))
     problems = init.account_warnings(project.trello, project.cfg)
-    checks.append(Check("account", MANUAL, problems[0], messages.DOCTOR_ACCOUNT_STEP) if problems
-                  else Check("account", OK, messages.DOCTOR_ACCOUNT_OK))
+    found(Check("account", MANUAL, problems[0], messages.DOCTOR_ACCOUNT_STEP) if problems
+          else Check("account", OK, messages.DOCTOR_ACCOUNT_OK))
     snap = project.board.snapshot(LIVE)
     try:
         config.check_registry(project.cfg, snap.desc)
     except config.BoardVersionError as err:
-        return checks + [Check("board-version", MANUAL, err.message, messages.DOCTOR_VERSION_STEP.format(
-            step="kankan migrate" if err.board_version < config.BOARD_VERSION else messages.DOCTOR_UPGRADE)),
-            Check("board", SKIPPED, rest)]
+        found(Check("board-version", MANUAL, err.message, messages.DOCTOR_VERSION_STEP.format(
+            step="kankan migrate" if err.board_version < config.BOARD_VERSION else messages.DOCTOR_UPGRADE)))
+        found(Check("board", SKIPPED, rest))
+        return
     except KankanError as err:
-        return checks + [Check("binding", MANUAL, err.message, messages.DOCTOR_TAKEOVER_STEP),
-                         Check("board", SKIPPED, rest)]
-    checks.append(Check("binding", OK, messages.DOCTOR_BINDING_OK.format(version=config.BOARD_VERSION)))
-    checks += _repair_lists_and_labels(project, fix)
+        found(Check("binding", MANUAL, err.message, messages.DOCTOR_TAKEOVER_STEP))
+        found(Check("board", SKIPPED, rest))
+        return
+    found(Check("binding", OK, messages.DOCTOR_BINDING_OK.format(version=config.BOARD_VERSION)))
+    _repair_lists_and_labels(project, fix, found)
     if fix:
-        checks += _refresh_model_catalogs(project)
-    checks += _setting_cards(project, fix)
+        _refresh_model_catalogs(project, found)
+    _setting_cards(project, fix, found)
     if fix:
         for branch, what in controlcards.run(project, project.board.snapshot(LIVE)):
-            checks.append(Check("control-card", FIXED, messages.DOCTOR_CONTROL_CARD.format(branch=branch, what=what)))
-    checks += _control_cards_in_phases(project, fix)
+            found(Check("control-card", FIXED, messages.DOCTOR_CONTROL_CARD.format(branch=branch, what=what)))
+    _control_cards_in_phases(project, fix, found)
     issues = diag.reconcile(project)
-    checks.append(Check("reconcile", WARN, messages.DOCTOR_RECONCILE.format(count=len(issues)),
-                        _reconcile_step(project)) if issues else Check("reconcile", OK, messages.DOCTOR_CONSISTENT))
-    return checks
+    found(Check("reconcile", WARN, messages.DOCTOR_RECONCILE.format(count=len(issues)),
+                _reconcile_step(project)) if issues else Check("reconcile", OK, messages.DOCTOR_CONSISTENT))
 
 
 def _reconcile_step(project: Project) -> str:
@@ -781,59 +791,77 @@ def _reconcile_step(project: Project) -> str:
 
 # ---------------------------------------------------------------------- entry point
 
-def project_checks(cwd: Path, fix: bool, online: bool) -> List[Check]:
+def project_checks(cwd: Path, fix: bool, online: bool, found: Found) -> None:
     from kankan.project import Project
     try:
         paths = config.discover(cwd)
     except KankanError:
-        return [Check("project", SKIPPED, messages.DOCTOR_NOT_A_CLONE.format(cwd=cwd))]
+        found(Check("project", SKIPPED, messages.DOCTOR_NOT_A_CLONE.format(cwd=cwd)))
+        return
     if not config.config_path(paths).exists():
-        return [Check("project", MANUAL, messages.DOCTOR_NOT_BOUND.format(repo=paths.repo), "kankan init <board-url>")]
+        found(Check("project", MANUAL, messages.DOCTOR_NOT_BOUND.format(repo=paths.repo), "kankan init <board-url>"))
+        return
     try:
         project = Project.open(cwd)
     except config.BoardVersionError as err:
         # a clone configured by another version: reported, never repaired (operations F§3)
         step = "kankan migrate" if err.board_version < config.BOARD_VERSION else messages.DOCTOR_UPGRADE
-        return [Check("board-version", MANUAL, err.message, messages.DOCTOR_VERSION_STEP.format(step=step))]
+        found(Check("board-version", MANUAL, err.message, messages.DOCTOR_VERSION_STEP.format(step=step)))
+        return
     except KankanError as err:
-        return [Check("project", MANUAL, err.message, messages.DOCTOR_CONFIG_STEP)]
-    checks = [Check("project", OK, messages.DOCTOR_PROJECT.format(repo=paths.repo, board=project.cfg.board_short))]
-    checks += check_tune(project.main_checkout, fix)
-    checks += check_properties(project.main_checkout, fix)
-    checks.append(check_hook(paths, fix))
-    checks.append(check_exclude(paths, fix))
-    checks += check_branches(project, fix)
-    checks.append(check_autostart(project, fix))
-    checks += check_state(project)
-    checks += _catalog_overrides(project.main_checkout)
+        found(Check("project", MANUAL, err.message, messages.DOCTOR_CONFIG_STEP))
+        return
+    found(Check("project", OK, messages.DOCTOR_PROJECT.format(repo=paths.repo, board=project.cfg.board_short)))
+    _report(check_tune(project.main_checkout, fix), found)
+    _report(check_properties(project.main_checkout, fix), found)
+    found(check_hook(paths, fix))
+    found(check_exclude(paths, fix))
+    _report(check_branches(project, fix), found)
+    found(check_autostart(project, fix))
+    _report(check_state(project), found)
+    _report(_catalog_overrides(project.main_checkout), found)
     if not online:
-        return checks + [Check("board", SKIPPED, messages.DOCTOR_OFFLINE)]
+        found(Check("board", SKIPPED, messages.DOCTOR_OFFLINE))
+        return
     try:
-        return checks + online_checks(project, fix)
+        online_checks(project, fix, found)
     except KankanError as err:
         if err.status == Status.NEEDS_ACTION and err.data and err.data.get("reason") == BOARD_TOO_MANY_LISTS:
             raise
-        return checks + [Check("board", MANUAL, err.message, messages.DOCTOR_BOARD_STEP)]
+        found(Check("board", MANUAL, err.message, messages.DOCTOR_BOARD_STEP))
 
 
 def run(cwd: Optional[Path], *, fix: bool = True, online: bool = True, ask: Ask = _never,
-        interactive: bool = False) -> List[Check]:
-    """Every check of operations T§4: the machine's, then, inside a clone, the project's."""
+        interactive: bool = False, found: Found = _ignore) -> List[Check]:
+    """Every check of operations T§4: the machine's, then, inside a clone, the project's. ``found`` receives each
+    finding as soon as it is made; the returned list holds the same findings in the same order."""
     main_checkout: Optional[Path] = None
     if cwd is not None:
         try:
             main_checkout = Paths.discover(cwd, raw={}).repo
         except KankanError:
             main_checkout = None
-    checks = machine_checks(main_checkout, fix, ask, interactive)
+    checks: List[Check] = []
+
+    def report(check: Check) -> None:
+        checks.append(check)
+        found(check)
+
+    machine_checks(main_checkout, fix, ask, interactive, report)
     if cwd is not None:
-        checks += project_checks(Path(cwd), fix, online)
+        project_checks(Path(cwd), fix, online, report)
     return checks
 
 
-def report_text(checks: List[Check]) -> str:
+def check_line(check: Check) -> str:
+    """One finding's line of the report."""
     label = {OK: "ok", FIXED: "fixed", MANUAL: "MANUAL", WARN: "warn", SKIPPED: "skipped"}
-    lines = [f"  {label[c.status]:<8} {c.name:<22} {c.detail}" for c in checks]
+    return f"  {label[check.status]:<8} {check.name:<22} {check.detail}"
+
+
+def closing_lines(checks: List[Check]) -> List[str]:
+    """The "Manual steps:" and "Suggestions:" sections after the findings; empty when there is none."""
+    lines: List[str] = []
     steps = [c for c in checks if c.status == MANUAL]
     if steps:
         lines.append(messages.DOCTOR_MANUAL_STEPS)
@@ -842,11 +870,15 @@ def report_text(checks: List[Check]) -> str:
     if warns:
         lines.append(messages.DOCTOR_SUGGESTIONS)
         lines += [f"  - {c.action}" for c in warns]
-    return "\n".join(lines)
+    return lines
+
+
+def report_text(checks: List[Check]) -> str:
+    return "\n".join([check_line(c) for c in checks] + closing_lines(checks))
 
 
 def checks_data(checks: List[Check]) -> List[Dict[str, Any]]:
     return [asdict(check) for check in checks]
 
 
-__all__ = ["Check", "checks_data", "older_caches", "report_text", "run"]
+__all__ = ["Check", "Found", "check_line", "checks_data", "closing_lines", "older_caches", "report_text", "run"]

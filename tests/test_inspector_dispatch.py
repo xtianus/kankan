@@ -872,3 +872,17 @@ def test_a_late_adoption_never_overwrites_a_recorded_fix_card():
     journal = inspectorstate.Journal(occurrences={"id": occ})
     inspector_publish._adopt(journal, "id", "other")
     assert occ.state == inspectorstate.PUBLISHED and pub.card_id == "fix" and "other" not in journal.fix_cards
+
+
+def test_brief_distinguishes_owned_and_user_fire(project, fake, monkeypatch):
+    from kankan import fastpoll, fastpoll_titles
+    owned = fake.add_card(project.cfg.lists["kankan"], "Owned")
+    user = fake.add_card(project.cfg.lists["kankan"], "🔥 User")
+    monkeypatch.setattr(fastpoll, "open_openings", lambda project, now=None: {owned["id"]: "opening"})
+    fastpoll_titles.reconcile(project)
+    fastpoll_titles.mutate_workflow_title(project, owned["id"], lambda name: "👷 " + name)
+    assert owned["name"] == "🔥 👷 Owned"
+    for raw, expected in ((owned, "Owned"), (user, "🔥 User")):
+        card = project.board.card(raw["id"], LIVE)
+        occ = inspectorstate.Occurrence(id="id", card_id=raw["id"], cause="error", at="now", seq=1)
+        assert f"Source card: {expected} (" in inspector_dispatch.brief(project, occ, card)

@@ -101,6 +101,8 @@ class Card:
     checklists: list[Checklist] = field(default_factory=list)
     attachment_items: List["Attachment"] = field(default_factory=list)  # filled only by ``card()``
     member_ids: Optional[List[str]] = None  # ``idMembers``; None when the read did not ask for it
+    # local time just before the request that read this row was sent; None for the answer of a write
+    sent_at: Optional[float] = field(default=None, compare=False)
 
 
 @dataclass
@@ -394,16 +396,24 @@ def _card(data: dict[str, Any]) -> Card:
                 member_ids=list(data["idMembers"]) if isinstance(data.get("idMembers"), list) else None)
 
 
-def decode_card(payload: Any) -> Optional[Card]:
-    """A single-card read (C1) or a board-nested card, as ``TrelloClient.card`` returns it; None when gone."""
-    return None if payload is None else _card(payload)
+def decode_card(payload: Any, sent_at: Optional[float] = None) -> Optional[Card]:
+    """A single-card read (C1) or a board-nested card, as ``TrelloClient.card`` returns it; None when gone.
+    ``sent_at`` is the send time of the read the payload came from."""
+    if payload is None:
+        return None
+    card = _card(payload)
+    card.sent_at = sent_at
+    return card
 
 
-def decode_snapshot(data: Any, response_date: Optional[datetime], board_id: Optional[str]) -> "Snapshot":
-    """A nested board read, as ``TrelloClient.snapshot`` returns it."""
+def decode_snapshot(data: Any, response_date: Optional[datetime], board_id: Optional[str],
+                    sent_at: Optional[float] = None) -> "Snapshot":
+    """A nested board read, as ``TrelloClient.snapshot`` returns it; ``sent_at`` is the send time of that read."""
     snap = Snapshot(board_id=data.get("id", board_id), desc=data.get("desc", ""), response_date=response_date)
     snap.lists = {l["id"]: _tlist(l) for l in data.get("lists", [])}
     snap.cards = {c["id"]: _card(c) for c in data.get("cards", [])}
+    for card in snap.cards.values():
+        card.sent_at = sent_at
     for raw in data.get("checklists", []):
         checklist = _checklist(raw)
         if checklist.card_id in snap.cards:
@@ -855,8 +865,9 @@ class TrelloClient:
 
     def snapshot(self, board_id: str) -> Snapshot:
         """One nested board read: description, all lists, open cards with attachments, labels."""
+        sent_at = time.time()
         data, response_date, _ = self._board_read(board_id)
-        return decode_snapshot(data, response_date, board_id)
+        return decode_snapshot(data, response_date, board_id, sent_at)
 
     # ------------------------------------------------------------------ raw reads for the board reader
     def read_board(self, board_id: str, members: bool = False, retry: bool = True) -> Read:
@@ -952,6 +963,7 @@ class TrelloClient:
         Paging ``/cards/closed`` with ``before`` loses cards on the live service (observed 2026-11-21), so there is
         no paging: a full page (``limit`` rows or more) may hide more cards, and refuses with ``NEEDS_ACTION``."""
         params = {"filter": "closed", "limit": str(limit), "fields": "name,idBoard,idList,idLabels,closed"}
+        sent_at = time.time()
         rows = self._ok("GET", f"/1/boards/{board_id}/cards/closed", params)
         if not isinstance(rows, list) or not all(_valid_closed_row(row) for row in rows):
             raise KankanError(Status.TRELLO_ERROR, "Trello archived cards: a malformed page")
@@ -964,7 +976,8 @@ class TrelloClient:
             if seen.setdefault(row["id"], place) != place:
                 raise KankanError(Status.TRELLO_ERROR, "Trello archived cards: contradictory rows for one card",
                                   {"conflict": True})
-        return list({row["id"]: _card(row) for row in rows}.values())
+        cards = {row["id"]: decode_card(row, sent_at) for row in rows}
+        return [card for card in cards.values() if card is not None]
 
     def card_place(self, card_id: str) -> Optional[Tuple[str, bool]]:
         """``(idList, closed)`` of one card (C1 with ``fields=idList,closed``), ``None`` when it is gone (404).
@@ -994,7 +1007,8 @@ class TrelloClient:
             before = min(l["id"] for l in page)
 
     def card(self, id_or_short: str) -> Optional[Card]:
-        return decode_card(self.read_card(id_or_short).payload)
+        read = self.read_card(id_or_short)
+        return decode_card(read.payload, read.sent_at)
 
     def settings_cards(self, list_id: str) -> SettingsRead:
         status, meta = self._request("GET", f"/1/lists/{list_id}", {"fields": "closed"})
@@ -1002,12 +1016,14 @@ class TrelloClient:
             return SettingsRead([], None, False)
         if status != 200:
             raise KankanError(Status.TRELLO_ERROR, f"Trello list read: HTTP {status}")
+        sent_at = time.time()
         response = self._request("GET", f"/1/lists/{list_id}/cards", {
             "fields": "name,desc,idBoard,idList,pos,idLabels,url,shortLink,closed,dateLastActivity",
             "checklists": "all"})
         if response.status != 200:
             raise KankanError(Status.TRELLO_ERROR, f"Trello settings read: HTTP {response.status}", {"status": response.status})
-        return SettingsRead([_card(c) for c in response.payload], response.response_date, True)
+        cards = [card for card in (decode_card(c, sent_at) for c in response.payload) if card is not None]
+        return SettingsRead(cards, response.response_date, True)
 
     @_reports("card", card="card_id")
     def create_checklist(self, card_id: str, name: str, pos: Optional[float] = None) -> Checklist:
@@ -1408,10 +1424,10 @@ class TrelloClient:
         return _card(self._ok("PUT", f"/1/cards/{card_id}", body={"closed": "true"}))
 
     @_reports("card", card="card_id")
-    def set_card_name(self, card_id: str, name: str) -> Card:
+    def set_card_name(self, card_id: str, name: str, *, retry: bool = True) -> Card:
         """C11: update a card's title (its title prefix, workflow T§4.6). Not conditional: a concurrent user edit
         can be overwritten, or overwrite it (G8)."""
-        return _card(self._ok("PUT", f"/1/cards/{card_id}", body={"name": name}))
+        return _card(self._ok("PUT", f"/1/cards/{card_id}", body={"name": name}, retry=retry))
 
     @_reports("card_set", list_="list_id")
     def create_card(self, list_id: str, name: str, desc: str = "", pos: str | int | float = "bottom") -> Card:

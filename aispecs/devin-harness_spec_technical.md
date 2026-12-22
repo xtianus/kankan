@@ -31,7 +31,7 @@ Observed on 2026-12-17 with `devin 3000.17.20 (5f23852263c1)`, recorded in [adap
 | `full_access` | `--permission-mode dangerous` |
 | `model_args`, `effort_args` | `--model {model}`; `[]` (the effort is part of the model UID, [§4](#4-models-and-types)) |
 | `new_conversation`, `exit_command`, `submit_key`, `queue_while_working` | `/clear`, `/exit`, `Enter`, `true` |
-| `ready`, `working`, `prompt_line` | `^❭\s` with the composer's ready text; `esc twice to interrupt`, `guide devin while it works`; `^\s*❭(\s|$)` (the composer) and `^│\s` (the echo of a submitted prompt, which [resume-prompt T§2](resume-prompt_spec_technical.md#2-reading-the-submitted-prompt-from-the-screen)'s `adapters.last_submitted_prompt` and the staleness of a limit line read) |
+| `ready`, `working`, `prompt_line` | `^❭\s` with the composer's ready text; `esc twice to interrupt`, `guide devin while it works`; `^\s*❭(\s|$)` (the composer) and `^[│┃]\s` (the echo of a submitted prompt, which [resume-prompt T§2](resume-prompt_spec_technical.md#2-reading-the-submitted-prompt-from-the-screen)'s `adapters.last_submitted_prompt` and the staleness of a limit line read) |
 | `limit`, `limit_reset`, `limit_line_prefix`, `limit_causes` | the generic patterns shared by the other adapters; no Devin-specific pattern until one is observed. The banner `… remaining (resets in …)` never matches a `limit` pattern (a unit test pins it) |
 | `prompt_cache` | `estimated`, `lifetime_minutes` 5, `reporter` null |
 | `version_command` | `devin --version` |

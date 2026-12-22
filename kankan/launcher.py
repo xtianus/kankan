@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NoReturn, Optional, Set
 
-from kankan import build, clock, devindelivery, fastpoll, faults, partners, procutil
+from kankan import build, clock, devindelivery, fastpoll, fastpoll_titles, faults, partners, procutil
 from kankan.agentstatus import Event, OscChannel, match
 from kankan.boardreader import LIVE, max_age
 from kankan.config import atomic_write_json, check_registry, project_lock
@@ -322,6 +322,8 @@ class Launcher:
         since the user chose it (kankan's own writes never send it)."""
         if self.pane is None:
             return
+        if self.delivery and self.delivery.get("devin") and not self.delivery.get("board_keys"):
+            self.save_delivery({**self.delivery, "board_keys": True})
         self.forget_turn()
         self.tmux.run(["send-keys", "-t", self.pane, *(["-l"] if len(key) == 1 else []), key])
         self.last_write_at, self.last_write_mono, self.last_write_text = _wall(), clock.monotonic(), key
@@ -854,7 +856,7 @@ class Launcher:
         self.fallback_duties()
         cls = self.login_step(cls)
         if self.state == "logged_out":
-            if self.task is not None:
+            if self.task is not None and limit_reassign.pending(self) is None:
                 self.board_check()
             return self.stop_requested()  # agents T§7.6: a stop exits at once, keeping the card
         self.check_delivery(cls)
@@ -1043,7 +1045,8 @@ class Launcher:
     def fallback_duties(self) -> None:
         """While no dispatcher is alive, a launcher reads the setting cards (agents T§3.2) and may be elected login
         coordinator (agents T§8); with a dispatcher alive both are the dispatcher's. While a setting card's fast-poll
-        window is open, the settings read runs every ``fast_poll_seconds`` (fast-poll T§5)."""
+        window is open, the settings read runs every ``fast_poll_seconds`` (fast-poll T§5). Due title work of the
+        fast-poll indicator has its own check, apart from the settings read's interval (fast-poll-indicator T§3)."""
         now = clock.monotonic()
         if now >= self.next_duties:
             self.next_duties = now + fastpoll.settings_interval(self.project)
@@ -1052,6 +1055,11 @@ class Launcher:
                     boardsettings.poll(self.project)
             except KankanError as err:
                 self.log("settings_fallback_failed", status=err.status.value, error=err.message)
+        if fastpoll_titles.due(self.project) and not login.dispatcher_alive(self.project.paths):
+            try:
+                fastpoll_titles.reconcile(self.project)
+            except KankanError as err:
+                self.log("fast_poll_title_fallback_failed", status=err.status.value, error=err.message)
         if self.pane is not None and isinstance(self.tmux, Tmux):  # the coordinator drives real tmux sessions
             self.coordinator = login.coordinate(self.project, is_dispatcher=False, tmux=self.tmux)
 
@@ -1069,8 +1077,19 @@ class Launcher:
                 login.note_expiring(self.project.paths, self.harness, left)
         if cls.state == "logged_out":
             cls = self.confirm_logged_out(cls)
-        if self.state == "logged_out" and not login.harness_out(self.project, self.harness):
-            self.after_login()
+        if self.state == "logged_out":
+            if self.task is not None and limit_reassign.pending(self) is not None:
+                limit_reassign.poll(self, cls)
+                if limit_reassign.pending(self) is not None:
+                    return cls
+            if not login.harness_out(self.project, self.harness):
+                current = limit_reassign.episode(self)
+                if self.task is None and current is not None and current.get("retire") is not None:
+                    limit_reassign.retire(self)
+                    self.last_screen = ""
+                    self.last_screen_task = None
+                    return Classification("unknown")
+                self.after_login()
         return cls
 
     def without_login_words(self) -> Classification:
@@ -1101,6 +1120,12 @@ class Launcher:
             self.start_deadline = None  # no failed start while logged out
             self.close_status_period("replaced")
         self.prev_state = self.state if self.state != "limited" else self.prev_state
+        if self.task is not None and limit_reassign.pending(self) is None:
+            current = limit_reassign.episode(self)
+            if current is None or current.get("retire") is None:
+                limit_reassign.end_episode(self, current)
+            self.clear_limit_labels(self.task["card"])
+            self.resume_label = self.resume_window = None
         self.set_state("logged_out")  # an agent that starts logged out too: the recovery restarts it (agents T§8)
         return cls
 
@@ -1590,7 +1615,8 @@ class Launcher:
     # ------------------------------------------------------------------ the card (agents T§5.2 step 9)
     def board_check(self, *, force: bool = False) -> None:
         """Every ``wait_poll_seconds``: the card's convergence, `HOLD`, user moves, the `question` label on a held
-        analysis card, a removed delivery `Error`, and the title prefix (refreshed when the cache expiry passes)."""
+        analysis card, a removed delivery `Error`, and the title prefix (refreshed when the cache expiry passes). A
+        task whose card is lost removes the prefix when no other holder has the card (done-prefix T§2)."""
         now = clock.monotonic()
         if not force and now < self.next_board_check:
             return
@@ -1599,11 +1625,12 @@ class Launcher:
         card_id = task["card"]
         value = self.project.refs.read(card_ref(card_id))
         record = None
+        unreadable = False
         if value is not None:
             try:
                 record = cards.Record.from_blob(value.meta)
             except KankanError:
-                record = None
+                unreadable = True
         if record is None or record.holder != self.instance or record.session != self.held_lease.session:
             if self.take_signal_peek():
                 return  # the agent's own release: its signal ends the task
@@ -1611,8 +1638,10 @@ class Launcher:
             if self.state == "closing":  # a `done` signal already taken (a handoff's): as ``closing()`` ends it
                 self.end_task(clear_prefix=True, state="closing")
             else:
-                self.end_task(clear_prefix=False)
+                unheld = not unreadable and (record is None or record.holder is None)
+                self.end_task(clear_prefix=unheld)
             return
+        self.retry_limit_label_cleanup()
         try:
             snapshot = self.project.board.snapshot(LIVE if force else max_age(self.setting("wait_poll_seconds")))
             check_registry(self.project.cfg, snapshot.desc)
@@ -1911,21 +1940,20 @@ class Launcher:
         if self.load().prefix_written.get(card_id) == want:
             return
         try:
-            fresh = self.project.board.card(card_id, LIVE)
-            if fresh is None or fresh.closed:
+            if fastpoll_titles.mutate_workflow_title(self.project, card_id,
+                                                     lambda name: want + prefix.plain_title(name),
+                                                     live_check=lambda fresh: not fresh.closed) is None:
                 return
-            title = want + prefix.plain_title(fresh.name)
-            if title != fresh.name:
-                self.project.trello.set_card_name(card_id, title)
         except KankanError as err:
             self.log("prefix_failed", error=err.message)
             return
         self.update(lambda state: state.prefix_written.__setitem__(card_id, want))
 
     def clear_prefix(self, card_id: str) -> None:
-        """Remove the released card's title prefix, unless another instance already holds the card or the record
-        cannot be read: a closeout late behind a blocked or limit screen leaves the successor's prefix alone, and a
-        prefix left without a live holder is the dispatcher's stale-prefix cleanup (false-usage-limits T§2)."""
+        """Remove the released card's instance-state prefix (a ``✅ `` stays, done-prefix T§2), unless another instance
+        already holds the card or the record cannot be read: a closeout late behind a blocked or limit screen leaves
+        the successor's prefix alone, and a prefix left without a live holder is the dispatcher's stale-prefix cleanup
+        (false-usage-limits T§2)."""
         holder: Optional[str] = None
         try:
             value = self.project.refs.read(card_ref(card_id))
@@ -1937,9 +1965,8 @@ class Launcher:
             if holder is not None and holder != self.instance:
                 self.log("prefix_left_to_holder", card=card_id, holder=holder)
             else:
-                fresh = self.project.board.card(card_id, LIVE)
-                if fresh is not None and not fresh.closed and prefix.plain_title(fresh.name) != fresh.name:
-                    self.project.trello.set_card_name(card_id, prefix.plain_title(fresh.name))
+                fastpoll_titles.mutate_workflow_title(self.project, card_id, prefix.without_instance_prefixes,
+                                                      live_check=lambda fresh: not fresh.closed)
         except KankanError as err:
             self.log("prefix_failed", error=err.message)
         self.update(lambda state: state.prefix_written.pop(card_id, None))
@@ -2175,36 +2202,117 @@ class Launcher:
             self.end_limit()
 
     def end_limit(self) -> None:
-        """Leave ``limited`` for the state before it, clearing the card's ``Resume`` label; an accepted reassignment
+        """Leave ``limited`` for the state before it, clearing every owned ``Resume`` label; an accepted reassignment
         keeps the instance limited until its conversation is retired (limit-reassign T§4)."""
         self.limit_stop_since, self.limit_stop_reported = None, False
         if limit_reassign.observe_resume(self):  # limit-reassign T§4: the card was given away, a fresh agent starts
             return
         self.set_state(self.prev_state or "working")
-        if self.task and self.resume_label:
-            try:
-                labels.clear_label(self.project, self.task["card"], self.resume_label, "limit", self.store)
-            except KankanError as err:
-                self.log("label_failed", error=err.message)
+        if self.task:
+            self.clear_limit_labels(self.task["card"])
         self.resume_label = self.resume_window = None
 
-    def refresh_resume_label(self, cls: Classification) -> None:
-        if self.task is None or cls.resume_at is None or cls.resume_window is None:
+    def owned_limit_labels(self, card_id: str) -> Set[str]:
+        """Own current-assignment limit labels and legacy unassigned causes on the held card, never other
+        assignments."""
+        causes = self.load().label_causes.get(card_id, {})
+        assignment = str(self.task.get("assignment") or "") if self.task is not None else ""
+        return {label_id for label_id, entry in causes.items()
+                if entry.get("cause") == "limit" and (entry.get("assignment") == assignment or
+                    ("assignment" not in entry and self.task is not None and self.task.get("card") == card_id))}
+
+    def clear_limit_labels(self, card_id: str, keep: Optional[str] = None) -> bool:
+        """Remove or forget this assignment's owned ``limit`` labels other than ``keep``; False when one may remain.
+
+        Ownership is rechecked against the current record before each retry. An already absent label is forgotten
+        after a live read proves its absence; a label the launcher does not own is never touched."""
+        task = self.task
+        if task is None or task["card"] != card_id or limit_reassign.pending(self) is not None:
+            return True
+        def assignment_current() -> bool:
+            value = self.project.refs.read(card_ref(card_id))
+            record = None
+            if value is not None:
+                try:
+                    record = cards.Record.from_blob(value.meta)
+                except KankanError:
+                    record = None
+            if record is None:
+                return False
+            if record.holder is None and record.assignment is None and record.session is None:
+                return True
+            return record.holder == self.instance and record.session == self.held_lease.session \
+                and record.assignment == task.get("assignment")
+        if not assignment_current():
+            return False
+        owned = self.owned_limit_labels(card_id)
+        if keep is not None:
+            owned.discard(keep)
+        complete = True
+        for label_id in sorted(owned):
+            try:
+                card = self.project.board.card(card_id, LIVE)
+                if card is None or label_id not in card.label_ids:
+                    self.store.forget_cause(card_id, label_id)
+                    continue
+                if not assignment_current():
+                    return False
+                if not labels.clear_label(self.project, card_id, label_id, "limit", self.store):
+                    complete = False
+            except KankanError as err:
+                self.log("label_failed", error=err.message)
+                complete = False
+        return complete
+
+    def retry_limit_label_cleanup(self) -> None:
+        """After ``end_limit`` and during logout, retry removals of owned limit labels on the held-card schedule."""
+        if self.task is None or self.state == "limited":
             return
-        if self.resume_window is not None:
-            if cls.resume_window == self.resume_window:
-                return
-            now = clock.now()
-            if parse_resume(cls.resume_window, now) == parse_resume(self.resume_window, now):
-                return
         card = self.task["card"]
+        if not self.owned_limit_labels(card):
+            self.resume_label = self.resume_window = None
+            return
+        if self.clear_limit_labels(card):
+            self.resume_label = self.resume_window = None
+
+    def refresh_resume_label(self, cls: Classification) -> None:
+        """Track the blocking limit's estimate on the card, independently of the reassignment offer."""
+        if self.task is None:
+            return
+        task = self.task
+        card = task["card"]
         try:
+            if cls.resume_at is None or cls.resume_window is None:
+                if self.clear_limit_labels(card):
+                    self.resume_label = self.resume_window = None
+                return
+            if self.resume_window is not None:
+                if cls.resume_window == self.resume_window:
+                    return
+                now = clock.now()
+                if parse_resume(cls.resume_window, now) == parse_resume(self.resume_window, now):
+                    return
             new_label = labels.resume_label(self.project, cls.resume_at)
-            if new_label != self.resume_label:
-                if self.resume_label:
-                    labels.clear_label(self.project, card, self.resume_label, "limit", self.store)
-                labels.set_label(self.project, card, new_label, "limit", self.store)
-                self.resume_label = new_label
+            live = self.project.board.card(card, LIVE)
+            present = set(live.label_ids) if live is not None else set()
+            owned = self.owned_limit_labels(card)
+            if new_label in owned and new_label not in present:
+                self.store.forget_cause(card, new_label)
+                owned.discard(new_label)
+            self.resume_label = self.resume_window = None
+            if not self.clear_limit_labels(card, keep=new_label):
+                return
+            if new_label in present:
+                cause = self.load().label_causes.get(card, {}).get(new_label, {})
+                if new_label in owned and "assignment" not in cause:
+                    self.store.record_cause(card, new_label, "limit", {"assignment": str(task.get("assignment") or "")})
+                self.resume_label = new_label if new_label in owned else None
+                self.resume_window = cls.resume_window
+                return
+            details = {"assignment": str(task.get("assignment") or "")}
+            self.store.record_cause(card, new_label, "limit", details)
+            labels.set_label(self.project, card, new_label, "limit", self.store, details=details)
+            self.resume_label = new_label
             self.resume_window = cls.resume_window
         except KankanError as err:
             self.log("label_failed", error=err.message)
@@ -2237,8 +2345,9 @@ class Launcher:
             self.set_state("idle")
 
     def end_task(self, *, clear_prefix: bool, state: str = "idle") -> None:
-        """The task is over (done, released, lost): the prefix removed when this launcher released the card, the
-        team-review worktree removed (skills T§9.1), the state cleared; the next task opens a new conversation."""
+        """The task is over (done, released, lost): the prefix removed when this launcher released the card, or lost it
+        and no other holder has it (done-prefix T§2), the team-review worktree removed (skills T§9.1), the state
+        cleared; the next task opens a new conversation."""
         task = self.task
         if task is None:
             return

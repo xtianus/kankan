@@ -31,15 +31,17 @@ Causes = MutableMapping[str, Any]
 class CauseStore(Protocol):
     """Why the setter set a label on a card (workflow T§4.2 ``label_causes``), kept in the setter's state."""
 
-    def record_cause(self, card_id: str, label_id: str, cause: str) -> None: ...
+    def record_cause(self, card_id: str, label_id: str, cause: str,
+                     details: Mapping[str, str] | None = None) -> None: ...
 
     def cause(self, card_id: str, label_id: str) -> str | None: ...
 
     def forget_cause(self, card_id: str, label_id: str) -> None: ...
 
 
-def note_cause(causes: Causes, card_id: str, label_id: str, cause: str) -> None:
-    causes.setdefault(card_id, {})[label_id] = {"cause": cause, "at": clock.iso(clock.now())}
+def note_cause(causes: Causes, card_id: str, label_id: str, cause: str,
+               details: Mapping[str, str] | None = None) -> None:
+    causes.setdefault(card_id, {})[label_id] = {**(details or {}), "cause": cause, "at": clock.iso(clock.now())}
 
 
 def cause_in(causes: Mapping[str, Any], card_id: str, label_id: str) -> str | None:
@@ -55,8 +57,9 @@ def drop_cause(causes: Causes, card_id: str, label_id: str) -> None:
 
 def set_label(project: Project, card_id: str, label_id: str, cause: str, store: CauseStore | None,
               comment: str | None = None, op_id: str | None = None,
-              attribution: inspector.Attribution | None = None) -> None:
+              attribution: inspector.Attribution | None = None, details: Mapping[str, str] | None = None) -> None:
     """Add one label, record why in ``store`` (the setter's state), and optionally comment, once per ``op_id``.
+    ``details`` is persisted with the cause.
 
     A workflow ``Error`` passes its failure-time ``attribution``: with ``inspector_enabled`` on, the write may open an
     Inspector occurrence (inspector T§1)."""
@@ -65,7 +68,7 @@ def set_label(project: Project, card_id: str, label_id: str, cause: str, store: 
     else:
         project.trello.add_label(card_id, label_id)
     if store is not None:
-        store.record_cause(card_id, label_id, cause)
+        store.record_cause(card_id, label_id, cause, details)
     if comment:
         project.trello.comment_once(card_id, comment, op_id or f"label-{label_id}-{cause}-{clock.iso(clock.now())}")
     project.log("label_set", card=card_id, label=label_id, cause=cause)
