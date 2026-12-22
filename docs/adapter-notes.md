@@ -63,6 +63,12 @@ The 0.2.120 check used the same Devin build, model and pane size. The candidate'
 
 The 0.2.121 check on commit `cc394e5` used Devin 3000.17.27 and the free `swe-2-1-medium` model in a private 160×40 pane. A one-line prompt and a two-line prompt each produced a fresh attributable echo without a retry. The captured 80-column transcript is covered by a regression that rejects both interpretations of an ambiguous line break.
 
+## Devin 3000.18.2 (2026-12-22)
+
+Devin updated itself from `3000.17.27` to `3000.18.2 (b22fc24837bd)` on 2026-12-21, which changed how it draws submitted prompts. Each row of a submitted prompt is marked with `┃` (U+2503) instead of `│` (U+2502), and the first row ends with the local time (`HH:MM`), right-aligned, one column before the pane's edge. The first row therefore wraps earlier than the others, a long run without spaces is broken with no separator, and a blank line is a row with the mark alone. The composer, its placeholders, the rules and the footer keep the layout of the earlier version, and after `/clear` the transcript stays in the scrollback with the new echo appended to it.
+
+The bench run used private tmux servers, the free `swe-2-1-medium` model, pane sizes of 143×44 and 80×24, and seven prompts for each: one line, several lines with a blank and an indented one, wrapped, wrapped with an unbroken run wider than the pane, two near the right margin and one ending in a time. Devin accepted all 14 prompts. Recognizing only the `│` mark confirmed none of them, reading the `┃` mark and removing the time confirmed 7, and comparing without whitespace as well confirmed all 14. `paste-buffer` and `send-keys` leave tmux `session_activity` unchanged, so it shows only what a person does.
+
 ## Codex 0.173.0 startup and status
 
 Observed in tmux 3.4 on 2026-12-03. The loading splash shows `? for shortcuts` under the composer and can drop input submitted during startup. The full interface appears after two to four seconds and shows `← for agents · ? for shortcuts`. The shipped adapter uses the full hint as its *ready* pattern. A mouse selection in an attached tmux client (tmux `mouse on`) replaces the hint with `^c copy · enter copy & follow · esc clear` until the next key typed, which clears the selection and is taken as input; observed with Codex 0.177.4 on 2026-12-15, the adapter also accepts this footer as *ready*. Working and usage-limit patterns take precedence when the hint stays visible.

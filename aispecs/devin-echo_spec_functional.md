@@ -1,4 +1,4 @@
-# Confirming what Devin received (not implemented)
+# Confirming what Devin received
 
 This specification changes [devin-delivery F§1](devin-delivery_spec_functional.md#1-complete-a-pending-devin-delivery) and its acceptance scenario 2, and restores [resume-prompt F§2](resume-prompt_spec_functional.md) for Devin. How it is built is in the [technical specification](devin-echo_spec_technical.md).
 

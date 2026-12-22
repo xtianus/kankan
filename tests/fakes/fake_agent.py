@@ -31,8 +31,9 @@ keypress in an attached pane works as well as ``tmux send-keys``). A submit is i
 fewer than ``ignore_submits`` were ignored for that draft (an int for every draft, or a list per successive draft, then
 0) or when it comes less than ``ignore_submit_within`` seconds after the paste ended. Ignored submits are logged as
 "submit_ignored" (n, text); a "paste" is logged with its text and a "draft_key" for each editing key. A successful
-submit logs "input" (line = the draft, its lines joined by newlines), shows the text in the transcript as ``│ line``
-rows under the usage banner of the ready and working screens, and consumes the next step as any prompt does. An empty
+submit logs "input" (line = the draft, its lines joined by newlines), shows the text in the transcript as Devin 3000.18
+rows (``┃ line``, wrapped to the pane, the first row ending in the time) under the usage banner of the ready and
+working screens, and consumes the next step as any prompt does. An empty
 draft's submit shows the ready screen. A scenario without "devin_draft" keeps the line-oriented input.
 Commands run with the inherited environment (KANKAN_SEAT or KANKAN_INSTANCE, KANKAN_SESSION...). In ``do`` argv
 items and in ``shell``, ``{turn}`` is replaced by the Q&A turn token found in the received prompt (``turn `<token>```)
@@ -48,12 +49,31 @@ import json
 import os
 import re
 import select
+import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 
 TURN = re.compile(r"turn `([0-9a-f]{16})`")
+DEVIN_MARKS = {"3000.18": "┃", "3000.17": "│", "unknown": "▌"}  # "unknown": a mark kankan does not know
+DEVIN_TIME = "12:09"
+
+
+def devin_echo_rows(text, width, layout="3000.18"):
+    """The transcript rows of a submitted text in a Devin pane ``width`` columns wide: every row marked, long lines
+    wrapped. Devin 3000.18 ends the first row with the time, one column before the edge, so that row wraps earlier."""
+    mark, rows = DEVIN_MARKS[layout], []
+    for line in text.split("\n"):
+        indent = " " * 7 if layout != "3000.17" and not rows else ""  # the room of the time on the first row
+        pieces = textwrap.wrap(line, width - 3, initial_indent=indent, replace_whitespace=False, expand_tabs=False)
+        pieces = [pieces[0].removeprefix(indent), *pieces[1:]] if pieces else [""]
+        rows += [f"{mark} {piece}".rstrip() for piece in pieces]
+    if layout != "3000.17":
+        rows[0] = rows[0].ljust(width - 1 - len(DEVIN_TIME)) + DEVIN_TIME
+    return rows
+
 
 SCREENS = {
     "claude": {
@@ -450,7 +470,7 @@ class DevinDraft:
             redraw()
             return None
         text, self.text = self.text, ""
-        self.transcript.extend("│ " + row for row in text.split("\n"))
+        self.transcript.extend(devin_echo_rows(text, shutil.get_terminal_size().columns))
         self.log("submit", text=text, ignored=self.ignored)
         return text
 

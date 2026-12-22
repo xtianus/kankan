@@ -2,12 +2,13 @@
 holding its instance's lease without an agent process (agents technical §12: timer-heavy cases run in-process with
 ``virtual_time``)."""
 
+import time
 from types import SimpleNamespace
 
 from kankan import clock
 from kankan import instances
 from kankan.launcher import Launcher
-from tests.fakes.fake_agent import SCREENS
+from tests.fakes.fake_agent import SCREENS, devin_echo_rows
 
 
 class FakeTmux:
@@ -63,19 +64,22 @@ class FakeTmux:
 
 
 class DraftTmux(FakeTmux):
-    """A Devin pane whose composer keeps what is pasted until a submit succeeds (devin-delivery T§1), in the layout of
-    Devin 3000.17.20: the usage banner, the transcript rows (``│ text``), the composer between two rules and the
-    footer. A pasted text and its Enter, or an Enter sent by ``send_keys``, is ignored while fewer submits than
+    """A Devin pane whose composer keeps what is pasted until a submit succeeds (devin-delivery T§1): the usage
+    banner, the transcript rows as Devin draws them (``layout`` 3000.18, 3000.17 or unknown, devin-echo T§5), the
+    composer between two rules and the footer. A pasted text and its Enter, or an Enter sent by ``send_keys``, is ignored while fewer submits than
     ``ignore_submits`` were ignored for that draft (an int for every draft, or a list for the successive drafts, then
     0); a submitted text is echoed in the transcript and in the scrollback ``capture_history`` returns, and Devin
-    works. ``user_enter`` is a person's Enter in the attached pane: never ignored. ``cover`` shows another screen
-    over the composer, which keeps its draft."""
+    works. ``type`` and ``user_enter`` are a person's keys and Enter in the attached pane (the Enter never ignored):
+    they update the session activity, which kankan's own ``paste`` and ``send_keys`` leave alone. ``cover`` shows
+    another screen over the composer, which keeps its draft."""
 
     RULE = "─" * 40
     FOOTER = "  SWE-2.1 Medium · bypass"
+    WIDTH = 160  # the pane's columns, as ``capture_history`` reports them
 
-    def __init__(self, ignore_submits=0):
+    def __init__(self, ignore_submits=0, layout="3000.18"):
         super().__init__("devin")
+        self.layout = layout
         self.ignore_submits = ignore_submits
         self.draft = ""
         self.mode = "ready"  # "working" while Devin works on a submitted text
@@ -105,7 +109,7 @@ class DraftTmux(FakeTmux):
         return self.covering if self.covering is not None else self.text
 
     def capture_history(self, pane, lines=2000):
-        return f"kankan-pane-capture 160 40 0 2000 {lines}\n" + "\n".join(self.scrollback)
+        return f"kankan-pane-capture {self.WIDTH} 40 0 2000 {lines}\n" + "\n".join(self.scrollback)
 
     def cover(self, text):
         self.covering = SCREENS["devin"].get(text, text)
@@ -120,13 +124,18 @@ class DraftTmux(FakeTmux):
 
     def echo(self, text):
         """The text of an earlier submission, as the transcript and the scrollback keep it."""
-        rows = ["│ " + row for row in text.split("\n")]
+        rows = devin_echo_rows(text, self.WIDTH, self.layout)
         self.transcript += rows
         self.scrollback += rows
         self.render()
 
     def type(self, text):
-        """Keys or a paste into the composer: a new draft when it is empty, else appended to it."""
+        """A person types into the composer: a new draft when it is empty, else appended to it."""
+        self.activity = time.time()
+        self.append(text)
+
+    def append(self, text):
+        """Keys or a paste into the composer."""
         if not self.draft:
             self.drafts += 1
             self.refused = 0
@@ -152,11 +161,12 @@ class DraftTmux(FakeTmux):
         self.echo(text)
 
     def user_enter(self):
+        self.activity = time.time()
         self.enter(forced=True)
 
     def paste(self, pane, text, submit_key="Enter", submit_delay_seconds=0):
         if text:
-            self.type(text)
+            self.append(text)
         if submit_key == "Enter":
             self.enter()
         super().paste(pane, text, submit_key, submit_delay_seconds)

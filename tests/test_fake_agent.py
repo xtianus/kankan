@@ -63,7 +63,7 @@ def test_devin_draft_retained_after_ignored_submits_and_echoed_on_submit(tmux_se
     tmux_server.paste(pane, "Run the current task.", "Enter")
     assert wait_for(lambda: len(events_of(log, "submit_ignored")) == 1), tmux_server.capture(pane)
     screen = tmux_server.capture(pane)
-    assert "❭ Run the current task." in screen and "│ Run the current task." not in screen
+    assert "❭ Run the current task." in screen and "┃ Run the current task." not in screen
     assert classify(adapter, screen).state != "ready"
     assert not events_of(log, "input")
     tmux_server.send_keys(pane, ["Enter"])  # a manual keypress: ignored once more
@@ -74,6 +74,7 @@ def test_devin_draft_retained_after_ignored_submits_and_echoed_on_submit(tmux_se
     assert events_of(log, "input")[0]["line"] == "Run the current task."
     assert wait_for(lambda: classify(adapter, tmux_server.capture(pane)).state == "ready")
     screen = tmux_server.capture(pane)
+    assert "┃ Run the current task." in screen
     assert last_submitted_prompt(adapter, screen) == "Run the current task."
     assert "❭ Run the current task." not in screen
     assert len(events_of(log, "paste")) == 1

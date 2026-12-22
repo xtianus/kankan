@@ -539,7 +539,7 @@
     "limit_line_prefix": "^[^\\S\\r\\n]*",
     "prompt_line": [
       "^\\s*❭(\\s|$)",
-      "^│\\s"
+      "^[│┃]\\s"
     ],
     "background": [],
     "limit_reset": [

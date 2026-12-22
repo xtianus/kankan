@@ -1,4 +1,4 @@
-# Confirming what Devin received: technical specification (not implemented)
+# Confirming what Devin received: technical specification
 
 Implements [devin-echo F§§2–5](devin-echo_spec_functional.md). It replaces, in [devin-delivery T§2](devin-delivery_spec_technical.md#2-delivery-state-and-retry-ordering), the rule that an echo needs attributable line breaks and the rule that later writes require a matching submitted echo. The rest of devin-delivery stays in force, in particular the attribution of an unsent draft (T§1), the retry and the release of an unsent assignment (T§3).
 

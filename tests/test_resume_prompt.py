@@ -362,3 +362,26 @@ def test_a_comment_posted_during_the_resume_turn_is_forwarded_when_ready(project
             break
     assert "Actually, go with option C." in launcher.tmux.pastes[-1]
     assert not resumed_comments(fake, card)
+
+
+@pytest.mark.parametrize("mark", ["│", "┃"])
+@pytest.mark.parametrize("prompt", ["resume", "answer\nresume", "answer\n\nresume"])
+def test_devin_typed_resume_and_multiline_answer(project, fake, launchers, mark, prompt):
+    from kankan.adapters import load_adapter
+
+    launcher = launchers()
+    card = waiting(project, fake, launcher)
+    launcher.adapter = load_adapter(None, "devin")
+    launcher.tmux.activity = LATER
+    rows = "\n".join(mark + (" " + row if row else "") for row in prompt.split("\n"))
+    if mark == "┃":
+        rows = rows.replace("\n", "  11:34\n", 1) if "\n" in rows else rows + "  11:34"
+    launcher.tmux.show(rows + "\n⡆⠀ Thinking · 0s (esc twice to interrupt)\n"
+                       + "─" * 80 + "\n❭ Guide Devin while it works\n" + "─" * 80
+                       + "\nSWE-2.1 Medium · bypass\n")
+    run_steps(launcher, 3)
+    if prompt == "resume":
+        assert_still_waiting(project, fake, launcher, card)
+    else:
+        assert launcher.state == "working" and derived(project, launcher) == "working"
+        assert "Answer needed" not in names(fake, card)

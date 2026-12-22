@@ -1,0 +1,20 @@
+
+⠀⣴⣾⣶⡄⠀⠀⠀⠀
+⠀⠛⠿⠟⠻⣶⣾⣶⡄  Devin CLI
+⠀⣤⣶⣦⣴⠿⢿⠿⠃  v3000.18.2
+⠀⠻⢿⠿⠃⠀⠀⠀⠀
+
+ Pro · 62% remaining (resets in 20h 51m)
+
+┃ Reply with OK and do not use tools. This is a scratch delivery layout   12:09
+┃ check.
+┃ Keep this sample URL unchanged: https://example.com/kankan-devin-
+┃ delivery-sample-extension.
+┃
+┃ Second paragraph marker.
+
+⡆⠀ Thinking · 0s (esc twice to interrupt)
+────────────────────────────────────────────────────────────────────────────────
+❭ Guide Devin while it works
+────────────────────────────────────────────────────────────────────────────────
+SWE-2.1 Medium · bypass                         Press Ctrl+L to clear the screen
