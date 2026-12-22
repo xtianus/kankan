@@ -154,6 +154,7 @@ def apply_read(project: Project, read: SettingsRead, *, write: bool = True) -> b
     """Judge ``read`` and, with ``write``, save the result (under the project lock)."""
     adapters = adapters_for(project)
     branches = owned_branches(project)
+    evidence = _evidence(project, read) if write else {}
     error = project.cfg.labels["error"]
 
     def evaluate() -> boardconfig.Evaluation:
@@ -169,7 +170,7 @@ def apply_read(project: Project, read: SettingsRead, *, write: bool = True) -> b
             # devin-harness T§5: a type renamed by the Devin list is renamed before the judgement, which then reads
             # the unchanged path as the value in force rather than as the user's choice
             _renames(project, state, all_specs, adapters)
-        result = boardconfig.evaluate(read, state, all_specs, branches)
+        result = boardconfig.evaluate(read, state, all_specs, branches, evidence)
         if write:
             _save(project, result.state)
         return result
@@ -177,6 +178,34 @@ def apply_read(project: Project, read: SettingsRead, *, write: bool = True) -> b
         return evaluate()
     with project_lock(project.paths):
         return evaluate()
+
+
+def _evidence(project: Project, read: SettingsRead) -> dict[str, Optional[list[boardconfig.UserTick]]]:
+    """Setting-confirmation T§1: the board members' ticks and unticks of each settled setting card whose activity
+    changed since its history was last covered; None for a card whose history could not be read. Reads Trello, so it
+    runs before the project lock, on a lock-free copy of the state: ``boardconfig.evaluate`` filters the ticks again
+    against the current cursor."""
+    evidence: dict[str, Optional[list[boardconfig.UserTick]]] = {}
+    if not read.list_available or read.response_date is None:
+        return evidence
+    state = load(project)
+    for card in read.cards:
+        entry = state.cards.get(card.id, {}).get("confirm")
+        if card.closed or entry is None or entry["key"] != boardconfig.BY_TITLE.get(card.name) \
+                or entry["covered"] == card.last_activity:
+            continue
+        settled = boardconfig.settled_activity(card, state.trees)
+        if settled is None or (read.response_date - settled).total_seconds() < boardconfig.SETTLE_SECONDS:
+            continue
+        try:
+            me = notify.kankan_member_id(project)
+            evidence[card.id] = [
+                boardconfig.UserTick(action.id, action.date, str((action.data.get("checklist") or {}).get("id") or ""))
+                for action in project.board.check_item_history(card.id, entry["since"]) if action.member_id != me]
+        except KankanError as err:
+            project.log("settings_history_failed", card=card.id, error=err.message)
+            evidence[card.id] = None
+    return evidence
 
 
 def _prune(project: Project, card_id: str) -> None:
@@ -247,7 +276,7 @@ def _drain_one(project: Project, ident: str) -> None:
         existing = next((c for c in project.board.thread(card_id, LIVE)
                          if c.member_id == me and c.text.rstrip().endswith(marker(ident))), None)
         if not existing:
-            mention = notify.mention(project, card_id) if record.get("invalid") else ""
+            mention = notify.mention(project, card_id) if record.get("invalid") and action.get("mention", True) else ""
             project.trello.add_comment(card_id, action["text"] + ("\n" + mention if mention else ""), ident,
                                        member_id=me)
         _finish_action(project, action, {}, prune=True)
@@ -351,9 +380,11 @@ def apply_tree_ops(project: Project, card_id: str, checklist_id: str, ops: list[
             project.trello.delete_check_item(checklist_id, op.item_id, card_id=card_id)
 
 
-def record_tree(project: Project, card_id: str, user_activity: str) -> None:
+def record_tree(project: Project, card_id: str, user_activity: str, replaced: Iterable[str] = ()) -> None:
     """Setting-tree T§3, T§4 step 5: read the card back after kankan's tree writes and keep the activity they left,
-    so that the judgement waits for the user's last activity, not for kankan's."""
+    so that the judgement waits for the user's last activity, not for kankan's. ``replaced`` are the IDs of the
+    checklists whose path kankan replaced: the ticks made on them so far get no confirmation (setting-confirmation
+    T§3)."""
     card = project.board.card(card_id, LIVE)
     if card is None or card.closed or boardconfig.activity(user_activity) is None:
         return
@@ -361,6 +392,9 @@ def record_tree(project: Project, card_id: str, user_activity: str) -> None:
         state = load(project)
         state.trees[card_id] = {"user_activity": user_activity, "own_activity": card.last_activity,
                                 "own_fp": boardconfig.inputs_fingerprint(card)}
+        confirm = state.cards.get(card_id, {}).get("confirm")
+        if confirm is not None:
+            confirm["replaced"].update({checklist_id: card.last_activity for checklist_id in replaced})
         _save(project, state)
 
 
