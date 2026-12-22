@@ -141,6 +141,36 @@ def test_stop_graceful_waits_and_prints_states(project, fake_trello, holders, tm
     assert instances.liveness(project, "impl-claude-1") == "free"
 
 
+def test_stop_state_line_prioritizes_screen_block(project, monkeypatch):
+    state = instancestate.InstanceState(task=None, launcher_state="working", screen_blocked={"blocked": True},
+                                        delivery={"failed": True, "devin": True})
+    monkeypatch.setattr(instancestate, "load_state", lambda paths, name: state)
+    assert "screen-blocked" in stopall._state_line(project, "impl-devin-1")
+    state.screen_blocked = None
+    assert "delivery failed" in stopall._state_line(project, "impl-devin-1")
+    state.delivery = None
+    assert "working" in stopall._state_line(project, "impl-devin-1")
+
+
+def test_stop_state_line_treats_screen_recovery_metadata_as_recognized(project, monkeypatch):
+    """The metadata kept for a failed recovery publication is not an active block: it masks neither a current
+    delivery failure nor the ordinary launcher state."""
+    state = instancestate.InstanceState(task=None, launcher_state="working",
+                                        screen_blocked={"blocked": False, "logged": True, "error_set": True},
+                                        delivery={"failed": True, "devin": True})
+    monkeypatch.setattr(instancestate, "load_state", lambda paths, name: state)
+    assert "delivery failed" in stopall._state_line(project, "impl-devin-1")
+    state.delivery = None
+    assert "working" in stopall._state_line(project, "impl-devin-1")
+
+
+def test_stop_report_includes_observed_reason():
+    report = {"graceful": True, "stopped": ["impl-devin-1"], "already_stopped": [],
+              "sessions_closed": [], "autostart": "disabled", "remaining": [],
+              "stop_observations": {"impl-devin-1": "screen"}}
+    assert "impl-devin-1: screen-blocked" in stopall.report_text(report)
+
+
 def test_stop_graceful_refuses_other_code(project, holders, tmux_server):
     """Agents T§7.3 step 2: an alive instance whose process record names another kankan makes `--graceful` a
     ``usage_error`` naming it with both versions; nothing changes."""

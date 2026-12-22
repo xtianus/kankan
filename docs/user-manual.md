@@ -6,6 +6,7 @@ kankan coordinates Claude Code and Codex agents on a shared Trello board. An ana
 
 - Linux, Python ≥ 3.10, Git ≥ 2.38, tmux ≥ 3.2 and pipx; Claude Code and/or Codex CLI installed and logged in. Install both agent CLIs for the workflow where an agent of the other type reviews each implementation.
 - A Trello account, an API key and a token (see [section 3](#3-binding-a-project-to-a-board)).
+- For the Inspector ([section 5.7](#57-inspector-fix-cards)), bubblewrap (`bwrap`) able to create unprivileged sandboxes; see [Bubblewrap for the Inspector](#bubblewrap-for-the-inspector).
 - On systems using systemd, `KillUserProcesses=no` in logind lets tmux sessions survive logout. Enable lingering if agents must start at boot before you log in (see [section 9.1](#91-starting-at-boot)).
 
 ### 1.1 Install the required software
@@ -51,6 +52,24 @@ Run the corresponding login command to sign in or change accounts.
 claude auth login
 codex login
 ```
+
+#### Bubblewrap for the Inspector
+
+The Inspector runs its agent inside a bubblewrap sandbox that shows it only the system's programs and configuration and the files prepared for the inspection: your home folder, your other projects and data folders are not there. kankan does not use an agent type for inspections when the sandbox cannot be created, and `kankan status` shows the inspection waiting with the reason: bubblewrap is not installed, or it cannot create the sandbox on this machine. You need bubblewrap only if you turn the Inspector on. Install it and check that it can create a sandbox:
+
+```bash
+sudo apt install bubblewrap
+bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true && echo ok
+```
+
+If the check prints `bwrap: Can't mount proc on /newroot/proc: Operation not permitted`, the machine is usually an LXD or Incus container. The container's `/proc` has files mounted over it, and Linux then refuses the new `/proc` the sandbox needs. Allow nesting for the container on its host, restart it, then repeat the check inside it:
+
+```bash
+lxc config set <container> security.nesting true && lxc restart <container>        # LXD
+incus config set <container> security.nesting=true && incus restart <container>    # Incus
+```
+
+Outside a container, on Ubuntu 23.10 and later, the same check can fail with `Permission denied` when AppArmor restricts unprivileged user namespaces (`sysctl kernel.apparmor_restrict_unprivileged_userns` prints `1`). An AppArmor profile must then allow `bwrap` to create them: ask your administrator.
 
 ### 1.2 Check and configure the login PATH
 
@@ -191,9 +210,9 @@ Before `done`, and before it sends a review report back or reports a test failur
 
 ### 4.3 Pausing and resuming
 
-Add `HOLD` to pause one card. Its instance saves work in progress and gives the card back in its current list. Removing `HOLD` makes it eligible again. Moving a held card yourself also makes the instance give it back. Moving it to `Done` closes the card, and moving it to `Analysis` starts analysis again. kankan checks `HOLD` just before merging, so a held card is not merged. If `HOLD` arrives after the merge, the card goes to `Done` with a comment naming its integration branch and the `git revert -m 1 <merge>` command that undoes it.
+Add `HOLD` to pause one card. Its instance saves work in progress and gives the card back in its current list. Removing `HOLD` makes it eligible again. Moving a held card yourself also makes the instance give it back. This includes a Devin card whose first prompt is still unsent in the composer, which kankan gives back once the draft can no longer run and the worktree is clean. Moving it to `Done` closes the card, and moving it to `Analysis` starts analysis again. kankan checks `HOLD` just before merging, so a held card is not merged. If `HOLD` arrives after the merge, the card goes to `Done` with a comment naming its integration branch and the `git revert -m 1 <merge>` command that undoes it.
 
-`kankan stop` stops the project immediately after confirmation, keeping held cards and disabling autostart. `--yes` supplies the confirmation. `kankan stop --graceful` lets working instances finish their tasks and stops the dispatcher from starting more. Instances waiting for you keep their cards. A graceful stop may wait for a usage limit to end. `kankan start` resumes the saved configuration and restores autostart if the stop disabled it.
+`kankan stop` stops the project immediately after confirmation, keeping held cards and disabling autostart. `--yes` supplies the confirmation. `kankan stop --graceful` lets working instances finish their tasks and stops the dispatcher from starting more. Instances waiting for you keep their cards. A graceful stop may wait for a usage limit to end. A graceful stop also ends an instance once its screen is blocked or Devin delivery needs manual recovery. It reports the cause and posts one comment on the retained card. If kankan can retire a provably unsent initial Devin draft and the worktree is clean, it gives the card back. `kankan start` resumes the saved configuration and restores autostart if the stop disabled it.
 
 ## 5. Using the board
 
@@ -257,6 +276,18 @@ When a usage limit stops an agent, its instance stalls, its card gets a `Resume 
 Typing `resume` into an agent that is waiting for your reply is not an answer, whether you type it or `airesumer.sh` does: the card keeps waiting, keeps its `Answer needed` or `Error` label, gets no "resumed" comment, and an approval item stays unticked. Only other text typed in the agent's session by someone attached to it answers from the terminal; an answer that is the single word `resume` goes in a comment with more words.
 
 To avoid waiting for the limit, tick `Reassign to another agent`, which kankan adds to the card's `User Commands` checklist together with the `Resume` label. kankan saves the agent's uncommitted work in a commit named `WIP: reassign <card>` on the card branch (an unfinished merge is discarded instead, and a question's checkout is simply reset), frees the card at its place in the list and comments on what it did; in Implementation it also removes the implementer label. Another agent then takes the card in a fresh conversation and continues from the branch, the workflow step and the comments. In Review and Integration a second commit restores the branch contents from before the WIP, so the change under review is not altered. If no agent type other than the stalled one may take the card (the phase has a single type, or the card's `only use` items allow no other), kankan unticks the item and comments why: change the agents or the items and tick again. The item disappears when the agent works again; a tick read after that, or after you moved the card or set `HOLD`, does nothing. The stalled instance stays stalled without a card; when its limit ends, kankan closes its old conversation and it becomes idle.
+
+### 5.7 Inspector fix cards
+
+The Inspector is off by default. Set `inspector_enabled=yes` in `kankan.tune/config.properties` to turn it on. From then on, when kankan puts `Error` on a card in Analysis, Implementation, Review or Integration, it queues an inspection. An agent of another harness than the one that failed studies the error and prepares a fix card. A label you add by hand, a repeated report while the card already has `Error`, and errors on setting cards, control cards and Inspector fix cards start no inspection.
+
+The Inspector uses one of the Analysis agent types, with the model and effort of `Analysis Agents`. When none can run, it uses an Implementation type, and then any other configured type. It never uses the harness of the agent that failed. One inspection runs at a time per project, independently of the phases' capacity, and the source card keeps following its usual workflow. `kankan status` lists the queued and running inspections and the reason one waits, for example `HOLD` on the source card, no available agent type or a closed destination list.
+
+For a cause it can act on, kankan creates one card at the bottom of `Normalization`, or of `Analysis` when normalization is off. In `Analysis` the card has `automatically approve functional specifications` and `skip analysis phase` unticked whatever the defaults say. The card describes the symptom, the cause and its evidence, the requested fix (naming who must act when it is a person or a provider) and how to verify it. It carries the failed agent's screen as a text attachment, or the Inspector's own screen when there is none. The source card gets one comment linking to it. When the evidence is not enough, the source card gets a `kankan: inspection inconclusive` comment saying what was checked and what is missing. A run that fails twice or gives an unusable answer gets `kankan: inspection failed`.
+
+Removing `Error` or moving the source card out of those lists before the fix card exists ends the inspection. A fix card that already exists is always completed. At most ten fix cards wait in the list where they were created. Moving one out of that list, archiving or deleting it frees a slot; a card moved back later does not count again. While ten wait, new fix cards wait too, and status says so. If kankan cannot tell whether the board created a fix card, status and `kankan reconcile` show the card's marker; `kankan reconcile --fix` adopts the card that carries it.
+
+Turning the Inspector off again leaves queued inspections waiting; a fix card already created is still completed and linked.
 
 ## 6. Merging agent work
 
@@ -326,7 +357,7 @@ From a script, supply each required phrase as a separate `--confirm "phrase"` ar
 
 ### 9.5 Adapters and polling
 
-kankan merges adapter settings from the installed defaults, `~/.config/kankan/agents.json`, then `kankan.tune/agents.json`. The project file can name supported models and efforts or customize terminal screen patterns. A model list in either file replaces the whole list for that harness (the project's wins over yours), and doctor then stops asking that harness for its models and shows a warning naming the file. Check a saved screen with `kankan adapter check` after making changes.
+kankan merges adapter settings from the installed defaults, `~/.config/kankan/agents.json`, then `kankan.tune/agents.json`. The project file can name supported models and efforts or customize terminal screen patterns. A model list in either file replaces the whole list for that harness (the project's wins over yours), and doctor then stops asking that harness for its models and shows a warning naming the file. Check a saved screen with `kankan adapter check` after making changes. The adapter field `submit_delay_seconds` sets the pause between pasting and pressing the submit key. The default is zero seconds, and Devin uses 0.05 seconds. The accepted range is 0 through 2,147,483,647 seconds. If the composer still shows the pending message, kankan retries by pressing Enter alone. A failed delivery sets `Error` and posts hand-delivery instructions. A confirmed manual submission clears that delivery error. If the transcript could show either a typed line break or a line wrapped by Devin, the reply remains unconfirmed. Follow the recovery comment to check what Devin received and continue the task. Removing `Error` while the same draft is still visible gives kankan a fresh pair of submit attempts.
 
 Use `poll_seconds` for new board activity, `wait_poll_seconds` for replies to a waiting agent, and `settings_poll_seconds` for phase setting cards. The defaults are listed below.
 
@@ -406,6 +437,7 @@ Set values as `key=value` in `kankan.tune/config.properties` or `kankan.tune/con
 | Agents | `write_quiet_seconds` | seconds, >= 0 | `20` | `config.local.properties` | Seconds of typing pause in an attached pane before kankan writes to it. |
 | Agents | `tail_lines` | count, >= 5 | `30` | `config.local.properties` | Number of non-blank screen lines read to tell an agent's state. |
 | Agents | `teamreview_timeout_minutes` | minutes, >= 1 | `15` | `config.properties` | Minutes a team review round may take before it is stopped. |
+| Agents | `inspector_enabled` | yes, no | `no` | `config.properties` | Let an Inspector agent of another harness diagnose each new card Error and create a fix card for it. |
 | Agents | `partner_timeout_minutes` | minutes, >= 1 | `20` | `config.properties` | Minutes a partner's attempt may take before it is stopped and counts as failed. |
 | Agents | `partner_max_parallel` | count, >= 1 | `4` | `config.properties` | Partner attempts an agent of implementation, review or integration may run at once in one task. |
 | Login | `login_poll_minutes` | minutes, >= 1 | `2` | `config.local.properties` | Minutes between the checks of the harnesses' logins. |

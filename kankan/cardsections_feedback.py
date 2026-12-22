@@ -21,7 +21,7 @@ from kankan.config import Paths, atomic_write_json, project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import INSTANCE_PREFIX
 from kankan.trello import Card, Snapshot, marker
-from kankan import boardsettings, dispatcherstate, instancestate, labels, messages, notify
+from kankan import boardsettings, dispatcherstate, inspector, instancestate, labels, messages, notify
 from kankan.cardsections import Problem, fingerprint, parse
 from kankan.model_catalog import offered_types
 
@@ -188,6 +188,7 @@ def _remove_owned(project: Project, record: dict[str, Any], card: Card) -> bool:
     if _hand_over_to_settings(project, card.id):
         return True
     project.trello.remove_label(card.id, project.cfg.labels["error"])  # 400/404: the label is not on the card
+    inspector.end_on_removal(project, card.id)
     return True
 
 
@@ -324,7 +325,10 @@ def _perform(project: Project, card_id: str, action_id: str) -> None:
             current.update(owned_error=True, error_write_started=True)  # kankan performs the POST: the label is its own
             save(project.paths, data)
             try:
-                project.trello.add_label(card_id, project.cfg.labels["error"])
+                # the rejected description is the evidence (inspector T§1); a no-op wrapper while the Inspector is off
+                inspector.write_error(
+                    project, card_id, "sections", inspector.no_agent(f"invalid agent headings in:\n{card.desc[:2000]}"),
+                    lambda: project.trello.add_label(card_id, project.cfg.labels["error"]))
             except KankanError as err:
                 if err.status == Status.TRELLO_ERROR:  # Trello answered and refused: nothing was written
                     current.update(owned_error=owned_before, error_write_started=False)
