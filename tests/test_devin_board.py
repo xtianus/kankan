@@ -9,6 +9,8 @@ from kankan.config import save_config
 from kankan.errors import KankanError, Status
 from kankan.model_catalog import parse_type
 from tests.helpers import DEVIN_FULL_FIXTURE, bind_project, enable_devin
+from tests.test_phase_settings import judge
+from tests.test_settingtree_board import step, user_tick
 
 AGENTS = {"phases": {
     "analysis": [{"type": "claude-opus55-high", "max": 1}],
@@ -106,3 +108,22 @@ def test_a_fusion_path_and_a_single_path_on_the_implementation_card(project, fak
                                    + settingtree.DEVIN_LEVELS[5:], fusion))) == "devin-fopus55swe21medium-medium"
     assert all(level != "sidekick" for level, _ in tree.path_of("devin-opus55-medium"))
     assert tree.options((("cost", "free"),)).values == ("21", "2")
+
+
+def test_reticking_a_sidekick_is_confirmed_with_the_full_type_name(project, fake_trello, agent_path, monkeypatch):
+    """Setting-confirmation F§1: the path of this fusion type shows neither the version `4` nor the variant `neon`, and
+    the confirmation names both."""
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    enable_devin(agent_path, catalog=DEVIN_FULL_FIXTURE)
+    name = "devin-fgemini4neonswe21medium-medium"
+    up(project, with_phase("analysis", name))
+    judge(project, fake_trello)
+    analysis = setting_card(project, fake_trello, "Analysis Agents")["id"]
+    assert [item for item, _ in items(fake_trello, analysis, "devin")] == [
+        "paid", "fusion", "gemini", "standard", "medium", "+swe21medium"]
+    user_tick(fake_trello, analysis, "devin", "+swe21medium", False)
+    step(project)
+    user_tick(fake_trello, analysis, "devin", "+swe21medium")
+    judge(project, fake_trello)
+    [comment] = [c for c in fake_trello.card_comments(analysis) if c.startswith("kankan: unchanged")]
+    assert comment.startswith(f"kankan: unchanged; still using `claude-opus55-high`, `{name}`\n")
