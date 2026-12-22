@@ -526,6 +526,14 @@ def test_a_card_on_hold_frees_its_files_until_hold_is_removed(project, fake, whe
     assert context_overlaps(project)[b["id"]].short_link == a["shortLink"]
     assert record_of(project, a["id"]).to_dict() == before
 
+    fake.user_label(a["id"], hold)
+    report = dispatcher.cycle(project, dispatcher.occupy_lease(project), start=Starts())
+    assert [assignment.card for assignment in report.assignments] == [b["id"]]
+    if where != "normalization":  # not a phase list: the dispatcher gives no reason there
+        assert report.reasons[a["id"]] == "hold"
+    after = record_of(project, a["id"])
+    assert (after.branch, after.plan, after.claim_order) == (before["branch"], before["plan"], 1)
+
 
 def test_a_suspending_card_on_hold_blocks_no_other(project, fake):
     """Hold-overlap F§6 test 3: the label counts even while the holder's agent has not given the card back."""

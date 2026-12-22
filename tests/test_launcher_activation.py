@@ -489,6 +489,7 @@ def held_overlap_assignment(project, fake, leases):
 
 
 def test_hold_removed_before_activation_gives_the_card_back(project, fake, leases):
+    """Hold-overlap F§3: a guard of the unchanged recheck at activation, which passes without the rule on `HOLD` too."""
     from kankan import auditlog
     a, b, lease = held_overlap_assignment(project, fake, leases)
     fake.user_label(a["id"], project.cfg.labels["hold"], add=False)
@@ -506,7 +507,8 @@ def test_hold_removed_during_work_interrupts_nothing_and_orders_the_next_dispatc
     before = record_of(project, b["id"])
     assert before.held == "active" and before.session == lease.session
     fake.user_label(a["id"], project.cfg.labels["hold"], add=False)
-    dispatcher.cycle(project, start=lambda project, name: True)
+    report = dispatcher.cycle(project, start=lambda project, name: True)
+    assert report.reasons[a["id"]] == f"type {CLAUDE} busy"  # capacity only: A does not wait for the later claim
     after = record_of(project, b["id"])
     assert after.held == "active" and after.holder == before.holder and after.session == before.session
     assert activation.release_active(project, lease, b["id"], "test")
