@@ -15,11 +15,11 @@ A label is **obsolete** when it is a dynamic label of kankan and no card carries
 | Label | Example |
 |---|---|
 | implementer label | `impl: claude-opus56-low` |
-| implementer label set by an earlier version, without the prefix | `claude-opus55-medium` |
+| Claude or Codex implementer label set by an earlier version, without the prefix | `claude-opus55-medium` |
 | `Resume` label | `Resume 2026-12-22 18:30` |
 
 - Every label named `impl: <harness>-<model>-<effort>` with a harness kankan knows is taken as an implementer label, also when kankan no longer offers that model or effort, or the harness is not installed: these are the labels most likely to be obsolete. The user removes by hand the labels of a harness that has been removed from kankan's configuration.
-- A label that only resembles one of these names is the user's and stays, for example `impl: backend`, `Resume hiring` or `claude-code-review`.
+- A label that only resembles one of these names is the user's and stays, for example `impl: backend`, `Resume hiring` or `claude-code-review`. So is a label such as `devin-swe21-high`: kankan never set a Devin label without the prefix.
 - The colour of the label does not matter.
 
 **Cards that count.** Every card of the board counts, in any list, kankan's or the user's, archived cards and cards of archived lists included. An implementer label carried only by archived cards therefore stays until those cards are deleted.
@@ -64,7 +64,7 @@ The deletion of unused or expired `Resume` labels while kankan runs and by `kank
 1. The board has `impl: claude-opus56-low`, `claude-opus55-medium` and a `Resume` label, all on no card: `kankan doctor` deletes the three and its `obsolete-labels` finding is `fixed` and names them. A second run reports `ok`.
 2. Implementer labels of a model kankan no longer offers and of a harness that is not installed, on no card, are deleted.
 3. Dynamic labels carried by a card in a kankan list, by a card in a list of the user, by a card in an archived list and by an archived card all stay.
-4. On no card, `HOLD`, `question`, `Answer needed`, `Error`, `Review overflow`, `integration:cms-rework`, `impl: backend`, `Resume hiring`, `claude-code-review` and a label without a name all stay. So does the `question` label renamed by the user to `impl: claude-opus56-low`.
+4. On no card, `HOLD`, `question`, `Answer needed`, `Error`, `Review overflow`, `integration:cms-rework`, `impl: backend`, `Resume hiring`, `claude-code-review`, `devin-swe21-high` and a label without a name all stay. So does the `question` label renamed by the user to `impl: claude-opus56-low`.
 5. With `--no-fix`, the obsolete labels are named in a `warn` finding with its suggestion, and none is deleted. With `--offline` there is no `obsolete-labels` finding.
 6. With 1000 archived cards and an implementer label on no open card, nothing is deleted and the finding is a `warn` with its suggestion; `doctor` does not fail because of it. The same holds with `--no-fix`.
 7. The board stops answering after the first of two deletions: the finding names the label deleted, and the `board` finding follows.

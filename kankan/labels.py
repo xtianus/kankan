@@ -219,9 +219,13 @@ def gc_resume_labels(project: Project) -> list[str]:
     return deleted
 
 
+# The harnesses of the implementer labels set without the prefix, up to version 0.2.72: later ones never had any.
+BARE_TYPE_HARNESSES = ("claude", "codex")
+
+
 def is_dynamic(name: str, harnesses: Collection[str]) -> bool:
     """Whether ``name`` is a label kankan composes (obsolete-labels T§1): a ``Resume`` label, ``impl: <type>``, or the
-    bare type an earlier version set, with a harness of ``harnesses``."""
+    bare type an earlier version set (``BARE_TYPE_HARNESSES`` only), with a harness of ``harnesses``."""
     if resume_time(name) is not None:
         return True
     prefixed = name.startswith(IMPL_LABEL_PREFIX)
@@ -233,7 +237,9 @@ def is_dynamic(name: str, harnesses: Collection[str]) -> bool:
         return False
     if prefixed:
         return True
-    # stricter for a bare name: ``claude-code-review`` is the user's
+    # stricter for a bare name: ``claude-code-review`` and ``devin-swe21-high`` are the user's
+    if harness not in BARE_TYPE_HARNESSES:
+        return False
     parts = model_catalog.MODEL_PARTS.fullmatch(model)
     return parts is not None and bool(parts.group(2)) and effort in devin_catalog.EFFORTS
 

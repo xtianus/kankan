@@ -1077,7 +1077,8 @@ def test_doctor_keeps_labels_that_any_card_carries(project, fake_trello):
 
 def test_doctor_keeps_labels_that_are_not_dynamic(project, fake_trello):
     """Obsolete labels F§6 test 4."""
-    added = ("Review overflow", "integration:cms-rework", "impl: backend", "Resume hiring", "claude-code-review", "")
+    added = ("Review overflow", "integration:cms-rework", "impl: backend", "Resume hiring", "claude-code-review",
+             "devin-swe21-high", "")
     add_labels(fake_trello, project, *added)
     fake_trello.state["labels"][project.cfg.labels["question"]]["name"] = "impl: claude-opus56-low"
     before = label_names(fake_trello, project)
