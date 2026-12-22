@@ -370,6 +370,7 @@ def test_live_fast_poll_window_opens_after_a_late_notice(live_board, run_prefix,
 
     lst = client.create_list(board["id"], f"{run_prefix} fastpoll")
     created["lists"].append(lst.id)
+    cfg.lists["kankan"] = lst.id  # the title indicator checks the card's list
     card = client.create_card(lst.id, "Analysis Agents")
     created["cards"].append(card.id)
     checklist = client.create_checklist(card.id, "claude")

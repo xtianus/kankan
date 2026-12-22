@@ -366,7 +366,7 @@ def brief(project: Project, occ: Occurrence, card: Card) -> str:
             screen = ""
     parts = [
         "# Inspection brief",
-        f"Source card: {fastpoll_titles.effective_name(card, fastpoll_titles.view(project))} ({card.url})",
+        f"Source card: {fastpoll_titles.effective_title(project, card)} ({card.url})",
         f"Phase: {occ.phase or 'unknown'}",
         f"Error cause: {occ.cause}",
         f"Failed agent type: {occ.agent_type or 'none (no agent attempt failed)'}",

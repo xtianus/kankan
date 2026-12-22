@@ -963,6 +963,7 @@ class TrelloClient:
         Paging ``/cards/closed`` with ``before`` loses cards on the live service (observed 2026-11-21), so there is
         no paging: a full page (``limit`` rows or more) may hide more cards, and refuses with ``NEEDS_ACTION``."""
         params = {"filter": "closed", "limit": str(limit), "fields": "name,idBoard,idList,idLabels,closed"}
+        sent_at = time.time()
         rows = self._ok("GET", f"/1/boards/{board_id}/cards/closed", params)
         if not isinstance(rows, list) or not all(_valid_closed_row(row) for row in rows):
             raise KankanError(Status.TRELLO_ERROR, "Trello archived cards: a malformed page")
@@ -975,7 +976,8 @@ class TrelloClient:
             if seen.setdefault(row["id"], place) != place:
                 raise KankanError(Status.TRELLO_ERROR, "Trello archived cards: contradictory rows for one card",
                                   {"conflict": True})
-        return list({row["id"]: _card(row) for row in rows}.values())
+        cards = {row["id"]: decode_card(row, sent_at) for row in rows}
+        return [card for card in cards.values() if card is not None]
 
     def card_place(self, card_id: str) -> Optional[Tuple[str, bool]]:
         """``(idList, closed)`` of one card (C1 with ``fields=idList,closed``), ``None`` when it is gone (404).
@@ -1014,12 +1016,14 @@ class TrelloClient:
             return SettingsRead([], None, False)
         if status != 200:
             raise KankanError(Status.TRELLO_ERROR, f"Trello list read: HTTP {status}")
+        sent_at = time.time()
         response = self._request("GET", f"/1/lists/{list_id}/cards", {
             "fields": "name,desc,idBoard,idList,pos,idLabels,url,shortLink,closed,dateLastActivity",
             "checklists": "all"})
         if response.status != 200:
             raise KankanError(Status.TRELLO_ERROR, f"Trello settings read: HTTP {response.status}", {"status": response.status})
-        return SettingsRead([_card(c) for c in response.payload], response.response_date, True)
+        cards = [card for card in (decode_card(c, sent_at) for c in response.payload) if card is not None]
+        return SettingsRead(cards, response.response_date, True)
 
     @_reports("card", card="card_id")
     def create_checklist(self, card_id: str, name: str, pos: Optional[float] = None) -> Checklist:

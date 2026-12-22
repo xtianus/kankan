@@ -880,6 +880,8 @@ def test_brief_distinguishes_owned_and_user_fire(project, fake, monkeypatch):
     user = fake.add_card(project.cfg.lists["kankan"], "🔥 User")
     monkeypatch.setattr(fastpoll, "open_openings", lambda project, now=None: {owned["id"]: "opening"})
     fastpoll_titles.reconcile(project)
+    fastpoll_titles.mutate_workflow_title(project, owned["id"], lambda name: "👷 " + name)
+    assert owned["name"] == "🔥 👷 Owned"
     for raw, expected in ((owned, "Owned"), (user, "🔥 User")):
         card = project.board.card(raw["id"], LIVE)
         occ = inspectorstate.Occurrence(id="id", card_id=raw["id"], cause="error", at="now", seq=1)
