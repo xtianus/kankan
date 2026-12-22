@@ -1,4 +1,4 @@
-# Deletion of obsolete labels by `kankan doctor` — functional specification (not implemented)
+# Deletion of obsolete labels by `kankan doctor` — functional specification
 
 `kankan doctor` deletes from the board the labels kankan created on demand that no card carries any more. It changes [operations F§4](workflowops_spec_functional.md#4-kankan-doctor) and [workflow F§4.2](workflow_spec_functional.md#42-labels).
 

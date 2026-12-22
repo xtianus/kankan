@@ -25,7 +25,7 @@ from kankan.boardreader import LIVE
 from kankan.config import Paths, project_lock
 from kankan.errors import KankanError, Status
 from kankan import adapters, config, listnames, messages, tune
-from kankan.trello import BOARD_TOO_MANY_LISTS
+from kankan.trello import BOARD_TOO_MANY_LISTS, TOO_MANY_ARCHIVED
 
 if TYPE_CHECKING:
     from kankan.project import Project
@@ -776,6 +776,43 @@ def online_checks(project: Project, fix: bool, found: Found) -> None:
     issues = diag.reconcile(project)
     found(Check("reconcile", WARN, messages.DOCTOR_RECONCILE.format(count=len(issues)),
                 _reconcile_step(project)) if issues else Check("reconcile", OK, messages.DOCTOR_CONSISTENT))
+    _obsolete_labels(project, fix, found)
+
+
+def _obsolete_labels(project: Project, fix: bool, found: Found) -> None:
+    """Delete (with ``fix``) or list the dynamic labels on no card (obsolete-labels T§3). Runs last, so that a failure
+    hides no other finding; the labels deleted before one are reported."""
+    from kankan import labels
+    name = "obsolete-labels"
+    try:
+        obsolete = labels.obsolete_labels(project)
+    except KankanError as err:
+        if err.status != Status.NEEDS_ACTION or not err.data or err.data.get("reason") != TOO_MANY_ARCHIVED:
+            raise
+        found(Check(name, WARN, messages.DOCTOR_OBSOLETE_LABELS_UNKNOWN,
+                    messages.DOCTOR_OBSOLETE_LABELS_UNKNOWN_STEP))
+        return
+
+    def names(of: List[str]) -> str:
+        return ", ".join(f"`{label}`" for label in of)
+
+    if not obsolete:
+        found(Check(name, OK, messages.DOCTOR_OBSOLETE_LABELS_NONE))
+        return
+    if not fix:
+        found(Check(name, WARN, messages.DOCTOR_OBSOLETE_LABELS_FOUND.format(
+            names=names([label.name for label in obsolete])), messages.DOCTOR_RUN_FIX))
+        return
+    deleted: List[str] = []
+    try:
+        with project_lock(project.paths):
+            for label in obsolete:
+                project.trello.delete_label(label.id)
+                deleted.append(label.name)
+                project.log("obsolete_label_deleted", label=label.name)
+    finally:
+        if deleted:
+            found(Check(name, FIXED, messages.DOCTOR_OBSOLETE_LABELS_DELETED.format(names=names(deleted))))
 
 
 def _reconcile_step(project: Project) -> str:

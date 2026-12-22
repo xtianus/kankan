@@ -951,13 +951,23 @@ ACCEPTANCE = {
             "partners_e2e:review_skip_does_not_disable_implementation_partner",
         ),
     },
+    "obsolete-labels": {
+        1: ("doctor:doctor_deletes_the_obsolete_labels",),
+        2: ("labels:is_dynamic", "doctor:doctor_deletes_labels_of_withdrawn_models_and_absent_harnesses"),
+        3: ("labels:obsolete_labels_are_those_no_card_carries", "doctor:doctor_keeps_labels_that_any_card_carries"),
+        4: ("labels:is_dynamic", "doctor:doctor_keeps_labels_that_are_not_dynamic"),
+        5: ("doctor:doctor_no_fix_and_offline_delete_no_label",),
+        6: ("doctor:doctor_deletes_no_label_without_all_archived_cards",),
+        7: ("doctor:doctor_reports_the_labels_deleted_before_the_board_stops_answering",),
+    },
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
             'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8, 'setting-confirmation': 4,
             'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
             'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3,
-            'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4}
+            'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4,
+            'obsolete-labels': 6}
 SECTION_TITLES = {'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",

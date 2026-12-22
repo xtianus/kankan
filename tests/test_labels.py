@@ -48,3 +48,94 @@ def test_resume_labels_collected_unless_used_outside_kankans_lists(project, fake
     assert sorted(deleted) == sorted([unused["id"], past["id"]])
     remaining = {label.id for label in project.board.snapshot(LIVE).labels.values()}
     assert {active["id"], elsewhere["id"], foreign["id"]} <= remaining
+
+
+@pytest.mark.parametrize("name, dynamic", [
+    ("impl: claude-opus56-low", True),
+    ("impl: claude-opus1-max", True),  # a model kankan no longer offers
+    ("impl: devin-swe21-high", True),
+    ("impl: claude-opus-medium", True),  # the prefix says it is kankan's
+    ("impl: codex-gpt61sol-nosucheffort", True),
+    ("claude-opus55-medium", True),
+    ("codex-gpt61sol-high", True),
+    ("Resume 2026-12-22 18:30", True),
+    ("impl: backend", False),
+    ("impl:  claude-opus56-low", False),
+    ("impl: nosuch-opus56-low", False),
+    ("nosuch-opus56-low", False),
+    ("claude-code-review", False),
+    ("claude-opus-medium", False),  # a bare name needs a version
+    ("claude-opus56-banana", False),
+    ("Resume hiring", False),
+    ("HOLD", False),
+    ("question", False),
+    ("Answer needed", False),
+    ("Error", False),
+    ("Review overflow", False),
+    ("integration:cms-rework", False),
+    ("", False),
+])
+def test_is_dynamic(name, dynamic):
+    assert labels.is_dynamic(name, ["claude", "codex", "devin"]) is dynamic
+
+
+def names(found):
+    return [label.name for label in found]
+
+
+def closed_reads(fake):
+    return [path for method, path in fake.requests if path.endswith("/cards/closed")]
+
+
+def test_obsolete_labels_are_those_no_card_carries(project, fake_trello):
+    board = project.cfg.board_id
+    lists = [project.cfg.lists["impl"], fake_trello.add_list(board, "Ideas")["id"],
+             fake_trello.add_list(board, "Old", closed=True)["id"], project.cfg.lists["done"]]
+    for index, list_id in enumerate(lists):
+        label = fake_trello.add_label(board, f"impl: claude-opus5{index}-low")
+        card = fake_trello.add_card(list_id, f"card {index}")
+        fake_trello.user_label(card["id"], label["id"])
+    fake_trello.state["cards"][card["id"]]["closed"] = True  # the last one is archived
+    fake_trello.add_label(board, "impl: codex-gpt61sol-high", "sky")
+    fake_trello.add_label(board, "claude-opus55-medium")
+    fake_trello.add_label(board, "impl: backend")
+    assert names(labels.obsolete_labels(project)) == ["claude-opus55-medium", "impl: codex-gpt61sol-high"]
+
+
+def test_obsolete_labels_without_candidates_reads_no_archived_cards(project, fake_trello):
+    label = fake_trello.add_label(project.cfg.board_id, "impl: claude-opus56-low")
+    card = fake_trello.add_card(project.cfg.lists["impl"], "Task")
+    fake_trello.user_label(card["id"], label["id"])
+    fake_trello.add_label(project.cfg.board_id, "Resume hiring")
+    fake_trello.requests.clear()
+    assert labels.obsolete_labels(project) == []
+    assert closed_reads(fake_trello) == []
+
+
+@pytest.mark.parametrize("change", ["archived", "restored", "labelled"])
+def test_obsolete_labels_sees_a_card_changed_during_the_archived_read(project, fake_trello, monkeypatch, change):
+    label = fake_trello.add_label(project.cfg.board_id, "impl: claude-opus56-low")
+    card = fake_trello.add_card(project.cfg.lists["impl"], "Task")
+    state = fake_trello.state["cards"][card["id"]]
+    if change != "labelled":
+        fake_trello.user_label(card["id"], label["id"])
+        state["closed"] = change == "restored"
+    original = project.board.closed_cards
+
+    def read(**kwargs):
+        if change == "restored":
+            state["closed"] = False
+        found = original(**kwargs)
+        if change == "archived":
+            state["closed"] = True
+        if change == "labelled":
+            fake_trello.user_label(card["id"], label["id"])
+        return found
+
+    monkeypatch.setattr(project.board, "closed_cards", read)
+    assert labels.obsolete_labels(project) == []
+
+
+def test_obsolete_labels_never_names_a_configured_label(project, fake_trello):
+    fake_trello.state["labels"][project.cfg.labels["question"]]["name"] = "impl: claude-opus56-low"
+    assert labels.obsolete_labels(project) == []

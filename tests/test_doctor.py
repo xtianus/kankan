@@ -14,6 +14,8 @@ import pytest
 from kankan import cli, gitutil
 from kankan import adapters, agents_up, boardsettings, build, config, doctor, messages, settings_setup, tune
 from kankan.config import save_config
+from kankan.errors import KankanError, Status
+from kankan.trello import TrelloClient
 from tests.helpers import bind_project, checklist_types, enable_devin
 
 OPUS = "claude-opus55-medium"
@@ -1012,3 +1014,126 @@ def test_doctor_reports_each_setting_card_before_the_next_is_repaired(project, m
     assert [check.detail for check in by_name(reported, "setting-cards")] == [
         "first card repaired", "second card repaired",
     ]
+
+
+def add_labels(fake, project, *label_names):
+    return [fake.add_label(project.cfg.board_id, name)["id"] for name in label_names]
+
+
+def label_names(fake, project):
+    return {label["name"] for label in fake.state["labels"].values() if label["idBoard"] == project.cfg.board_id}
+
+
+def obsolete(checks):
+    [check] = by_name(checks, "obsolete-labels")
+    return check
+
+
+def label_deletions(requests):
+    return [path for method, path in requests if method == "DELETE" and path.startswith("/1/labels/")]
+
+
+OBSOLETE = ("Resume 2026-12-22 18:30", "claude-opus55-medium", "impl: claude-opus56-low")
+
+
+def test_doctor_deletes_the_obsolete_labels(project, fake_trello):
+    """Obsolete labels F§6 test 1."""
+    add_labels(fake_trello, project, *OBSOLETE)
+    checks = doctor.run(project.paths.repo)
+    assert obsolete(checks).status == doctor.FIXED
+    assert obsolete(checks).detail == "deleted: " + ", ".join(f"`{name}`" for name in OBSOLETE)
+    assert not set(OBSOLETE) & label_names(fake_trello, project)
+    board_checks = [check.name for check in checks]
+    assert board_checks.index("obsolete-labels") > board_checks.index("reconcile")
+    fake_trello.requests.clear()
+    again = doctor.run(project.paths.repo)
+    assert (obsolete(again).status, obsolete(again).detail) == (doctor.OK, "none")
+    assert label_deletions(fake_trello.requests) == []
+
+
+def test_doctor_deletes_labels_of_withdrawn_models_and_absent_harnesses(project, fake_trello, monkeypatch):
+    """Obsolete labels F§6 test 2."""
+    monkeypatch.setattr(adapters, "_entry_installed", lambda entry: not entry.get("optional"))
+    assert "devin" not in adapters.adapter_types(project.main_checkout)
+    added = ("impl: claude-opus1-max", "impl: devin-swe21-high")
+    add_labels(fake_trello, project, *added)
+    assert obsolete(doctor.run(project.paths.repo)).status == doctor.FIXED
+    assert not set(added) & label_names(fake_trello, project)
+
+
+def test_doctor_keeps_labels_that_any_card_carries(project, fake_trello):
+    """Obsolete labels F§6 test 3."""
+    board = project.cfg.board_id
+    lists = [project.cfg.lists["impl"], fake_trello.add_list(board, "Ideas")["id"],
+             fake_trello.add_list(board, "Old", closed=True)["id"], project.cfg.lists["done"]]
+    added = ["impl: claude-opus56-low", "impl: claude-opus56-high", "claude-opus55-medium", "Resume 2026-12-22 18:30"]
+    for list_id, label_id in zip(lists, add_labels(fake_trello, project, *added)):
+        card = fake_trello.add_card(list_id, "card")
+        fake_trello.user_label(card["id"], label_id)
+    fake_trello.state["cards"][card["id"]]["closed"] = True
+    assert obsolete(doctor.run(project.paths.repo)).status == doctor.OK
+    assert set(added) <= label_names(fake_trello, project)
+
+
+def test_doctor_keeps_labels_that_are_not_dynamic(project, fake_trello):
+    """Obsolete labels F§6 test 4."""
+    added = ("Review overflow", "integration:cms-rework", "impl: backend", "Resume hiring", "claude-code-review", "")
+    add_labels(fake_trello, project, *added)
+    fake_trello.state["labels"][project.cfg.labels["question"]]["name"] = "impl: claude-opus56-low"
+    before = label_names(fake_trello, project)
+    assert {"HOLD", "Answer needed", "Error"} <= before
+    fake_trello.requests.clear()
+    assert obsolete(doctor.run(project.paths.repo)).status == doctor.OK
+    assert label_names(fake_trello, project) == before
+    assert label_deletions(fake_trello.requests) == []
+
+
+def test_doctor_no_fix_and_offline_delete_no_label(project, fake_trello):
+    """Obsolete labels F§6 test 5."""
+    add_labels(fake_trello, project, *OBSOLETE)
+    fake_trello.requests.clear()
+    check = obsolete(doctor.run(project.paths.repo, fix=False))
+    assert (check.status, check.action) == (doctor.WARN, messages.DOCTOR_RUN_FIX)
+    assert check.detail == "on no card: " + ", ".join(f"`{name}`" for name in OBSOLETE)
+    assert set(OBSOLETE) <= label_names(fake_trello, project)
+    assert writes(fake_trello.requests) == []
+    assert by_name(doctor.run(project.paths.repo, online=False), "obsolete-labels") == []
+    assert set(OBSOLETE) <= label_names(fake_trello, project)
+
+
+@pytest.mark.parametrize("fix", [True, False])
+def test_doctor_deletes_no_label_without_all_archived_cards(project, fake_trello, monkeypatch, fix):
+    """Obsolete labels F§6 test 6."""
+    add_labels(fake_trello, project, "impl: claude-opus56-low")
+    fake_trello.add_card(project.cfg.lists["done"], "old")["closed"] = True
+    original = TrelloClient.closed_cards
+    monkeypatch.setattr(TrelloClient, "closed_cards", lambda self, board_id, limit=1000: original(self, board_id, limit=1))
+    checks = doctor.run(project.paths.repo, fix=fix)
+    check = obsolete(checks)
+    assert (check.status, check.detail, check.action) == (
+        doctor.WARN, messages.DOCTOR_OBSOLETE_LABELS_UNKNOWN, messages.DOCTOR_OBSOLETE_LABELS_UNKNOWN_STEP)
+    assert by_name(checks, "board") == []
+    if fix:
+        assert [c for c in checks if c.status == doctor.MANUAL] == []
+    assert "impl: claude-opus56-low" in label_names(fake_trello, project)
+
+
+def test_doctor_reports_the_labels_deleted_before_the_board_stops_answering(project, fake_trello, monkeypatch):
+    """Obsolete labels F§6 test 7."""
+    add_labels(fake_trello, project, "impl: claude-opus56-high", "impl: claude-opus56-low")
+    original = TrelloClient.delete_label
+    calls = []
+
+    def delete(self, label_id):
+        calls.append(label_id)
+        if len(calls) > 1:
+            raise KankanError(Status.NETWORK_ERROR, "Trello stopped answering")
+        original(self, label_id)
+
+    monkeypatch.setattr(TrelloClient, "delete_label", delete)
+    checks = doctor.run(project.paths.repo)
+    assert [(c.name, c.status, c.detail) for c in checks[-2:]] == [
+        ("obsolete-labels", doctor.FIXED, "deleted: `impl: claude-opus56-high`"),
+        ("board", doctor.MANUAL, "Trello stopped answering"),
+    ]
+    assert "impl: claude-opus56-low" in label_names(fake_trello, project)

@@ -1,4 +1,4 @@
-# Deletion of obsolete labels by `kankan doctor` — technical specification (not implemented)
+# Deletion of obsolete labels by `kankan doctor` — technical specification
 
 Implements the [functional specification](obsolete-labels_spec_functional.md) (cited `F§`). It changes [operations T§4](workflowops_spec_technical.md#4-kankan-doctor) and [workflow T§4.2](workflow_spec_technical.md#42-labels).
 
