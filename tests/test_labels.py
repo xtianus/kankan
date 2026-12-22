@@ -112,28 +112,34 @@ def test_obsolete_labels_without_candidates_reads_no_archived_cards(project, fak
     assert closed_reads(fake_trello) == []
 
 
-@pytest.mark.parametrize("change", ["archived", "restored", "labelled"])
-def test_obsolete_labels_sees_a_card_changed_during_the_archived_read(project, fake_trello, monkeypatch, change):
+@pytest.mark.parametrize("change", ["archived", "restored", "labelled", "renamed"])
+def test_obsolete_labels_sees_a_change_during_the_archived_read(project, fake_trello, monkeypatch, change):
     label = fake_trello.add_label(project.cfg.board_id, "impl: claude-opus56-low")
     card = fake_trello.add_card(project.cfg.lists["impl"], "Task")
     state = fake_trello.state["cards"][card["id"]]
-    if change != "labelled":
+    if change == "restored":
         fake_trello.user_label(card["id"], label["id"])
-        state["closed"] = change == "restored"
+        state["closed"] = True
     original = project.board.closed_cards
+    reads = []
 
     def read(**kwargs):
+        if change == "archived":
+            fake_trello.user_label(card["id"], label["id"])
+            state["closed"] = True
         if change == "restored":
             state["closed"] = False
         found = original(**kwargs)
-        if change == "archived":
-            state["closed"] = True
+        reads.append(len(found))
         if change == "labelled":
             fake_trello.user_label(card["id"], label["id"])
+        if change == "renamed":
+            fake_trello.state["labels"][label["id"]]["name"] = "Backend"
         return found
 
     monkeypatch.setattr(project.board, "closed_cards", read)
     assert labels.obsolete_labels(project) == []
+    assert reads == [1 if change == "archived" else 0]
 
 
 def test_obsolete_labels_never_names_a_configured_label(project, fake_trello):

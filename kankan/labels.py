@@ -256,5 +256,6 @@ def obsolete_labels(project: Project) -> list[Label]:
     snap = project.board.snapshot(LIVE)
     for card in snap.cards.values():
         candidates.difference_update(card.label_ids)
-    return sorted((snap.labels[label_id] for label_id in candidates if label_id in snap.labels),
-                  key=lambda label: label.name)
+    # the names of the last read: the user may have renamed a candidate in between
+    return sorted((label for label in snap.labels.values()
+                   if label.id in candidates and is_dynamic(label.name, harnesses)), key=lambda label: label.name)
