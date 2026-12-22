@@ -46,6 +46,8 @@ Run `.venv/bin/mypy` (exit 0) and the full suite: `setsid -w .venv/bin/python -m
 - `kankan/skills/kankan-partners/SKILL.md`
 - `kankan/VERSION`
 - `tests/test_partners.py`
+- `tests/test_phase_settings.py`
+- `tests/live/test_trello_live.py`
 - `tests/test_skill_texts.py`
 - `tests/test_acceptance_index.py`
 - `docs/user-manual.md`

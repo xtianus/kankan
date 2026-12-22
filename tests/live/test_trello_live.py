@@ -347,6 +347,7 @@ def test_live_fast_poll_window_opens_after_a_late_notice(live_board, run_prefix,
     from kankan.config import Config, Paths
     from kankan.project import Project
     from kankan.refstore import RefStore
+    from kankan.trello import ActivityRead
     from tests.helpers import write_settings
 
     client, board, created = live_board
@@ -367,6 +368,15 @@ def test_live_fast_poll_window_opens_after_a_late_notice(live_board, run_prefix,
     project = Project(paths=paths, cfg=cfg, main_checkout=repo, refs=RefStore(repo, "kankan-agents", schema=2),
                       trello=client, board=reader)
     monkeypatch.setattr(notify, "input_members", lambda project, fresh=None: {me})
+    activity_returns: list[float] = []
+    board_activity = reader.board_activity
+
+    def timed_board_activity(since: str | None, limit: int = 1000) -> ActivityRead:
+        read = board_activity(since, limit)
+        activity_returns.append(time.time())
+        return read
+
+    monkeypatch.setattr(reader, "board_activity", timed_board_activity)
 
     lst = client.create_list(board["id"], f"{run_prefix} fastpoll")
     created["lists"].append(lst.id)
@@ -385,9 +395,12 @@ def test_live_fast_poll_window_opens_after_a_late_notice(live_board, run_prefix,
     assert observe() == []  # the first read only places the cursor
     client.set_check_item(card.id, first.id, True)
     time.sleep(9)  # past the window's 6 s, within the 16 s horizon
+    activity_read_count = len(activity_returns)
     opened = observe()
     assert [w.card_id for w in opened] == [card.id]
-    assert 5 <= opened[0].expires_at - time.time() <= 6.1  # counted from the read that noticed the tick
+    assert len(activity_returns) > activity_read_count
+    noticed_read_returned_at = activity_returns[activity_read_count]
+    assert 5.9 <= opened[0].expires_at - noticed_read_returned_at <= 6.1  # counted from that activity read
     client.set_check_item(card.id, second.id, True)
     time.sleep(1.5)
     extended = observe()
