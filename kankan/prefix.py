@@ -79,6 +79,20 @@ def has_instance_prefix(name: str) -> bool:
         name = stripped
 
 
+def without_instance_prefixes(name: str) -> str:
+    """The title without the instance-state prefixes among its leading kankan prefixes: every ``normalized`` mark
+    there stays as written (done-prefix T§2), since normalization or the user may have put it."""
+    normalized = PREFIXES["normalized"][:-1]
+    kept = ""
+    while True:
+        rest = plain_title_once(name)
+        if rest is None:
+            return kept + name
+        if name.startswith(normalized):
+            kept += name[:len(name) - len(rest)]
+        name = rest
+
+
 def plain_title_once(name: str) -> str | None:
     """The title without its first kankan prefix, or None when it has none."""
     for emoji in _EMOJI:

@@ -1615,7 +1615,8 @@ class Launcher:
     # ------------------------------------------------------------------ the card (agents T§5.2 step 9)
     def board_check(self, *, force: bool = False) -> None:
         """Every ``wait_poll_seconds``: the card's convergence, `HOLD`, user moves, the `question` label on a held
-        analysis card, a removed delivery `Error`, and the title prefix (refreshed when the cache expiry passes)."""
+        analysis card, a removed delivery `Error`, and the title prefix (refreshed when the cache expiry passes). A
+        task whose card is lost removes the prefix when no other holder has the card (done-prefix T§2)."""
         now = clock.monotonic()
         if not force and now < self.next_board_check:
             return
@@ -1624,11 +1625,12 @@ class Launcher:
         card_id = task["card"]
         value = self.project.refs.read(card_ref(card_id))
         record = None
+        unreadable = False
         if value is not None:
             try:
                 record = cards.Record.from_blob(value.meta)
             except KankanError:
-                record = None
+                unreadable = True
         if record is None or record.holder != self.instance or record.session != self.held_lease.session:
             if self.take_signal_peek():
                 return  # the agent's own release: its signal ends the task
@@ -1636,7 +1638,8 @@ class Launcher:
             if self.state == "closing":  # a `done` signal already taken (a handoff's): as ``closing()`` ends it
                 self.end_task(clear_prefix=True, state="closing")
             else:
-                self.end_task(clear_prefix=False)
+                unheld = not unreadable and (record is None or record.holder is None)
+                self.end_task(clear_prefix=unheld)
             return
         self.retry_limit_label_cleanup()
         try:
@@ -1947,9 +1950,10 @@ class Launcher:
         self.update(lambda state: state.prefix_written.__setitem__(card_id, want))
 
     def clear_prefix(self, card_id: str) -> None:
-        """Remove the released card's title prefix, unless another instance already holds the card or the record
-        cannot be read: a closeout late behind a blocked or limit screen leaves the successor's prefix alone, and a
-        prefix left without a live holder is the dispatcher's stale-prefix cleanup (false-usage-limits T§2)."""
+        """Remove the released card's instance-state prefix (a ``✅ `` stays, done-prefix T§2), unless another instance
+        already holds the card or the record cannot be read: a closeout late behind a blocked or limit screen leaves
+        the successor's prefix alone, and a prefix left without a live holder is the dispatcher's stale-prefix cleanup
+        (false-usage-limits T§2)."""
         holder: Optional[str] = None
         try:
             value = self.project.refs.read(card_ref(card_id))
@@ -1961,7 +1965,7 @@ class Launcher:
             if holder is not None and holder != self.instance:
                 self.log("prefix_left_to_holder", card=card_id, holder=holder)
             else:
-                fastpoll_titles.mutate_workflow_title(self.project, card_id, prefix.plain_title,
+                fastpoll_titles.mutate_workflow_title(self.project, card_id, prefix.without_instance_prefixes,
                                                       live_check=lambda fresh: not fresh.closed)
         except KankanError as err:
             self.log("prefix_failed", error=err.message)
@@ -2341,8 +2345,9 @@ class Launcher:
             self.set_state("idle")
 
     def end_task(self, *, clear_prefix: bool, state: str = "idle") -> None:
-        """The task is over (done, released, lost): the prefix removed when this launcher released the card, the
-        team-review worktree removed (skills T§9.1), the state cleared; the next task opens a new conversation."""
+        """The task is over (done, released, lost): the prefix removed when this launcher released the card, or lost it
+        and no other holder has it (done-prefix T§2), the team-review worktree removed (skills T§9.1), the state
+        cleared; the next task opens a new conversation."""
         task = self.task
         if task is None:
             return

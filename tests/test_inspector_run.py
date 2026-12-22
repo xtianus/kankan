@@ -40,7 +40,11 @@ def harness(tmp_path, monkeypatch):
 
     def write(body):
         script.write_text("import sys, time\nprompt = sys.stdin.read()\n" + body)
-    return write
+    yield write
+    # with `terminate_session` replaced, a harness stopped by the deadline would stay a child of this pytest process
+    left = [pid for pid in procutil.all_pids() if procutil.parent_pid(pid) == os.getpid()
+            and str(script).encode() in Path(f"/proc/{pid}/cmdline").read_bytes()]
+    assert not procutil.terminate_pids([(pid, procutil.start_time(pid)) for pid in left], grace=2)
 
 
 def report_block(data):

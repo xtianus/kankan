@@ -833,10 +833,12 @@ def _detect(project: Project, snap: Snapshot, raw: Dict[str, Any], liveness: Dic
                                 instance=data.get("instance")))
     journal = fastpoll_titles.view(project)
     phase_lists = {cfg.lists[phase] for phase in instances.PHASES}
+    from kankan import dispatcher
+    prefix_lists = set().union(*dispatcher.stale_prefix_lists(project))
     for card in sorted(snap.cards.values(), key=lambda c: c.pos):
         held = records.get(card.id)
         holder_alive = held is not None and held.holder is not None and liveness.get(held.holder) == "alive"
-        if card.list_id in phase_lists and fastpoll_titles.has_instance_prefix(card, journal) and not holder_alive:
+        if card.list_id in prefix_lists and fastpoll_titles.has_instance_prefix(card, journal) and not holder_alive:
             issues.append(Issue("stale_prefix", card.id, messages.RECONCILE_STALE_PREFIX.format(short=card.short)))
     for card, why in _stranded(project, snap, records, liveness):
         issues.append(Issue("stranded_card", card.id, messages.RECONCILE_STRANDED.format(
