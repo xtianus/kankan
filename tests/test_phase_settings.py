@@ -689,7 +689,7 @@ def test_rejected_check_sets_error_and_not_verified(project, fake_trello, agent_
     scenario(tmp_path, monkeypatch)
     boardsettings.run_checks(project)
     assert boardsettings.check_status(project, high) == "timeout"  # not due yet
-    write_user_adapters(isolated_home, {"claude": {"model_check_timeout_seconds": 5}})
+    write_user_adapters(isolated_home, {"claude": {"model_check_timeout_seconds": 90}})
     path = boardsettings.check_cache_path()
     data = json.loads(path.read_text())
     for entry in data["results"].values():

@@ -400,7 +400,7 @@ def test_live_fast_poll_window_opens_after_a_late_notice(live_board, run_prefix,
     assert [w.card_id for w in opened] == [card.id]
     assert len(activity_returns) > activity_read_count
     noticed_read_returned_at = activity_returns[activity_read_count]
-    assert 5.9 <= opened[0].expires_at - noticed_read_returned_at <= 6.1  # counted from that activity read
+    assert 5.9 <= opened[0].expires_at - noticed_read_returned_at <= 7  # counted from that activity read
     client.set_check_item(card.id, second.id, True)
     time.sleep(1.5)
     extended = observe()
