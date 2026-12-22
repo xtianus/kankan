@@ -986,6 +986,28 @@ def last_submitted_prompt(adapter: Adapter, text: str) -> Optional[str]:
     return None
 
 
+DEVIN_QUOTA_BANNER = r"▲[^\S\r\n]+quota exhausted[^\S\r\n]*$"
+
+
+def _devin_usage_reset(lines: list[str], now: datetime) -> Optional[tuple[datetime, str]]:
+    """Read exhausted buckets from Devin's /usage response below the quota banner."""
+    text = "\n".join(lines)
+    reports = re.findall(
+        r"(?m)^┃[ \t]+/usage(?:[ \t]+[0-9]{1,2}:[0-9]{2})?[ \t]*$"
+        r"\n(?:[ \t]*\n)*[ \t]*Usage[ \t]*$((?:\n[ \t]*(?:Daily|Weekly)[ \t]+[^\n]*)+)",
+        text,
+    )
+    if not reports:
+        return None
+    resets = []
+    for window in re.findall(r"(?m)^[ \t]*(?:Daily|Weekly)[ \t]+[^\n]*?\s100% used · (resets in [^\n]+)",
+                             reports[-1]):
+        reset = parse_resume(window, now)
+        if reset is not None:
+            resets.append((reset, window))
+    return max(resets, default=None)
+
+
 def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[datetime],
                     tz: Optional[tzinfo]) -> Optional[Classification]:
     """Use the latest limit line for both freshness and resume time (agents T§5.8)."""
@@ -999,6 +1021,11 @@ def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[dat
         if prompts >= 2 or _first(adapter.working, "\n".join(below)) is not None:
             return None
         resumes = _resumes_above(adapter, lines[:index])
+        if line_pattern == DEVIN_QUOTA_BANNER:
+            usage = _devin_usage_reset(below, now or datetime.now(timezone.utc))
+            if usage is not None:
+                return Classification("limit", pattern, resume_at=usage[0], resume_window=usage[1],
+                                      limit_resumes=resumes)
         window = limit_reset_text(adapter, " ".join(lines[index:index + 8]), line_pattern)
         if window is not None:
             resume_at = parse_resume(window, now or datetime.now(timezone.utc), tz)

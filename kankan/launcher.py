@@ -34,7 +34,7 @@ from kankan.tmux import Tmux
 from kankan.trello import Card
 from kankan import (activation, alerts, approvalwait, boardsettings, cards, dirtyworktree, dispatcher, instances, labels,
                     limit_reassign, login, messages, modelcheck, prefix, promptcache, screenwatch, teamreview, tmux_names)
-from kankan.adapters import Adapter, Classification, classify, clean, expiring, harness_excerpt, \
+from kankan.adapters import DEVIN_QUOTA_BANNER, Adapter, Classification, classify, clean, expiring, harness_excerpt, \
     load_adapter, parse_resume, start_command, tail
 from kankan.instancestate import (DeliveryState, InstanceState, StatusLast, Store, count_start_failure, load_state,
                                  update_state)
@@ -139,6 +139,7 @@ class Launcher:
         self.known_answered: Optional[str] = None
         self.trust_warned = False
         self.harness_episode: Optional[Dict[str, Any]] = None
+        self.devin_usage_requested = False
         self.resume_label: Optional[str] = None
         self.resume_window: Optional[str] = None
         self.limit_stop_since: Optional[float] = None
@@ -2154,7 +2155,13 @@ class Launcher:
                 return  # false-usage-limits T§2: a finished task's output or an old conversation opens no limit
             if self.state != "limited":
                 self.prev_state = self.state
+                self.devin_usage_requested = False
                 self.set_state("limited")
+            if (self.harness == "devin" and cls.pattern == DEVIN_QUOTA_BANNER and cls.resume_at is None
+                    and self.task is not None and not self.devin_usage_requested and self.quiet()
+                    and devindelivery.composer(self) == "empty"):
+                self.paste("/usage")
+                self.devin_usage_requested = True
             self.refresh_resume_label(cls)
             limit_reassign.observe_limit(self, cls)
         elif (completing or cls.state in ("working", "ready")) and self.state == "limited":
