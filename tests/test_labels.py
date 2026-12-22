@@ -67,6 +67,9 @@ def test_resume_labels_collected_unless_used_outside_kankans_lists(project, fake
     ("devin-swe21-high", False),  # no version set a bare label for Devin
     ("claude-opus-medium", False),  # a bare name needs a version
     ("claude-opus56-banana", False),
+    ("claude-opus56-minimal", False),  # an effort only Devin has
+    ("codex-gpt6-none", False),
+    ("codex-gpt61sol-ultra", True),
     ("Resume hiring", False),
     ("HOLD", False),
     ("question", False),

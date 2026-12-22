@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Collection, Iterable, Mapping, MutableMapping, Protocol
 
-from kankan import adapters, clock, devin_catalog, inspector, model_catalog
+from kankan import adapters, clock, inspector, model_catalog
 from kankan.boardreader import LIVE
 from kankan.config import project_lock
 from kankan.errors import KankanError
@@ -219,8 +219,9 @@ def gc_resume_labels(project: Project) -> list[str]:
     return deleted
 
 
-# The harnesses of the implementer labels set without the prefix, up to version 0.2.72: later ones never had any.
+# The harnesses and efforts kankan shipped up to version 0.2.72, the last to set implementer labels without the prefix.
 BARE_TYPE_HARNESSES = ("claude", "codex")
+BARE_TYPE_EFFORTS = ("ultra", "max", "xhigh", "high", "medium", "low")
 
 
 def is_dynamic(name: str, harnesses: Collection[str]) -> bool:
@@ -241,7 +242,7 @@ def is_dynamic(name: str, harnesses: Collection[str]) -> bool:
     if harness not in BARE_TYPE_HARNESSES:
         return False
     parts = model_catalog.MODEL_PARTS.fullmatch(model)
-    return parts is not None and bool(parts.group(2)) and effort in devin_catalog.EFFORTS
+    return parts is not None and bool(parts.group(2)) and effort in BARE_TYPE_EFFORTS
 
 
 def obsolete_labels(project: Project) -> list[Label]:
