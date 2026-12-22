@@ -3,7 +3,7 @@ the shipped defaults and the catalog cache of the versioned v2 cache directory."
 import json
 import sys
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from importlib import resources
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -1046,6 +1046,53 @@ def test_devin_quota_diagnostic_with_ready_composer():
     assert result.resume_at == NOW.replace(hour=15, minute=0)
 
 
+def test_devin_daily_quota_exhausted_banner():
+    ready = (SCREENS / "ready__devin_prose_mentions_limit.txt").read_text()
+    diagnostic = (
+        " ▲ Quota exhausted\n"
+        "   Your daily usage quota has been exhausted. Visit https://app.devin.ai/settings/usage "
+        "to purchase on-demand usage or turn on auto-reload.\n"
+    )
+    adapter = load_adapter(None, "devin")
+    screen = ready.replace("❭ Ask Devin", f"{diagnostic}❭ Ask Devin", 1)
+
+    result = classify(adapter, screen, 30, NOW, timezone.utc)
+
+    assert result.state == "limit"
+    assert result.resume_at is None
+    prose = screen.replace("▲ Quota exhausted", "The earlier warning was ▲ Quota exhausted")
+    assert classify(adapter, prose).state == "ready"
+
+    usage = (
+        "┃ /usage                       14:53\n"
+        "\n"
+        " Usage\n"
+        " Daily           ■■■■■  100% used · resets in 18h 6m\n"
+        " Weekly          ■■■■■  51% used · resets in 4d 18h\n"
+        "\n"
+    )
+    screen = screen.replace("❭ Ask Devin", f"{usage}❭ Ask Devin", 1)
+    result = classify(adapter, screen, 30, NOW, timezone.utc)
+
+    assert result.state == "limit"
+    assert result.resume_at == NOW + timedelta(hours=18, minutes=6)
+    assert result.resume_window == "resets in 18h 6m"
+
+    older_screen = screen.replace("┃ /usage                       14:53", "│ /usage", 1)  # Devin 3000.17 shows no time
+    older = classify(adapter, older_screen, 30, NOW, timezone.utc)
+    assert (older.state, older.resume_window) == ("limit", "resets in 18h 6m")
+
+    resumed = screen.replace("❭ Ask Devin", "┃ resume      15:10\n\n❭ Ask Devin", 1)
+    assert classify(adapter, resumed, 30, NOW, timezone.utc).state != "limit"
+
+    multiline = screen.replace("┃ /usage", "┃ another line\n┃ /usage", 1)
+    assert classify(adapter, multiline, 30, NOW, timezone.utc).state != "limit"
+
+    two_limits = screen.replace("❭ Ask Devin", f"{usage}{diagnostic}❭ Ask Devin", 1)  # two queries
+    result = classify(adapter, two_limits, 30, NOW, timezone.utc)
+    assert (result.state, result.limit_resumes) == ("limit", 0)
+
+
 @pytest.mark.parametrize("harness, previous", [(h, p) for h in ("claude", "codex", "devin")
                                                 for p in ("⎿", "■", "lead in words")])
 def test_shipped_limit_prefix_stays_on_diagnostic_row(harness, previous):
@@ -1118,7 +1165,7 @@ def test_devin_echo_requires_unique_appended_transcript():
     assert not devin_new_echo(before, "│ old prompt\nanswer\n│ edited\n", "new prompt")
 
 
-def test_devin_echo_confirms_only_attributable_hard_rows():
+def test_devin_echo_matches_whitespace_and_wrapped_rows():
     from kankan.adapters import devin_new_echo
 
     def capture(rows: str, width: int = 80) -> str:
@@ -1126,26 +1173,20 @@ def test_devin_echo_confirms_only_attributable_hard_rows():
 
     before = "header\nanswer\n"
     assert devin_new_echo(capture(before), capture(before + "│ first\n│ second\n"), "first\nsecond")
-    assert not devin_new_echo(before, before + "│ first\n│ second\n", "first\nsecond")
+    assert devin_new_echo(before, before + "│ first\n│ second\n", "first\nsecond")
     assert not devin_new_echo(capture(before, 0), capture(before + "│ reply\n", 0), "reply")
     long, tail = "x" * 70, "tailend123"
     rows = f"│ start\n│ {long}\n│ {tail}\n"
-    assert not devin_new_echo(capture(before), capture(before + rows), f"start\n{long}\n{tail}")
-    assert not devin_new_echo(capture(before), capture(before + rows), f"start\n{long} {tail}")
+    assert devin_new_echo(capture(before), capture(before + rows), f"start\n{long}\n{tail}")
+    assert devin_new_echo(capture(before), capture(before + rows), f"start\n{long} {tail}")
 
 
-def test_devin_echo_uses_conservative_unicode_widths():
-    from kankan.adapters import devin_new_echo
-
-    first, tail = "\u754c" * 35, "tailend123"
-    rows = f"│ {first}\n│ {tail}\n"
-    before = "header\nanswer\n"
-
-    def capture(text: str) -> str:
-        return f"kankan-pane-capture 80 32 0 2000 2000\n{text}"
-
-    assert devin_new_echo(capture(before), capture(before + "│ café\n│ second\n"), "café\nsecond")
-    assert not devin_new_echo(capture(before), capture(before + rows), f"{first}\n{tail}")
+def test_devin_composer_uses_conservative_unicode_widths():
+    first, tail = "界" * 35, "tailend123"
+    rule = "─" * 80
+    screen = f"{rule}\n❭ {first}\n  {tail}\n{rule}\nSWE-2.1 Medium · bypass\n"
+    assert adapters.devin_composer(screen, f"{first}\n{tail}") == "ambiguous"
+    assert adapters.devin_composer(screen.replace(first, "café"), "café\n" + tail) == "draft"
 
 
 def test_devin_echo_requires_the_retained_prefix_of_the_previous_capture():
@@ -1183,7 +1224,7 @@ def test_submit_delay_seconds_is_validated_and_kept_when_an_override_omits_it(ag
         assert err.value.status == Status.CONFIG_ERROR
 
 
-def test_devin_delivery_captures_preserve_complete_urls_and_reject_ambiguous_wraps():
+def test_devin_delivery_captures_confirm_wrapped_echoes():
     prompt = ("Reply with OK and do not use tools. This is a scratch delivery layout check.\n"
               "Keep this sample URL unchanged: https://example.com/kankan-devin-delivery-sample-extension.\n"
               "Second paragraph marker.")
@@ -1200,8 +1241,95 @@ def test_devin_delivery_captures_preserve_complete_urls_and_reject_ambiguous_wra
     assert adapters.devin_composer(wrapped, prompt) == "ambiguous"
     assert adapters.devin_new_echo(layout + before, layout + after, prompt)
     assert adapters.devin_new_echo(capped + before, capped + after, prompt)
-    assert not adapters.devin_new_echo(narrow + narrow_before, narrow + narrow_after, prompt)
+    assert adapters.devin_new_echo(narrow + narrow_before, narrow + narrow_after, prompt)
     edited = prompt.replace("delivery-sample-extension.", "delivery-\nsample-extension.")
-    assert not adapters.devin_new_echo(narrow + narrow_before, narrow + narrow_after, edited)
+    assert adapters.devin_new_echo(narrow + narrow_before, narrow + narrow_after, edited)
     assert not adapters.devin_new_echo(layout + before, layout.replace("160", "80") + after, prompt)
     assert not adapters.devin_new_echo(layout + before, layout + after, prompt.splitlines()[0])
+
+
+@pytest.mark.parametrize("mark", ["│", "┃"])
+@pytest.mark.parametrize("prompt", ["resume", "answer\nresume", "answer\n\nresume"])
+def test_devin_last_submitted_prompt_reads_whole_block(mark, prompt):
+    adapter = load_adapter(None, "devin")
+    rows = "\n".join(mark + (" " + row if row else "") for row in prompt.split("\n"))
+    if mark == "┃":
+        rows = rows.replace("\n", "  11:34\n", 1) if "\n" in rows else rows + "  11:34"
+    assert adapters.last_submitted_prompt(adapter, rows + "\nworking\n❭ guide devin while it works\n") == prompt
+
+
+@pytest.mark.parametrize("mark", ["│", "┃"])
+def test_devin_echo_matches_complete_text_in_both_layouts(mark):
+    before = "header\nanswer\n"
+
+    def matches(rows, expected):
+        return adapters.devin_new_echo(before, before + rows + "\nworking\n", expected)
+
+    assert matches(f"{mark} hello\n{mark} world", "hello world")
+    assert matches(f"{mark} abc\n{mark} def\n{mark}\n{mark} tail", "abcdef\n\ntail")
+    assert not matches(f"{mark} hello\n{mark} world", "hello")
+    assert not matches(f"{mark} edited", "original")
+    assert not matches(mark, " \n ")
+    if mark == "┃":
+        assert matches("┃ meet at 11:34  12:45", "meet at 11:34")
+        assert not matches("┃ meet at  11:34", "meet at 11:34")
+        assert matches("┃ no timestamp", "no timestamp")
+
+
+def test_devin_working_composer_requires_bottom_empty_working_composer():
+    def read(name):
+        return (SCREENS / f"{name}.txt").read_text()
+
+    working = read("working__devin_echo_line")
+    ready = read("ready__devin_echo_baseline")
+    assert adapters.devin_working_composer(working)
+    assert adapters.devin_working_composer(read("working__devin_echo_wrapped"))
+    assert not adapters.devin_working_composer(ready)
+    assert not adapters.devin_working_composer(read("unknown__devin_delivery_draft"))
+    assert not adapters.devin_working_composer("unknown screen")
+    assert not adapters.devin_working_composer("guide devin while it works\n" + ready)
+
+
+def test_framed_claude_composer_reads_one_prompt_line():
+    from dataclasses import replace
+
+    adapter = replace(load_adapter(None, "claude"), prompt_line=[r"^│\s*❯\s*"])
+    screen = "│ ❯ earlier\n│ ❯ resume\n│ ❯ \n"
+    assert adapters.last_submitted_prompt(adapter, screen) == "resume"
+
+
+def test_devin_new_layout_captures_confirm_echoes():
+    def read(name):
+        return (SCREENS / f"{name}.txt").read_text()
+
+    line = "Reply with OK and do not use tools. This is a scratch delivery layout check."
+    prompt = (line + "\nKeep this sample URL unchanged: "
+              "https://example.com/kankan-devin-delivery-sample-extension.\n\nSecond paragraph marker.")
+    assert adapters.devin_new_echo(read("ready__devin_echo_baseline"), read("working__devin_echo_line"), line)
+    assert adapters.devin_new_echo(read("ready__devin_echo_narrow_baseline"),
+                                   read("working__devin_echo_wrapped"), prompt)
+
+
+def test_devin_working_excerpt_inside_draft_is_not_composer():
+    from kankan import adapters
+    rule = "─" * 40
+    text = "reply\n" + rule + "\n❭ Guide Devin while it works\n" + rule + "\n  SWE-2.1 Medium · bypass"
+    screen = "\n".join([rule, "❭ reply", *["  " + row for row in text.splitlines()[1:]],
+                        rule, "  SWE-2.1 Medium · bypass"])
+    assert not adapters.devin_working_composer(screen)
+    assert adapters.devin_composer(screen) != "empty"
+    assert adapters.devin_composer(screen, text) != "empty"
+
+
+def test_devin_working_composer_rejects_controls_after_footer():
+    working = (SCREENS / 'working__devin_echo_line.txt').read_text().rstrip('\n')
+    usage = 'Pro · 60% remaining (resets in 9h 7m)'
+    controls = '──────\n» Type here\n──────\nunknown footer'
+    for suffix in ('', '\n\n', '\n' + usage, '\n' + usage + '\n\n',
+                   '\nTeams · 7% remaining (resets in 2d 3h)', '\nPro · 60% remaining'):
+        assert adapters.devin_working_composer(working + suffix)
+    for suffix in ('\n' + controls, '\n' + usage + '\n' + controls, '\n\n' + controls,
+                   '\n\n' + usage, '\n' + usage + '\n' + usage):
+        screen = working + suffix
+        assert not adapters.devin_working_composer(screen)
+        assert adapters.devin_composer(screen) == 'empty'

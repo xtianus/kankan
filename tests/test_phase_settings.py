@@ -4,7 +4,6 @@ cards of the `kankan` list (workflow technical §4.4)."""
 
 import json
 import time
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -58,9 +57,10 @@ def up_optional(project, key, names, **kwargs):
 
 
 def age(fake, seconds=30):
-    stamp = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
-    for raw in fake.state["cards"].values():
-        raw["dateLastActivity"] = stamp
+    """Let ``seconds`` pass on the board. The server's clock moves instead of the recorded dates: card activity and
+    check-item actions become older together, while the dates stored in ``board-settings.json`` (the cursor of the
+    answered ticks) keep their relation to them."""
+    fake.pass_time(seconds)
 
 
 def judge(project, fake):
@@ -173,7 +173,7 @@ def test_up_creates_the_cards_with_the_seeds_ticked(project, fake_trello):
     impl = card(project, fake_trello, IMPL)
     assert ticked(fake_trello, impl["id"], "claude") == ["claude-opus55-medium"]
     assert ticked(fake_trello, impl["id"], "codex") == ["codex-gpt61sol-high"]
-    assert impl["desc"] == messages.SETTINGS_HELP
+    assert impl["desc"] == f"{messages.SETTINGS_HELP} {messages.SETTINGS_HELP_CONFIRM}"
     assert [c["name"] for c in fake_trello.state["checklists"].values() if c["idCard"] == card(project, fake_trello, "Review Agents")["id"]] == ["codex"]
     team = card(project, fake_trello, TEAM)
     assert sorted(c["name"] for c in fake_trello.state["checklists"].values() if c["idCard"] == team["id"]) == ["claude", "codex"]

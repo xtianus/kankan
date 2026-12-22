@@ -187,8 +187,10 @@ TUNE_CONSEQUENCE_OVERRULED = "another file overrules it"
 TUNE_REFUSED = "invalid setting `{key}` in {file}: `{value}` ({values}); fix it before running kankan commands"
 
 OVERLAP_WAIT = ("kankan: this card waits for {url}{title}, started earlier, because both change {files}. "
-                "It will be taken once that card reaches Done or Blocked or leaves the workflow, "
-                "or when the affected files of either plan no longer overlap.")
+                "It will be taken once that card is put on `HOLD`, reaches Done or Blocked or leaves the workflow, "
+                "or when the affected files of either plan no longer overlap. "
+                "To proceed despite the overlap, tick `skip affected files check` in `Workflow` "
+                "(add the item first if it is missing).")
 OVERLAP_WAIT_MORE = "and {n} more"
 
 # dependency-waits T§3: the routine comment on a card waiting for its dependencies
@@ -459,6 +461,7 @@ SETTINGS_APPLIED = "kankan: applied: {changes}, from the next task"
 SETTINGS_CHANGE = "{old} → {new}"
 SETTINGS_INVALID = "kankan: {problem}; still using {current}"
 SETTINGS_FIXED = "kankan: fixed; still using {current}"
+SETTINGS_UNCHANGED = "kankan: unchanged; still using {current}"
 SETTINGS_NONE = "no teammate"
 SETTINGS_UNKNOWN = "kankan: unknown setting `{name}`"
 SETTINGS_DUPLICATE = "kankan: duplicate card `{name}`: keep one open card of that name in the `kankan` list"
@@ -1869,6 +1872,7 @@ SETTINGS_RENAMED = "kankan: {harness}: `{old}` renamed `{new}`"
 SETTINGS_NO_LONGER_FREE = ("kankan: {harness}: `{type}` is no longer free; choose another type, or name it again in "
                            "`kankan up` to accept its cost")
 SETTINGS_COST_ACCEPTED = "kankan: applied: `{type}`, cost accepted, from the next task"
+SETTINGS_HELP_CONFIRM = "kankan answers every completed choice with a comment naming the full types, also when nothing changed."
 SETTINGS_HELP_DEVIN = "devin: choose free or paid models first, then a single model or a fusion of a lead and a sidekick."
 TEAMREVIEW_SAME_MODEL = "`{type}`: same model as the caller"
 TEAMREVIEW_NOT_FREE = "`{type}`: no longer free"

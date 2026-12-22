@@ -14,7 +14,7 @@ from kankan.boardreader import LIVE
 from kankan.config import Paths, atomic_write_json, project_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.trello import Card, CheckItem, Snapshot
-from kankan import checklists, ibranches, messages, notify
+from kankan import checklists, fastpoll_titles, ibranches, messages, notify
 
 if TYPE_CHECKING:
     from kankan.cards import Actor
@@ -100,10 +100,13 @@ def _same(first: str, second: str) -> bool:
     return norm(first) == norm(second)
 
 
-def _find(snapshot: Snapshot, list_id: str, name: str) -> Optional[Card]:
-    """An open card of that exact name in the `kankan` list: one created before a crash lost its ID."""
+def _find(project: Project, snapshot: Snapshot, list_id: str, name: str) -> Optional[Card]:
+    """An open card of that logical name in the `kankan` list: one created before a crash lost its ID."""
+    journal = fastpoll_titles.view(project)
     return next((card for card in sorted(snapshot.cards.values(), key=lambda card: card.pos)
-                 if card.list_id == list_id and not card.closed and card.name == name), None)
+                 if card.list_id == list_id and not card.closed
+                 and fastpoll_titles.effective_name(card, journal) == name),
+                None)
 
 
 def run(project: Project, snapshot: Snapshot, actor: Optional[Actor] = None) -> list[tuple[str, str]]:
@@ -135,7 +138,7 @@ def run(project: Project, snapshot: Snapshot, actor: Optional[Actor] = None) -> 
             continue
         with project_lock(project.paths):
             if card is None:
-                card = _find(snapshot, kankan_list, title(branch)) or project.trello.create_card(
+                card = _find(project, snapshot, kankan_list, title(branch)) or project.trello.create_card(
                     kankan_list, title(branch), description(repo, default, branch, ahead, behind), "bottom")
                 data = load(project.paths)
                 data["cards"][branch] = card.id

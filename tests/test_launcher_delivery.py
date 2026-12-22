@@ -11,6 +11,7 @@ from kankan import activation, boardsettings, instancestate
 from kankan.cards import Record
 from kankan.config import save_config
 from tests.helpers import bind_project, enable_devin
+from tests.fakes.fake_agent import SCREENS
 from tests.launcher_fakes import DraftTmux, make_launcher, release, run_steps
 
 CLAUDE = "claude-opus55-medium"
@@ -307,9 +308,9 @@ def test_idle_launcher_refuses_later_registry_takeover_before_activation(project
 # ------------------------------------------------------------------ Devin: a pasted text kept in the composer
 # (devin-delivery F§1 and F§5, T§1-3): the pane is a DraftTmux, which keeps the pasted text until a submit takes it.
 
-def devin_task(project, fake, launchers, ignore_submits=0, title="Task"):
+def devin_task(project, fake, launchers, ignore_submits=0, title="Task", layout="3000.18"):
     """A Devin instance with a card assigned and a fresh agent, so that the task prompt is the first paste."""
-    tmux = DraftTmux(ignore_submits)
+    tmux = DraftTmux(ignore_submits, layout)
     launcher = launchers("impl-devin-1", harness="devin", agent_type=DEVIN, tmux=tmux)
     launcher.fresh_agent = True
     card = fake.add_card(project.cfg.lists["impl"], title)
@@ -335,6 +336,77 @@ def acknowledgements(fake, card_id):
 
 def screen_blocks(fake, card_id):
     return [text for text in fake.card_comments(card_id) if "shows a screen kankan does not recognize" in text]
+
+
+# ------------------------------------------------------------------ Devin: what counts as received (devin-echo T§§2-3)
+
+KNOWN_LAYOUTS = ["3000.18", "3000.17"]
+REPLIES = {
+    "short": "New comments on the card: use option B.",
+    "wider than the pane": "New comments on the card: " + "please keep option B " * 12 + "x" * 200,
+    "lines and a blank one": "New comments on the card:\n\nuse option B.\n  and keep the old name.",
+}
+
+
+def ends_turn_at_once(tmux):
+    """Devin finishes its turn before kankan's next poll: only the echo can show that it took the text."""
+    tmux.on_paste = lambda text: tmux.finish()
+
+
+def delivered_quietly(launcher, fake, card_id):
+    assert launcher.delivery is None and launcher.writes == []
+    assert delivery_errors(fake, card_id) == []
+    assert launcher.project.cfg.labels["error"] not in fake.state["cards"][card_id]["idLabels"]
+
+
+@pytest.mark.parametrize("turn_ends", [False, True])
+@pytest.mark.parametrize("layout", KNOWN_LAYOUTS)
+def test_a_devin_task_prompt_is_confirmed_in_each_layout(project, fake, launchers, layout, turn_ends):
+    launcher, card, tmux = devin_task(project, fake, launchers, layout=layout)
+    if turn_ends:
+        ends_turn_at_once(tmux)
+    run_until(launcher, lambda: tmux.submitted == [PROMPT])
+    run_steps(launcher, 3)  # well inside the confirmation interval
+    delivered_quietly(launcher, fake, card["id"])
+    assert tmux.pastes == [PROMPT] and tmux.keys == []
+
+
+@pytest.mark.parametrize("turn_ends", [False, True])
+@pytest.mark.parametrize("reply", list(REPLIES))
+@pytest.mark.parametrize("layout", KNOWN_LAYOUTS)
+def test_a_devin_forward_is_confirmed_in_each_layout(project, fake, launchers, layout, reply, turn_ends):
+    held = REPLIES[reply]
+    launcher, card, tmux, _ = waiting_devin(project, fake, launchers, ignore_submits=0, held=held, layout=layout)
+    if turn_ends:
+        ends_turn_at_once(tmux)
+    run_until(launcher, lambda: tmux.submitted == [PROMPT, held])
+    run_steps(launcher, 3)
+    delivered_quietly(launcher, fake, card["id"])
+    assert launcher.load().pending_forward is None
+    assert len(acknowledgements(fake, card["id"])) == 1
+    assert tmux.pastes == [PROMPT, held] and tmux.keys == []
+
+
+def test_an_unknown_devin_layout_is_confirmed_by_the_working_composer(project, fake, launchers):
+    launcher, card, tmux, held = waiting_devin(project, fake, launchers, ignore_submits=0, layout="unknown")
+    delivered_quietly(launcher, fake, card["id"])  # the task prompt
+    run_until(launcher, lambda: tmux.submitted == [PROMPT, held])
+    run_steps(launcher, 3)
+    delivered_quietly(launcher, fake, card["id"])
+    assert launcher.load().pending_forward is None
+    assert len(acknowledgements(fake, card["id"])) == 1
+    assert tmux.pastes == [PROMPT, held] and tmux.keys == []
+
+
+def test_terminal_use_keeps_an_unknown_devin_layout_unconfirmed(project, fake, launchers):
+    """Somebody used the terminal after the send: the working composer may be their turn, so the existing report."""
+    launcher, card, tmux, held = waiting_devin(project, fake, launchers, ignore_submits=0, layout="unknown")
+    tmux.on_paste = lambda text: setattr(tmux, "activity", time.time())
+    run_until(launcher, lambda: (launcher.delivery or {}).get("failed"))
+    assert tmux.submitted == [PROMPT, held] and tmux.mode == "working"
+    assert "Check the composer and transcript" in delivery_errors(fake, card["id"])[0]
+    assert acknowledgements(fake, card["id"]) == []
+    assert launcher.load().pending_forward["status"] == "sending"
 
 
 def test_a_devin_pasted_prompt_is_submitted_by_the_key_alone_without_a_second_paste(project, fake, launchers):
@@ -463,10 +535,11 @@ def test_unsent_devin_release_rechecks_the_frozen_process_and_worktree(
             launcher.agent = None
 
 
-def waiting_devin(project, fake, launchers, ignore_submits, held="New comments on the card: use option B."):
+def waiting_devin(project, fake, launchers, ignore_submits, held="New comments on the card: use option B.",
+                  layout="3000.18"):
     """A Devin instance that took its task prompt and waits for a member (``waiting_human``), with the member's reply
     queued as a forward of one line; the pane's next draft is ignored as ``ignore_submits`` says."""
-    launcher, card, tmux = devin_task(project, fake, launchers, ignore_submits=[0, ignore_submits])
+    launcher, card, tmux = devin_task(project, fake, launchers, ignore_submits=[0, ignore_submits], layout=layout)
     run_until(launcher, lambda: launcher.state == "working" and launcher.delivery is None and tmux.submitted)
     tmux.finish()
     task_id = launcher.task["id"]
@@ -548,8 +621,9 @@ def test_a_devin_forward_with_an_ambiguous_line_break_gets_no_retry(project, fak
     assert acknowledgements(fake, card["id"]) == []
 
 
-def test_an_edited_devin_forward_with_an_ambiguous_echo_is_not_acknowledged(
+def test_a_devin_forward_submitted_with_other_line_breaks_is_acknowledged(
         project, fake, launchers, monkeypatch):
+    """devin-echo T§2: whitespace is not compared, so the wrapped echo of a reply whose line break differs counts."""
     from pathlib import Path
 
     screens = Path(__file__).parent / "fixtures/screens"
@@ -566,6 +640,20 @@ def test_an_edited_devin_forward_with_an_ambiguous_echo_is_not_acknowledged(
     tmux.user_enter()
     tmux.cover(submitted.removeprefix(layout))
     monkeypatch.setattr(tmux, "capture_history", lambda *args: submitted)
+    run_until(launcher, lambda: launcher.load().pending_forward is None)
+
+    assert launcher.load().comment_cursor[card["id"]] == "6b0000000000000000000001"
+    assert len(acknowledgements(fake, card["id"])) == 1 and launcher.delivery is None
+    assert tmux.pastes == [PROMPT, held] and tmux.keys == []
+
+
+def test_an_edited_devin_forward_with_changed_words_is_not_acknowledged(project, fake, launchers):
+    """The member changed a word of the kept reply and submitted it: the echo is not kankan's text, and the work it
+    starts counts for nothing because the terminal was used."""
+    launcher, card, tmux, held = waiting_devin(project, fake, launchers, ignore_submits=99)
+    run_until(launcher, lambda: tmux.draft == held)
+    tmux.draft = held.replace("option B", "option C")
+    tmux.user_enter()
     run_until(launcher, lambda: (launcher.delivery or {}).get("failed"))
 
     state = launcher.load()
@@ -618,7 +706,7 @@ def test_forward_activity_without_an_attributable_echo_does_not_confirm(monkeypa
     from kankan import devindelivery
     from kankan.adapters import Classification
 
-    launcher = SimpleNamespace(task={"resumed": False})
+    launcher = SimpleNamespace(task={"resumed": False}, last_screen=SCREENS["devin"]["ready"])
     delivery = {"text": "a member reply", "initial": False}
     monkeypatch.setattr(devindelivery, "current", lambda *args: True)
     monkeypatch.setattr(devindelivery, "history", lambda *args: "")
@@ -640,3 +728,48 @@ def test_devin_operator_input_counts_same_second_and_detached_activity():
     assert not devindelivery.operator_input(launcher, 100.9)
     tmux.session_activity = lambda session: None
     assert devindelivery.operator_input(launcher, 100.9)
+
+
+def test_devin_excerpt_draft_is_not_acknowledged(project, fake, launchers):
+    rule = "─" * 40
+    held = "reply\n" + rule + "\n❭ Guide Devin while it works\n" + rule + "\n  SWE-2.1 Medium · bypass"
+    launcher, card, tmux, _ = waiting_devin(project, fake, launchers, ignore_submits=99, held=held)
+    run_until(launcher, lambda: tmux.draft == held)
+    run_steps(launcher, 40)
+    assert acknowledgements(fake, card["id"]) == []
+    assert tmux.submitted == [PROMPT] and tmux.draft == held
+    assert launcher.load().pending_forward["status"] == "sending"
+
+
+def test_board_keys_changed_unknown_devin_forward_is_not_confirmed(project, fake, launchers):
+    launcher, card, tmux, held = waiting_devin(project, fake, launchers, ignore_submits=99, layout="unknown")
+    run_until(launcher, lambda: tmux.draft == held)
+    launcher.send_user_key("x")
+    launcher.send_user_key("Enter")
+    run_until(launcher, lambda: (launcher.delivery or {}).get("failed"))
+    assert tmux.submitted == [PROMPT, held + "x"]
+    assert "Check the composer and transcript" in delivery_errors(fake, card["id"])[0]
+    assert acknowledgements(fake, card["id"]) == []
+    assert launcher.load().pending_forward["status"] == "sending"
+
+
+def test_board_enter_confirms_unchanged_devin_forward_by_echo(project, fake, launchers):
+    launcher, card, tmux, held = waiting_devin(project, fake, launchers, ignore_submits=99)
+    run_until(launcher, lambda: tmux.draft == held)
+    launcher.send_user_key("Enter")
+    run_steps(launcher, 3)
+    assert tmux.submitted == [PROMPT, held]
+    assert len(acknowledgements(fake, card["id"])) == 1
+    assert launcher.load().pending_forward is None
+
+
+def test_old_working_box_above_unknown_controls_does_not_confirm_forward(project, fake, launchers):
+    launcher, card, tmux, held = waiting_devin(project, fake, launchers, ignore_submits=99, layout='unknown')
+    run_until(launcher, lambda: tmux.draft == held)
+    rule = '─' * 40
+    tmux.cover('\n'.join([rule, '❭ Guide Devin while it works', rule, 'SWE-2.1 Medium · bypass',
+                           rule, '» Type here', rule, 'unknown footer']))
+    run_until(launcher, lambda: (launcher.delivery or {}).get('failed'))
+    assert acknowledgements(fake, card['id']) == []
+    assert tmux.submitted == [PROMPT] and tmux.draft == held
+    assert 'Check the composer and transcript' in delivery_errors(fake, card['id'])[0]

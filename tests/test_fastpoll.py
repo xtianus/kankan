@@ -1,5 +1,6 @@
 """Fast-poll windows on setting and control cards (fast-poll T§3–§4, F§9 tests 1–4, 7, 8, 11): observation of a board
-member's activity, the window state and its closing, the back-off, and the settings read at the fast interval."""
+member's activity, the window state and its closing, the back-off, and the settings read at the fast interval. Also the title
+indicator of the windows (fast-poll-indicator F§3 checks 1, 3, 4 and 6)."""
 
 import json
 import time as real_time
@@ -7,17 +8,20 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from kankan import boardsettings, fastpoll, messages
+from kankan import agentcmds, boardsettings, diag, dispatcherstate, fastpoll, fastpoll_titles, messages, prefix, workflow
 from kankan.boardreader import LIVE
+from kankan.cards import Record
 from kankan.errors import KankanError, Status
+from kankan.instancestate import InstanceState
 from tests.helpers import write_settings
-from tests.test_phase_settings import AGENTS, IMPL, age, card, choose, kankan_comments, tick, ticked, up  # noqa: F401
+from tests.test_phase_settings import (AGENTS, IMPL, age, choose, has_error, kankan_comments, tick, ticked,  # noqa: F401
+                                       up)
 from tests.test_phase_settings import project  # noqa: F401  (the fixture)
 
 
 class Clock:
-    """The wall clock of ``fastpoll`` (and ``boardsettings``): the real time plus an offset the test advances, so that
-    the fake's action dates and response dates (real time) stay consistent with it."""
+    """The wall clock of ``fastpoll``, ``fastpoll_titles`` and ``boardsettings``: the real time plus an offset the test
+    advances, so that the fake's action dates and response dates (real time) stay consistent with it."""
 
     def __init__(self) -> None:
         self.offset = 0.0
@@ -30,6 +34,7 @@ class Clock:
 def clock(monkeypatch):
     clock = Clock()
     monkeypatch.setattr(fastpoll, "time", clock)
+    monkeypatch.setattr(fastpoll_titles, "time", clock)
     monkeypatch.setattr(boardsettings, "time", clock)
     return clock
 
@@ -39,6 +44,24 @@ def board(project, fake_trello, clock):
     """A board with the five phase setting cards created by ``up`` (kankan's own account ticks the seeds)."""
     up(project)
     return project
+
+
+def card(project, fake, title):
+    """The open card of the ``kankan`` list with the ordinary title ``title``, with or without its indicator."""
+    [found] = [c for c in fake.state["cards"].values()
+               if c["idList"] == project.cfg.lists["kankan"] and not c["closed"]
+               and c["name"].removeprefix(prefix.FAST_POLL) == title]
+    return found
+
+
+def title_of(fake, card_id):
+    return fake.state["cards"][card_id]["name"]
+
+
+def renames(fake, card_id):
+    """The titles kankan sent for the card, in order (refused requests included)."""
+    return [params["name"] for method, path, params in fake.request_params
+            if method == "PUT" and path == f"/1/cards/{card_id}" and "name" in params]
 
 
 def kankan_cards(project):
@@ -527,3 +550,120 @@ def test_f9_14_an_activity_older_than_the_horizon_opens_no_window_and_is_judged_
     assert fastpoll.windows(board) == []  # 120 s old: past the 70 s horizon of the default settings
     applied = messages.SETTINGS_APPLIED.split("{", 1)[0]
     assert [c for c in kankan_comments(fake_trello, impl, applied) if "claude-opus55-high" in c]
+
+
+# ------------------------------------------------------------ the title indicator (fast-poll-indicator F§3, T§5)
+
+REVIEW = "Review Agents"
+FIRE = prefix.FAST_POLL
+
+
+def open_window(project, fake, clock, title=REVIEW):
+    """A member's tick on the setting card opens its window, and with it the indicator."""
+    prime(project, clock)
+    card_id = tick_by_member(fake, project, title)["id"]
+    observe(project, clock)
+    assert title_of(fake, card_id) == FIRE + title
+    return card_id
+
+
+def expire(project, clock):
+    """The windows expire and the next observation cleans up."""
+    observe(project, clock, advance=project.settings.get("fast_window_seconds") + 1)
+    assert fastpoll.windows(project) == []
+
+
+def test_ac1_the_indicator_is_added_once_and_removed_at_expiry(board, fake_trello, clock):
+    review = open_window(board, fake_trello, clock)
+    assert [c["id"] for c in fake_trello.state["cards"].values() if c["name"].startswith(FIRE)] == [review]
+    assert [w["name"] for w in diag.fast_poll_windows(board)] == [REVIEW]  # the ordinary name, as status shows it
+    first = names(board)[REVIEW].expires_at
+    clock.offset += 10
+    tick_by_member(fake_trello, board, REVIEW)
+    observe(board, clock)
+    assert names(board)[REVIEW].expires_at > first
+    assert title_of(fake_trello, review) == FIRE + REVIEW
+    assert renames(fake_trello, review) == [FIRE + REVIEW]
+    assert [w["name"] for w in diag.fast_poll_windows(board)] == [REVIEW]
+    expire(board, clock)
+    assert title_of(fake_trello, review) == REVIEW
+    assert renames(fake_trello, review) == [FIRE + REVIEW, REVIEW]
+
+
+@pytest.mark.parametrize("how", ["off", "move", "archive"])
+def test_ac3_disabling_moving_or_archiving_removes_the_indicator_until_a_new_window(board, fake_trello, clock, how):
+    review = open_window(board, fake_trello, clock)
+    if how == "off":
+        write_settings(board.main_checkout, {"fast_window_seconds": 0})
+    elif how == "move":
+        fake_trello.user_move(review, board.cfg.lists["analysis"])
+    else:
+        fake_trello.user_archive(review)
+    observe(board, clock)
+    assert fastpoll.windows(board) == []
+    assert title_of(fake_trello, review) == REVIEW
+    if how == "off":
+        write_settings(board.main_checkout, {"fast_window_seconds": 30})
+    elif how == "move":
+        fake_trello.user_move(review, board.cfg.lists["kankan"])
+    else:
+        fake_trello.state["cards"][review]["closed"] = False
+    observe(board, clock)
+    assert fastpoll.windows(board) == [] and title_of(fake_trello, review) == REVIEW
+    tick_by_member(fake_trello, board, REVIEW)
+    observe(board, clock)
+    assert title_of(fake_trello, review) == FIRE + REVIEW
+
+
+def test_ac4_cleanup_keeps_a_saved_title_edit_and_another_prefix(board, fake_trello, clock):
+    review = open_window(board, fake_trello, clock)
+    workflow_prefix = next(iter(prefix.PREFIXES.values()))
+    fake_trello.user_rename(review, f"{FIRE}{workflow_prefix}{REVIEW} (edited)")
+    expire(board, clock)
+    assert title_of(fake_trello, review) == f"{workflow_prefix}{REVIEW} (edited)"
+
+
+def test_ac6_a_setting_ticked_under_the_indicator_is_judged_at_the_fast_interval(board, fake_trello, clock):
+    boardsettings.poll(board)  # places the cursor
+    clock.offset += 31
+    boardsettings.poll(board)
+    choose(fake_trello, card(board, fake_trello, IMPL)["id"], "claude", "claude-opus55-high")
+    clock.offset += 31
+    boardsettings.poll(board)  # noticed at the usual pace: the window opens and the title gets the indicator
+    impl = card(board, fake_trello, IMPL)["id"]
+    assert title_of(fake_trello, impl) == FIRE + IMPL
+    assert IMPL in names(board)
+    settle(fake_trello)
+    clock.offset += 3.1
+    boardsettings.poll(board)  # one fast interval later
+    applied = messages.SETTINGS_APPLIED.split("{", 1)[0]
+    assert [c for c in kankan_comments(fake_trello, impl, applied) if "claude-opus55-high" in c]
+    assert not has_error(board, fake_trello, impl)
+
+
+def test_ac6_adding_and_removing_the_indicator_never_opens_or_extends_a_window(board, fake_trello, clock):
+    review = open_window(board, fake_trello, clock)
+    expires = names(board)[REVIEW].expires_at
+    for _ in range(2):  # the rename moved the card's activity; no observation may count it
+        observe(board, clock)
+    assert names(board)[REVIEW].expires_at == expires
+    expire(board, clock)
+    for _ in range(2):
+        observe(board, clock)
+    assert fastpoll.windows(board) == []
+    assert renames(fake_trello, review) == [FIRE + REVIEW, REVIEW]
+
+
+def test_a_moved_card_awaiting_cleanup_shows_its_ordinary_title(board, fake_trello, clock):
+    """Fast-poll-indicator T§4: status and ``kankan task --json`` never show the indicator."""
+    review = open_window(board, fake_trello, clock)
+    fake_trello.user_move(review, board.cfg.lists["impl"])  # no observation yet: the title keeps the indicator
+    assert title_of(fake_trello, review) == FIRE + REVIEW
+    dispatcherstate.update(board.paths, lambda state: state.reasons.__setitem__(review, workflow.HOLD))
+    [waiting] = [row for phase in diag.status(board)["phases"] if phase["phase"] == "impl" for row in phase["waiting"]
+                 if row["card"] == review]
+    assert waiting["title"] == REVIEW
+    record = Record(card=review, short=board.board.card(review, LIVE).short, stage="impl")
+    data = agentcmds.task_data(board, InstanceState(task={"phase": "impl"}), record, downloads=False)
+    assert data["title"] == REVIEW
+    assert title_of(fake_trello, review) == FIRE + REVIEW  # reading changes nothing

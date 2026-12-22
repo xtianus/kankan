@@ -370,6 +370,7 @@ def test_live_fast_poll_window_opens_after_a_late_notice(live_board, run_prefix,
 
     lst = client.create_list(board["id"], f"{run_prefix} fastpoll")
     created["lists"].append(lst.id)
+    cfg.lists["kankan"] = lst.id  # the title indicator checks the card's list
     card = client.create_card(lst.id, "Analysis Agents")
     created["cards"].append(card.id)
     checklist = client.create_checklist(card.id, "claude")
@@ -393,3 +394,67 @@ def test_live_fast_poll_window_opens_after_a_late_notice(live_board, run_prefix,
     assert [w.card_id for w in extended] == [card.id] and extended[0].expires_at > opened[0].expires_at
     time.sleep(7)
     assert observe() == []  # closed 6 s after the last notice
+
+
+def test_live_check_item_history_of_a_card(live_board, run_prefix):
+    """Setting-confirmation T§1 (M11): the card's action history has every tick and untick, also a round trip and the
+    ones of a deleted item, with ``data.checklist.id``, the author and a millisecond date near the card's activity;
+    ``since`` and ``before`` are exclusive and page over it."""
+    client, board, created = live_board
+    lst = client.create_list(board["id"], f"{run_prefix} m11")
+    created["lists"].append(lst.id)
+    card = client.create_card(lst.id, f"{run_prefix} m11")
+    created["cards"].append(card.id)
+    first, second = client.create_checklist(card.id, "devin"), client.create_checklist(card.id, "claude")
+    kept = client.create_check_item(first.id, "paid", False, 1024)
+    deleted = client.create_check_item(second.id, "medium", False, 1024)
+    created_ticked = client.create_check_item(second.id, "high", True, 2048)
+    client.set_check_item(card.id, kept.id, True)
+    client.set_check_item(card.id, kept.id, False)
+    client.set_check_item(card.id, deleted.id, True)
+    client.delete_check_item(second.id, deleted.id)
+    client.delete_check_item(second.id, created_ticked.id)
+
+    params = {"filter": "updateCheckItemStateOnCard", "fields": "type,idMemberCreator,date,data", "limit": "1000"}
+    rows = client._ok("GET", f"/1/cards/{card.id}/actions", params)
+    assert [(r["data"]["checkItem"]["id"], r["data"]["checkItem"]["state"]) for r in rows] == [
+        (deleted.id, "complete"), (kept.id, "incomplete"), (kept.id, "complete")]
+    assert [r["data"]["checklist"]["id"] for r in rows] == [second.id, first.id, first.id]
+    assert {r["idMemberCreator"] for r in rows} == {client.me()["id"]}
+    middle = rows[1]["date"]
+    assert [r["id"] for r in client._ok("GET", f"/1/cards/{card.id}/actions", dict(params, since=middle))] == [rows[0]["id"]]
+    assert [r["id"] for r in client._ok("GET", f"/1/cards/{card.id}/actions", dict(params, before=middle))] == [rows[2]["id"]]
+    page = client._ok("GET", f"/1/cards/{card.id}/actions", dict(params, limit="2"))
+    assert [r["id"] for r in page] == [r["id"] for r in rows[:2]]
+    assert [a.id for a in client.check_item_history(card.id, middle, page=2)] == [r["id"] for r in rows[:2]]
+    client.delete_checklist(second.id, card_id=card.id)  # the actions of a deleted checklist keep its ID too
+    left = client.check_item_history(card.id, rows[-1]["date"])
+    assert [(a.id, a.data["checklist"]["id"]) for a in left] == [(r["id"], r["data"]["checklist"]["id"]) for r in rows]
+
+
+def test_live_card_rename_activity_and_archived(live_board, run_prefix):
+    """Fast-poll indicator T§5: observe rename activity and rename an archived card by ID."""
+    import time
+
+    client, board, created = live_board
+    lst = client.create_list(board["id"], f"{run_prefix} rename")
+    created["lists"].append(lst.id)
+    card = client.create_card(lst.id, f"{run_prefix} rename")
+    created["cards"].append(card.id)
+    before = client.card(card.id)
+    assert before is not None
+    time.sleep(1.1)
+    renamed = client.set_card_name(card.id, f"\U0001F525 {before.name}")
+    after = client.card(card.id)
+    assert renamed.name == f"\U0001F525 {before.name}"
+    assert after is not None and after.name == renamed.name
+    assert renamed.last_activity and after.last_activity == renamed.last_activity
+    print(f"Rename advanced dateLastActivity: {renamed.last_activity != before.last_activity}")
+
+    client.archive_card(card.id)
+    archived = client.card(card.id)
+    assert archived is not None and archived.closed is True and archived.name == renamed.name
+    cleaned = client.set_card_name(card.id, before.name)
+    archived_after = client.card(card.id)
+    assert cleaned.closed is True and cleaned.name == before.name
+    assert archived_after is not None and archived_after.closed is True and archived_after.name == before.name

@@ -222,9 +222,9 @@ def test_a_plan_without_the_section_is_cached_as_empty(git_repo, tmp_path):
 DEFAULT = "kankan-agents"
 
 
-def card(card_id, *files, order=None, branch=None, label=DEFAULT, impl=True, task=True):
+def card(card_id, *files, order=None, branch=None, label=DEFAULT, impl=True, task=True, skip=False):
     return OverlapInput(card_id=card_id, short_link=f"sl{card_id}", files=files, label_branch=label, claim_order=order,
-                        integration_branch=branch, in_implementation=impl, task=task)
+                        integration_branch=branch, in_implementation=impl, task=task, skip_affected_files_check=skip)
 
 
 def short_links(cards):
@@ -359,3 +359,15 @@ def test_small_files_use_the_branch_tip_and_limit(git_repo, tmp_path, monkeypatc
     cached, = json.loads(cache.read_text()).values()
     assert cached["tip"] == git(git_repo, "rev-parse", "HEAD")
     assert cached["limit"] == 100
+
+
+def test_unstarted_opted_in_card_does_not_wait():
+    assert short_links([card("early", "a.py", order=1), card("later", "a.py", skip=True)]) == {}
+
+
+def test_opted_in_card_proceeds_and_still_blocks_later_cards():
+    early = card("early", "a.py", order=1)
+    opted = card("opted", "a.py", "b.py", order=2, skip=True)
+    for order in (None, 3):
+        later = card("later", "b.py", order=order)
+        assert short_links([early, opted, later]) == {"later": "slopted"}

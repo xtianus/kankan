@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 WORKFLOW = "Workflow"
 USER_COMMANDS = "User Commands"
 KANKAN = "kankan"
+SKIP_AFFECTED_FILES_CHECK = "skip affected files check"
 QUESTION_DONE = "Question done"  # in `User Commands`: a question card the user ends (workflow F§7)
 
 # The fixed-name items of the ``Workflow`` checklist, in the order of workflow functional §4.3. Each is also a
@@ -26,6 +27,7 @@ WORKFLOW_ITEMS: tuple[str, ...] = (
     "skip review phase",
     "skip all tests",
     "skip full test suite and kankan verify",
+    SKIP_AFFECTED_FILES_CHECK,
     "skip teamreview in analysis",
     "skip teamreview in implementation",
     "skip partner in implementation",  # strong-weak F§3

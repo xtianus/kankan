@@ -115,6 +115,9 @@ class BoardReader:
         self.client: TrelloClient = client
         self.board_id: Optional[str] = board_id
 
+    def card_mark(self, card_id: str) -> Optional[float]:
+        return self._marks().get(f"card:{card_id}") if self.state_dir is not None else None
+
     @classmethod
     def unbound(cls, client: TrelloClient, board_id: Optional[str] = None) -> "BoardReader":
         """A reader without a cache (``kankan init`` before the binding exists, ``kankan destroy``): every read live,
@@ -447,7 +450,7 @@ class BoardReader:
         board = self._board(fresh)
         for attempt in range(2):
             marks = self._marks()
-            snap = decode_snapshot(board.payload, board.response_date, self.board_id)
+            snap = decode_snapshot(board.payload, board.response_date, self.board_id, board.sent_at)
             dates = [board.response_date]
             stale = []
             for card_id in list(snap.cards):
@@ -459,7 +462,7 @@ class BoardReader:
                     continue
                 if part is unit:
                     dates.append(unit.response_date)
-                    self._apply(snap, card_id, decode_card(unit.payload))
+                    self._apply(snap, card_id, decode_card(unit.payload, unit.sent_at))
             if not stale:
                 snap.response_date = _oldest(dates)
                 return snap
@@ -467,7 +470,7 @@ class BoardReader:
                 for card_id in stale:
                     read = self._card_read(card_id)
                     dates.append(read.response_date)
-                    self._apply(snap, card_id, decode_card(read.payload))
+                    self._apply(snap, card_id, decode_card(read.payload, read.sent_at))
                 snap.response_date = _oldest(dates)
                 return snap
             board = self._board(LIVE)
@@ -519,16 +522,19 @@ class BoardReader:
         board unit when they satisfy ``fresh`` and the card's mark, otherwise read (C1, which also fills the thread
         unit). A short link reads live."""
         if not _CARD_ID.match(card_id or ""):
-            return decode_card(self.client.read_card(card_id).payload) if self.state_dir is None \
-                else self._card_by_short(card_id)[0]
-        return decode_card(self._card_read(card_id, _fresh(fresh)).payload)
+            if self.state_dir is not None:
+                return self._card_by_short(card_id)[0]
+            read = self.client.read_card(card_id)
+        else:
+            read = self._card_read(card_id, _fresh(fresh))
+        return decode_card(read.payload, read.sent_at)
 
     def _card_by_short(self, short: str, whole_thread: bool = False) -> Tuple[Optional[Card], Optional[List[Comment]]]:
         """A short link read live: the card, and its thread when the same request brought it whole."""
         asked = ["card", "thread"] if whole_thread else ["card"]
         units = self._fetch_units(asked, lambda: self._card_fetch(short, whole_thread=whole_thread))
         card_read = next((read for key, read in units.items() if key.startswith("card:")), None)
-        card = decode_card(card_read.payload) if card_read is not None else None
+        card = decode_card(card_read.payload, card_read.sent_at) if card_read is not None else None
         thread = next((read for key, read in units.items() if key.startswith("thread:")), None)
         return card, [decode_comment(raw) for raw in thread.payload] if thread is not None else None
 
@@ -575,7 +581,8 @@ class BoardReader:
         deleted card is ``(None, [])``. A short link reads live."""
         if not _CARD_ID.match(card_id or ""):
             if self.state_dir is None:
-                card = decode_card(self.client.read_card(card_id).payload)
+                read = self.client.read_card(card_id)
+                card = decode_card(read.payload, read.sent_at)
                 return (card, self.thread(card.id, LIVE)) if card is not None else (None, [])
             card, comments = self._card_by_short(card_id, whole_thread=True)
             if card is None:
@@ -632,7 +639,7 @@ class BoardReader:
             return fetched
         units = self._read_units([card_key, thread_key], fresh, "cards", fetch, cached)
         card_read = units.get(card_key)
-        card = decode_card(card_read.payload) if card_read is not None else None
+        card = decode_card(card_read.payload, card_read.sent_at) if card_read is not None else None
         if card is None:
             return None, []
         if thread_key in units:
@@ -715,6 +722,11 @@ class BoardReader:
     def check_item_actions(self, card_id: str, limit: int = 50) -> List[Action]:
         """The card's check-item state changes, newest first (workflow technical §15.6): read live, never stored."""
         return self.client.check_item_actions(card_id, limit)
+
+    def check_item_history(self, card_id: str, since: str) -> List[Action]:
+        """Every check-item state change of the card from ``since`` (inclusive), newest first, in pages
+        (setting-confirmation T§1): read live, never stored."""
+        return self.client.check_item_history(card_id, since)
 
     def board_activity(self, since: Optional[str], limit: int = 1000) -> ActivityRead:
         """The board's check-item state changes and comments after ``since``, newest first (fast-poll T§2): read

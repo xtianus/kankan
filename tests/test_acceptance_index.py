@@ -12,6 +12,15 @@ from kankan import tune
 ROOT = Path(__file__).resolve().parents[1]
 # Targets are module stems and test names without the test_ prefix.
 ACCEPTANCE = {
+    "skip-affected-files": {
+        1: ("dispatcher_crash:skip_affected_files_check_added_and_ticked_claims_waiting_card",
+            "dispatcher_crash:skip_affected_files_check_ticked_in_place_claims_waiting_card",
+            "launcher_activation:activation_releases_reservation_when_skip_affected_files_check_unticked"),
+        2: ("dispatcher_crash:skip_affected_files_check_respects_dependency_then_waits_after_untick",),
+        3: ("overlap:opted_in_card_proceeds_and_still_blocks_later_cards",),
+        4: ("dispatcher_crash:skip_affected_files_check_added_and_ticked_claims_waiting_card",
+            "dispatcher_crash:skip_affected_files_check_default_yes_and_live_untick"),
+    },
     "workflow": {
         1: (
             "agentcmds:kankan_question_routes_and_deletes_empty_branch",
@@ -56,6 +65,7 @@ ACCEPTANCE = {
         11: (
             "eligibility:eligibility_reason_order",
             "dispatcher_crash:active_overlapping_cards_finish_then_earlier_claim_goes_first",
+            "dispatcher_crash:a_card_on_hold_frees_its_files_until_hold_is_removed",
             "overlap:cards_without_files_and_cards_that_are_not_tasks_overlap_nothing",
             "status:status_waiting_reasons_and_dependency_integrated_elsewhere",
             "dispatcher_crash:a_card_waiting_for_an_overlap_is_taken_once_the_earlier_card_leaves",
@@ -585,6 +595,34 @@ ACCEPTANCE = {
         14: ("fastpoll:f9_14_an_activity_older_than_the_horizon_opens_no_window_and_is_judged_by_the_usual_poll",
              "fastpoll:activity_older_than_the_opening_horizon_opens_nothing"),
     },
+    "fast-poll-indicator": {
+        1: ("fastpoll:ac1_the_indicator_is_added_once_and_removed_at_expiry",),
+        2: ("fastpoll_step:ac2_overlapping_windows_each_remove_their_own_indicator",),
+        3: ("fastpoll:ac3_disabling_moving_or_archiving_removes_the_indicator_until_a_new_window",),
+        4: ("fastpoll:ac4_cleanup_keeps_a_saved_title_edit_and_another_prefix",
+            "fastpoll_step:ac4_a_fire_of_the_user_survives_cleanup"),
+        5: ("fastpoll_step:ac5_the_final_windows_expiry_cleans_up_on_both_paths",
+            "fastpoll_step:ac5_an_outage_across_expiry_is_retried_until_the_indicator_is_gone",
+            "fastpoll_step:ac5_a_window_opening_before_the_cleanup_retry_keeps_one_indicator"),
+        6: ("fastpoll:ac6_a_setting_ticked_under_the_indicator_is_judged_at_the_fast_interval",
+            "fastpoll:ac6_adding_and_removing_the_indicator_never_opens_or_extends_a_window",
+            "settingtree_board:ac6_the_rename_does_not_delay_the_judgement_of_an_unchanged_choice",
+            "settingtree_board:ac6_a_later_checklist_edit_under_the_indicator_is_judged",
+            "settingtree_board:ac6_the_rename_is_not_confirmed_but_a_users_round_trip_is",
+            "settingtree_board:ac6_a_read_of_the_decorated_name_completing_after_removal_is_still_recognized"),
+    },
+    "setting-confirmation": {
+        1: ("setting_confirmation:1_the_sidekick_ticked_again_is_confirmed_with_every_full_type",),
+        2: ("setting_confirmation:2_a_quick_untick_and_tick_is_confirmed",),
+        3: ("setting_confirmation:3_a_change_and_a_round_trip_give_only_the_applied_comment",),
+        4: ("setting_confirmation:4_a_choice_in_progress_waits_and_its_completion_is_confirmed",
+            "setting_confirmation:4_a_choice_in_progress_delays_the_confirmation_of_another_checklist"),
+        5: ("setting_confirmation:5_a_repaired_card_gets_the_fixed_comment_only",),
+        6: ("setting_confirmation:6_up_naming_the_ticked_types_posts_nothing",
+            "setting_confirmation:6_a_withdrawn_type_is_rewritten_without_an_unchanged_comment"),
+        7: ("setting_confirmation:7_a_comment_of_the_user_posts_nothing",),
+        8: ("setting_confirmation:8_an_emptied_optional_checklist_is_left_out_of_the_list",),
+    },
     "setting-tree": {
         1: ("settingtree:read_complete_shows_only_the_path",
             "settingtree:codex_single_family_is_automatic_and_starts_at_the_version"),
@@ -680,7 +718,7 @@ ACCEPTANCE = {
         2: (
             "launcher_delivery:a_manual_submit_before_the_retry_is_acknowledged_once",
             "launcher_delivery:an_edited_or_uncertain_draft_is_left_untouched",
-            "launcher_delivery:an_edited_devin_forward_with_an_ambiguous_echo_is_not_acknowledged",
+            "launcher_delivery:an_edited_devin_forward_with_changed_words_is_not_acknowledged",
             "unrecognized_screen:a_manual_submit_during_a_screen_block_is_not_resent",
         ),
         3: (
@@ -697,6 +735,30 @@ ACCEPTANCE = {
         5: ("suspension:repeated_board_checks_log_one_suspend_requested",
             "launcher_delivery:cancelled_hold_rearms_a_devin_forward_retry"),
         6: (),
+    },
+    "devin-echo": {
+        1: ("launcher_delivery:a_devin_task_prompt_is_confirmed_in_each_layout",
+            "launcher_resume:the_prompt_of_a_resumed_devin_task_is_confirmed",
+            "launcher_delivery:a_devin_forward_is_confirmed_in_each_layout"),
+        2: ("launcher_delivery:a_devin_forward_is_confirmed_in_each_layout",
+            "launcher_delivery:a_devin_forward_submitted_with_other_line_breaks_is_acknowledged",
+            "launcher_resume:an_uncertain_forward_after_a_restart_waits_for_manual_delivery"),
+        3: ("launcher_delivery:an_unknown_devin_layout_is_confirmed_by_the_working_composer",
+            "launcher_delivery:terminal_use_keeps_an_unknown_devin_layout_unconfirmed",
+            "launcher_delivery:board_keys_changed_unknown_devin_forward_is_not_confirmed",
+            "launcher_delivery:board_enter_confirms_unchanged_devin_forward_by_echo"),
+        4: ("launcher_delivery:an_edited_devin_forward_with_changed_words_is_not_acknowledged",
+            "launcher_delivery:an_old_echo_of_the_same_text_does_not_confirm_a_new_draft",
+            "launcher_delivery:devin_excerpt_draft_is_not_acknowledged",
+            "launcher_delivery:old_working_box_above_unknown_controls_does_not_confirm_forward",
+            "adapters_v2:devin_working_excerpt_inside_draft_is_not_composer"),
+        5: ("launcher_delivery:a_devin_forward_with_an_ambiguous_line_break_gets_no_retry",),
+        6: ("adapters_v2:devin_last_submitted_prompt_reads_whole_block",
+            "resume_prompt:devin_typed_resume_and_multiline_answer",
+            "resume_prompt:devin_clipped_multiline_answer_ends_the_wait",
+            "resume_prompt:devin_history_failure_defers_resume_decision",
+            "resume_prompt:devin_typed_resume_at_or_above_the_top_of_the_pane_keeps_the_wait"),
+        7: (),
     },
     "thorough-review": {
         1: ("skill_texts:reviewer_skill_reports_every_problem",
@@ -802,14 +864,15 @@ ACCEPTANCE = {
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
-            'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8,
+            'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8, 'setting-confirmation': 4,
             'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
-            'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5}
-SECTION_TITLES = {'devin-delivery': 'Acceptance scenarios'}
+            'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3}
+SECTION_TITLES = {'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
                ("thorough-review", 3): "Thorough review report",
-               ("devin-delivery", 6): "Devin delivery and live prompt delivery"}
+               ("devin-delivery", 6): "Devin delivery and live prompt delivery",
+               ("devin-echo", 7): "Devin delivery and live prompt delivery"}
 
 @cache
 def _test_functions(module: str) -> set[str]:

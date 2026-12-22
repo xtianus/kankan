@@ -430,7 +430,8 @@ def _merge_open(project: Project, card: Card) -> bool:
 
 def overlaps(project: Project, snapshot: Snapshot, records: Mapping[str, Record],
              label_branch: Callable[[Card, Optional[Record]], Optional[str]]) -> dict[str, overlap.Wait]:
-    """The dispatch rule of workflow T§12.3, using the filtered affected files of each card."""
+    """The dispatch rule of workflow T§12.3, using the filtered affected files of each card. A card on `HOLD` in the
+    snapshot, in any list, takes no part, whatever its record says (hold-overlap T§1)."""
     cfg = project.cfg
     cache = project.paths.kankan_dir / "affected-files.json"
     inputs: list[overlap.OverlapInput] = []
@@ -440,6 +441,7 @@ def overlaps(project: Project, snapshot: Snapshot, records: Mapping[str, Record]
     ignore: list[str] = settings.get("overlap_ignore")
     limit: int = settings.get("overlap_small_bytes")
     small_by_branch: dict[str, frozenset[str]] = {}
+    on_hold = {card.id for card in snapshot.cards.values() if cfg.labels["hold"] in card.label_ids}
 
     def files(record: Optional[Record], label: str) -> list[str]:
         if record is None or not record.branch:
@@ -463,7 +465,7 @@ def overlaps(project: Project, snapshot: Snapshot, records: Mapping[str, Record]
         return overlap.exclude(entries, ignore, small_by_branch[branch])
 
     for card in snapshot.cards.values():
-        if card.list_id != impl or card.closed:
+        if card.list_id != impl or card.closed or card.id in on_hold:
             continue
         record = records.get(card.id)
         kind = record.kind if record else ("question" if cfg.labels["question"] in card.label_ids else "task")
@@ -471,9 +473,11 @@ def overlaps(project: Project, snapshot: Snapshot, records: Mapping[str, Record]
         label = label_branch(card, record) or cfg.integration_branch
         inputs.append(overlap.OverlapInput(card.id, card.short, files(record, label), label,
                                            record.claim_order if record else None,
-                                           record.integration_branch if record else None, True, kind == "task"))
+                                           record.integration_branch if record else None, True, kind == "task",
+                                           skip_affected_files_check=checklists.option(
+                                               card, checklists.SKIP_AFFECTED_FILES_CHECK, settings)))
     for card_id, record in records.items():
-        if card_id in seen or record.claim_order is None:
+        if card_id in seen or card_id in on_hold or record.claim_order is None:
             continue
         inputs.append(overlap.OverlapInput(card_id, record.short, files(record, cfg.integration_branch),
                                            cfg.integration_branch,

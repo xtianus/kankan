@@ -28,7 +28,7 @@ from kankan.errors import KankanError, Status
 from kankan.modelcheck import CheckSandbox, PolledCommand, check_sandbox, classify, confirm_logged_out, tail
 from kankan.refstore import INTEGRATION_PREFIX
 from kankan.trello import Card, Checklist, SettingsRead, marker
-from kankan import boardconfig, messages, notify, settingtree
+from kankan import boardconfig, fastpoll_titles, messages, notify, settingtree
 from kankan.adapters import Adapter, adapter_types, expand, load_adapter, named_catalog, optional_harness
 from kankan.boardconfig import KEYS, OPTIONAL_KEYS, PARTNERS, PHASES, TEAMREVIEW, CardSpec, SettingsState
 from kankan.model_catalog import AgentType, offered_types, parse_type
@@ -150,10 +150,19 @@ def owned_branches(project: Project) -> frozenset[str]:
 
 # ---------------------------------------------------------------------- judgement and feedback
 
+def _projection(project: Project, read: SettingsRead) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
+    """The logical names of ``read``'s cards and the title journal's rename acknowledgements, from one view of the
+    journal taken after the read (fast-poll-indicator T§4)."""
+    journal = fastpoll_titles.view(project)
+    return fastpoll_titles.effective_names(read.cards, journal), fastpoll_titles.title_acks(project, journal)
+
+
 def apply_read(project: Project, read: SettingsRead, *, write: bool = True) -> boardconfig.Evaluation:
     """Judge ``read`` and, with ``write``, save the result (under the project lock)."""
+    effective_names, title_acks = _projection(project, read)
     adapters = adapters_for(project)
     branches = owned_branches(project)
+    evidence = _evidence(project, read, effective_names=effective_names, title_acks=title_acks) if write else {}
     error = project.cfg.labels["error"]
 
     def evaluate() -> boardconfig.Evaluation:
@@ -169,14 +178,48 @@ def apply_read(project: Project, read: SettingsRead, *, write: bool = True) -> b
             # devin-harness T§5: a type renamed by the Devin list is renamed before the judgement, which then reads
             # the unchanged path as the value in force rather than as the user's choice
             _renames(project, state, all_specs, adapters)
-        result = boardconfig.evaluate(read, state, all_specs, branches)
+        result = boardconfig.evaluate(read, state, all_specs, branches, evidence,
+                                      effective_names=effective_names, title_acks=title_acks)
         if write:
             _save(project, result.state)
         return result
     if not write:
         return evaluate()
     with project_lock(project.paths):
-        return evaluate()
+        result = evaluate()
+    if read.list_available:
+        fastpoll_titles.retire_observed(project, read.cards)
+    return result
+
+
+def _evidence(project: Project, read: SettingsRead, *, effective_names: Optional[Mapping[str, str]] = None,
+              title_acks: Optional[Mapping[str, Any]] = None) -> dict[str, Optional[list[boardconfig.UserTick]]]:
+    """Setting-confirmation T§1: the board members' ticks and unticks of each settled setting card whose activity
+    changed since its history was last covered; None for a card whose history could not be read. Reads Trello, so it
+    runs before the project lock, on a lock-free copy of the state: ``boardconfig.evaluate`` filters the ticks again
+    against the current cursor."""
+    evidence: dict[str, Optional[list[boardconfig.UserTick]]] = {}
+    if not read.list_available or read.response_date is None:
+        return evidence
+    state = load(project)
+    for card in read.cards:
+        name = (effective_names or {}).get(card.id, card.name)
+        entry = state.cards.get(card.id, {}).get("confirm")
+        if card.closed or entry is None or entry["key"] != boardconfig.BY_TITLE.get(name) \
+                or entry["covered"] == card.last_activity:
+            continue
+        settled = boardconfig.settled_activity(card, state.trees, title_acks, effective_name=name)
+        if settled is None or (read.response_date - settled).total_seconds() < boardconfig.SETTLE_SECONDS:
+            continue
+        try:
+            me = notify.kankan_member_id(project)
+            evidence[card.id] = [
+                boardconfig.UserTick(action.id, action.date, str((action.data.get("checklist") or {}).get("id") or ""))
+                for action in project.board.check_item_history(card.id, entry["since"]) if action.member_id != me]
+        except KankanError as err:
+            project.log("settings_history_failed", card=card.id, error=err.message)
+            evidence[card.id] = None
+    return evidence
 
 
 def _prune(project: Project, card_id: str) -> None:
@@ -247,7 +290,7 @@ def _drain_one(project: Project, ident: str) -> None:
         existing = next((c for c in project.board.thread(card_id, LIVE)
                          if c.member_id == me and c.text.rstrip().endswith(marker(ident))), None)
         if not existing:
-            mention = notify.mention(project, card_id) if record.get("invalid") else ""
+            mention = notify.mention(project, card_id) if record.get("invalid") and action.get("mention", True) else ""
             project.trello.add_comment(card_id, action["text"] + ("\n" + mention if mention else ""), ident,
                                        member_id=me)
         _finish_action(project, action, {}, prune=True)
@@ -351,16 +394,22 @@ def apply_tree_ops(project: Project, card_id: str, checklist_id: str, ops: list[
             project.trello.delete_check_item(checklist_id, op.item_id, card_id=card_id)
 
 
-def record_tree(project: Project, card_id: str, user_activity: str) -> None:
+def record_tree(project: Project, card_id: str, user_activity: str, replaced: Iterable[str] = ()) -> None:
     """Setting-tree T§3, T§4 step 5: read the card back after kankan's tree writes and keep the activity they left,
-    so that the judgement waits for the user's last activity, not for kankan's."""
+    so that the judgement waits for the user's last activity, not for kankan's. ``replaced`` are the IDs of the
+    checklists whose path kankan replaced: the ticks made on them so far get no confirmation (setting-confirmation
+    T§3)."""
     card = project.board.card(card_id, LIVE)
     if card is None or card.closed or boardconfig.activity(user_activity) is None:
         return
     with project_lock(project.paths):
         state = load(project)
+        effective = fastpoll_titles.effective_name(card, fastpoll_titles.view(project))
         state.trees[card_id] = {"user_activity": user_activity, "own_activity": card.last_activity,
-                                "own_fp": boardconfig.inputs_fingerprint(card)}
+                                "own_fp": boardconfig.inputs_fingerprint(card, effective_name=effective)}
+        confirm = state.cards.get(card_id, {}).get("confirm")
+        if confirm is not None:
+            confirm["replaced"].update({checklist_id: card.last_activity for checklist_id in replaced})
         _save(project, state)
 
 
@@ -447,13 +496,16 @@ def tree_step(project: Project, read: SettingsRead) -> None:
         state = load(project)
         all_specs = specs(project, state, adapters_for(project))
         building = {intent.get("card_id") for intent in state.construction.values()}
+        effective_names, _ = _projection(project, read)
         titles: dict[str, int] = {}
         for card in read.cards:
+            name = effective_names.get(card.id, card.name)
             if not card.closed:
-                titles[card.name] = titles.get(card.name, 0) + 1
+                titles[name] = titles.get(name, 0) + 1
         for card in read.cards:
-            key = boardconfig.BY_TITLE.get(card.name)
-            if key is None or key not in all_specs or card.closed or titles[card.name] > 1 \
+            name = effective_names.get(card.id, card.name)
+            key = boardconfig.BY_TITLE.get(name)
+            if key is None or key not in all_specs or card.closed or titles[name] > 1 \
                     or card.id in building or key in state.construction:
                 continue
             spec = all_specs[key]
@@ -477,18 +529,31 @@ def _remember_complete(project: Project, state: SettingsState, card: Card, spec:
             remember_path(project, card.id, harness, read.type, path)
 
 
+def tree_user_activity(project: Project, card: Card, trees: Mapping[str, Any], effective_name: str, *,
+                       title_acks: Optional[Mapping[str, Any]] = None) -> str:
+    acks = title_acks if title_acks is not None else fastpoll_titles.title_acks(project)
+    settled = boardconfig.settled_activity(card, trees, acks,
+                                           effective_name=effective_name)
+    return (settled.isoformat()
+            if settled is not None and settled != boardconfig.activity(card.last_activity)
+            else card.last_activity)
+
+
 def _tree_card(project: Project, card_id: str, spec: CardSpec) -> None:
     live = project.board.card(card_id, LIVE)
     if live is None or live.closed:
         return
-    plan = _tree_plan(live, spec, boardconfig.in_force(load(project), spec))
+    state = load(project)
+    eff = fastpoll_titles.effective_name(live, fastpoll_titles.view(project))
+    plan = _tree_plan(live, spec, boardconfig.in_force(state, spec))
     if not plan:
         return
+    user_activity = tree_user_activity(project, live, state.trees, eff)
     for checklist, ops, comment in plan:
         apply_tree_ops(project, card_id, checklist.id, ops)
         if comment:
             project.trello.comment_once(card_id, comment, f"tree-{card_id}-{checklist.id}")
-    record_tree(project, card_id, live.last_activity)
+    record_tree(project, card_id, user_activity)
 
 
 def refresh(project: Project) -> SettingsRead:

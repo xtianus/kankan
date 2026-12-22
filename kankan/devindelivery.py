@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kankan import activation, clock, faults, instances, labels, messages, procutil, worktrees
-from kankan.adapters import Classification, clean, devin_composer, devin_new_echo
+from kankan.adapters import Classification, clean, devin_composer, devin_new_echo, devin_working_composer
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError
 from kankan.instancestate import DeliveryState, InstanceState
@@ -102,7 +102,11 @@ def evidence(launcher: Launcher, cls: Classification, delivery: DeliveryState) -
         delivery.get("transcript", ""), history(launcher), expected)
     # Only a fresh initial prompt has no preceding turn that could account for task activity.
     initial = delivery.get("initial") and not (launcher.task or {}).get("resumed")
-    if echo or (initial and draft == "empty" and activity(launcher, delivery)):
+    # ``send`` pastes only into an empty composer of a ready screen, so work without terminal use is the text's own turn
+    # (devin-echo T§3), whatever layout its echo has.
+    if echo or (not delivery.get("board_keys") and devin_working_composer(launcher.last_screen)
+                and not operator_input(launcher, delivery["sent_at"])) \
+            or (initial and draft == "empty" and activity(launcher, delivery)):
         return "confirmed"
     return draft
 

@@ -37,6 +37,7 @@ class _DeliveryAttempt(TypedDict, total=False):
     text: str
     sent_at: float
     devin: bool
+    board_keys: bool
     task_id: str
     pane: str
     pid: int

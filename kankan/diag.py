@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
 
+from kankan import fastpoll_titles
 from kankan import gitutil
 from kankan.boardreader import LIVE, max_age
 from kankan.config import Paths, project_lock, read_json
@@ -171,6 +172,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
     ``max_age(poll_seconds)``. ``verbose`` adds the last screen lines of the blocked instances."""
     cfg = project.reload_config()
     snap = project.board.snapshot(max_age(project.settings.get("poll_seconds")))
+    journal = fastpoll_titles.view(project)
     board: Dict[str, Any] = {"version": config.BOARD_VERSION, "bound": True, "problem": None}
     try:
         config.check_registry(cfg, snap.desc)
@@ -227,7 +229,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
                      if dep_context.dependency_applies(card, records.get(card.id)) else [])
             if reason is None and not notes:
                 continue
-            entry: Dict[str, Any] = {"card": card.id, "short": card.short, "title": prefix.plain_title(card.name),
+            entry: Dict[str, Any] = {"card": card.id, "short": card.short, "title": fastpoll_titles.effective_title(project, card, journal),
                                      "reason": reason, "dependencies_elsewhere": notes}
             details = state.dependency_details.get(card.id, {})
             if reason == workflow.DEPENDENCY and isinstance(details, dict) and details.get("phase") == phase:
@@ -708,6 +710,7 @@ def _stranded(project: Project, snap: Snapshot, records: Dict[str, Any], livenes
     cards without a local record or `blocked-<short>` worktree that kankan blocked (their worktree is in another
     clone). ``(card, why)``."""
     cfg = project.cfg
+    journal = fastpoll_titles.view(project)
     phase_lists = {cfg.lists[phase] for phase in instances.PHASES}
     blocked = _blocked_worktrees(project)
     result: List[tuple[Card, str]] = []
@@ -716,7 +719,7 @@ def _stranded(project: Project, snap: Snapshot, records: Dict[str, Any], livenes
             continue
         record = records.get(card.id)
         if card.list_id in phase_lists:
-            if record is None and prefix.has_instance_prefix(card.name):  # `✅ ` is no instance's
+            if record is None and fastpoll_titles.has_instance_prefix(card, journal):  # `✅ ` is no instance's
                 result.append((card, "another_clone"))
             elif record is not None and record.holder and liveness.get(record.holder, "free") in ("dead", "free") \
                     and not (project.paths.worktree_root / record.holder).exists():
@@ -789,11 +792,12 @@ def _detect(project: Project, snap: Snapshot, raw: Dict[str, Any], liveness: Dic
             issues.append(Issue("reassignment_pending", card_id, messages.RECONCILE_REASSIGN_PENDING.format(
                 short=record.short, state=data.get("state"), instance=data.get("instance")),
                                 instance=data.get("instance")))
+    journal = fastpoll_titles.view(project)
     phase_lists = {cfg.lists[phase] for phase in instances.PHASES}
     for card in sorted(snap.cards.values(), key=lambda c: c.pos):
         held = records.get(card.id)
         holder_alive = held is not None and held.holder is not None and liveness.get(held.holder) == "alive"
-        if card.list_id in phase_lists and prefix.has_instance_prefix(card.name) and not holder_alive:
+        if card.list_id in phase_lists and fastpoll_titles.has_instance_prefix(card, journal) and not holder_alive:
             issues.append(Issue("stale_prefix", card.id, messages.RECONCILE_STALE_PREFIX.format(short=card.short)))
     for card, why in _stranded(project, snap, records, liveness):
         issues.append(Issue("stranded_card", card.id, messages.RECONCILE_STRANDED.format(
@@ -985,9 +989,8 @@ def _fix_stranded(project: Project, snap: Snapshot, records: Dict[str, Any], liv
                 project.trello.move_card(card.id, analysis, "top")
                 project.trello.comment_once(card.id, text.format(list=_list_name(snap, card.list_id)),
                                             f"stranded-{card.id}-{card.list_id}")
-                plain = prefix.plain_title(fresh.name)
-                if plain != fresh.name:
-                    project.trello.set_card_name(card.id, plain)
+                fastpoll_titles.mutate_workflow_title(
+                    project, card.id, lambda eff: prefix.plain_title(eff) if prefix.plain_title(eff) != eff else None)
             except KankanError as err:
                 project.log("stranded_move_failed", card=card.id, error=err.message)
                 failures[card.id] = (messages.RECONCILE_REMEDY_FAILED,

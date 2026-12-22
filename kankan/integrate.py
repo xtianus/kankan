@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Mapping, NoReturn, Optional, Sequence
 
+from kankan import fastpoll_titles
 from kankan import clock, faults, gitutil
 from kankan.boardreader import LIVE, max_age
 from kankan.config import check_registry, project_lock
@@ -455,9 +456,10 @@ def card_merged(repo: Path, branch: str, short: str) -> Optional[str]:
     return next((merge["merge"] for merge in merges_on(repo, branch, 10000) if merge["card"] == short), None)
 
 
-def merge_message(card: Card, record: Record, tested: str) -> str:
+def merge_message(card: Card, record: Record, tested: str, project: Optional[Project] = None) -> str:
     """Workflow T§10.4 step 6, with `Kankan-Merge-Request` for a merge-request card (§15.5)."""
-    title = prefix.plain_title(card.name) or record.short
+    title = (fastpoll_titles.effective_title(project, card) if project is not None
+             else prefix.plain_title(card.name)) or record.short
     trailers = f"Kankan-Card: {record.short}\nKankan-Tested: {tested}\n"
     if record.kind == "merge_request" and record.merge_request and record.merge_request.get("source"):
         trailers += f"Kankan-Merge-Request: {record.merge_request['source']}\n"
@@ -548,7 +550,7 @@ def _integrate_locked(ctx: AgentContext, tested: str, board_labels: Mapping[str,
     if found == "no_changes" and tree != gitutil.out(repo, ["rev-parse", f"{tip}^{{tree}}"]):
         raise KankanError(Status.NEEDS_ACTION, messages.INTEGRATE_NO_CHANGES_STALE)
     merge = gitutil.out(repo, ["commit-tree", tree, "-p", tip, "-p", tested, "-F", "-"],
-                        input=merge_message(fresh, record, value_tested))
+                        input=merge_message(fresh, record, value_tested, project))
     new = _integrated(project, ctx, record, fresh, merge, value_tested)
     oid = project.refs.write_blob(new.to_dict())
     faults.point("v2_before_integrate_tx")
