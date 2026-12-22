@@ -420,11 +420,17 @@ def test_devin_clipped_multiline_answer_ends_the_wait(project, fake, launchers, 
 
 
 @pytest.mark.parametrize("mark", ["│", "┃"])
-def test_devin_typed_resume_at_the_top_of_the_pane_keeps_the_wait(project, fake, launchers, mark):
+@pytest.mark.parametrize("hidden", [0, 1])
+def test_devin_typed_resume_at_or_above_the_top_of_the_pane_keeps_the_wait(project, fake, launchers, mark, hidden):
+    """``hidden`` 1: output pushed the whole prompt above the visible pane, and only the history shows it."""
     launcher, card = devin_waiting(project, fake, launchers)
-    visible = devin_screen(devin_rows(mark, "resume"))
-    history = "\n".join(["kankan-pane-capture 80 40 1 2000 2000", "  I still wait for your answer.", visible])
-    launcher.tmux.capture_history = lambda pane, lines=2000: history
+    rows = devin_rows(mark, "resume")
+    visible = devin_screen(rows[hidden:])
+    history = "\n".join(["kankan-pane-capture 80 40 1 2000 2000", "  I still wait for your answer.",
+                         *rows[:hidden], visible])
+    panes = []
+    launcher.tmux.capture_history = lambda pane, lines=2000: panes.append(pane) or history
     launcher.tmux.show(visible)
     run_steps(launcher, 3)
+    assert panes and set(panes) == {launcher.pane}
     assert_still_waiting(project, fake, launcher, card)

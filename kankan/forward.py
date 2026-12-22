@@ -341,13 +341,12 @@ def step(launcher: Launcher, cls: Classification) -> None:
     from kankan.adapters import last_submitted_prompt
 
     def submitted_prompt() -> Optional[str]:
-        prompt = last_submitted_prompt(launcher.adapter, launcher.last_screen)
-        if is_resume_prompt(prompt) and launcher.adapter.type == "devin":
+        if launcher.adapter.type == "devin":  # the pane can hide the prompt's first rows or all of it (devin-echo T§4)
             from kankan import devindelivery
-            history_prompt = last_submitted_prompt(launcher.adapter, devindelivery.history(launcher))
-            if history_prompt is not None:
-                return history_prompt
-        return prompt
+            prompt = last_submitted_prompt(launcher.adapter, devindelivery.history(launcher))
+            if prompt is not None:
+                return prompt
+        return last_submitted_prompt(launcher.adapter, launcher.last_screen)
 
     # resume-prompt T§3: a resume prompt is no answer, nor the classifier's reversal of a recovered approval wait
     if cls.state == "working" and (launcher.waiting_saw_ready or launcher.recovered is not None) \

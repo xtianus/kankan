@@ -725,7 +725,7 @@ ACCEPTANCE = {
         6: ("adapters_v2:devin_last_submitted_prompt_reads_whole_block",
             "resume_prompt:devin_typed_resume_and_multiline_answer",
             "resume_prompt:devin_clipped_multiline_answer_ends_the_wait",
-            "resume_prompt:devin_typed_resume_at_the_top_of_the_pane_keeps_the_wait"),
+            "resume_prompt:devin_typed_resume_at_or_above_the_top_of_the_pane_keeps_the_wait"),
         7: (),
     },
     "thorough-review": {
