@@ -1,0 +1,63 @@
+# Plan: confirming what Devin received
+
+Implements [devin-echo functional](../aispecs/devin-echo_spec_functional.md) and [technical](../aispecs/devin-echo_spec_technical.md). Each step starts with its failing tests. Commit once, after step 5. Run mypy and the focused tests during the steps, and the full suite once at the end.
+
+## 1. Fixtures and fakes
+
+- Capture the three 3000.18.2 screens of technical §5 from a real Devin in a private tmux server (`tmux -L <name>`, scratch folder, free model `swe-2-1-medium`), with the prompt of the existing `*devin_delivery*` fixtures. Remove the folder path from the captures. If the installed build is newer, record its version and compare its layout with technical §1 before going on. If Devin is unavailable, build the screens from the excerpts of technical §1 and say so in the handoff.
+- `tests/launcher_fakes.py`: give `DraftTmux` a layout option: 3000.18 (default), 3000.17 and unknown (no mark kankan knows). `tests/test_launcher_resume.py` has its own transcript rows: use the new layout there and keep one old-layout case.
+- `tests/fakes/fake_agent.py`: draw the 3000.18 layout and update its docstring and `tests/test_fake_agent.py`.
+
+## 2. Read the echo in both layouts
+
+- Tests in `tests/test_adapters_v2.py`: the matcher cases of technical §5 and the changed expectations it lists.
+- `kankan/adapters.py`: the mark, the row helper and the whitespace-free comparison of technical §2. Leave `devin_composer` and its strict line breaks alone.
+
+## 3. Confirm from a working composer
+
+- Tests in `tests/test_adapters_v2.py` for `devin_working_composer`, and in `tests/test_launcher_delivery.py` for the unknown layout with and without terminal activity. `test_forward_activity_without_an_attributable_echo_does_not_confirm` uses a stand-in launcher: give it a ready screen and keep its meaning.
+- `kankan/adapters.py` and `kankan/devindelivery.py`: technical §3.
+- Cover the initial prompt, the resumed prompt and the forward in both known layouts, a wrapped forward, and a forward with edited words. Check that the retry, manual-submit, give-back and stop tests pass without changes to their expectations, apart from those listed in technical §5.
+
+## 4. Recognize a typed `resume`
+
+- Tests: `last_submitted_prompt` in `tests/test_adapters_v2.py`, and a waiting Devin instance in `tests/test_resume_prompt.py`, for both layouts.
+- `kankan/adapters_default.json` and `kankan/adapters.py`: technical §4.
+
+## 5. Documents, index and version
+
+- `tests/test_acceptance_index.py`: add `devin-echo` (section 5; scenario 7 is a live check) and replace the renamed test in `devin-delivery` scenario 2.
+- `docs/user-manual.md` §9.5: replace the two sentences on wrapped lines and the recovery comment. A wrapped reply is confirmed, and the recovery comment is for a message kankan could not find.
+- `docs/adapter-notes.md`: add a "Devin 3000.18.2" section with the layout and bench results of technical §1. `docs/developer-manual.md` §3.5: the live check uses a reply wider than the pane, names devin-echo scenario 7 and is repeated when Devin's version changes.
+- `aispecs/devin-delivery_spec_functional.md` §1 and `aispecs/devin-delivery_spec_technical.md` §2: add one line linking to devin-echo as the current rule. Drop "(not implemented)" from the devin-echo titles.
+- `aiknowledge/architecture.md`: update the `devindelivery` entry. Devin updates itself, so its screen layout can change without a kankan release.
+- `kankan/VERSION`: the next free version. No board requirement changes.
+
+## 6. Verification
+
+- `.venv/bin/mypy` exits 0. The full suite passes with `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`.
+- Live check of functional test 7 on a disposable board, following [developer manual §3.5](../docs/developer-manual.md#35-live-run-with-real-agents) with the candidate build isolated from the development board. Record in the adapter notes the Devin version, the number of submissions and acknowledgements, and the time from `pane_write` to `prompt_delivered` in the log.
+
+## Affected files
+
+- `kankan/adapters.py`
+- `kankan/adapters_default.json`
+- `kankan/devindelivery.py`
+- `kankan/VERSION`
+- `tests/launcher_fakes.py`
+- `tests/fakes/fake_agent.py`
+- `tests/fixtures/screens/*devin*`
+- `tests/test_adapters_v2.py`
+- `tests/test_launcher_delivery.py`
+- `tests/test_launcher_resume.py`
+- `tests/test_resume_prompt.py`
+- `tests/test_fake_agent.py`
+- `tests/test_acceptance_index.py`
+- `docs/user-manual.md`
+- `docs/adapter-notes.md`
+- `docs/developer-manual.md`
+- `aispecs/devin-echo_spec_functional.md`
+- `aispecs/devin-echo_spec_technical.md`
+- `aispecs/devin-delivery_spec_functional.md`
+- `aispecs/devin-delivery_spec_technical.md`
+- `aiknowledge/architecture.md`
