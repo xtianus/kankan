@@ -282,6 +282,83 @@ def test_check_item_actions_newest_first_with_the_member_and_the_item(fake, boar
     assert [a.id for a in trello.check_item_actions(card["id"], limit=1)] == [actions[0].id]
 
 
+def ticks_at(fake, card, trello, item, dates):
+    """One owner tick or untick per date of ``dates`` (oldest first), with those action dates; returns their IDs."""
+    for index in range(len(dates)):
+        fake.user_tick_check_item(card["id"], item.id, index % 2 == 0)
+    rows = fake.state["card_actions"][card["id"]]
+    for row, date in zip(rows, dates):
+        row["date"] = date
+    return [row["id"] for row in rows]
+
+
+def at(millisecond):
+    return f"2026-12-01T10:00:00.{millisecond:03d}Z"
+
+
+def history_requests(fake, card):
+    return [path for method, path in fake.requests if method == "GET" and path == f"/1/cards/{card['id']}/actions"]
+
+
+def test_check_item_history_includes_since_and_only_later_actions(fake, board):
+    card = board[3]
+    trello, _, item = checklist_with_item(fake, card, checked=False)
+    ids = ticks_at(fake, card, trello, item, [at(1), at(2), at(3)])
+    for since in (at(2), "2026-12-01T11:00:00.002+01:00"):
+        actions = trello.check_item_history(card["id"], since)
+        assert [a.id for a in actions] == [ids[2], ids[1]]
+    assert all(a.type == "updateCheckItemStateOnCard" and a.member_id == fake.owner["id"] for a in actions)
+    assert trello.check_item_history(card["id"], at(4)) == []
+
+
+def test_check_item_history_pages_over_equal_dates_and_drops_repeats(fake, board):
+    card = board[3]
+    trello, _, item = checklist_with_item(fake, card, checked=False)
+    # newest first, the two actions of at(2) fall on both sides of the first page of three
+    ids = ticks_at(fake, card, trello, item, [at(1), at(2), at(2), at(3), at(4)])
+    actions = trello.check_item_history(card["id"], at(1), page=3)
+    assert [a.id for a in actions] == ids[::-1]
+    assert len(history_requests(fake, card)) == 3
+
+
+def test_check_item_history_full_page_without_progress_is_an_error(fake, board):
+    card = board[3]
+    trello, _, item = checklist_with_item(fake, card, checked=False)
+    ticks_at(fake, card, trello, item, [at(1), at(1), at(1)])
+    with pytest.raises(KankanError) as err:
+        trello.check_item_history(card["id"], at(1), page=2)
+    assert err.value.status == Status.TRELLO_ERROR
+
+
+@pytest.mark.parametrize("damage", [{"id": ""}, {"date": ""}, {"date": "yesterday"}, {"idMemberCreator": ""},
+                                    {"type": ""}])
+def test_check_item_history_malformed_action_is_an_error(fake, board, monkeypatch, damage):
+    trello = client(fake)
+    row = {"id": "a1", "type": "updateCheckItemStateOnCard", "date": at(1), "idMemberCreator": "m1", "data": {}}
+    monkeypatch.setattr(trello, "_ok", lambda *args, **kwargs: [{**row, **damage}])
+    with pytest.raises(KankanError) as err:
+        trello.check_item_history(board[3]["id"], at(1))
+    assert err.value.status == Status.TRELLO_ERROR
+
+
+def test_check_item_history_answer_that_is_no_list_is_an_error(fake, board, monkeypatch):
+    trello = client(fake)
+    monkeypatch.setattr(trello, "_ok", lambda *args, **kwargs: {})
+    with pytest.raises(KankanError) as err:
+        trello.check_item_history(board[3]["id"], at(1))
+    assert err.value.status == Status.TRELLO_ERROR
+
+
+def test_check_item_actions_request_is_unchanged(fake, board, monkeypatch):
+    trello = client(fake)
+    asked = []
+    monkeypatch.setattr(trello, "_ok", lambda *args, **kwargs: asked.append(args) or [])
+    trello.check_item_actions(board[3]["id"])
+    assert asked == [("GET", f"/1/cards/{board[3]['id']}/actions",
+                      {"filter": "updateCheckItemStateOnCard", "limit": "50",
+                       "fields": "type,idMemberCreator,date,data"})]
+
+
 def test_board_activity_has_comments_and_ticks_newest_first_with_the_response_date(fake, board):
     card = board[3]
     trello, _, item = checklist_with_item(fake, card, checked=False)

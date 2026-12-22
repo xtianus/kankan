@@ -2,6 +2,7 @@
 the shipped defaults and the catalog cache of the versioned v2 cache directory."""
 import json
 import sys
+from dataclasses import replace
 from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
@@ -128,6 +129,25 @@ def test_command_without_every_full_access_argument_is_a_config_error(tmp_path):
     assert "--dangerously-skip-permissions" in refused(checkout=project(tmp_path, {"claude": {"command": ["claude"]}}))
     ok = project(tmp_path, {"claude": {"command": ["claude", "--dangerously-skip-permissions", "--verbose"]}})
     assert load_adapter(ok, "claude").command[-1] == "--verbose"
+
+
+@pytest.mark.parametrize("access", [[], ["--custom-full"]])
+def test_shipped_full_access_is_recognized_whatever_a_layer_says(tmp_path, access):
+    shipped = load_adapter(None, "devin")
+    override = {"full_access": access, **{key: [*getattr(shipped, key), *access]
+                                         for key in ("command", "partner", "partner_continue")}}
+    adapter = load_adapter(project(tmp_path, {"devin": override}), "devin")
+    assert adapter.full_access == access
+    assert adapters.has_shipped_full_access("devin", adapter.teamreview)
+
+
+@pytest.mark.parametrize("harness, argv", [
+    ("devin", ["devin", "--permission-mode", "normal", "--model", "{model}", "-p"]),
+    ("devin", ["devin", "--permission-mode=dangerous", "--model", "{model}", "-p"]),
+    ("custom", ["--permission-mode", "dangerous"]),
+])
+def test_other_arguments_are_not_shipped_full_access(harness, argv):
+    assert not adapters.has_shipped_full_access(harness, argv)
 
 
 def test_invalid_regular_expressions_fail_at_load_including_known_dialogs(tmp_path):
@@ -876,6 +896,36 @@ def test_shipped_partner_templates_are_full_access_argument_lists(shipped):
             assert not {"<", ">", "|", "&&", ";", "<<", "2>&1"} & set(argv)
 
 
+def test_the_shipped_devin_team_review_has_full_access_and_the_model_check_does_not(shipped):
+    devin = load_adapter(None, "devin")
+    assert devin.teamreview[devin.teamreview.index("--permission-mode") + 1] == "dangerous"
+    assert "normal" not in devin.teamreview
+    assert adapters.has_full_access(devin, devin.teamreview)
+    assert devin.model_check[devin.model_check.index("--permission-mode") + 1] == "normal"
+
+
+def test_a_layer_overriding_the_devin_team_review_keeps_its_value(tmp_path):
+    template = ["devin", "--permission-mode", "normal", "--model", "{model}", "-p"]
+    devin = load_adapter(project(tmp_path, {"devin": {"teamreview": template}}), "devin")
+    assert devin.teamreview == template
+    assert not adapters.has_full_access(devin, devin.teamreview)
+
+
+@pytest.mark.parametrize("access, argv, expected", [
+    (["--mode", "full"], ["h", "--mode", "full", "-p"], True),
+    (["--mode", "full"], ["h", "--mode", "full"], True),
+    (["--mode", "full"], ["h", "--mode", "-p", "full"], False),
+    (["--mode", "full"], ["h", "full", "--mode"], False),
+    (["--mode", "full"], ["--mode"], False),
+    (["--mode", "full"], [], False),
+    ([], ["h", "--mode", "full"], False),
+    ([], [], False),
+])
+def test_has_full_access_needs_a_contiguous_non_empty_sequence(shipped, access, argv, expected):
+    adapter = replace(load_adapter(None, "devin"), full_access=access)
+    assert adapters.has_full_access(adapter, argv) is expected
+
+
 def test_partner_keys_survive_an_adapter_copy(shipped):
     """A copied adapter (as the derived limit fields needed) keeps the partner keys."""
     import dataclasses
@@ -985,6 +1035,17 @@ def test_wrapped_monthly_reference_and_diagnostic(harness, marker):
     assert adapters.partner_failure(adapter, diagnostic) == "usage_limit"
 
 
+def test_devin_quota_diagnostic_with_ready_composer():
+    ready = (SCREENS / "ready__devin_prose_mentions_limit.txt").read_text()
+    diagnostic = "You've hit your monthly spend limit · resets 3pm\n"
+    screen = ready.replace("❭ Ask Devin", f"{diagnostic}❭ Ask Devin", 1)
+
+    result = classify(load_adapter(None, "devin"), screen, 30, NOW, timezone.utc)
+
+    assert result.state == "limit"
+    assert result.resume_at == NOW.replace(hour=15, minute=0)
+
+
 @pytest.mark.parametrize("harness, previous", [(h, p) for h in ("claude", "codex", "devin")
                                                 for p in ("⎿", "■", "lead in words")])
 def test_shipped_limit_prefix_stays_on_diagnostic_row(harness, previous):
@@ -996,3 +1057,151 @@ def test_shipped_limit_prefix_stays_on_diagnostic_row(harness, previous):
                for pattern in adapters._anchored_limits(adapter)]
     assert any(match and match.start() == len(previous) + 1 for match in matches)
     assert all(not match or match.start() >= len(previous) + 1 for match in matches)
+
+
+def test_inspector_templates(tmp_path):
+    for value in (["claude", "{model}"], ["claude", "{model}", "{effort}", "{bad}"], "claude"):
+        with pytest.raises(Exception):
+            load_adapter(project(tmp_path, {"claude": {"inspector": value}}), "claude")
+    adapter = load_adapter(project(tmp_path, {"claude": {"inspector": []}}), "claude")
+    assert adapter.inspector == []
+
+
+def test_inspector_home_is_validated_like_the_model_check_home(tmp_path):
+    claude = load_adapter(project(tmp_path, {}), "claude")
+    assert claude.inspector_home == {"env": "HOME", "files": [".claude/.credentials.json"], "from": "~"}
+    for value in ({"env": "1bad"}, {"env": "HOME", "files": ["../x"]}, {"env": "HOME", "files": ["/etc/x"]},
+                  {"env": "HOME", "from": 3}):
+        with pytest.raises(Exception):
+            load_adapter(project(tmp_path, {"claude": {"inspector_home": value}}), "claude")
+
+
+def test_devin_composer_checks_complete_multiline_draft():
+    from kankan.adapters import devin_composer
+
+    screen = """────────────────────
+❭ First line
+  Second line
+────────────────────
+SWE-2.1 Medium · bypass
+"""
+    assert devin_composer(screen, "First line\nSecond line") == "draft"
+    assert devin_composer(screen, "First line\nChanged line") == "ambiguous"
+    assert devin_composer(screen, "First line") == "ambiguous"
+
+
+def test_devin_composer_refuses_a_draft_whose_line_breaks_or_padding_are_not_attributable():
+    from kankan.adapters import devin_composer
+
+    rule = "─" * 40
+    first, second = "x" * 36, "tail"
+
+    def screen(*rows: str) -> str:
+        return "\n".join([rule, *rows, rule, "SWE-2.1 Medium · bypass", ""])
+
+    # a typed break after a long line could equally be the terminal's wrap of an edited draft with no break
+    assert devin_composer(screen(f"❭ {first}", f"  {second}"), f"{first}\n{second}") == "ambiguous"
+    assert devin_composer(screen(f"❭ {first[:10]}", f"  {second}"), f"{first[:10]}\n{second}") == "draft"
+    assert devin_composer(screen("❭ short", "", "  tail"), "short\n\ntail") == "draft"
+    # the rows are stripped of padding: a typed trailing space cannot be told from none
+    assert devin_composer(screen("❭ short", "  tail"), "short \ntail") == "ambiguous"
+    assert devin_composer(screen("❭ short", "  tail"), "short\ntail ") == "ambiguous"
+    assert devin_composer(screen("❭ short", "  tail", ""), "short\ntail\n") == "ambiguous"
+
+
+def test_devin_echo_requires_unique_appended_transcript():
+    from kankan.adapters import devin_new_echo
+
+    before = "header\n│ old prompt\nanswer\n"
+    assert devin_new_echo(before, "│ old prompt\nanswer\n│ new prompt\nworking\n", "new prompt")
+    assert not devin_new_echo(before, before, "old prompt")
+    assert not devin_new_echo(before, "│ old prompt\nanswer\n│ edited\n", "new prompt")
+
+
+def test_devin_echo_confirms_only_attributable_hard_rows():
+    from kankan.adapters import devin_new_echo
+
+    def capture(rows: str, width: int = 80) -> str:
+        return f"kankan-pane-capture {width} 32 0 2000 2000\n{rows}"
+
+    before = "header\nanswer\n"
+    assert devin_new_echo(capture(before), capture(before + "│ first\n│ second\n"), "first\nsecond")
+    assert not devin_new_echo(before, before + "│ first\n│ second\n", "first\nsecond")
+    assert not devin_new_echo(capture(before, 0), capture(before + "│ reply\n", 0), "reply")
+    long, tail = "x" * 70, "tailend123"
+    rows = f"│ start\n│ {long}\n│ {tail}\n"
+    assert not devin_new_echo(capture(before), capture(before + rows), f"start\n{long}\n{tail}")
+    assert not devin_new_echo(capture(before), capture(before + rows), f"start\n{long} {tail}")
+
+
+def test_devin_echo_uses_conservative_unicode_widths():
+    from kankan.adapters import devin_new_echo
+
+    first, tail = "\u754c" * 35, "tailend123"
+    rows = f"│ {first}\n│ {tail}\n"
+    before = "header\nanswer\n"
+
+    def capture(text: str) -> str:
+        return f"kankan-pane-capture 80 32 0 2000 2000\n{text}"
+
+    assert devin_new_echo(capture(before), capture(before + "│ café\n│ second\n"), "café\nsecond")
+    assert not devin_new_echo(capture(before), capture(before + rows), f"{first}\n{tail}")
+
+
+def test_devin_echo_requires_the_retained_prefix_of_the_previous_capture():
+    from kankan.adapters import devin_new_echo
+
+    def capture(counters: str, rows: str) -> str:
+        return f"kankan-pane-capture 80 32 {counters}\n{rows}"
+
+    old = "old prefix\n● anchor A\nanchor B\n"
+    # an in-place redraw keeps a short tail and repeats the prompt below it: nothing shows the echo was appended
+    assert not devin_new_echo(capture("0 2000 2000", old), capture("0 2000 2000", "new prefix\nanchor B\n│ reply\n"), "reply")
+    old = "old prefix\nanchor A\nanchor B\n"
+    assert not devin_new_echo(capture("0 2000 2000", old),
+                              capture("0 2000 2000", "new prefix\nanchor A\nanchor B\n│ reply\n"), "reply")
+    assert not devin_new_echo(capture("2000 2000 2000", old),
+                              capture("2000 2000 2000", "new prefix\nanchor A\nanchor B\n│ reply\n"), "reply")
+    assert devin_new_echo(capture("0 2000 2000", old),
+                          capture("0 2000 2000", old + "│ reply\n"), "reply")
+    # a scroll of one row drops the head of the previous capture, and the rest stays the same
+    assert devin_new_echo(capture("2 2000 3", old), capture("4 2000 3", "anchor A\nanchor B\n│ reply\n"), "reply")
+    assert devin_new_echo(capture("2000 2000 2000", old),
+                          capture("2000 2000 2000", "anchor A\nanchor B\n│ reply\n"), "reply")
+
+
+def test_submit_delay_seconds_is_validated_and_kept_when_an_override_omits_it(agent_path, isolated_home):
+    from tests.helpers import enable_devin
+
+    enable_devin(agent_path)
+    _merge_user_override(isolated_home, "devin", {"exit_command": "/exit"})
+    assert load_adapter(None, "devin").submit_delay_seconds == 0.05
+    for invalid in (True, -1, "bad", float("nan"), float("inf"), 2_147_483_648, 1e20, 10**400):
+        _merge_user_override(isolated_home, "devin", {"submit_delay_seconds": invalid})
+        with pytest.raises(KankanError, match="submit_delay_seconds") as err:
+            load_adapter(None, "devin")
+        assert err.value.status == Status.CONFIG_ERROR
+
+
+def test_devin_delivery_captures_preserve_complete_urls_and_reject_ambiguous_wraps():
+    prompt = ("Reply with OK and do not use tools. This is a scratch delivery layout check.\n"
+              "Keep this sample URL unchanged: https://example.com/kankan-devin-delivery-sample-extension.\n"
+              "Second paragraph marker.")
+    before = (SCREENS / "ready__devin_delivery_baseline.txt").read_text()
+    draft = (SCREENS / "unknown__devin_delivery_draft.txt").read_text()
+    wrapped = (SCREENS / "unknown__devin_delivery_wrapped_draft.txt").read_text()
+    after = (SCREENS / "working__devin_delivery_echo.txt").read_text()
+    narrow_before = (SCREENS / "ready__devin_delivery_narrow_baseline.txt").read_text()
+    narrow_after = (SCREENS / "working__devin_delivery_wrapped_echo.txt").read_text()
+    layout = "kankan-pane-capture 160 32 0 2000 2000\n"
+    narrow = "kankan-pane-capture 80 32 0 2000 2000\n"
+    capped = "kankan-pane-capture 160 32 2000 2000 2000\n"
+    assert adapters.devin_composer(draft, prompt) == "draft"
+    assert adapters.devin_composer(wrapped, prompt) == "ambiguous"
+    assert adapters.devin_new_echo(layout + before, layout + after, prompt)
+    assert adapters.devin_new_echo(capped + before, capped + after, prompt)
+    assert not adapters.devin_new_echo(narrow + narrow_before, narrow + narrow_after, prompt)
+    edited = prompt.replace("delivery-sample-extension.", "delivery-\nsample-extension.")
+    assert not adapters.devin_new_echo(narrow + narrow_before, narrow + narrow_after, edited)
+    assert not adapters.devin_new_echo(layout + before, layout.replace("160", "80") + after, prompt)
+    assert not adapters.devin_new_echo(layout + before, layout + after, prompt.splitlines()[0])

@@ -1,7 +1,10 @@
 """Team review's CLI, detached snapshot and local teammate commands."""
 
+import errno
+import json
 import os
 import shlex
+import stat
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -9,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from kankan import gitutil
+from kankan import adapters, gitutil, messages
 from kankan.config import project_lock
 from kankan.refstore import instance_ref
 from kankan import boardconfig, boardsettings, checklists, dispatcher, instances, launcher, teamreview, tune, worktrees
@@ -40,7 +43,7 @@ def activate(agents, phase="impl", *, kind="task"):
 
 def fake_codex(tmp_path, monkeypatch):
     (tmp_path / "codex").write_text(f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n"
-                                   "print(Path.cwd())\nprint(sys.stdin.read(), end='')\nsys.exit(23)\n")
+                                   "sys.stdout.buffer.write(bytes(str(Path.cwd()), 'utf-8') + b'\\n' + sys.stdin.buffer.read())\nsys.exit(23)\n")
     (tmp_path / "codex").chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
 
@@ -141,14 +144,14 @@ def test_a_teammate_running_the_callers_model_is_skipped_with_a_note(agents, age
     other = parse_type("devin-gpt63astra-medium", adapters)
     codex = parse_type("codex-gpt61sol-high", adapters)
     monkeypatch.setattr(boardsettings, "teammates", lambda project: [fusion, other, codex])
-    result = teamreview.teammates(project, "claude", caller_type=CLAUDE)
+    result = teamreview.teammates(project, "claude", tmp_path / "prompt", caller_type=CLAUDE)
     assert [t.type for t in result.teammates] == ["devin-gpt63astra-medium", "codex-gpt61sol-high"]
     assert "`devin-fopus55swe21medium-medium`: same model as the caller" in result.notes
     # the single Opus 5.5 model of Devin (fast) is the same model too; without a caller type nothing is skipped
     single = parse_type("devin-opus55fast-high", adapters)
     monkeypatch.setattr(boardsettings, "teammates", lambda project: [single])
-    assert teamreview.teammates(project, "claude", caller_type=CLAUDE).teammates == []
-    assert [t.type for t in teamreview.teammates(project, "claude").teammates] == ["devin-opus55fast-high"]
+    assert teamreview.teammates(project, "claude", tmp_path / "prompt", caller_type=CLAUDE).teammates == []
+    assert [t.type for t in teamreview.teammates(project, "claude", tmp_path / "prompt").teammates] == ["devin-opus55fast-high"]
 
 
 def test_a_teammate_no_longer_free_is_skipped_with_a_note(agents, agent_path, tmp_path, monkeypatch):
@@ -170,7 +173,7 @@ def test_a_teammate_no_longer_free_is_skipped_with_a_note(agents, agent_path, tm
         return agent_type.name == refused.name
 
     monkeypatch.setattr(boardsettings, "cost_refused", cost_refused)
-    result = teamreview.teammates(project, "claude", caller_type=CLAUDE)
+    result = teamreview.teammates(project, "claude", tmp_path / "prompt", caller_type=CLAUDE)
     assert [t.type for t in result.teammates] == ["codex-gpt61sol-high"]
     assert messages.TEAMREVIEW_NOT_FREE.format(type="devin-gpt63astra-medium") in result.notes
     assert (boardsettings.TEAMREVIEW, "devin-gpt63astra-medium") in asked
@@ -199,19 +202,29 @@ def test_skip_option_per_phase(agents, skipped_phase, use_default, tmp_path, mon
 
 def test_teamreview_wrapper_redirects_prompt_to_stdin_and_preserves_exit_code(agents, tmp_path, monkeypatch):
     fake_codex(tmp_path, monkeypatch)
-    tune.write_value(agents.project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE,
-                     "teamreview_timeout_minutes", "3")
     _, agent = activate(agents, kind="merge_request")
     prompt = tmp_path / "a prompt with 'single' and \"double\" quotes.md"
-    prompt.write_text("Review the diff, please.\n")
+    data = "Review café.\r\nSecond line".encode()
+    prompt.write_bytes(data)
     result = agent.ok("teamreview", "--file", os.path.relpath(prompt, agent.worktree))
-    assert result["skipped"] is None and result["timeout_seconds"] == 180
+    assert result["skipped"] is None and result["timeout_seconds"] == 900
+    admin = teamreview._registration(agents.project, Path(result["cwd"]))
+    assert admin is not None
+    combined = admin / teamreview.PROMPT_NAME
     [codex] = result["teammates"]
     argv = codex["argv"]
-    assert argv[:1] == ["bash"] and argv[2:6] == [str(prompt), "--", "codex", "exec"]
+    assert argv[:1] == ["bash"] and argv[2:6] == [str(combined), "--", "codex", "exec"]
+    assert all(teammate["argv"][2] == str(combined) for teammate in result["teammates"])
     assert shlex.split(codex["display"]) == argv
-    run = subprocess.run(argv, cwd=result["cwd"], capture_output=True, text=True, timeout=5)
-    assert run.returncode == 23 and run.stdout == f"{result['cwd']}\n{prompt.read_text()}"
+    run = subprocess.run(argv, cwd=result["cwd"], capture_output=True, timeout=5)
+    preamble = messages.TEAMREVIEW_PREAMBLE.format(budget=10, minutes=15)
+    for rule in ("disposable copy", "no file edits", "commits", "pushes", "no kankan commands",
+                 "run the tests", "within 10 minute(s) of starting", "review is incomplete",
+                 "15-minute time limit", "answer not given by then is lost", "files the request names"):
+        assert rule in preamble
+    assert preamble.endswith("\n\n")
+    expected = preamble.encode() + data
+    assert run.returncode == 23 and run.stdout == os.fsencode(result["cwd"]) + b"\n" + expected
 
 
 @pytest.mark.parametrize("foreign", ["directory", "symlink", "branch", "detached", "registered_then_replaced"])
@@ -255,7 +268,7 @@ def rotate_session(agent):
 
 
 @pytest.mark.parametrize("change, status", [("lease", "not_owner"), ("hold", "on_hold")])
-def test_prepare_rechecks_after_copy_without_holding_project_lock(agents, monkeypatch, change, status):
+def test_prepare_rechecks_after_copy_without_holding_project_lock(agents, monkeypatch, tmp_path, change, status):
     card, agent = activate(agents)
     (agent.worktree / "untracked").write_text("author's data")
     copy = teamreview.shutil.copy2
@@ -273,9 +286,12 @@ def test_prepare_rechecks_after_copy_without_holding_project_lock(agents, monkey
             executor.submit(interrupt).result(timeout=5)
         return copy(*args, **kwargs)
 
+    prompt = tmp_path / "prompt"
+    prompt.write_text("review")
     monkeypatch.setattr(teamreview.shutil, "copy2", copy_and_interrupt)
-    assert agent.run("teamreview")[1]["status"] == status
+    assert agent.run("teamreview", "--file", str(prompt))[1]["status"] == status
     assert not list(agent.worktree.parent.glob("teamreview-*"))
+    assert not list((agent.project.paths.gcd / "worktrees").glob("*/" + teamreview.PROMPT_NAME))
     assert (agent.worktree / "untracked").read_text() == "author's data"
 
 
@@ -311,3 +327,309 @@ def test_reconcile_rechecks_owner_after_entering_snapshot_lock(agents, monkeypat
     assert dispatcher.repair_teamreview_worktrees(agent.project) == []
     assert observed == ["free", "alive"]
     assert (original / "replacement").exists()
+
+
+def combined_path(project, result):
+    admin = teamreview._registration(project, Path(result["cwd"]))
+    assert admin is not None
+    return admin / teamreview.PROMPT_NAME
+
+
+def test_prompt_budget(agents, tmp_path):
+    assert [teamreview.budget_minutes(n) for n in (15, 30, 1)] == [10, 20, 1]
+    tune.write_value(agents.project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE,
+                     "teamreview_timeout_minutes", "30")
+    _, agent = activate(agents)
+    prompt = tmp_path / "prompt"
+    prompt.write_bytes(b"request")
+    result = agent.ok("teamreview", "--file", str(prompt))
+    assert result["timeout_seconds"] == 1800
+    assert "within 20 minute(s)" in messages.TEAMREVIEW_PREAMBLE.format(budget=20, minutes=30)
+    assert "30-minute time limit" in messages.TEAMREVIEW_PREAMBLE.format(budget=20, minutes=30)
+    assert combined_path(agents.project, result).read_bytes() == (
+        messages.TEAMREVIEW_PREAMBLE.format(budget=20, minutes=30).encode() + b"request")
+
+
+def test_prompt_and_result_share_one_timeout_read(agents, tmp_path, monkeypatch):
+    setting = agents.project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE
+    tune.write_value(setting, "teamreview_timeout_minutes", "30")
+    _, agent = activate(agents)
+    prompt = tmp_path / "prompt"
+    prompt.write_bytes(b"request")
+    original = teamreview._write_prompt
+
+    def write_then_retune(project, path, data, minutes):
+        target = original(project, path, data, minutes)
+        tune.write_value(setting, "teamreview_timeout_minutes", "45")
+        return target
+
+    monkeypatch.setattr(teamreview, "_write_prompt", write_then_retune)
+    result = agent.ok("teamreview", "--file", str(prompt))
+    assert result["timeout_seconds"] == 1800
+    assert combined_path(agents.project, result).read_bytes() == (
+        messages.TEAMREVIEW_PREAMBLE.format(budget=20, minutes=30).encode() + b"request")
+
+
+@pytest.mark.parametrize("kind", ["missing", "directory", "fifo", "symlink_loop"])
+@pytest.mark.parametrize("previous", [False, True])
+def test_unreadable_prompt_preserves_snapshot(agents, tmp_path, monkeypatch, kind, previous):
+    _, agent = activate(agents)
+    snapshot = agent.worktree.parent / (teamreview.PREFIX + agent.instance)
+    if previous:
+        teamreview.snapshot(agents.project, agent.instance)
+        (snapshot / "sentinel").write_text("keep")
+    prompt = tmp_path / "prompt"
+    if kind == "directory":
+        prompt.mkdir()
+    elif kind == "fifo":
+        os.mkfifo(prompt)
+    elif kind == "symlink_loop":
+        other = tmp_path / "other"
+        prompt.symlink_to(other)
+        other.symlink_to(prompt)
+    original_open = os.open
+    opened = []
+
+    def record_open(path, *args, **kwargs):
+        opened.append(os.fspath(path))
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(teamreview.os, "open", record_open)
+    _, result = agent.run("teamreview", "--file", str(prompt))
+    assert str(prompt) not in opened
+    assert result["status"] == "needs_action"
+    assert str(prompt) in result["message"]
+    if kind in ("directory", "fifo"):
+        assert result["message"] == messages.TEAMREVIEW_PROMPT_UNREADABLE.format(
+            path=prompt, error="not a regular file")
+    if previous:
+        assert (snapshot / "sentinel").read_text() == "keep"
+    else:
+        assert not snapshot.exists()
+
+
+@pytest.mark.parametrize("failure", ["open", "write"])
+def test_prompt_write_failure_removes_snapshot(agents, tmp_path, monkeypatch, failure):
+    _, agent = activate(agents)
+    prompt = tmp_path / "prompt"
+    prompt.write_text("request")
+    original_open = os.open
+    original_fdopen = os.fdopen
+    opened = []
+
+    def fail_prompt(path, flags, *args, **kwargs):
+        if Path(path).name == teamreview.PROMPT_NAME:
+            if failure == "open":
+                raise OSError("injected write failure")
+            fd = original_open(path, flags, *args, **kwargs)
+            opened.append(fd)
+            return fd
+        return original_open(path, flags, *args, **kwargs)
+
+    class FailingHandle:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def write(self, data):
+            raise OSError("injected write failure")
+
+    def fail_write(fd, *args, **kwargs):
+        if opened and fd == opened[-1]:
+            return FailingHandle()
+        return original_fdopen(fd, *args, **kwargs)
+
+    monkeypatch.setattr(teamreview.os, "open", fail_prompt)
+    monkeypatch.setattr(teamreview.os, "fdopen", fail_write)
+    _, result = agent.run("teamreview", "--file", str(prompt))
+    assert result["status"] == "internal_error"
+    assert result["message"] == messages.TEAMREVIEW_COPY_FAILED.format(error="injected write failure")
+    assert not (agent.worktree.parent / (teamreview.PREFIX + agent.instance)).exists()
+    if failure == "write":
+        assert opened
+        with pytest.raises(OSError) as exc:
+            os.fstat(opened[0])
+        assert exc.value.errno == errno.EBADF
+
+
+def test_prompt_cleanup_and_replacement(agents, tmp_path):
+    _, agent = activate(agents)
+    prompt = tmp_path / "prompt"
+    prompt.write_text("first")
+    first = agent.ok("teamreview", "--file", str(prompt))
+    combined = combined_path(agents.project, first)
+    assert combined.read_bytes().endswith(b"first")
+    assert not list(Path(first["cwd"]).rglob(teamreview.PROMPT_NAME))
+    assert gitutil.out(agent.worktree, ["status", "--porcelain"]) == ""
+    prompt.write_text("second")
+    second = agent.ok("teamreview", "--file", str(prompt))
+    replacement = combined_path(agents.project, second)
+    assert replacement.read_bytes().endswith(b"second")
+    assert teamreview.remove_snapshot(agents.project, agent.instance)
+    assert not replacement.exists()
+
+
+def test_skipped_round_keeps_prompt_until_cleanup(agents, tmp_path):
+    card, agent = activate(agents)
+    item = "skip teamreview in implementation"
+    checklists.ensure_items(agents.project.board, agents.project.trello.card(card["id"]),
+                            checklists.WORKFLOW, [(item, True)])
+    prompt = tmp_path / "prompt"
+    prompt.write_text("request")
+    result = agent.ok("teamreview", "--file", str(prompt))
+    combined = combined_path(agents.project, result)
+    assert result["skipped"] == item and result["teammates"] == []
+    assert combined.is_file()
+    assert teamreview.remove_snapshot(agents.project, agent.instance)
+    assert not combined.exists()
+
+
+@pytest.mark.parametrize("kind", ["file", "symlink"])
+def test_prompt_mode_and_existing_target_refused(agents, tmp_path, monkeypatch, kind):
+    _, agent = activate(agents)
+    prompt = tmp_path / "prompt"
+    prompt.write_text("request")
+    first = agent.ok("teamreview", "--file", str(prompt))
+    combined = combined_path(agents.project, first)
+    assert stat.S_ISREG(combined.stat().st_mode)
+    assert stat.S_IMODE(combined.stat().st_mode) == 0o600
+    original = teamreview._write_prompt
+
+    def occupied(project, path, data, minutes):
+        admin = teamreview._registration(project, path)
+        assert admin is not None
+        target = admin / teamreview.PROMPT_NAME
+        if kind == "symlink":
+            target.symlink_to(prompt)
+        else:
+            target.write_text("occupied")
+        return original(project, path, data, minutes)
+
+    monkeypatch.setattr(teamreview, "_write_prompt", occupied)
+    _, result = agent.run("teamreview", "--file", str(prompt))
+    assert result["status"] == "internal_error"
+    assert result["message"].startswith(messages.TEAMREVIEW_COPY_FAILED.format(error=""))
+    assert not Path(first["cwd"]).exists()
+    assert prompt.read_text() == "request"
+
+
+def test_devin_needs_prompt(agents, agent_path, tmp_path, monkeypatch):
+    from kankan.model_catalog import parse_type
+    from tests.helpers import enable_devin
+    fake_codex(tmp_path, monkeypatch)
+    enable_devin(agent_path)
+    adapters = boardsettings.adapters_for(agents.project)
+    devin = parse_type("devin-gpt63astra-medium", adapters)
+    codex = parse_type("codex-gpt61sol-high", adapters)
+    monkeypatch.setattr(boardsettings, "teammates", lambda project: [devin, codex])
+    _, agent = activate(agents)
+    result = agent.ok("teamreview")
+    assert [t["type"] for t in result["teammates"]] == [codex.name]
+    assert result["teammates"][0]["argv"][:2] == ["codex", "exec"]
+    assert messages.TEAMREVIEW_NEEDS_PROMPT.format(type=devin.name) in result["notes"]
+    prompt = tmp_path / "prompt"
+    prompt.write_text("request")
+    result = agent.ok("teamreview", "--file", str(prompt))
+    assert [t["type"] for t in result["teammates"]] == [devin.name, codex.name]
+    assert all(t["argv"][2] == str(combined_path(agents.project, result)) for t in result["teammates"])
+
+
+@pytest.mark.parametrize("dangerous", [True, False])
+def test_devin_override_without_prompt(agents, agent_path, tmp_path, monkeypatch, dangerous):
+    from kankan.model_catalog import parse_type
+    from tests.helpers import enable_devin
+    enable_devin(agent_path)
+    project = agents.project
+    tune_dir = project.main_checkout / "kankan.tune"
+    tune_dir.mkdir(exist_ok=True)
+    command = ["devin", "--permission-mode", "dangerous" if dangerous else "normal", "--model", "{model}", "-p"]
+    (tune_dir / "agents.json").write_text(json.dumps({"devin": {"teamreview": command}}))
+    devin = parse_type("devin-gpt63astra-medium", boardsettings.adapters_for(project))
+    monkeypatch.setattr(boardsettings, "teammates", lambda project: [devin])
+    result = teamreview.teammates(project, "claude")
+    if dangerous:
+        assert result.teammates == []
+        assert messages.TEAMREVIEW_NEEDS_PROMPT.format(type=devin.name) in result.notes
+    else:
+        assert [t.argv for t in result.teammates] == [["devin", "--permission-mode", "normal",
+                                                     "--model", devin.model, "-p"]]
+
+
+@pytest.mark.parametrize("access", [[], ["--custom-full"]])
+def test_devin_full_access_override_keeps_the_shipped_command_skipped(agents, agent_path, tmp_path, monkeypatch, access):
+    from kankan.model_catalog import parse_type
+    from tests.helpers import enable_devin
+    enable_devin(agent_path)
+    project = agents.project
+    shipped = adapters.load_adapter(project.main_checkout, "devin")
+    override = {"full_access": access, **{key: [*getattr(shipped, key), *access]
+                                         for key in ("command", "partner", "partner_continue")}}
+    tune_dir = project.main_checkout / "kankan.tune"
+    tune_dir.mkdir(exist_ok=True)
+    (tune_dir / "agents.json").write_text(json.dumps({"devin": override}))
+    adapter = adapters.load_adapter(project.main_checkout, "devin")
+    assert adapter.teamreview == shipped.teamreview
+    assert not adapters.has_full_access(adapter, adapter.teamreview)
+    devin = parse_type("devin-gpt63astra-medium", boardsettings.adapters_for(project))
+    monkeypatch.setattr(boardsettings, "teammates", lambda project: [devin])
+
+    result = teamreview.teammates(project, "claude")
+    assert result.teammates == []
+    assert messages.TEAMREVIEW_NEEDS_PROMPT.format(type=devin.name) in result.notes
+
+    prompt = tmp_path / "prompt"
+    prompt.write_text("request")
+    result = teamreview.teammates(project, "claude", prompt)
+    assert [t.type for t in result.teammates] == [devin.name]
+
+
+def test_devin_custom_full_access_override_skips_custom_teamreview_without_prompt(agents, agent_path, tmp_path,
+                                                                                  monkeypatch):
+    from kankan.model_catalog import parse_type
+    from tests.helpers import enable_devin
+    enable_devin(agent_path)
+    project = agents.project
+    shipped = adapters.load_adapter(project.main_checkout, "devin")
+    access = ["--custom-full"]
+    override = {"full_access": access, **{key: [*getattr(shipped, key), *access]
+                                         for key in ("command", "partner", "partner_continue")},
+                "teamreview": ["devin", *access, "--model", "{model}", "-p"]}
+    tune_dir = project.main_checkout / "kankan.tune"
+    tune_dir.mkdir(exist_ok=True)
+    (tune_dir / "agents.json").write_text(json.dumps({"devin": override}))
+    adapter = adapters.load_adapter(project.main_checkout, "devin")
+    assert not adapters.has_shipped_full_access("devin", adapter.teamreview)
+    assert adapters.has_full_access(adapter, adapter.teamreview)
+    devin = parse_type("devin-gpt63astra-medium", boardsettings.adapters_for(project))
+    monkeypatch.setattr(boardsettings, "teammates", lambda project: [devin])
+
+    result = teamreview.teammates(project, "claude")
+    assert result.teammates == []
+    assert messages.TEAMREVIEW_NEEDS_PROMPT.format(type=devin.name) in result.notes
+
+    prompt = tmp_path / "prompt"
+    prompt.write_text("request")
+    result = teamreview.teammates(project, "claude", prompt)
+    assert [t.type for t in result.teammates] == [devin.name]
+
+
+@pytest.mark.parametrize("error_type", [RuntimeError, OSError])
+def test_prepare_cleans_snapshot_on_unexpected_exception(agents, tmp_path, monkeypatch, error_type):
+    _, agent = activate(agents)
+    prompt = tmp_path / "prompt"
+    prompt.write_text("request")
+    error = error_type("injected teammate failure")
+
+    def fail(*args, **kwargs):
+        raise error
+
+    from kankan import agentcmds
+    agent.env()
+    ctx = agentcmds.context("teamreview", project=agents.project)
+    monkeypatch.setattr(teamreview, "teammates", fail)
+    with pytest.raises(error_type) as exc:
+        teamreview.prepare(ctx, prompt)
+    assert exc.value is error
+    assert not (agent.worktree.parent / (teamreview.PREFIX + agent.instance)).exists()

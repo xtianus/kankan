@@ -7,14 +7,16 @@ import os
 import pytest
 
 from kankan.refstore import card_ref
-from kankan import alerts, boardsettings, instancestate, screenwatch
+from kankan import alerts, boardsettings, instancestate, screenwatch, stopall
 from kankan.cards import Record
+from kankan.errors import KankanError, Status
 from kankan.config import save_config
-from tests.helpers import bind_project
-from tests.launcher_fakes import make_launcher, release, run_steps
+from tests.helpers import bind_project, enable_devin
+from tests.launcher_fakes import DraftTmux, make_launcher, release, run_steps
 
 CLAUDE = "claude-opus55-medium"
 CODEX = "codex-gpt61sol-high"
+DEVIN = "devin-swe21-medium"
 PROMPT = "Run the current kankan task (kankan-implementation skill)."
 
 
@@ -35,10 +37,12 @@ def fake(fake_trello):
 
 
 @pytest.fixture
-def launchers(project):
+def launchers(project, agent_path):
     made = []
 
     def make(name="impl-claude-1", **kwargs):
+        if kwargs.get("harness") == "devin":
+            enable_devin(agent_path)
         launcher = make_launcher(project, name, **kwargs)
         made.append(launcher)
         return launcher
@@ -47,9 +51,9 @@ def launchers(project):
         release(project, launcher)
 
 
-def reserve(project, card, instance, assignment, kind="task"):
+def reserve(project, card, instance, assignment, kind="task", holder_type=CLAUDE):
     record = Record(card=card["id"], short=card["shortLink"], stage="impl", kind=kind, holder=instance,
-                    holder_type=CLAUDE, assignment=assignment, held="assigned")
+                    holder_type=holder_type, assignment=assignment, held="assigned")
     project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
 
 
@@ -59,6 +63,10 @@ def labels_of(fake, card_id):
 
 def comments(fake, card_id, text):
     return [c for c in fake.card_comments(card_id) if text in c]
+
+
+def failing(*args, **kwargs):
+    raise KankanError(Status.NETWORK_ERROR, "Trello timed out")
 
 
 def blocked_on_clear(project, fake, launcher, title="Task", kind="task"):
@@ -93,6 +101,52 @@ def test_screen_blocked_error_removed_on_recovery(project, fake, launchers):
     assert error not in labels_of(fake, card["id"])
     assert comments(fake, card["id"], "the agent's screen is recognized again; the task goes on.")
     assert launcher.tmux.pastes == ["/clear", PROMPT]
+
+
+def test_recognition_without_publication_clears_the_active_block_and_keeps_recovery_metadata(
+        project, fake, launchers):
+    """A recognized screen is no longer an active block even while board publication is disabled; the episode's
+    metadata stays, so the ordinary recovery publication can finish when publication is enabled again."""
+    launcher = launchers()
+    card = blocked_on_clear(project, fake, launcher)
+    before = instancestate.load_state(project.paths, launcher.instance).screen_blocked
+    assert before is not None and before["blocked"] is True
+    launcher.tmux.show("ready")
+    assert screenwatch.step(launcher, launcher.screen(), publish=False) is False
+    episode = instancestate.load_state(project.paths, launcher.instance).screen_blocked
+    assert episode == {**before, "blocked": False}
+    assert project.cfg.labels["error"] in labels_of(fake, card["id"])
+    assert not comments(fake, card["id"], "the agent's screen is recognized again; the task goes on.")
+    assert screenwatch.step(launcher, launcher.screen()) is False
+    assert instancestate.load_state(project.paths, launcher.instance).screen_blocked is None
+    assert project.cfg.labels["error"] not in labels_of(fake, card["id"])
+    assert comments(fake, card["id"], "the agent's screen is recognized again; the task goes on.")
+
+
+def test_failed_recovery_clears_the_active_block_keeps_metadata_and_leaves_stop_diagnosis_to_delivery(
+        project, fake, launchers, monkeypatch):
+    """A board failure during recovery does not make the recognized screen blocked again: the metadata needed to
+    retry the removal and comment stays, while stop reporting can show a current delivery failure instead."""
+    launcher = launchers()
+    card = blocked_on_clear(project, fake, launcher)
+    before = instancestate.load_state(project.paths, launcher.instance).screen_blocked
+    assert before is not None and before["blocked"] is True
+    real_comment = project.trello.comment_once
+    monkeypatch.setattr(project.trello, "comment_once", failing)
+    launcher.tmux.show("ready")
+    assert screenwatch.step(launcher, launcher.screen()) is False
+    episode = instancestate.load_state(project.paths, launcher.instance).screen_blocked
+    assert episode == {**before, "blocked": False}
+    assert project.cfg.labels["error"] not in labels_of(fake, card["id"])
+    assert not comments(fake, card["id"], "the agent's screen is recognized again; the task goes on.")
+    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(state, "delivery", {
+        "kind": "forward", "attempt": 2, "n": 1, "failed": True, "label_set": True, "devin": True}))
+    assert "delivery failed" in stopall._state_line(project, launcher.instance)
+    monkeypatch.setattr(project.trello, "comment_once", real_comment)
+    assert screenwatch.step(launcher, launcher.screen()) is False
+    assert instancestate.load_state(project.paths, launcher.instance).screen_blocked is None
+    assert project.cfg.labels["error"] not in labels_of(fake, card["id"])
+    assert comments(fake, card["id"], "the agent's screen is recognized again; the task goes on.")
 
 
 def test_last_write_line_only_within_a_minute_and_user_removed_error_not_set_again(project, fake, launchers):
@@ -230,3 +284,54 @@ def test_trust_answered_only_under_worktree_root(project, fake, launchers, tmp_p
     events = [json.loads(line) for line in (project.paths.kankan_dir / "log.jsonl").read_text().splitlines()]
     answered = [e for e in events if e["event"] == "dialog_answered" and e.get("dialog") == "model_retirement"]
     assert answered and any("retires on" in line for line in answered[0]["text"])
+
+
+# ------------------------------------------------------------------ Devin: a pasted text kept in the composer while
+# an unrecognized screen covers it (devin-delivery F§1, T§2)
+
+def blocked_over_a_draft(project, fake, launchers, ignore_submits):
+    """A Devin task whose prompt was pasted and kept in the composer, then a dialog covering the pane for 75 s."""
+    tmux = DraftTmux(ignore_submits)
+    launcher = launchers("impl-devin-1", harness="devin", agent_type=DEVIN, tmux=tmux)
+    launcher.fresh_agent = True
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    reserve(project, card, launcher.instance, "d" * 16, holder_type=DEVIN)
+    for _ in range(10):
+        run_steps(launcher, 1)
+        if tmux.draft == PROMPT or tmux.submitted:
+            break
+    assert tmux.pastes == [PROMPT]
+    tmux.cover("unknown")
+    run_steps(launcher, 75)
+    assert project.cfg.labels["error"] in labels_of(fake, card["id"])
+    assert len(comments(fake, card["id"], "shows a screen kankan does not recognize")) == 1
+    return launcher, card, tmux
+
+
+def test_a_manual_submit_during_a_screen_block_is_not_resent(project, fake, launchers):
+    """The member submits the kept prompt by hand while the dialog hides the composer: the recovered screen shows its
+    new echo, so the delivery counts as made and the prompt goes neither out again nor as a key."""
+    launcher, card, tmux = blocked_over_a_draft(project, fake, launchers, ignore_submits=99)
+    assert tmux.keys == [] and launcher.writes != []
+    tmux.user_enter()
+    tmux.uncover()
+    run_steps(launcher, 5)
+    assert launcher.tmux.pastes == [PROMPT] and tmux.keys == [] and tmux.submitted == [PROMPT]
+    assert launcher.state == "working" and launcher.delivery is None and launcher.writes == []
+    assert project.cfg.labels["error"] not in labels_of(fake, card["id"])
+    assert comments(fake, card["id"], "the agent's screen is recognized again; the task goes on.")
+    run_steps(launcher, 20)
+    assert launcher.tmux.pastes == [PROMPT] and tmux.keys == [] and tmux.submitted == [PROMPT]
+
+
+def test_a_draft_left_through_a_screen_block_is_retried_by_the_key_alone_after_recovery(project, fake, launchers):
+    """The pending prompt is not pasted again on recovery: with the draft visible again, the first submit-only attempt
+    goes out, and the block's `Error` is removed as usual."""
+    launcher, card, tmux = blocked_over_a_draft(project, fake, launchers, ignore_submits=1)
+    assert tmux.draft == PROMPT and tmux.keys == []
+    tmux.uncover()
+    run_steps(launcher, 6)
+    assert launcher.tmux.pastes == [PROMPT] and tmux.keys == [["Enter"]] and tmux.submitted == [PROMPT]
+    assert launcher.state == "working" and launcher.delivery is None
+    assert project.cfg.labels["error"] not in labels_of(fake, card["id"])
+    assert comments(fake, card["id"], "the agent's screen is recognized again; the task goes on.")

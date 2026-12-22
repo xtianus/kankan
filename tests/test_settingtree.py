@@ -199,8 +199,9 @@ def spec_of(key: str) -> boardconfig.CardSpec:
     return boardconfig.CardSpec(key, {"codex": CODEX}, {"codex": None if optional else SEED}, optional=optional)
 
 
-def evaluate(card: Card, state: boardconfig.SettingsState, key: str = "impl") -> boardconfig.Evaluation:
-    return boardconfig.evaluate(SettingsRead([card], NOW, True), state, {key: spec_of(key)})
+def evaluate(card: Card, state: boardconfig.SettingsState, key: str = "impl",
+             evidence: boardconfig.Evidence | None = None) -> boardconfig.Evaluation:
+    return boardconfig.evaluate(SettingsRead([card], NOW, True), state, {key: spec_of(key)}, evidence=evidence)
 
 
 def in_force_state(key: str, value: object) -> boardconfig.SettingsState:
@@ -373,3 +374,196 @@ def test_a_card_spec_builds_the_tree_of_each_harness_from_its_levels(devin, git_
     assert spec.tree("devin").options(()) == st.Options("cost", ("free", "paid"))
     claude_options = spec.tree("claude").options(())
     assert claude_options is not None and claude_options.level == "family"
+
+
+def evidence_tick(ident: str, seconds: float = 20, checklist_id: str = "k1") -> boardconfig.UserTick:
+    return boardconfig.UserTick(ident, (NOW - timedelta(seconds=seconds)).isoformat(), checklist_id)
+
+
+def confirmation_state(card: Card) -> boardconfig.SettingsState:
+    state = evaluate(card, in_force_state("impl", SEED)).state
+    state.cards[card.id]["confirm"] = boardconfig.new_confirm("impl", (NOW - timedelta(minutes=2)).isoformat())
+    return state
+
+
+def test_confirmation_round_trips_and_replay() -> None:
+    card = setting_card("impl", "62+", "sol+", "medium+")
+    first = evaluate(card, confirmation_state(card), evidence={"c1": [evidence_tick("a")]})
+    assert len(first.actions) == 1 and "unchanged" in first.actions[0].text
+    assert first.actions[0].mention is False
+    ticks = [evidence_tick("a"), evidence_tick("b", 19)]
+    second = evaluate(card, first.state, evidence={"c1": ticks})
+    assert len(second.actions) == 1 and second.actions[0].id != first.actions[0].id
+    assert evaluate(card, second.state, evidence={"c1": ticks}).actions == []
+
+
+def test_equal_dates_and_replacement_scope() -> None:
+    card = setting_card("impl", "62+", "sol+", "medium+")
+    state = confirmation_state(card)
+    entry = state.cards["c1"]["confirm"]
+    entry.update(since=evidence_tick("a").date, seen=["a"], replaced={"k1": evidence_tick("a").date})
+    ticks = [evidence_tick("a"), evidence_tick("b"), evidence_tick("c", 19), evidence_tick("d", 20, "other")]
+    assert [t.id for t in boardconfig.outstanding(entry, ticks)] == ["c", "d"]
+    assert len(evaluate(card, state, evidence={"c1": ticks}).actions) == 1
+
+
+def test_confirmation_waits_for_choice_completion() -> None:
+    card = setting_card("impl", "62+", "sol+", "medium+")
+    progress = setting_card("impl", "62+", "sol", "terra")
+    ticks = {"c1": [evidence_tick("a")]}
+    pending = evaluate(progress, confirmation_state(card), evidence=ticks)
+    assert pending.actions == []
+    done = evaluate(card, pending.state, evidence=ticks)
+    assert len(done.actions) == 1 and "unchanged" in done.actions[0].text
+    assert evaluate(card, done.state, evidence=ticks).actions == []
+
+
+@pytest.mark.parametrize("seconds", [9.999, -1])
+def test_recent_history_defers_whole_judgement(seconds: float) -> None:
+    old = setting_card("impl", "62+", "sol+", "medium+")
+    changed = setting_card("impl", "62+", "terra+", "high+")
+    result = evaluate(changed, confirmation_state(old), evidence={"c1": [evidence_tick("a", seconds)]})
+    assert result.actions == [] and result.values["impl"] == {"codex": SEED}
+
+
+def test_tick_after_card_activity_can_confirm() -> None:
+    card = setting_card("impl", "62+", "sol+", "medium+")
+    result = evaluate(card, confirmation_state(card), evidence={"c1": [evidence_tick("a", 29.999)]})
+    assert len(result.actions) == 1 and "unchanged" in result.actions[0].text
+
+
+def test_unknown_history_retries_and_applied_answers_it() -> None:
+    card = setting_card("impl", "62+", "sol+", "medium+")
+    state = confirmation_state(card)
+    state.cards["c1"]["confirm"]["covered"] = "old"
+    unknown = evaluate(card, state, evidence={"c1": None})
+    assert unknown.state.cards["c1"]["confirm"]["covered"] == "old"
+    assert len(evaluate(card, unknown.state, evidence={"c1": [evidence_tick("a")]}).actions) == 1
+    changed = setting_card("impl", "62+", "terra+", "high+")
+    applied = evaluate(changed, unknown.state, evidence={"c1": None})
+    assert len(applied.actions) == 1 and "applied" in applied.actions[0].text
+    assert evaluate(changed, applied.state, evidence={"c1": [evidence_tick("a")]}).actions == []
+
+
+@pytest.mark.parametrize("key", [None, "other"])
+def test_confirmation_baseline_and_removed_card(key: str | None) -> None:
+    card = setting_card("impl", "62+", "sol+", "medium+")
+    state = in_force_state("impl", SEED)
+    if key is not None:
+        state.cards["c1"] = {"confirm": boardconfig.new_confirm(key, evidence_tick("old", 60).date)}
+    result = evaluate(card, state, evidence={"c1": [evidence_tick("a")]})
+    assert not result.actions
+    assert result.state.cards["c1"]["confirm"]["since"] == NOW.isoformat()
+    removed = boardconfig.evaluate(SettingsRead([], NOW, True), result.state, {"impl": spec_of("impl")})
+    assert "confirm" not in removed.state.cards.get("c1", {})
+
+
+@pytest.mark.parametrize("damage", [{"since": 12}, {"replaced": {"k1": "never"}}, {"seen": None}, {"covered": 1}, None])
+def test_malformed_confirmation_is_dropped(damage: dict[str, object] | None) -> None:
+    entry = boardconfig.new_confirm("impl", NOW.isoformat())
+    if damage is None:
+        del entry["covered"]
+    else:
+        entry.update(damage)
+    state = boardconfig.SettingsState.from_dict({"cards": {"c1": {"confirm": entry}}})
+    assert "confirm" not in state.cards["c1"]
+
+
+def two_harness_card(key: str = "impl", optional: bool = False) -> tuple[Card, boardconfig.CardSpec]:
+    card = setting_card(key, "62+", "sol+", "medium+")
+    other = setting_card(key, "opus+", "55+", "high+").checklists[0]
+    other.id, other.name, other.pos = "k2", "claude", 0.0
+    card.checklists.append(other)
+    spec = boardconfig.CardSpec(key, {"codex": CODEX, "claude": CLAUDE},
+                                {"codex": None if optional else SEED,
+                                 "claude": None if optional else "claude-opus55-high"}, optional=optional)
+    return card, spec
+
+
+def test_other_checklist_progress_delays_all_ticks() -> None:
+    card, spec = two_harness_card()
+    state = boardconfig.evaluate(SettingsRead([card], NOW, True), boardconfig.SettingsState(), {"impl": spec}).state
+    state.cards["c1"]["confirm"] = boardconfig.new_confirm("impl", evidence_tick("old", 60).date)
+    progress, _ = two_harness_card()
+    progress.checklists[1].items = setting_card("impl", "opus+", "55", "5").checklists[0].items
+    ticks = {"c1": [evidence_tick("a"), evidence_tick("b", 19, "k2")]}
+    pending = boardconfig.evaluate(SettingsRead([progress], NOW, True), state, {"impl": spec}, evidence=ticks)
+    assert pending.actions == []
+    done = boardconfig.evaluate(SettingsRead([card], NOW, True), pending.state, {"impl": spec}, evidence=ticks)
+    assert len(done.actions) == 1 and "unchanged" in done.actions[0].text
+    assert boardconfig.evaluate(SettingsRead([card], NOW, True), done.state, {"impl": spec}, evidence=ticks).actions == []
+
+
+@pytest.mark.parametrize("case", ["applied", "fixed", "invalid"])
+def test_other_judgement_answers_evidence(case: str) -> None:
+    card = setting_card("impl", "62+", "sol+", "medium+")
+    state = confirmation_state(card)
+    if case == "applied":
+        card = setting_card("impl", "62+", "terra+", "high+")
+    elif case == "fixed":
+        broken = setting_card("impl", "62+", "sol+", "terra+")
+        state = evaluate(broken, state).state
+    else:
+        card = setting_card("impl", "62+", "sol+", "terra+")
+    ticks = {"c1": [evidence_tick("a")]}
+    result = evaluate(card, state, evidence=ticks)
+    comments = [a for a in result.actions if a.kind == "comment"]
+    assert len(comments) == 1
+    expected = "two items ticked" if case == "invalid" else case
+    assert expected in comments[0].text
+    assert "unchanged" not in comments[0].text
+    assert not [a for a in evaluate(card, result.state, evidence=ticks).actions if a.kind == "comment"]
+
+
+def test_duplicate_cards_answer_ticks_with_duplicate_comments() -> None:
+    card = setting_card("impl", "62+", "sol+", "medium+")
+    duplicate = setting_card("impl", "62+", "sol+", "medium+", card_id="c2")
+    state = confirmation_state(card)
+    state.cards["c2"] = {"confirm": boardconfig.new_confirm("impl", evidence_tick("old", 60).date)}
+    ticks = {"c1": [evidence_tick("a")], "c2": [evidence_tick("b")]}
+    result = boardconfig.evaluate(SettingsRead([card, duplicate], NOW, True), state, {"impl": spec_of("impl")}, evidence=ticks)
+    comments = [a for a in result.actions if a.kind == "comment"]
+    assert len(comments) == 2 and all("duplicate" in a.text for a in comments)
+    again = boardconfig.evaluate(SettingsRead([card, duplicate], NOW, True), result.state, {"impl": spec_of("impl")}, evidence=ticks)
+    assert not [a for a in again.actions if a.kind == "comment"]
+
+
+@pytest.mark.parametrize("empty", ["none", "codex", "both"])
+def test_confirmation_text_order_and_optional_values(empty: str) -> None:
+    key = boardconfig.TEAMREVIEW
+    card, spec = two_harness_card(key, optional=True)
+    if empty in ("codex", "both"):
+        card.checklists[0].items = []
+    if empty == "both":
+        card.checklists[1].items = []
+    state = boardconfig.evaluate(SettingsRead([card], NOW, True), boardconfig.SettingsState(), {key: spec}).state
+    state.cards["c1"]["confirm"] = boardconfig.new_confirm(key, evidence_tick("old", 60).date)
+    result = boardconfig.evaluate(SettingsRead([card], NOW, True), state, {key: spec}, evidence={"c1": [evidence_tick("a")]})
+    assert len(result.actions) == 1
+    text = result.actions[0].text
+    if empty == "both":
+        assert "no teammate" in text
+    elif empty == "codex":
+        assert "claude-opus55-high" in text and "codex" not in text
+    else:
+        assert text.index("claude-opus55-high") < text.index(SEED)
+
+
+@pytest.mark.parametrize("refusal", ["probes", "costs"])
+def test_refusal_stays_during_progress_and_retick(refusal: str) -> None:
+    card = setting_card("impl", "62+", "sol+", "medium+")
+    state = confirmation_state(card)
+    state.cards["c1"].update({refusal: {"codex": {"type": SEED}}, "invalid": True, "owned_error": True})
+    progress = setting_card("impl", "62+", "sol", "terra")
+    ticks = {"c1": [evidence_tick("a")]}
+    pending = evaluate(progress, state, evidence=ticks)
+    assert pending.state.cards["c1"][refusal]
+    assert not [a for a in pending.actions if a.kind == "remove_error"]
+    done = evaluate(card, pending.state, evidence=ticks)
+    assert done.state.cards["c1"][refusal]
+    assert not [a for a in done.actions if a.kind == "remove_error"]
+    comments = [a for a in done.actions if a.kind == "comment"]
+    assert len(comments) == 1 and "unchanged" in comments[0].text and comments[0].mention is False
+    if refusal == "probes":
+        changed = setting_card("impl", "62+", "terra+", "high+")
+        assert not evaluate(changed, done.state).state.cards["c1"]["probes"]

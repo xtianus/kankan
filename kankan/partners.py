@@ -1,4 +1,5 @@
-"""Partners of strong-weak collaboration in implementation (strong-weak T§5–§9): the attempts an implementer (the lead)
+"""Partners of strong-weak collaboration in implementation, review and integration (strong-weak T§5–§9, partner-tests
+T§1): the attempts a phase agent (the lead)
 starts with ``kankan partner``, their records and files, the runner that runs each partner in its own Unix session,
 the waits that keep the lead's cache warm, the ways attempts end, and the refusal of agent commands run by a partner.
 
@@ -514,7 +515,8 @@ def _skipped(ctx: AgentContext) -> Optional[str]:
         with project_lock(ctx.project.paths):
             card, _, _ = agentcmds.locked_card(ctx, check=False)
         frozen = _enabled(ctx, card)
-    return messages.PARTNER_SKIPPED_REASON if frozen is False else None
+    return (messages.PARTNER_SKIPPED_REASON.format(item=messages.partner_skip_item(ctx.phase))
+            if frozen is False else None)
 
 
 def list_attempts(ctx: AgentContext) -> dict[str, Any]:
@@ -593,7 +595,8 @@ def start(ctx: AgentContext, type_name: str, brief_path: str) -> dict[str, Any]:
         with project_lock(paths):
             card, _, _ = agentcmds.locked_card(ctx)  # live: in its list (``ineligible``), no `HOLD` (``on_hold``)
         if not _enabled(ctx, card):
-            raise KankanError(Status.NEEDS_ACTION, messages.PARTNER_SKIPPED)
+            raise KankanError(Status.NEEDS_ACTION,
+                             messages.PARTNER_SKIPPED.format(item=messages.partner_skip_item(ctx.phase)))
         found = availability(project, ctx.instance, task_id, ctx.lease.harness)
         agent_type = found.types.get(type_name)
         if agent_type is None:
@@ -648,7 +651,8 @@ def continue_attempt(ctx: AgentContext, parent_id: int, brief_path: str) -> dict
         with project_lock(paths):
             card, _, _ = agentcmds.locked_card(ctx)
         if not _enabled(ctx, card):
-            raise KankanError(Status.NEEDS_ACTION, messages.PARTNER_SKIPPED)
+            raise KankanError(Status.NEEDS_ACTION,
+                             messages.PARTNER_SKIPPED.format(item=messages.partner_skip_item(ctx.phase)))
         brief = _brief(brief_path)
         missing = messages.PARTNER_NO_SUCH.format(ids=parent_id)
         if not any(r["id"] == parent_id for _, r in attempts(paths, ctx.instance, task_id)):

@@ -1,0 +1,874 @@
+"""The dispatcher's Inspector step (inspector technical §2–§4): candidate tiers, at most one run, the run's outcomes,
+waits, the setting turned off, the end of occurrences and the status entries. The worker is replaced by a fake."""
+import json
+
+import pytest
+
+from kankan import boardsettings, diag, inspector, inspector_dispatch, inspector_publish, inspector_run, \
+    inspectorstate, labels, workflow
+from kankan.adapters import load_adapter
+from kankan.boardreader import LIVE
+from kankan.errors import KankanError, Status
+from kankan.model_catalog import parse_type
+from tests.agent_helpers import configure
+from tests.helpers import MemoryState, bind_project, write_settings
+
+ACTIONABLE = dict(verdict="actionable", title="Fix it", symptom="s", cause="c", evidence="e", prompt="p",
+                  verification="v", responsible=None)
+
+
+@pytest.fixture
+def project(git_repo, fake_trello, monkeypatch):
+    project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False)
+    configure(project, monkeypatch)
+    monkeypatch.setattr(inspector_publish, "_HISTORY_CHECKED", set())
+    monkeypatch.setattr(inspector_publish, "_RETRY_AT", {})
+    return project
+
+
+@pytest.fixture
+def fake(fake_trello):
+    return fake_trello
+
+
+def agent_type(name):
+    harness = name.split("-", 1)[0]
+    return parse_type(name, {harness: load_adapter(None, harness)})
+
+
+CLAUDE = "claude-opus55-medium"
+CODEX = "codex-gpt61terra-medium"
+
+
+class Worker:
+    """The worker's API as the step uses it: each launch runs ``outcome`` (status, result)."""
+
+    def __init__(self, project, monkeypatch):
+        self.project = project
+        self.outcomes = []
+        self.launched = []
+        self.stopped = []
+        monkeypatch.setattr(inspector_run, "available", lambda adapter: True)
+        monkeypatch.setattr(inspector_run, "launch", self.launch)
+        monkeypatch.setattr(inspector_run, "stop", lambda project, occ_id: self.stopped.append(occ_id))
+        monkeypatch.setattr(inspector_run, "poll", self.poll)
+        real_prepare = inspector_run.prepare
+        monkeypatch.setattr(inspector_run, "prepare",
+                            lambda project, occ_id, attempt, brief: self.prepare(real_prepare, project, occ_id,
+                                                                                 attempt, brief))
+        self.briefs = []
+
+    def prepare(self, real, project, occ_id, attempt, brief):
+        self.briefs.append(brief)
+        return real(project, occ_id, attempt, brief)
+
+    def launch(self, project, occ_id, attempt_id):
+        self.launched.append((occ_id, attempt_id))
+        folder = inspector_run.attempt_dir(project.paths, occ_id, attempt_id)
+        (folder / "launch.json").write_text("{}")
+        status, result = self.outcomes.pop(0)
+        (folder / "transcript.txt").write_text("inspector run\n")
+        if result is not None:
+            (folder / "result.json").write_text(json.dumps(result))
+
+        def finish(journal):
+            attempt = journal.occurrences[occ_id].attempt
+            attempt.status = status
+            attempt.blocked = "usage_limit" if status == "blocked" else None
+        inspectorstate.update(project.paths, finish)
+
+    def poll(self, project, occ_id):
+        occ = inspectorstate.load(project.paths).occurrences[occ_id]
+        return occ.attempt.status
+
+
+@pytest.fixture
+def worker(project, monkeypatch):
+    monkeypatch.setattr(inspector_run, "sandbox_problem", lambda: None, raising=False)
+    return Worker(project, monkeypatch)
+
+
+@pytest.fixture
+def candidates(project, monkeypatch):
+    """The tiers: Analysis has claude and codex unless a test changes ``tiers``."""
+    tiers = {"analysis": [CLAUDE, CODEX], "impl": [], "review": [], "integration": [], "teamreview": [],
+             "partners": []}
+    monkeypatch.setattr(boardsettings, "phase_types", lambda project, phase: [agent_type(n) for n in tiers[phase]])
+    monkeypatch.setattr(boardsettings, "teammates", lambda project: [agent_type(n) for n in tiers["teamreview"]])
+    monkeypatch.setattr(boardsettings, "partners", lambda project: [agent_type(n) for n in tiers["partners"]])
+    monkeypatch.setattr(inspector_dispatch, "light_context",
+                        lambda project, snapshot, records: workflow.Context(project=project, snapshot=snapshot,
+                                                                            records={}))
+    return tiers
+
+
+def turn_on(project):
+    write_settings(project.main_checkout, {"inspector_enabled": True})
+
+
+def fail_card(project, fake, agent=CLAUDE, list_key="impl"):
+    """A card whose agent failed: `Error` written with its attribution, opening an occurrence."""
+    card = fake.add_card(project.cfg.lists[list_key], "Task")
+    labels.set_label(project, card["id"], project.cfg.labels["error"], "inactivity", MemoryState(),
+                     attribution=inspector.Attribution(detail="no signal", agent_type=agent, phase=list_key,
+                                                       task_id="t1", screen="the screen\n",
+                                                       screen_source="launcher"))
+    return card["id"]
+
+
+def step(project):
+    inspector_dispatch.step(project, project.board.snapshot(LIVE), {})
+
+
+def only(project):
+    [occ] = inspectorstate.load(project.paths).occurrences.values()
+    return occ
+
+
+def comments_on(fake, card_id, needle):
+    return [c for c in fake.state["comments"].values()
+            if c["data"]["card"]["id"] == card_id and needle in c["data"]["text"]]
+
+
+# ------------------------------------------------------------------------------------------ candidates
+
+def test_the_failed_harness_is_excluded_and_ties_go_by_name(project, candidates, worker):
+    ctx = workflow.Context(project=project, snapshot=None, records={})
+    chosen, _ = inspector_dispatch.choose(project, ctx, "claude", lambda t: True)
+    assert chosen.agent_type.name == CODEX and chosen.settings_key == "analysis"
+    chosen, _ = inspector_dispatch.choose(project, ctx, None, lambda t: True)
+    assert chosen.agent_type.name == CLAUDE
+
+
+def test_tiers_fall_back_to_implementation_then_any_type(project, candidates, worker):
+    ctx = workflow.Context(project=project, snapshot=None, records={})
+    candidates["analysis"] = [CLAUDE]
+    candidates["impl"] = [CODEX]
+    chosen, _ = inspector_dispatch.choose(project, ctx, "claude", lambda t: True)
+    assert chosen.settings_key == "impl"
+    candidates["impl"] = []
+    candidates["partners"] = [CODEX]
+    chosen, _ = inspector_dispatch.choose(project, ctx, "claude", lambda t: True)
+    assert chosen.settings_key == "partners"
+    candidates["partners"] = []
+    chosen, reason = inspector_dispatch.choose(project, ctx, "claude", lambda t: True)
+    assert chosen is None and "claude" in reason
+
+
+def test_unavailable_candidates_are_skipped_with_their_reason(project, candidates, worker):
+    ctx = workflow.Context(project=project, snapshot=None, records={}, logged_out={"codex"})
+    chosen, reason = inspector_dispatch.choose(project, ctx, "claude", lambda t: True)
+    assert chosen is None and reason == "codex logged out"
+    ctx = workflow.Context(project=project, snapshot=None, records={})
+    chosen, _ = inspector_dispatch.choose(project, ctx, "claude", lambda t: t.harness != "codex")
+    assert chosen is None  # no verified Inspector profile
+
+
+# ---------------------------------------------------------------------------------------------- the run
+
+def test_an_actionable_run_publishes_one_linked_fix_card(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+    worker.outcomes.append(("done", ACTIONABLE))
+    step(project)
+    assert worker.launched and only(project).attempt.agent_type == CODEX
+    assert "the screen" in worker.briefs[0] and "no signal" in worker.briefs[0]
+    step(project)
+    occ = only(project) if inspectorstate.load(project.paths).occurrences else None
+    fixes = [c for c in fake.state["cards"].values() if inspector.MARKER_PREFIX in (c.get("desc") or "")]
+    assert len(fixes) == 1 and fixes[0]["idList"] == project.cfg.lists["analysis"]
+    assert len(comments_on(fake, source, "prepared a fix card")) == 1
+    assert occ is None or occ.state == inspectorstate.PUBLISHED
+    step(project)
+    assert len(worker.launched) == 1  # nothing more for this occurrence
+
+
+def test_one_run_at_a_time_and_the_others_wait(project, fake, candidates, worker):
+    turn_on(project)
+    fail_card(project, fake)
+    fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+    waits = sorted((o.state, o.wait) for o in inspectorstate.load(project.paths).occurrences.values())
+    assert waits == [("queued", inspector_dispatch.WAIT_RUNNING), ("running", None)]
+
+
+def test_one_unexpected_exit_is_retried_then_the_second_fails(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+    worker.outcomes += [("exited", None), ("exited", None)]
+    step(project)
+    step(project)  # the exit is seen: queued again, retry spent, launched again
+    step(project)
+    assert len(worker.launched) == 2
+    occ = only(project)
+    assert occ.state == inspectorstate.FAILED
+    assert len(comments_on(fake, source, "kankan: inspection failed")) == 1
+
+
+def test_a_usage_limit_requeues_without_spending_the_retry(project, fake, candidates, worker):
+    turn_on(project)
+    fail_card(project, fake)
+    worker.outcomes += [("blocked", None), ("running", None)]
+    step(project)
+    step(project)
+    occ = only(project)
+    assert occ.state == inspectorstate.QUEUED and not occ.retried and occ.wait == "codex usage limit"
+    assert len(worker.launched) == 1
+    inspectorstate.update(project.paths, lambda j: setattr(j.occurrences[occ.id], "not_before", 0))
+    step(project)
+    assert len(worker.launched) == 2
+
+
+def test_an_inconclusive_run_comments_and_creates_no_card(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+    worker.outcomes.append(("done", {"verdict": "inconclusive", "checked": "logs", "missing": "trace"}))
+    step(project)
+    step(project)
+    assert len(comments_on(fake, source, "kankan: inspection inconclusive")) == 1
+    assert not [c for c in fake.state["cards"].values() if inspector.MARKER_PREFIX in (c.get("desc") or "")]
+
+
+def test_an_unknown_failed_harness_gets_one_comment_and_no_run(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake, agent=inspectorstate.UNKNOWN_AGENT)
+    step(project)
+    step(project)
+    assert worker.launched == []
+    assert len(comments_on(fake, source, "kankan: inspection could not run")) == 1
+
+
+# ------------------------------------------------------------------------------------------------ waits
+
+def test_hold_and_a_closed_destination_explain_the_wait(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+    fake.state["cards"][source]["idLabels"].append(project.cfg.labels["hold"])
+    step(project)
+    assert only(project).wait == inspector_dispatch.WAIT_HOLD and worker.launched == []
+    fake.state["cards"][source]["idLabels"].remove(project.cfg.labels["hold"])
+    fake.state["lists"][project.cfg.lists["analysis"]]["closed"] = True
+    step(project)
+    assert only(project).wait == inspector_dispatch.WAIT_DESTINATION.format(name="analysis")
+
+
+def test_removing_error_closes_the_inspection_and_stops_its_run(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+    fake.state["cards"][source]["idLabels"].remove(project.cfg.labels["error"])
+    step(project)
+    assert worker.stopped and inspectorstate.load(project.paths).active == {}
+
+
+def test_moving_the_source_out_of_the_eligible_lists_closes_it(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+    fake.user_move(source, project.cfg.lists["done"])
+    step(project)
+    journal = inspectorstate.load(project.paths)
+    assert journal.active == {}
+    assert all(o.state == inspectorstate.CLOSED for o in journal.occurrences.values())
+
+
+# -------------------------------------------------------------------------------------- the setting off
+
+def test_off_without_journal_does_nothing(project, fake, candidates, worker):
+    step(project)
+    assert not inspectorstate.root(project.paths).exists()
+
+
+def test_turned_off_keeps_queued_inspections_waiting(project, fake, candidates, worker):
+    turn_on(project)
+    fail_card(project, fake)
+    write_settings(project.main_checkout, {"inspector_enabled": False})
+    step(project)
+    assert only(project).wait == inspector_dispatch.WAIT_DISABLED and worker.launched == []
+    turn_on(project)
+    worker.outcomes.append(("running", None))
+    step(project)
+    assert worker.launched
+
+
+def test_turned_off_still_finishes_an_existing_fix_card(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    source = fail_card(project, fake)
+    worker.outcomes.append(("done", ACTIONABLE))
+    step(project)
+    real = inspector_publish._link
+    monkeypatch.setattr(inspector_publish, "_link", lambda *args: "held back")  # the link waits
+    step(project)
+    write_settings(project.main_checkout, {"inspector_enabled": False})
+    monkeypatch.setattr(inspector_publish, "_link", real)
+    step(project)
+    assert len(comments_on(fake, source, "prepared a fix card")) == 1
+
+
+# ------------------------------------------------------------------------------------------------ status
+
+def test_status_lists_waiting_inspections(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+    fake.state["cards"][source]["idLabels"].append(project.cfg.labels["hold"])
+    step(project)
+    entries = inspector_dispatch.status_entries(project)
+    assert [(e["card"], e["state"], e["wait"]) for e in entries] == [(source, "queued", inspector_dispatch.WAIT_HOLD)]
+    lines = diag.inspector_lines([dict(entries[0], short="abc")])
+    assert lines == [f"  abc  queued, waiting: {inspector_dispatch.WAIT_HOLD}"]
+
+
+def test_status_without_journal_has_no_inspector_entries(project):
+    assert inspector_dispatch.status_entries(project) == []
+
+
+def test_a_created_fix_card_survives_the_recovery_of_its_source(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    source = fail_card(project, fake)
+    worker.outcomes.append(("done", ACTIONABLE))
+    step(project)
+    real = inspector_publish._link
+    monkeypatch.setattr(inspector_publish, "_link", lambda *args: "held back")
+    step(project)  # the card exists, its link waits
+    labels.clear_label(project, source, project.cfg.labels["error"], None, None)  # recovery removes `Error`
+    monkeypatch.setattr(inspector_publish, "_link", real)
+    step(project)
+    fixes = [c for c in fake.state["cards"].values() if inspector.MARKER_PREFIX in (c.get("desc") or "")]
+    assert len(fixes) == 1 and not fixes[0]["closed"]
+    assert len(comments_on(fake, source, "prepared a fix card")) == 1
+
+
+def test_a_harness_blocked_during_the_run_lets_another_one_inspect(project, fake, candidates, worker):
+    turn_on(project)
+    fail_card(project, fake, agent=None)  # no failed harness: claude comes first by name
+    worker.outcomes += [("blocked", None), ("running", None)]
+    step(project)
+    step(project)  # claude met a usage limit: codex starts at once, the retry unspent
+    occ = only(project)
+    assert occ.attempt.harness == "codex" and not occ.retried and len(worker.launched) == 2
+
+
+def _stopped(project, occ_id, suspended=True, **fields):
+    """What `kankan stop` leaves: the attempt reserved again and suspended, without its launch record."""
+    def apply(journal):
+        attempt = journal.occurrences[occ_id].attempt
+        attempt.status = "reserved"
+        attempt.suspended = suspended
+        for name, value in fields.items():
+            setattr(attempt, name, value)
+        folder = inspector_run.attempt_dir(project.paths, occ_id, attempt.id)
+        (folder / "launch.json").unlink(missing_ok=True)
+    inspectorstate.update(project.paths, apply)
+
+
+def test_a_run_stopped_past_its_deadline_starts_again_with_a_fresh_one(project, fake, candidates, worker):
+    turn_on(project)
+    fail_card(project, fake)
+    worker.outcomes += [("running", None), ("running", None)]
+    step(project)
+    occ = only(project)
+    _stopped(project, occ.id, deadline=0)  # the project stayed stopped longer than the run's time
+    step(project)
+    occ = only(project)
+    assert len(worker.launched) == 2 and occ.state == inspectorstate.RUNNING
+    assert occ.attempt.deadline > 0 and not occ.retried
+
+
+def test_a_stopped_run_whose_source_went_on_hold_waits_in_the_queue(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+    _stopped(project, only(project).id)
+    fake.state["cards"][source]["idLabels"].append(project.cfg.labels["hold"])
+    step(project)
+    occ = only(project)
+    assert occ.state == inspectorstate.QUEUED and occ.wait == inspector_dispatch.WAIT_HOLD
+    assert len(worker.launched) == 1
+
+
+def test_turned_off_posts_no_outcome_until_turned_on(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+
+    def failed(journal):
+        occ = next(iter(journal.occurrences.values()))
+        occ.state, occ.outcome_reason = inspectorstate.FAILED, "the Inspector did not finish in time"
+    inspectorstate.update(project.paths, failed)
+    write_settings(project.main_checkout, {"inspector_enabled": False})
+    step(project)
+    assert comments_on(fake, source, "kankan: inspection failed") == []
+    turn_on(project)
+    step(project)
+    assert len(comments_on(fake, source, "kankan: inspection failed")) == 1
+
+
+def test_credential_file_values_are_redacted_from_captures(project, tmp_path, monkeypatch):
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    (home / "auth.json").write_text(json.dumps({"tokens": {"access_token": "plantedAccess0123"}}))
+
+    class Adapter:
+        model_check_home = {"env": "CODEX_HOME", "from": str(home), "files": ["auth.json"]}
+        inspector_home = None
+    monkeypatch.setattr(boardsettings, "adapters_for", lambda project: {"codex": Adapter()})
+    text = inspector.redact("bare plantedAccess0123 on screen", inspector.known_secrets(project))
+    assert "plantedAccess0123" not in text
+
+
+# ------------------------------------------------------------------- review 1: the end of a running inspection
+
+def test_recovery_removing_error_during_a_run_stops_the_worker_before_any_new_run(project, fake, candidates, worker,
+                                                                                   monkeypatch):
+    turn_on(project)
+    source = fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+    running = only(project)
+    events = []
+    monkeypatch.setattr(inspector_run, "stop", lambda project, occ_id: events.append(("stop", occ_id)))
+    monkeypatch.setattr(inspector_run, "cleanup", lambda paths, occ_id: events.append(("cleanup", occ_id)))
+    real_launch = worker.launch
+    monkeypatch.setattr(inspector_run, "launch",
+                        lambda project, occ_id, attempt_id: (events.append(("launch", occ_id)),
+                                                             real_launch(project, occ_id, attempt_id)))
+    other = fail_card(project, fake)  # queued behind the running inspection
+    worker.outcomes.append(("running", None))
+    labels.clear_label(project, source, project.cfg.labels["error"], None, None)  # the existing recovery path
+    journal = inspectorstate.load(project.paths)
+    assert journal.occurrences[running.id].state == inspectorstate.RUNNING  # the worker may be alive
+    assert journal.occurrences[running.id].ended == "label_removed" and source not in journal.active
+    step(project)
+    assert events[0] == ("stop", running.id)
+    assert ("cleanup", running.id) not in events[:events.index(("stop", running.id))]
+    assert [name for name, occ_id in events if name == "launch" and occ_id != running.id]
+    assert inspectorstate.load(project.paths).occurrences[running.id].state in (inspectorstate.CLOSED, "closed") \
+        or running.id not in inspectorstate.load(project.paths).occurrences
+    assert other in inspectorstate.load(project.paths).active
+
+
+def test_a_failing_stop_keeps_the_occurrence_running_and_blocks_a_new_run(project, fake, candidates, worker,
+                                                                          monkeypatch):
+    turn_on(project)
+    source = fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+    fail_card(project, fake)
+    labels.clear_label(project, source, project.cfg.labels["error"], None, None)
+
+    def refuse(project, occ_id):
+        raise OSError("cannot signal the worker")
+    monkeypatch.setattr(inspector_run, "stop", refuse)
+    step(project)
+    assert len(worker.launched) == 1
+    assert [o.state for o in inspectorstate.load(project.paths).ordered()][0] == inspectorstate.RUNNING
+
+
+def test_ended_running_occurrence_is_reaped_while_the_setting_is_off(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+    write_settings(project.main_checkout, {"inspector_enabled": False})
+    labels.clear_label(project, source, project.cfg.labels["error"], None, None)
+    step(project)
+    assert worker.stopped
+
+
+# ---------------------------------------------------------------- review 1: a preparation that keeps failing
+
+def test_a_failing_preparation_spends_the_retry_then_fails(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    source = fail_card(project, fake)
+
+    def broken(project, occ_id, attempt, brief):
+        raise OSError("no space left on device")
+    monkeypatch.setattr(inspector_run, "prepare", broken)
+    step(project)
+    occ = only(project)
+    assert occ.state == inspectorstate.QUEUED and occ.retried and occ.attempt is None
+    assert "could not be prepared" in occ.wait and worker.launched == []
+    step(project)
+    occ = only(project)
+    assert occ.state == inspectorstate.FAILED and "could not be prepared" in occ.outcome_reason
+    assert len(comments_on(fake, source, "kankan: inspection failed")) == 1
+    step(project)
+    assert worker.launched == []
+
+
+def test_a_suspended_attempt_that_cannot_be_prepared_is_bounded_too(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+    occ = only(project)
+    _stopped(project, occ.id)
+    (inspector_run.attempt_dir(project.paths, occ.id, occ.attempt.id) / "prompt.txt").unlink(missing_ok=True)
+
+    def broken(project, occ_id, attempt, brief):
+        raise OSError("disk failure")
+    monkeypatch.setattr(inspector_run, "prepare", broken)
+    step(project)
+    assert only(project).state == inspectorstate.QUEUED and only(project).retried
+    step(project)
+    assert only(project).state == inspectorstate.FAILED
+
+
+def test_an_unexplained_missing_launch_is_an_exit_not_a_fresh_deadline(project, fake, candidates, worker,
+                                                                      monkeypatch):
+    turn_on(project)
+    source = fail_card(project, fake)
+    worker.outcomes += [("running", None), ("running", None)]
+    step(project)
+    occ = only(project)
+    deadline = occ.attempt.deadline
+    _stopped(project, occ.id, suspended=False, deadline=deadline)  # a crash between the reservation and the launch
+    first = occ.attempt.id
+    monkeypatch.setattr(inspector_run, "poll", lambda project, occ_id: "exited")
+    step(project)
+    occ = only(project)
+    assert occ.retried  # the retry is spent by the unexpected exit
+    assert (occ.attempt is None or occ.attempt.id != first) and (first not in [a for _, a in worker.launched[1:]])
+    _stopped(project, occ.id, suspended=False)
+    step(project)
+    assert only(project).state == inspectorstate.FAILED
+    assert len(comments_on(fake, source, "kankan: inspection failed")) == 1
+
+
+def test_stop_runs_marks_the_attempt_suspended_and_the_next_cycle_relaunches_it(project, fake, candidates, worker,
+                                                                                monkeypatch):
+    turn_on(project)
+    fail_card(project, fake)
+    worker.outcomes += [("running", None), ("running", None)]
+    step(project)
+    occ = only(project)
+
+    def real_like_stop(project, occ_id):  # what `inspector_run.stop` leaves
+        _stopped(project, occ_id, suspended=False)
+    monkeypatch.setattr(inspector_run, "stop", real_like_stop)
+    assert inspector_dispatch.stop_runs(project) == [occ.id]
+    assert only(project).attempt.suspended
+    step(project)
+    assert len(worker.launched) == 2 and not only(project).attempt.suspended and not only(project).retried
+
+
+# --------------------------------------------------------------------- review 1: status and the record's files
+
+def test_a_reconciliation_reason_is_not_replaced_by_the_generic_wait(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    fail_card(project, fake)
+
+    def uncertain(journal):
+        occ = next(iter(journal.occurrences.values()))
+        occ.state = inspectorstate.PUBLISHING
+        occ.publication = inspectorstate.Publication(marker="mk", list_id=project.cfg.lists["analysis"],
+                                                     list_key="analysis", create=inspectorstate.CREATE_UNCERTAIN,
+                                                     sending_at="2026-12-19T10:00:00")
+    inspectorstate.update(project.paths, uncertain)
+    detail = "the fix card creation is unresolved (marker mk in list analysis): no card carries it"
+
+    def reconcile(project, occ_id):
+        inspectorstate.update(project.paths, lambda j: setattr(j.occurrences[occ_id], "wait", detail))
+        return inspectorstate.CREATE_UNCERTAIN
+    monkeypatch.setattr(inspector_publish, "reconcile", reconcile)
+    step(project)
+    assert only(project).wait == detail
+    monkeypatch.setattr(inspector_publish, "reconcile", lambda project, occ_id: (
+        inspectorstate.update(project.paths, lambda j: setattr(j.occurrences[occ_id], "wait", None)),
+        inspectorstate.CREATE_UNCERTAIN)[1])
+    step(project)
+    assert only(project).wait == inspector_dispatch.WAIT_UNCERTAIN
+
+
+def _settle(project, fake, **publication):
+    """An inspected card whose publication ended: a fix card that exists, released, with ``publication`` set."""
+    source = fail_card(project, fake)
+    fix = fake.add_card(project.cfg.lists["analysis"], "Fix")
+    folder = inspectorstate.occurrence_dir(project.paths, only(project).id)
+    (folder / "attempt").mkdir(parents=True, exist_ok=True)
+    (folder / "attempt" / "snapshot.txt").write_text("evidence")
+
+    def apply(journal):
+        occ = next(iter(journal.occurrences.values()))
+        occ.state = inspectorstate.PUBLISHED
+        occ.publication = inspectorstate.Publication(
+            marker="mk", list_id=project.cfg.lists["analysis"], list_key="analysis",
+            create=inspectorstate.CREATE_CREATED, card_id=fix["id"], released=True, **publication)
+        journal.fix_cards[fix["id"]] = occ.id
+    inspectorstate.update(project.paths, apply)
+    return source, folder
+
+
+def test_a_failed_link_stays_in_status_but_its_files_go(project, fake, candidates, worker):
+    turn_on(project)
+    _, folder = _settle(project, fake, link_failed="the source card was deleted")
+    inspectorstate.update(project.paths, lambda j: j.active.clear())
+    step(project)
+    assert not folder.exists()
+    assert only(project).cleaned
+    entries = inspector_dispatch.status_entries(project)
+    assert [e["link_failed"] for e in entries] == ["the source card was deleted"]
+    step(project)
+    assert len(inspector_dispatch.status_entries(project)) == 1
+
+
+def test_a_terminal_inspection_with_its_error_still_active_loses_its_files_but_keeps_its_identity(project, fake,
+                                                                                                 candidates, worker):
+    turn_on(project)
+    source, folder = _settle(project, fake, link_posted=True)
+    step(project)
+    assert not folder.exists()
+    journal = inspectorstate.load(project.paths)
+    assert journal.active.get(source) == only(project).id and only(project).cleaned  # no second inspection
+    step(project)
+    assert worker.launched == []
+
+
+def test_files_that_cannot_be_removed_are_tried_again(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    _, folder = _settle(project, fake, link_posted=True)
+    inspectorstate.update(project.paths, lambda j: j.active.clear())
+    real = inspector_run.cleanup
+    monkeypatch.setattr(inspector_run, "cleanup", lambda paths, occ_id: (_ for _ in ()).throw(OSError("busy")))
+    step(project)
+    assert folder.exists() and not only(project).cleaned
+    monkeypatch.setattr(inspector_run, "cleanup", real)
+    step(project)
+    assert not folder.exists() and not inspectorstate.load(project.paths).occurrences
+
+
+def test_closed_released_fix_is_settled_without_link():
+    pub = inspectorstate.Publication(marker="marker", list_id="list", list_key="analysis",
+                                     card_id="fix", released=True)
+    occ = inspectorstate.Occurrence(id="id", card_id="source", cause="error", at="now", seq=1,
+                                    state=inspectorstate.CLOSED, publication=pub)
+    assert inspector_dispatch._settled(occ)
+    pub.released = False
+    assert not inspector_dispatch._settled(occ)
+
+
+def test_stop_finds_a_running_inspector_worker_after_a_dispatcher_crash(project, fake):
+    """A registered worker outlives a crashed dispatcher: ``kankan stop`` must not find nothing to stop (team review)."""
+    from kankan import stopall
+    turn_on(project)
+    fail_card(project, fake)
+    occ = only(project)
+    assert stopall._inspector_runs(project) == []
+
+    def running(journal):
+        current = journal.occurrences[occ.id]
+        current.state = inspectorstate.RUNNING
+        current.attempt = inspectorstate.Attempt(id="a1", agent_type=CODEX, harness="codex", model="m", effort="e",
+                                                 settings_key="analysis", deadline=0.0, reserved_at="", status="running")
+    inspectorstate.update(project.paths, running)
+    assert stopall._inspector_runs(project) == [occ.id]
+    assert not stopall.Inventory(liveness={}, sessions=[], dispatcher=False, unit=False, inspector=[occ.id]).nothing_to_stop()
+
+
+# ------------------------------------------------------------- a stale snapshot never ends an occurrence
+
+def test_a_snapshot_read_before_the_error_was_written_does_not_end_the_new_occurrence(project, fake, candidates,
+                                                                                    worker):
+    turn_on(project)
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    stale = project.board.snapshot(LIVE)  # read while the card has no Error
+    labels.set_label(project, card["id"], project.cfg.labels["error"], "inactivity", MemoryState(),
+                     attribution=inspector.Attribution(detail="no signal", agent_type=CLAUDE, phase="impl",
+                                                       task_id="t1", screen="the screen\n", screen_source="launcher"))
+    occurrence = only(project)
+    inspector_dispatch.step(project, stale, {})
+    journal = inspectorstate.load(project.paths)
+    assert journal.active == {card["id"]: occurrence.id}
+    assert journal.occurrences[occurrence.id].ended is None
+
+
+def test_an_unreadable_source_leaves_the_occurrence_alone(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    source = fail_card(project, fake)
+    fake.state["cards"][source]["idLabels"].remove(project.cfg.labels["error"])
+    snapshot = project.board.snapshot(LIVE)
+
+    def unreadable(card_id, freshness=None):
+        raise KankanError(Status.NETWORK_ERROR, "no network")
+    monkeypatch.setattr(project.board, "card", unreadable)
+    inspector_dispatch.step(project, snapshot, {})
+    assert only(project).ended is None and source in inspectorstate.load(project.paths).active
+
+
+def test_a_live_card_without_error_ends_the_occurrence_as_label_removed(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+    fake.state["cards"][source]["idLabels"].remove(project.cfg.labels["error"])
+    step(project)
+    journal = inspectorstate.load(project.paths)
+    assert journal.active == {}
+    assert all(o.ended == "label_removed" for o in journal.occurrences.values())
+
+
+def test_sandbox_problem_is_visible_in_status(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    fail_card(project, fake)
+    reason = "bubblewrap (bwrap) is not installed"
+    monkeypatch.setattr(inspector_run, "sandbox_problem", lambda: reason, raising=False)
+    step(project)
+    assert only(project).wait == reason
+    assert inspector_dispatch.status_entries(project)[0]["wait"] == reason
+    assert not worker.launched
+
+# Review 3: live rechecks, publication recovery and worker discovery.
+
+def _unreadable_card(card_id, freshness=None):
+    raise KankanError(Status.NETWORK_ERROR, "no network")
+
+
+def test_live_hold_after_snapshot_prevents_reservation(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+    snapshot = project.board.snapshot(LIVE)
+    fake.state["cards"][source]["idLabels"].append(project.cfg.labels["hold"])
+    inspector_dispatch.step(project, snapshot, {})
+    assert only(project).state == inspectorstate.QUEUED
+    assert only(project).attempt is None and only(project).wait == inspector_dispatch.WAIT_HOLD
+    assert not worker.launched
+
+
+def test_live_read_failure_prevents_reservation(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    fail_card(project, fake)
+    snapshot = project.board.snapshot(LIVE)
+    monkeypatch.setattr(project.board, "card", _unreadable_card)
+    inspector_dispatch.step(project, snapshot, {})
+    assert only(project).state == inspectorstate.QUEUED and only(project).attempt is None
+    assert not worker.launched
+
+
+def test_suspended_live_hold_after_snapshot_requeues(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+    _stopped(project, only(project).id)
+    snapshot = project.board.snapshot(LIVE)
+    fake.state["cards"][source]["idLabels"].append(project.cfg.labels["hold"])
+    inspector_dispatch.step(project, snapshot, {})
+    assert only(project).state == inspectorstate.QUEUED and only(project).wait == inspector_dispatch.WAIT_HOLD
+    assert only(project).attempt is None and len(worker.launched) == 1
+
+
+def test_suspended_live_read_failure_preserves_attempt(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+    _stopped(project, only(project).id)
+    before = only(project)
+    snapshot = project.board.snapshot(LIVE)
+    calls = []
+    monkeypatch.setattr(inspector_run, "launch", lambda *args: calls.append(args))
+    monkeypatch.setattr(project.board, "card", _unreadable_card)
+    inspector_dispatch.step(project, snapshot, {})
+    occ = only(project)
+    assert occ.state == inspectorstate.RUNNING and occ.attempt.id == before.attempt.id
+    assert occ.attempt.status == "reserved" and occ.attempt.suspended and occ.retried == before.retried
+    assert calls == []
+
+
+@pytest.mark.parametrize("alive", [False, True])
+def test_diag_continues_created_publication_only_without_dispatcher(project, fake, monkeypatch, alive):
+    from kankan import login
+    from tests.test_inspector_publish import ready, advance
+    occ_id, source = ready(project, fake)
+    real = inspector_publish._attach
+    monkeypatch.setattr(inspector_publish, "_attach", lambda *args: "held back")
+    advance(project, occ_id)
+    before = inspectorstate.load(project.paths)
+    pub = before.occurrences[occ_id].publication
+    assert pub.create == inspectorstate.CREATE_CREATED and pub.card_id and not pub.released
+    monkeypatch.setattr(inspector_publish, "_attach", real)
+    monkeypatch.setattr(login, "dispatcher_alive", lambda paths: alive)
+    issues = diag._inspector_issues(project, fix=True)
+    after = inspectorstate.load(project.paths)
+    if alive:
+        assert after == before
+    else:
+        pub = after.occurrences[occ_id].publication
+        assert pub.released and pub.link_posted
+        assert any(issue.fixed for issue in issues)
+        assert comments_on(fake, source, "prepared a fix card")
+
+
+def test_settled_publication_does_not_call_publish(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    _settle(project, fake, link_posted=True)
+    monkeypatch.setattr(inspector_publish, "advance", lambda *args: pytest.fail("advance called"))
+    monkeypatch.setattr(inspector_publish, "reconcile", lambda *args: pytest.fail("reconcile called"))
+    step(project)
+
+
+def test_terminal_uncertain_creation_is_reconciled(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    fail_card(project, fake)
+    def uncertain(journal):
+        occ = next(iter(journal.occurrences.values()))
+        occ.state = inspectorstate.CLOSED
+        occ.publication = inspectorstate.Publication(marker="mk", list_id=project.cfg.lists["analysis"],
+                                                     list_key="analysis", create=inspectorstate.CREATE_UNCERTAIN)
+    inspectorstate.update(project.paths, uncertain)
+    calls = []
+    monkeypatch.setattr(inspector_publish, "reconcile", lambda project, occ_id: calls.append(occ_id))
+    step(project)
+    assert calls and set(calls) == {only(project).id}
+
+
+@pytest.mark.parametrize("alive", [False, True])
+def test_stop_finds_reserved_attempt_only_when_launch_alive(project, fake, candidates, worker, monkeypatch, alive):
+    from kankan import stopall
+    turn_on(project)
+    fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+    occ_id = only(project).id
+    _stopped(project, occ_id)
+    monkeypatch.setattr(inspector_run, "launch_alive", lambda *args: alive)
+    assert stopall._inspector_runs(project) == ([occ_id] if alive else [])
+
+
+def test_suspended_attempt_waits_for_the_sandbox_without_spending_its_retry(project, fake, candidates, worker,
+                                                                           monkeypatch):
+    """Team review: bubblewrap gone while the project was stopped never spends the retry of a suspended attempt."""
+    turn_on(project)
+    fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+    _stopped(project, only(project).id)
+    before = only(project)
+    calls = []
+    monkeypatch.setattr(inspector_run, "launch", lambda *args: calls.append(args))
+    monkeypatch.setattr(inspector_run, "sandbox_problem", lambda: "bubblewrap (bwrap) is not installed")
+    inspector_dispatch.step(project, project.board.snapshot(LIVE), {})
+    occ = only(project)
+    assert occ.attempt.status == "reserved" and occ.attempt.suspended and occ.retried == before.retried
+    assert occ.wait == "bubblewrap (bwrap) is not installed" and calls == []
+
+
+def test_a_link_recorded_before_the_published_state_is_not_settled():
+    """Team review: a process that stopped between the link and ``published`` leaves the occurrence to be finished."""
+    pub = inspectorstate.Publication(marker="m", list_id="l", list_key="analysis", create=inspectorstate.CREATE_CREATED,
+                                     card_id="fix", released=True, link_posted=True)
+    occ = inspectorstate.Occurrence(id="id", card_id="source", cause="error", at="now", seq=1,
+                                    state=inspectorstate.PUBLISHING, publication=pub)
+    assert not inspector_dispatch._publication_settled(occ)
+    occ.state = inspectorstate.PUBLISHED
+    assert inspector_dispatch._publication_settled(occ)
+
+
+def test_a_late_adoption_never_overwrites_a_recorded_fix_card():
+    """Team review: a slow ``reconcile --fix`` lookup leaves alone a card the dispatcher recorded meanwhile."""
+    pub = inspectorstate.Publication(marker="m", list_id="l", list_key="analysis", create=inspectorstate.CREATE_CREATED,
+                                     card_id="fix", released=True, link_posted=True)
+    occ = inspectorstate.Occurrence(id="id", card_id="source", cause="error", at="now", seq=1,
+                                    state=inspectorstate.PUBLISHED, publication=pub)
+    journal = inspectorstate.Journal(occurrences={"id": occ})
+    inspector_publish._adopt(journal, "id", "other")
+    assert occ.state == inspectorstate.PUBLISHED and pub.card_id == "fix" and "other" not in journal.fix_cards

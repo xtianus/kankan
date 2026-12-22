@@ -492,7 +492,9 @@ def commit_check(holding: Holding, kind: str = "answer") -> bool:
     try:
         labels.set_label(project, holding.card_id, project.cfg.labels["error"], "qa_commit",
                          instancestate.Store(project.paths, holding.lease.instance), comment=text,
-                         op_id=f"qacommit-{conversation}-{head}")
+                         op_id=f"qacommit-{conversation}-{head}",
+                         attribution=cards.error_attribution(project, text, instance=holding.lease.instance,
+                                                             task=holding.task, worktree=holding.worktree))
     except KankanError as err:
         project.log("label_failed", card=holding.card_id, error=err.message)
         return True

@@ -66,7 +66,7 @@ def test_prompt_holds_the_partner_rules_and_names_the_context_only_in_brief_mode
     ends with a short report."""
     context = tmp_path / "context.md"
     forked = partners.prompt_text("fork", context, "the brief")
-    for rule in ("You are not the implementer", "Run no `kankan` command", "Never commit, change branch, stash",
+    for rule in ("You are not the lead", "Run no `kankan` command", "Never commit, change branch, stash",
                  "Change only the files your brief allows", "End with a short report"):
         assert rule in forked
     assert forked.endswith("the brief") and str(context) not in forked
@@ -248,13 +248,17 @@ def test_concurrent_starts_never_exceed_the_limit(project, fake_trello, agents, 
     lead.ok("partner", "stop", "--all")
 
 
+ITEM = messages.PARTNERS_SKIP_OPTION.format(phase="implementation")
+SKIPPED_REASON = messages.PARTNER_SKIPPED_REASON.format(item=ITEM)
+
+
 def test_a_skipped_item_refuses_start_and_list_reports_it(project, fake_trello, agents, tmp_path):
     """F§10 test 4: with the `Workflow` item ticked the implementer delegates nothing."""
     from tests.test_task_json import workflow_item
     card, lead = implementer(project, fake_trello, agents)
-    workflow_item(fake_trello, card, messages.PARTNERS_SKIP_OPTION)
+    workflow_item(fake_trello, card, ITEM)
     assert lead.ok("task")["workflow"]["partners"] is False
-    assert lead.ok("partner", "list")["skipped"] == messages.PARTNER_SKIPPED_REASON
+    assert lead.ok("partner", "list")["skipped"] == SKIPPED_REASON
     code, envelope = lead.run("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say x"))
     assert envelope["status"] == "needs_action" and "skip partner in implementation" in envelope["message"]
 
@@ -264,12 +268,12 @@ def test_a_first_list_freezes_the_skip_item_for_the_task(project, fake_trello, a
     from tests.test_task_json import workflow_item
     card, lead = implementer(project, fake_trello, agents)
     assert "partners_enabled" not in lead.state().task
-    workflow_item(fake_trello, card, messages.PARTNERS_SKIP_OPTION)
+    workflow_item(fake_trello, card, ITEM)
     listed = lead.ok("partner", "list")
-    assert listed["skipped"] == messages.PARTNER_SKIPPED_REASON and listed["available"] == []
+    assert listed["skipped"] == SKIPPED_REASON and listed["available"] == []
     assert lead.state().task["partners_enabled"] is False
-    workflow_item(fake_trello, card, messages.PARTNERS_SKIP_OPTION, ticked=False)
-    assert lead.ok("partner", "list")["skipped"] == messages.PARTNER_SKIPPED_REASON
+    workflow_item(fake_trello, card, ITEM, ticked=False)
+    assert lead.ok("partner", "list")["skipped"] == SKIPPED_REASON
     code, envelope = lead.run("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say x"))
     assert envelope["status"] == "needs_action" and "skip partner in implementation" in envelope["message"]
 
@@ -343,11 +347,11 @@ def test_a_type_that_failed_to_start_is_left_out_for_the_task(project, fake_trel
 
 # ---------------------------------------------------------------------- phases, kinds and releasing commands
 
-def test_partner_is_refused_in_other_phases_and_on_question_cards(project, fake_trello, agents):
+def test_partner_is_refused_in_analysis_and_on_question_cards(project, fake_trello, agents):
     from tests.agent_helpers import CODEX
-    review = fake_trello.add_card(project.cfg.lists["review"], "Review me", desc="x")
-    reviewer = agents.activate(review, "review", name="review-codex-1", agent_type=CODEX)
-    assert reviewer.run("partner", "list")[1]["status"] == "usage_error"
+    analysis = fake_trello.add_card(project.cfg.lists["analysis"], "Analyse me", desc="x")
+    analyst = agents.activate(analysis, "analysis", name="analysis-codex-1", agent_type=CODEX)
+    assert analyst.run("partner", "list")[1]["status"] == "usage_error"
     question = fake_trello.add_card(project.cfg.lists["impl"], "Why?", desc="x")
     asker = agents.activate(question, "impl", name="impl-claude-2", kind="question")
     assert asker.run("partner", "list")[1]["status"] == "usage_error"
@@ -363,6 +367,98 @@ def test_releasing_and_turn_ending_commands_refuse_while_a_partner_runs(project,
     assert lead.ok("partner", "stop", "--all")["attempts"][0]["status"] == "stopped"
     code, envelope = lead.run(*argv)
     assert "kankan partner stop" not in (envelope.get("message") or "")
+
+
+# ---------------------------------------------------------------------- review and integration (partner-tests T§3–§5)
+
+def phase_lead(project, fake_trello, agents, stage, kind="task"):
+    """The card and the agent of a review or integration task."""
+    title = "Merge branch feature into kankan-agents" if kind == "merge_request" else f"{stage} me"
+    card = fake_trello.add_card(project.cfg.lists[stage], title, desc="Build the thing.")
+    return card, agents.activate(card, stage, kind=kind)
+
+
+@pytest.mark.parametrize("kind", ["task", "merge_request"])
+@pytest.mark.parametrize("stage", ["review", "integration"])
+def test_every_partner_subcommand_works_in_review_and_integration(project, fake_trello, agents, tmp_path, stage, kind):
+    _, lead = phase_lead(project, fake_trello, agents, stage, kind)
+    listed = lead.ok("partner", "list")
+    assert listed["skipped"] is None and CODEX_PARTNER in [t["type"] for t in listed["available"]]
+    started = lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say ran"))
+    assert lead.ok("partner", "wait")["ended"] == [started["id"]]
+    assert wait_final(project, lead)["status"] == "done"
+    continued = lead.ok("partner", "continue", "--id", "1", "--brief", brief(tmp_path, "say again", name="next.md"))
+    assert continued["continues"] == 1 and wait_final(project, lead, continued["id"])["status"] == "done"
+    running = lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "sleep 30", name="b.md"))
+    assert lead.ok("partner", "stop", "--id", str(running["id"]))["attempts"][0]["status"] == "stopped"
+
+
+def test_a_first_list_under_hold_works_in_review(project, fake_trello, agents):
+    card, lead = phase_lead(project, fake_trello, agents, "review")
+    fake_trello.user_label(card["id"], project.cfg.labels["hold"])
+    listed = lead.ok("partner", "list")
+    assert listed["skipped"] is None and lead.state().task["partners_enabled"] is True
+
+
+@pytest.mark.parametrize("stage", ["review", "integration"])
+def test_start_is_refused_naming_the_phases_item_when_it_is_ticked(project, fake_trello, agents, tmp_path, stage):
+    from tests.test_task_json import workflow_item
+    card = fake_trello.add_card(project.cfg.lists[stage], f"{stage} me", desc="x")
+    item = f"skip partner in {stage}"
+    workflow_item(fake_trello, card, item)
+    lead = agents.activate(card, stage)
+    assert lead.ok("task")["workflow"]["partners"] is False
+    assert item in lead.ok("partner", "list")["skipped"]
+    code, envelope = lead.run("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say x"))
+    assert envelope["status"] == "needs_action" and f"`{item}`" in envelope["message"]
+    assert "skip partner in implementation" not in envelope["message"]
+
+
+@pytest.mark.parametrize("stage,argv", [
+    ("review", ("changes", "--file", "missing.md")),
+    ("integration", ("sync",)),
+    ("integration", ("verify", "--tested", "0" * 40)),
+    ("integration", ("integrate", "--tested", "0" * 40)),
+    ("integration", ("tests-failed", "--file", "missing.md"))])
+def test_the_new_releasing_commands_refuse_while_a_partner_runs(project, fake_trello, agents, tmp_path, stage, argv):
+    """partner-tests T§4: the commands that give the card on or change the tested tip refuse with an active attempt
+    and no longer for that reason once it ended; changes and tests-failed then succeed."""
+    _, lead = phase_lead(project, fake_trello, agents, stage)
+    if argv[0] in ("changes", "tests-failed"):
+        report = tmp_path / "report.md"
+        report.write_text("Fix the edge case.\n" if argv[0] == "changes" else "Tests failed.\n")
+        argv = (argv[0], "--file", str(report))
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "sleep 30"))
+    code, envelope = lead.run(*argv)
+    assert envelope["status"] == "needs_action" and "kankan partner stop --all" in envelope["message"], envelope
+    assert lead.ok("partner", "stop", "--all")["attempts"][0]["status"] == "stopped"
+    code, envelope = lead.run(*argv)
+    assert "kankan partner stop" not in (envelope.get("message") or "")
+    if argv[0] in ("changes", "tests-failed"):
+        assert code == 0 and envelope["status"] == "success", envelope
+        assert envelope["data"]["stage"] == "impl"
+
+
+def test_sync_of_a_merge_request_in_implementation_refuses_while_a_partner_runs(project, fake_trello, agents, tmp_path):
+    card = fake_trello.add_card(project.cfg.lists["impl"], "Merge branch feature into kankan-agents", desc="x")
+    lead = agents.activate(card, "impl", kind="merge_request")
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "sleep 30"))
+    code, envelope = lead.run("sync")
+    assert envelope["status"] == "needs_action" and "kankan partner stop --all" in envelope["message"], envelope
+    lead.ok("partner", "stop", "--all")
+    assert "kankan partner stop" not in (lead.run("sync")[1].get("message") or "")
+
+
+def test_the_prompts_hold_the_test_run_paragraph_and_the_lead_wording(tmp_path):
+    """partner-tests T§5: a fresh attempt names the lead as implementer, reviewer or integrator; a continued one keeps
+    its own wording and gets the same test-run rules through `PARTNER_RULES`."""
+    fresh = partners.prompt_text("brief", tmp_path / "context.md", "the brief")
+    assert "the card's implementer, reviewer or integrator" in fresh and "You are not the lead" in fresh
+    continued = partners.continue_prompt_text("the follow-up")
+    for text in (fresh, continued):
+        for phrase in ("change no tracked file", "git status --porcelain", "each failing test", "run it once more"):
+            assert phrase in text, (phrase, text)
+    assert "the card's implementer, reviewer or integrator" not in continued
 
 
 # ---------------------------------------------------------------------- waits (T§7)

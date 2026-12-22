@@ -202,7 +202,7 @@ def test_explicit_rejection_after_a_version_change_sets_error_with_each_cards_gu
     assert REJECTED_MODEL in phase_comment and "takes no new card of this card's phase" in phase_comment
     assert REJECTED_MODEL in team_comment and "Team review skips the claude teammate" in team_comment
     [partner_comment] = kankan_comments(fake, cards[5], "rejected")
-    assert "Implementers cannot hand subtasks to the claude partner" in partner_comment
+    assert "Agents cannot hand subtasks to the claude partner" in partner_comment
     # an unknown effort is a rejection although the run succeeds
     scenario(tmp_path, monkeypatch, version="2.1.351 (Claude Code)",
              probe_message="Warning: Unknown --effort value 'medium' — ignoring it\nOK")

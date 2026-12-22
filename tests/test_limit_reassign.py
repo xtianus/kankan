@@ -1182,6 +1182,36 @@ def test_retirement_ends_the_stalled_conversation_partners_and_their_records(pro
     assert ended(late) and not partners.instance_dir(project.paths, launcher.instance).joinpath(task_id).exists()
 
 
+def test_a_stalled_integrators_reassignment_waits_for_its_partner_runner(project, fake, launchers, monkeypatch):
+    """The stop barrier defers an integrator's reassignment while its partner runner is active."""
+    from kankan import procutil
+    from tests.partner_helpers import ended, fake_attempt
+    launcher = launchers("integration-claude-1")
+    card = held(project, fake, launcher, stage="integration")
+    task_id = str(launcher.task["id"])
+    process, _ = fake_attempt(project.paths, launcher.instance, task_id)
+    agent = subprocess.Popen(["sleep", "300"])
+    launcher.agent = agent
+    real_busy = procutil.busy_command
+    monkeypatch.setattr(procutil, "busy_command", lambda pid: pid == process.pid or real_busy(pid))
+    try:
+        stall(launcher)
+        tick(fake, card["id"])
+        run_steps(launcher, 4)
+        assert not ended(process, 0.2)
+        assert record_of(project, card["id"]).holder == launcher.instance
+        process.kill()
+        process.wait(5)
+        monkeypatch.setattr(launcher, "spawn_agent", lambda: None)
+        run_steps(launcher, 8)
+        assert record_of(project, card["id"]).holder is None
+    finally:
+        for child in (agent, process):
+            if child.poll() is None:
+                child.kill()
+                child.wait(5)
+
+
 def test_a_released_conversation_stays_limited_with_its_marker_until_it_resumes(project, fake, launchers):
     """false-usage-limits F§4.5: after the release the former conversation holds no card, and cardless polls of the
     unchanged limit keep it ``limited`` with its retirement marker (the cardless recovery never takes it), blocking

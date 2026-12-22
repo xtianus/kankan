@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import stat
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,7 +16,7 @@ from kankan.config import FileLockTimeout, Paths, file_lock, project_lock
 from kankan.errors import KankanError, Status
 from kankan.trello import Card
 from kankan import boardsettings, checklists, instances, login, messages, worktrees
-from kankan.adapters import Adapter, expand, load_adapter, model_identity
+from kankan.adapters import Adapter, expand, has_full_access, has_shipped_full_access, load_adapter, model_identity
 from kankan.model_catalog import parse_type
 
 if TYPE_CHECKING:
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
 PREFIX = "teamreview-"
 WRAPPER = Path(__file__).resolve().parent / "scripts" / "teamreview-run.sh"
 MARKER = "kankan-teamreview"
+PROMPT_NAME = "kankan-teamreview-prompt.md"
 
 
 @dataclass(frozen=True)
@@ -188,7 +190,8 @@ def _same_model(adapter: Adapter, model: str, caller: tuple[str, str, str] | Non
 
 
 def teammates(project: Project, caller_harness: str, prompt_file: Path | None = None, *,
-              cwd: Path | None = None, skip_reason: str | None = None, caller_type: str | None = None) -> TeamReview:
+              cwd: Path | None = None, skip_reason: str | None = None, caller_type: str | None = None,
+              timeout_minutes: int | None = None) -> TeamReview:
     """Resolve effective settings and local commands, without starting a harness or running a model check. With the
     caller's ``caller_type``, a teammate running the caller's model (another harness, same maker, family and version)
     is skipped with its note (devin-harness T§7)."""
@@ -209,6 +212,10 @@ def teammates(project: Project, caller_harness: str, prompt_file: Path | None = 
                 continue
             if boardsettings.cost_refused(project, boardsettings.TEAMREVIEW, agent_type):
                 notes.append(messages.TEAMREVIEW_NOT_FREE.format(type=agent_type.name))  # devin-harness T§8
+                continue
+            if prompt_file is None and (has_full_access(adapter, adapter.teamreview)
+                                        or has_shipped_full_access(harness, adapter.teamreview)):
+                notes.append(messages.TEAMREVIEW_NEEDS_PROMPT.format(type=agent_type.name))
                 continue
             argv = expand(adapter.teamreview, model=agent_type.model, effort=agent_type.effort)
             if not argv:
@@ -236,8 +243,51 @@ def teammates(project: Project, caller_harness: str, prompt_file: Path | None = 
                                       shlex.join(argv)))
     if not available and skip_reason is None:
         skip_reason = messages.TEAMREVIEW_NO_TEAMMATE
-    return TeamReview(str(cwd) if cwd is not None else None, skip_reason,
-                      project.settings.get("teamreview_timeout_minutes") * 60, available, notes)
+    minutes = project.settings.get("teamreview_timeout_minutes") if timeout_minutes is None else timeout_minutes
+    return TeamReview(str(cwd) if cwd is not None else None, skip_reason, minutes * 60, available, notes)
+
+
+def budget_minutes(minutes: int) -> int:
+    return max(1, minutes * 2 // 3)
+
+
+def _read_prompt(prompt_file: Path) -> bytes:
+    try:
+        resolved = prompt_file.expanduser().resolve()
+        if not stat.S_ISREG(os.stat(resolved).st_mode):
+            raise KankanError(Status.NEEDS_ACTION, messages.TEAMREVIEW_PROMPT_UNREADABLE.format(
+                path=prompt_file, error="not a regular file"))
+        fd = os.open(resolved, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise KankanError(Status.NEEDS_ACTION, messages.TEAMREVIEW_PROMPT_UNREADABLE.format(
+                    path=prompt_file, error="not a regular file"))
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                return handle.read()
+        finally:
+            os.close(fd)
+    except (OSError, RuntimeError) as err:
+        raise KankanError(Status.NEEDS_ACTION, messages.TEAMREVIEW_PROMPT_UNREADABLE.format(
+            path=prompt_file, error=err)) from err
+
+
+def _write_prompt(project: Project, path: Path, data: bytes, minutes: int) -> Path:
+    admin = _registration(project, path)
+    if admin is None:
+        raise KankanError(Status.INTERNAL_ERROR, messages.TEAMREVIEW_REGISTRATION.format(path=path))
+    target = admin / PROMPT_NAME
+    preamble = messages.TEAMREVIEW_PREAMBLE.format(budget=budget_minutes(minutes), minutes=minutes).encode("utf-8")
+    try:
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, "wb", closefd=False) as handle:
+                handle.write(preamble)
+                handle.write(data)
+        finally:
+            os.close(fd)
+    except OSError as err:
+        raise KankanError(Status.INTERNAL_ERROR, messages.TEAMREVIEW_COPY_FAILED.format(error=err)) from err
+    return target
 
 
 def prepare(ctx: AgentContext, prompt_file: Path | None = None) -> TeamReview:
@@ -245,15 +295,22 @@ def prepare(ctx: AgentContext, prompt_file: Path | None = None) -> TeamReview:
     project = ctx.project
     with snapshot_lock(project.paths, ctx.instance):
         _bound_card(ctx)
+        prompt_data = _read_prompt(prompt_file) if prompt_file is not None else None
         path = _snapshot(project, ctx.instance, _path(project, ctx.instance))
         try:
+            timeout_minutes = project.settings.get("teamreview_timeout_minutes")
+            combined = (_write_prompt(project, path, prompt_data, timeout_minutes)
+                        if prompt_data is not None else None)
             card = _bound_card(ctx)
             item = messages.TEAMREVIEW_SKIP_OPTION.format(phase=messages.PHASE_NAMES[ctx.phase])
             skip_reason = item if checklists.option(card, item, project.settings) else None
-            return teammates(project, ctx.lease.harness, prompt_file, cwd=path, skip_reason=skip_reason,
-                             caller_type=ctx.lease.type)
-        except KankanError:
-            _remove_snapshot(project, path)
+            return teammates(project, ctx.lease.harness, combined, cwd=path, skip_reason=skip_reason,
+                             caller_type=ctx.lease.type, timeout_minutes=timeout_minutes)
+        except BaseException:
+            try:
+                _remove_snapshot(project, path)
+            except Exception:
+                pass
             raise
 
 
