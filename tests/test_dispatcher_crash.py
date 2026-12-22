@@ -848,10 +848,10 @@ def test_assignment_is_skipped_when_the_card_input_changes_under_the_lock(projec
     assert state["n"] >= 1 and raw["id"] not in {assignment.card for assignment in report.assignments}
 
 
-def skip_affected_item(project, fake, card):
+def skip_affected_item(project, fake, card, checked=True):
     from kankan import checklists
     checklists.ensure_items(project.board, project.trello.card(card["id"]), checklists.WORKFLOW,
-                            [("skip affected files check", True)])
+                            [("skip affected files check", checked)])
     return next(item["id"] for checklist in fake.state["checklists"].values()
                 if checklist["idCard"] == card["id"] for item in checklist["checkItems"]
                 if item["name"] == "skip affected files check")
@@ -878,7 +878,7 @@ def test_skip_affected_files_check_added_and_ticked_claims_waiting_card(project,
 
 def test_skip_affected_files_check_default_yes_and_live_untick(project, fake, monkeypatch):
     write_settings(project.main_checkout, {"workflow.skip-affected-files-check": "yes"})
-    overlap_card(project, fake, "Earlier", ["src/shared.py"], order=1)
+    a = overlap_card(project, fake, "Earlier", ["src/shared.py"], order=1)
     b = overlap_card(project, fake, "Default yes", ["src/shared.py"])
     actor = dispatcher.occupy_lease(project)
     report = dispatcher.cycle(project, actor, start=Starts())
@@ -886,9 +886,11 @@ def test_skip_affected_files_check_default_yes_and_live_untick(project, fake, mo
     c = overlap_card(project, fake, "Live untick", ["src/shared.py"])
     item = skip_affected_item(project, fake, c)
     real_assign = dispatcher.assign
+    unticked = []
 
     def untick_before_assign(project, card, *args, **kwargs):
         if card.id == c["id"]:
+            unticked.append(card.id)
             fake.user_tick_check_item(c["id"], item, False)
         return real_assign(project, card, *args, **kwargs)
 
@@ -896,6 +898,9 @@ def test_skip_affected_files_check_default_yes_and_live_untick(project, fake, mo
     report = dispatcher.cycle(project, actor, start=Starts())
     assert c["id"] not in {assignment.card for assignment in report.assignments}
     assert record_of(project, c["id"]).holder is None
+    assert unticked == [c["id"]]
+    report = dispatcher.cycle(project, actor, start=Starts())
+    assert report.reasons[c["id"]] == f"overlaps {a['shortLink']}"
 
 
 def test_skip_affected_files_check_respects_dependency_then_waits_after_untick(project, fake):
@@ -913,3 +918,18 @@ def test_skip_affected_files_check_respects_dependency_then_waits_after_untick(p
     report = dispatcher.cycle(project, actor, start=Starts())
     assert report.reasons[b["id"]] == f"overlaps {a['shortLink']}"
     assert len(overlap_comments(fake, b)) == 1
+
+
+def test_skip_affected_files_check_ticked_in_place_claims_waiting_card(project, fake):
+    a = overlap_card(project, fake, "Earlier", ["src/shared.py"], order=1)
+    b = overlap_card(project, fake, "Waiting", ["src/shared.py"])
+    item = skip_affected_item(project, fake, b, checked=False)
+    actor = dispatcher.occupy_lease(project)
+    report = dispatcher.cycle(project, actor, start=Starts())
+    assert report.reasons[b["id"]] == f"overlaps {a['shortLink']}"
+    fake.user_tick_check_item(b["id"], item, True)
+    report = dispatcher.cycle(project, actor, start=Starts())
+    assert b["id"] in {assignment.card for assignment in report.assignments}
+    assert b["id"] not in report.reasons
+    assert b["id"] not in dispatcherstate.load(project.paths).overlap_reported
+    assert fake.state["cards"][a["id"]]["idList"] == project.cfg.lists["review"]

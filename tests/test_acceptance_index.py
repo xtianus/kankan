@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ACCEPTANCE = {
     "skip-affected-files": {
         1: ("dispatcher_crash:skip_affected_files_check_added_and_ticked_claims_waiting_card",
+            "dispatcher_crash:skip_affected_files_check_ticked_in_place_claims_waiting_card",
             "launcher_activation:activation_releases_reservation_when_skip_affected_files_check_unticked"),
         2: ("dispatcher_crash:skip_affected_files_check_respects_dependency_then_waits_after_untick",),
         3: ("overlap:opted_in_card_proceeds_and_still_blocks_later_cards",),

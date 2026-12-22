@@ -517,7 +517,7 @@ def test_hold_removed_during_work_interrupts_nothing_and_orders_the_next_dispatc
     assert ctx.overlaps[b["id"]].short_link == a["shortLink"]
 
 
-def test_activation_releases_reservation_when_skip_affected_files_check_unticked(project, fake, leases):
+def test_activation_releases_reservation_when_skip_affected_files_check_unticked(project, fake, leases, monkeypatch):
     from kankan import auditlog
     a, b, lease = held_overlap_assignment(project, fake, leases)
     fake.user_label(a["id"], project.cfg.labels["hold"], add=False)
@@ -525,8 +525,20 @@ def test_activation_releases_reservation_when_skip_affected_files_check_unticked
     item = next(item["id"] for checklist in fake.state["checklists"].values()
                 if checklist["idCard"] == b["id"] for item in checklist["checkItems"]
                 if item["name"] == "skip affected files check")
-    fake.user_tick_check_item(b["id"], item, False)
+    from kankan.boardreader import LIVE
+    real_card = project.board.card
+    reads = []
+
+    def card(card_id, fresh):
+        if card_id == b["id"] and fresh is LIVE:
+            reads.append(card_id)
+            if len(reads) == 2:
+                fake.user_tick_check_item(b["id"], item, False)
+        return real_card(card_id, fresh)
+
+    monkeypatch.setattr(project.board, "card", card)
     assert activation.activate(project, lease, b["id"], "a" * 16) is None
+    assert len(reads) >= 2
     released = [e for e in auditlog.read(project.paths) if e["event"] == "activation_released"]
     assert released[-1]["reason"] == f"overlaps {a['shortLink']}"
     record = record_of(project, b["id"])
