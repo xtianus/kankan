@@ -29,7 +29,7 @@ Checked against `kankan-agents` at `fdbf2ff` (kankan 0.2.124): the devin-teamrev
 ## 5. Documents, index and version
 
 - `tests/test_acceptance_index.py`: add `devin-echo` (section 5; scenario 7 is a live check) and replace the renamed test in `devin-delivery` scenario 2.
-- `docs/user-manual.md` §9.5: replace the two sentences on wrapped lines and the recovery comment. A wrapped reply is confirmed, and the recovery comment is for a message kankan could not find.
+- `docs/user-manual.md` §9.5: replace the two sentences on wrapped lines and the recovery comment. A wrapped reply is confirmed, and the recovery comment is for a delivery kankan reports as failed.
 - `docs/adapter-notes.md`: add a "Devin 3000.18.2" section with the layout and bench results of technical §1. `docs/developer-manual.md` §3.5: the live check uses a reply wider than the pane, names devin-echo scenario 7 and is repeated when Devin's version changes.
 - `aispecs/devin-delivery_spec_functional.md` §1 and `aispecs/devin-delivery_spec_technical.md` §2: add one line linking to devin-echo as the current rule. `aispecs/devin-harness_spec_technical.md` §2: update the `prompt_line` row. `aispecs/resume-prompt_spec_technical.md` §2: say that for Devin the whole marked block is read. Drop "(not implemented)" from the devin-echo titles.
 - `aiknowledge/architecture.md`: update the `devindelivery` entry. Devin updates itself, so its screen layout can change without a kankan release.
