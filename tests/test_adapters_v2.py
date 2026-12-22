@@ -1078,6 +1078,15 @@ def test_devin_daily_quota_exhausted_banner():
     assert result.resume_at == NOW + timedelta(hours=18, minutes=6)
     assert result.resume_window == "resets in 18h 6m"
 
+    resumed = screen.replace("❭ Ask Devin", "┃ resume      15:10\n\n❭ Ask Devin", 1)
+    assert classify(adapter, resumed, 30, NOW, timezone.utc).state != "limit"
+
+    multiline = screen.replace("┃ /usage", "┃ another line\n┃ /usage", 1)
+    assert classify(adapter, multiline, 30, NOW, timezone.utc).state != "limit"
+
+    two_limits = screen.replace("❭ Ask Devin", f"{usage}{diagnostic}❭ Ask Devin", 1)  # two queries
+    assert classify(adapter, two_limits, 30, NOW, timezone.utc).limit_resumes == 0
+
 
 @pytest.mark.parametrize("harness, previous", [(h, p) for h in ("claude", "codex", "devin")
                                                 for p in ("⎿", "■", "lead in words")])

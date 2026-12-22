@@ -31,6 +31,8 @@ A second cause gives the same false report on every version: a reply with a line
 - If Devin draws messages in an unknown way and also finishes its turn within about a second, kankan sees neither the message nor the work, and the existing report appears.
 - If Devin finishes its turn before kankan looks again and its output is so long that the message has left the part of the conversation kankan reads (2,000 lines), the existing report appears.
 - A reply that was being delivered when kankan restarted is confirmed only by finding it in the new conversation, because the resumed task makes Devin work anyway. With an unknown layout it keeps the existing report and instructions.
+- If kankan fails to read the conversation at the one moment it sees Devin working on an answer typed in the terminal, and Devin finishes that turn before kankan looks again, the card keeps its waiting label although Devin received the answer.
+- If an answer typed in the terminal ends in the line `resume` and everything before that line has left the part of the conversation kankan reads (2,000 lines), the answer is taken for a resume prompt and the card keeps waiting.
 
 ## 5. Acceptance tests
 

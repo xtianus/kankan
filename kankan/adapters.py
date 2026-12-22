@@ -1008,6 +1008,22 @@ def _devin_usage_reset(lines: list[str], now: datetime) -> Optional[tuple[dateti
     return max(resets, default=None)
 
 
+def _count_submitted_prompts(adapter: Adapter, lines: List[str]) -> int:
+    """The prompt lines of ``lines``. The ``/usage`` that kankan itself submits below Devin's quota banner is left out:
+    it does not show that work resumed (devin-echo T§4)."""
+    count = 0
+    for index, line in enumerate(lines):
+        if not _first(adapter.prompt_line, line):
+            continue
+        if (adapter.type == "devin" and _DEVIN_ECHO.match(line)
+                and (index == 0 or not _DEVIN_ECHO.match(lines[index - 1]))
+                and (index + 1 == len(lines) or not _DEVIN_ECHO.match(lines[index + 1]))
+                and _devin_echo_text([line]) == ["/usage"]):
+            continue
+        count += 1
+    return count
+
+
 def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[datetime],
                     tz: Optional[tzinfo]) -> Optional[Classification]:
     """Use the latest limit line for both freshness and resume time (agents T§5.8)."""
@@ -1017,7 +1033,7 @@ def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[dat
         if line_pattern is None:
             continue
         below = lines[index + 1:]
-        prompts = sum(1 for line in below if _first(adapter.prompt_line, line))
+        prompts = _count_submitted_prompts(adapter, below)
         if prompts >= 2 or _first(adapter.working, "\n".join(below)) is not None:
             return None
         resumes = _resumes_above(adapter, lines[:index])
@@ -1062,7 +1078,7 @@ def _resumes_above(adapter: Adapter, lines: List[str]) -> int:
         if not _limit_match(adapter, lines[index]):
             continue
         between = lines[index + 1:end]
-        prompts = sum(1 for line in between if _first(adapter.prompt_line, line))
+        prompts = _count_submitted_prompts(adapter, between)
         if prompts >= 2 or _first(adapter.working, "\n".join(between)) is not None:
             count += 1
         end = index
