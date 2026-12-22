@@ -218,7 +218,13 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
         state.construction.pop(key, None)
         boardsettings._save(project, state)
     if wrote:
-        boardsettings.record_tree(project, card.id, existing.last_activity if existing else _now_activity(project, card.id),
+        settled = (boardconfig.settled_activity(existing, state.trees, fastpoll_titles.title_acks(project),
+                    effective_name=_effective_names(project, [existing])[existing.id]) if existing else None)
+        boardsettings.record_tree(project, card.id,
+                                  settled.isoformat()
+                                  if settled is not None and existing is not None
+                                  and settled != boardconfig.activity(existing.last_activity)
+                                  else (existing.last_activity if existing else _now_activity(project, card.id)),
                                   replaced)
     shown = boardconfig.display({h: wanted.get(h) for h in spec.harnesses})
     if existing is None:
@@ -354,7 +360,12 @@ def _sync_catalog(project: Project, harness: str) -> bool:
                                    boardconfig.in_force(state, spec).get(harness), spec.seeds.get(harness), None,
                                    creating=False)
         if wrote != "none":
-            boardsettings.record_tree(project, cards[0].id, cards[0].last_activity,
+            settled = boardconfig.settled_activity(cards[0], state.trees, fastpoll_titles.title_acks(project),
+                                                   effective_name=effective.get(cards[0].id, cards[0].name))
+            boardsettings.record_tree(project, cards[0].id,
+                                      settled.isoformat()
+                                      if settled is not None and settled != boardconfig.activity(cards[0].last_activity)
+                                      else cards[0].last_activity,
                                       [checklists[0].id] if wrote == "path" else [])
     boardsettings.drain_actions(project)
     return True

@@ -7,13 +7,14 @@ import types
 
 import pytest
 
-from kankan import boardsettings, fastpoll, fastpoll_titles, messages, prefix, settings_setup, settingtree
+from kankan import boardconfig, boardsettings, fastpoll, fastpoll_titles, messages, prefix, settings_setup, settingtree
 from kankan.boardreader import LIVE
 from tests.helpers import bind_project, dispatcher_actor
 from tests.test_fastpoll import renames, title_of
 from tests.test_phase_settings import (IMPL, TEAM, card, choose, override_models, tree_read, checklists, effective_name,
                                        has_error, judge, kankan_comments, tree_of, up)
 
+ANALYSIS = "Analysis Agents"
 WINDOW = 30
 FAST = 3
 
@@ -443,3 +444,44 @@ def test_the_indicator_costs_one_write_to_add_and_one_to_remove(project, fake_tr
         observe_kankan(project, clock)
         fastpoll.step(project, actor)
     assert renames(fake_trello, impl) == [FIRE + IMPL, IMPL]
+
+
+def test_straddling_read_after_removal_and_fence_retirement_still_recognizes_setting(project, fake_trello, clock):
+    started(project, fake_trello)
+    analysis = card(project, fake_trello, ANALYSIS)["id"]
+    observe_kankan(project, clock)  # places the cursor
+    fake_trello.user_comment(analysis, "a note")
+    observe_kankan(project, clock)
+    assert title_of(fake_trello, analysis) == FIRE + ANALYSIS
+    view_before = fastpoll_titles.view(project)
+    read = project.board.settings_cards(boardsettings.kankan_list(project), LIVE)
+    assert [c.name for c in read.cards if c.id == analysis] == [FIRE + ANALYSIS]
+    sent_at = dict(project.board.last_card_sent_at)
+    clock.offset += WINDOW + 1
+    observe_kankan(project, clock)  # removes the indicator
+    assert title_of(fake_trello, analysis) == ANALYSIS
+    mark = fastpoll_titles.view(project).entries[analysis]["recent_removal"]["mark"]
+    fastpoll_titles.retire_observed(project, [project.board.card(analysis, LIVE)], {analysis: mark + 1})
+    assert fastpoll_titles.view(project).entries.get(analysis, {}).get("recent_removal") is None
+    comments = fake_trello.card_comments(analysis)
+    project.board.last_card_sent_at = sent_at
+    assert boardsettings._projection(project, read, view_before=view_before)[0][analysis] == ANALYSIS
+    boardsettings.apply_read(project, read, view_before=view_before)
+    assert not has_error(project, fake_trello, analysis)
+    assert fake_trello.card_comments(analysis) == comments
+
+
+def test_tree_step_under_indicator_preserves_pre_rename_settled_activity(project, fake_trello, clock):
+    impl = started(project, fake_trello)
+    observe_kankan(project, clock)  # places the cursor
+    user_tick(fake_trello, impl, "codex", "sol", False)
+    ticked_at = fake_trello.state["cards"][impl]["dateLastActivity"]
+    observe_kankan(project, clock)
+    assert title_of(fake_trello, impl) == FIRE + IMPL
+    renamed_at = fake_trello.state["cards"][impl]["dateLastActivity"]
+    assert renamed_at != ticked_at
+    assert impl in fastpoll_titles.title_acks(project)
+    step(project)
+    assert shown(fake_trello, impl, "codex") == [("61", True)] + [(v, False) for v in variants_of_61(project)]
+    recorded = boardsettings.load(project).trees[impl]["user_activity"]
+    assert boardconfig.activity(recorded) == boardconfig.activity(ticked_at)

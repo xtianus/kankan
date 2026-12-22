@@ -1,10 +1,12 @@
 """Ownership and reconciliation of the fast-poll title indicator."""
+import dataclasses
 import threading
 
 import pytest
 
 from kankan import fastpoll, fastpoll_titles as titles
 from kankan.boardreader import LIVE
+from kankan.errors import KankanError, Status
 from tests.helpers import bind_project
 
 
@@ -216,3 +218,123 @@ def test_cleanup_does_not_write_manually_removed_or_unowned_title(setup_titles):
     titles.reconcile(project)
     assert card["name"] == "🔥 User title"
     assert len(writes(fake, card)) == 1
+
+
+def test_403_access_error_schedules_retry_and_isolates_other_cards(setup_titles):
+    project, fake, card, openings = setup_titles
+    other = fake.add_card(project.cfg.lists["kankan"], "Other Agents")
+    openings[other["id"]] = "opening-1"
+    titles.reconcile(project)
+    openings.clear()
+    first, second = sorted((card, other), key=lambda c: c["id"])  # the failing card is reconciled first
+    fake.inject("GET", r"/1/cards/" + first["id"] + "$", "403")
+    titles.reconcile(project)
+    assert titles.view(project).entries[first["id"]]["retry_at"] is not None
+    assert first["name"].startswith("🔥 ")
+    assert not second["name"].startswith("🔥")
+
+
+def test_workflow_rename_during_pending_remove_keeps_owned_for_cleanup(setup_titles):
+    project, fake, card, openings = setup_titles
+    titles.reconcile(project)
+    openings.clear()
+    fake.inject("PUT", r"/1/cards/.*", "503", 1)
+    titles.reconcile(project)
+    assert titles.view(project).entries[card["id"]]["state"] == "pending_remove"
+    assert card["name"] == "🔥 Review Agents"
+    titles.mutate_workflow_title(project, card["id"], lambda name: "👷 " + name)
+    entry = titles.view(project).entries[card["id"]]
+    assert card["name"] == "🔥 👷 Review Agents"
+    assert entry["state"] == "owned"
+    assert entry["pending"] is None
+    titles.reconcile(project)
+    assert card["name"] == "👷 Review Agents"
+
+
+def test_initial_live_get_failure_keeps_retry_deadline(setup_titles, monkeypatch):
+    project, fake, card, openings = setup_titles
+    reads = []
+
+    def failing_card(card_id, fresh):
+        reads.append(card_id)
+        raise KankanError(Status.NETWORK_ERROR, "offline")
+
+    monkeypatch.setattr(project.board, "card", failing_card)
+    titles.reconcile(project)
+    retry = titles.view(project).entries[card["id"]]["retry_at"]
+    assert retry is not None
+    assert not titles.due(project, retry - 0.5)
+    assert not titles.due(project)
+    titles.reconcile(project)
+    titles.reconcile(project)
+    assert reads == [card["id"]]
+    assert titles.view(project).entries[card["id"]]["retry_at"] == retry
+
+
+def test_stale_read_does_not_retire_newer_ack(setup_titles):
+    project, fake, card, openings = setup_titles
+    titles.reconcile(project)
+    ack = titles.view(project).entries[card["id"]]["ack"]
+    old = dataclasses.replace(project.board.card(card["id"], LIVE), name="Review Agents")
+    titles.retire_observed(project, [old], {card["id"]: ack["mark"] - 1})
+    assert titles.view(project).entries[card["id"]]["ack"] == ack
+    titles.retire_observed(project, [old], {card["id"]: ack["mark"] + 1})
+    assert titles.view(project).entries[card["id"]]["ack"] is None
+
+
+def test_lost_add_response_with_user_edit_keeping_fire_does_not_add_second_fire(setup_titles):
+    project, fake, card, openings = setup_titles
+    card["name"] = "🔥 Edited"
+    titles._update_entry(project, card["id"], lambda entry: entry.update(
+        state="pending_add", pending={"op": "add", "source": "Review Agents", "target": "🔥 Review Agents",
+                                      "opening_id": "opening-1"}))
+    titles.reconcile(project)
+    titles.reconcile(project)
+    entry = titles.view(project).entries[card["id"]]
+    assert entry["state"] == "none"
+    assert entry["suppressed_opening_id"] == "opening-1"
+    assert card["name"] == "🔥 Edited"
+    assert not writes(fake, card)
+
+
+def test_confirmed_deletion_removes_entire_journal_entry(setup_titles, monkeypatch):
+    project, fake, card, openings = setup_titles
+    monkeypatch.setattr(fastpoll, "drop_window", lambda project, card_id, why: openings.pop(card_id, None))
+    titles._update_entry(project, card["id"], lambda entry: entry.update(
+        ack={"mark": 1.0}, recent_removal={"decorated": "🔥 Review Agents", "mark": 1.0},
+        suppressed_opening_id="opening-1"))
+    openings[card["id"]] = "opening-2"  # a new opening makes the entry due
+    del fake.state["cards"][card["id"]]
+    titles.reconcile(project)
+    assert card["id"] not in titles.view(project).entries
+
+
+def test_window_expiring_before_add_put_aborts_without_writing(setup_titles, monkeypatch):
+    project, fake, card, openings = setup_titles
+    update = titles._update_entry
+    saved = []
+
+    def closing_update(project, card_id, updater):
+        entry = update(project, card_id, updater)
+        if entry["state"] == "pending_add":
+            saved.append(entry["pending"])
+            openings.clear()
+        return entry
+
+    monkeypatch.setattr(titles, "_update_entry", closing_update)
+    titles.reconcile(project)
+    assert len(saved) == 1
+    assert not writes(fake, card)
+    assert card["name"] == "Review Agents"
+    assert titles.view(project).entries.get(card["id"], {}).get("pending") is None
+
+
+def test_workflow_rename_after_cleanup_respects_user_restored_fire(setup_titles):
+    project, fake, card, openings = setup_titles
+    titles.reconcile(project)
+    openings.clear()
+    titles.reconcile(project)
+    assert titles.view(project).entries[card["id"]]["recent_removal"] is not None
+    fake.user_rename(card["id"], "🔥 Review Agents")
+    titles.mutate_workflow_title(project, card["id"], lambda name: "👷 " + name)
+    assert card["name"] == "👷 🔥 Review Agents"

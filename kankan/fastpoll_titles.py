@@ -56,7 +56,8 @@ def _save_raw(project: Project, data: dict[str, Any]) -> None:
     data["entries"] = {cid: entry for cid, entry in data["entries"].items()
                        if not (entry.get("state", "none") == "none"
                                and entry.get("suppressed_opening_id") is None
-                               and entry.get("recent_removal") is None and entry.get("ack") is None)}
+                               and entry.get("recent_removal") is None and entry.get("ack") is None
+                               and entry.get("retry_at") is None)}
     atomic_write_json(project.paths.kankan_dir / "fast-poll-titles.json", data)
 
 
@@ -129,7 +130,8 @@ def _retire(entries: dict[str, dict[str, Any]], cards: Iterable[Card], sent: Map
         ack = entry.get("ack")
         if isinstance(ack, dict):
             current, own = activity(card.last_activity), activity(ack.get("own_activity"))
-            if ack.get("raw_title") != card.name or (current is not None and own is not None and current > own):
+            if (sent.get(card.id, float("-inf")) > ack.get("mark", float("-inf"))
+                    and (ack.get("raw_title") != card.name or (current is not None and own is not None and current > own))):
                 entry["ack"] = None
                 changed = True
     return changed
@@ -148,10 +150,14 @@ def retire_observed(project: Project, cards: Iterable[Card], card_sent_at: Mappi
 def mutate_workflow_title(project: Project, card_id: str, transform: Callable[[str], Optional[str]], *,
                           live_check: Optional[Callable[[Card], bool]] = None) -> Optional[Card]:
     with title_lock(project, card_id):
+        read_sent = time.time()
         fresh = project.board.card(card_id, LIVE)
         if fresh is None or (live_check is not None and not live_check(fresh)):
             return None
-        inner = effective_name(card_id, fresh.name, view(project))
+        entry = view(project).entries.get(card_id, {})
+        if entry.get("state") in ("pending_add", "pending_remove"):
+            _recover_pending(project, card_id, fresh, entry)
+        inner = effective_name(card_id, fresh.name, view(project), sent_at=read_sent)
         has_fire = inner != fresh.name
         changed = transform(inner)
         if changed is None or changed == inner:
@@ -167,9 +173,6 @@ def mutate_workflow_title(project: Project, card_id: str, transform: Callable[[s
                 if entry is not None:
                     entry.update(confirmed_source=changed, confirmed_target=raw,
                                  confirmed_source_fires=prefix.leading_fires(changed))
-                    pending = entry.get("pending")
-                    if isinstance(pending, dict):
-                        pending.update(source=changed, target=raw)
                     ack = entry.get("ack")
                     if isinstance(ack, dict) and ack.get("raw_title") != raw:
                         entry["ack"] = None
@@ -179,6 +182,8 @@ def mutate_workflow_title(project: Project, card_id: str, transform: Callable[[s
 
 def _is_due(card_id: str, entry: dict[str, Any], openings: Mapping[str, str], now: float) -> bool:
     retry = entry.get("retry_at")
+    if card_id not in openings and entry.get("state", "none") == "none" and retry is not None:
+        return True
     if retry is not None and retry > now:
         return False
     state = entry.get("state", "none")
@@ -212,6 +217,10 @@ def next_due_at(project: Project) -> Optional[float]:
 
 
 TRANSIENT = (Status.NETWORK_ERROR, Status.TRELLO_ERROR)
+
+
+def _is_retryable_error(err: KankanError) -> bool:
+    return err.status in TRANSIENT or (err.status == Status.CONFIG_ERROR and (err.data or {}).get("status") in (401, 403))
 
 
 def _empty_entry() -> dict[str, Any]:
@@ -277,13 +286,14 @@ def _pre_write_baseline(project: Project, fresh: Card, eff_name: str) -> tuple[O
 
 
 def _maybe_ack(entry: dict[str, Any], pre_user_activity: Optional[str], pre_effective_fp: Optional[str],
-               pre_raw_activity: str, post_activity: str, raw_title: str) -> None:
+               pre_raw_activity: str, post_activity: str, raw_title: str, mark: float) -> None:
     if pre_user_activity and pre_effective_fp and post_activity and post_activity != pre_raw_activity:
         entry["ack"] = {
             "user_activity": pre_user_activity,
             "own_activity": post_activity,
             "own_fp": pre_effective_fp,
             "raw_title": raw_title,
+            "mark": mark,
         }
 
 
@@ -316,6 +326,7 @@ def _recover_pending(project: Project, card_id: str, fresh: Card,
                     "own_activity": fresh.last_activity,
                     "own_fp": pending["pre_effective_fp"],
                     "raw_title": target,
+                    "mark": _removal_mark(project, card_id),
                 }
         return _update_entry(project, card_id, confirm), False
     if fresh.name == source:
@@ -329,7 +340,8 @@ def _recover_pending(project: Project, card_id: str, fresh: Card,
         cur["pending"] = None
         cur["retry_at"] = None
         if op == "add":
-            _retire_ownership(cur)
+            _retire_ownership(cur, suppress=pending.get("opening_id")
+                              if prefix.leading_fires(fresh.name) > prefix.leading_fires(source) else None)
         elif prefix.leading_fires(fresh.name) > cur.get("confirmed_source_fires", 0):
             cur["state"] = "owned"
         else:
@@ -348,17 +360,25 @@ def _reconcile_one(project: Project, card_id: str, *, force: bool = False) -> No
             entry.update(raw_entry)
         if not force and not _is_due(card_id, entry, openings, now):
             return
+        if card_id not in openings and entry.get("state") == "none" and entry.get("retry_at") is not None:
+            _update_entry(project, card_id, lambda cur: cur.__setitem__("retry_at", None))
+            return
         try:
             fresh = project.board.card(card_id, LIVE)
         except KankanError as err:
-            if err.status not in TRANSIENT:
+            if not _is_retryable_error(err):
                 raise
             _schedule_retry(project, card_id)
+            if err.status == Status.CONFIG_ERROR:
+                project.log("fast_poll_title_access_error", card=card_id, status=(err.data or {}).get("status"))
             return
         if fresh is None:
             if card_id in openings:
                 fastpoll.drop_window(project, card_id, "deleted")
-            _update_entry(project, card_id, _retire_ownership)
+            with _journal_lock(project):
+                data = _load_raw(project)
+                data["entries"].pop(card_id, None)
+                _save_raw(project, data)
             return
         eligible = (fresh.board_id == project.cfg.board_id and not fresh.closed
                     and fresh.list_id == project.cfg.lists["kankan"])
@@ -389,12 +409,17 @@ def _reconcile_one(project: Project, card_id: str, *, force: bool = False) -> No
                            "pre_user_activity": pre_user, "pre_effective_fp": pre_fp}
             _update_entry(project, card_id, lambda cur: cur.update(state="pending_add", pending=pending_doc,
                                                                    retry_at=None))
+            if fastpoll.open_openings(project).get(card_id) != opening_id:
+                _update_entry(project, card_id, _retire_ownership)
+                return
             try:
                 renamed = project.trello.set_card_name(card_id, target, retry=False)
             except KankanError as err:
-                if err.status not in TRANSIENT:
+                if not _is_retryable_error(err):
                     raise
                 _schedule_retry(project, card_id)
+                if err.status == Status.CONFIG_ERROR:
+                    project.log("fast_poll_title_access_error", card=card_id, status=(err.data or {}).get("status"))
                 return
 
             def confirm_add(cur: dict[str, Any]) -> None:
@@ -406,7 +431,7 @@ def _reconcile_one(project: Project, card_id: str, *, force: bool = False) -> No
                 cur["pending"] = None
                 cur["retry_at"] = None
                 cur["recent_removal"] = None
-                _maybe_ack(cur, pre_user, pre_fp, fresh.last_activity, renamed.last_activity, target)
+                _maybe_ack(cur, pre_user, pre_fp, fresh.last_activity, renamed.last_activity, target, _removal_mark(project, card_id))
             _update_entry(project, card_id, confirm_add)
             return
         # Desired: remove
@@ -430,15 +455,17 @@ def _reconcile_one(project: Project, card_id: str, *, force: bool = False) -> No
         try:
             renamed = project.trello.set_card_name(card_id, target_removed, retry=False)
         except KankanError as err:
-            if err.status not in TRANSIENT:
+            if not _is_retryable_error(err):
                 raise
             _schedule_retry(project, card_id)
+            if err.status == Status.CONFIG_ERROR:
+                project.log("fast_poll_title_access_error", card=card_id, status=(err.data or {}).get("status"))
             return
 
         def confirm_remove(cur: dict[str, Any]) -> None:
             _retire_ownership(cur)
             cur["recent_removal"] = {"decorated": fresh.name, "mark": _removal_mark(project, card_id)}
-            _maybe_ack(cur, pre_user, pre_fp, fresh.last_activity, renamed.last_activity, target_removed)
+            _maybe_ack(cur, pre_user, pre_fp, fresh.last_activity, renamed.last_activity, target_removed, _removal_mark(project, card_id))
         _update_entry(project, card_id, confirm_remove)
 
 

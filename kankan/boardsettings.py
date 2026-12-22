@@ -162,8 +162,10 @@ def _projection(
         after = fastpoll_titles.effective_name(card.id, card.name, view_after, sent_at=sent_at.get(card.id))
         before = after if view_before is None else fastpoll_titles.effective_name(
             card.id, card.name, view_before, sent_at=sent_at.get(card.id))
-        changed = view_before is not None and view_before.entries.get(card.id) != view_after.entries.get(card.id)
-        effective_names[card.id] = after if changed and before != after else before
+        if view_before is not None and before != after:
+            effective_names[card.id] = after if len(after) < len(before) else before
+        else:
+            effective_names[card.id] = after
     return effective_names, fastpoll_titles.title_acks(project, view_after), sent_at
 
 
@@ -412,12 +414,13 @@ def record_tree(project: Project, card_id: str, user_activity: str, replaced: It
     so that the judgement waits for the user's last activity, not for kankan's. ``replaced`` are the IDs of the
     checklists whose path kankan replaced: the ticks made on them so far get no confirmation (setting-confirmation
     T§3)."""
+    read_sent = time.time()
     card = project.board.card(card_id, LIVE)
     if card is None or card.closed or boardconfig.activity(user_activity) is None:
         return
     with project_lock(project.paths):
         state = load(project)
-        effective = fastpoll_titles.effective_name(card.id, card.name, fastpoll_titles.view(project))
+        effective = fastpoll_titles.effective_name(card.id, card.name, fastpoll_titles.view(project), sent_at=read_sent)
         state.trees[card_id] = {"user_activity": user_activity, "own_activity": card.last_activity,
                                 "own_fp": boardconfig.inputs_fingerprint(card, effective_name=effective)}
         confirm = state.cards.get(card_id, {}).get("confirm")
@@ -543,17 +546,23 @@ def _remember_complete(project: Project, state: SettingsState, card: Card, spec:
 
 
 def _tree_card(project: Project, card_id: str, spec: CardSpec) -> None:
+    read_sent = time.time()
     live = project.board.card(card_id, LIVE)
     if live is None or live.closed:
         return
-    plan = _tree_plan(live, spec, boardconfig.in_force(load(project), spec))
+    state = load(project)
+    eff = fastpoll_titles.effective_name(live.id, live.name, fastpoll_titles.view(project), sent_at=read_sent)
+    settled = boardconfig.settled_activity(live, state.trees, fastpoll_titles.title_acks(project), effective_name=eff)
+    plan = _tree_plan(live, spec, boardconfig.in_force(state, spec))
     if not plan:
         return
     for checklist, ops, comment in plan:
         apply_tree_ops(project, card_id, checklist.id, ops)
         if comment:
             project.trello.comment_once(card_id, comment, f"tree-{card_id}-{checklist.id}")
-    record_tree(project, card_id, live.last_activity)
+    record_tree(project, card_id, settled.isoformat()
+                if settled is not None and settled != boardconfig.activity(live.last_activity)
+                else live.last_activity)
 
 
 def refresh(project: Project) -> SettingsRead:
