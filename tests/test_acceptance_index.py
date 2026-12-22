@@ -12,6 +12,16 @@ from kankan import tune
 ROOT = Path(__file__).resolve().parents[1]
 # Targets are module stems and test names without the test_ prefix.
 ACCEPTANCE = {
+    "done-prefix": {
+        1: ("launcher_delivery:a_card_moved_to_done_by_the_launcher_loses_its_prefix_when_the_task_is_lost",),
+        2: ("launcher_delivery:a_card_the_user_moved_from_done_loses_its_prefix_when_the_task_is_lost",),
+        3: ("launcher_delivery:a_card_taken_by_another_holder_keeps_its_prefix_when_the_task_is_lost",),
+        4: ("dispatcher_cycle:one_cycle_removes_leftover_prefixes_in_done_and_blocked",
+            "reconcile:reconcile_reports_and_removes_leftover_prefixes_in_done_and_blocked"),
+        5: ("dispatcher_cycle:leftover_cleanup_keeps_the_mark_and_the_users_lists",
+            "reconcile:reconcile_reports_and_removes_leftover_prefixes_in_done_and_blocked"),
+        6: ("dispatcher_cycle:leftover_cleanup_leaves_a_done_card_held_by_a_live_instance",),
+    },
     "doctor-output": {
         1: ("doctor:doctor_shows_a_harness_before_its_login_check_answers",),
         2: ("phase_settings:run_checks_reports_each_type_before_the_next_is_tried",
@@ -947,8 +957,8 @@ SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflow
             'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8, 'setting-confirmation': 4,
             'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
             'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3,
-            'limit-reassign': 5, 'doctor-output': 5}
-SECTION_TITLES = {'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
+            'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4}
+SECTION_TITLES = {'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
                ("thorough-review", 3): "Thorough review report",

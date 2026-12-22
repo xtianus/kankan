@@ -8,7 +8,7 @@ import pytest
 
 from kankan.refstore import card_ref
 from kankan import activation, boardsettings, instancestate
-from kankan.cards import Record
+from kankan.cards import SCHEMA, Record
 from kankan.config import save_config
 from tests.helpers import bind_project, enable_devin
 from tests.fakes.fake_agent import SCREENS
@@ -773,3 +773,100 @@ def test_old_working_box_above_unknown_controls_does_not_confirm_forward(project
     assert acknowledgements(fake, card['id']) == []
     assert tmux.submitted == [PROMPT] and tmux.draft == held
     assert 'Check the composer and transcript' in delivery_errors(fake, card['id'])[0]
+
+
+# ---------------------------------------------------------------------- a lost task (done-prefix F§4, T§2)
+def working_card(project, fake, launchers, instance="impl-claude-1", stage="impl"):
+    """A launcher of ``instance`` working on a card of ``stage``, whose title carries the working prefix."""
+    card = fake.add_card(project.cfg.lists[stage], "Task")
+    launcher = launchers(instance)
+    reserve(project, card, launcher.instance, "c" * 16, stage=stage)
+    launcher.fresh_agent = True
+    works_on_prompt(launcher)
+    run_steps(launcher, 4)
+    assert launcher.state == "working"
+    assert title_of(fake, card) == "\U0001F477 Task"
+    return launcher, card
+
+
+def title_of(fake, card):
+    return fake.state["cards"][card["id"]]["name"]
+
+
+def change_record(project, card, **changes):
+    value = project.refs.read(card_ref(card["id"]))
+    record = Record.from_blob(value.meta).evolve(**changes)
+    assert project.refs.update(card_ref(card["id"]), project.refs.write_blob(record.to_dict()), value.oid)
+
+
+def integrated_card(project, fake, launchers):
+    """An integration task after `kankan integrate`, before `kankan done`: the record is ``done`` with its merge and
+    the move to `Done` pending, and still names the integrator."""
+    launcher, card = working_card(project, fake, launchers, "integration-claude-1", "integration")
+    merge = subprocess.run(["git", "rev-parse", "HEAD"], cwd=project.paths.repo, check=True, capture_output=True,
+                           text=True).stdout.strip()
+    change_record(project, card, stage="done", merge=merge, tested=merge, from_list=project.cfg.lists["integration"],
+                  target_list=project.cfg.lists["done"],
+                  pending_comment={"op_id": f"integrated-{merge}", "text": "integrated"})
+    assert not launcher.held_task.get("integration_closeout")
+    launcher.board_check(force=True)  # the launcher's own convergence wins over `kankan done`
+    assert record_of(project, card["id"]) is None and launcher.task is not None
+    assert fake.state["cards"][card["id"]]["idList"] == project.cfg.lists["done"]
+    assert title_of(fake, card) == "\U0001F477 Task"
+    return launcher, card
+
+
+def test_a_card_moved_to_done_by_the_launcher_loses_its_prefix_when_the_task_is_lost(project, fake, launchers):
+    launcher, card = integrated_card(project, fake, launchers)
+    launcher.board_check(force=True)
+    assert launcher.task is None
+    assert title_of(fake, card) == "Task"
+
+
+def test_a_card_the_user_moved_from_done_loses_its_prefix_when_the_task_is_lost(project, fake, launchers):
+    launcher, card = integrated_card(project, fake, launchers)
+    released = fake.add_list(project.cfg.board_id, "Released")
+    fake.user_move(card["id"], released["id"])
+    launcher.board_check(force=True)
+    assert launcher.task is None
+    assert title_of(fake, card) == "Task"
+    assert fake.state["cards"][card["id"]]["idList"] == released["id"]
+
+
+@pytest.mark.parametrize("changes", [{"holder": "impl-claude-2", "assignment": "d" * 16},
+                                     {"session": "another-session"}], ids=["another-holder", "another-session"])
+def test_a_card_taken_by_another_holder_keeps_its_prefix_when_the_task_is_lost(project, fake, launchers, changes):
+    launcher, card = working_card(project, fake, launchers)
+    change_record(project, card, **changes)
+    launcher.board_check(force=True)
+    assert launcher.task is None
+    assert title_of(fake, card) == "\U0001F477 Task"
+
+
+def test_a_lost_task_with_an_unreadable_record_leaves_the_title(project, fake, launchers):
+    launcher, card = working_card(project, fake, launchers)
+    value = project.refs.read(card_ref(card["id"]))
+    blob = project.refs.write_blob({"schema": SCHEMA})  # parses as a blob, not as a record: no card
+    assert project.refs.update(card_ref(card["id"]), blob, value.oid)
+    launcher.board_check(force=True)
+    assert launcher.task is None
+    assert title_of(fake, card) == "\U0001F477 Task"
+
+
+def test_a_lost_task_whose_record_has_no_holder_loses_the_prefix(project, fake, launchers):
+    launcher, card = working_card(project, fake, launchers)
+    change_record(project, card, **activation.HOLDER_FIELDS)
+    launcher.board_check(force=True)
+    assert launcher.task is None
+    assert title_of(fake, card) == "Task"
+
+
+def test_a_done_signal_keeps_the_normalized_mark(project, fake, launchers):
+    launcher, card = working_card(project, fake, launchers)
+    fake.state["cards"][card["id"]]["name"] = "\u2705 Task"
+    change_record(project, card, **activation.HOLDER_FIELDS)
+    instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "done")
+    launcher.tmux.show("ready")
+    run_steps(launcher, 8)
+    assert launcher.state == "idle" and launcher.task is None
+    assert title_of(fake, card) == "\u2705 Task"

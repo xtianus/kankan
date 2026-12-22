@@ -30,6 +30,24 @@ def test_plain_title_strips_repeated_prefixes_and_variation_selector(name, plain
     assert prefix.plain_title(name) == plain
 
 
+@pytest.mark.parametrize("name, kept", [
+    ("\U0001F477 A", "A"),
+    ("✅ \U0001F477 A", "✅ A"),
+    ("\U0001F477 ✅ A", "✅ A"),
+    ("✅ A", "✅ A"),
+    ("⚪\ufe0f A", "A"),  # emoji variation selector
+    ("✅\ufe0f \U0001F634 A", "✅\ufe0f A"),
+    ("\U0001F7E2A", "A"),  # without the space
+    ("✅\U0001F477A", "✅A"),
+    ("\U0001F477 \U0001F634 A", "A"),  # repeated prefixes
+    ("Fix \U0001F477 shift", "Fix \U0001F477 shift"),  # only at the start
+    ("A", "A"),
+    ("", ""),
+])
+def test_without_instance_prefixes_keeps_the_normalized_mark(name, kept):
+    assert prefix.without_instance_prefixes(name) == kept
+
+
 def test_wanted_prefix_by_state_and_cache():
     assert prefix.wanted("working", True) == "\U0001F477 "
     assert prefix.wanted("working", False) == "\U0001F477 "

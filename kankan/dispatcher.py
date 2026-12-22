@@ -913,19 +913,33 @@ def _stale_prefixes(cycle: Cycle) -> None:
     remove_stale_prefixes(cycle.project, cycle.snapshot, cycle.holder_alive)
 
 
+def stale_prefix_lists(project: Project) -> tuple[set[str], set[str]]:
+    """The IDs of the phase lists and of the lists a finished card rests in (`blocked`, `done`), where leftover
+    prefixes are looked for (done-prefix T§3)."""
+    lists = project.cfg.lists
+    return {lists[phase] for phase in instances.PHASES}, {lists["blocked"], lists["done"]}
+
+
 def remove_stale_prefixes(project: Project, snapshot: Snapshot, holder_alive: Callable[[str], bool]) -> list[str]:
-    """Workflow T§4.6: an instance prefix on a card of a phase list that no live instance holds is removed, from a
-    live read and a fresh record under the project lock (a launcher that just activated the card keeps its prefix);
-    the `✅ ` of a card in `Normalization` is never touched here. Also run by ``kankan reconcile --fix``. Returns the
-    cards whose prefix was removed. Only workflow prefixes count and are removed: an owned fast-poll marker
-    stays (fast-poll-indicator T§2)."""
+    """Workflow T§4.6: an instance prefix on a card of a phase list, `Blocked` or `Done` that no live instance holds
+    is removed, from a live read and a fresh record under the project lock (a launcher that just activated the card
+    keeps its prefix). In the phase lists every workflow prefix goes; in `Blocked` and `Done` only instance prefixes
+    do, and `✅ ` stays (done-prefix T§3). The `✅ ` of a card in `Normalization` is never touched here. Also run by
+    ``kankan reconcile --fix``. Returns the cards whose prefix was removed. An owned fast-poll marker stays
+    (fast-poll-indicator T§2)."""
     journal = fastpoll_titles.view(project)
-    phase_lists = {project.cfg.lists[phase] for phase in instances.PHASES}
+    phase_lists, rest_lists = stale_prefix_lists(project)
     removed: list[str] = []
     for card in list(snapshot.cards.values()):
-        if (card.list_id not in phase_lists
-                or not fastpoll_titles.has_workflow_prefix(card, journal)
-                or holder_alive(card.id)):
+        if card.list_id in phase_lists:
+            candidate = fastpoll_titles.has_workflow_prefix(card, journal)
+            transform = prefix.plain_title
+        elif card.list_id in rest_lists:
+            candidate = fastpoll_titles.has_instance_prefix(card, journal)
+            transform = prefix.without_instance_prefixes
+        else:
+            continue
+        if not candidate or holder_alive(card.id):
             continue
         with project_lock(project.paths):
             value = project.refs.read(card_ref(card.id))
@@ -935,14 +949,15 @@ def remove_stale_prefixes(project: Project, snapshot: Snapshot, holder_alive: Ca
             stripped: list[str] = []  # filled when the title is about to be written
 
             def strip(name: str) -> Optional[str]:
-                plain = prefix.plain_title(name)
-                if plain == name:
+                changed = transform(name)
+                if changed == name:
                     return None
-                stripped.append(plain)
-                return plain
+                stripped.append(changed)
+                return changed
 
-            fastpoll_titles.mutate_workflow_title(project, card.id, strip,
-                                                  live_check=lambda fresh: fresh.list_id in phase_lists)
+            list_id = card.list_id
+            fastpoll_titles.mutate_workflow_title(
+                project, card.id, strip, live_check=lambda fresh: not fresh.closed and fresh.list_id == list_id)
             if not stripped:
                 continue
             project.log("stale_prefix_removed", card=card.id)

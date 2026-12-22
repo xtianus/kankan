@@ -1,4 +1,4 @@
-# State prefix on finished cards — technical specification (not implemented)
+# State prefix on finished cards — technical specification
 
 Implements [done-prefix F§2](done-prefix_spec_functional.md#2-behaviour). Changes [workflow T§4.6](workflow_spec_technical.md#46-title-prefixes) (stale prefixes) and the reconcile detection of [operations T§5.1](workflowops_spec_technical.md#51-kankan-reconcile).
 
@@ -20,7 +20,7 @@ In the lost-task branch of `Launcher.board_check`, pass `clear_prefix=True` when
 
 ## 3. Leftover prefixes
 
-`dispatcher.remove_stale_prefixes` also considers the lists `blocked` and `done`. In the phase lists its candidates stay the cards with any workflow prefix. In the two added lists they are the cards with an instance prefix (`fastpoll_titles.has_instance_prefix`), and the transform is the instance-only one of [§2](#2-a-lost-task). The phase lists keep `plain_title`. The live check requires the card to be open and in the list of the snapshot; a card moved since is judged at the next poll. The holder checks, the project lock, the fast-poll marker handling and the log event are unchanged.
+`dispatcher.remove_stale_prefixes` also considers the lists `blocked` and `done`. In the phase lists its candidates stay the cards with any workflow prefix. In the two added lists they are the cards with an instance prefix (`fastpoll_titles.has_instance_prefix`), and the transform is the instance-only one of [§2](#2-a-lost-task). The phase lists keep `plain_title`. In a dispatcher cycle the normalization step runs next, and `Normalizer._strip_outside` removes a leading `✅ ` in `blocked` and `done` as before ([workflow T§6](workflow_spec_technical.md#6-normalization)); `reconcile --fix` does not run that step. The live check requires the card to be open and in the list of the snapshot; a card moved since is judged at the next poll. The holder checks, the project lock, the fast-poll marker handling and the log event are unchanged.
 
 `diag._detect` reports `stale_prefix` for the same lists, with the existing message and remedy. `reconcile --fix` already calls `remove_stale_prefixes`. Define the list set once and share it between the two. The stranded-card detection keeps its own rules: it uses the prefix only in the phase lists.
 
