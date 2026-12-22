@@ -187,7 +187,7 @@ TUNE_CONSEQUENCE_OVERRULED = "another file overrules it"
 TUNE_REFUSED = "invalid setting `{key}` in {file}: `{value}` ({values}); fix it before running kankan commands"
 
 OVERLAP_WAIT = ("kankan: this card waits for {url}{title}, started earlier, because both change {files}. "
-                "It will be taken once that card reaches Done or Blocked or leaves the workflow, "
+                "It will be taken once that card is put on `HOLD`, reaches Done or Blocked or leaves the workflow, "
                 "or when the affected files of either plan no longer overlap.")
 OVERLAP_WAIT_MORE = "and {n} more"
 

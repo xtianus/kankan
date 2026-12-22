@@ -461,3 +461,57 @@ def test_a_devin_type_that_no_longer_resolves_gives_the_card_back(devin_project,
     assert activation.activate(devin_project, lease, card["id"], "3" * 16) is None
     released = [e for e in auditlog.read(devin_project.paths) if e["event"] == "activation_released"]
     assert released and released[-1]["reason"] == dispatcher.NOT_VERIFIED
+
+
+def plan_branch(project, short, files):
+    repo = project.paths.repo
+    branch = f"26kankan-{short}"
+    blob = gitutil.out(repo, ["hash-object", "-w", "--stdin"],
+                       input="## Affected files\n" + "".join(f"- {name}\n" for name in files))
+    tree = gitutil.out(repo, ["mktree"], input=f"100644 blob {blob}\tplan.md\n")
+    commit = gitutil.out(repo, ["commit-tree", tree, "-p", "kankan-agents", "-m", "plan"])
+    gitutil.out(repo, ["branch", branch, commit])
+    return branch
+
+
+def held_overlap_assignment(project, fake, leases):
+    a = fake.add_card(project.cfg.lists["impl"], "Earlier")
+    b = fake.add_card(project.cfg.lists["impl"], "Later")
+    branches = [plan_branch(project, card["shortLink"], ["kankan/launcher.py"]) for card in (a, b)]
+    record = Record(card=a["id"], short=a["shortLink"], stage="impl", claim_order=1,
+                    branch=branches[0], plan={"path": "plan.md"}, integration_branch="kankan-agents")
+    project.refs.create(card_ref(a["id"]), project.refs.write_blob(record.to_dict()))
+    fake.user_label(a["id"], project.cfg.labels["hold"])
+    lease = leases("impl-claude-1")
+    reserve(project, b, "impl", lease.instance, "a" * 16, claim_order=2, claim_assignment="a" * 16,
+            branch=branches[1], plan={"path": "plan.md"}, integration_branch="kankan-agents")
+    return a, b, lease
+
+
+def test_hold_removed_before_activation_gives_the_card_back(project, fake, leases):
+    """Hold-overlap F§3: a guard of the unchanged recheck at activation, which passes without the rule on `HOLD` too."""
+    from kankan import auditlog
+    a, b, lease = held_overlap_assignment(project, fake, leases)
+    fake.user_label(a["id"], project.cfg.labels["hold"], add=False)
+    assert activation.activate(project, lease, b["id"], "a" * 16) is None
+    released = [e for e in auditlog.read(project.paths) if e["event"] == "activation_released"]
+    assert released[-1]["reason"] == f"overlaps {a['shortLink']}"
+    record = record_of(project, b["id"])
+    assert record.holder is None and record.claim_order is None
+
+
+def test_hold_removed_during_work_interrupts_nothing_and_orders_the_next_dispatch(project, fake, leases):
+    from kankan.boardreader import LIVE
+    a, b, lease = held_overlap_assignment(project, fake, leases)
+    assert activation.activate(project, lease, b["id"], "a" * 16) is not None
+    before = record_of(project, b["id"])
+    assert before.held == "active" and before.session == lease.session
+    fake.user_label(a["id"], project.cfg.labels["hold"], add=False)
+    report = dispatcher.cycle(project, start=lambda project, name: True)
+    assert report.reasons[a["id"]] == f"type {CLAUDE} busy"  # capacity only: A does not wait for the later claim
+    after = record_of(project, b["id"])
+    assert after.held == "active" and after.holder == before.holder and after.session == before.session
+    assert activation.release_active(project, lease, b["id"], "test")
+    assert record_of(project, b["id"]).claim_order == 2
+    ctx = dispatcher.context(project, project.board.snapshot(LIVE))
+    assert ctx.overlaps[b["id"]].short_link == a["shortLink"]
