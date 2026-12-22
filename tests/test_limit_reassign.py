@@ -1249,6 +1249,18 @@ def test_a_released_conversation_resuming_into_a_newer_limit_is_retired(project,
     assert restarted == [1] and limit_reassign.episode(launcher) is None and launcher.task is None
 
 
+def test_a_stop_after_the_release_exits_without_waiting_for_the_limit(project, fake, launchers):
+    """F§2: graceful stop does not wait for a card already released: the cardless, still ``limited`` launcher exits on
+    its next step, with the retirement left pending."""
+    launcher, card, path = _released_and_stalled(project, fake, launchers)
+    marker = limit_reassign.episode(launcher)["retire"]
+    assert marker is not None and not launcher_steps(launcher, 1)
+    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(state, "stop_requested", True))
+    assert launcher_steps(launcher, 1)
+    assert launcher.state == "limited" and launcher.task is None
+    assert limit_reassign.episode(launcher)["retire"] == marker
+
+
 # ---------------------------------------------------------------------- an offer without a known reset estimate
 
 # The monthly spend limit names the reset of another limit: no estimate (tests/test_adapters_v2.py).

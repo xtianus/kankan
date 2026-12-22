@@ -519,6 +519,7 @@ ACCEPTANCE = {
         8: (
             "dirty_worktree:removal_drops_the_retirement_marker_of_an_instance_whose_launcher_ended",
             "dirty_worktree:removal_after_dropping_the_marker_keeps_a_dirty_old_checkout",
+            "limit_reassign:a_stop_after_the_release_exits_without_waiting_for_the_limit",
         ),
         9: (
             "limit_reassign:integration_card_is_released_and_taken_by_codex",

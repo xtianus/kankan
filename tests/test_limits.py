@@ -1148,6 +1148,53 @@ def test_owned_label_recovered_after_cache_loss(project, fake, launchers):
     assert card["id"] not in instancestate.load_state(project.paths, launcher.instance).label_causes
 
 
+@pytest.mark.parametrize("observation", ["working", "missing", "changed"])
+def test_legacy_limit_label_reconciled(project, fake, launchers, observation):
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    screen = "  ⎿  You've hit your session limit · resets 11pm\n" + "─" * 30 + "\n❯ "
+    launcher.tmux.show(screen)
+    run_steps(launcher, 2)
+    original = resume_names(fake, card)
+    assert len(original) == 1
+    causes = instancestate.load_state(project.paths, launcher.instance).label_causes[card["id"]]
+    old_id = next(iter(causes))
+    launcher.store.record_cause(card["id"], old_id, "limit")
+    launcher.resume_label = launcher.resume_window = None
+    launcher.tmux.show({"working": "working", "missing": "  ⎿  You've hit your session limit\n" + "─" * 30 + "\n❯ ",
+                        "changed": screen.replace("11pm", "10pm")}[observation])
+    run_steps(launcher, 3)
+    current = resume_names(fake, card)
+    causes = instancestate.load_state(project.paths, launcher.instance).label_causes.get(card["id"], {})
+    assert old_id not in causes
+    if observation == "changed":
+        assert len(current) == 1 and current != original
+        assert len(causes) == 1
+        assert next(iter(causes.values()))["assignment"] == launcher.task["assignment"]
+    else:
+        assert current == []
+        assert causes == {}
+
+
+def test_foreign_assignment_limit_label_remains_unowned(project, fake, launchers):
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show("limit")
+    run_steps(launcher, 2)
+    original = resume_names(fake, card)
+    assert len(original) == 1
+    causes = instancestate.load_state(project.paths, launcher.instance).label_causes[card["id"]]
+    label_id = next(iter(causes))
+    launcher.store.record_cause(card["id"], label_id, "limit", {"assignment": "f" * 16})
+    launcher.resume_label = launcher.resume_window = None
+    assert label_id not in launcher.owned_limit_labels(card["id"])
+    launcher.tmux.show("working")
+    run_steps(launcher, 3)
+    assert resume_names(fake, card) == original
+    causes = instancestate.load_state(project.paths, launcher.instance).label_causes[card["id"]]
+    assert causes[label_id]["assignment"] == "f" * 16
+
+
 def test_failed_end_limit_removal_is_retried(project, fake, launchers, monkeypatch):
     from kankan import labels
     launcher = launchers()

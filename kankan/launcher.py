@@ -2213,7 +2213,8 @@ class Launcher:
         causes = self.load().label_causes.get(card_id, {})
         assignment = str(self.task.get("assignment") or "") if self.task is not None else ""
         return {label_id for label_id, entry in causes.items()
-                if entry.get("cause") == "limit" and entry.get("assignment") == assignment}
+                if entry.get("cause") == "limit" and (entry.get("assignment") == assignment or
+                    ("assignment" not in entry and self.task is not None and self.task.get("card") == card_id))}
 
     def clear_limit_labels(self, card_id: str, keep: Optional[str] = None) -> bool:
         """Remove or forget this assignment's owned ``limit`` labels other than ``keep``; False when one may remain.
