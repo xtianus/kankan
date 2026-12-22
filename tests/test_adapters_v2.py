@@ -131,6 +131,25 @@ def test_command_without_every_full_access_argument_is_a_config_error(tmp_path):
     assert load_adapter(ok, "claude").command[-1] == "--verbose"
 
 
+@pytest.mark.parametrize("access", [[], ["--custom-full"]])
+def test_shipped_full_access_is_recognized_whatever_a_layer_says(tmp_path, access):
+    shipped = load_adapter(None, "devin")
+    override = {"full_access": access, **{key: [*getattr(shipped, key), *access]
+                                         for key in ("command", "partner", "partner_continue")}}
+    adapter = load_adapter(project(tmp_path, {"devin": override}), "devin")
+    assert adapter.full_access == access
+    assert adapters.has_shipped_full_access("devin", adapter.teamreview)
+
+
+@pytest.mark.parametrize("harness, argv", [
+    ("devin", ["devin", "--permission-mode", "normal", "--model", "{model}", "-p"]),
+    ("devin", ["devin", "--permission-mode=dangerous", "--model", "{model}", "-p"]),
+    ("custom", ["--permission-mode", "dangerous"]),
+])
+def test_other_arguments_are_not_shipped_full_access(harness, argv):
+    assert not adapters.has_shipped_full_access(harness, argv)
+
+
 def test_invalid_regular_expressions_fail_at_load_including_known_dialogs(tmp_path):
     for change in ({"ready": ["("]}, {"known": [{"name": "x", "patterns": ["("], "answer": ["1"]}]},
                    {"harness_prompt": ["[a"]}):

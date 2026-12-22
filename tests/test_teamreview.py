@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from kankan import gitutil, messages
+from kankan import adapters, gitutil, messages
 from kankan.config import project_lock
 from kankan.refstore import instance_ref
 from kankan import boardconfig, boardsettings, checklists, dispatcher, instances, launcher, teamreview, tune, worktrees
@@ -555,6 +555,34 @@ def test_devin_override_without_prompt(agents, agent_path, tmp_path, monkeypatch
     else:
         assert [t.argv for t in result.teammates] == [["devin", "--permission-mode", "normal",
                                                      "--model", devin.model, "-p"]]
+
+
+@pytest.mark.parametrize("access", [[], ["--custom-full"]])
+def test_devin_full_access_override_keeps_the_shipped_command_skipped(agents, agent_path, tmp_path, monkeypatch, access):
+    from kankan.model_catalog import parse_type
+    from tests.helpers import enable_devin
+    enable_devin(agent_path)
+    project = agents.project
+    shipped = adapters.load_adapter(project.main_checkout, "devin")
+    override = {"full_access": access, **{key: [*getattr(shipped, key), *access]
+                                         for key in ("command", "partner", "partner_continue")}}
+    tune_dir = project.main_checkout / "kankan.tune"
+    tune_dir.mkdir(exist_ok=True)
+    (tune_dir / "agents.json").write_text(json.dumps({"devin": override}))
+    adapter = adapters.load_adapter(project.main_checkout, "devin")
+    assert adapter.teamreview == shipped.teamreview
+    assert not adapters.has_full_access(adapter, adapter.teamreview)
+    devin = parse_type("devin-gpt63astra-medium", boardsettings.adapters_for(project))
+    monkeypatch.setattr(boardsettings, "teammates", lambda project: [devin])
+
+    result = teamreview.teammates(project, "claude")
+    assert result.teammates == []
+    assert messages.TEAMREVIEW_NEEDS_PROMPT.format(type=devin.name) in result.notes
+
+    prompt = tmp_path / "prompt"
+    prompt.write_text("request")
+    result = teamreview.teammates(project, "claude", prompt)
+    assert [t.type for t in result.teammates] == [devin.name]
 
 
 @pytest.mark.parametrize("error_type", [RuntimeError, OSError])

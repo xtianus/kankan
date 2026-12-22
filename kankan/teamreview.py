@@ -16,7 +16,7 @@ from kankan.config import FileLockTimeout, Paths, file_lock, project_lock
 from kankan.errors import KankanError, Status
 from kankan.trello import Card
 from kankan import boardsettings, checklists, instances, login, messages, worktrees
-from kankan.adapters import Adapter, expand, has_full_access, load_adapter, model_identity
+from kankan.adapters import Adapter, expand, has_full_access, has_shipped_full_access, load_adapter, model_identity
 from kankan.model_catalog import parse_type
 
 if TYPE_CHECKING:
@@ -213,7 +213,8 @@ def teammates(project: Project, caller_harness: str, prompt_file: Path | None = 
             if boardsettings.cost_refused(project, boardsettings.TEAMREVIEW, agent_type):
                 notes.append(messages.TEAMREVIEW_NOT_FREE.format(type=agent_type.name))  # devin-harness T§8
                 continue
-            if prompt_file is None and has_full_access(adapter, adapter.teamreview):
+            if prompt_file is None and (has_full_access(adapter, adapter.teamreview)
+                                        or has_shipped_full_access(harness, adapter.teamreview)):
                 notes.append(messages.TEAMREVIEW_NEEDS_PROMPT.format(type=agent_type.name))
                 continue
             argv = expand(adapter.teamreview, model=agent_type.model, effort=agent_type.effort)

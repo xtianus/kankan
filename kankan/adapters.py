@@ -445,10 +445,21 @@ def _required(adapter: Adapter, *names: str) -> list[str]:
     return [name for name in names if name != "effort" or not effort_in_model(adapter)]
 
 
+def _contains_args(argv: list[str], seq: list[str]) -> bool:
+    """Whether ``argv`` holds ``seq`` as a contiguous sequence; False when ``seq`` is empty."""
+    return bool(seq) and any(argv[i:i + len(seq)] == seq for i in range(len(argv) - len(seq) + 1))
+
+
 def has_full_access(adapter: Adapter, argv: list[str]) -> bool:
     """Whether ``argv`` holds the adapter's full-access arguments as a contiguous sequence; False when it has none."""
-    access = adapter.full_access
-    return bool(access) and any(argv[i:i + len(access)] == access for i in range(len(argv) - len(access) + 1))
+    return _contains_args(argv, adapter.full_access)
+
+
+def has_shipped_full_access(harness: str, argv: list[str]) -> bool:
+    """``has_full_access`` against the harness's shipped arguments, which no adapter layer can change."""
+    entry = _shipped().get(harness)
+    access = entry.get("full_access") if isinstance(entry, dict) else None
+    return isinstance(access, list) and _contains_args(argv, access)
 
 
 def _check_partner(adapter: Adapter) -> None:
