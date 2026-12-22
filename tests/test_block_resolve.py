@@ -102,7 +102,7 @@ def assert_blocked_merge(project, fake, card, agent, before, tip_before):
     assert not (instancestate.instances_dir(project.paths) / f"{agent.instance}.block").exists()
 
 
-def test_block_with_merge_creates_blocked_worktree_and_resolve_done(project, fake, agents, tmux_server):
+def test_block_with_merge_creates_blocked_worktree_and_resolve_done(project, fake, agents, tmux_server, monkeypatch):
     """Workflow F§15 test 13: a block with a merge in progress leaves the same state in `blocked-<shortLink>`, the
     instance free and the integration branch untouched; `kankan resolve` shows the conflicts and opens the session
     ``<hidden><project>-resolve-<shortLink>``; `--done` refuses an unfinished merge, then removes the worktree and
@@ -137,7 +137,7 @@ def test_block_with_merge_creates_blocked_worktree_and_resolve_done(project, fak
     record = record_of(project, card["id"])
     from tests.agent_helpers import write_record
     write_record(project, card["id"], record.evolve(review_cycle=2, test_failures=1))
-    os.chdir(project.paths.repo)
+    monkeypatch.chdir(project.paths.repo)
     data = cli_ok(["resolve", short, "--done"])
     assert data["stage"] == "integration" and not blocked.exists()
     record = record_of(project, card["id"])
@@ -289,7 +289,7 @@ def test_resolve_attaches_on_a_terminal(project, fake, agents, tmux_server, monk
     monkeypatch.setattr("sys.stdout.isatty", lambda: True)
     monkeypatch.setenv("KANKAN_TMUX_SOCKET", "kktest")
     monkeypatch.delenv("TMUX", raising=False)
-    os.chdir(project.paths.repo)
+    monkeypatch.chdir(project.paths.repo)
     with pytest.raises(Attached):
         cli.main(["resolve", short])
     assert execs == [["tmux", "-L", "kktest", "attach-session", "-t", f"kkx-p-resolve-{short}"]]

@@ -23,7 +23,7 @@ def make(git_repo, fake_trello, monkeypatch, normalization):
     git(git_repo, "add", ".")
     git(git_repo, "commit", "-qm", "my work")
     git(git_repo, "checkout", "-q", "main")
-    os.chdir(git_repo)
+    monkeypatch.chdir(git_repo)
     return project
 
 
