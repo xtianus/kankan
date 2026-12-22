@@ -20,7 +20,8 @@ CODEX = "codex-gpt61sol-high"
 @pytest.fixture
 def project(git_repo, fake_trello, monkeypatch, virtual_time):
     project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False, ready_settle_seconds=2,
-                              wait_poll_seconds=5, poll_seconds=5, idle_ready_minutes=1, harness_ready_seconds=3)
+                              wait_poll_seconds=5, poll_seconds=5, idle_ready_minutes=1, harness_ready_seconds=3,
+                              trello_timeout=2)
     project.cfg.agents = {"phases": {phase: [{"type": CLAUDE, "max": 3}]
                                      for phase in ("analysis", "impl", "review", "integration")}}
     save_config(project.paths, project.cfg)
@@ -381,16 +382,20 @@ def test_background_reminder_once_then_error_naming_the_process(project, fake, l
     launcher = launchers()
     card = working(project, fake, launcher)
     launcher.tmux.show(BACKGROUND)
-    run_steps(launcher, 50)
+    launcher.ready_since = clock.monotonic() - 30
+    run_steps(launcher, 1)
     assert reminders(launcher) == 0
-    run_steps(launcher, 15)
+    launcher.ready_since = clock.monotonic() - 61
+    run_steps(launcher, 1)
     assert reminders(launcher) == 1 and launcher.load().background_reminder == launcher.task["assignment"]
     assert "Error" not in label_names(fake, card["id"])
     assert [entry for entry in auditlog.read(project.paths) if entry.get("event") == "background_reminder"
             and entry.get("card") == card["id"] and entry.get("pattern")]
-    run_steps(launcher, 50)
+    launcher.ready_since = clock.monotonic() - 30
+    run_steps(launcher, 1)
     assert "Error" not in label_names(fake, card["id"])
-    run_steps(launcher, 15)
+    launcher.ready_since = clock.monotonic() - 61
+    run_steps(launcher, 1)
     assert "Error" in label_names(fake, card["id"]) and reminders(launcher) == 1
     assert len(comments_with(fake, card["id"], background_error(launcher))) == 1
     assert f"tmux attach -t {launcher.session}" in background_error(launcher)
@@ -399,10 +404,12 @@ def test_background_reminder_once_then_error_naming_the_process(project, fake, l
     other = launchers("impl-claude-2")
     second = working(project, fake, other, title="Second")
     other.tmux.show(BACKGROUND)
-    run_steps(other, 65)
+    other.ready_since = clock.monotonic() - 61
+    run_steps(other, 1)
     assert reminders(other) == 1
     other.tmux.show(STALE)  # F§5 test 4 too: the old closing line does not count
-    run_steps(other, 65)
+    other.ready_since = clock.monotonic() - 61
+    run_steps(other, 1)
     assert "Error" in label_names(fake, second["id"]) and reminders(other) == 1
     assert len(comments_with(fake, second["id"], messages.NO_SIGNAL)) == 1
     assert not comments_with(fake, second["id"], "a process it started is still running")

@@ -72,10 +72,13 @@ assert child.wait() == 5
 
 def test_freeze_tree_stops_and_thaws_the_agent_tree():
     """limit-reassign T§2: the agent and its descendants are stopped, then continued."""
-    agent = subprocess.Popen([sys.executable, "-c", "import subprocess,time;subprocess.Popen(['sleep','1000']);"
-                              "time.sleep(1000)"])
+    script = ("import subprocess,sys,time\n"
+              "subprocess.Popen(['sleep','1000'])\n"
+              "sys.stdout.write('ready\\n');sys.stdout.flush()\n"
+              "time.sleep(1000)\n")
+    agent = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
     try:
-        time.sleep(0.5)
+        assert agent.stdout is not None and agent.stdout.readline() == "ready\n"
         frozen, reason = procutil.freeze_tree(agent.pid, procutil.start_time(agent.pid), keep=[], own={agent.pid},
                                               deadline=time.monotonic() + 5)
         assert reason is None and len(frozen) == 2
@@ -90,11 +93,13 @@ def test_freeze_tree_stops_and_thaws_the_agent_tree():
 
 def test_freeze_tree_leaves_a_job_stopped_before_the_barrier_stopped():
     """Review 3 finding 3: a child suspended before the barrier is not signalled nor continued by the thaw."""
-    agent = subprocess.Popen([sys.executable, "-c", "import os,signal,subprocess,time;"
-                              "child=subprocess.Popen(['sleep','1000']);os.kill(child.pid,signal.SIGSTOP);"
-                              "time.sleep(1000)"])
+    script = ("import os,signal,subprocess,sys,time\n"
+              "child=subprocess.Popen(['sleep','1000']);os.kill(child.pid,signal.SIGSTOP)\n"
+              "sys.stdout.write('ready\\n');sys.stdout.flush()\n"
+              "time.sleep(1000)\n")
+    agent = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
     try:
-        time.sleep(0.5)
+        assert agent.stdout is not None and agent.stdout.readline() == "ready\n"
         tree = procutil.agent_tree(agent.pid, procutil.start_time(agent.pid), keep=[], own={agent.pid})
         child = next(pid for pid, _ in tree if pid != agent.pid)
         assert procutil.stopped(child)
