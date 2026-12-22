@@ -12,6 +12,15 @@ from kankan import tune
 ROOT = Path(__file__).resolve().parents[1]
 # Targets are module stems and test names without the test_ prefix.
 ACCEPTANCE = {
+    "skip-affected-files": {
+        1: ("dispatcher_crash:skip_affected_files_check_added_and_ticked_claims_waiting_card",
+            "dispatcher_crash:skip_affected_files_check_ticked_in_place_claims_waiting_card",
+            "launcher_activation:activation_releases_reservation_when_skip_affected_files_check_unticked"),
+        2: ("dispatcher_crash:skip_affected_files_check_respects_dependency_then_waits_after_untick",),
+        3: ("overlap:opted_in_card_proceeds_and_still_blocks_later_cards",),
+        4: ("dispatcher_crash:skip_affected_files_check_added_and_ticked_claims_waiting_card",
+            "dispatcher_crash:skip_affected_files_check_default_yes_and_live_untick"),
+    },
     "workflow": {
         1: (
             "agentcmds:kankan_question_routes_and_deletes_empty_branch",
@@ -56,6 +65,7 @@ ACCEPTANCE = {
         11: (
             "eligibility:eligibility_reason_order",
             "dispatcher_crash:active_overlapping_cards_finish_then_earlier_claim_goes_first",
+            "dispatcher_crash:a_card_on_hold_frees_its_files_until_hold_is_removed",
             "overlap:cards_without_files_and_cards_that_are_not_tasks_overlap_nothing",
             "status:status_waiting_reasons_and_dependency_integrated_elsewhere",
             "dispatcher_crash:a_card_waiting_for_an_overlap_is_taken_once_the_earlier_card_leaves",
@@ -708,7 +718,7 @@ ACCEPTANCE = {
         2: (
             "launcher_delivery:a_manual_submit_before_the_retry_is_acknowledged_once",
             "launcher_delivery:an_edited_or_uncertain_draft_is_left_untouched",
-            "launcher_delivery:an_edited_devin_forward_with_an_ambiguous_echo_is_not_acknowledged",
+            "launcher_delivery:an_edited_devin_forward_with_changed_words_is_not_acknowledged",
             "unrecognized_screen:a_manual_submit_during_a_screen_block_is_not_resent",
         ),
         3: (
@@ -725,6 +735,30 @@ ACCEPTANCE = {
         5: ("suspension:repeated_board_checks_log_one_suspend_requested",
             "launcher_delivery:cancelled_hold_rearms_a_devin_forward_retry"),
         6: (),
+    },
+    "devin-echo": {
+        1: ("launcher_delivery:a_devin_task_prompt_is_confirmed_in_each_layout",
+            "launcher_resume:the_prompt_of_a_resumed_devin_task_is_confirmed",
+            "launcher_delivery:a_devin_forward_is_confirmed_in_each_layout"),
+        2: ("launcher_delivery:a_devin_forward_is_confirmed_in_each_layout",
+            "launcher_delivery:a_devin_forward_submitted_with_other_line_breaks_is_acknowledged",
+            "launcher_resume:an_uncertain_forward_after_a_restart_waits_for_manual_delivery"),
+        3: ("launcher_delivery:an_unknown_devin_layout_is_confirmed_by_the_working_composer",
+            "launcher_delivery:terminal_use_keeps_an_unknown_devin_layout_unconfirmed",
+            "launcher_delivery:board_keys_changed_unknown_devin_forward_is_not_confirmed",
+            "launcher_delivery:board_enter_confirms_unchanged_devin_forward_by_echo"),
+        4: ("launcher_delivery:an_edited_devin_forward_with_changed_words_is_not_acknowledged",
+            "launcher_delivery:an_old_echo_of_the_same_text_does_not_confirm_a_new_draft",
+            "launcher_delivery:devin_excerpt_draft_is_not_acknowledged",
+            "launcher_delivery:old_working_box_above_unknown_controls_does_not_confirm_forward",
+            "adapters_v2:devin_working_excerpt_inside_draft_is_not_composer"),
+        5: ("launcher_delivery:a_devin_forward_with_an_ambiguous_line_break_gets_no_retry",),
+        6: ("adapters_v2:devin_last_submitted_prompt_reads_whole_block",
+            "resume_prompt:devin_typed_resume_and_multiline_answer",
+            "resume_prompt:devin_clipped_multiline_answer_ends_the_wait",
+            "resume_prompt:devin_history_failure_defers_resume_decision",
+            "resume_prompt:devin_typed_resume_at_or_above_the_top_of_the_pane_keeps_the_wait"),
+        7: (),
     },
     "thorough-review": {
         1: ("skill_texts:reviewer_skill_reports_every_problem",
@@ -832,12 +866,13 @@ ACCEPTANCE = {
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
             'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8, 'setting-confirmation': 4,
             'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
-            'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'fast-poll-indicator': 3}
-SECTION_TITLES = {'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks'}
+            'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3}
+SECTION_TITLES = {'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
                ("thorough-review", 3): "Thorough review report",
-               ("devin-delivery", 6): "Devin delivery and live prompt delivery"}
+               ("devin-delivery", 6): "Devin delivery and live prompt delivery",
+               ("devin-echo", 7): "Devin delivery and live prompt delivery"}
 
 @cache
 def _test_functions(module: str) -> set[str]:

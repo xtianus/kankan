@@ -533,13 +533,14 @@
       "you.?ve (hit|reached|exceeded)[^.:;!?\\n]{0,80}limit",
       "(session|weekly|usage|rate)[ -]?limit[^.:;!?\\n]{0,30}(reached|exceeded)",
       "(reached|exceeded)[^.:;!?\\n]{0,40}(session|weekly|usage|rate)[ -]?limit",
+      "▲[^\\S\\r\\n]+quota exhausted[^\\S\\r\\n]*$",
       "workspace is out of credits",
       "out of[^.:;!?\\n]{0,30}usage"
     ],
     "limit_line_prefix": "^[^\\S\\r\\n]*",
     "prompt_line": [
       "^\\s*❭(\\s|$)",
-      "^│\\s"
+      "^[│┃]\\s"
     ],
     "background": [],
     "limit_reset": [

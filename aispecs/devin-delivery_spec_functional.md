@@ -4,6 +4,8 @@ This proposal changes [agents F§5.6](workflowagents_spec_functional.md#56-the-a
 
 ## 1. Complete a pending Devin delivery
 
+The current rule for recognizing a submitted message is [devin-echo F§2](devin-echo_spec_functional.md#2-what-the-user-sees): wrapped rows and both Devin message layouts are accepted, and a working, empty composer can confirm a message.
+
 When Devin visibly retains a kankan message in its composer, kankan recognizes the pending delivery. After the confirmation interval and once the keyboard is quiet, kankan retries by submitting the composer once, without inserting any text. If that retry is also unconfirmed, the card gets `Error` for failed delivery. Its comment shows the end of the screen and explains how to submit the existing text by hand. The retained text alone never opens an unrecognized-screen episode.
 
 Before a retry or a resend after the screen recovers, kankan checks whether Devin already accepted the pending message. A manual submission can count even if Devin completed the turn between screen checks. For a manually submitted forward, kankan acknowledges delivery on the card once and sends nothing further. Confirmation also clears any delivery error for the message.

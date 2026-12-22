@@ -362,3 +362,106 @@ def test_a_comment_posted_during_the_resume_turn_is_forwarded_when_ready(project
             break
     assert "Actually, go with option C." in launcher.tmux.pastes[-1]
     assert not resumed_comments(fake, card)
+
+
+def devin_rows(mark, prompt):
+    """The rows Devin draws for a submitted ``prompt``; the 3000.18 layout shows the time on the first row."""
+    rows = [mark + (" " + row if row else "") for row in prompt.split("\n")]
+    if mark == "┃":
+        rows[0] += "  11:34"
+    return rows
+
+
+def devin_waiting(project, fake, launchers):
+    from kankan.adapters import load_adapter
+
+    launcher = launchers()
+    card = waiting(project, fake, launcher)
+    launcher.adapter = load_adapter(None, "devin")
+    launcher.tmux.activity = LATER
+    return launcher, card
+
+
+def devin_screen(rows):
+    return ("\n".join(rows) + "\n⡆⠀ Thinking · 0s (esc twice to interrupt)\n"
+            + "─" * 80 + "\n❭ Guide Devin while it works\n" + "─" * 80
+            + "\nSWE-2.1 Medium · bypass\n")
+
+
+def assert_answered(project, fake, launcher, card):
+    assert launcher.state == "working" and derived(project, launcher) == "working"
+    assert "Answer needed" not in names(fake, card)
+
+
+@pytest.mark.parametrize("mark", ["│", "┃"])
+@pytest.mark.parametrize("prompt", ["resume", "answer\nresume", "answer\n\nresume"])
+def test_devin_typed_resume_and_multiline_answer(project, fake, launchers, mark, prompt):
+    launcher, card = devin_waiting(project, fake, launchers)
+    launcher.tmux.show(devin_screen(devin_rows(mark, prompt)))
+    run_steps(launcher, 3)
+    if prompt == "resume":
+        assert_still_waiting(project, fake, launcher, card)
+    else:
+        assert_answered(project, fake, launcher, card)
+
+
+@pytest.mark.parametrize("mark", ["│", "┃"])
+@pytest.mark.parametrize("prompt, hidden", [("answer\nresume", 1), ("answer\n\nresume", 1), ("answer\n\nresume", 2)])
+def test_devin_clipped_multiline_answer_ends_the_wait(project, fake, launchers, mark, prompt, hidden):
+    """devin-echo F§2.4: the first ``hidden`` rows of the answer have scrolled above the visible pane."""
+    launcher, card = devin_waiting(project, fake, launchers)
+    rows = devin_rows(mark, prompt)
+    visible = devin_screen(rows[hidden:])
+    history = "\n".join(["kankan-pane-capture 80 40 1 2000 2000", *rows[:hidden], visible])
+    launcher.tmux.capture_history = lambda pane, lines=2000: history
+    launcher.tmux.show(visible)
+    run_steps(launcher, 3)
+    assert_answered(project, fake, launcher, card)
+
+
+@pytest.mark.parametrize("mark", ["│", "┃"])
+@pytest.mark.parametrize("hidden", [0, 1])
+def test_devin_typed_resume_at_or_above_the_top_of_the_pane_keeps_the_wait(project, fake, launchers, mark, hidden):
+    """``hidden`` 1: output pushed the whole prompt above the visible pane, and only the history shows it."""
+    launcher, card = devin_waiting(project, fake, launchers)
+    rows = devin_rows(mark, "resume")
+    visible = devin_screen(rows[hidden:])
+    history = "\n".join(["kankan-pane-capture 80 40 1 2000 2000", "  I still wait for your answer.",
+                         *rows[:hidden], visible])
+    panes = []
+    launcher.tmux.capture_history = lambda pane, lines=2000: panes.append(pane) or history
+    launcher.tmux.show(visible)
+    run_steps(launcher, 3)
+    assert panes and set(panes) == {launcher.pane}
+    assert_still_waiting(project, fake, launcher, card)
+
+
+@pytest.mark.parametrize('mark', ['│', '┃'])
+@pytest.mark.parametrize('prompt', ['answer\nresume', 'resume'])
+def test_devin_history_failure_defers_resume_decision(project, fake, launchers, mark, prompt):
+    from kankan.errors import KankanError, Status
+
+    launcher, card = devin_waiting(project, fake, launchers)
+    rows = devin_rows(mark, prompt)
+    visible = devin_screen(rows[-1:])
+    history = 'kankan-pane-capture 80 40 1 2000 2000\n' + devin_screen(rows)
+    calls = []
+
+    def capture(pane, lines=2000):
+        calls.append(pane)
+        if len(calls) == 1:
+            raise KankanError(Status.INTERNAL_ERROR, 'history unavailable')
+        return history
+
+    launcher.tmux.capture_history = capture
+    launcher.tmux.show(visible)
+    run_steps(launcher, 1)
+    assert_still_waiting(project, fake, launcher, card)
+    assert not events(project, 'resume_not_answer') and not resumed_comments(fake, card)
+    assert events(project, 'resume_check_deferred')[-1]['error'] == 'history unavailable'
+    run_steps(launcher, 1)
+    if prompt == 'resume':
+        assert_still_waiting(project, fake, launcher, card)
+        assert [e['reason'] for e in events(project, 'resume_not_answer')] == ['resume_prompt']
+    else:
+        assert_answered(project, fake, launcher, card)
