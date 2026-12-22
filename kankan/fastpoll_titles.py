@@ -518,8 +518,12 @@ def reconcile(project: Project, observed_cards: Optional[Iterable[Card]] = None)
         if not manual and not _is_due(card_id, entry, openings, now):
             continue
         _reconcile_one(project, card_id, force=manual)
-    if _prune_stale(copy.deepcopy(view(project).entries), openings, now):
+    prune_now = time.time()
+    current_openings = fastpoll.open_openings(project, prune_now)
+    if _prune_stale(copy.deepcopy(view(project).entries), current_openings, prune_now):
         with _journal_lock(project):
             data = _load_raw(project)
-            if _prune_stale(data["entries"], openings, now):
+            prune_now = time.time()
+            current_openings = fastpoll.open_openings(project, prune_now)
+            if _prune_stale(data["entries"], current_openings, prune_now):
                 _save_raw(project, data)

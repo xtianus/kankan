@@ -163,7 +163,11 @@ def _projection(
         before = after if view_before is None else fastpoll_titles.effective_name(
             card.id, card.name, view_before, sent_at=sent_at.get(card.id))
         if view_before is not None and before != after:
-            effective_names[card.id] = after if len(after) < len(before) else before
+            removal = view_after.entries.get(card.id, {}).get("recent_removal")
+            if isinstance(removal, dict) and removal.get("mark", float("inf")) < sent_at.get(card.id, float("-inf")):
+                effective_names[card.id] = after
+            else:
+                effective_names[card.id] = after if len(after) < len(before) else before
         else:
             effective_names[card.id] = after
     return effective_names, fastpoll_titles.title_acks(project, view_after), sent_at
@@ -546,8 +550,10 @@ def _remember_complete(project: Project, state: SettingsState, card: Card, spec:
             remember_path(project, card.id, harness, read.type, path)
 
 
-def tree_user_activity(project: Project, card: Card, trees: Mapping[str, Any], effective_name: str) -> str:
-    settled = boardconfig.settled_activity(card, trees, fastpoll_titles.title_acks(project),
+def tree_user_activity(project: Project, card: Card, trees: Mapping[str, Any], effective_name: str, *,
+                       title_acks: Optional[Mapping[str, Any]] = None) -> str:
+    acks = title_acks if title_acks is not None else fastpoll_titles.title_acks(project)
+    settled = boardconfig.settled_activity(card, trees, acks,
                                            effective_name=effective_name)
     return (settled.isoformat()
             if settled is not None and settled != boardconfig.activity(card.last_activity)
@@ -564,11 +570,12 @@ def _tree_card(project: Project, card_id: str, spec: CardSpec) -> None:
     plan = _tree_plan(live, spec, boardconfig.in_force(state, spec))
     if not plan:
         return
+    user_activity = tree_user_activity(project, live, state.trees, eff)
     for checklist, ops, comment in plan:
         apply_tree_ops(project, card_id, checklist.id, ops)
         if comment:
             project.trello.comment_once(card_id, comment, f"tree-{card_id}-{checklist.id}")
-    record_tree(project, card_id, tree_user_activity(project, live, state.trees, eff))
+    record_tree(project, card_id, user_activity)
 
 
 def refresh(project: Project) -> SettingsRead:

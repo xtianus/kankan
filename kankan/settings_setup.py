@@ -103,7 +103,7 @@ def _construct(project: Project, named: Collection[str], optional: Mapping[str, 
         read = project.board.settings_cards(list_id, LIVE)
         if not read.list_available:
             raise KankanError(Status.CONFIG_ERROR, messages.SETTINGS_LIST_UNAVAILABLE)
-        effective, _, _ = boardsettings._projection(project, read, view_before=view_before)
+        effective, acks, _ = boardsettings._projection(project, read, view_before=view_before)
         boardsettings.apply_read(project, read, view_before=view_before)
         boardsettings.drain_actions(project)
         adapters = boardsettings.adapters_for(project)
@@ -127,7 +127,7 @@ def _construct(project: Project, named: Collection[str], optional: Mapping[str, 
                 wanted = {harness: chosen.get(harness) for harness in spec.harnesses}
                 supplied = True
             _build(project, list_id, spec, cards[0] if cards else None, current, wanted, report, progress,
-                   supplied=supplied)
+                   supplied=supplied, title_acks=acks)
         view_before = fastpoll_titles.view(project)
         read = project.board.settings_cards(list_id, LIVE)
         boardsettings.apply_read(project, read, view_before=view_before)
@@ -139,7 +139,7 @@ def _construct(project: Project, named: Collection[str], optional: Mapping[str, 
 
 def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Card], current: Mapping[str, Optional[str]],
            wanted: Mapping[str, Optional[str]], report: Callable[[str], None], progress: Callable[[str], None], *,
-           supplied: bool = False) -> None:
+           supplied: bool = False, title_acks: Optional[Mapping[str, Any]] = None) -> None:
     """Create or update the card of ``spec``. When ``supplied`` (this ``up`` names its values), the checklists are
     brought to ``wanted`` from their actual ticks, also on a card not judged yet whose value in force is the seed
     just saved; otherwise only a ``wanted`` value other than the value in force is ticked."""
@@ -220,7 +220,7 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
         state.construction.pop(key, None)
         boardsettings._save(project, state)
     if wrote:
-        activity = (boardsettings.tree_user_activity(project, existing, state.trees, spec.title)
+        activity = (boardsettings.tree_user_activity(project, existing, state.trees, spec.title, title_acks=title_acks)
                     if existing is not None else _now_activity(project, card.id))
         boardsettings.record_tree(project, card.id, activity, replaced)
     shown = boardconfig.display({h: wanted.get(h) for h in spec.harnesses})
@@ -345,7 +345,7 @@ def _sync_catalog(project: Project, harness: str) -> bool:
         return False
     # Not judged first: the checklists still show the old catalog's paths, which the new tree would call invalid.
     state = boardsettings.load(project)
-    effective, _, _ = boardsettings._projection(project, read, view_before=view_before)
+    effective, acks, _ = boardsettings._projection(project, read, view_before=view_before)
     for key, spec in boardsettings.specs(project, state, boardsettings.adapters_for(project)).items():
         if harness not in spec.harnesses:
             continue
@@ -359,7 +359,7 @@ def _sync_catalog(project: Project, harness: str) -> bool:
                                    creating=False)
         if wrote != "none":
             activity = boardsettings.tree_user_activity(project, cards[0], state.trees,
-                                                        effective.get(cards[0].id, cards[0].name))
+                                                        effective.get(cards[0].id, cards[0].name), title_acks=acks)
             boardsettings.record_tree(project, cards[0].id, activity,
                                       [checklists[0].id] if wrote == "path" else [])
     boardsettings.drain_actions(project)

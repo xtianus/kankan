@@ -377,3 +377,16 @@ def test_reconcile_prunes_only_closed_stale_fences(setup_titles, monkeypatch):
     assert remaining["fresh"]["recent_removal"]["mark"] == now
     assert remaining["fresh"]["ack"]["mark"] == now
     assert remaining[card["id"]]["suppressed_opening_id"] == openings[card["id"]]
+
+
+def test_prune_preserves_suppression_from_window_opened_mid_reconcile(setup_titles, monkeypatch):
+    project, _, card, openings = setup_titles
+    new_card = "new-card"
+
+    def reconcile_one(project, card_id, *, force=False):
+        openings[new_card] = "new-opening"
+        titles._update_entry(project, new_card, lambda entry: entry.update(suppressed_opening_id="new-opening"))
+
+    monkeypatch.setattr(titles, "_reconcile_one", reconcile_one)
+    titles.reconcile(project)
+    assert titles.view(project).entries[new_card]["suppressed_opening_id"] == "new-opening"

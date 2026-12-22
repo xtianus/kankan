@@ -510,3 +510,22 @@ def test_ensure_keeps_straddling_indicator_name_after_removal_retirement(project
     settings_setup.ensure(project)
     read = project.board.settings_cards(boardsettings.kankan_list(project), LIVE)
     assert [card.id for card in read.cards if not card.closed and card.name == IMPL] == [impl]
+
+
+def test_tree_write_preserves_activity_when_ack_retires_mid_write(project, fake_trello, clock, monkeypatch):
+    impl = started(project, fake_trello)
+    observe_kankan(project, clock)
+    user_tick(fake_trello, impl, "codex", "sol", False)
+    ticked_at = fake_trello.state["cards"][impl]["dateLastActivity"]
+    observe_kankan(project, clock)
+    assert impl in fastpoll_titles.title_acks(project)
+    original = boardsettings.apply_tree_ops
+
+    def apply_and_retire(project, card_id, checklist_id, ops):
+        original(project, card_id, checklist_id, ops)
+        fastpoll_titles._update_entry(project, impl, lambda entry: entry.pop("ack", None))
+
+    monkeypatch.setattr(boardsettings, "apply_tree_ops", apply_and_retire)
+    step(project)
+    assert impl not in fastpoll_titles.title_acks(project)
+    assert boardconfig.activity(boardsettings.load(project).trees[impl]["user_activity"]) == boardconfig.activity(ticked_at)
