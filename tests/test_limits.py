@@ -552,7 +552,7 @@ def test_reminder_recorded_before_the_paste(project, fake, launchers):
             raise RuntimeError("tmux went away")
         paste(pane, text, submit_key)
     launcher.tmux.paste = failing
-    run_steps(launcher, 59)
+    run_steps(launcher, 55)
     with pytest.raises(RuntimeError):
         run_steps(launcher, 10)
     assert launcher.load().background_reminder == launcher.task["assignment"]
