@@ -74,17 +74,19 @@ Step 1 adds that fixes made for earlier reports are reviewed as new code, and th
 
 Step 1 names the implementer's `Review outcome:` comments among the `comments` to read. A comment belongs to the report named after `Review outcome: `, and the instance name may come before it. Step 2 replaces "You may raise a problem from an earlier report if it is still present." with the rules of F§2.3:
 
-- a problem answered with a reason is not raised again unless the reason is wrong or no longer holds because the code has changed; the objection then names the report that raised it and says why the answer does not settle it;
-- this happens once per problem: a second answer settles it;
+- a problem answered with a reason is not raised again unless a board member asked to fix it, or the reason is wrong or no longer holds because the code has changed; the objection then names the report that raised it and quotes the request or says why the answer does not settle it;
+- without a board member's request this happens once per problem: a second answer settles it;
 - a problem that should have been fixed and is still present, or that has no answer, is raised again;
-- when only settled problems remain, the review has found no problems (`kankan done`).
+- when only settled or skipped problems remain, the review has found no problems (`kankan done`).
+
+The sentences on skipped problems of [review-skip](review-skip_spec_technical.md) in step 2, from "Never raise again a problem" to "the implementer applies the skip rules.", stay as they are: `test_reviewer_skill_does_not_raise_skipped_problems_again` checks them.
 
 The sentence on a board member's answer to a block stays as it is.
 
 ### 2a.4 The two notes
 
 - **`Review passes`** (F§2.4). Step 4 begins with this note, for both outcomes, before the `kankan done` of the same step and the `kankan changes` of step 5, in the three forms of F§2.4, posted with `kankan note --json`. It counts the new objections of each pass and only passes really made. `note` is already allowed in review, and its operation id depends on the task and the text, so a repeated command posts nothing twice.
-- **Review outcome** (F§2.3). In `kankan-implementation`, "Outcome comments", the counts are followed by one line per invalid objection with its reason, as before, and then by one line per correct objection left unfixed with its reason. The first line does not change, so `agentcmds` still finds the outcome of a report (`outcome_posted`). This extends the format of [skills T§9.3](workflowskills_spec_technical.md#93-outcome-comments).
+- **Review outcome** (F§2.3). In `kankan-implementation`, "Outcome comments", the counts are followed by one line per invalid objection with its reason, as before, then by one line per correct objection left unfixed with its reason, and then by the list of skipped objections of [review-skip](review-skip_spec_technical.md). The first line does not change, so `agentcmds` still finds the outcome of a report (`outcome_posted`). This extends the format of [skills T§9.3](workflowskills_spec_technical.md#93-outcome-comments).
 
 ### 2a.5 The rehearsal
 
@@ -113,7 +115,7 @@ Two runs with Devin SWE-2.1 at `medium` gave no result in ten minutes and were s
 
 ### 2a.6 The text
 
-This is the text that was tried, with three later corrections: the sentence on a resumed review, "Do not report your findings before the last pass" instead of "Send nothing before the last pass" (which would also forbid questions and blocks), and "whether or not you found problems" in step 4. The skill uses it word for word. The procedure uses bullets, never lines that begin with a number and a dot, since the tests cut the skill at its numbered steps. Step 1 gains "(with `answers_block` and the `Review outcome:` comments)" and, after the fixes made for earlier reports, "which you review as new code. When a command's output is cut, read the missing part." Step 2 gains, after the sentence on a board member's answer:
+This is the text that was tried, with four later corrections: the sentence on a resumed review, "Do not report your findings before the last pass" instead of "Send nothing before the last pass" (which would also forbid questions and blocks), the board member's request and the skipped problems in the rules on earlier reports, and "whether or not you found problems" in step 4. The skill uses it word for word. The procedure uses bullets, never lines that begin with a number and a dot, since the tests cut the skill at its numbered steps. Step 1 gains "(with `answers_block` and the `Review outcome:` comments)" and, after the fixes made for earlier reports, "which you review as new code. When a command's output is cut, read the missing part." Step 2 gains, after the sentence on a board member's answer:
 
 > Finding some problems is the start of the review, not its end. Work in complete passes, with a working file outside the worktree:
 >
@@ -127,9 +129,9 @@ This is the text that was tried, with three later corrections: the sentence on a
 >
 > Problems from earlier reports follow the implementer's `Review outcome:` comment:
 >
-> - Do not raise again a problem that it answers with a reason (not valid, or correct but left unfixed), unless the reason is wrong or no longer holds because the code has changed. Then name the report that raised it and say why the answer does not settle it. Do this only once per problem: a second answer settles it.
+> - Do not raise again a problem that it answers with a reason (not valid, or correct but left unfixed), unless a board member asked in `comments` to fix it (quote the request), or the reason is wrong or no longer holds because the code has changed (say why). Name the report that raised it. Without a board member's request, do this only once per problem: a second answer settles it.
 > - Raise again a problem that should have been fixed and is still present, or that has no answer.
-> - When only settled problems remain, you have found no problems.
+> - When only settled or skipped problems remain, you have found no problems.
 
 Step 4 begins with:
 

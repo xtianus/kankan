@@ -4,7 +4,7 @@ A reviewer reports every problem of the change in its first report, and each pro
 
 Sections 2.1 to 2.4, the second paragraph of section 5 and acceptance tests 6 to 10 are **not implemented** yet. The rest is implemented.
 
-This revises [skills F§3.4](workflowskills_spec_functional.md#34-kankan-review) (what the review skill tells the reviewer) and complements the review and its report as [workflow F§6.6](workflow_spec_functional.md#66-review) describes them, with the routing of [review loops F§1](review-loops_spec_functional.md#1-review-routing) (four reports per cycle), which stay as they are.
+This revises [skills F§3.4](workflowskills_spec_functional.md#34-kankan-review) (what the review skill tells the reviewer) and complements the review and its report as [workflow F§6.6](workflow_spec_functional.md#66-review) describes them, with the routing of [review loops F§1](review-loops_spec_functional.md#1-review-routing) (four reports per cycle), which stay as they are. Section 2.3 also replaces the last sentence of [review-skip F§5](review-skip_spec_functional.md#5-what-the-next-reviewers-do), on correct objections left unfixed for another reason than the skip rules.
 
 ## 1. Problem
 
@@ -55,10 +55,11 @@ A later review covers the whole change again, not only the fixes. Each fix is re
 
 The review outcome comment tells the reviewer what was decided. Besides the objections judged not valid, it lists each objection that is correct but was left unfixed, with the reason.
 
-- A problem listed there is not raised again, unless the reason given is wrong or no longer holds because the code has changed since. The objection then names the report that raised it and says why the answer does not settle it.
-- A problem is raised again in this way only once. After the implementer has answered it a second time, it is settled for the later reviews, and the board member can read both positions on the card.
+- Skipped objections follow [review-skip F§5](review-skip_spec_functional.md#5-what-the-next-reviewers-do). The rules below are for the other objections.
+- A problem listed as not valid or as left unfixed is not raised again, unless a board member asked in a comment to fix it, or the reason given is wrong or no longer holds because the code has changed since. The objection then names the report that raised it and says why the answer does not settle it.
+- Without a board member's request, a problem is raised again in this way only once. After the implementer has answered it a second time, it is settled for the later reviews, and the board member can read both positions on the card.
 - A problem that should have been fixed but is still present is raised again as before. So is a problem without an answer, such as one of a fourth report that nobody judged.
-- When only settled problems remain, the review has found no problems and the card goes to `Integration`.
+- When only settled or skipped problems remain, the review has found no problems and the card goes to `Integration`.
 
 ### 2.4 The passes on the card
 
@@ -111,6 +112,6 @@ It also says that the reviewer repeats its reading until a complete pass finds n
 
 - Any new check by kankan of the report's content or of its summaries, and any refusal of a report because summaries are missing. The same holds for the passes: kankan does not count them, and a missing `Review passes` comment does not stop the card.
 - Choosing the reviewer's model or effort: the board's setting cards do that. A stronger effort remains the user's way to get a deeper review.
-- Rules by which the implementer decides to skip an objection: the card "Implementer skip some review items" covers them.
+- Rules by which the implementer skips an objection: [review-skip](review-skip_spec_functional.md) has them. With the aim of 10 problems (§2.1) they keep costly fixes of unimportant problems out of the work.
 - Summaries in team review findings, in the implementer's review outcome comment, or in the card's comments.
 - Changing the number of reports in a review cycle.
