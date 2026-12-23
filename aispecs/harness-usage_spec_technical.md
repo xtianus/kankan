@@ -16,6 +16,7 @@ Observed on 2026-12-23 with Claude Code 2.1.357, codex-cli 0.180.0 and Devin 300
 | Devin | `/usage` typed in the interactive program | 6 s | the rows `Daily   ■■■  0% used · resets in 9h 48m` and `Weekly  ■■■  51% used · resets in 3d 9h` |
 
 - Codex answers also with a private `CODEX_HOME` that holds only the link to `auth.json`. When its standard input is closed right after the requests, it exits 0 **without** answering the third one: the input must stay open until the answer arrives.
+- A rehearsal of the Devin protocol of [§3](#3-reading), on its own tmux socket and with a private home, gave the rows in 3.8 and 3.9 seconds and left no process.
 - Devin has no other source. `devin usage` does not exist, `devin auth status` does not show the quota, and the ACP server answers `Unknown command: /usage`. The interactive program works with a private `HOME` that holds only the link to its credentials, and it reports `No usage yet in this session.` after the command.
 - `adapters.parse_resume` gives a date without a year the current year: `resets Jan 2, 11am` read in December becomes a date in the past.
 
@@ -30,7 +31,7 @@ Not observed: the Claude Code text when no session window is open, a plan withou
 **Implements F§2, F§3.** `usage.read(adapter)` returns `{"short", "week"}`, each a window `{"name", "used", "resets_at"}` or null, or raises `UsageError` with a short reason. It runs in `modelcheck.check_sandbox(adapter.model_check_home)`: an empty work directory and, for Codex and Devin, the private home. The harness's history, settings and running agents are therefore not involved. The whole reading has a deadline of `READ_SECONDS` (30). Its output is never logged, because it may name the account.
 
 - **One helper for the two pipe protocols.** `_converse(argv, lines, accept, env, cwd, deadline)` starts the command in its own session, writes `lines`, keeps the input open, and returns the first output line that `accept` recognizes. It always ends the process group and reaps the child, also at the deadline.
-- **`claude-usage`:** no input lines. The answer is accepted only when `local_command` is `usage`, `num_turns` is 0 and `is_error` is false. An answer without `local_command: "usage"` means that this version treated the text as a prompt, which spends tokens: the process stops reading that harness until it restarts (event `usage_disabled`). The two windows are matched by the start of their line: `Current session:` and `Current week (all models):`. Lines for a single model are ignored (F§7).
+- **`claude-usage`:** no input lines. The answer is accepted only when `local_command` is `usage`, `num_turns` is 0 and `is_error` is false. An answer without `local_command: "usage"` means that this version treated the text as a prompt, which spends tokens: the reading is **disabled**: the attempt is recorded as failed, and the process does not read that harness again until it restarts (event `usage_disabled`). A disabled harness is never stale or due, so its allowance becomes unknown and its types keep taking cards. The two windows are matched by the start of their line: `Current session:` and `Current week (all models):`. Lines for a single model are ignored (F§7).
 - **`codex-app-server`:** the response with the id of the third request. A window of at most 1440 minutes is the short one, a window of at least 10080 minutes is the week, whichever of `primary` and `secondary` holds it.
 - **`devin-screen`:** a tmux server of its own, on the socket `kankan-usage-<hash of the cache directory>`, started with an empty configuration file (`Tmux` gains an optional `config` path) and a pane of 160×45. Any server left on that socket is ended first. The pane runs `timeout -k 5 60 env -u <each XDG root> HOME=<private home> <command>`, so Devin ends by itself if the dispatcher dies. When the captured pane matches the adapter's `ready` patterns and does not show `Starting session`, it types `/usage` and sends the submit key after `submit_delay_seconds`; when the text is still in the composer after 2 seconds, it sends the key once more. It reads the rows below the last `Usage` heading, then ends the server. The row pattern is shared with `adapters._devin_usage_reset`.
 
@@ -57,9 +58,10 @@ Not observed: the Claude Code text when no session window is open, a plan withou
 
 `Allowance` has `short_left`, `short_reset`, `week_left` and `week_reset`. `usage.allowance(entry, now)` builds it by the rules of F§2, or returns `None` for unknown. A window with `resets_at <= now` has 100 left and no reset.
 
-A harness is **stale** when its adapter has `usage`, it is not logged out, and `tried_at` is missing or older than `FRESH_SECONDS`, with two exceptions:
+A harness is **stale** when its adapter has `usage`, it is not logged out, and `tried_at` is missing or older than `FRESH_SECONDS`, with these exceptions:
 - its allowance is known and used up: it is read by the background schedule only (F§3);
-- a reading requested by the previous dispatch step has ended. This keeps a project whose cycle lasts longer than `FRESH_SECONDS` from asking for ever.
+- its reading is disabled ([§3](#3-reading));
+- a reading requested by the dispatch step just before this one has ended, with or without success. The exception holds for this one step, which uses that reading. A later step finds the harness stale again when the reading is old. Without the exception, a project whose cycle lasts longer than `FRESH_SECONDS` would ask for ever.
 
 ## 6. Choosing a type
 
@@ -69,15 +71,15 @@ A harness is **stale** when its adapter has `usage`, it is not logged out, and `
 2. Types whose allowance has 0 left in a window are removed. When none is left, the answer is the "used up" reason of the type that could take the card first: the one whose used-up windows have all reset earliest. The reason shows that time, and no time when one of them has no known reset.
 3. `prefer(types, …)` applies the six steps of F§4 as successive filters. "Within one hour" is `0 < short_reset − now <= 3600`. "Less than 20 points" is `best − left < 20`, where `best` is the highest value among the types compared. An unknown reset sorts last. Step 2 uses the two maker and harness values of today's `preference`, and step 6 its last two.
 
-`choose_type` stays pure. When `dispatch` gets `READING_USAGE` for a card, it collects the stale harnesses of the card's types with room (`stale_for`, which shares the code that computes `roomy`), records the reason and goes on with the walk. After the walk it calls `usage.refresh` once with all of them.
+`choose_type` stays pure. When `dispatch` gets `READING_USAGE` for a card, it collects the stale harnesses of the card's types with room (`stale_for`, which shares the code that computes `roomy`), calls `usage.refresh` with them at once, records the reason and goes on with the walk.
 
-**Waking up.** The dispatcher's wait between two cycles ends early when every reading requested by the last dispatch step has ended. The extra delay is thus the reading (30 seconds at most) plus one cycle's work, and `HOLD`, user moves and stop requests are handled as usual meanwhile.
+**Waking up.** When the last dispatch step requested at least one reading, the dispatcher's wait before the next cycle ends as soon as all of them have ended. A step that requested none leaves the wait as it is. The extra delay is thus the reading (1 to 6 seconds measured, 30 at most), the one-second step of the wait and the work of one cycle. On this project's board a cycle takes about 23 seconds, 20 of them the wait, so its work takes about 3. The bound of F§3 holds while a cycle's work stays under 25 seconds. Meanwhile `HOLD`, user moves and stop requests are handled as usual.
 
 The `assigned` event gains `usage`: for each type compared, what was left in both windows and their resets. `inspector_dispatch.choose`, `teamreview` and `partners` do not use the allowance.
 
 ## 7. `kankan up`
 
-`up` waits for the dispatcher's next completed cycle and reports the instances that cycle started. The first cycle after a start normally asks for readings, so `wait_started` goes on while the last cycle's reasons contain `READING_USAGE`, within its present deadline, and collects `started` from every cycle it sees after `before`. At the deadline it goes on with what it collected when at least one cycle was completed.
+`up` waits for the dispatcher's next completed cycle and reports the instances that cycle started. The first cycle after a start normally asks for readings, so `wait_started` goes on while the last cycle's reasons contain `READING_USAGE`, and collects `started` from every cycle it sees after `before`. Its deadline grows once by `READ_SECONDS` when it sees that reason. When the deadline passes and at least one cycle was completed, it goes on with what it collected, and `up` says that some cards still wait for the harness usage and that the dispatcher starts their instances next (`UP_READING_USAGE`).
 
 ## 8. `kankan status`
 
@@ -95,9 +97,9 @@ The `assigned` event gains `usage`: for each type compared, what was left in bot
 
 ## 10. Test strategy
 
-- **`tests/test_usage.py`** (new). Parsers on fixtures in `tests/fixtures/usage/`, taken from the answers of [§1](#1-evidence) with account names, IDs and the activity report removed: percentages, resets, missing windows, a value above 100, a changed text. `_converse` with small scripts: an answer that needs the input kept open, no answer, a child process that outlives the deadline. The Devin protocol on a private tmux server with a script that draws the saved screens, including a lost submit key. Cache and scheduling with a fake reader and the virtual clock: ages, the end of a window, two processes, a failure that keeps the last reading, `usage_disabled`.
+- **`tests/test_usage.py`** (new). Parsers on fixtures in `tests/fixtures/usage/`, taken from the answers of [§1](#1-evidence) with account names, IDs and the activity report removed: percentages, resets, missing windows, a value above 100, a changed text. `_converse` with small scripts: an answer that needs the input kept open, no answer, a child process that outlives the deadline. The Devin protocol on a private tmux server with a script that draws the saved screens, including a lost submit key. Cache and scheduling with a fake reader and the virtual clock: ages, the end of a window, two processes, a failure that keeps the last reading, a disabled reading that is neither stale nor due.
 - **`tests/test_adapters_v2.py`:** the key's validation, `null`; `parse_resume` across the end of the year.
 - **`tests/test_choose_type.py`:** every row of F§4's table, the two cases of F§6 test 4, unknown allowances, the "used up" reasons, exact limits (10, 20, one hour), and stale harnesses before anything else. The existing tests pass unchanged.
-- **`tests/test_dispatcher_cycle.py`:** a card waits with `reading harness usage` and is assigned in the next cycle; the wait ends early; a cycle longer than `FRESH_SECONDS` does not ask again; a reading that ends between the walk and the recheck does not skip the card; a used-up harness takes the card after its reset.
+- **`tests/test_dispatcher_cycle.py`:** a card waits with `reading harness usage` and is assigned in the next cycle; with the virtual clock and a reading that lasts 30 seconds, it is assigned within one minute; the wait ends early after a request and lasts `wait_poll_seconds` without one; a harness whose reading is disabled still takes cards; a cycle longer than `FRESH_SECONDS` does not ask again in the next step, and asks again in a later one; a reading that ends between the walk and the recheck does not skip the card; a used-up harness takes the card after its reset.
 - **`tests/test_up.py`, `tests/test_status.py`:** §7 and §8.
 - **By hand, once, before integration:** `usage.read` for the three installed harnesses against their own screens (F§6 tests 1 and 8).

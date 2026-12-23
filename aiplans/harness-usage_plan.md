@@ -33,7 +33,7 @@ Before step 1, create the worktree's own `.venv` when it is missing ([developer 
 ## 5. The cycle (T§4 "Background", T§6 "Waking up", T§7)
 
 - `kankan/dispatcher.py`: `context`, `_settings`, `dispatch` (collect and request), the early end of the wait in `main`, `usage` in the `assigned` event.
-- `kankan/agents_up.py`: `wait_started`.
+- `kankan/agents_up.py`: `wait_started` and its deadline; `kankan/messages.py`: `UP_READING_USAGE`.
 - Tests: `tests/test_dispatcher_cycle.py`, `tests/test_up.py`.
 
 ## 6. `kankan status` (T§8)
@@ -47,7 +47,7 @@ Before step 1, create the worktree's own `.venv` when it is missing ([developer 
 - `docs/adapter-notes.md`: the observations of T§1.
 - Current specifications, each with a link to this feature: `aispecs/workflowagents_spec_functional.md` §5.4 and §6, `aispecs/workflowagents_spec_technical.md` §2.2, §5.8 (the year), §6.2, §6.3 and §7.1, `aispecs/workflowops_spec_functional.md` §9.1, `aispecs/workflowops_spec_technical.md` §9.1. Drop "(not implemented)" from the two titles of the feature.
 - `aiknowledge/architecture.md` (the module, the cache, the sources), `aiknowledge/workflow.md` (the choice), `aiknowledge/index.md` only if a file is added.
-- `tests/test_acceptance_index.py`: `harness-usage`, one entry for each of the 8 tests of F§6; tests 1 and 8 name the parser and protocol tests and the check by hand of step 2.
+- `tests/test_acceptance_index.py`: `harness-usage` in `ACCEPTANCE` and `SECTIONS`, one entry for each of the 8 tests of F§6; tests 1 and 8 name the parser and protocol tests and the check by hand of step 2.
 - Increment `kankan/VERSION` in each commit that changes the program.
 
 ## 8. Final checks
