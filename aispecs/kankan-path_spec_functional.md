@@ -36,7 +36,7 @@ If the called copy cannot start the kankan that runs the agent, for example beca
 
 ## 4. Limits
 
-- The correction is part of the copy that is called. A card branch started before this change keeps the old behaviour until it is synchronized with its integration branch.
+- The correction is part of the copy that is called. A card branch started before this change keeps the old behaviour until it is synchronized with its integration branch. The installed kankan must contain the correction too.
 - An `Error` already set by a false report is not removed by this change. The user can remove the label, or restart the instance as the comment says.
 
 ## 5. Out of scope
