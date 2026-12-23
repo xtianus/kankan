@@ -6,7 +6,7 @@ Implements the [functional specification](phase-labels_spec_functional.md) (cite
 
 **Implements F§1, F§3, F§4 (recognition).** In `labels.py`:
 - `AGENT_LABEL_PREFIXES` maps each phase key to its prefix: `analysis: `, `impl: ` (`IMPL_LABEL_PREFIX`), `review: ` and `integ: `. `agent_label_name(phase, agent_type)` composes a name.
-- `is_agent_label(name, harnesses, phase=None)` takes over the part of `is_dynamic` that recognizes agent types: a prefix followed by a full match of `model_catalog.TYPE_PATTERN` whose harness is in `harnesses`, or a bare type under the present stricter test (`BARE_TYPE_HARNESSES`, `BARE_TYPE_EFFORTS`). With `phase`, only that phase's prefix counts and a bare type does not.
+- `is_agent_label(name, harnesses, phase=None)` takes over the part of `is_dynamic` that recognizes agent types: a prefix followed by a full match of `model_catalog.TYPE_PATTERN` whose harness is in `harnesses`, or a bare type under the present stricter test (`BARE_TYPE_HARNESSES`, `BARE_TYPE_EFFORTS`). With `phase`, only that phase's prefix counts, and a bare type only for `impl`, since earlier versions set it as the implementer label.
 - `is_dynamic(name, harnesses)` becomes `resume_time(name) is not None or is_agent_label(name, harnesses)`.
 
 Callers pass `adapters.adapter_types(main_checkout, installed_only=False)`, so an optional harness that is not installed counts.
@@ -16,7 +16,7 @@ Callers pass `adapters.adapter_types(main_checkout, installed_only=False)`, so a
 ## 2. Adding and replacing a label
 
 **Implements F§2.** The existing `label` after-lock step does it:
-- `activation.activate` lists `label` when the activation sets `implementer_type` (unchanged) or when the phase is not `impl` and the record's kind is not `question`. So merge requests get the label in Analysis, Review and Integration, and none in Implementation.
+- `activation.activate` lists `label` when the activation sets `implementer_type` (unchanged) or when the phase is not `impl` and the record's kind is not `question`. So merge requests, which enter the workflow in Implementation, get the label in Review and Integration only.
 - `activation.finish` chooses by the task's `phase`: `implementer_label` in `impl`, the new `phase_label(project, card_id, phase, holder_type)` otherwise. A `label` step pending when kankan is updated belongs to an implementation task and keeps its meaning.
 - Failures and restarts keep the present rules ([agents T§6.4](workflowagents_spec_technical.md#64-assignment)): the step stays in `after_lock`, `board_check` retries it, and a restart without that list never adds a label.
 
@@ -31,7 +31,7 @@ No state is recorded: the labels on the card are the only state, and nothing rea
 
 ## 3. The reviewer preference
 
-**Implements F§3 and F§7 check 7.** When the implementer label's type is no longer offered, `dispatcher.choose_type` takes the harness from the text of the card's first label, whatever that label is. An `analysis:` label usually comes first, and would hide the implementer's harness. The fallback instead collects the harness part of every label text into a set, and *same harness* is true when the candidate's harness is in it. A phase label contributes a text such as `analysis: claude`, which is no harness. With an offered type, the set holds that type's harness alone. The maker comparison is unchanged.
+**Implements F§3 and F§7 check 7.** When the implementer label's type is no longer offered, `dispatcher.choose_type` takes the harness from the text of the card's first label, whatever that label is. An `analysis:` label usually comes first, and would hide the implementer's harness. The fallback instead takes the harness of the first label for which `is_agent_label(name, harnesses, "impl")` holds, with the harnesses of the phase's configured types: only a candidate's harness matters to the comparison. Phase labels and labels of the user such as `claude-related` no longer count. The offered type and the maker comparison are unchanged.
 
 ## 4. `kankan doctor`
 
@@ -65,7 +65,7 @@ No new endpoint. In the implementing commit [`kanban_requirements.md`](kanban_re
 Offline tests with the fake board; no live test, since every endpoint is already covered.
 - **`tests/test_labels.py`:** the `is_dynamic` table gains the three prefixes, `review: needs-more-work` and `integration: claude-opus56-low` (not dynamic); `is_agent_label` with a phase; `obsolete_labels` for open and archived cards in open and archived lists, with no archived-cards request.
 - **`tests/test_launcher_activation.py`:** the label per phase with its colour; replacement, repetition and the user's similar label; merge request and question cards; a refused write retried by `finish`, also between adding and removing; a label removed by the user not restored by later phases or a restart; the card's integration branch unchanged by `integ:`.
-- **`tests/test_choose_type.py`, `tests/test_devin_catalog_refresh.py`:** the preference with an `analysis:` label before an `impl:` label of a type no longer offered, and with the `impl:` label alone.
+- **`tests/test_choose_type.py`, `tests/test_devin_catalog_refresh.py`:** the preference with an `analysis:` label before an `impl:` label of a type no longer offered, with the `impl:` label alone, and with a user label such as `claude-related` before it.
 - **`tests/test_doctor.py`, `tests/test_destroy.py`, `tests/test_destroy_board.py`, `tests/test_destroy_run.py`:** F§7 checks 9–12, a label that appears after the inventory, and an unreadable adapter file.
 
 The twelve checks are registered in `tests/test_acceptance_index.py` under `phase-labels`. The entries of `obsolete-labels` for tests 3 and 6 follow the new rule.

@@ -11,18 +11,19 @@ Implements [phase labels F](../aispecs/phase-labels_spec_functional.md) as speci
 
 - `tests/test_launcher_activation.py`: F§7 checks 1 to 6 and 8. `test_implementer_label_added_at_activation` asserts that an analysis activation adds no label: change it to expect no `impl:` label and one `analysis:` label.
 - `kankan/activation.py`: the shared find, create and colour helper, `phase_label`, the condition of the `label` step in `activate`, the choice in `finish`, and the docstrings of `finish`, `Activated` and `AFTER_LOCK_STEPS`.
-- Every activation outside Implementation now reads the board once more. Run the launcher, qa, suspension and dispatcher test files and correct the ones that count requests or compare a card's exact labels.
+- Every activation outside Implementation now reads the board once more. Correct the tests that count requests or compare a card's exact labels: the launcher, qa and dispatcher files first, then those the full run of step 7 finds, since many files activate a card.
 
 ## 3. The reviewer preference (T§3)
 
-- `tests/test_choose_type.py` and `tests/test_devin_catalog_refresh.py`: check 7, with the `analysis:` label added to the card before the `impl:` label.
-- `kankan/dispatcher.py`: the set of harnesses in `choose_type`.
+- `tests/test_choose_type.py` and `tests/test_devin_catalog_refresh.py`: check 7, with the `analysis:` label added to the card before the `impl:` label, and a user label `claude-related` before it.
+- `kankan/dispatcher.py`: the harness fallback in `choose_type`.
 
 ## 4. `kankan doctor` (T§4)
 
 - `tests/test_labels.py`: replace the tests of the archived-cards read (`..._reads_no_archived_cards`, `..._sees_a_change_during_the_archived_read`) and rewrite `test_obsolete_labels_are_those_no_card_carries` to the new rule.
 - `tests/test_doctor.py`: checks 9 to 11. `test_doctor_keeps_labels_that_any_card_carries` and `test_doctor_deletes_no_label_without_all_archived_cards` follow the new rule.
-- `tests/test_destroy_trello.py`: the full-page error no longer has a reason.
+- `tests/test_destroy_trello.py`: the full-page error no longer has a reason. The other tests of `closed_cards` stay, since `destroy` uses it.
+- The fake board already returns the open cards of archived lists and each list's `closed` state.
 - `kankan/labels.py`, `kankan/doctor.py`, `kankan/messages.py`, `kankan/trello.py`.
 
 ## 5. `kankan destroy` (T§5)
