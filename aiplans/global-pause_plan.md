@@ -1,0 +1,105 @@
+# Global pause by harness — implementation plan
+
+Implements [global-pause F](../aispecs/global-pause_spec_functional.md) and [T](../aispecs/global-pause_spec_technical.md). Checked against `kankan-agents` at `e0ebe09` (version 0.2.153) and against the specification of card `u6XemDxr` on `26kankan-u6XemDxr` at `387b7dd`, which is not implemented yet.
+
+**Prerequisite.** `kankan/usage.py` must be in `kankan-agents`: the card depends on `u6XemDxr`. When revising this plan, compare [harness-usage T §4–§6](../aispecs/harness-usage_spec_technical.md#4-cache-and-scheduling) with what was integrated: the names `usage.view`, `usage.allowance`, `usage.refresh_due` and `Context.usage`, and the place where `choose_type` asks for a reading.
+
+Before step 1, create the worktree's own `.venv` when it is missing ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)). In each step, write the tests first and end with them passing.
+
+## 1. The state and the item names (T§1, T§2)
+
+- `kankan/globalcommands.py`: the state file, `paused`, parsing and building the item names, the rounding.
+- `kankan/usage.py`: `resets`.
+- Tests: `tests/test_globalcommands.py` (names, state), `tests/test_usage.py`.
+
+## 2. The card (T§4)
+
+- `kankan/boardconfig.py`: `GLOBAL_TITLE`, `RESERVED`. `kankan/messages.py`: the title, the description of F§2, the four reports (created, updated, missing, outdated).
+- `kankan/settings_setup.py`: `ensure_global_card`; `kankan/init.py` and `kankan/doctor.py`: its calls; `doctor._state_files`.
+- Tests: `tests/test_init.py`, `tests/test_doctor.py`, `tests/test_card_add.py`, `tests/test_phase_settings.py` (a duplicate gets `Error`, the title is no unknown setting).
+
+## 3. The dispatcher step (T§3)
+
+- `kankan/trello.py`: `rename_check_item`. `tests/fakes/fake_trello.py` already accepts `name`.
+- `kankan/globalcommands.py`: `run`, one function for each of the steps 2 to 4 (pure, on the state, the items and the resets) and one that lists the writes of step 6 before any is sent.
+- `kankan/dispatcher.py`: the step `global_commands` after `control_cards`.
+- Tests: `tests/test_globalcommands.py`, all the cases of T§9; `tests/test_dispatcher_cycle.py` (the list of the steps).
+- Every dispatcher cycle on a board without the card now creates it. Expect existing tests that count cards or writes of a cycle to change: `tests/helpers.py` creates the card, with the items of the test's harnesses, on the boards it builds. Do not add a switch to the program for the tests.
+
+## 4. The consumers (T§5)
+
+- `kankan/workflow.py`: `Context.paused`. `kankan/dispatcher.py`: `context`, `choose_type`, `_implementer_labels` and their docstrings. `kankan/inspector_dispatch.py`, `kankan/teamreview.py`, `kankan/partners.py`. `kankan/messages.py`: the reasons and the note.
+- Tests: `tests/test_choose_type.py`, `tests/test_dispatcher_cycle.py`, `tests/test_inspector_dispatch.py`, `tests/test_teamreview.py`, `tests/test_partners.py`.
+
+## 5. Background readings and `kankan status` (T§6, T§7)
+
+- `kankan/usage.py`: `refresh_due`. `kankan/diag.py`, `kankan/messages.py`: the `Paused:` line and `paused`.
+- Tests: `tests/test_usage.py`, `tests/test_status.py`.
+
+## 6. Documentation and version
+
+- `docs/user-manual.md`: §3.2, the card in the `kankan` list; §4.3, pausing a harness; §5.6, the pause next to the usage limits; §7, the `Paused:` line and the waiting reason.
+- `aispecs/kanban_requirements.md`: C6, C8 and C9 (T§8), in the commit that changes the behaviour.
+- Current specifications, each with a link to this feature: `aispecs/workflow_spec_functional.md` §4.1, §4.4 and §6.5; `aispecs/workflow_spec_technical.md` §3.1 (the state file), §4.4 and §8.1; `aispecs/workflowagents_spec_functional.md` §6; `aispecs/workflowagents_spec_technical.md` §6.2 and §6.3; `aispecs/workflowskills_spec_functional.md` §4; `aispecs/strong-weak_spec_functional.md` §2; `aispecs/inspector_spec_functional.md` §1; `aispecs/harness-usage_spec_functional.md` §3 and `aispecs/harness-usage_spec_technical.md` §4 (every known harness is read); `aispecs/workflowops_spec_functional.md` §2.1, §4 and §9.1. Drop "(not implemented)" from the two titles of the feature.
+- `aiknowledge/globalcommands.md` (new) with its line in `aiknowledge/index.md`; `aiknowledge/workflow.md` (the paused types in the choice).
+- `tests/test_acceptance_index.py`: `global-pause` in `ACCEPTANCE` and `SECTIONS`, one entry for each of the 10 tests of F§6.
+- `tests/live/test_trello_live.py`: `rename_check_item`.
+- Increment `kankan/VERSION` in each commit that changes the program.
+
+## 7. Final checks
+
+- `.venv/bin/mypy` exits 0.
+- The full suite: `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`.
+- The reading of an unused Codex window (T§9, "By hand").
+
+## Affected files
+
+- `aiplans/global-pause_plan.md`
+- `aispecs/global-pause_spec_functional.md`
+- `aispecs/global-pause_spec_technical.md`
+- `aispecs/harness-usage_spec_functional.md`
+- `aispecs/harness-usage_spec_technical.md`
+- `aispecs/inspector_spec_functional.md`
+- `aispecs/kanban_requirements.md`
+- `aispecs/strong-weak_spec_functional.md`
+- `aispecs/workflow_spec_functional.md`
+- `aispecs/workflow_spec_technical.md`
+- `aispecs/workflowagents_spec_functional.md`
+- `aispecs/workflowagents_spec_technical.md`
+- `aispecs/workflowops_spec_functional.md`
+- `aispecs/workflowskills_spec_functional.md`
+- `aiknowledge/globalcommands.md`
+- `aiknowledge/index.md`
+- `aiknowledge/workflow.md`
+- `docs/user-manual.md`
+- `kankan/VERSION`
+- `kankan/boardconfig.py`
+- `kankan/diag.py`
+- `kankan/dispatcher.py`
+- `kankan/doctor.py`
+- `kankan/globalcommands.py`
+- `kankan/init.py`
+- `kankan/inspector_dispatch.py`
+- `kankan/messages.py`
+- `kankan/partners.py`
+- `kankan/settings_setup.py`
+- `kankan/teamreview.py`
+- `kankan/trello.py`
+- `kankan/usage.py`
+- `kankan/workflow.py`
+- `tests/helpers.py`
+- `tests/live/test_trello_live.py`
+- `tests/test_acceptance_index.py`
+- `tests/test_card_add.py`
+- `tests/test_choose_type.py`
+- `tests/test_dispatcher_crash.py`
+- `tests/test_dispatcher_cycle.py`
+- `tests/test_doctor.py`
+- `tests/test_globalcommands.py`
+- `tests/test_init.py`
+- `tests/test_inspector_dispatch.py`
+- `tests/test_partners.py`
+- `tests/test_phase_settings.py`
+- `tests/test_status.py`
+- `tests/test_teamreview.py`
+- `tests/test_usage.py`
