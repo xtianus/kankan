@@ -2,26 +2,34 @@
 
 [Functional specification](../aispecs/thorough-review_spec_functional.md) · [Technical specification](../aispecs/thorough-review_spec_technical.md)
 
+The first part of the feature (every problem in one report, the summary of each objection) is implemented. This plan covers the repeated passes: functional §2.1 to §2.4 and technical §2a and §5a.
+
 ## Integration branch check
 
-Checked against `kankan-agents` at `320361f`. The partner continuation and dependency wait changes touch both manuals and the test index. Add the new review guidance to the workflow paragraph and live checklist, and extend the current acceptance index alongside `partner-continue`. The version baseline is `0.2.85`. Recheck it before the implementation commit.
+Written against `kankan-agents` at `50bc92a` (version `0.2.146`), which changes neither `kankan-review` nor `kankan-implementation` after this branch's base. `docs/user-manual.md`, `tests/test_skill_texts.py` and `tests/test_acceptance_index.py` have moved: merge before editing. The card "Implementer skip some review items" (`fM0depNg`) may change the same two skills. If it is integrated first, keep its rules and make the list of unfixed objections (step 2) carry its reasons.
 
 ## Steps
 
-1. **Review skill.** In `kankan/skills/kankan-review/SKILL.md`, revise steps 1, 2 and 5 as [technical §2 and §3](../aispecs/thorough-review_spec_technical.md#2-exhaustive-review-in-the-skill) describe: reading each changed file with its context, the tests and earlier fixes; the two exhaustiveness sentences worded exactly; the scope of objections; repeat objections allowed; the block-answer sentence and the most-severe-first ordering kept. Replace "give the place, reason and requested change for each" with the objection layout: number and title, the `**Summary**` blockquote shown as a fenced template of one objection, the three scales, plain language and English, the blank line, then place, reason and requested change. Keep the skill short and imperative like the other skills; keep "Start with the first objection so kankan can add the reviewer header".
-2. **Skill text tests.** In `tests/test_skill_texts.py`, add `test_reviewer_skill_reports_every_problem` and `test_reviewer_skill_opens_each_objection_with_a_summary`, the latter checking the fenced template line by line and each scale with its own label ([technical §6](../aispecs/thorough-review_spec_technical.md#6-test-strategy)). Check that `test_every_command_named_in_skills_exists_with_options`, `test_reviewer_skill_requires_following_the_users_block_answer` and `test_reviewer_skill_limits_testing` still pass.
-3. **User manual.** In `docs/user-manual.md`, add the sentences of [technical §5](../aispecs/thorough-review_spec_technical.md#5-the-user-manual) to the review phase paragraph that names `Review overflow`, and add `test_user_manual_describes_thorough_review_reports` to `tests/test_skill_texts.py`.
-4. **Live check and acceptance index.** Add the checklist item **Thorough review report** to `docs/developer-manual.md` §3.5, with its written answer key (six planted problems over at least three files, the expected severity order, the minor one) and the viewing of the attachment on Trello. In `tests/test_acceptance_index.py`, add `"thorough-review": 6` to `SECTIONS`, the `ACCEPTANCE["thorough-review"]` entries for tests 1 to 5 (1 and 2 also naming the existing `skill show` test of `tests/test_effective_skills.py`) and `LIVE_CHECKS[("thorough-review", 3)]`.
-5. **Release.** Drop "(not implemented)" from the titles of both specification files and increment `kankan/VERSION` in the implementation commit. Do not edit `workflowskills_spec_*.md`: consolidation happens only when the user asks.
-6. **Checks.** Create the worktree's `.venv` if missing (developer manual §1) and run `.venv/bin/mypy`. Refresh `kankan task --json` after committing to get the policy for the shipped skill and test changes. For focused verification, run `tests/test_skill_texts.py`, `tests/test_skill_files.py`, `tests/test_acceptance_index.py`, `tests/test_effective_skills.py`, `tests/test_packaging.py` and `test_review_changes_header_and_fourth_report_to_integration` in `tests/test_agentcmds.py`.
+1. **Review skill.** In `kankan/skills/kankan-review/SKILL.md`, change steps 1, 2 and 4 as technical §2a.1 to §2a.4 describe. Keep the step numbers and the sentences that existing tests assert. Use the quoted sentences word for word. Remove "You may raise a problem from an earlier report if it is still present."
+2. **Implementation skill.** In `kankan/skills/kankan-implementation/SKILL.md`, "Outcome comments", add the lines for correct objections left unfixed, each with its reason, after those for invalid objections (technical §2a.4). The first line and the counting rules stay the same.
+3. **Skill tests.** Write the four tests of technical §6 in `tests/test_skill_texts.py` before steps 1, 2 and 4, and see them fail. `test_reviewer_skill_reports_every_problem`, `test_reviewer_skill_opens_each_objection_with_a_summary`, `test_reviewer_skill_requires_following_the_users_block_answer`, `test_reviewer_skill_limits_testing` and `test_teamreview_outcome_format` must keep passing unchanged.
+4. **User manual.** In `docs/user-manual.md`, extend the paragraph that names `Review overflow` as technical §5a says.
+5. **Live check and index.** Add the item **Repeated review passes** to `docs/developer-manual.md` §3.5, next to **Thorough review report**, with the six known problems, the two commits and the board-less rehearsal of technical §2a.5. Add tests 6 to 10 to `tests/test_acceptance_index.py` and the entry of `LIVE_CHECKS`.
+6. **Rehearsal.** Repeat the rehearsal of technical §2a.5 with the final skill text, twice in parallel, with the agent type that the board uses for review when its harness is available. Check in the trace that the reviewer reads the change again in every pass it counts, and that the working file has the lines the skill asks for. Post the result with `kankan note`: passes, known problems found, duration. If a run names fewer known problems than the runs recorded in technical §2a.5, revise the wording and run it again before going on.
+7. **Release.** Remove the "not implemented" marks from both specification files and increment `kankan/VERSION` in the same commit.
+8. **Checks.** Create the worktree's `.venv` if missing. Run `.venv/bin/mypy`, then the focused files at the same time: `tests/test_skill_texts.py`, `tests/test_skill_files.py`, `tests/test_acceptance_index.py`, `tests/test_effective_skills.py`, `tests/test_packaging.py`. Then run the tests that `workflow.tests` asks for.
+
+The live check on a board (functional acceptance test 9) belongs to the release check of the developer manual and needs the user's test board. The rehearsal of step 6 replaces it during implementation, and the final comment says so.
 
 ## Affected files
 
 - aispecs/thorough-review_spec_functional.md
 - aispecs/thorough-review_spec_technical.md
+- aiplans/thorough-review_plan.md
 - docs/developer-manual.md
 - docs/user-manual.md
 - kankan/VERSION
+- kankan/skills/kankan-implementation/SKILL.md
 - kankan/skills/kankan-review/SKILL.md
 - tests/test_acceptance_index.py
 - tests/test_skill_texts.py

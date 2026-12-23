@@ -2,6 +2,8 @@
 
 Implements [thorough-review F](thorough-review_spec_functional.md). It revises the default review skill described in [skills T§4.4](workflowskills_spec_technical.md#44-kankan-review); `kankan changes` ([skills T§5.2](workflowskills_spec_technical.md#52-commands)) and the routing of [review loops](review-loops_spec_technical.md) are unchanged.
 
+Section 2a, section 5a and the entries marked so in sections 1 and 6 are **not implemented** yet. The rest is implemented.
+
 ## 1. Overview
 
 The feature is a change of shipped text, not of runtime code:
@@ -12,6 +14,15 @@ The feature is a change of shipped text, not of runtime code:
 | `docs/user-manual.md` | the review phase paragraph describes the default reports (§5) |
 | `kankan/VERSION` | incremented: the skill is package data, installed with the program ([ops F§9.2](workflowops_spec_functional.md#92-version)) |
 | `tests/test_skill_texts.py`, `tests/test_acceptance_index.py`, `docs/developer-manual.md` | the tests and the live check of §6 |
+
+The repeated passes of [F§2.1–§2.4](thorough-review_spec_functional.md#21-repeated-passes) (not implemented) change text in the same way:
+
+| File | Change |
+|---|---|
+| `kankan/skills/kankan-review/SKILL.md` | steps 1, 2 and 4 gain the passes, the related problems, the rule on earlier reports and the `Review passes` note (§2a) |
+| `kankan/skills/kankan-implementation/SKILL.md` | the review outcome also lists the correct objections left unfixed (§2a.4) |
+| `docs/user-manual.md`, `docs/developer-manual.md` | the review paragraph (§5a) and the live check **Repeated review passes** (§6) |
+| `kankan/VERSION`, `tests/test_skill_texts.py`, `tests/test_acceptance_index.py` | the version, as above, and the tests of §6 |
 
 No Python module of `kankan/` changes, so mypy is unaffected. `LOADER.md` is unchanged: agents keep reading the effective skill through `kankan skill show`, and `tune.materialize` refreshes the materialized copy when the shipped source changes ([skills T§3](workflowskills_spec_technical.md#3-effective-skills)).
 
@@ -27,6 +38,73 @@ No Python module of `kankan/` changes, so mypy is unaffected. `LOADER.md` is unc
 - Step 3 (tests) is unchanged: the reviewer runs only the tests `workflow.tests` allows and only when it needs them to judge the change, the full suite only on a card instruction; covering the tests in step 1 means reading them.
 
 Card instructions for the review phase keep their precedence over these working steps through the `kankan-workflow` skill's "Card instructions" section ([workflow F§11.6](workflow_spec_functional.md#116-precedence)); the review skill does not repeat it.
+
+## 2a. Repeated passes in the skill (not implemented)
+
+**Implements F§2.1–§2.4.** The steps of `SKILL.md` keep their numbers: `test_reviewer_skill_opens_each_objection_with_a_summary` cuts the text at steps 5 and 6.
+
+### 2a.1 What makes a pass real
+
+The earlier rule named only the goal, "list every problem", and a reviewer at `low` effort met it with one reading. A first draft of this section asked for passes in the same way, and the rehearsal of §2a.5 showed the same weakness: the reviewer reported three passes but had read the change once. So the text prescribes work that leaves a trace, in a **working file** outside the worktree:
+
+- a pass is a new reading: the reviewer prints the diff and the changed code again and does not rely on what it remembers;
+- for every changed function and every other changed file it writes one line: what it checked in this pass, and the problem found or `none`;
+- the sentence "A pass without these lines does not count." closes the rule.
+
+The working file is a private aid: kankan neither reads nor attaches it, and the report and the `Review passes` note are the only results. After a suspension or a reassignment the review starts again with a new file, so nothing has to survive.
+
+### 2a.2 What each pass does
+
+Step 2 opens the procedure with "Finding some problems is the start of the review, not its end." and lists:
+
+- **Pass 1**: every requirement of the specifications and the plan against the code, the tests (whether they would fail without the change), the test data, the documents and the project's own rules.
+- **Pass 2**: an attempt to make every changed function and its callers give a wrong result. The skill names the probes: input that is empty, cut at either end, repeated or out of date, that contains the very text the code looks for, or that has something unexpected before or after it; a call that fails; a step that is interrupted; somebody else acting in between, through every way the program offers. The reviewer writes down what it tried and what happens.
+- **Every later pass**: both again, starting from the lines that say `none`.
+
+So the 2 passes that every review has already cover the three sides of F§2.1. The probes are general questions, not the known problems of one card.
+
+The other sentences of the procedure:
+- "Repeat until a complete pass finds no new problem. Make at least 2 passes, even if the first finds nothing, and at most 6. Send nothing before the last pass."
+- the search for related problems (F§2.2), with a requested change that covers them all.
+
+Step 1 adds that fixes made for earlier reports are reviewed as new code, and that the missing part of a cut output is read: in the first review of `fuhySwye`, two of the outputs the reviewer read were cut and never read again. Step 3 is unchanged: tests run when they are needed to judge the change, not once per pass.
+
+### 2a.3 Earlier reports
+
+Step 1 names the implementer's `Review outcome:` comments among the `comments` to read. A comment belongs to the report named after `Review outcome: `, and the instance name may come before it. Step 2 replaces "You may raise a problem from an earlier report if it is still present." with the rules of F§2.3:
+
+- a problem answered with a reason is not raised again unless the reason is wrong or no longer holds because the code has changed; the objection then names the report that raised it and says why the answer does not settle it;
+- this happens once per problem: a second answer settles it;
+- a problem that should have been fixed and is still present, or that has no answer, is raised again;
+- when only settled problems remain, the review has found no problems (`kankan done`).
+
+The sentence on a board member's answer to a block stays as it is.
+
+### 2a.4 The two notes
+
+- **`Review passes`** (F§2.4). Step 4 begins with this note, before `kankan done` or `kankan changes`, in the three forms of F§2.4, posted with `kankan note --json`. It counts the new objections of each pass and only passes really made. `note` is already allowed in review, and its operation id depends on the task and the text, so a repeated command posts nothing twice.
+- **Review outcome** (F§2.3). In `kankan-implementation`, "Outcome comments", the counts are followed by one line per invalid objection with its reason, as before, and then by one line per correct objection left unfixed with its reason. The first line does not change, so `agentcmds` still finds the outcome of a report (`outcome_posted`). This extends the format of [skills T§9.3](workflowskills_spec_technical.md#93-outcome-comments).
+
+### 2a.5 The rehearsal
+
+The wording was tried before it was specified. A reviewer without a board gets the skill text and a clone in which `fc4fcb7` is the card branch and `a9b02aa` is `kankan-agents`, with no later commit on any branch. Its last answer replaces the kankan commands. The model was Claude Opus 5.6. The six known problems are those of `review_1.md` point 1, `review_2.md` points 1 to 4 and `review_3.md` point 1; both composer problems were reproduced on that commit.
+
+| Skill text | Effort | Runs | Known problems found | Objections | Duration |
+|---|---|---|---|---|---|
+| current | low | 3 | 0, 0, 0 | 2, 0, 2 | 71 to 85 s |
+| first draft: passes, no working file | low | 1 | 2 | 3 | 126 s |
+| second draft: this section | low | 2 | 2, 2 | 3, 3 | 180 s |
+| third draft: one line per requirement and per condition | low | 2 | 2, 1 | 3, 2 | 177 to 206 s |
+| third draft | medium | 1 | 1 | 4 | 218 s |
+| third draft | high | 1 | 1 | 4 | 276 s |
+
+What follows from it:
+- The passes turn a review that missed everything known, and once declared the change free of problems, into one that finds the same two problems each time, one of them serious, in two to three times the duration.
+- The third draft asks for more lines and finds no more, so the second one is specified.
+- More effort brought more minor objections, not more of the known problems.
+- Every run stopped after 3 passes. A reviewer that reads again tends to miss the same things: the composer problems, the folder path in the fixtures and the manual's sentence were found by no run. Passes by one reviewer do not replace a second reviewer.
+
+Codex, which wrote the original reports, was not tried because the board assigns it no phase. Two runs with Devin SWE-2.1 at `medium` gave no result in ten minutes and were stopped.
 
 ## 3. The report format in the skill
 
@@ -49,6 +127,10 @@ Every item of the summary is on its own source line, so the four items stay apar
 
 **Implements F§5.** In `docs/user-manual.md`, the paragraph of the review phase that describes the review cycle (the one naming `Review overflow`) gains two sentences: with the default review skill a reviewer reports every problem it finds in the change in one report, minor ones included; each objection opens with a plain-language summary (when it happens, likelihood, effects and fix effort) so that a board member can weigh a report without reading the code; a repository's own review skill or the card's instructions may ask otherwise. The manual names no technical document.
 
+## 5a. The manual on repeated passes (not implemented)
+
+**Implements F§5, second paragraph.** The same paragraph of `docs/user-manual.md` gains, after the sentence on the summary: the reviewer reads the whole change again until a complete pass finds nothing new (2 to 6 passes); the comment `Review passes: 3 (4, 2, 0 new objections)` shows how many problems each pass found; a problem that the implementer answered with a reason is raised again only if the reviewer finds that reason wrong or outdated, and only once.
+
 ## 6. Test strategy
 
 **Implements F§6.** No test runs a real reviewer offline; the skill text is the contract the offline tests check.
@@ -59,5 +141,11 @@ Every item of the summary is on its own source line, so the four items stay apar
   - `test_user_manual_describes_thorough_review_reports` (test 5): `docs/user-manual.md` mentions the report of every problem and the four summary items.
 - Test 4 is covered by existing tests: `test_review_changes_header_and_fourth_report_to_integration` in `tests/test_agentcmds.py` attaches reports without summaries with their header and routes them, and `test_override_replaces_and_keeps_shipped_front_matter_when_missing` in `tests/test_effective_skills.py` shows an override replacing the default text.
 - Test 3 is a live check: `docs/developer-manual.md` [§3.5](../docs/developer-manual.md#35-live-run-with-real-agents) gains the checklist item **Thorough review report**, with a written answer key: six distinct planted problems spread over at least three files of the disposable clone (for example a wrong boundary, an unchecked error, a missing test for a new branch, a security slip, a misleading name), their expected severity order (ties allowed) and the designated minor one. A task card with the default review skill and no card instruction changing review depth reaches `Review` with them on its branch; the first `review_<n>.md` lists all six in the expected order, each opening with an English summary with scale values from F§3, the minor one's `Effects:` beginning with `minor`. The checker opens the attachment from the card on Trello and confirms the four items appear on separate lines, whether Trello shows it rendered or as plain text.
+- For the repeated passes (not implemented), in `tests/test_skill_texts.py`:
+  - `test_reviewer_skill_repeats_complete_passes` (test 6): step 2 contains the sentences quoted in §2a.1 and §2a.2, and names pass 1, pass 2 and the later passes in this order;
+  - `test_reviewer_skill_follows_related_problems_and_earlier_answers` (test 7): the related problems, the fixes reviewed as new code, the once-only rule; the sentence "You may raise a problem from an earlier report if it is still present" is gone; the implementation skill lists the correct objections left unfixed after the invalid ones;
+  - `test_reviewer_skill_reports_its_passes` (test 8): the three forms of the note, in step 4, before `kankan done --json` and before the `kankan changes` of step 5;
+  - `test_user_manual_describes_repeated_review_passes` (test 10): the paragraph naming `Review overflow` mentions the repeated passes, `Review passes:` and the answered problems.
+- Test 9 (not implemented) is a live check, the item **Repeated review passes** of `docs/developer-manual.md` [§3.5](../docs/developer-manual.md#35-live-run-with-real-agents). A disposable clone gets a card whose branch is `fc4fcb7` and whose integration branch is `a9b02aa`, both kept in this repository's history, with no later commit reachable, so that the reviewer cannot read the fixes. The item lists the six known problems for the person who checks, and says how to repeat the rehearsal of §2a.5 without a board. `ACCEPTANCE["thorough-review"]` gains 6 to 8 and 10 with the tests above (6 and 8 also with the existing `skill show` test) and 9 as `()` with `LIVE_CHECKS[("thorough-review", 9)] = "Repeated review passes"`.
 - `tests/test_acceptance_index.py`: `SECTIONS` gains `"thorough-review": 6`; `ACCEPTANCE["thorough-review"]` maps 1 and 2 to the two skill text tests together with `effective_skills:skill_show_header_comment_format_and_outside_any_project_prints_default` (that `kankan skill show` prints the shipped text), 3 to `()` with `LIVE_CHECKS[("thorough-review", 3)] = "Thorough review report"`, 4 to the two existing tests above and 5 to the user manual test.
 - The existing skill tests (`test_every_command_named_in_skills_exists_with_options`, the packaging tests of `SKILL.md`) keep passing: the template names no `kankan` command.
