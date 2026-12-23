@@ -12,7 +12,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from kankan import cli, gitutil
-from kankan import adapters, agents_up, boardsettings, build, config, doctor, messages, settings_setup, tune
+from kankan import adapters, agents_up, boardsettings, build, config, dispatcher, doctor, instances, messages
+from kankan import settings_setup, tune
 from kankan.config import save_config
 from kankan.errors import KankanError, Status
 from kankan.trello import TrelloClient
@@ -444,6 +445,7 @@ def test_doctor_in_a_version_1_clone_points_to_migrate(git_repo, fake_trello, mo
     out, err = capsys.readouterr()
     assert code == 14, (out, err)
     assert "kankan migrate" in out + err
+    assert "running-version" not in out + err
     assert writes(fake_trello.requests[start:]) == []
 
 
@@ -1149,3 +1151,108 @@ def test_doctor_reports_the_labels_deleted_before_the_board_stops_answering(proj
         ("board", doctor.MANUAL, "Trello stopped answering"),
     ]
     assert "impl: claude-opus56-low" in label_names(fake_trello, project)
+
+
+# ---------------------------------------------------------------------- running version (doctor version F§5)
+
+OLD = {"code": "a4b822d05540", "version": "0.2.141", "package": "/old/kankan"}
+RUNNING_STEP = ("with the kankan that ran this check, run `kankan stop` without --graceful, then `kankan start`: the "
+                "agents resume their work with it")
+
+
+def run_dispatcher(project, identity):
+    dispatcher.write_proc(project)
+    path = project.paths.kankan_dir / "dispatcher.proc.json"
+    data = json.loads(path.read_text())
+    data["identity"] = identity
+    path.write_text(json.dumps(data))
+
+
+def run_instance(project, name, identity):
+    instances.write_proc(project, name, identity=identity, launcher=os.getpid())
+
+
+def proc_records(project):
+    return {path.name: path.read_bytes() for path in sorted(project.paths.kankan_dir.rglob("*.proc.json"))}
+
+
+def side(identity):
+    return f"{identity['version']} from {identity['package']} (code {identity['code']})"
+
+
+def other_text(*groups):
+    return (f"this command runs kankan {side(build.identity())}, but another kankan is running: "
+            + "; ".join(f"{side(identity)}: {names}" for identity, names in groups))
+
+
+def running_check(project):
+    checks = doctor.run(project.paths.repo, fix=False, online=False)
+    found = by_name(checks, "running-version")
+    assert len(found) == 1
+    return found[0]
+
+
+@pytest.mark.parametrize("fix", [True, False])
+@pytest.mark.parametrize("online", [True, False])
+def test_running_version_names_the_dispatcher_and_the_instances_on_an_older_kankan(
+        project, monkeypatch, capsys, fix, online):
+    run_dispatcher(project, OLD)
+    run_instance(project, "impl-claude-2", OLD)
+    run_instance(project, "analysis-claude-1", OLD)
+    before = proc_records(project)
+    checks = doctor.run(project.paths.repo, fix=fix, online=online)
+    names = [check.name for check in checks]
+    assert names.index("running-version") == names.index("project") + 1
+    assert by_name(checks, "running-version") == [doctor.Check(
+        "running-version", doctor.MANUAL, other_text((OLD, "dispatcher, analysis-claude-1, impl-claude-2")),
+        RUNNING_STEP)]
+    monkeypatch.chdir(project.paths.repo)
+    flags = ([] if fix else ["--no-fix"]) + ([] if online else ["--offline"])
+    assert cli.main(["doctor", *flags]) == Status.NEEDS_ACTION.exit_code
+    output = capsys.readouterr()
+    lines = output.out.splitlines()
+    steps = lines[lines.index(messages.DOCTOR_MANUAL_STEPS):]
+    assert any(line.endswith(f". {RUNNING_STEP}") and line.strip()[0].isdigit() for line in steps)
+    assert "needs_action" in output.err
+    assert proc_records(project) == before
+
+
+def test_running_version_of_the_dispatcher_alone(project):
+    run_dispatcher(project, OLD)
+    check = running_check(project)
+    assert (check.status, check.detail) == (doctor.MANUAL, other_text((OLD, "dispatcher")))
+
+
+def test_running_version_with_the_same_version_and_different_files(project):
+    edited = {**build.identity(), "code": "0" * 12}
+    run_dispatcher(project, build.identity())
+    run_instance(project, "impl-claude-1", edited)
+    check = running_check(project)
+    assert (check.status, check.detail) == (doctor.MANUAL, other_text((edited, "impl-claude-1")))
+    assert build.identity()["code"] != edited["code"]
+
+
+def test_running_version_ok_when_everything_runs_this_kankan(project):
+    assert (running_check(project).status, running_check(project).detail) == (doctor.SKIPPED, "kankan is not running")
+    run_dispatcher(project, build.identity())
+    run_instance(project, "impl-claude-1", {**build.identity(), "package": "/an/identical/copy"})
+    check = running_check(project)
+    assert check == doctor.Check("running-version", doctor.OK,
+                                 f"the running kankan is this one ({build.identity()['version']})")
+
+
+def test_running_version_groups_the_different_kankan(project):
+    older = {"code": "b" * 12, "version": "0.2.100", "package": "/old/kankan"}
+    edited = {**OLD, "code": "c" * 12}
+    run_instance(project, "analysis-claude-1", OLD)
+    run_instance(project, "impl-claude-1", older)
+    run_instance(project, "impl-claude-2", edited)
+    run_instance(project, "review-claude-1", OLD)
+    run_instance(project, "review-claude-2", build.identity())
+    assert running_check(project).detail == other_text(
+        (OLD, "analysis-claude-1, review-claude-1"), (older, "impl-claude-1"), (edited, "impl-claude-2"))
+
+
+def test_running_version_shows_a_question_mark_for_what_a_record_lacks(project):
+    run_instance(project, "impl-claude-1", {"code": "d" * 12})
+    assert f"? from ? (code {'d' * 12}): impl-claude-1" in running_check(project).detail
