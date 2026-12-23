@@ -87,24 +87,26 @@ The sentence on a board member's answer to a block stays as it is.
 
 ### 2a.5 The rehearsal
 
-The wording was tried before it was specified. A reviewer without a board gets the skill text and a clone in which `fc4fcb7` is the card branch and `a9b02aa` is `kankan-agents`, with no later commit on any branch. Its last answer replaces the kankan commands. The model was Claude Opus 5.6. The six known problems are those of `review_1.md` point 1, `review_2.md` points 1 to 4 and `review_3.md` point 1; both composer problems were reproduced on that commit.
+The wording was tried before it was specified. A reviewer without a board gets the skill text and a clone in which `fc4fcb7` is the card branch and `a9b02aa` is `kankan-agents`, with no later commit on any branch. Its last answer replaces the kankan commands. The reviewers were Claude Opus 5.6 and Codex GPT-6.2 Sol, the latter at the effort that wrote the original reports. The six known problems are those of `review_1.md` point 1, `review_2.md` points 1 to 4 and `review_3.md` point 1; both composer problems were reproduced on that commit.
 
-| Skill text | Effort | Runs | Known problems found | Objections | Duration |
+| Reviewer | Skill text | Runs | Known problems found | Objections | Duration |
 |---|---|---|---|---|---|
-| current | low | 3 | 0, 0, 0 | 2, 0, 2 | 71 to 85 s |
-| first draft: passes, no working file | low | 1 | 2 | 3 | 126 s |
-| second draft: this section | low | 2 | 2, 2 | 3, 3 | 180 s |
-| third draft: one line per requirement and per condition | low | 2 | 2, 1 | 3, 2 | 177 to 206 s |
-| third draft | medium | 1 | 1 | 4 | 218 s |
-| third draft | high | 1 | 1 | 4 | 276 s |
+| Claude, low | current | 3 | 0, 0, 0 | 2, 0, 2 | 71 to 85 s |
+| Claude, low | first draft: passes, no working file | 1 | 2 | 3 | 126 s |
+| Claude, low | second draft: this section | 2 | 2, 2 | 3, 3 | 180 s |
+| Claude, low | third draft: one line per requirement and per condition | 2 | 2, 1 | 3, 2 | 177 to 206 s |
+| Claude, medium | third draft | 1 | 1 | 4 | 218 s |
+| Claude, high | third draft | 1 | 1 | 4 | 276 s |
+| Codex, low | current | 2 | 1, 3 | 3, 4 | 77, 94 s |
+| Codex, low | second draft: this section | 3 | 4, 2, 4 | 4, 5, 7 | 193 to 236 s |
 
 What follows from it:
-- The passes turn a review that missed everything known, and once declared the change free of problems, into one that finds the same two problems each time, one of them serious, in two to three times the duration.
-- The third draft asks for more lines and finds no more, so the second one is specified.
-- More effort brought more minor objections, not more of the known problems.
-- Every run stopped after 3 passes. A reviewer that reads again tends to miss the same things: the composer problems, the folder path in the fixtures and the manual's sentence were found by no run. Passes by one reviewer do not replace a second reviewer.
+- With Claude, the passes turn a review that missed everything known, and once declared the change free of problems, into one that finds the same two problems each time, one of them serious. With Codex, they raise the known problems from 2 to 3.3 on average and the objections from 3.5 to 5.3. A review takes two to three times as long.
+- The third draft asks for more lines and finds no more, so the second one is specified. With Claude, more effort brought more minor objections, not more of the known problems.
+- Every run with passes stopped after 3. The working files show real tests in pass 2 for the changed code, while many of the lines for test files repeat pass 1.
+- One review does not find everything. Claude's runs missed the same problems each time. Codex's three runs together found five of the six, and the sentence in the manual was found only with the current text.
 
-Codex, which wrote the original reports, was not tried because the board assigns it no phase. Two runs with Devin SWE-2.1 at `medium` gave no result in ten minutes and were stopped.
+Two runs with Devin SWE-2.1 at `medium` gave no result in ten minutes and were stopped.
 
 ## 3. The report format in the skill
 
