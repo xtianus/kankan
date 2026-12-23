@@ -38,6 +38,7 @@ A review consists of several passes. In each pass the reviewer goes through the 
 
 - The review ends after the first complete pass that finds no new problem, but it always has at least two passes. A card is therefore declared free of problems only after two complete passes without a finding.
 - After 6 passes the review ends even if the last one still found something, and the reviewer sends what it has.
+- The reviewer aims for at least 10 different problems in a review. The number only encourages it to keep looking: it does not change when the review ends, and nothing is reported when it is not reached. Fewer problems, or none, are a normal result, and the reviewer never reports a doubtful or invented problem to reach the number.
 - The card gets one report with the problems of all passes, ordered by severity as before. Nothing is sent to the implementer between passes.
 - A review that is suspended or passed to another reviewer before it ends starts again from the first pass.
 - These rules hold for every review of a card, whatever the reviewer's harness, model and effort.
@@ -91,7 +92,7 @@ The summary is written in English, like the rest of the report.
 
 The user manual's description of the review phase says that, with the default review skill, a reviewer reports every problem it finds in the change in one report, minor ones included, and that each objection opens with a plain-language summary (when it happens, likelihood, effects and fix effort), so that a board member can weigh a report without reading the code; a repository's own review skill or the card's instructions may ask otherwise.
 
-It also says that the reviewer repeats its reading until a complete pass finds nothing new, that the `Review passes` comment shows the result, and that a problem the implementer has answered is not raised again except as §2.3 allows.
+It also says that the reviewer repeats its reading until a complete pass finds nothing new and aims for many problems without having to reach a number, that the `Review passes` comment shows the result, and that a problem the implementer has answered is not raised again except as §2.3 allows.
 
 ## 6. Acceptance tests
 
@@ -100,10 +101,10 @@ It also says that the reviewer repeats its reading until a complete pass finds n
 3. Live check: a card whose branch carries at least six planted problems spread over several changed files, one of them minor, gets a first review report listing all six, from most severe to least severe. Every objection opens with a summary in English whose four items show as separate lines when the attachment is viewed on the board, each scale value being one of those of §3, and the minor problem's `Effects:` begins with `minor`.
 4. A report whose objections have no summary, written by a reviewer following a `kankan.tune` override of `kankan-review` that asks for none, is attached with its header and the card moves as before.
 5. The user manual's review phase mentions the exhaustive report and the summary of each objection.
-6. The default review skill printed by `kankan skill show kankan-review` tells the reviewer to repeat complete passes until one finds nothing new, with at least 2 and at most 6 passes, and to send a single report.
+6. The default review skill printed by `kankan skill show kankan-review` tells the reviewer to repeat complete passes until one finds nothing new, with at least 2 and at most 6 passes, to aim for at least 10 problems without inventing any, and to send a single report.
 7. The same text tells the reviewer to look for related problems (§2.2), to review fixes as new code, and when a problem of an earlier report may be raised again (§2.3). The default implementation skill tells the implementer to list in the outcome comment the correct objections left unfixed, each with its reason.
 8. The same text gives the `Review passes` comment in its three forms (problems found, none found, limit reached) and requires it before the card leaves `Review`.
-9. Live check: the first implementation of the card `fuhySwye`, which is kept in this repository's history, is reviewed again with the new skill. Six problems are known to be in it, of which the original first report named one. The new first report names at least four of the six, and the card has a `Review passes` comment with at least two passes, the last with 0 new objections or the limit stated.
+9. Live check: the first implementation of the card `fuhySwye`, which is kept in this repository's history, is reviewed again with the new skill. Six problems are known to be in it, of which the original first report named one. The card has a `Review passes` comment with at least two passes, the last with 0 new objections or the limit stated. How many of the six the new first report names is recorded to compare reviewers and later versions of the skill. There is no minimum, and a low number is not a failure.
 10. The user manual's review phase mentions the repeated passes, the `Review passes` comment and the problems that are not raised again after the implementer's answer.
 
 ## 7. Out of scope

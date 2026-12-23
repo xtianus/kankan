@@ -65,6 +65,7 @@ So the 2 passes that every review has already cover the three sides of F§2.1. T
 
 The other sentences of the procedure:
 - "Repeat until a complete pass finds no new problem. Make at least 2 passes, even if the first finds nothing, and at most 6. Send nothing before the last pass."
+- "Aim for at least 10 different problems. This is a target to keep you looking, not a quota: fewer, or none, is a good result when the passes find no more. Never report a doubtful or invented problem to reach it." The number is only in this text: kankan does not know it, and neither the end of the review nor the `Review passes` note depends on it.
 - the search for related problems (F§2.2), with a requested change that covers them all.
 
 Step 1 adds that fixes made for earlier reports are reviewed as new code, and that the missing part of a cut output is read: in the first review of `fuhySwye`, two of the outputs the reviewer read were cut and never read again. Step 3 is unchanged: tests run when they are needed to judge the change, not once per pass.
@@ -93,18 +94,20 @@ The wording was tried before it was specified. A reviewer without a board gets t
 |---|---|---|---|---|---|
 | Claude, low | current | 3 | 0, 0, 0 | 2, 0, 2 | 71 to 85 s |
 | Claude, low | first draft: passes, no working file | 1 | 2 | 3 | 126 s |
-| Claude, low | second draft: this section | 2 | 2, 2 | 3, 3 | 180 s |
+| Claude, low | second draft: this section without the aim | 2 | 2, 2 | 3, 3 | 180 s |
 | Claude, low | third draft: one line per requirement and per condition | 2 | 2, 1 | 3, 2 | 177 to 206 s |
 | Claude, medium | third draft | 1 | 1 | 4 | 218 s |
 | Claude, high | third draft | 1 | 1 | 4 | 276 s |
 | Codex, low | current | 2 | 1, 3 | 3, 4 | 77, 94 s |
-| Codex, low | second draft: this section | 3 | 4, 2, 4 | 4, 5, 7 | 193 to 236 s |
+| Codex, low | second draft: this section without the aim | 3 | 4, 2, 4 | 4, 5, 7 | 193 to 236 s |
+| Codex, low | this section with the aim of 10 problems | 2 | 3, 3 | 7, 8 | 238, 249 s |
 
 What follows from it:
 - With Claude, the passes turn a review that missed everything known, and once declared the change free of problems, into one that finds the same two problems each time, one of them serious. With Codex, they raise the known problems from 2 to 3.3 on average and the objections from 3.5 to 5.3. A review takes two to three times as long.
 - The third draft asks for more lines and finds no more, so the second one is specified. With Claude, more effort brought more minor objections, not more of the known problems.
+- The aim of 10 problems brought more objections (7.5 on average instead of 5.3) and no invented ones. The additional ones were mostly minor. It was tried only with Codex: the two runs with Claude were stopped by a usage limit.
 - Every run with passes stopped after 3. The working files show real tests in pass 2 for the changed code, while many of the lines for test files repeat pass 1.
-- One review does not find everything. Claude's runs missed the same problems each time. Codex's three runs together found five of the six, and the sentence in the manual was found only with the current text.
+- One review does not find everything. Claude's runs missed the same problems each time. Codex's first three runs with passes together found five of the six, and the sentence in the manual was found only with the current text.
 
 Two runs with Devin SWE-2.1 at `medium` gave no result in ten minutes and were stopped.
 
@@ -144,10 +147,10 @@ Every item of the summary is on its own source line, so the four items stay apar
 - Test 4 is covered by existing tests: `test_review_changes_header_and_fourth_report_to_integration` in `tests/test_agentcmds.py` attaches reports without summaries with their header and routes them, and `test_override_replaces_and_keeps_shipped_front_matter_when_missing` in `tests/test_effective_skills.py` shows an override replacing the default text.
 - Test 3 is a live check: `docs/developer-manual.md` [§3.5](../docs/developer-manual.md#35-live-run-with-real-agents) gains the checklist item **Thorough review report**, with a written answer key: six distinct planted problems spread over at least three files of the disposable clone (for example a wrong boundary, an unchecked error, a missing test for a new branch, a security slip, a misleading name), their expected severity order (ties allowed) and the designated minor one. A task card with the default review skill and no card instruction changing review depth reaches `Review` with them on its branch; the first `review_<n>.md` lists all six in the expected order, each opening with an English summary with scale values from F§3, the minor one's `Effects:` beginning with `minor`. The checker opens the attachment from the card on Trello and confirms the four items appear on separate lines, whether Trello shows it rendered or as plain text.
 - For the repeated passes (not implemented), in `tests/test_skill_texts.py`:
-  - `test_reviewer_skill_repeats_complete_passes` (test 6): step 2 contains the sentences quoted in §2a.1 and §2a.2, and names pass 1, pass 2 and the later passes in this order;
+  - `test_reviewer_skill_repeats_complete_passes` (test 6): step 2 contains the sentences quoted in §2a.1 and §2a.2, the aim included, and names pass 1, pass 2 and the later passes in this order;
   - `test_reviewer_skill_follows_related_problems_and_earlier_answers` (test 7): the related problems, the fixes reviewed as new code, the once-only rule; the sentence "You may raise a problem from an earlier report if it is still present" is gone; the implementation skill lists the correct objections left unfixed after the invalid ones;
   - `test_reviewer_skill_reports_its_passes` (test 8): the three forms of the note, in step 4, before `kankan done --json` and before the `kankan changes` of step 5;
   - `test_user_manual_describes_repeated_review_passes` (test 10): the paragraph naming `Review overflow` mentions the repeated passes, `Review passes:` and the answered problems.
-- Test 9 (not implemented) is a live check, the item **Repeated review passes** of `docs/developer-manual.md` [§3.5](../docs/developer-manual.md#35-live-run-with-real-agents). A disposable clone gets a card whose branch is `fc4fcb7` and whose integration branch is `a9b02aa`, both kept in this repository's history, with no later commit reachable, so that the reviewer cannot read the fixes. The item lists the six known problems for the person who checks, and says how to repeat the rehearsal of §2a.5 without a board. `ACCEPTANCE["thorough-review"]` gains 6 to 8 and 10 with the tests above (6 and 8 also with the existing `skill show` test) and 9 as `()` with `LIVE_CHECKS[("thorough-review", 9)] = "Repeated review passes"`.
+- Test 9 (not implemented) is a live check, the item **Repeated review passes** of `docs/developer-manual.md` [§3.5](../docs/developer-manual.md#35-live-run-with-real-agents). A disposable clone gets a card whose branch is `fc4fcb7` and whose integration branch is `a9b02aa`, both kept in this repository's history, with no later commit reachable, so that the reviewer cannot read the fixes. The item lists the six known problems for the person who checks, asks to record how many the report names, states that there is no minimum, and says how to repeat the rehearsal of §2a.5 without a board. `ACCEPTANCE["thorough-review"]` gains 6 to 8 and 10 with the tests above (6 and 8 also with the existing `skill show` test) and 9 as `()` with `LIVE_CHECKS[("thorough-review", 9)] = "Repeated review passes"`.
 - `tests/test_acceptance_index.py`: `SECTIONS` gains `"thorough-review": 6`; `ACCEPTANCE["thorough-review"]` maps 1 and 2 to the two skill text tests together with `effective_skills:skill_show_header_comment_format_and_outside_any_project_prints_default` (that `kankan skill show` prints the shipped text), 3 to `()` with `LIVE_CHECKS[("thorough-review", 3)] = "Thorough review report"`, 4 to the two existing tests above and 5 to the user manual test.
 - The existing skill tests (`test_every_command_named_in_skills_exists_with_options`, the packaging tests of `SKILL.md`) keep passing: the template names no `kankan` command.
