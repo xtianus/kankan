@@ -21,7 +21,7 @@ A value in force of `None` now means "disabled, or enabled with no type chosen y
 - `layout_of(harness, tree, path)` is the only builder of a complete layout: the ticked switch followed by `tree.layout(path)`, or the unticked switch alone when `path` is `None`. `Tree.layout` keeps describing the options only.
 - `choice_items(items, harness)` gives the items without those named like the switch. `truncated`, `names_path` and the comparisons with the stored path in `settings_setup._sync_checklist` receive these items, so the stored paths (`SettingsState.paths`) keep their format.
 
-`read(tree, items, harness, in_use)` gains `in_use`, true when the harness has a type in force on the card. It decides in this order:
+`read(tree, items, harness, in_use)` gains `in_use`, true when the harness has a type in force on the card. Every caller passes it from the values in force: `_validate`, `_tree_plan`, `_remember_complete` and `_sync_checklist` (for `_construct` and `sync_catalog`). It decides in this order:
 
 1. The switch is the first item of its name by position. When there is none, it counts as ticked if another item is ticked or `in_use` is true, otherwise as unticked.
 2. Unticked: the new kind `disabled`, with the layout of the unticked switch alone, whatever the other items are, full-type (`flat`) items included.
@@ -61,9 +61,9 @@ A value in force of `None` now means "disabled, or enabled with no type chosen y
 
 **Implements F§5, F§7.**
 
-- `boardconfig.in_force` covers `harnesses` and those of `absent` with a stored type. It gives `None` for a harness in `leaving`.
-- `boardsettings.serving(project, phase)` lists the serving harnesses, from the state and the configuration only: configured ones in the order of `up`, then the others in the order of `adapter_types(installed_only=False)`. It loads no adapter, so an invalid adapter never hides a harness from its callers.
-- `_effective` uses the stored value whenever there is one: a stored `None` is `None`, no longer replaced by the seed. The seed still replaces a stored type that is no longer offered. Without a type it raises `SETTINGS_NO_SEED` as today.
+- `boardconfig.in_force` covers `harnesses` and those of `absent` whose stored value, or seed when nothing is stored, is a type. It gives `None` for a harness in `leaving`.
+- `boardsettings.serving(project, phase)` lists the serving harnesses, from the state and the configuration only: configured ones in the order of `up`, then the others in the order of `adapter_types(installed_only=False)`, which is the shipped order `claude`, `codex`, `devin`, then the added ones. It follows `switched` ([§7](#7-existing-boards)) like `in_force`. It loads no adapter, so an invalid adapter never hides a harness from its callers.
+- `_effective` uses the stored value whenever there is one: a stored `None` is `None`, no longer replaced by the seed. The seed still replaces a stored type that is no longer offered. Without a type it raises `SETTINGS_NO_SEED` as today. Only `effective_lines` and `phase_types` use it: neither calls it for a harness without a type, and an instance that holds a card never does.
 - `phase_types` goes through `serving` instead of `configured`. Dispatch, model checks, usage-limit episodes, the Inspector, reassignment and the implementer labels already read `phase_types`, so they follow the switches unchanged.
 
 The consumers that read `configured` directly change as follows:
@@ -114,7 +114,8 @@ Removed: `remove_retired_checklists`, `_held_by`, their call in `dispatcher._set
 - Both writers hold the construction lock, so `kankan up` cannot change the configuration during a conversion.
 - A new project follows the same path: its first `up` creates the cards and marks the phases.
 - The optional cards need no marker: rule 1 of `read` ([§2](#2-the-switch-in-the-choice-tree)) gives the last three cases of F§8.
-- `tree_step` converts the checklists that exist. `kankan up`, `kankan start` (which runs `up` without arguments) and `doctor` also create the missing ones, through `_construct`.
+- `tree_step` converts the checklists that exist. `kankan up`, `kankan start` (which runs `up` without arguments) and `doctor` also create the missing ones, through `_construct`. A checklist that an earlier version had already deleted is one of these: the phase is converted without it, and `_construct` creates it disabled.
+- `paths`, `models` and `chosen_free` of a `leaving` harness stay. They are harmless: each is used only while its type equals the type in force.
 - An older kankan that saves the state drops `switched`, so returning to an older version and upgrading again disables the harnesses enabled only on a card. This is accepted.
 
 ## 8. A harness whose program is not installed
@@ -125,7 +126,7 @@ Removed: `remove_retired_checklists`, `_held_by`, their call in `dispatcher._set
 2. The result (harness → type) is compared, without a lock, with `missing` in the card's record. When it differs, it is computed again and saved under the project lock, with the comment `SETTINGS_NOT_INSTALLED` for each new entry, and then the feedback is posted.
 3. With `KANKAN_SKIP_PREFLIGHT=1` it does nothing, like `preflight`.
 
-`missing` joins `structural`, `probes` and `costs` as a cause of `invalid`. The four places that compute `invalid` use one function, `boardconfig.card_invalid(record)`. `_record_costs` and the new writer share the code that saves the entries, queues the comments and calls `_converge_error`. No dispatch rule is added: without its program a harness has no observed version, so its check stays `needed` and its type waits as `not verified`.
+`missing` joins `structural`, `probes` and `costs` as a cause of `invalid`. The three places that compute it, `card_error` in `boardconfig.evaluate`, `_record_costs` and `_record_probes`, use one function, `boardconfig.card_invalid(record)`, so that an unrelated judgement of the card keeps the `Error`. `_record_costs` and the new writer share the code that saves the entries, queues the comments and calls `_converge_error`. No dispatch rule is added: without its program a harness has no observed version, so its check stays `needed` and its type waits as `not verified`.
 
 ## 9. `kankan status`, `up` and `doctor`
 
@@ -152,9 +153,9 @@ Removed: `remove_retired_checklists`, `_held_by`, their call in `dispatcher._set
 
 ## 12. Test strategy
 
-- **Pure** (`test_settingtree.py`): the switch ticked, unticked, missing (with and without `in_use`, with and without another tick), duplicated and out of place; `flat` and orphan items under an unticked switch; a tree without types; `edits` creating the switch with either state and never ticking an existing item.
-- **Judgement** (`test_phase_settings.py`, `test_setting_confirmation.py`): each row of [§4](#4-judgement), the texts per key, `SETTINGS_PHASE_EMPTY`, and the undo of an untick before and after the deletion of the items.
-- **Board, with the fake Trello** (`test_settingtree_board.py`, `test_devin_settings.py`, `test_up.py`): the seeds of every card, `up` with a list, with an empty list and without arguments, the conversion of [§7](#7-existing-boards) including an interruption before its save, a stale type and an old checklist, the first catalog reading of an enabled Devin, an absent Devin with a type in force.
-- **Dispatch** (`test_choose_type.py`, `test_dispatcher_cycle.py`): `no agent type enabled`, the maximum of 5, the tie order, an idle instance of a disabled harness asked to exit while a holder stays, the implementer label removed.
-- **The other consumers**: `test_normalize.py`, `test_checklists.py`, `test_cardsections.py`, `test_status.py`, `test_doctor.py`, `test_autostart.py`. The installation check unsets `KANKAN_SKIP_PREFLIGHT` and uses a `PATH` without the program.
+- **Pure** (`test_settingtree.py`): the switch ticked, unticked, missing (with and without `in_use`, with and without another tick), duplicated and out of place; `flat` and orphan items under an unticked switch; a tree without types; `edits` creating the switch with either state and never ticking an existing item; a full-type checklist without any tick, with `in_use` (converted, enabled) and without (disabled).
+- **Judgement** (`test_phase_settings.py`, `test_setting_confirmation.py`): each row of [§4](#4-judgement), the texts per key, `SETTINGS_PHASE_EMPTY`, the undo of an untick before and after the deletion of the items, and a deleted switch of a harness in use whose items are all unticked, which comes back ticked.
+- **Board, with the fake Trello** (`test_settingtree_board.py`, `test_devin_settings.py`, `test_up.py`): the seeds of every card, `up` with a list, with an empty list and without arguments, the conversion of [§7](#7-existing-boards) including an interruption before its save, a stale type with an old checklist and with one already deleted, the first catalog reading of an enabled Devin, an absent Devin with a type in force.
+- **Dispatch** (`test_choose_type.py`, `test_dispatcher_cycle.py`): `no agent type enabled`, the maximum of 5, the tie order (also with a harness added by an override), an idle instance of a disabled harness asked to exit while a holder stays, the implementer label removed.
+- **The other consumers**: `test_normalize.py`, `test_checklists.py`, `test_cardsections.py`, `test_status.py`, `test_doctor.py`, `test_autostart.py`. The installation check unsets `KANKAN_SKIP_PREFLIGHT` and uses a `PATH` without the program; it includes an unrelated change of the card, after which the `Error` stays. `test_stop_start.py` checks that `kankan start` keeps the switches.
 - F§11 gets its entry in `ACCEPTANCE` of `test_acceptance_index.py`. Test 16 checks the sentences of the manual by text.

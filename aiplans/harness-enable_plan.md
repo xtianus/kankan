@@ -11,7 +11,7 @@ Before step 1, create the worktree's own `.venv` ([developer manual §1](../docs
 
 ## 2. State, specification and judgement (T§3, T§4, T§5, T§7)
 
-- `kankan/boardconfig.py`: `CardSpec.absent` and `leaving` in place of `retiring`; `SettingsState.switched` (validated by `from_dict`) in place of `retiring`; `in_force`; `_validate` with the values in force; `display` and `applied_text` by card key; `SETTINGS_PHASE_EMPTY`; `card_invalid`; `missing` cleared where `probes` is when a card leaves the list.
+- `kankan/boardconfig.py`: `CardSpec.absent` and `leaving` in place of `retiring`; `SettingsState.switched` (validated by `from_dict`) in place of `retiring`; `in_force`; `_validate` with the values in force; `display` and `applied_text` by card key; `SETTINGS_PHASE_EMPTY`; `card_invalid`, used by the three places named in T§8; `missing` cleared where `probes` is when a card leaves the list.
 - `kankan/boardsettings.py`: `DEFAULT_MAX`, `specs`, `serving`, `_effective`, `phase_types`.
 - `kankan/messages.py`: the new texts, each worded as in F§3, F§4 and F§7.
 - Tests in `tests/test_phase_settings.py` and `tests/test_setting_confirmation.py`: the rows of T§4 and the texts, from hand-made cards that contain the switch; a stored `None` is not replaced by the seed; a stale value of a `leaving` harness is ignored.
@@ -33,15 +33,17 @@ Before step 1, create the worktree's own `.venv` ([developer manual §1](../docs
 - `kankan/normalize.py` `offered_items`; `kankan/checklists.py` `only_use_items` without the fixed shortcuts; `kankan/cardsections_feedback.py` `targets`.
 - Tests: `tests/test_choose_type.py`, `tests/test_dispatcher_cycle.py`, `tests/test_normalize.py`, `tests/test_checklists.py`, `tests/test_cardsections.py`. Check that `tests/test_launcher_activation.py`, `tests/test_eligibility.py` and `tests/test_start_fallback.py`, which add `only use codex` items themselves, still pass.
 
+- Before closing the step, search the package for `configured(`, `spec.harnesses` and `agents.phases`: every use left must be in the last row of the table of T§5.
+
 ## 5. A program that is not installed (T§8)
 
 - `kankan/boardsettings.py`: `record_installed` and the code it shares with `_record_costs`; `kankan/dispatcher.py`: its call in `_settings`.
-- Tests in `tests/test_phase_settings.py` with `KANKAN_SKIP_PREFLIGHT` unset: `Error` and comment once; removed when the program appears, when the harness is disabled and when another usable type is applied; a judgement by another process keeps it; an absent Devin.
+- Tests in `tests/test_phase_settings.py` with `KANKAN_SKIP_PREFLIGHT` unset: `Error` and comment once; removed when the program appears, when the harness is disabled and when another usable type is applied; kept after an unrelated change of the card; a judgement by another process keeps it; an absent Devin.
 
 ## 6. `status`, `up`, `doctor` and autostart (T§5, T§9)
 
 - `kankan/boardsettings.py` `effective_lines`; `kankan/diag.py` `status` and `status_text`; `kankan/agents_up.py` (`DEFAULT_MAX` imported, report and `up_text`, `unit_search_path`); `kankan/doctor.py` `configured_harnesses`.
-- Tests: `tests/test_status.py` (including that the phase line can be given back to `up`), `tests/test_up.py`, `tests/test_doctor.py`, `tests/test_autostart.py`.
+- Tests: `tests/test_status.py` (including that the phase line can be given back to `up`), `tests/test_up.py`, `tests/test_doctor.py`, `tests/test_autostart.py`, `tests/test_stop_start.py` (`kankan start` keeps the switches).
 
 ## 7. User manual (F§5.1)
 
@@ -107,6 +109,7 @@ Before step 1, create the worktree's own `.venv` ([developer manual §1](../docs
 - `tests/test_settingtree.py`
 - `tests/test_settingtree_board.py`
 - `tests/test_status.py`
+- `tests/test_stop_start.py`
 - `tests/test_teamreview.py`
 - `tests/test_trello_v02.py`
 - `tests/test_up.py`
