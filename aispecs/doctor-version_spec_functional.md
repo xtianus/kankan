@@ -10,11 +10,11 @@ A user who installs a new kankan without first running `kankan stop` leaves the 
 
 `doctor` compares the kankan that runs `doctor` with the one used by each running process of the project:
 - the dispatcher;
-- each running agent instance, whether it works on a card, waits for the user or is idle.
+- each running agent instance, in any state: working, waiting for the user, idle, stalled by a usage limit or a logout, or stopped at a screen kankan does not recognize.
 
 Two kankan are different when their program files differ, as in [agents F§11](workflowagents_spec_functional.md#11-version-mismatch). An edited kankan with the same version number is therefore different, and an identical copy in another directory is not.
 
-What is not running never counts: stopped or crashed instances, and those left from before a reboot. An instance that is just starting may not be counted yet.
+What is not running never counts: stopped or crashed instances, and those left from before a reboot. An instance in the first moments of its start may not be counted yet: it is being started with the installed kankan.
 
 ## 3. What the user sees
 
@@ -26,17 +26,19 @@ What is not running never counts: stopped or crashed instances, and those left f
 | everything running uses this kankan | `ok`, `the running kankan is this one (0.2.150)` |
 | something running uses another kankan | `MANUAL`, with the text and the manual step below |
 
-The text names what runs another kankan, grouped by version and directory:
+The text names what runs another kankan, in one group for each different kankan:
 
-> this command runs kankan 0.2.150 from /home/me/kankan, but another kankan is still running: 0.2.141 from /home/me/old/kankan (dispatcher, analysis-claude-1, impl-claude-2)
+> this command runs kankan 0.2.150 from /home/me/kankan (code 5d0c7e1f2a9b), but another kankan is running: 0.2.141 from /home/me/kankan (code a4b822d05540): dispatcher, analysis-claude-1, impl-claude-2
 
 - Several groups are separated by `; `.
-- When a group has the same version number as this command, its code and this command's follow their directories, for example `0.2.150 from /home/me/kankan (code a4b822d05540)`.
+- The code tells two kankan apart when their version and directory are the same, as after an edit.
+- The directory is the one the program was started from. After an upgrade in place it is the same for both.
 
 The manual step is:
 
-> run `kankan stop` without --graceful, then `kankan start`: the agents resume their work with this kankan
+> with the kankan that ran this check, run `kankan stop` without --graceful, then `kankan start`: the agents resume their work with it
 
+- With several installations, the directory in the text tells which one ran `doctor`. A user who wants to keep the agents on the other one runs `doctor` with that one instead.
 - As with every manual step, `doctor` ends asking for action.
 - `doctor` never stops or restarts anything by itself, since that would interrupt the agents.
 - The finding is the same when `doctor` only reports and when it skips the board.
@@ -52,12 +54,12 @@ The `Error` label, its comment, alert A5 and the refusal of a graceful stop do n
 
 ## 5. Acceptance tests
 
-1. With the dispatcher and two instances started by an older kankan, `kankan doctor` shows one `MANUAL` finding `running-version` naming the three, both versions and both directories, gives the manual step and ends asking for action. It shows the same when it only reports and when it skips the board, and the agents go on running.
+1. With the dispatcher and two instances started by an older kankan, `kankan doctor` shows one `MANUAL` finding `running-version` naming the three, with the version, directory and code of both kankan, gives the manual step and ends asking for action. It shows the same when it only reports and when it skips the board, and the agents go on running.
 2. With only the dispatcher running another kankan, the finding is `MANUAL` and names the dispatcher alone.
-3. With a running kankan that has the same version number but different files, the finding is `MANUAL` and shows the two codes.
+3. With a running kankan that has the same version number but different files, the finding is `MANUAL` and the two codes differ in it.
 4. When everything running uses this kankan, the finding is `ok` and shows the version, also when it runs from an identical copy in another directory.
 5. After `kankan stop`, the finding is `skipped`, although the stopped instances had used another kankan. The same holds after a crash or a reboot.
-6. Two instances running two different older versions appear in two groups of the same finding.
+6. Two instances running two different older versions appear in two groups of the same finding, and so do two instances whose kankan have the same version and directory but different files.
 
 ## 6. Out of scope
 
