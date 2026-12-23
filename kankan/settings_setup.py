@@ -1,5 +1,6 @@
 """Construction of the phase setting cards (agents technical §3.1, §3.4, §3.6): cards created with their seeds, checklists kept in step with the configuration and the
-adapters' catalogs, withdrawn ticks replaced, and the seeds of ``kankan up`` ticked.
+adapters' catalogs, withdrawn ticks replaced, and the seeds of ``kankan up`` ticked, with the switch of every harness
+(harness-enable T§6).
 
 The construction runs under ``settings-construction.lock`` with short project-lock holds, and marks each card it
 builds in ``construction`` so that the judgement does not evaluate a half-built card."""
@@ -15,7 +16,6 @@ from kankan.errors import KankanError, Status
 from kankan.trello import Card, CheckItem, Checklist
 from kankan import boardconfig, boardsettings, fastpoll_titles, messages, settingtree
 from kankan.boardconfig import KEYS, OPTIONAL_KEYS, PARTNERS, PHASES, TEAMREVIEW, TITLES, CardSpec
-from kankan.adapters import adapter_types
 from kankan.model_catalog import AgentType
 
 if TYPE_CHECKING:
@@ -69,18 +69,17 @@ def missing_titles(project: Project) -> list[str]:
     effective = _effective_names(project, read.cards)
     present = {effective.get(card.id, card.name) for card in read.cards if not card.closed}
     return [TITLES[key] for key in KEYS
-            if not (key in PHASES and not specs[key].harnesses) and TITLES[key] not in present]
+            if not (key in PHASES and not specs[key].seeds) and TITLES[key] not in present]
 
 
 def apply_seeds(project: Project, agents_cfg: Mapping[str, Any], teamreview: Optional[list[AgentType]], *,
                 partners: Optional[list[AgentType]] = None, named: Collection[str] = (),
                 say: Callable[[str], None] = _quiet, progress: Callable[[str], None] = _quiet) -> list[str]:
     """``kankan up`` (agents T§3.4): ``agents_cfg`` is the configuration ``up`` saved in ``config.json`` (``project.cfg``
-    is brought in step with it); a missing card is created with the seeds ticked and the checklist of a newly
-    configured harness with its seed. For the phases in ``named`` (those this ``up`` names), a seed other than the
-    value in force is ticked and the other items of its checklist unticked. ``teamreview`` None keeps the teammates
-    of `Team Review Agents`; a list ticks them, and ``[]`` clears them. ``partners`` does the same for `Partner
-    Agents` (strong-weak T§2). Returns the reports printed with ``say``."""
+    is brought in step with it); a missing card is created with the seeds ticked. For the phases in ``named`` (those
+    this ``up`` names), the seed of each harness of the list is ticked and every other harness disabled.
+    ``teamreview`` None keeps the teammates of `Team Review Agents`; a list ticks them and disables the others.
+    ``partners`` does the same for `Partner Agents` (strong-weak T§2). Returns the reports printed with ``say``."""
     project.cfg.agents = dict(agents_cfg)
     return _construct(project, named, {TEAMREVIEW: teamreview, PARTNERS: partners}, say, progress)
 
@@ -106,7 +105,7 @@ def _construct(project: Project, named: Collection[str], optional: Mapping[str, 
         for key in KEYS:
             state = boardsettings.load(project)
             spec = boardsettings.specs(project, state, adapters)[key]
-            if key in PHASES and not spec.harnesses:
+            if key in PHASES and not spec.seeds:
                 continue  # the phase is not configured yet
             cards = [card for card in read.cards
                      if effective.get(card.id, card.name) == TITLES[key] and not card.closed]
@@ -116,11 +115,11 @@ def _construct(project: Project, named: Collection[str], optional: Mapping[str, 
             wanted = dict(current)
             supplied = key in named
             if supplied:
-                wanted.update({harness: seed for harness, seed in spec.seeds.items() if seed})
+                wanted = dict(spec.seeds)
             chosen_types = optional.get(key) if key in OPTIONAL_KEYS else None
             if chosen_types is not None:
                 chosen = {agent_type.harness: agent_type.name for agent_type in chosen_types}
-                wanted = {harness: chosen.get(harness) for harness in spec.harnesses}
+                wanted = {harness: chosen.get(harness) for harness in spec.seeds}
                 supplied = True
             _build(project, list_id, spec, cards[0] if cards else None, current, wanted, report, progress,
                    supplied=supplied, title_acks=acks)
@@ -137,9 +136,9 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
            supplied: bool = False, title_acks: Optional[Mapping[str, Any]] = None) -> None:
     """Create or update the card of ``spec``. When ``supplied`` (this ``up`` names its values), the checklists are
     brought to ``wanted`` from their actual ticks, also on a card not judged yet whose value in force is the seed
-    just saved; otherwise only a ``wanted`` value other than the value in force is ticked."""
+    just saved; otherwise only a ``wanted`` value other than the value in force is ticked. A ``wanted`` None disables
+    the harness."""
     key = spec.key
-    known = set(adapter_types(project.main_checkout))
     with project_lock(project.paths):
         state = boardsettings.load(project)
         creating = existing is None or bool(state.construction.get(key, {}).get("creating"))
@@ -176,7 +175,7 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
         target = wanted.get(harness)
         tree = spec.tree(harness)
         texts, synced = _sync_checklist(project, card.id, checklist, tree, current.get(harness),
-                                        spec.seeds.get(harness), target, creating=new)
+                                        spec.seeds.get(harness), target, creating=new, leaving=harness in spec.leaving)
         wrote = wrote or synced != "none"
         if synced == "path":
             replaced.add(checklist.id)
@@ -194,20 +193,24 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
                 replaced.add(checklist.id)
             if written or target != current.get(harness):
                 ticked[harness] = target
+    for harness in spec.absent:  # nothing is created for it; what it has is disabled when `up` leaves it out
+        checklists = [c for c in card.checklists if c.name == harness]
+        if wanted.get(harness) is not None or not (supplied or harness in spec.leaving):
+            continue
+        written = len(checklists) == 1 and _tick(project, card.id, checklists[0], boardsettings.NO_TREE, None)
+        if written:
+            wrote = True
+            replaced.add(checklists[0].id)
+        if supplied and (written or current.get(harness) is not None):
+            ticked[harness] = None
     with project_lock(project.paths):
         state = boardsettings.load(project)
-        if key in PHASES:  # agents T§3.5: a checklist of a removed harness stays until its holders finish
-            leaving = {c.name for c in card.checklists if c.name not in spec.harnesses and c.name in known}
-            merged = sorted((set(state.retiring.get(key, [])) | leaving) - set(spec.harnesses))
-            if merged:
-                state.retiring[key] = merged
-            else:
-                state.retiring.pop(key, None)
+        boardsettings.mark_switched(state, spec)
         if ticked:
             record = state.settings.setdefault(key, {})
             old = boardconfig.in_force(state, spec)
             record["value"] = {**record.get("value", {}), **ticked}
-            applied = boardconfig.applied_text(old, ticked)
+            applied = boardconfig.applied_text(old, ticked, key)
             if applied:
                 ident = boardconfig.fingerprint([card.id, "seed", record.get("revision", 0), ticked])
                 state.pending.append(dataclasses.asdict(boardconfig.SettingsAction(
@@ -218,19 +221,23 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
         activity = (boardsettings.tree_user_activity(project, existing, state.trees, spec.title, title_acks=title_acks)
                     if existing is not None else _now_activity(project, card.id))
         boardsettings.record_tree(project, card.id, activity, replaced)
-    shown = boardconfig.display({h: wanted.get(h) for h in spec.harnesses})
     if existing is None:
+        shown = boardconfig.display({h: wanted.get(h) for h in spec.harnesses}, key)
         report(messages.SETTINGS_CREATED.format(title=spec.title, values=shown))
-    elif ticked:
-        report(messages.SETTINGS_TICKED.format(title=spec.title, values=boardconfig.display(ticked)))
+        return
+    if any(ticked.values()):
+        report(messages.SETTINGS_TICKED.format(title=spec.title, values=boardconfig.display(ticked, key)))
+    disabled = [f"`{harness}`" for harness, target in ticked.items() if target is None]
+    if disabled:
+        report(messages.SETTINGS_DISABLED.format(title=spec.title, harnesses=", ".join(disabled)))
 
 
 def _help(spec: CardSpec) -> str:
-    """The description of a setting card (setting-tree T§5, setting-confirmation T§3), with the line of the Devin levels on a card that has a
-    ``devin`` checklist (devin-harness T§6)."""
+    """The description of a setting card (setting-tree T§5, setting-confirmation T§3, harness-enable T§6), with the line
+    of the Devin levels on a card that has a ``devin`` checklist (devin-harness T§6)."""
     text = {TEAMREVIEW: messages.SETTINGS_TEAMREVIEW_HELP, PARTNERS: messages.SETTINGS_PARTNERS_HELP}.get(
         spec.key, messages.SETTINGS_HELP)
-    text = f"{text} {messages.SETTINGS_HELP_CONFIRM}"
+    text = f"{text} {messages.SETTINGS_HELP_SWITCH} {messages.SETTINGS_HELP_CONFIRM}"
     return f"{text}\n\n{messages.SETTINGS_HELP_DEVIN}" if "devin" in spec.harnesses else text
 
 
@@ -247,46 +254,56 @@ def _fresh(project: Project, card_id: str, checklist: Checklist) -> Checklist:
 
 def _tick(project: Project, card_id: str, checklist: Checklist, tree: settingtree.Tree, target: Optional[str],
           announce: Callable[[], None] = lambda: None) -> bool:
-    """Setting-tree T§7 "Seeds": write the complete path of ``target`` ticked, or the empty tree for ``None``; the
-    other items are deleted. The checklist is read again first, so items added by ``_sync_checklist`` are seen.
-    ``announce`` runs once before the first write; returns whether anything was written."""
+    """Setting-tree T§7 "Seeds": write the ticked switch with the complete path of ``target``, or the unticked switch
+    for ``None``; the other items are deleted. The checklist is read again first, so items added by ``_sync_checklist``
+    are seen. ``announce`` runs once before the first write; returns whether anything was written."""
     fresh = _fresh(project, card_id, checklist)
-    if target is not None and target not in tree.offered:
-        target = None
-    ops = settingtree.edits(fresh.items, boardsettings.tree_layout(tree, target), tick_path=True)
+    ops = settingtree.edits(fresh.items, _wanted_layout(checklist.name, tree, target), tick_path=True)
     if ops:
         announce()
         boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
-    if target is not None:
+    if target in tree.offered:
         boardsettings.remember_path(project, card_id, checklist.name, target, [item for _, item in tree.path_of(target)])
     return bool(ops)
 
 
+def _wanted_layout(harness: str, tree: settingtree.Tree, wanted: Optional[str]) -> settingtree.Layout:
+    """harness-enable T§6: the path of ``wanted``, the first level when it is not offered, disabled for None."""
+    target: boardsettings.Target = wanted if wanted is None or wanted in tree.offered else boardsettings.OPEN
+    return boardsettings.tree_layout(harness, tree, target)
+
+
 def _sync_checklist(project: Project, card_id: str, checklist: Checklist, tree: settingtree.Tree,
                     current: Optional[str], seed: Optional[str], wanted: Optional[str], *,
-                    creating: bool) -> tuple[list[str], Written]:
-    """Agents F§4.6 with setting-tree T§7: a new checklist gets the complete path of ``wanted`` (the empty tree for
-    ``None``); a complete path whose type is no longer offered is replaced by the path of the value in force when
-    still offered, otherwise the seed's, and commented without mentions (the new path's items are ticked before the
-    old ones are deleted, so an interrupted run resumes); an incomplete or empty one is brought to its layout, which
-    drops withdrawn options and shows new ones. A flat checklist is left to the tree step (T§6) and an invalid one
-    alone. Returns the reports and what was written."""
+                    creating: bool, leaving: bool = False) -> tuple[list[str], Written]:
+    """Agents F§4.6 with setting-tree T§7 and harness-enable T§6: a new checklist gets the complete path of ``wanted``
+    (the unticked switch alone for ``None``); one whose switch is unticked, or of a ``leaving`` harness, is brought to
+    the unticked switch alone; a complete path whose type is no longer offered is replaced by the path of the value in
+    force when still offered, otherwise the seed's, and commented without mentions (the new path's items are ticked
+    before the old ones are deleted, so an interrupted run resumes); an incomplete or empty one is brought to its
+    layout, which drops withdrawn options and shows new ones. A flat checklist is left to the tree step (T§6) and an
+    invalid one alone. Returns the reports and what was written."""
     offered = tree.offered
-    items = [(i.name, i.state == "complete", i.pos) for i in checklist.items]
-    if creating:
-        target = wanted if wanted in tree.offered else None
-        ops = settingtree.edits(checklist.items, boardsettings.tree_layout(tree, target), tick_path=True)
+    harness = checklist.name
+    items = settingtree.choice_items(boardsettings.tree_entries(checklist), harness)
+    if creating or leaving:
+        ops = settingtree.edits(checklist.items, _wanted_layout(harness, tree, None if leaving else wanted),
+                                tick_path=True)
         boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
-        if target is not None:
-            boardsettings.remember_path(project, card_id, checklist.name, target, [item for _, item in tree.path_of(target)])
+        if wanted in tree.offered and not leaving:
+            boardsettings.remember_path(project, card_id, harness, wanted, [item for _, item in tree.path_of(wanted)])
         return [], "path" if ops else "none"
-    read = settingtree.read(tree, items, checklist.name)
+    read = settingtree.read(tree, boardsettings.tree_entries(checklist), harness, current is not None)
+    if read.kind == "disabled":
+        ops = settingtree.edits(checklist.items, read.layout)
+        boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
+        return [], "layout" if ops else "none"
     ticks = [boardconfig.item_name(name) for name, ticked, _ in sorted(items, key=lambda i: i[2]) if ticked]
     stored = boardsettings.stored_path(project, card_id, checklist.name)
     if current in offered and stored is not None and stored == (current, ticks) and read.type != current:
         # devin-harness T§6 rule 1, a moved path: the checklist still shows the path kankan applied, and the value in
         # force is offered at another one (its cost changed, or a level appeared): written there, without a comment
-        ops = settingtree.edits(checklist.items, boardsettings.tree_layout(tree, current), tick_path=True)
+        ops = settingtree.edits(checklist.items, boardsettings.tree_layout(harness, tree, current), tick_path=True)
         boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
         boardsettings.remember_path(project, card_id, checklist.name, current, [item for _, item in tree.path_of(current)])
         return [], "path" if ops else "none"
@@ -304,14 +321,15 @@ def _sync_checklist(project: Project, card_id: str, checklist: Checklist, tree: 
         path = settingtree.truncated(tree, items)
         if path is None:
             return [], "none"  # a user's error: left to the user
-        ops = settingtree.edits(checklist.items, tree.layout(path))
+        ops = settingtree.edits(checklist.items, settingtree.layout_of(harness, tree, path))
         boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
         return [], "layout" if ops else "none"
     use_seed = current not in offered
     target = seed if use_seed and seed in offered else (current if not use_seed else None)
-    ops = settingtree.edits(checklist.items, boardsettings.tree_layout(tree, target), tick_path=True)
+    ops = settingtree.edits(checklist.items, boardsettings.tree_layout(harness, tree, target or boardsettings.OPEN),
+                            tick_path=True)
     boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
-    if target is None:  # neither is offered: the empty tree leaves the choice to the user
+    if target is None:  # neither is offered: the first level leaves the choice to the user
         return [], "path" if ops else "none"
     boardsettings.remember_path(project, card_id, checklist.name, target, [item for _, item in tree.path_of(target)])
     template = messages.SETTINGS_RETICKED_SEED if use_seed else messages.SETTINGS_RETICKED
@@ -350,7 +368,7 @@ def _sync_catalog(project: Project, harness: str) -> bool:
             continue
         _, wrote = _sync_checklist(project, cards[0].id, checklists[0], spec.tree(harness),
                                    boardconfig.in_force(state, spec).get(harness), spec.seeds.get(harness), None,
-                                   creating=False)
+                                   creating=False, leaving=harness in spec.leaving)
         if wrote != "none":
             activity = boardsettings.tree_user_activity(project, cards[0], state.trees,
                                                         effective.get(cards[0].id, cards[0].name), title_acks=acks)
@@ -361,14 +379,11 @@ def _sync_catalog(project: Project, harness: str) -> bool:
 
 
 def instructions_text(project: Project) -> str:
-    """The description of the `Instructions` card (workflow T§18.5): ``cardsections.help_text`` of the harnesses
-    configured in some phase (every harness with an adapter while ``kankan up`` has configured none) and of the
-    effective types."""
+    """The description of the `Instructions` card (workflow T§18.5): ``cardsections.help_text`` of every harness with
+    an adapter and of the effective types."""
     from kankan import cardsections
-    harnesses = list(dict.fromkeys(harness for phase in PHASES
-                                   for harness, _ in boardsettings.configured(project.cfg.agents, phase)))
     types = [agent_type.name for agent_type in boardsettings.effective_types(project)]
-    return cardsections.help_text(harnesses or adapter_types(project.main_checkout), types)
+    return cardsections.help_text(list(boardsettings.adapters_for(project)), types)
 
 
 def ensure_instructions_card(project: Project, *, write: bool) -> Optional[str]:

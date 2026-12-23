@@ -47,6 +47,7 @@ NOT_VERIFIED = "not verified"
 NO_LONGER_FREE = "no longer free"  # devin-harness T§8: a type chosen while free whose model is now paid
 LOGGED_OUT = "harness logged out"
 NOT_STARTING = "type {type} not starting"
+NO_TYPE = "no agent type enabled"  # harness-enable F§3: every harness of the phase is disabled
 
 
 def _harness_of(name: str) -> str:
@@ -73,7 +74,9 @@ def label_types(card: Card, ctx: Context) -> list[AgentType]:
 
 def _allowed(card: Card, phase: str, ctx: Context) -> Union[list[AgentType], str]:
     """Rule 1 of agents T§6.3: the types of the phase the card's `only use` items and implementer label allow, or
-    `workflow agents conflict` / `workflow agent unavailable`."""
+    `workflow agents conflict` / `workflow agent unavailable`; `no agent type enabled` when no harness serves it."""
+    if phase in ctx.unserved:
+        return NO_TYPE
     labelled: Optional[list[AgentType]] = None
     if phase == "impl" and ctx.kind(card, ctx.records.get(card.id)) != "question":
         labelled = label_types(card, ctx)
@@ -290,9 +293,12 @@ def instance_views(project: Project, records: Mapping[str, cards.Record], *,
     return views
 
 
-def maxima(agents: Mapping[str, Any]) -> dict[tuple[str, str], int]:
-    """(phase, harness) -> the maximum `up` saved for the harness's type (agents T§7.1; default 1)."""
-    result: dict[tuple[str, str], int] = {}
+def maxima(project: Project) -> dict[tuple[str, str], int]:
+    """(phase, harness) -> the maximum `up` saved for the harness's type (agents T§7.1; default 1), ``DEFAULT_MAX`` for
+    a harness enabled only on the phase's card (harness-enable T§5)."""
+    agents = project.cfg.agents
+    result = {(phase, harness): boardsettings.DEFAULT_MAX for phase in instances.PHASES
+              for harness in boardsettings.serving(project, phase)}
     phases = agents.get("phases") if isinstance(agents, Mapping) else None
     for phase, entries in (phases.items() if isinstance(phases, Mapping) else []):
         for entry in entries if isinstance(entries, list) else []:
@@ -309,10 +315,8 @@ def context(project: Project, snapshot: Snapshot, raw: Optional[Mapping[str, Uni
     read now when None): every input of ``eligibility`` and ``choose_type``."""
     records, oids = workflow.parse_records(cards.parse_records(project) if raw is None else raw)
     adapters = boardsettings.adapters_for(project)
-    harnesses = sorted({harness for phase in instances.PHASES
-                        for harness, _ in boardsettings.configured(project.cfg.agents, phase)})
-    offered = [agent_type.name for harness in harnesses if harness in adapters
-               for agent_type in offered_types(adapters[harness])]
+    harnesses = sorted(adapters)
+    offered = [agent_type.name for harness in harnesses for agent_type in offered_types(adapters[harness])]
     wait = max_age(project.settings.get("wait_poll_seconds"))
     members = notify.input_members(project, max_age(project.settings.get("poll_seconds")))
     cfg = project.cfg
@@ -337,7 +341,8 @@ def context(project: Project, snapshot: Snapshot, raw: Optional[Mapping[str, Uni
         overlaps=workflow.overlaps(project, snapshot, records, label_branch),
         comments=lambda card_id: notify.answers(project, project.board.thread(card_id, wait), wait),
         phase_types={phase: boardsettings.phase_types(project, phase) for phase in instances.PHASES},
-        maxima=maxima(cfg.agents), instances=instance_views(project, records, restarted=restarted),
+        unserved=[phase for phase in instances.PHASES if not boardsettings.serving(project, phase)],
+        maxima=maxima(project), instances=instance_views(project, records, restarted=restarted),
         logged_out=set(login.out(project.paths)), check=lambda agent_type: boardsettings.check_status(project, agent_type),
         check_limits={harness: boardsettings.limit_text(episode, harness)
                       for harness, episode in boardsettings.limit_blocks(project).items()},
@@ -1218,13 +1223,10 @@ def _resume_gc(cycle: Cycle) -> None:
 
 
 def _settings(cycle: Cycle) -> None:
-    """The setting cards (agents T§3.2), the checklists of harnesses removed from a phase (T§3.5), the model checks
-    (run in a background thread, never holding the project lock) and the login coordinator (T§9)."""
+    """The setting cards (agents T§3.2), their programs not installed (harness-enable T§8), the model checks (run in a background thread, never holding the project lock) and the login coordinator (T§9)."""
     project = cycle.project
     boardsettings.poll(project)
-    removed = boardsettings.remove_retired_checklists(project)
-    if removed:
-        project.log("retired_checklists_removed", checklists=removed)
+    boardsettings.record_installed(project)
     boardsettings.run_needed_checks(project)
     catalog_refresh(project)
     login.coordinate(project, is_dispatcher=True, tmux=cycle.tmux)
@@ -1316,15 +1318,14 @@ def _request_stop(project: Project, name: str, why: str) -> None:
 
 def _obsolete(cycle: Cycle) -> None:
     """End of step 3 (agents T§6.2, §6.6): idle instances whose type is no longer the effective type of their
-    harness in their phase (or whose harness left the phase), and idle instances beyond a lowered maximum, are asked
+    harness in their phase (or whose harness is disabled there), and idle instances beyond a lowered maximum, are asked
     to exit now, so that their room is free for this cycle's dispatch."""
     project = cycle.project
     ctx = context(project, cycle.snapshot, cycle.raw, restarted=cycle.report.restarted)
     for phase in instances.PHASES:
         serving = {agent_type.name for agent_type in ctx.phase_types.get(phase, [])}
-        configured = {harness for harness, _ in boardsettings.configured(project.cfg.agents, phase)}
         for view in ctx.instances:
-            if view.phase == phase and view.idle() and (view.type not in serving or view.harness not in configured):
+            if view.phase == phase and view.idle() and view.type not in serving:
                 _request_stop(project, view.name, "obsolete_type")
                 cycle.report.stopped.append(view.name)
         for (max_phase, harness), maximum in ctx.maxima.items():

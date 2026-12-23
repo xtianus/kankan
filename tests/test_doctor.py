@@ -557,7 +557,7 @@ def test_doctor_refresh_updates_the_setting_cards_in_the_same_run(project, fake_
     [checklist] = [c for c in fake_trello.state["checklists"].values()
                    if c["idCard"] == review["id"] and c["name"] == "codex"]
     assert checklist_types(checklist) == ["codex-gpt61sol-high"]  # the seed's complete path
-    assert checklist_items(fake_trello, review["id"], "codex") == {"61": True, "high": True}
+    assert checklist_items(fake_trello, review["id"], "codex") == {"codex enabled": True, "61": True, "high": True}
     assert not [check for check in checks if check.status == doctor.MANUAL]
 
 
@@ -567,7 +567,7 @@ def test_doctor_refresh_withdrawing_the_value_and_the_seed_leaves_the_choice_to_
     stub_catalog(tmp_path, isolated_home, "codex", "gpt-9-sol")
     doctor.run(project.paths.repo, fix=True, online=True)
     items = checklist_items(fake_trello, review["id"], "codex")
-    assert items == {"high": False, "low": False}  # the empty tree of the only model left
+    assert items == {"codex enabled": True, "high": False, "low": False}  # the empty tree of the only model left
 
 
 @pytest.mark.parametrize("fix, online", [(False, True), (True, False), (False, False)])
@@ -624,11 +624,18 @@ def test_a_harness_offered_only_on_team_review_is_refreshed(project, fake_trello
                      "review": [{"type": OPUS, "max": 1}], "integration": [{"type": OPUS, "max": 1}]}
     project.cfg.agents = cfg
     save_config(project.paths, project.cfg)
+    [team] = board_cards(fake_trello, project, "Team Review Agents")
+    [checklist] = [c for c in fake_trello.state["checklists"].values()
+                   if c["idCard"] == team["id"] and c["name"] == "codex"]
+    [switch] = checklist["checkItems"]  # harness-enable F§5: no teammate, the unticked switch alone
+    fake_trello.user_tick_check_item(team["id"], switch["id"], True)
+    age_cards(fake_trello)
     stub_catalog(tmp_path, isolated_home, "codex", "gpt-9-sol")
     checks = doctor.run(project.paths.repo, fix=True, online=True)
     assert statuses(checks, "catalog:codex") == [doctor.OK]
     [team] = board_cards(fake_trello, project, "Team Review Agents")
-    assert checklist_items(fake_trello, team["id"], "codex") == {"high": False, "low": False}
+    assert checklist_items(fake_trello, team["id"], "codex") == {
+        "codex enabled": True, "high": False, "low": False}
 
 
 @pytest.mark.parametrize("fix, online", [(True, True), (False, True), (True, False)])
@@ -1153,6 +1160,19 @@ def test_doctor_reports_the_labels_deleted_before_the_board_stops_answering(proj
     assert "impl: claude-opus56-low" in label_names(fake_trello, project)
 
 
+def test_configured_harnesses_include_one_enabled_only_on_a_card(project):
+    """harness-enable F§7 and T§5: doctor's harness checks cover a harness whose type is in force only because the
+    user enabled it on a setting card; a stored `None` does not count."""
+    assert "devin" not in doctor.configured_harnesses(project.main_checkout)
+    path = project.paths.kankan_dir / "board-settings.json"
+    state = json.loads(path.read_text())
+    state["settings"].setdefault("analysis", {}).setdefault("value", {})["devin"] = "devin-swe21-medium"
+    state["settings"]["analysis"]["value"]["claude"] = None
+    if "analysis" not in state.setdefault("switched", []):
+        state["switched"].append("analysis")
+    path.write_text(json.dumps(state))
+    assert "devin" in doctor.configured_harnesses(project.main_checkout)
+    assert doctor.configured_harnesses(project.main_checkout).count("claude") == 1  # configured in the other phases
 # ---------------------------------------------------------------------- running version (doctor version F§5)
 
 OLD = {"code": "a4b822d05540", "version": "0.2.141", "package": "/old/kankan"}

@@ -169,7 +169,8 @@ def test_up_shared_list_with_an_override_on_a_fresh_project(project, fake_trello
     assert report["agents"] == agents
     shared = {"claude": [OPUS], "codex": [CODEX]}
     assert ticks(fake_trello, project) == {"Analysis Agents": shared, "Implementation Agents": shared,
-                                           "Review Agents": shared, "Integration Agents": {"claude": [OPUS_LOW]},
+                                           "Review Agents": shared,
+                                           "Integration Agents": {"claude": [OPUS_LOW], "codex": []},
                                            "Team Review Agents": shared,
                                            "Partner Agents": {"claude": [], "codex": []}}  # never from the shared list
     run_up(project, [])
@@ -251,7 +252,8 @@ def test_up_one_phase_alone_and_the_four_phases_without_teammates(project, fake_
     assert {phase: entries for phase, entries in after["phases"].items() if phase != "review"} == \
         {phase: entries for phase, entries in before["phases"].items() if phase != "review"}
     assert after["teamreview"] == before["teamreview"]
-    assert ticks(fake_trello, project)["Review Agents"]["claude"] == [OPUS]  # codex retires (agents T§3.5)
+    review = ticks(fake_trello, project)["Review Agents"]
+    assert review["claude"] == [OPUS] and review["codex"] == []  # harness-enable F§5
 
 
 def test_up_refuses_invalid_short_syntax_and_changes_nothing(project, fake_trello):
@@ -721,3 +723,16 @@ def test_status_read_preserves_cost_refusal_until_assignment_replayed(project, f
     report = run_up(project, [line])
     assert report["cost_accepted"] == [f"{key}={FREE}"]
     assert not boardsettings.cost_refused(project, key, agent_type)
+
+
+def test_up_prints_effective_values_and_the_harnesses_it_disables(project):
+    """harness-enable F§5 and T§9: the report and text of `up` show the effective value of every harness, with
+    `disabled` for a harness its list leaves out, next to the card reports of the switches it unticked."""
+    run_up(project, FULL[:3] + [f"integration={CODEX}", FULL[4]])
+    report = run_up(project, [f"integration={SONNET}"])
+    assert "analysis: claude `claude-opus55-high` (seed)" in report["effective"]
+    assert "integration: codex disabled" in report["effective"]
+    assert "Integration Agents: disabled `codex`" in report["settings"]
+    text = agents_up.up_text(report)
+    assert "  analysis: claude `claude-opus55-high` (seed)" in text
+    assert "  integration: codex disabled" in text

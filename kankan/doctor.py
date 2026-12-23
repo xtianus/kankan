@@ -276,13 +276,16 @@ def check_caches(fix: bool, ask: Ask, interactive: bool, root: Optional[Path] = 
 
 
 def configured_harnesses(main_checkout: Optional[Path]) -> List[str]:
-    """The harnesses the clone's ``config.json`` uses (operations T§4 "each configured harness"); empty outside a clone,
-    without a readable configuration or before agents are configured."""
-    from kankan import agents_up
+    """The harnesses the clone uses: those of ``config.json`` and those with a type in force on a setting card
+    (operations T§4, harness-enable T§5); empty outside a clone, without a readable configuration or before agents are
+    configured."""
+    from kankan import agents_up, boardsettings
     if main_checkout is None:
         return []
     try:
-        return agents_up.harnesses_of(config.load_config(config.discover(main_checkout)).agents or {})
+        paths = config.discover(main_checkout)
+        agents = config.load_config(paths).agents or {}
+        return list(dict.fromkeys(agents_up.harnesses_of(agents) + boardsettings.harnesses_on_cards(paths, agents)))
     except KankanError:
         return []
 

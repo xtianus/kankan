@@ -646,9 +646,8 @@ def test_a_choice_of_an_absent_harness(optional, monkeypatch, saved, stored, exp
     assert_settings(optional, [], expected)
 
 
-def test_a_choice_of_an_absent_harness_survives_clearing_the_saved_list(seeded, fake_trello, monkeypatch):
-    """Status-settings T§1: `kankan up` clearing the list keeps the absent harness's stored selection, so the list
-    stays unavailable."""
+def test_clearing_the_saved_list_disables_an_absent_harness(seeded, fake_trello, monkeypatch):
+    """harness-enable F§5: `kankan up partners=` unticks the harness's switch, even when the harness is absent."""
     from kankan import boardconfig, boardsettings, settings_setup
     configure(seeded, entries({phase: 5 for phase in instances.PHASES}), partners=[CODEX])
     fake_trello.pass_time(boardconfig.SETTLE_SECONDS + 20)
@@ -658,8 +657,8 @@ def test_a_choice_of_an_absent_harness_survives_clearing_the_saved_list(seeded, 
     save_agents(seeded, partners=[])
     settings_setup.apply_seeds(seeded, cfg, None, partners=[])
     state = json.loads((seeded.paths.kankan_dir / "board-settings.json").read_text())
-    assert state["settings"]["partners"]["value"]["codex"] == CODEX
-    assert_settings(seeded, [], None)
+    assert state["settings"]["partners"]["value"]["codex"] is None
+    assert_settings(seeded, [], [])
 
 
 @pytest.mark.parametrize("saved", [
@@ -713,3 +712,48 @@ def test_status_reports_invalid_skip_rules(project, capsys):
     assert "skip_objections_when" in problem and "effects = minor;" in problem
     code, out, _ = run(capsys, ["status"])
     assert code == 0 and problem in out
+
+
+# ---------------------------------------------------------------------- harnesses enabled on the setting cards (harness-enable T§9)
+
+def test_card_only_harness_has_maximum_five_and_the_phase_line_round_trips(seeded):
+    """harness-enable F§11 test 5: a harness enabled only on a phase card is listed in the phase's types with
+    `max 5`; the first word of the status line parses back as that assignment."""
+    from kankan import agents_up
+    from kankan.config import save_config
+    configure(seeded, entries({"analysis": 2, "impl": 5, "review": 5, "integration": 5}))
+    seeded.cfg.agents["phases"]["analysis"] = [{"type": OPUS, "max": 2}]
+    save_config(seeded.paths, seeded.cfg)
+    path = seeded.paths.kankan_dir / "board-settings.json"
+    state = json.loads(path.read_text())
+    state["settings"].setdefault("analysis", {}).setdefault("value", {})["codex"] = CODEX
+    path.write_text(json.dumps(state))  # codex is enabled on the card alone
+    data = diag.status(seeded)
+    types = {item["type"]: item for item in data["phases"][0]["types"]}
+    assert types[OPUS]["max"] == 2 and types[CODEX]["max"] == 5
+    line = f"analysis={OPUS}:2,{CODEX} (opus 5.5 medium, max 2),(gpt 6.1 sol medium, max 5)"
+    assert line in diag.status_text(data).splitlines()
+    wanted = agents_up.parse_wanted([line.split()[0]])
+    assert wanted.phases["analysis"] == [(OPUS, 2), (CODEX, 5)]
+
+
+def test_disabled_and_not_in_use_status_lines_without_a_duplicate_progress_line(seeded):
+    """harness-enable F§11 test 4 and T§9: a choice in progress of a harness without a type is shown as
+    `not in use` once, the JSON entry keeps `value` null, and without the progress entry the line is `disabled`."""
+    configure(seeded, entries({phase: 5 for phase in instances.PHASES}))
+    path = seeded.paths.kankan_dir / "board-settings.json"
+    state = json.loads(path.read_text())
+    state["settings"]["review"]["value"] = {"claude": OPUS, "codex": None}
+    state["settings"]["review"]["progress"] = ["codex"]
+    path.write_text(json.dumps(state))
+    data = diag.status(seeded)
+    assert {"card": "Review Agents", "harness": "codex", "value": None} in data["settings_in_progress"]
+    text = diag.status_text(data)
+    assert "  codex: not in use, choice in progress on Review Agents" in text
+    assert text.count("choice in progress on Review Agents") == 1
+    assert "in force, choice in progress on Review Agents" not in text
+    state["settings"]["review"].pop("progress")
+    path.write_text(json.dumps(state))
+    data = diag.status(seeded)
+    assert data["settings_in_progress"] == []
+    assert "  review: codex disabled" in diag.status_text(data)

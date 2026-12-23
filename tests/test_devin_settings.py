@@ -17,6 +17,7 @@ from kankan.model_catalog import parse_type
 from tests.helpers import DEVIN_FIXTURE, DEVIN_FULL_FIXTURE, bind_project, enable_devin
 from tests.test_phase_settings import (IMPL, card, checklists, effective_name, has_error, judge, kankan_comments, up,
                                        write_user_adapters)
+from tests.test_settingtree_board import step, user_tick
 
 ROOT = Path(__file__).resolve().parent.parent
 FREE = "devin-swe21-medium"
@@ -181,12 +182,14 @@ def read_devin(project, fake, card_id):
     spec = boardsettings.specs(project, state, boardsettings.adapters_for(project))["impl"]
     [checklist] = checklists(fake, card_id, "devin")
     return settingtree.read(spec.tree("devin"), [(i["name"], i["state"] == "complete", i["pos"])
-                                                 for i in checklist["checkItems"]], "devin")
+                                                 for i in checklist["checkItems"]], "devin", False)
 
 
 def ticked_items(fake, card_id):
+    """The ticked items below the switch."""
     [checklist] = checklists(fake, card_id, "devin")
-    return [i["name"] for i in sorted(checklist["checkItems"], key=lambda i: i["pos"]) if i["state"] == "complete"]
+    return [i["name"] for i in sorted(checklist["checkItems"], key=lambda i: i["pos"])
+            if i["state"] == "complete" and i["name"] != settingtree.switch("devin")]
 
 
 def test_a_model_that_changes_cost_moves_to_its_new_path(project, fake_trello):
@@ -225,6 +228,34 @@ def test_a_model_gone_from_the_catalog_is_withdrawn(project, fake_trello):
     assert settings_setup.sync_catalog(project, "devin")
     assert read_devin(project, fake_trello, impl).type == FREE
     assert kankan_comments(fake_trello, impl, "no longer offered")
+
+
+def test_a_withdrawn_type_without_a_seed_reopens_the_first_level(project, fake_trello):
+    """harness-enable T§6: Devin enabled only on the card has seed None; when its type is withdrawn the checklist
+    shows the ticked switch with the first level, and no seed is invented."""
+    up(project, devin_agents("claude-opus55-medium"), named=("impl",))
+    judge(project, fake_trello)
+    impl = impl_card(project, fake_trello)
+    user_tick(fake_trello, impl, "devin", "devin enabled")
+    step(project)
+    for name in ("free", "21", "medium"):
+        user_tick(fake_trello, impl, "devin", name)
+        step(project)
+    judge(project, fake_trello)
+    judge(project, fake_trello)
+    assert effective_name(project, "impl", "devin") == (FREE, "card")
+
+    remove(SWE)
+    assert settings_setup.sync_catalog(project, "devin")
+    read = read_devin(project, fake_trello, impl)
+    assert read.kind == "empty"
+    assert read.layout[:1] == (("devin enabled", True),)
+    assert {name for name, ticked in read.layout[1:] if not ticked} == {"free", "paid"}
+    judge(project, fake_trello)
+    assert not has_error(project, fake_trello, impl)
+    assert [t.name for t in boardsettings.phase_types(project, "impl")] == ["claude-opus55-medium"]
+    with pytest.raises(KankanError):
+        boardsettings.effective(project, "impl", "devin")
 
 
 def test_the_sync_does_nothing_while_the_construction_lock_is_held(project, fake_trello):

@@ -193,8 +193,8 @@ def test_8_an_emptied_optional_checklist_is_left_out_of_the_list(project, fake_t
     judge(project, fake_trello)
     team = card(project, fake_trello, TEAM)["id"]
     before = comments(fake_trello, team)
-    user_tick(fake_trello, team, "devin", "paid")
-    user_tick(fake_trello, team, "devin", "paid", False)
+    user_tick(fake_trello, team, "devin", "devin enabled")  # ticked and unticked before kankan reads the card
+    user_tick(fake_trello, team, "devin", "devin enabled", False)
     judge(project, fake_trello)
     confirmation = unchanged("claude-opus55-medium", "codex-gpt61sol-high")
     assert comments(fake_trello, team) == before + [confirmation]

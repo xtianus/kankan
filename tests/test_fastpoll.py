@@ -87,8 +87,9 @@ def activity_reads(fake):
 
 def tick_by_member(fake, project, title=IMPL):
     target = card(project, fake, title)
-    [checklist] = [c for c in fake.state["checklists"].values() if c["idCard"] == target["id"]][:1]
-    item = checklist["checkItems"][0]
+    checklists = [c for c in fake.state["checklists"].values() if c["idCard"] == target["id"]]
+    checklist = next(c for c in checklists if len(c["checkItems"]) > 1)  # of an enabled harness
+    item = sorted(checklist["checkItems"], key=lambda i: i["pos"])[1]  # the first after the switch
     fake.user_tick_check_item(target["id"], item["id"], item["state"] != "complete")
     return target
 
@@ -531,7 +532,7 @@ def test_f9_13_a_first_change_noticed_late_still_opens_a_window_that_catches_the
     fake_trello.user_tick_check_item(target, item["id"], True)  # the second tick, 2 s later
     clock.offset += board.settings.get("fast_poll_seconds") + 0.1  # one fast interval
     fastpoll.step(board)
-    assert shown(fake_trello, target, "claude")[:2] == [("sonnet", True), ("55", False)]  # its tree_step answer
+    assert shown(fake_trello, target, "claude")[:3] == [("claude enabled", True), ("sonnet", True), ("55", False)]
 
 
 def test_f9_14_an_activity_older_than_the_horizon_opens_no_window_and_is_judged_by_the_usual_poll(board, fake_trello, clock):

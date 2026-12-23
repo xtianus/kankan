@@ -288,3 +288,17 @@ def test_partner_test_runs_and_outcome_order():
     assert "git rev-parse HEAD" in partners and "git diff --cached" in partners  # review 2: commit and index too
     assert "git ls-files --stage -z" in partners and "literal,exclude" in partners and "joined by `&&`" in partners  # review 3: literal paths, symlinks, failures
     assert "the report's commit is the one recorded" in partners
+
+
+def test_user_manual_says_card_choices_are_temporary():
+    """harness-enable F§5.1, F§11 test 16: what resets the choices of a setting card, what does not, and how to keep
+    them."""
+    manual = (Path(__file__).resolve().parents[1] / "docs/user-manual.md").read_text(encoding="utf-8")
+    section = manual[manual.index("### 4.2"):]
+    section = section[:section.index("\n### ", 1)]
+    for text in ("**Choices on the cards are temporary.**", "does not write it back into the saved `kankan up` configuration",
+                 "`kankan up claude-opus55-medium` (a shared list)", "`kankan up review=claude-opus55-high`",
+                 "`kankan up teamreview=`", "A harness that stops offering the type", "`kankan destroy`",
+                 "These do not reset them: `kankan up` without arguments, `kankan stop` followed by `kankan start`",
+                 "To make the choices of a card permanent"):
+        assert text in section, text

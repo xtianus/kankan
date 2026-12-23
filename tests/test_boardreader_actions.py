@@ -85,17 +85,18 @@ def test_write_marks_checklist_units(env):
     client.set_check_item(card["id"], item.id, True)
     assert card_items(reader.card(card["id"], max_age(60))) == [("skip review phase", "complete")]
 
-    client.delete_checklist(checklist.id, card_id=card["id"])
-    assert reader.card(card["id"], max_age(60)).checklists == []
-    assert reader.snapshot(max_age(60)).cards[card["id"]].checklists == []
+    client.delete_check_item(checklist.id, item.id, card_id=card["id"])
+    assert card_items(reader.card(card["id"], max_age(60))) == []
+    assert card_items(reader.snapshot(max_age(60)).cards[card["id"]]) == []
 
 
-def test_a_checklist_deleted_without_its_card_marks_the_board_view(env):
+def test_a_check_item_deleted_without_its_card_marks_the_board_view(env):
     fake, client, reader, _, _, _, card = env
     checklist = client.create_checklist(card["id"], "Workflow")
-    assert [c.name for c in reader.snapshot(LIVE).cards[card["id"]].checklists] == ["Workflow"]
-    client.delete_checklist(checklist.id)
-    assert reader.snapshot(max_age(60)).cards[card["id"]].checklists == []
+    item = client.create_check_item(checklist.id, "skip review phase", True, 1, card_id=card["id"])
+    assert card_items(reader.snapshot(LIVE).cards[card["id"]]) == [("skip review phase", "complete")]
+    client.delete_check_item(checklist.id, item.id)
+    assert card_items(reader.snapshot(max_age(60)).cards[card["id"]]) == []
 
 
 def test_attachment_deletion_marks_the_card(env):

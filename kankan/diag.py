@@ -187,8 +187,8 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
         adapter_error = None
     except KankanError as err:
         loaded, adapter_error = {}, err.message
-    from kankan import agents_up, dispatcher
-    maxima = dispatcher.maxima(cfg.agents)
+    from kankan import dispatcher
+    maxima = dispatcher.maxima(project)
     state = dispatcherstate.load(project.paths)
     reasons = state.reasons
     members = notify.input_members(project, max_age(project.settings.get("poll_seconds")))
@@ -245,7 +245,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
     return {
         "board": board,
         "dispatcher": _dispatcher(project),
-        "max_default": agents_up.DEFAULT_MAX,
+        "max_default": boardsettings.DEFAULT_MAX,
         "phases": phases,
         "settings": {
             "effective": boardsettings.effective_lines(project) if not adapter_error else [],
@@ -490,8 +490,9 @@ def status_text(data: Dict[str, Any]) -> str:
     for problem in data["settings_problems"]:
         lines.append(messages.STATUS_SETTINGS_PROBLEM.format(problem=problem))
     for entry in data.get("settings_in_progress") or []:
-        lines.append(messages.STATUS_SETTINGS_PROGRESS.format(harness=entry["harness"], card=entry["card"],
-                                                              value=entry["value"] or "none"))
+        if entry["value"]:  # `effective` shows a harness without a type (harness-enable T§9)
+            lines.append(messages.STATUS_SETTINGS_PROGRESS.format(harness=entry["harness"], card=entry["card"],
+                                                                  value=entry["value"]))
     inspections = inspector_lines(data.get("inspector") or [])
     if inspections:
         lines.append(messages.STATUS_INSPECTOR)
