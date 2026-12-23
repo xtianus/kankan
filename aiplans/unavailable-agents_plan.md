@@ -14,7 +14,7 @@ Each step starts with its tests, which must fail first for the expected reason.
 6. **Documentation.**
    - `docs/user-manual.md`: in §5.1, after the sentence on the `only use` items, say what happens when no configured agent matches and how to fix it; in §7, next to the waiting reasons, that such a card has `Error`. No links to specifications.
    - `aispecs/unavailable-agents_spec_functional.md` and `aispecs/unavailable-agents_spec_technical.md`: drop "(not implemented)" from the titles.
-   - `aispecs/workflow_spec_functional.md` §4.3 and `aispecs/workflowagents_spec_technical.md` §6.2: one sentence each linking to this pair, without consolidating it.
+   - `aispecs/workflow_spec_functional.md` §4.2, §4.3 and §14.2, `aispecs/workflowagents_spec_functional.md` §6, `aispecs/workflowagents_spec_technical.md` §6.2 and §6.3: one sentence each linking to this pair, without consolidating it.
    - `aiknowledge/workflow.md`: the `agent_reports` step, and that `workflow agent unavailable` alone does not tell a stuck card from a waiting one.
 7. **Version and checks.** Raise `kankan/VERSION` to the next patch version above the integration branch, in the same commit as the code. Run the focused tests (`tests/test_agent_reports.py`, `tests/test_dispatcher_cycle.py`, `tests/test_choose_type.py`, `tests/test_acceptance_index.py`, `tests/test_inspector.py`), `.venv/bin/mypy`, then the full suite as in the [developer manual §1](../docs/developer-manual.md#1-setup-and-tests), with the worktree's own `.venv`. Existing tests that leave a card with an item no configured agent matches may now see an `Error` and one more comment: check that each is a stuck card under F§2 before changing its expectation.
 
@@ -24,6 +24,7 @@ Each step starts with its tests, which must fail first for the expected reason.
 - `aispecs/unavailable-agents_spec_functional.md`
 - `aispecs/unavailable-agents_spec_technical.md`
 - `aispecs/workflow_spec_functional.md`
+- `aispecs/workflowagents_spec_functional.md`
 - `aispecs/workflowagents_spec_technical.md`
 - `docs/user-manual.md`
 - `kankan/VERSION`

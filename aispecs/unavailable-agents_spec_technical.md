@@ -11,7 +11,7 @@ A new module `kankan/agentreports.py` holds the decision, the texts and the step
 `stuck(card, phase, ctx)` returns `None` (not stuck), `UNKNOWN`, or a frozen dataclass `Stuck(case, phase, items, labels, configured)`:
 
 1. `_allowed` returns a list or `NO_TYPE` → `None`. Integration has no items and no label rule, so it is never stuck.
-2. `configured` is, for each harness of `boardsettings.serving(project, phase)` in its order, its type in `ctx.phase_types[phase]`, or the harness name when the type could not be resolved.
+2. `configured` is, for each harness of `boardsettings.serving(project, phase)` in its order, its type in `ctx.phase_types[phase]`, or the harness name marked as without a usable type when the type could not be resolved.
 3. `items` are the ticked items rebuilt from `workflow.only_use` as `only use <who> for <phase name>`. `labels` are the card's label names whose type is in `dispatcher.label_types`, on `impl` cards that are not questions, otherwise empty.
 4. `case` is the first that applies, in the order of the table of F§3, where `alone = static_types(card, phase, types, None)` is the result of the items without the label:
 
@@ -43,7 +43,7 @@ For each card of `_phase_cards`:
 3. Evaluate `stuck`. `None`: not stuck. `UNKNOWN`: left as it is.
 4. Stuck and recorded as posted with the same key: nothing to do.
 5. `workflow.eligibility` other than `ELIGIBLE`: nothing is posted now, and an earlier report is kept (F§3 "Other reasons come first", F§4 on `HOLD`).
-6. Otherwise record the report as pending (§3), build the text with `normalize.notifying`, take the project lock and read the card live. If it is closed, left the list, has `HOLD`, or `stuck` on the live card gives another key, stop: the next cycle decides. Otherwise set the label as `_branch_reports` does: `labels.set_label` with cause `workflow_agents`, the comment and `inspector.no_agent(<text>, phase)`; only `trello.comment_once` when `Error` is already there. Then mark the report as posted.
+6. Otherwise record the report as pending (§3), build the text with `normalize.notifying`, take the project lock and read the card live. If it is closed, left the list, has `HOLD`, or `stuck` on the live card gives another key, stop: the next cycle decides. Otherwise set the label as `_branch_reports` does: `labels.set_label` with cause `workflow_agents`, the comment and `inspector.no_agent("workflow_agents: <why>", phase)`, whose detail is the why sentence alone, without mentions or the fix; only `trello.comment_once` when `Error` is already there. Then mark the report as posted.
 
 Every reported card that is no longer stuck, is held, or is no longer in a phase list is cleared: `labels.clear_label(project, card_id, error, "workflow_agents", store)`, which leaves an `Error` with another cause or none, then its entry is dropped.
 
@@ -63,6 +63,9 @@ A `KankanError` of one card is logged (`agent_report_failed` with the card and t
 
 - An `Error` present for another reason when the card is reported is not taken over: once that reason ends and its owner removes the label, the card keeps only the comment. `label_reports` and `branch_reports` behave in the same way.
 - An assigned card that its instance has not begun counts as held. When its items change, the activation recheck gives it back and the next cycle reports it.
+
+- The live read checks `HOLD`, the list and the restrictions again, not the other eligibility rules: a dependency, overlap or approval wait that begins in that moment can be preceded by the report.
+- A crash between adding the label and recording its cause leaves an `Error` that kankan does not remove, as for every label set with `labels.set_label`.
 
 ## 6. Test strategy
 
