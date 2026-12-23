@@ -162,13 +162,18 @@ def test_board_plan_agent_type_labels(kproject, fake_trello):
     only_gets(fake_trello)
 
 
-def test_board_plan_with_an_unreadable_adapter_file(kproject, fake_trello):
+@pytest.mark.parametrize("damage", ["malformed", "read_error"])
+def test_board_plan_with_an_unreadable_adapter_file(kproject, fake_trello, damage):
     """Phase labels T§5: the shipped harnesses serve when an adapter file cannot be read."""
     setup_board(kproject, fake_trello)
     label = fake_trello.add_label(kproject.cfg.board_id, "review: devin-swe21-medium")["id"]
     override = Path(os.path.expanduser("~")) / ".config" / "kankan" / "agents.json"
     override.parent.mkdir(parents=True, exist_ok=True)
-    override.write_text("not json")
+    if damage == "malformed":
+        override.write_text("not json")
+    else:
+        override.unlink(missing_ok=True)
+        override.mkdir()  # reading a directory fails, also as root
     with pytest.raises(KankanError):
         adapters.adapter_types(kproject.paths.repo, installed_only=False)
     plan, _ = plan_of(kproject)

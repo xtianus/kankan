@@ -217,9 +217,9 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 
 
 def _read(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
     try:
+        if not path.exists():
+            return {}
         data = json.loads(path.read_text())
         if not isinstance(data, dict):
             raise ValueError("expected an object")
@@ -227,7 +227,7 @@ def _read(path: Path) -> dict[str, Any]:
             if not key.startswith("_") and value is not None and not isinstance(value, dict):
                 raise ValueError(f"adapter `{key}` must be an object or null")
         return data
-    except ValueError as err:
+    except (OSError, ValueError) as err:
         raise KankanError(Status.CONFIG_ERROR, f"invalid adapter overrides in {path}: {err}")
 
 

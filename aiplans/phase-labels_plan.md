@@ -66,6 +66,7 @@ Implements [phase labels F](../aispecs/phase-labels_spec_functional.md) as speci
 - `tests/test_destroy_board.py`
 - `tests/test_destroy_run.py`
 - `tests/test_destroy_trello.py`
+- `tests/test_adapters_v2.py`
 - `tests/test_acceptance_index.py`
 - `aispecs/phase-labels_spec_functional.md`
 - `aispecs/phase-labels_spec_technical.md`

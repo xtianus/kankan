@@ -1714,10 +1714,10 @@ DESTROY_SKIP_NO_CONFIG = "Board: none known (no kankan configuration); only the 
 DESTROY_SKIP_OTHER_CLONE = "Board: left alone, another clone uses it; only the local state is removed"
 DESTROY_SKIP_UNREADABLE = ("Board: cannot be read ({status}); only the local state is removed. If the board still "
                            "exists, clean it by hand: kankan's cards, the agent type labels (`analysis:`, `impl:`, "
-                           "`review:` or `integ:` followed by an agent type, and agent types without a prefix) whoever "
-                           "carries them, only the other labels named exactly `Resume YYYY-MM-DD hh:mm` that no card "
-                           "outside kankan's lists carries (archived cards included), and the kankan-registry block in "
-                           "the board description")
+                           "`review:` or `integ:` followed by an agent type, and the unprefixed Claude or Codex implementer "
+                           "labels of earlier versions, such as `claude-opus55-medium`) whoever carries them, only the "
+                           "other labels named exactly `Resume YYYY-MM-DD hh:mm` that no card outside kankan's lists "
+                           "carries (archived cards included), and the kankan-registry block in the board description")
 DESTROY_WORKTREE = "  remove the worktree {path} ({head}){ignored}"
 DESTROY_WORKTREE_MISSING = "  unregister the worktree {path} (its directory is already gone)"
 DESTROY_WORKTREE_IGNORED = "; {count} ignored files deleted with it, e.g. {examples}"
@@ -1782,9 +1782,10 @@ DESTROY_REPORT_OTHER_CLONE = "The board was left alone: another clone uses it."
 DESTROY_REPORT_NO_CONFIG = "No board is known (no kankan configuration): only the local state was removed."
 DESTROY_REPORT_MANUAL = ("The board could not be read ({status}) and was not touched. If it still exists, clean it by "
                          "hand: kankan's cards, the agent type labels (`analysis:`, `impl:`, `review:` or `integ:` "
-                         "followed by an agent type, and agent types without a prefix) whoever carries them, only the "
-                         "other labels named exactly `Resume YYYY-MM-DD hh:mm` that no card outside kankan's lists "
-                         "carries (archived cards included), and the kankan-registry block in the board description.")
+                         "followed by an agent type, and the unprefixed Claude or Codex implementer labels of earlier "
+                         "versions, such as `claude-opus55-medium`) whoever carries them, only the other labels named "
+                         "exactly `Resume YYYY-MM-DD hh:mm` that no card outside kankan's lists carries (archived cards "
+                         "included), and the kankan-registry block in the board description.")
 DESTROY_REPORT_NEXT = "Next: {command}"
 DESTROY_INTEGRATION_KEPT = ("The integration branch `{name}` is kept ({where}). The next `kankan init` will reuse it, "
                             "with all the work merged so far.")

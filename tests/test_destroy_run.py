@@ -506,6 +506,9 @@ def test_unreadable_manual_note(full_project):
     assert report["manual_board_cleanup"] == "unreadable: 404"
     text = destroy.report_text(report)
     assert "by hand" in text and "kankan-registry" in text and "by hand" in "\n".join(said)
+    for manual in (text, "\n".join(said)):
+        assert "unprefixed Claude or Codex implementer labels of earlier versions" in manual
+        assert "`claude-opus55-medium`" in manual and "agent types without a prefix" not in manual
     assert not writes(full.fake) and not (full.paths.kankan_dir / "config.json").exists()
 
 
