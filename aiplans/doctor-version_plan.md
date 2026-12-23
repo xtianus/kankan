@@ -2,9 +2,10 @@
 
 Implements [doctor version F](../aispecs/doctor-version_spec_functional.md) as specified in [doctor version T](../aispecs/doctor-version_spec_technical.md). Checked against `kankan-agents` at `50bc92a`. Create the worktree's `.venv` first ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)). In each step write the tests before the code.
 
-## 1. Read the running identities (T§1)
+## 1. Record and read the running identities (T§1)
 
 - `tests/test_codecheck.py`: the cases of T§4 for `running_identities`. Use the test's own PID for a live process, and `procutil.start_time` plus one for a reused PID.
+- `kankan/instances.py`: `_occupy` passes `identity=build.identity()` to its `write_proc`. Import `build` at module level: it imports nothing of kankan but the version.
 - `kankan/codecheck.py`: `running_identities(paths)`. Extend the module docstring, which names two detectors. A module-level import of `instances` creates no cycle: `codecheck` is imported only inside functions of `launcher` and `agentcmds`.
 
 ## 2. The doctor check (T§2)
@@ -26,10 +27,11 @@ Implements [doctor version F](../aispecs/doctor-version_spec_functional.md) as s
 ## 4. Checks
 
 - `.venv/bin/mypy` exits 0.
-- The focused tests of the files above, then the full suite as the card's workflow asks: `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`.
+- The focused tests of the files above and `tests/test_instances.py`, then the full suite as the card's workflow asks: `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`.
 
 ## Affected files
 
+- kankan/instances.py
 - kankan/codecheck.py
 - kankan/doctor.py
 - kankan/messages.py

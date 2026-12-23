@@ -14,7 +14,7 @@ A user who installs a new kankan without first running `kankan stop` leaves the 
 
 Two kankan are different when their program files differ, as in [agents F§11](workflowagents_spec_functional.md#11-version-mismatch). An edited kankan with the same version number is therefore different, and an identical copy in another directory is not.
 
-What is not running never counts: stopped or crashed instances, and those left from before a reboot. An instance in the first moments of its start may not be counted yet: it is being started with the installed kankan.
+What is not running never counts: stopped or crashed instances, and those left from before a reboot. An instance in the first moments of its start may not be counted yet, and the next run counts it.
 
 ## 3. What the user sees
 
