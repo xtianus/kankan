@@ -32,7 +32,7 @@ The text names what runs another kankan, in one group for each different kankan:
 
 - Several groups are separated by `; `.
 - The code tells two kankan apart when their version and directory are the same, as after an edit.
-- The directory is the one the program was started from. After an upgrade in place it is the same for both.
+- The directory is the one that holds the program files of that kankan. After an upgrade in place it is the same for both.
 
 The manual step is:
 
