@@ -140,12 +140,95 @@ def test_reviewer_skill_opens_each_objection_with_a_summary():
         assert tuple(re.findall(r"`([^`]+)`", line)[1:1 + len(values)]) == values
 
 
+def test_reviewer_skill_repeats_complete_passes():
+    """Thorough-review F§6 test 6: the passes, their limits, the aim and the single report."""
+    text = skill_text("kankan-review")
+    step = text.split("\n2. ", 1)[1].split("\n3. ", 1)[0]
+    for sentence in (
+            "Finding some problems is the start of the review, not its end.",
+            "Work in complete passes, with a working file outside the worktree:",
+            "A pass is a new reading of the whole change.",
+            "Start every pass by printing the diff and the changed code, even when you remember them.",
+            "Before you start the next pass, write a line in the working file for every changed function and every "
+            "other changed file: what you checked in this pass, and the problem found or `none`.",
+            "Never write the lines of two passes together.",
+            "A pass without these lines does not count.",
+            "Repeat until a complete pass finds no new problem. Make at least 2 passes, even if the first finds "
+            "nothing, and at most 6. Do not report your findings before the last pass.",
+            "A review resumed after a suspension or a reassignment starts again from pass 1 with a new working file.",
+            "Aim for at least 10 different problems. This is a target to keep you looking, not a quota: fewer, or "
+            "none, is a good result when the passes find no more. Never report a doubtful or invented problem to "
+            "reach it."):
+        assert sentence in step, sentence
+    bullets = [line.strip() for line in step.splitlines()]
+    positions = [next((number for number, line in enumerate(bullets) if line.startswith(f"- In {name},")), None)
+                 for name in ("pass 1", "pass 2", "every later pass")]
+    assert None not in positions and positions == sorted(positions), positions
+
+
+def test_reviewer_skill_follows_related_problems_and_earlier_answers():
+    """Thorough-review F§6 test 7: related problems, fixes, earlier reports and unfixed objections."""
+    text = skill_text("kankan-review")
+    reading = text.split("\n1. ", 1)[1].split("\n2. ", 1)[0]
+    assert "`Review outcome:` comments" in reading
+    assert "which you review as new code." in reading
+    assert "When a command's output is cut, read the missing part." in reading
+    step = text.split("\n2. ", 1)[1].split("\n3. ", 1)[0]
+    for sentence in (
+            "When you find a problem, look for the same kind of mistake elsewhere in the change and for other "
+            "circumstances in which the same code goes wrong. Report them now, and make the requested change cover "
+            "them all.",
+            "Do not raise again a problem that it answers with a reason (not valid, or correct but left unfixed), "
+            "unless a board member asked in `comments` to fix it (quote the request), or the reason is wrong or no "
+            "longer holds because the code has changed (say why).",
+            "Name the report that raised it.",
+            "Without a board member's request, do this only once per problem: a second answer settles it.",
+            "Raise again a problem that should have been fixed and is still present, or that has no answer.",
+            "When only settled or skipped problems remain, you have found no problems."):
+        assert sentence in step, sentence
+    assert "You may raise a problem from an earlier report if it is still present" not in text
+    implementation = skill_text("kankan-implementation")
+    outcome = implementation.split("\n## Outcome comments\n", 1)[1].split("\n## ", 1)[0]
+    assert "left unfixed" in outcome
+    unfixed = outcome.index("left unfixed")
+    assert outcome.index("one line per objection you judged invalid") < unfixed
+    assert unfixed < outcome.index("Skipped (reviewers: do not raise these again):")
+    sentence = outcome[outcome.rfind(". ", 0, unfixed) + 2:].split(". ", 1)[0]
+    assert "reason" in sentence, sentence
+
+
+def test_reviewer_skill_reports_its_passes():
+    """Thorough-review F§6 test 8: the three forms of the note, posted before the card leaves `Review`."""
+    text = skill_text("kankan-review")
+    step = text.split("\n4. ", 1)[1].split("\n5. ", 1)[0]
+    assert step.startswith("After the last pass, whether or not you found problems, post the number of new "
+                           "problems of each pass with `kankan note --json`")
+    for form in ("`Review passes: 3 (4, 2, 0 new objections)`",
+                 "`Review passes: 2 (0, 0 new objections)` when you found none",
+                 "`Review passes: 6, limit reached (5, 3, 2, 2, 1, 1 new objections)` when pass 6 still found some"):
+        assert form in step, form
+    assert "Count only passes you really made." in step
+    note = text.index("`kankan note --json`, in one of these forms")
+    assert note < text.index("`kankan done --json`", note)
+    assert note < text.index("`kankan changes --file <path> --json`")
+    assert step.index("Count only passes you really made.") < step.index("`kankan done --json`")
+
+
 def test_user_manual_describes_thorough_review_reports():
     text = (Path(__file__).resolve().parents[1] / "docs/user-manual.md").read_text(encoding="utf-8")
     paragraph = next(part for part in text.split("\n\n") if "Review overflow" in part)
     assert "reports every problem it finds in the change in one report, minor ones included" in paragraph
     for item in ("when it happens", "likelihood", "effects", "fix effort"):
         assert item in paragraph
+
+
+def test_user_manual_describes_repeated_review_passes():
+    """Thorough-review F§6 test 10: the passes, their note and the answered problems."""
+    text = (Path(__file__).resolve().parents[1] / "docs/user-manual.md").read_text(encoding="utf-8")
+    paragraph = next(part for part in text.split("\n\n") if "Review overflow" in part)
+    for words in ("until a complete pass finds nothing new", "2 to 6 passes",
+                  "Review passes: 3 (4, 2, 0 new objections)", "answered with a reason", "only once"):
+        assert words in paragraph, words
 
 
 def test_teamreview_outcome_format():

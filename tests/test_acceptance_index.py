@@ -859,6 +859,13 @@ ACCEPTANCE = {
         4: ("agentcmds:review_changes_header_and_fourth_report_to_integration",
             "effective_skills:override_replaces_and_keeps_shipped_front_matter_when_missing"),
         5: ("skill_texts:user_manual_describes_thorough_review_reports",),
+        6: ("skill_texts:reviewer_skill_repeats_complete_passes",
+            "effective_skills:skill_show_header_comment_format_and_outside_any_project_prints_default"),
+        7: ("skill_texts:reviewer_skill_follows_related_problems_and_earlier_answers",),
+        8: ("skill_texts:reviewer_skill_reports_its_passes",
+            "effective_skills:skill_show_header_comment_format_and_outside_any_project_prints_default"),
+        9: (),
+        10: ("skill_texts:user_manual_describes_repeated_review_passes",),
     },
     "inspector": {
         1: (
@@ -989,6 +996,7 @@ SECTION_TITLES = {'done-prefix': 'Acceptance checks', 'devin-delivery': 'Accepta
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
                ("thorough-review", 3): "Thorough review report",
+               ("thorough-review", 9): "Repeated review passes",
                ("review-skip", 6): "Skipped review objections",
                ("devin-delivery", 6): "Devin delivery and live prompt delivery",
                ("devin-echo", 7): "Devin delivery and live prompt delivery"}

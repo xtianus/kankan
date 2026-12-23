@@ -2,8 +2,6 @@
 
 A reviewer reports every problem of the change in its first report, and each problem in its report opens with a short plain-language summary that a board member can read without going into the code. To find them all, the reviewer goes through the whole change repeatedly until a complete pass finds nothing new.
 
-Sections 2.1 to 2.4, the second paragraph of section 5 and acceptance tests 6 to 10 are **not implemented** yet. The rest is implemented.
-
 This revises [skills F§3.4](workflowskills_spec_functional.md#34-kankan-review) (what the review skill tells the reviewer) and complements the review and its report as [workflow F§6.6](workflow_spec_functional.md#66-review) describes them, with the routing of [review loops F§1](review-loops_spec_functional.md#1-review-routing) (four reports per cycle), which stay as they are. Section 2.3 also replaces the last sentence of [review-skip F§5](review-skip_spec_functional.md#5-what-the-next-reviewers-do), on correct objections left unfixed for another reason than the skip rules.
 
 ## 1. Problem

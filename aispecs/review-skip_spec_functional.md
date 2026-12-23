@@ -78,7 +78,7 @@ A skipped problem may be raised again in two cases:
 - **A board member asked to fix it.** The user who disagrees with a skip writes a comment on the card naming the objection (for example "fix objection 4 of review_2.md"). The request counts from the next time an agent of the card reads its task, and holds for the rest of the card's life: an implementer fixes the problem, a reviewer that finds it still present raises it, quoting the request, and no implementer skips it again. On a card already in `Integration` or `Done`, no agent acts on the comment until the user moves the card back to `Implementation`.
 - **Changes made after the skip made it more likely or its effects worse.** The reviewer says in the objection what changed, and the implementer compares the new ratings with the rules as for any objection.
 
-A correct objection that the implementer judged and left unfixed for another reason may still be raised again, as before.
+A correct objection that the implementer judged and left unfixed for another reason follows [thorough-review F§2.3](thorough-review_spec_functional.md#23-later-reviews-of-the-same-card).
 
 ## 6. What does not change
 
