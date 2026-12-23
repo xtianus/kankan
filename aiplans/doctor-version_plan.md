@@ -1,6 +1,6 @@
 # Version mismatch reported by `kankan doctor` — implementation plan
 
-Implements [doctor version F](../aispecs/doctor-version_spec_functional.md) as specified in [doctor version T](../aispecs/doctor-version_spec_technical.md). Checked against `kankan-agents` at `50bc92a`. Create the worktree's `.venv` first ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)). In each step write the tests before the code.
+Implements [doctor version F](../aispecs/doctor-version_spec_functional.md) as specified in [doctor version T](../aispecs/doctor-version_spec_technical.md). Checked against `kankan-agents` at `3370d2e`, which is merged into the card branch: its [kankan path](../aispecs/kankan-path_spec_technical.md) change adds the interpreter (`python`) to `build.identity()`, which this check ignores, and hands agent commands to the launcher's kankan. `doctor` is not one of those commands, so it always describes the copy that was called. Create the worktree's `.venv` first ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)). In each step write the tests before the code.
 
 ## 1. Record and read the running identities (T§1)
 

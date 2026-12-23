@@ -4,7 +4,7 @@ Implements the [functional specification](doctor-version_spec_functional.md) (ci
 
 ## 1. The running identities
 
-**Implements F§2.** The dispatcher and every launcher record their code identity (`build.identity()`: `code`, `version`, `package`) in their process records, `dispatcher.proc.json` and `instances/<instance>.proc.json` ([agents T§4.2, T§6.1, T§11](workflowagents_spec_technical.md#11-version-mismatch)). The record's format does not change.
+**Implements F§2.** The dispatcher and every launcher record their code identity (`build.identity()`: `code`, `version`, `package` and `python`, of which this check uses the first three) in their process records, `dispatcher.proc.json` and `instances/<instance>.proc.json` ([agents T§4.2, T§6.1, T§11](workflowagents_spec_technical.md#11-version-mismatch)). The record's format does not change.
 
 **Recorded earlier.** Today `Launcher.start` adds the identity only after it has prepared the worktree and finished interrupted work, which can take long. `instances._occupy` runs in the launcher and writes the new record with the launcher's PID: it now passes `identity=build.identity()` in that same `write_proc`. The later write in `Launcher.start` stays and gives the same value. What remains uncounted is the short time between taking the flock and this write, while a dead predecessor's processes are ended.
 
