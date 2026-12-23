@@ -72,6 +72,24 @@ The user ticks the switch, also for a harness that `kankan up` never named for t
 
 This replaces the removal of the checklist of a harness that `kankan up` leaves out of a phase ([agents F§7.1](workflowagents_spec_functional.md#71-kankan-up)): the checklist stays, with its switch unticked.
 
+### 5.1 What the user manual says about card choices
+
+[User manual §4.2](../docs/user-manual.md#42-model-effort-team-review-and-partners) tells the user that the choices made on the setting cards, switches included, are **temporary**: they count until something resets them, and for this reason kankan does not write them back into the saved `kankan up` configuration. The manual gives these examples.
+
+What resets the choices of a card:
+
+| Example | Cards reset |
+|---|---|
+| `kankan up claude-opus55-medium` (a shared list) | the four phase cards and `Team Review Agents`, apart from the cards given their own list on the same line. `Partner Agents` keeps its choices |
+| `kankan up review=claude-opus55-high` | `Review Agents` only: every other harness enabled there on the card is disabled |
+| `kankan up teamreview=` or `kankan up partners=claude-sonnet46-medium` | `Team Review Agents` or `Partner Agents` only |
+| a harness stops offering the type chosen on a card | that harness on that card: its type goes back to the one saved by `kankan up`, when there is one and it is still offered. Otherwise the user has to choose again |
+| `kankan destroy`, then `kankan init` and `kankan up` | all of them: the new cards show the types given to the new `kankan up` |
+
+What does not reset them: `kankan up` without arguments, `kankan stop` followed by `kankan start`, a restart of the machine with autostart, `kankan doctor`, and a `kankan up` that names only other cards. A setting card the user deletes comes back with the values in force at the next `kankan doctor`.
+
+The manual also says how to make the choices of a card permanent: pass to `kankan up` the line that `kankan status` prints for it, for example `review=claude-opus55-high:5`, which saves the types in force.
+
 ## 6. Validity
 
 The table of [setting-tree F§6](setting-tree_spec_functional.md#6-validity-and-the-value-in-force) applies while the switch is ticked. These rows come before it:
@@ -122,6 +140,7 @@ The first `kankan up`, `kankan start` or `kankan doctor` after the upgrade adds 
 | Re-enabling starts from the first level, as the card asks | restoring the last type |
 | A harness enabled only on the card has a maximum of 5 instances | 1; or an item on the card to choose it |
 | A list given to `kankan up` sets every switch of its card | adding to the harnesses enabled on the card, which would leave no way to remove one from the command line |
+| The choices made on the cards are temporary and are not saved in the `kankan up` configuration ([§5.1](#51-what-the-user-manual-says-about-card-choices)) | writing them back, which would change the configuration the user gave on the command line |
 | Disabling every harness of a phase is allowed and pauses the phase | refusing the last untick with `Error` |
 | An idle instance of a disabled harness exits, since it holds no work | keeping it alive without use |
 | Devin has a checklist only where it is installed, as today on the optional cards | a `devin enabled` item that could never work |
@@ -145,10 +164,11 @@ The tests assume an instance running, so that kankan reads the setting cards, an
 13. On a machine without the `codex` program, unlike the other tests, enabling Codex with a complete path: the card gets `Error` and the comment of [§4](#4-enabling-a-harness), and the other harnesses go on. Unticking `codex enabled` removes the `Error`.
 14. A board created before this feature, with Claude alone configured, Codex named by an earlier `kankan up` and later left out, one teammate, and a choice in progress on one checklist: after `kankan up` without arguments, every checklist starts with its switch as in [§8](#8-existing-boards), Codex is disabled on the phase cards, no value in force changes and no comment is posted.
 15. A card with `## agent: impl codex` waiting in `Implementation` while Codex is disabled everywhere: the heading is valid and Claude takes the card. A card normalized then gets no `only use codex …` item.
+16. The user manual says that card choices are temporary and not saved, with the examples of [§5.1](#51-what-the-user-manual-says-about-card-choices) of what resets them and what does not, and how to make them permanent.
 
 ## 12. Out of scope
 
 - Choosing the maximum number of instances on a card.
 - One switch for all the phases of a harness.
-- Writing the choices made on the cards back into the saved `kankan up` configuration.
+- Writing the choices made on the cards back into the saved `kankan up` configuration: those choices are temporary ([§5.1](#51-what-the-user-manual-says-about-card-choices)).
 - Stopping the instances that hold a card when their harness is disabled: `kankan stop` and `HOLD` stay the ways to do it.
