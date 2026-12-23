@@ -28,7 +28,7 @@ An agent type is chosen in four **levels**, in this order:
 
 ## 3. What a checklist shows
 
-A checklist shows the **path** chosen so far, from the first shown level down: one ticked item per level. When the path is not complete, it also shows the **open level**, the unticked options of the first level not yet chosen, placed after the path.
+A checklist starts with its switch item `<harness> enabled` ([harness-enable F§2](harness-enable_spec_functional.md#2-the-checklists)). Unticked, it is the only item. Ticked, the checklist shows after it the **path** chosen so far, from the first shown level down: one ticked item per level. When the path is not complete, it also shows the **open level**, the unticked options of the first level not yet chosen, placed after the path.
 
 - **Complete:** the path reaches the effort level and names one offered type. Only the ticked path is shown. For example, the Codex checklist for `codex-gpt62sol-medium` shows `62`, `sol` and `medium`, all ticked.
 - **Incomplete:** the path stops before the effort level. For example, the Codex checklist shows `62` ticked, then `astra`, `sol`, `terra` and `luna` unticked.
@@ -58,29 +58,29 @@ Items that the user adds by hand are not part of the tree. A ticked item that is
 
 ## 6. Validity and the value in force
 
-The rules of [agents F§4.2](workflowagents_spec_functional.md#42-validity) change as follows for each checklist:
+The rules of [agents F§4.2](workflowagents_spec_functional.md#42-validity) change as follows for each checklist whose switch is ticked (an unticked or missing switch comes first, [harness-enable F§6](harness-enable_spec_functional.md#6-validity)):
 
 | What the checklist shows | Phase card | `Team Review Agents`, `Partner Agents` |
 |---|---|---|
 | a complete path naming an offered type | that type applies | that type applies |
 | an incomplete path | the value in force stays; no `Error`, no comment | the value in force stays; no `Error`, no comment |
-| empty | the value in force stays; no `Error`, no comment | **none**: the harness is not a teammate or a partner; applied like a change |
+| empty (no option ticked) | the value in force stays; no `Error`, no comment; a harness without a type in force does not serve the phase | **none**: the harness is not a teammate or a partner; applied like a change |
 | two ticked options at one level, or a ticked item that is not an option of its position | invalid | invalid |
 
 - An incomplete or empty checklist on a phase card is a **choice in progress**, not an error. The harness keeps running the value in force until the choice is complete, however long that takes.
-- An invalid checklist keeps the value in force, gets `Error` and one comment naming the problem, as today. The other problems of a card (missing, duplicated or unknown checklists) are unchanged.
+- An invalid checklist keeps the value in force, gets `Error` and one comment naming the problem, as today. The other problems of a card (duplicated or unknown checklists, and a missing checklist of a harness in use) are unchanged; a missing checklist of a harness not in use is no problem ([harness-enable F§6](harness-enable_spec_functional.md#6-validity)).
 - A complete type rejected by its model check gets `Error` as today ([agents F§4.5](workflowagents_spec_functional.md#45-model-checks)). The path stays as the user ticked it, and unticking one of its items starts a new choice.
 
-`kankan status` shows, for each harness whose checklist is a choice in progress, the value in force followed by `choice in progress on <card>`.
+`kankan status` shows, for each harness whose checklist is a choice in progress, the value in force followed by `choice in progress on <card>`, or `not in use, choice in progress on <card>` when it has none ([harness-enable F§7](harness-enable_spec_functional.md#7-where-the-enabled-harnesses-show)).
 
 ## 7. Paths written by kankan
 
-Wherever kankan ticks a type today, it writes the complete path of that type instead:
+Wherever kankan ticks a type today, it writes the ticked switch followed by the complete path of that type instead; a harness without a type gets the unticked switch alone, or the ticked switch with the first level ([harness-enable F§5](harness-enable_spec_functional.md#5-kankan-up-and-the-switches)):
 
-- **Creation:** `kankan up` creating a card, and `doctor` recreating a missing one with the value in force ([agents F§4.3](workflowagents_spec_functional.md#43-when-a-change-applies), [agents F§4.4](workflowagents_spec_functional.md#44-seeds-and-kankan-up)). A harness with no type on an optional card gets an empty checklist.
-- **Seeds:** a `kankan up` that names another type for a harness replaces the checklist with that type's complete path. This also applies when the user had a choice in progress.
+- **Creation:** `kankan up` creating a card, and `doctor` recreating a missing one with the value in force ([agents F§4.3](workflowagents_spec_functional.md#43-when-a-change-applies), [agents F§4.4](workflowagents_spec_functional.md#44-seeds-and-kankan-up)). A harness with no type gets an unticked switch.
+- **Seeds:** a `kankan up` list for a card writes the complete path of each named type under a ticked switch and unticks the switch of every other harness. This also applies when the user had a choice in progress ([harness-enable F§5](harness-enable_spec_functional.md#5-kankan-up-and-the-switches)).
 - **Withdrawn types** ([agents F§4.6](workflowagents_spec_functional.md#46-withdrawn-combinations)): when the adapter stops offering the type of a complete path, `doctor` writes the complete path of the value in force if it is still offered, otherwise the seed's, with the comment of agents F§4.6. When an item of an incomplete path, or an option of the open level, is no longer offered, kankan rewrites the checklist from the first level that changed. The path above that level stays, and the options are shown again in the adapter's order. A new option offered by the adapter appears in the open level where it belongs.
-- **Existing boards:** the first time kankan reads a setting card that still has the full list of types, it rewrites each checklist. A checklist with one ticked type becomes the complete path of that type. A checklist with no tick becomes the empty tree, which on an optional card keeps the meaning "none". A checklist with several ticks becomes the complete path of the value in force, with one comment like the one of agents F§4.6. The rewrite posts no "applied" comment and changes no value in force.
+- **Existing boards:** the switches are added as in [harness-enable F§8](harness-enable_spec_functional.md#8-existing-boards). The first time kankan reads a setting card that still has the full list of types, it rewrites each checklist whose switch is ticked. A checklist with one ticked type becomes the complete path of that type. A checklist with no tick becomes the empty tree, which on an optional card keeps the meaning "none". A checklist with several ticks becomes the complete path of the value in force, with one comment like the one of agents F§4.6. The rewrite posts no "applied" comment and changes no value in force.
 
 ## 8. Acceptance tests
 
@@ -93,7 +93,7 @@ Wherever kankan ticks a type today, it writes the complete path of that type ins
 7. On `Team Review Agents`, unticking the first shown item of the Codex path and leaving the checklist empty: after 10 seconds untouched, the card gets the "applied" comment with Codex no longer a teammate. Ticking a path again makes Codex a teammate.
 8. Ticking two variants at once before kankan answers: the card gets `Error` and one comment, the value in force stays, and unticking one of the two removes the `Error` and continues the tree.
 9. kankan's own rewrites neither open nor extend a fast-poll window. Without user activity, the window closes 30 seconds after the user's last step.
-10. `kankan up` naming `claude-opus5-high` for a harness writes the complete path `opus`, `5`, `high` and comments the change. A newly created card holds the complete paths of the seeds. On an optional card, a harness that is not a teammate has an empty checklist.
+10. `kankan up` naming `claude-opus5-high` for a harness writes the complete path `opus`, `5`, `high` and comments the change. A newly created card holds the complete paths of the seeds. On an optional card, a harness that is not a teammate has an unticked switch ([harness-enable F§5](harness-enable_spec_functional.md#5-kankan-up-and-the-switches)).
 11. The adapter withdraws the type in force: `doctor` writes the complete path of the seed and comments it as in agents F§4.6. A withdrawn variant in an open level disappears from it. A newly offered version appears in its place in the open level.
 12. A board created before this feature, with one ticked type per checklist: after the first read, each checklist shows the complete path of its ticked type, and no "applied" comment and no change of the value in force follow.
 13. A version offering a model without a variant and models with variants shows `base` among its variants. Ticking `base` leads to the efforts of the model without a variant.

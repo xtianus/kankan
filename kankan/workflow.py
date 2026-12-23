@@ -200,7 +200,7 @@ class Context:
     records: dict[str, Record]  # card ID -> record (unreadable records left out)
     oids: dict[str, str] = field(default_factory=dict)  # card ID -> record oid
     members: Optional[set[str]] = None  # input members (`notify.input_members`), None: every link counts
-    harnesses: list[str] = field(default_factory=list)  # configured harnesses (heading targets)
+    harnesses: list[str] = field(default_factory=list)  # harnesses with an adapter (heading targets)
     offered: list[str] = field(default_factory=list)  # type names their adapters offer (heading targets)
     named: list[str] = field(default_factory=list)  # harnesses whose adapter names its models (devin-harness T§4)
     control_cards: frozenset[str] = frozenset()
@@ -208,6 +208,7 @@ class Context:
     comments: Optional[Callable[[str], Sequence[Comment]]] = None  # card ID -> board members' comments
     # the dispatcher's part (agents T§6.3)
     phase_types: dict[str, list[AgentType]] = field(default_factory=dict)
+    unserved: list[str] = field(default_factory=list)  # phases no harness serves (harness-enable T§5)
     maxima: dict[tuple[str, str], int] = field(default_factory=dict)  # (phase, harness) -> maximum
     instances: list[InstanceView] = field(default_factory=list)
     logged_out: set[str] = field(default_factory=set)

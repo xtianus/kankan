@@ -1,4 +1,4 @@
-# Enabling a harness from the setting cards — technical specification (not implemented)
+# Enabling a harness from the setting cards — technical specification
 
 Implements [harness-enable F§2–§8](harness-enable_spec_functional.md). It changes [agents T§3.1–§3.6](workflowagents_spec_technical.md#3-phase-setting-cards), [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type), [agents T§6.6](workflowagents_spec_technical.md#66-idle-instances), [agents T§7.1](workflowagents_spec_technical.md#71-kankan-up), [agents T§7.2](workflowagents_spec_technical.md#72-kankan-autostart), [setting-tree T§2–§7](setting-tree_spec_technical.md#2-reading-a-checklist) and the `only use` items of [workflow T§4.3](workflow_spec_technical.md).
 
@@ -36,7 +36,7 @@ A value in force of `None` now means "disabled, or enabled with no type chosen y
 - `harnesses`: the configured harnesses that are loaded, in the order of `up`, then the other loaded ones in the order of `adapters_for`. `parts` and `levels` cover all of them.
 - `seeds`: the configured type, or `None` for a harness that is not configured.
 - `absent` (new, also on the optional cards): the absent harnesses.
-- `leaving` (new, phase cards only): the loaded harnesses that are not configured, while the card has not been converted ([§7](#7-existing-boards)). It replaces `retiring`.
+- `leaving` (new, phase cards only): the known harnesses that are not configured, absent ones included, while the card has not been converted ([§7](#7-existing-boards)). It replaces `retiring`.
 
 `boardconfig._schema` includes `absent` and `leaving`, so a card is judged again when they change.
 
@@ -51,7 +51,7 @@ A value in force of `None` now means "disabled, or enabled with no type chosen y
 | missing, phase card, no type in force | nothing: valid, no entry in `chosen` |
 | missing, otherwise | problem, as today |
 | harness in `leaving` | not judged; its value in force is `None` |
-| harness in `absent` | judged by its switch alone: unticked gives `None`, anything else leaves the value; never a problem, on any card, also when missing |
+| harness in `absent`, not in `leaving` | judged by its switch alone: unticked gives `None`, anything else leaves the value; never a problem, on any card, also when missing |
 
 `evaluate` keeps merging `chosen` into the stored value, so the 10-second rule, the confirmations, `chosen_free` and the clearing of `probes` work for a disabled harness without other changes.
 
@@ -98,7 +98,7 @@ The consumers that read `configured` directly change as follows:
 
 - `_construct`: a phase named by `up` wants the seed of each configured harness and `None` for every other one. The optional cards already work this way. A card that is not named wants its values in force. The tests "the phase is not configured yet" here and in `missing_titles` use `configured`, because `spec.harnesses` is no longer empty for them.
 - `_build` reports `SETTINGS_DISABLED` ("`<title>`: disabled `<harness>`, …") for the existing checklists it brought to disabled because `up` named the card, next to `SETTINGS_TICKED` for the types. It stores `None` as their value and queues the applied comment as today.
-- For an `absent` harness, `_build` creates nothing and `_tree_plan` only writes the disabled layout under an unticked switch.
+- For an `absent` harness, `_build` creates nothing. It writes the disabled layout on an existing checklist when the harness is in `leaving` or `up` names the card, and `_tree_plan` does so when the harness is in `leaving` or its switch is unticked.
 - `sync_catalog` needs no change of its own: `read` keeps a disabled checklist disabled, and an enabled one without options gets them when the catalog is first read.
 - `_help` adds `SETTINGS_HELP_SWITCH` on the six cards. The help of the optional cards no longer says that an empty checklist means none: an unticked switch does, or a ticked one without a choice.
 

@@ -20,16 +20,17 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Mapping, Optional, Union
 
 from kankan.boardreader import LIVE, max_age
-from kankan.config import FileLockTimeout, atomic_write_json, file_lock, project_lock, read_json
+from kankan.config import FileLockTimeout, Paths, atomic_write_json, file_lock, project_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.modelcheck import CheckSandbox, PolledCommand, check_sandbox, classify, confirm_logged_out, tail
 from kankan.refstore import INTEGRATION_PREFIX
 from kankan.trello import Card, Checklist, SettingsRead, marker
 from kankan import boardconfig, fastpoll_titles, messages, notify, settingtree
-from kankan.adapters import Adapter, adapter_types, expand, load_adapter, named_catalog, optional_harness
+from kankan.adapters import (Adapter, absent_harness, adapter_types, expand, installed, load_adapter, named_catalog,
+                             optional_harness)
 from kankan.boardconfig import KEYS, OPTIONAL_KEYS, PARTNERS, PHASES, TEAMREVIEW, CardSpec, SettingsState
 from kankan.model_catalog import AgentType, offered_types, parse_type
 
@@ -43,6 +44,7 @@ Origin = Literal["card", "seed", "card invalid: seed"]
 CheckStatus = Literal["ok", "rejected", "timeout", "needed", "limit", "logged_out", "failed"]
 CACHED = ("ok", "rejected", "timeout", "limit", "logged_out", "failed")
 RESULT_FORMAT = 2  # a classified check result; a classified harness's `rejected` without it is checked again
+DEFAULT_MAX = 5  # the maximum of a type given to `up` without one, or enabled only on its card (harness-enable F§4)
 KEEP_COMMENTS = 10  # kankan's latest comments kept on a setting card (agents T§3.2)
 VERSION_TTL = 60.0  # seconds a harness version observed by the checks is trusted before it is observed again
 
@@ -94,9 +96,11 @@ def adapters_for(project: Project) -> dict[str, Adapter]:
 
 
 def specs(project: Project, state: SettingsState, adapters: Mapping[str, Adapter]) -> dict[str, CardSpec]:
-    """The setting cards of agents T§3.1: a phase card has a checklist per harness configured for the phase, `Team
-    Review Agents` and `Partner Agents` one per harness with an adapter."""
+    """The setting cards of agents T§3.1 with harness-enable T§3: every card has a checklist per harness with an
+    adapter, on a phase card those configured for the phase first; a phase ``kankan up`` never named has none."""
     agents = project.cfg.agents
+    known = adapter_types(project.main_checkout, installed_only=False)
+    absent = tuple(harness for harness in known if harness not in adapters)
 
     def offered(harness: str) -> tuple[str, ...]:
         adapter = adapters.get(harness)
@@ -113,30 +117,52 @@ def specs(project: Project, state: SettingsState, adapters: Mapping[str, Adapter
 
     result: dict[str, CardSpec] = {}
     for phase in PHASES:
-        types = configured(agents, phase)
-        harnesses = {harness: offered(harness) for harness, _ in types}
-        retiring = tuple(h for h in state.retiring.get(phase, []) if h not in harnesses)
-        result[phase] = CardSpec(phase, harnesses, dict(types), retiring=retiring, **levels(harnesses))
+        types = dict(configured(agents, phase))
+        if not types:
+            result[phase] = CardSpec(phase, {}, {})
+            continue
+        harnesses = {harness: offered(harness) for harness in (*types, *adapters) if harness in adapters}
+        leaving = () if phase in state.switched else tuple(harness for harness in known if harness not in types)
+        result[phase] = CardSpec(phase, harnesses, {harness: types.get(harness) for harness in (*harnesses, *absent)},
+                                 absent=absent, leaving=leaving, **levels(harnesses))
     for key in OPTIONAL_KEYS:
         seeds = {name.split("-", 1)[0]: name for name in saved_optional(agents, key)}
         result[key] = CardSpec(key, {harness: offered(harness) for harness in adapters},
-                               {harness: seeds.get(harness) for harness in adapters}, optional=True, **levels(adapters))
+                               {harness: seeds.get(harness) for harness in (*adapters, *absent)}, optional=True,
+                               absent=absent, **levels(adapters))
     return result
 
 
-def _path(project: Project) -> Path:
-    return project.paths.kankan_dir / "board-settings.json"
+def _path(paths: Paths) -> Path:
+    return paths.kankan_dir / "board-settings.json"
 
 
 def load(project: Project) -> SettingsState:
+    return _load(project.paths)
+
+
+def _load(paths: Paths) -> SettingsState:
     try:
-        return SettingsState.from_dict(read_json(_path(project), {}))
+        return SettingsState.from_dict(read_json(_path(paths), {}))
     except (OSError, ValueError, TypeError, KeyError):
         return SettingsState()
 
 
+def harnesses_on_cards(paths: Paths, agents: Mapping[str, Any]) -> list[str]:
+    """The harnesses with a type in force on a setting card (``doctor``, harness-enable T§5), read without a board. The
+    types an earlier version left on a phase card not converted yet do not count."""
+    state = _load(paths)
+    found: list[str] = []
+    for key in KEYS:
+        named = {harness for harness, _ in configured(agents, key)}
+        for harness, name in state.settings.get(key, {}).get("value", {}).items():
+            if name and (key in OPTIONAL_KEYS or key in state.switched or harness in named):
+                found.append(harness)
+    return list(dict.fromkeys(found))
+
+
 def _save(project: Project, state: SettingsState) -> None:
-    atomic_write_json(_path(project), state.to_dict())
+    atomic_write_json(_path(project.paths), state.to_dict())
 
 
 def kankan_list(project: Project) -> str:
@@ -441,37 +467,63 @@ def tree_target(spec: CardSpec, in_force: Optional[str], harness: str, tree: set
     return None
 
 
-def tree_layout(tree: settingtree.Tree, target: Optional[str]) -> settingtree.Layout:
-    return tree.layout(tree.path_of(target) if target is not None else ())
+# harness-enable T§6, what kankan writes on a checklist: a type (its path), OPEN (the ticked switch with the first level)
+# or None (disabled)
+OPEN: tuple[()] = ()
+Target = Union[str, tuple[()], None]
+
+
+def tree_layout(harness: str, tree: settingtree.Tree, target: Target) -> settingtree.Layout:
+    return settingtree.layout_of(harness, tree, tree.path_of(target) if isinstance(target, str) else target)
+
+
+def tree_entries(checklist: Checklist) -> list[settingtree.Entry]:
+    return [(item.name, item.state == "complete", item.pos) for item in checklist.items]
+
+
+NO_TREE = settingtree.Tree.of(())  # of a harness whose adapter is not loaded
 
 
 def _tree_plan(card: Card, spec: CardSpec, values: boardconfig.Values) -> list[tuple[Checklist, list[settingtree.Op],
                                                                                        Optional[str]]]:
     """For each checklist of ``card``: the writes that bring it to its layout, and the conversion comment of a flat
-    checklist with an unusable tick (setting-tree T§4 step 2, T§6). Invalid checklists are left alone."""
+    checklist with an unusable tick (setting-tree T§4 step 2, T§6). Invalid checklists are left alone. The checklist
+    of a ``leaving`` harness is brought to the unticked switch, and so is that of an ``absent`` one whose switch is
+    unticked (harness-enable T§6)."""
     plan: list[tuple[Checklist, list[settingtree.Op], Optional[str]]] = []
+    for harness in spec.absent:
+        matches = [c for c in card.checklists if c.name == harness]
+        leaving = harness in spec.leaving
+        if len(matches) == 1 and (leaving or not settingtree.enabled(tree_entries(matches[0]), harness,
+                                                                     bool(values.get(harness)))):
+            ops = settingtree.edits(matches[0].items, tree_layout(harness, NO_TREE, None), tick_path=leaving)
+            if ops:
+                plan.append((matches[0], ops, None))
     for harness, offered in spec.harnesses.items():
         matches = [c for c in card.checklists if c.name == harness]
         if len(matches) != 1:
             continue
         checklist = matches[0]
         tree = spec.tree(harness)
-        read = settingtree.read(tree, [(i.name, i.state == "complete", i.pos) for i in checklist.items], harness)
+        in_force = values.get(harness)
+        read = settingtree.read(tree, tree_entries(checklist), harness, bool(in_force))
         comment: Optional[str] = None
-        if read.kind == "flat":
+        if harness in spec.leaving:
+            ops = settingtree.edits(checklist.items, tree_layout(harness, tree, None), tick_path=True)
+        elif read.kind == "flat":
             ticked = [boardconfig.item_name(i.name) for i in checklist.items
                       if i.state == "complete" and "-" in boardconfig.item_name(i.name)]
             if len(ticked) == 1 and ticked[0] in offered:
-                target: Optional[str] = ticked[0]
-            elif not ticked:
-                target = None
+                target: Target = ticked[0]
+            elif in_force is None:
+                target = None  # none is a real value (a disabled harness): keep it
             else:
-                in_force = values.get(harness)
-                # A value in force of none is a real value (a harness that is no teammate or partner): keep it.
-                target = None if in_force is None else tree_target(spec, in_force, harness, tree)
-                comment = messages.SETTINGS_TREE_CONVERTED.format(
-                    harness=harness, target=boardconfig.display({harness: target}))
-            ops = settingtree.edits(checklist.items, tree_layout(tree, target), tick_path=True)
+                target = (tree_target(spec, in_force, harness, tree) if ticked else None) or OPEN
+            if ticked and target != ticked[0] or len(ticked) > 1:
+                shown = boardconfig.display_one(None, spec.key) if target is None else \
+                    boardconfig.display({harness: target or None}, spec.key)
+                comment = messages.SETTINGS_TREE_CONVERTED.format(harness=harness, target=shown)
+            ops = settingtree.edits(checklist.items, tree_layout(harness, tree, target), tick_path=True)
         elif read.kind == "invalid":
             continue
         else:
@@ -510,8 +562,25 @@ def tree_step(project: Project, read: SettingsRead) -> None:
                 continue
             spec = all_specs[key]
             _remember_complete(project, state, card, spec)
-            if _tree_plan(card, spec, boardconfig.in_force(state, spec)):
-                _tree_card(project, card.id, spec)
+            if _tree_plan(card, spec, boardconfig.in_force(state, spec)) and not _tree_card(project, card.id, spec):
+                continue
+            if key in PHASES and spec.harnesses and key not in state.switched:
+                with project_lock(project.paths):
+                    state = load(project)
+                    mark_switched(state, spec)
+                    _save(project, state)
+
+
+def mark_switched(state: SettingsState, spec: CardSpec) -> None:
+    """harness-enable T§7: every checklist of phase card ``spec`` has its switch. The types an earlier version left for
+    the harnesses that ``kankan up`` does not name go, and from here on the card decides which harnesses serve the
+    phase. The caller saves."""
+    if spec.key not in PHASES or spec.key in state.switched:
+        return
+    value = state.settings.get(spec.key, {}).get("value", {})
+    for harness in spec.leaving:
+        value.pop(harness, None)
+    state.switched.append(spec.key)
 
 
 def _remember_complete(project: Project, state: SettingsState, card: Card, spec: CardSpec) -> None:
@@ -519,10 +588,10 @@ def _remember_complete(project: Project, state: SettingsState, card: Card, spec:
     (``stored_path``) so that a path the catalog later moves or withdraws is still recognized."""
     for harness in spec.parts:
         matches = [c for c in card.checklists if c.name == harness]
-        if len(matches) != 1:
+        if len(matches) != 1 or harness in spec.leaving:
             continue
-        read = settingtree.read(spec.tree(harness), [(i.name, i.state == "complete", i.pos) for i in matches[0].items],
-                                harness)
+        read = settingtree.read(spec.tree(harness), tree_entries(matches[0]), harness,
+                                bool(boardconfig.in_force(state, spec).get(harness)))
         path = [item for _, item in read.path]
         if read.kind == "complete" and read.type is not None and \
                 state.paths.get(card.id, {}).get(harness) != {"type": read.type, "path": path}:
@@ -539,21 +608,23 @@ def tree_user_activity(project: Project, card: Card, trees: Mapping[str, Any], e
             else card.last_activity)
 
 
-def _tree_card(project: Project, card_id: str, spec: CardSpec) -> None:
+def _tree_card(project: Project, card_id: str, spec: CardSpec) -> bool:
+    """Write the plan of the card as read live; False when the card is gone."""
     live = project.board.card(card_id, LIVE)
     if live is None or live.closed:
-        return
+        return False
     state = load(project)
     eff = fastpoll_titles.effective_name(live, fastpoll_titles.view(project))
     plan = _tree_plan(live, spec, boardconfig.in_force(state, spec))
     if not plan:
-        return
+        return True
     user_activity = tree_user_activity(project, live, state.trees, eff)
     for checklist, ops, comment in plan:
         apply_tree_ops(project, card_id, checklist.id, ops)
         if comment:
             project.trello.comment_once(card_id, comment, f"tree-{card_id}-{checklist.id}")
     record_tree(project, card_id, user_activity)
+    return True
 
 
 def refresh(project: Project) -> SettingsRead:
@@ -569,7 +640,10 @@ def _effective(project: Project, state: SettingsState, adapters: Mapping[str, Ad
                harness: str) -> tuple[AgentType, Origin]:
     seed = dict(configured(project.cfg.agents, phase)).get(harness)
     record = state.settings.get(phase, {})
-    stored = record.get("value", {}).get(harness)
+    values = record.get("value", {})
+    stored = values.get(harness)
+    if harness in values and stored is None:
+        seed = None  # disabled on the card
     if stored:
         try:
             return parse_type(stored, adapters), "card"
@@ -588,16 +662,29 @@ def _effective(project: Project, state: SettingsState, adapters: Mapping[str, Ad
 
 def effective(project: Project, phase: str, harness: str) -> tuple[AgentType, Origin]:
     """The type ``harness`` runs in ``phase``: the value in force of the phase card, or the seed while the card was
-    never valid. ``config_error`` when the harness has neither (it is not configured for the phase)."""
+    never valid. ``config_error`` when the harness has neither (it does not serve the phase)."""
     return _effective(project, load(project), adapters_for(project), phase, harness)
 
 
+def serving(project: Project, phase: str) -> list[str]:
+    """harness-enable T§5: the harnesses with a type in force on the card of ``phase``: those ``kankan up`` named for
+    it, in its order, then those enabled only on the card, in kankan's harness order. No adapter is loaded."""
+    types = dict(configured(project.cfg.agents, phase))
+    if not types:
+        return []
+    state = load(project)
+    values = {**types, **state.settings.get(phase, {}).get("value", {})}
+    others = [harness for harness in adapter_types(project.main_checkout, installed_only=False) if harness not in types] \
+        if phase in state.switched else []
+    return [harness for harness in (*types, *others) if values.get(harness)]
+
+
 def phase_types(project: Project, phase: str) -> list[AgentType]:
-    """The types of ``phase`` (agents T§3.5): the effective type of each configured harness, in the order of ``up``.
+    """The types of ``phase`` (agents T§3.5): the effective type of each serving harness, in the order of ``serving``.
     A harness without a usable type is left out and logged."""
     state, adapters = load(project), adapters_for(project)
     result: list[AgentType] = []
-    for harness, _ in configured(project.cfg.agents, phase):
+    for harness in serving(project, phase):
         try:
             result.append(_effective(project, state, adapters, phase, harness)[0])
         except KankanError as err:
@@ -632,23 +719,36 @@ def optional_types(project: Project, key: str) -> list[AgentType]:
 
 
 def effective_lines(project: Project) -> list[str]:
-    """What ``up`` and ``doctor`` print: each effective value with its origin (agents T§3.4)."""
+    """What ``status``, ``up`` and ``doctor`` print: each effective value with its origin (agents T§3.4), and the
+    harnesses without one, disabled or with their choice in progress (harness-enable T§9)."""
     state, adapters = load(project), adapters_for(project)
+    all_specs = specs(project, state, adapters)
     lines: list[str] = []
+
+    def choosing(key: str, harness: str) -> bool:
+        return harness in (state.settings.get(key, {}).get("progress") or ())
+
     for phase in PHASES:
-        for harness, _ in configured(project.cfg.agents, phase):
+        for harness, name in boardconfig.in_force(state, all_specs[phase]).items():
+            if name is None:
+                lines.append(messages.STATUS_NOT_IN_USE.format(harness=harness, card=all_specs[phase].title)
+                             if choosing(phase, harness)
+                             else messages.SETTINGS_EFFECTIVE_DISABLED.format(phase=phase, harness=harness))
+                continue
             try:
                 agent_type, origin = _effective(project, state, adapters, phase, harness)
                 lines.append(messages.SETTINGS_EFFECTIVE.format(phase=phase, harness=harness, type=agent_type.name,
                                                                 origin=origin))
             except KankanError as err:
                 lines.append(err.message)
-    all_specs = specs(project, state, adapters)
     for key in OPTIONAL_KEYS:
         record = state.settings.get(key, {})
         stored = record.get("value", {})
         seed_origin: Origin = "card invalid: seed" if record.get("invalid") and record.get("card_id") else "seed"
         for harness, name in boardconfig.in_force(state, all_specs[key]).items():
+            if name is None and choosing(key, harness):
+                lines.append(messages.STATUS_NOT_IN_USE.format(harness=harness, card=all_specs[key].title))
+                continue
             origin = "card" if harness in stored else seed_origin
             template = messages.SETTINGS_EFFECTIVE if name else messages.SETTINGS_EFFECTIVE_NONE
             lines.append(template.format(phase=key, harness=harness, type=name, origin=origin))
@@ -1053,21 +1153,85 @@ def _refused_now(project: Project, state: SettingsState, key: str, agent_type: A
 
 def _record_costs(state: SettingsState, key: str, card_id: str, costs: Mapping[str, str]) -> bool:
     """devin-harness T§8: the cost refusals of one setting card (``costs``: harness -> type), a comment for each new
-    one (the card is invalid, so the comment mentions its members), `Error` with the card's validity."""
+    one."""
+    def comment(harness: str, name: str) -> tuple[str, str]:
+        return (boardconfig.fingerprint([card_id, harness, name, "no-longer-free"]),
+                messages.SETTINGS_NO_LONGER_FREE.format(harness=harness, type=name))
+    return _record_cause(state, key, card_id, "costs", costs, comment)
+
+
+def _record_cause(state: SettingsState, key: str, card_id: str, cause: str, entries: Mapping[str, str],
+                  comment: Callable[[str, str], tuple[str, str]]) -> bool:
+    """Bring ``cause`` of a setting card's record to ``entries`` (harness -> type): the comment (op-id, text) of each new
+    entry (the card is invalid, so it mentions its members), `Error` with the card's validity. Whether it changed."""
     record = state.cards.setdefault(card_id, {})
-    before = dict(record.get("costs", {}))
-    if before == dict(costs):
+    before = dict(record.get(cause, {}))
+    if before == dict(entries):
         return False
-    record["costs"] = dict(costs)
-    record["invalid"] = bool(record.get("structural") or record.get("probes") or costs)
+    record[cause] = dict(entries)
+    record["invalid"] = boardconfig.card_invalid(record)
     revision = state.settings.get(key, {}).get("revision", 0)
-    for harness, name in costs.items():
+    for harness, name in entries.items():
         if before.get(harness) != name:
-            ident = boardconfig.fingerprint([card_id, harness, name, "no-longer-free"])
-            text = messages.SETTINGS_NO_LONGER_FREE.format(harness=harness, type=name)
+            ident, text = comment(harness, name)
             state.pending.append(dataclasses.asdict(boardconfig.SettingsAction(ident, "comment", card_id, revision, text)))
-    _converge_error(state, card_id, record, revision, costs)
+    _converge_error(state, card_id, record, revision, [cause, dict(entries)])
     return True
+
+
+def _missing_programs(project: Project, state: SettingsState, adapters: Mapping[str, Adapter]
+                      ) -> dict[str, dict[str, str]]:
+    """Per card key, the types in force (harness -> type) whose program is not installed. A harness left out because
+    its list is invalid is not one of them: ``doctor`` reports its error."""
+    def missing(harness: str) -> bool:
+        adapter = adapters.get(harness)
+        return not installed(adapter) if adapter is not None else absent_harness(project.main_checkout, harness)
+
+    values = {key: boardconfig.in_force(state, spec) for key, spec in specs(project, state, adapters).items()}
+    gone = {harness for harness in {h for by_harness in values.values() for h, name in by_harness.items() if name}
+            if missing(harness)}
+    return {key: {harness: name for harness, name in by_harness.items() if name and harness in gone}
+            for key, by_harness in values.items()}
+
+
+def record_installed(project: Project) -> None:
+    """harness-enable T§8: `Error` and a comment on each setting card with a type in force whose program is not
+    installed, removed once it is or the type is no longer in force. Only the dispatcher calls it: its ``PATH`` is the
+    one the instances get. Skipped with ``KANKAN_SKIP_PREFLIGHT=1``, like ``agents_up.preflight``."""
+    if os.environ.get("KANKAN_SKIP_PREFLIGHT") == "1":
+        return
+    adapters = adapters_for(project)
+
+    def due(state: SettingsState) -> list[tuple[str, str, dict[str, str]]]:
+        found = []
+        for key, entries in _missing_programs(project, state, adapters).items():
+            card_id = state.settings.get(key, {}).get("card_id")
+            if card_id and state.cards.get(card_id, {}).get("missing", {}) != entries:
+                found.append((key, str(card_id), entries))
+        return found
+
+    if not due(load(project)):
+        return
+
+    def comment(harness: str, name: str) -> tuple[str, str]:
+        # numbered by time: a program removed again later is told again
+        return (boardconfig.fingerprint([harness, name, "not-installed", time.time_ns()]),
+                messages.SETTINGS_NOT_INSTALLED.format(type=name, harness=harness, program=_program(project, harness)))
+
+    with project_lock(project.paths):
+        state = load(project)
+        for key, card_id, entries in due(state):
+            _record_cause(state, key, card_id, "missing", entries, comment)
+        _save(project, state)
+    drain_actions(project)
+
+
+def _program(project: Project, harness: str) -> str:
+    """The program of ``harness``, its name when the adapter cannot be read."""
+    try:
+        return load_adapter(project.main_checkout, harness).command[0]
+    except (KankanError, IndexError):
+        return harness
 
 
 def _converge_error(state: SettingsState, card_id: str, record: dict[str, Any], revision: int, cause: Any) -> None:
@@ -1191,7 +1355,7 @@ def _record_probes(state: SettingsState, key: str, card_id: str,
     if probes == before:
         return False
     record["probes"] = probes
-    record["invalid"] = bool(record.get("structural") or probes or record.get("costs"))
+    record["invalid"] = boardconfig.card_invalid(record)
     revision = state.settings.get(key, {}).get("revision", 0)
     obsolete = {_rejection_id(card_id, harness, probe)
                 for harness, probe in before.items() if probes.get(harness) != probe}
@@ -1285,51 +1449,3 @@ def limit_text(episode: Mapping[str, Any], harness: Optional[str] = None) -> str
         when = datetime.fromtimestamp(reset, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         return messages.MODEL_CHECK_LIMIT_RESET.format(name=name, cause=cause, reset=when)
     return messages.MODEL_CHECK_LIMIT.format(name=name, cause=cause)
-
-
-# ---------------------------------------------------------------------- removed harnesses (agents T§3.5)
-
-def _held_by(project: Project, phase: str, harness: str) -> bool:
-    from kankan.cards import parse_records
-    from kankan.instances import parse_name
-    for value in parse_records(project).values():
-        if isinstance(value, KankanError):
-            return True  # an unreadable record might be a holder of the harness: keep the checklist
-        holder = value.meta.get("holder")
-        if isinstance(holder, str):
-            try:
-                if parse_name(holder)[:2] == (phase, harness):
-                    return True
-            except KankanError:
-                continue
-    return False
-
-
-def remove_retired_checklists(project: Project) -> list[str]:
-    """Delete the checklist of a harness removed from a phase once no record holds a card in that phase with a holder
-    of that harness (the dispatcher, agents T§3.5). Returns ``<phase>:<harness>`` for each one removed."""
-    state = load(project)
-    removed: list[str] = []
-    for phase, harnesses in sorted(state.retiring.items()):
-        serving = {harness for harness, _ in configured(project.cfg.agents, phase)}
-        for harness in list(harnesses):
-            if harness not in serving and _held_by(project, phase, harness):
-                continue
-            card_id = state.settings.get(phase, {}).get("card_id")
-            card = project.board.card(card_id, LIVE) if card_id and harness not in serving else None
-            if card is not None:
-                for checklist in card.checklists:
-                    if checklist.name == harness:
-                        project.trello.delete_checklist(checklist.id, card_id=card.id)
-            with project_lock(project.paths):
-                fresh = load(project)
-                left = [h for h in fresh.retiring.get(phase, []) if h != harness]
-                if left:
-                    fresh.retiring[phase] = left
-                else:
-                    fresh.retiring.pop(phase, None)
-                _save(project, fresh)
-            if harness not in serving:
-                removed.append(f"{phase}:{harness}")
-                project.log("settings_checklist_removed", phase=phase, harness=harness)
-    return removed

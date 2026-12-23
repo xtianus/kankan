@@ -613,3 +613,51 @@ def test_leftover_cleanup_requires_the_card_open_and_in_its_snapshot_list(projec
         fake.user_move(card["id"], project.cfg.lists["blocked"])
     assert dispatcher.remove_stale_prefixes(project, snapshot, lambda card_id: False) == []
     assert name_of(fake, card) == "\U0001F477 Gone"
+
+
+# ---------------------------------------------------------------------- disabled harnesses (harness-enable F§3, F§11 test 11)
+
+CODEX = "codex-gpt61sol-high"
+
+
+def test_unserved_phase_waits_and_a_card_is_taken_after_enabling(project, fake):
+    """harness-enable F§11 test 11: with every harness of `integration` disabled the card waits with
+    `no agent type enabled`; once one has a type in force again, the same card is taken."""
+    from tests.test_choose_type import write_card_values
+    write_card_values(project, "integration", {"claude": None})
+    raw = fake.add_card(project.cfg.lists["integration"], "Integrate")
+    report = run(project)
+    assert report.reasons.get(raw["id"]) == dispatcher.NO_TYPE
+    assert not report.assignments
+    write_card_values(project, "integration", {"claude": CLAUDE})
+    report = run(project)
+    [assignment] = report.assignments
+    assert (assignment.card, assignment.type.name) == (raw["id"], CLAUDE)
+    assert raw["id"] not in report.reasons
+
+
+def test_disabled_harness_idle_exits_while_its_holder_keeps_the_card_and_label_is_removed(project, fake):
+    """harness-enable F§11 tests 2 and 3: an idle instance of a disabled harness is asked to exit; the instance
+    holding a card is not, and an unheld card loses the implementer label of the disabled type."""
+    from tests.test_choose_type import write_card_values
+    project.cfg.agents["phases"]["impl"].append({"type": CODEX, "max": 1})
+    save_config(project.paths, project.cfg)
+    write_card_values(project, "impl", {"codex": None})
+    fds = [idle_instance(project, "impl-codex-1", CODEX), idle_instance(project, "impl-codex-2", CODEX)]
+    held = fake.add_card(project.cfg.lists["impl"], "Held")
+    store(project, Record(card=held["id"], short=held["shortLink"], stage="impl", holder="impl-codex-2", holder_type=CODEX,
+                          assignment="a" * 16, held="active", session="session"))
+    unheld = fake.add_card(project.cfg.lists["impl"], "Back")
+    label = fake.add_label(project.cfg.board_id, CODEX, "orange")
+    fake.user_label(unheld["id"], label["id"])
+    store(project, Record(card=unheld["id"], short=unheld["shortLink"], stage="impl", implementer_type=CODEX))
+    try:
+        report = run(project)
+        assert "impl-codex-1" in report.stopped and stop_requested(project, "impl-codex-1")
+        assert not stop_requested(project, "impl-codex-2")
+        assert record_of(project, held["id"]).holder == "impl-codex-2"
+        assert (unheld["id"], "implementer_label_removed") in report.unheld
+        assert label["id"] not in fake.state["cards"][unheld["id"]]["idLabels"]
+        assert record_of(project, unheld["id"]).implementer_type is None
+    finally:
+        close_all(fds)

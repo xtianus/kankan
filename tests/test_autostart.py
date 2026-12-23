@@ -83,3 +83,18 @@ def test_cli_autostart(project, systemctl, monkeypatch, capsys):
     assert "autostart disabled" in capsys.readouterr().out
     assert cli.main(["autostart", "disable"]) == 0
     assert "was not enabled" in capsys.readouterr().out
+
+
+def test_unit_search_path_includes_an_installed_harness_not_in_the_saved_configuration(project, agent_path, tmp_path,
+                                                                                       monkeypatch):
+    """harness-enable T§5: the boot unit can find every installed harness, including Devin when no saved type uses
+    it, because the user can enable it on a card while the machine is running."""
+    import os
+    from tests.helpers import enable_devin
+    devin_bin = tmp_path / "devin-bin"
+    devin_bin.mkdir()
+    enable_devin(devin_bin, catalog=None)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(agent_path), str(devin_bin), os.environ["PATH"]]))
+    parts = agents_up.unit_search_path(project).split(os.pathsep)
+    assert parts[:2] == [str(agent_path), str(devin_bin)]
+    assert parts[-3:] == ["/usr/local/bin", "/usr/bin", "/bin"]

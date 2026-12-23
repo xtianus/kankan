@@ -71,7 +71,7 @@ def test_normalization_steps_and_stays(project, fake):
     assert workflow["skip review phase"] and not workflow["skip analysis phase"]
     assert workflow["skip partner in implementation"]  # strong-weak F§3: its workflow default
     assert not workflow["skip partner in review"] and not workflow["skip partner in integration"]  # partner-tests F§3.1
-    assert f"only use {CLAUDE} for analysis" in workflow and not workflow["only use codex for review"]
+    assert f"only use {CLAUDE} for analysis" in workflow and not any("codex" in item for item in workflow)
     assert member["id"] in card["idMembers"]
     assert len([c for c in fake.card_comments(raw["id"]) if "this card is normalized" in c]) == 1
     assert read_json(project.paths.kankan_dir / normalize.FILE, {})[raw["id"]] == {"stay": 1, "commented": True}
@@ -296,3 +296,18 @@ def test_skip_affected_files_default_and_preserved_selection(project, fake, sele
     card_of(fake, second["id"])["name"] = "Configured"
     run(project)
     assert items(fake, second["id"], checklists.WORKFLOW)[option] is selected
+
+
+def test_only_use_items_follow_the_serving_harnesses(project, fake):
+    """harness-enable F§7 and F§11 test 15: a newly normalized card is offered the types and harnesses serving each
+    phase at that moment — here a Codex type enabled only on the cards — and no item of disabled Claude."""
+    from tests.test_choose_type import write_card_values
+    codex = "codex-gpt61sol-high"
+    for phase in ("analysis", "impl", "review"):
+        write_card_values(project, phase, {"claude": None, "codex": codex})
+    raw = fake.add_card(project.cfg.lists["normalization"], "Task", desc="")
+    run(project)
+    workflow = items(fake, raw["id"], checklists.WORKFLOW)
+    assert f"only use {codex} for analysis" in workflow
+    assert "only use codex for implementation" in workflow
+    assert not any("claude" in item for item in workflow)

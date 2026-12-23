@@ -1,4 +1,4 @@
-# Enabling a harness from the setting cards — functional specification (not implemented)
+# Enabling a harness from the setting cards — functional specification
 
 Card [`YAShYnhP`](https://trello.com/c/YAShYnhP). The technical side is in [`harness-enable_spec_technical.md`](harness-enable_spec_technical.md).
 

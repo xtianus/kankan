@@ -1,8 +1,10 @@
 """Choice trees of the setting cards (setting-tree T§1, T§2): pure functions with no I/O.
 
-A checklist of a setting card names one harness; its items are the **shown path** of the chosen agent type, one
-ticked item per level (family, version, variant, effort), followed while the path is incomplete by the unticked
-options of the next shown level. A level whose options have a single value is chosen automatically and never shown.
+A checklist of a setting card names one harness. Its first item is the harness's **switch**, ``<harness> enabled``
+(harness-enable T§2): unticked, it is the only item and the harness is disabled on the card. After a ticked switch
+come the items of the **shown path** of the chosen agent type, one ticked item per level (family, version, variant,
+effort), followed while the path is incomplete by the unticked options of the next shown level. A level whose options
+have a single value is chosen automatically and never shown.
 ``read`` tells what a checklist holds and the layout kankan wants for it; ``edits`` gives the writes that bring the
 checklist to that layout (setting-tree T§4 step 4)."""
 
@@ -26,11 +28,32 @@ _EMPTY_SHOWN = {"variant": BASE, "speed": STANDARD, "version": NOVERSION}
 Step = tuple[str, str]  # (level, item name)
 Path = tuple[Step, ...]
 Layout = tuple[tuple[str, bool], ...]  # (item name, ticked)
+Entry = tuple[str, bool, float]  # a checklist item: (name, ticked, pos)
 
 
 def _normal(name: str) -> str:
     """``boardconfig.item_name``: the item name without whitespace (not imported, boardconfig imports this module)."""
     return re.sub(r"\s+", "", name)
+
+
+def switch(harness: str) -> str:
+    """The name of the item that enables ``harness`` on a card, the first of its checklist (harness-enable T§2)."""
+    return f"{harness} enabled"
+
+
+def choice_items(items: Iterable[Entry], harness: str) -> list[Entry]:
+    """The items of a checklist of ``harness`` without its switch: the options of its choice tree."""
+    name = _normal(switch(harness))
+    return [item for item in items if _normal(item[0]) != name]
+
+
+def enabled(items: Iterable[Entry], harness: str, in_use: bool) -> bool:
+    """Whether a checklist enables ``harness``: the tick of its first switch by position. A missing switch counts as
+    ticked when another item is ticked or the harness is ``in_use`` (it has a type in force on the card)."""
+    ordered = sorted(items, key=lambda item: item[2])
+    name = _normal(switch(harness))
+    found = next((ticked for item, ticked, _ in ordered if _normal(item) == name), None)
+    return found if found is not None else in_use or any(ticked for _, ticked, _ in ordered)
 
 
 @dataclass(frozen=True)
@@ -137,14 +160,22 @@ class Tree:
         return {self._shown(lv, entry.parts[lv]) for entry in entries for lv in below}
 
     def layout(self, path: Path) -> Layout:
-        """The items kankan wants for ``path``: the path ticked, then the next shown level unticked."""
+        """The options kankan wants for ``path``: the path ticked, then the next shown level unticked."""
         options = self.options(path)
         return tuple((item, True) for _, item in path) + \
             tuple((item, False) for item in (options.values if options else ()))
 
 
-def truncated(tree: Tree, items: Iterable[tuple[str, bool, float]]) -> Optional[Path]:
-    """Setting-tree T§7 (``doctor``): the path of a checklist cut before its first ticked item that is not an option
+def layout_of(harness: str, tree: Tree, path: Optional[Path]) -> Layout:
+    """All the items kankan wants on a checklist of ``harness``: the ticked switch and the options for ``path``, or
+    the unticked switch alone when ``path`` is None (disabled)."""
+    if path is None:
+        return ((switch(harness), False),)
+    return ((switch(harness), True),) + tree.layout(path)
+
+
+def truncated(tree: Tree, items: Iterable[Entry]) -> Optional[Path]:
+    """Setting-tree T§7 (``doctor``): the path of a checklist (its ``choice_items``) cut before its first ticked item that is not an option
     of its position, a withdrawn value or an item added by hand; None when there is none, or when that item is an
     option of a level already chosen (two ticks at one level, left to the user)."""
     path: Path = ()
@@ -199,8 +230,9 @@ def names_path(type_name: str, ticked: Sequence[str], parts: Sequence[str] | Non
 
 @dataclass(frozen=True)
 class TreeRead:
-    """What a checklist holds. ``kind``: ``flat`` (full-type items of the earlier layout), ``complete``,
-    ``incomplete``, ``empty`` or ``invalid`` (with ``problem``). ``layout`` is empty for ``flat`` and ``invalid``."""
+    """What a checklist holds. ``kind``: ``disabled`` (its switch is unticked), ``flat`` (full-type items of the
+    earlier layout), ``complete``, ``incomplete``, ``empty`` or ``invalid`` (with ``problem``). ``layout`` is empty for
+    ``flat`` and ``invalid``."""
     kind: str
     path: Path = ()
     type: Optional[str] = None
@@ -208,11 +240,15 @@ class TreeRead:
     layout: Layout = ()
 
 
-def read(tree: Tree, items: Iterable[tuple[str, bool, float]], harness: str) -> TreeRead:
-    """Setting-tree T§2: read a checklist's ``(name, ticked, pos)`` items. The ticked items, in position order, extend
-    the path one level at a time. Unticked items never do. A ticked item at a deeper level after an unticked option of
+def read(tree: Tree, items: Iterable[Entry], harness: str, in_use: bool) -> TreeRead:
+    """Setting-tree T§2 with harness-enable T§2: read a checklist's items. An unticked switch disables the harness,
+    whatever the other items are (``enabled``, with ``in_use``). Otherwise the ticked options, in position order,
+    extend the path one level at a time. Unticked items never do. A ticked item at a deeper level after an unticked option of
     the open level is an orphan of an untick: the path ends there and the orphans are left out of the layout."""
-    ordered = sorted(items, key=lambda item: item[2])
+    items = list(items)
+    if not enabled(items, harness, in_use):
+        return TreeRead("disabled", layout=layout_of(harness, tree, None))
+    ordered = sorted(choice_items(items, harness), key=lambda item: item[2])
     if any("-" in _normal(name) for name, _, _ in ordered):
         return TreeRead("flat")
     path: Path = ()
@@ -246,7 +282,7 @@ def read(tree: Tree, items: Iterable[tuple[str, bool, float]], harness: str) -> 
             ended = tree.deeper(path, options.level)
             continue
         return invalid(messages.SETTINGS_NOT_OFFERED.format(harness=harness, item=raw.strip()))
-    layout = tree.layout(path)
+    layout = layout_of(harness, tree, path)
     name_of = tree.complete(path)
     if name_of is not None:
         return TreeRead("complete", path, name_of, layout=layout)
@@ -280,15 +316,16 @@ def edits(items: Sequence[Item], layout: Sequence[tuple[str, bool]], *, tick_pat
           step: int = 1024) -> list[Op]:
     """Setting-tree T§4 step 4: the writes that bring ``items`` to ``layout``. Each layout entry takes the first unused
     item of its name, preferring one with the same tick state; the missing ones are created, the matched ones moved
-    to their position and the others deleted. Without ``tick_path`` nothing is ticked or unticked and creations are
-    unticked: the ticks are the user's. With it (kankan's own paths, the flat conversion), the layout's ticks are
+    to their position and the others deleted. A missing item is created with the tick of its layout. Without
+    ``tick_path`` no existing item is ticked or unticked: the ticks are the user's (the only ticked entry their layout
+    can lack is the switch). With it (kankan's own paths, the flat conversion), the layout's ticks are
     written, and the layout goes before the items to delete. Creations and ticks come first, then moves, then the
     deletions, ticked items last, so an interrupted run converges (setting-tree T§6, T§7)."""
     used: set[int] = set()
     matched: list[Optional[int]] = []
     for name, ticked in layout:
         state = "complete" if ticked else "incomplete"
-        candidates = [i for i, item in enumerate(items) if i not in used and _normal(item.name) == name]
+        candidates = [i for i, item in enumerate(items) if i not in used and _normal(item.name) == _normal(name)]
         pick = next((i for i in candidates if items[i].state == state), candidates[0] if candidates else None)
         if pick is not None:
             used.add(pick)
@@ -304,7 +341,7 @@ def edits(items: Sequence[Item], layout: Sequence[tuple[str, bool]], *, tick_pat
     moves: list[Op] = []
     for (name, ticked), pick, pos in zip(layout, matched, positions):
         if pick is None:
-            first.append(Op("create", name=name, ticked=ticked and tick_path, pos=pos))
+            first.append(Op("create", name=name, ticked=ticked, pos=pos))
             continue
         item = items[pick]
         if tick_path and (item.state == "complete") != ticked:
