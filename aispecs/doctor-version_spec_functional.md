@@ -1,4 +1,4 @@
-# Version mismatch reported by `kankan doctor` — functional specification (not implemented)
+# Version mismatch reported by `kankan doctor` — functional specification
 
 `kankan doctor` fails when a running agent, or the running dispatcher, uses a kankan different from the one that runs `doctor`. It changes [operations F§4](workflowops_spec_functional.md#4-kankan-doctor) and [agents F§11](workflowagents_spec_functional.md#11-version-mismatch).
 

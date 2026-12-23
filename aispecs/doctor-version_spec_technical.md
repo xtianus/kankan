@@ -1,4 +1,4 @@
-# Version mismatch reported by `kankan doctor` — technical specification (not implemented)
+# Version mismatch reported by `kankan doctor` — technical specification
 
 Implements the [functional specification](doctor-version_spec_functional.md) (cited `F§`). It changes [operations T§4](workflowops_spec_technical.md#4-kankan-doctor) and [agents T§11](workflowagents_spec_technical.md#11-version-mismatch).
 
