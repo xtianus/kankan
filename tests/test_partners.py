@@ -34,7 +34,7 @@ def test_start_runs_a_partner_in_the_lead_worktree_and_wait_returns_when_it_ends
     started = lead.ok("partner", "start", "--type", CLAUDE_PARTNER, "--brief",
                       brief(tmp_path, "write module_a.py print('a')", "say did module a", f"argv {argv_file}"))
     assert started["id"] == 1 and started["mode"] == "fork"
-    waited = lead.ok("partner", "wait")
+    waited = lead.ok("partner", "wait", "--id", str(started["id"]))
     assert waited["ended"] == [1] and waited["attention"] is None
     final = wait_final(project, lead)
     assert final["status"] == "done" and final["exit_code"] == 0
@@ -457,7 +457,12 @@ def test_the_prompts_hold_the_test_run_paragraph_and_the_lead_wording(tmp_path):
     assert "the card's implementer, reviewer or integrator" in fresh and "You are not the lead" in fresh
     continued = partners.continue_prompt_text("the follow-up")
     for text in (fresh, continued):
-        for phrase in ("change no tracked file", "git status --porcelain", "each failing test", "run it once more"):
+        for phrase in ("change no tracked file", "git status --porcelain", "each failing test", "run it once more",
+                       "about time", "expired wait or timeout", "passed deadline",
+                       "event that had not happened yet when the test checked", "about unexpected state",
+                       "extra or missing process, file, record or value that waiting would not change",
+                       "not told by the output", "it does not show whether waiting would have changed what the test found",
+                       "quote the values"):
             assert phrase in text, (phrase, text)
     assert "the card's implementer, reviewer or integrator" not in continued
 

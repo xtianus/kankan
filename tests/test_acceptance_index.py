@@ -950,6 +950,8 @@ ACCEPTANCE = {
             "task_json:workflow_partners_in_review_and_integration_follow_their_own_item",
             "partners_e2e:review_skip_does_not_disable_implementation_partner",
         ),
+        14: ("skill_texts:partner_skill_judges_load_on_evidence",),
+        15: ("skill_texts:partner_skill_judges_load_on_evidence",),
     },
     "obsolete-labels": {
         1: ("doctor:doctor_deletes_the_obsolete_labels",),
