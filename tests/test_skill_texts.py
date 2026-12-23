@@ -200,9 +200,11 @@ def test_reviewer_skill_follows_related_problems_and_earlier_answers():
              "reason is wrong or no longer holds because the code has changed (say why).",
              "Contest an answer only once if it is wrong or no longer holds.",
              "After the implementer answers that contest, the problem is settled unless a board member writes a new "
-             "request or the code changes so that the answer no longer holds."),
+             "request or the code changes so that the answer no longer holds.",
+             "This once-only limit does not settle a requested problem that the implementer judges correct but "
+             "leaves unfixed; the next bullet governs it."),
             ("A board member's request reopens only answers given before that request.",
-             "Once the implementer answers the requested problem with a reason, the old request no longer reopens it.",
+             "Once the implementer refuses the requested problem with a reason, the old request no longer reopens it.",
              "A requested problem that the implementer judges correct but leaves unfixed should have been fixed: "
              "raise it again while it is still present."))):
         for sentence in sentences:
@@ -224,11 +226,14 @@ def test_reviewer_skill_follows_related_problems_and_earlier_answers():
             "report is left to judge",
             "If it is correct and still unfixed, fix it; if it is wrong or unsound, refuse it as Outcome comments "
             "says.",
-            "When a board member asked for the fix of an earlier skipped objection, or of an earlier objection "
-            "answered as invalid or left unfixed, and you judge the objection wrong or unsound, post a note with "
-            "`kankan note --json` beginning with `Review outcome: requested fixes` before you hand the card on.",
+            "When a board member asked for the fix of a review objection and you judge the objection wrong or "
+            "unsound, post a note with `kankan note --json` beginning with `Review outcome: requested fixes` before "
+            "you hand the card on.",
             "Name each refused objection's report, number, title and reason, one line each: "
             "`- review_<n>.md <m>. <title>: <reason>`.",
+            "When the refused objection is also in a report you judge, list it in that report's outcome too. Post "
+            "that outcome first, then the requested-fix outcome. In the requested-fix outcome, name the report and "
+            "number the board member's request names; when it names none, use the report and number you judged.",
             "Once a fix or a refusal has answered a board member's request, do not judge that request again merely "
             "because it is still in `comments`, unless the request or the code it names has changed; judge a later "
             "review objection that contests the answer as part of its report."):
@@ -270,7 +275,8 @@ def test_user_manual_describes_repeated_review_passes():
                   "fixes a problem it judges correct rather than leaving it out because of cost",
                   "A request reopens only answers given before it",
                   "an answer given after the request can be contested at most once",
-                  "When the implementer refuses a requested fix, a comment on the card gives the reason"):
+                  "When the implementer refuses a requested fix, a comment on the card gives the reason",
+                  "a requested problem judged correct but left unfixed is raised again while it is still present"):
         assert words in paragraph, words
 
 
@@ -296,6 +302,8 @@ def test_implementation_skill_skips_low_value_objections_before_judging():
     assert "also when no report is left to judge" in text
     assert "In any case, with or without a report to judge, look in `comments` for requests to fix skipped" in text
     assert "on task cards and merge requests alike" in text
+    assert ("When you fixed objections on request, precede the file list with one line for each, with its number "
+            "and report, as step 8 says.") in text
     assert "`- <n>. <title>: likelihood <rating>, effects <rating>, fix effort <rating>; rule <rule>`" in text
     assert "`0 skipped`" in text and "`Skipped (reviewers: do not raise these again):`" in text
     assert "A skipped objection counts in the total and never as invalid." in text
@@ -321,6 +329,7 @@ def test_user_manual_describes_skipped_objections():
     """Review-skip F§8 test 7: the behaviour, the request for a fix and the syntax of the setting."""
     text = (Path(__file__).resolve().parents[1] / "docs/user-manual.md").read_text(encoding="utf-8")
     assert "leaves out the review objections" in text and "fix objection 4 of review_2.md" in text
+    assert "an objection answered as not valid or as correct but left unfixed" in text
     assert "changing the rules later does not reopen it" in text
     syntax = text.split("**Skip rules (`skip_objections_when`).**", 1)[1]
     for words in ("`very unlikely`, `unlikely`, `possible`, `likely`, `certain`",
