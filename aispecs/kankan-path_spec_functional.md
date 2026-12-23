@@ -1,0 +1,64 @@
+# Agents use the kankan that runs them — functional specification (not implemented)
+
+An agent's kankan commands always act as the kankan that runs the agent, also when the agent calls another copy of kankan. It changes [agents F§11](workflowagents_spec_functional.md#11-version-mismatch) and alert A5 of [agents F§10](workflowagents_spec_functional.md#10-alerts).
+
+## 1. Problem
+
+In a repository that contains kankan itself, an agent's worktree can hold its own development copy of kankan, with the changes of the card's branch. Agents sometimes call that copy instead of the installed kankan. On 2026-12-23 a reviewer and an implementer did so, and agents of another harness had done it before.
+
+kankan then treats the call as an upgrade made while the agent was running. The consequences are wrong:
+
+- the card gets `Error` and a comment saying that the development version "is installed", which is false;
+- the comment asks the user to restart the instance, although the instance is healthy and the restart does not prevent the next occurrence;
+- the `Alerts` card gets a "Different kankan" alert;
+- an inspection is queued for an error that does not exist;
+- the skill text shown to the agent is the one of the branch under work, without any warning.
+
+## 2. Behaviour
+
+When an agent runs a command of its work through a copy of kankan other than the one that runs it, the command acts exactly as if the agent had called the right one: same effect on the card, same answer, same skill text. Nothing is reported on the card, on the `Alerts` card or to the Inspector, and the agent goes on working.
+
+This holds for:
+
+- the commands agents use to work on their card, from reading the task to handing over the result;
+- showing a skill;
+- adding a card to the board.
+
+Every other command (for example `kankan status` or `kankan doctor`) runs in the copy that was called, so an agent developing kankan can try its changes. The same is true of all commands run outside an agent.
+
+An agent developing kankan can also ask for its own copy explicitly, for example to see a skill text it has just edited. The developer manual says how. A command that acts on the agent's card is still refused in that case, as today.
+
+## 3. Real upgrades
+
+When the kankan that runs the agent has been upgraded or edited since the agent's instance started, the refusal, `Error`, the comment and alert A5 are those of [agents F§11](workflowagents_spec_functional.md#11-version-mismatch). This includes an agent that calls another copy after such an upgrade. The comment and the alert then name the version really installed, not the version of the copy.
+
+If kankan cannot find the kankan that runs the agent, for example because it was uninstalled, the command is refused and reported as today.
+
+## 4. Limits
+
+- The correction is part of the copy that is called. A card branch started before this change keeps the old behaviour until it is synchronized with its integration branch.
+- An `Error` already set by a false report is not removed by this change. The user can remove the label, or restart the instance as the comment says.
+
+## 5. Out of scope
+
+- The Inspector. It did not raise the alerts that led to this change: they came from kankan's own check of the agent's command, and the Inspector only queued an inspection afterwards. The Inspector never posts on the `Alerts` card, and its comments on a source card already say that they concern an inspection.
+- Preventing agents from calling another copy. The instructions of this repository tell them not to, and the behaviour of [§2](#2-behaviour) covers the case in which they do.
+
+## 6. Acceptance tests
+
+1. In a worktree with its own, different copy of kankan, an agent reads its task and posts a note through that copy. Both succeed, and the note appears once on the card. The card has no `Error` and no other comment, the `Alerts` card has no new alert, and no inspection is queued.
+2. In the same worktree, the agent shows a skill through the copy, whose text for that skill differs. It gets the text of the kankan that runs it. This also holds when the two copies have the same version and differ only in skill texts.
+3. In the same worktree, the agent adds a card to the board through the copy. The kankan that runs the agent creates it, once.
+4. The kankan that runs the agent is upgraded while the instance holds a card, then the agent posts a note through the copy. The note is refused, and the card gets `Error` with one comment naming the version the instance runs and the version installed. The version of the copy does not appear.
+5. The kankan that runs the agent cannot be found. The command is refused and reported as before this change, and it ends without repeating itself.
+6. In the same worktree, `kankan --version` and `kankan status` called through the copy run the copy. Outside an agent, every command runs in the copy that was called.
+7. The agent asks explicitly for its own copy. Showing a skill gives the copy's text, and posting a note is refused.
+
+## 7. Decisions
+
+| Decision | Asked by |
+|---|---|
+| Agents use the installed kankan, not the one of the repository | user, 2026-12-23 (card description) |
+| A call to another copy is carried out by the right kankan instead of being refused: a refusal costs the agent a turn and can make it stop | analyst, 2026-12-23 |
+| Showing a skill and adding a card are included, although nothing checks them today | analyst, 2026-12-23 |
+| The Inspector's comments do not change, since it did not raise the alerts | analyst, 2026-12-23 |
