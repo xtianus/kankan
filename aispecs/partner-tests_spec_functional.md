@@ -49,11 +49,24 @@ The partner runs the tests, reads their whole output and reports:
 - the command it ran and the state it tested (the commit, and whether uncommitted changes were part of it);
 - the verdict, passed or failed, supported by the output; the number of tests passed, failed, skipped and in error when the test runner shows them;
 - for each failing test, its name, the error and the likely cause, when the output shows them;
+- for each failing test, the kind of its error: about time, about unexpected state (both defined below), or not told by the output; the report quotes the values that show it;
 - whether a failure looks caused by the machine's load rather than by the change: the partner runs such a test once more on its own before reporting, and gives the results of both runs.
 
 The lead reads the report and judges it, and may read the attempt's saved output. It does not run the tests again to confirm a report it can judge. A report that leaves the result unclear (no command, no tested state, a verdict the output does not support, an output cut short) is a wrong result: the attempt failed.
 
-**Failures that may come from load.** The verdict of the run is the verdict of the tests as the brief asked to run them: a failing test whose isolated rerun passes still makes the run fail. The isolated result lets the lead judge the cause. When it judges the failure caused by load, the lead may give the same run to a partner once more, as a new test run, and the newer run's verdict replaces the older one; otherwise it acts on the failure as on any other (in integration, it reports a test failure, and the card goes back to `Implementation` as today).
+**Failures that may come from load.** The verdict of the run is the verdict of the tests as the brief asked to run them: a failing test whose isolated rerun passes still makes the run fail. That pass does not show by itself that load caused the failure: a test that depends on what ran before it also passes alone. The lead judges the cause from the kind of error:
+- **About time:** an expired wait or timeout, a passed deadline, or an event that had not happened yet when the test checked. Only such an error may be judged caused by load. When every failing test of the run has one, the lead may give the same run (the same tests on the same state) to a partner once more, as a new test run, and the newer run's verdict replaces the older one.
+- **About unexpected state:** an extra or missing process, file, record or value that waiting would not change. It is not load, and the run is not repeated just to see whether it fails again.
+
+When the output does not show whether waiting would have changed what the test found, the error does not tell.
+
+The run is repeated for load only once. A test that fails in the same way in the repeated run does not fail because of load, whatever its error says.
+
+When a failure is not caused by load, or its error does not tell:
+- in implementation, the lead finds the cause before the next full run. When the report is not enough, it asks a partner for a run that records what earlier tests leave behind (processes, files, environment), on the smallest group of tests that reproduces the failure, or on the full suite when no smaller group does;
+- in review and integration, the lead reports the failure as today and includes the evidence from the partner's report (in integration, the card goes back to `Implementation` as today).
+
+The lead judges a run it took over ([§4.3](#43-failed-attempts-and-taking-over)) by the same rules, and a repeated run goes to a partner when one is usable at that moment ([§2](#2-when-a-partner-is-usable)), otherwise the lead runs it itself.
 
 ### 4.3 Failed attempts and taking over
 
@@ -73,12 +86,13 @@ The `Partner outcome:` note ([strong-weak F§8](strong-weak_spec_functional.md#8
 ## 6. Examples
 
 1. A card with the full policy, in a project without a test command, and `claude-sonnet46-low` ticked on `Partner Agents`. The implementer, after its final commit and team review, gives the full suite to `claude-sonnet46-low`, which reports 812 passed, 0 failed; the implementer posts `Partner outcome:` with `test runs: 3 by partners, 0 taken over` and declares the card done. The reviewer has a partner run the tests of the changed module and sends the card on. The integrator synchronizes, has the partner run the full suite on the tip, and integrates that tip.
-2. The partner reports one failing end-to-end test that times out, and that it passed when run alone: the run failed. The implementer judges it a load-related timeout, as the report suggests, and gives the same run to a partner once more; the new run passes and replaces the first. The implementer never runs the test itself.
+2. The partner reports one failing end-to-end test that times out, and that it passed when run alone: the run failed. The report says that the error is about time and quotes the expired wait. The implementer judges it caused by load and gives the same run to a partner once more; the new run passes and replaces the first. The implementer never runs the test itself.
 3. After two earlier runs reported by partners, the final full run lasts longer than `partner_timeout_minutes` twice: the implementer runs the suite itself, and the note says `claude-sonnet46-low: 4 attempts, 2 failed`, `test runs: 2 by partners, 1 taken over`, and lists the final run as taken over with the reason `two timeouts`.
 4. In the same project with a test command, the integrator's policy gives it no tests and kankan verifies the tip: no partner runs and the integrator posts no partner note.
 5. A plain merge request whose merge changes files: the implementer has a partner run the tests and posts a note with the `test runs:` line before declaring it done as a plain merge.
 6. A card ticking `skip partner in implementation`: the implementer runs its own tests and posts no note; its reviewer and integrator still give their tests to a partner. A card ticking `skip partner in integration` instead: the implementer and the reviewer use partners, and the integrator runs its tests itself with no note.
 7. No partner is ticked on `Partner Agents`: every phase runs its tests itself; an implementer posts `Partner outcome: no partner available`, as today.
+8. The full suite fails on one test that found 3 processes instead of 2, and the test passes when run alone. The partner reports unexpected state and quotes the extra process, which is older than the one the test started. The implementer does not repeat the suite: it has a partner run the tests that ran before the failing one, recording the processes each leaves behind, finds the test that left the process running, fixes it and only then has the full suite run again. An integrator would report the test failure at once, with the quoted process in its summary.
 
 ## 7. Acceptance tests
 
@@ -90,11 +104,13 @@ The `Partner outcome:` note ([strong-weak F§8](strong-weak_spec_functional.md#8
 6. Review and integration partners are refused every kankan agent command; they are stopped on `HOLD`, a suspension or a move of the card before the lead gives the card back, and ended with their instance by an immediate stop or a recovery.
 7. A plain merge with tests gives them to a partner and posts a note with the `test runs:` line; a plain merge without tests posts no note.
 8. With no partner usable (none ticked, none available, or the `Workflow` item of the phase ticked) each phase runs its tests itself, as before this feature.
-9. A partner's report gives the command, the tested state and the verdict, with the counts and each failing test with its error when the test runner shows them; a test runner that shows only an exit status still gives a usable report; a failure suspected to come from load is rerun once on its own and the report gives both results.
+9. A partner's report gives the command, the tested state and the verdict, with the counts and each failing test with its error when the test runner shows them; a test runner that shows only an exit status still gives a usable report; a failure suspected to come from load is rerun once on its own and the report gives both results; for each failing test the report says whether the error is about time or about unexpected state, or that the output does not tell, and quotes the values that show it.
 10. A first attempt that ends with a usage limit is retried with another usable type; with no other usable type, the lead runs the tests itself at once.
 11. An integrator whose policy changes after a synchronization (a merge that changes no file, a test command set or cleared) follows the new policy: it gives tests to a partner only when the policy asks it to run them, and the tip it integrates is the tip the partner tested.
 12. `HOLD` during a test attempt: the attempt is stopped, no result is used, and the next task runs the tests again on its own state.
 13. Normalization adds `skip partner in review` and `skip partner in integration` per the workflow defaults; ticked, the reviewer or integrator starts no partner and posts no `Partner outcome:` note, and the other phases are unaffected; a card without an item follows its default; an item edited while a task of its phase runs applies from the next task of that phase.
+14. A pass in isolation alone is not evidence of load. When the errors of all failing tests are about time, the lead may have the same run repeated once; an error that shows unexpected state gets no repeated run; a test that fails in the same way in the repeated run is not judged a load failure.
+15. For a failure that is not caused by load, or whose error does not tell, an implementer finds the cause before the next full run, and a reviewer or an integrator reports the failure with the evidence from the partner's report.
 
 ## 8. Out of scope
 
@@ -103,6 +119,8 @@ The `Partner outcome:` note ([strong-weak F§8](strong-weak_spec_functional.md#8
 - Delegating work other than test runs in review and integration.
 - Choosing partner types per phase or per card.
 - kankan checking that a test run was really given to a partner: the skills say so, and the `Partner outcome:` note shows it.
+- kankan checking how a lead judges a failure ([§4.2](#42-the-partners-report)): the skill says how.
+- Running the full suite during team review, to save time: most team reviews lead to changes, which would waste that run.
 
 ## 9. Changes to the current specification
 

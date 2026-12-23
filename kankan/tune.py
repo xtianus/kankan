@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from kankan import __version__
+from kankan import __version__, skiprules
 from kankan.config_io import file_lock
 from kankan.errors import KankanError, Status
 from kankan import messages
@@ -57,7 +57,8 @@ class Setting:
     default: str
     local: bool
     description: str
-    # bool, int, int_or_empty, float, list, relpath, name, list_prefix, session_prefix, worktree_root or text
+    # bool, int, int_or_empty, float, list, relpath, name, list_prefix, session_prefix, worktree_root, skip_rules
+    # or text
     kind: str = "text"
     minimum: float = 0
 
@@ -74,6 +75,8 @@ def _setting(section: str, key: str, values: str, default: str, local: bool = Fa
 
 _DOC_GLOBS = "*.md, *.txt, *.doc, *.docx, *.pdf, docs/**, aispecs/**, aiplans/**, aiknowledge/**"
 _PATH_INSIDE = "path relative to the repository root, inside it (no absolute path or `..`)"
+_SKIP_OBJECTIONS = ("likelihood < possible and effects < serious and fix effort > small; "
+                    "likelihood < certain and effects < serious and fix effort > medium")
 
 SETTINGS: list[Setting] = [
     *[_workflow_setting(item) for item in WORKFLOW_ITEMS],
@@ -89,6 +92,9 @@ SETTINGS: list[Setting] = [
     _setting("Integration", "delete_card_branches", "yes, no", "no", kind="bool"),
     _setting("Overlap", "overlap_ignore", "comma-separated paths or globs", "", kind="list"),
     _setting("Overlap", "overlap_small_bytes", "bytes, >= 0 (0 turns this off)", "100", kind="int"),
+    _setting("Review", "skip_objections_when",
+             "rules separated by `;`, each one or more conditions joined by `and`; empty: skip none",
+             _SKIP_OBJECTIONS, kind="skip_rules"),
     _setting("Agents", "project_name", "letters, digits, `_`, `-`; empty: the clone directory's name", "", True,
              kind="name"),
     _setting("Agents", "worktree_root", "absolute path or `~/...`, outside <git common dir>/kankan",
@@ -135,8 +141,9 @@ _SESSION_PREFIX = re.compile(r"[A-Za-z0-9_]+-")
 
 
 def _parse(setting: Setting, raw: str, main_checkout: Path) -> Any:
-    """The value of ``raw`` for ``setting`` (``bool``, ``int``, ``float``, ``list[str]`` or ``str``; ``None`` for an
-    empty ``idle_exit_minutes``); ValueError when it is not valid."""
+    """The value of ``raw`` for ``setting`` (``bool``, ``int``, ``float``, ``list[str]``, ``list[skiprules.Rule]`` for
+    the kind ``skip_rules``, or ``str``; ``None`` for an empty ``idle_exit_minutes``); ValueError when it is not
+    valid."""
     kind = setting.kind
     if kind == "bool":
         if raw in ("yes", "no"):
@@ -155,6 +162,8 @@ def _parse(setting: Setting, raw: str, main_checkout: Path) -> Any:
         items = [item.strip() for item in raw.split(",")]
         if raw.strip() and all(items):
             return items
+    elif kind == "skip_rules":
+        return skiprules.parse(raw)
     elif kind == "relpath":
         if raw and not raw.startswith(("/", "~")) and ".." not in PurePosixPath(raw).parts:
             return raw
@@ -279,7 +288,8 @@ class Settings:
     def get(self, key: str) -> Any:
         """The value in force: a ``bool`` for ``yes``/``no`` keys, an ``int`` for counts, seconds, minutes and bytes
         (``None`` for an empty ``idle_exit_minutes``), a ``float`` for ``trello_timeout``, a ``list[str]`` for
-        ``doc_globs`` and ``overlap_ignore``, otherwise a ``str``. KeyError for a key that is not a setting.
+        ``doc_globs`` and ``overlap_ignore``, a ``list[skiprules.Rule]`` for ``skip_objections_when``, otherwise a
+        ``str``. KeyError for a key that is not a setting.
         ``config_error`` for an invalid ``session_prefix``, ``project_name`` or ``worktree_root``."""
         if key in self._refused:
             raise KankanError(Status.CONFIG_ERROR, self._refused[key])

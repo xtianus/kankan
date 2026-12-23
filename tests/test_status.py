@@ -7,7 +7,7 @@ import pytest
 from kankan import gitutil
 from kankan.refstore import instance_ref
 from kankan import cli as v2_cli
-from kankan import diag, dispatcher, dispatcherstate, ibranches, instances, instancestate, messages, workflow
+from kankan import diag, dispatcher, dispatcherstate, ibranches, instances, instancestate, messages, tune, workflow
 from tests.fixtures.v1_board import build_v1_board
 from tests.helpers import bind_project
 
@@ -702,3 +702,14 @@ def test_optional_lines_on_an_unbound_board(optional, fake_trello):
     fake_trello.state["boards"][optional.cfg.board_id]["desc"] = ""
     assert diag.status(optional)["board"]["bound"] is False
     assert_settings(optional, [CODEX], [SONNET])
+
+
+def test_status_reports_invalid_skip_rules(project, capsys):
+    """review-skip F§8 test 3: `kankan status` shows the invalid setting."""
+    path = project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE
+    path.parent.mkdir(exist_ok=True)
+    tune.write_value(path, "skip_objections_when", "effects = minor;")
+    [problem] = diag.status(project)["settings_problems"]
+    assert "skip_objections_when" in problem and "effects = minor;" in problem
+    code, out, _ = run(capsys, ["status"])
+    assert code == 0 and problem in out

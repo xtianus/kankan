@@ -150,13 +150,51 @@ def test_user_manual_describes_thorough_review_reports():
 
 def test_teamreview_outcome_format():
     implementation = skill_text("kankan-implementation")
-    assert "`Review outcome: review_<n>.md by <type>: <total> objections, <invalid> not valid`" in implementation
+    assert "`Review outcome: review_<n>.md by <type>: <total> objections, <invalid> not valid, <skipped> skipped`" in implementation
     assert "`reviews[].type`" in implementation and "`unknown`" in implementation
     team = skill_text("kankan-teamreview")
     assert "`Team review outcome:`" in team
     assert "`<type>: <total> objections, <invalid> not valid`" in team
     assert "`<type>: no answer`" in team
     assert team.index("Team review outcome:") < team.index("findings applied, rejected")
+
+
+def test_implementation_skill_skips_low_value_objections_before_judging():
+    """Review-skip F§8 test 4: compare with the rules before judging, and report what was skipped."""
+    text = skill_text("kankan-implementation")
+    assert "first compare every numbered objection with the rules in `workflow.skip_objections`" in text
+    assert text.index("first compare every numbered objection") < text.index("Then judge the other objections")
+    assert "Skip an objection that meets a rule: neither judge it nor fix it, and never change its ratings." in text
+    assert "a board member (`role` `user`) asked in `comments` to fix" in text
+    assert "Also fix a skipped objection of an earlier report that a board member asked to fix" in text
+    assert "also when no report is left to judge" in text
+    assert "In any case, with or without a report to judge, look in `comments` for requests to fix skipped" in text
+    assert "on task cards and merge requests alike" in text
+    assert "`- <n>. <title>: likelihood <rating>, effects <rating>, fix effort <rating>; rule <rule>`" in text
+    assert "`0 skipped`" in text and "`Skipped (reviewers: do not raise these again):`" in text
+    assert "A skipped objection counts in the total and never as invalid." in text
+    assert "`skip_objections`" in skill_text("kankan-workflow")
+
+
+def test_reviewer_skill_does_not_raise_skipped_problems_again():
+    """Review-skip F§8 test 5: the rule and its two exceptions."""
+    text = skill_text("kankan-review")
+    assert ("Never raise again a problem that a `Review outcome:` comment lists as skipped, not even in other words "
+            "or with other ratings") in text
+    assert "quote the request in the objection" in text
+    assert "made it more likely or its effects worse (say what changed)" in text
+
+
+def test_user_manual_describes_skipped_objections():
+    """Review-skip F§8 test 7: the behaviour, the request for a fix and the syntax of the setting."""
+    text = (Path(__file__).resolve().parents[1] / "docs/user-manual.md").read_text(encoding="utf-8")
+    assert "leaves out the review objections" in text and "fix objection 4 of review_2.md" in text
+    assert "changing the rules later does not reopen it" in text
+    syntax = text.split("**Skip rules (`skip_objections_when`).**", 1)[1]
+    for words in ("`very unlikely`, `unlikely`, `possible`, `likely`, `certain`",
+                  "`minor`, `moderate`, `serious`, `critical`", "`trivial`, `small`, `medium`, `large`",
+                  "joined by `and`", "separated by `;`", "effects = minor and fix effort >= medium"):
+        assert words in syntax, words
 
 
 def test_workflow_skill_keeps_the_turn_while_processes_run():
@@ -209,6 +247,29 @@ def test_skills_say_a_resume_prompt_is_never_an_answer():
         text = skill_text(skill)
         assert "Resumed at" not in text, skill
         assert "(a new conversation or the task prompt, not a resume prompt), run `kankan wait --json`" in text, skill
+
+
+def test_partner_skill_judges_load_on_evidence():
+    """partner-tests F§4.2, F§7.14-15: load is judged from the error kind, never from an isolated pass."""
+    section = skill_text("kankan-partners").split("## Test runs\n", 1)[1].split("\n## ", 1)[0].strip()
+    report, outcome = section.split("\n\n")[:2]
+    assert "each failing test with its error and likely cause" in report
+    assert "whether the error is about time or about unexpected state, or that the output does not tell" in report
+    assert "quoting the values that show it" in report
+    assert "A failing test whose isolated rerun passed still makes the run fail." in outcome
+    assert "If you judge from the report that a failure comes from load" not in outcome
+    for sentence in (
+        "A pass in isolation alone is not evidence of load: a test that depends on what ran before it also passes alone.",
+        "Judge load only when the error is about time: an expired wait or timeout, a passed deadline, or an event that had not happened yet when the test checked.",
+        "When every failing test has such an error, you may give the same run on the same state to a partner once more as a new run, whose verdict replaces the older one.",
+        "A run is repeated for load only once.",
+        "An error showing unexpected state (an extra or missing process, file, record or value that waiting would not change) is not load, and the run is not repeated just to see whether it fails again.",
+        "When the output does not show whether waiting would have changed what the test found, the error does not tell.",
+        "A test that fails in the same way in the repeated run is not load, whatever its error says.",
+        "For a failure that is not load, or whose error does not tell, the implementer finds the cause before the next full run; when the report is not enough, it asks a partner for a run that records what earlier tests leave behind (processes, files, environment), on the smallest group of tests that reproduces the failure, or on the full suite when no smaller group does.",
+        "A reviewer or integrator reports the failure as usual and includes the evidence from the partner's report.",
+    ):
+        assert sentence in outcome
 
 
 def test_partner_test_runs_and_outcome_order():
