@@ -45,7 +45,6 @@ FORMER_NAMES: dict[str, str] = {"skip partner in implementation": "skip strong-w
 
 _PHASES = ("analysis", "impl", "review")  # the phases that have ``only use`` items, in the order they are offered
 _PHASE_NAMES = {"analysis": "analysis", "impl": "implementation", "review": "review"}
-_SHORTCUT_HARNESSES = ("claude", "codex")
 
 
 def _checklists(card: Card, name: str) -> list[Checklist]:
@@ -92,8 +91,7 @@ def option(card: Card, item: str, settings: Settings) -> bool:
 def only_use_items(phase_types: dict[str, list[str]], phase_harnesses: dict[str, list[str]]) -> list[str]:
     """The ``only use`` items normalization offers (workflow technical §4.3), from the effective types and the harnesses
     of each phase (keys ``analysis``, ``impl``, ``review``; a missing phase has none): one type item per type of each
-    phase, then one harness item per harness of each phase, then the ``claude`` and ``codex`` shortcuts of the three
-    phases not listed yet. Phases go in the order analysis, implementation, review; the phase ``impl`` is named
+    phase, then one harness item per harness of each phase. Phases go in the order analysis, implementation, review; the phase ``impl`` is named
     ``implementation`` in the items."""
     result: list[str] = []
 
@@ -107,9 +105,6 @@ def only_use_items(phase_types: dict[str, list[str]], phase_harnesses: dict[str,
             offer(agent_type, phase)
     for phase in _PHASES:
         for harness in phase_harnesses.get(phase, []):
-            offer(harness, phase)
-    for phase in _PHASES:
-        for harness in _SHORTCUT_HARNESSES:
             offer(harness, phase)
     return result
 

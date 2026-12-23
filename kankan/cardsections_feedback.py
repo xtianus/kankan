@@ -76,11 +76,11 @@ def _claimable(project: Project) -> set[str]:
 
 
 def targets(project: Project) -> tuple[list[str], list[str]]:
-    """The configured harnesses and the type names their adapters offer: the valid heading targets."""
+    """The harnesses with an adapter and the type names they offer: the valid heading targets, whether or not a
+    harness serves a phase (harness-enable F§7)."""
     adapters = boardsettings.adapters_for(project)
-    harnesses = sorted({harness for phase in ("analysis", "impl", "review", "integration")
-                        for harness, _ in boardsettings.configured(project.cfg.agents, phase)})
-    return harnesses, [t.name for harness in harnesses if harness in adapters for t in offered_types(adapters[harness])]
+    harnesses = sorted(adapters)
+    return harnesses, [t.name for harness in harnesses for t in offered_types(adapters[harness])]
 
 
 def named(project: Project) -> list[str]:

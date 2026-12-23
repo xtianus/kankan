@@ -147,7 +147,7 @@ class NoTmux:
 
 def checklist_types(checklist):
     """The ticked "types" of a fake setting-card checklist (setting-tree F§3): ``[type]`` for a complete path,
-    ``[]`` for an empty or incomplete one, otherwise the ticked item names (a flat or invalid checklist). The tree is
+    ``[]`` for a disabled, empty or incomplete one, otherwise the ticked item names (a flat or invalid checklist). The tree is
     the adapter's offered types of the checklist's harness."""
     from kankan import settingtree
     from kankan.adapters import load_adapter
@@ -157,10 +157,10 @@ def checklist_types(checklist):
     except Exception:  # not a harness: the checklist of another card
         return [i["name"] for i in sorted(checklist["checkItems"], key=lambda i: i["pos"]) if i["state"] == "complete"]
     read = settingtree.read(tree, [(i["name"], i["state"] == "complete", i["pos"]) for i in checklist["checkItems"]],
-                            checklist["name"])
+                            checklist["name"], False)
     if read.kind == "complete":
         return [read.type]
-    if read.kind in ("empty", "incomplete"):
+    if read.kind in ("empty", "incomplete", "disabled"):
         return []
     return [i["name"] for i in sorted(checklist["checkItems"], key=lambda i: i["pos"]) if i["state"] == "complete"]
 

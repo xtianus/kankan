@@ -3,6 +3,7 @@ the flat conversion of an existing board, the construction lock, a racing user t
 of a card with the fast-poll indicator (fast-poll-indicator F§3 check 6)."""
 
 import dataclasses
+import json
 import threading
 import types
 
@@ -10,10 +11,11 @@ import pytest
 
 from kankan import boardconfig, boardsettings, fastpoll, fastpoll_titles, messages, prefix, settings_setup, settingtree
 from kankan.boardreader import LIVE
+from kankan.config import save_config
 from tests.helpers import bind_project, dispatcher_actor
 from tests.test_fastpoll import renames, title_of
-from tests.test_phase_settings import (IMPL, TEAM, card, choose, override_models, tree_read, checklists, effective_name,
-                                       has_error, judge, kankan_comments, tree_of, up)
+from tests.test_phase_settings import (AGENTS, IMPL, TEAM, card, choose, override_models, tree_read, checklists, effective_name,
+                                       has_error, judge, kankan_comments, switch, tree_of, up)
 
 ANALYSIS = "Analysis Agents"
 WINDOW = 30
@@ -32,9 +34,17 @@ def step(project):
     boardsettings.tree_step(project, project.board.settings_cards(boardsettings.kankan_list(project), LIVE))
 
 
-def shown(fake, card_id, harness):
+def raw(fake, card_id, harness):
+    """Every item of the checklist, the switch included."""
     [checklist] = checklists(fake, card_id, harness)
     return [(i["name"], i["state"] == "complete") for i in sorted(checklist["checkItems"], key=lambda i: i["pos"])]
+
+
+def shown(fake, card_id, harness):
+    """The options under the switch, which must be there, ticked and first (harness-enable F§2)."""
+    first, *rest = raw(fake, card_id, harness)
+    assert first == (f"{harness} enabled", True)
+    return rest
 
 
 def user_tick(fake, card_id, harness, name, on=True):
@@ -54,6 +64,236 @@ def started(project, fake):
 
 def variants_of_61(project):
     return [name for name in tree_of("codex").options((("version", "61"),)).values]
+
+
+def remove_item(fake, card_id, harness, name):
+    """Remove one item of the fake checklist, as a user deleting it on Trello leaves it."""
+    [checklist] = checklists(fake, card_id, harness)
+    checklist["checkItems"] = [i for i in checklist["checkItems"] if i["name"] != name]
+
+
+# ---------------------------------------------------------------------- the harness switch (harness-enable F§2–F§6)
+
+def test_switch_untick_disables_and_retick_restarts_the_choice(project, fake_trello):
+    """harness-enable F§3, F§4 and F§11 tests 2, 4: disabled applies, re-enabling opens the first level."""
+    impl = started(project, fake_trello)
+    switch(fake_trello, impl, "codex", False)
+    step(project)
+    assert raw(fake_trello, impl, "codex") == [("codex enabled", False)]
+    judge(project, fake_trello)
+    assert boardsettings.load(project).settings["impl"]["value"]["codex"] is None
+    assert kankan_comments(fake_trello, impl, "applied: `codex-gpt61sol-high` → disabled, from the next task")
+
+    switch(fake_trello, impl, "codex", True)
+    step(project)
+    assert shown(fake_trello, impl, "codex") == [(v, False) for v in tree_of("codex").options(()).values]
+    judge(project, fake_trello)
+    assert boardsettings.load(project).settings["impl"]["value"]["codex"] is None
+    assert len(kankan_comments(fake_trello, impl, "applied:")) == 1
+    choose(fake_trello, impl, "codex", "codex-gpt61terra-medium")
+    step(project)
+    judge(project, fake_trello)
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61terra-medium", "card")
+    assert kankan_comments(fake_trello, impl, "applied: disabled → `codex-gpt61terra-medium`, from the next task")
+
+
+def test_undo_untick_before_the_tree_step_leaves_the_path_untouched(project, fake_trello):
+    """harness-enable F§4 and F§11 test 6: an untick undone before kankan reads it changes nothing."""
+    impl = started(project, fake_trello)
+    before = raw(fake_trello, impl, "codex")
+    switch(fake_trello, impl, "codex", False)
+    switch(fake_trello, impl, "codex", True)
+    judge(project, fake_trello)
+    assert raw(fake_trello, impl, "codex") == before
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61sol-high", "card")
+    assert kankan_comments(fake_trello, impl, "unchanged; still using")
+    assert not kankan_comments(fake_trello, impl, "applied:")
+
+
+def test_undo_untick_after_the_items_are_deleted_restarts_without_applying_disabled(project, fake_trello):
+    """harness-enable F§4 and F§11 test 6: after deletion the first level returns; the old type stays meanwhile."""
+    impl = started(project, fake_trello)
+    switch(fake_trello, impl, "codex", False)
+    step(project)
+    assert raw(fake_trello, impl, "codex") == [("codex enabled", False)]
+    switch(fake_trello, impl, "codex", True)
+    step(project)
+    assert shown(fake_trello, impl, "codex") == [(v, False) for v in tree_of("codex").options(()).values]
+    judge(project, fake_trello)
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61sol-high", "card")
+    assert boardsettings.load(project).settings["impl"]["progress"] == ["codex"]
+    assert not kankan_comments(fake_trello, impl, "applied:")
+
+
+def test_a_deleted_switch_is_recreated_ticked_in_use_and_unticked_when_disabled(project, fake_trello):
+    """harness-enable F§6 and F§11 test 12: a missing switch follows the type in force, or lack of one."""
+    impl = started(project, fake_trello)
+    team = card(project, fake_trello, TEAM)["id"]
+    remove_item(fake_trello, impl, "codex", "codex enabled")
+    remove_item(fake_trello, team, "claude", "claude enabled")
+    step(project)
+    assert raw(fake_trello, impl, "codex")[:4] == [
+        ("codex enabled", True), ("61", True), ("sol", True), ("high", True)]
+    assert raw(fake_trello, team, "claude") == [("claude enabled", False)]
+    judge(project, fake_trello)
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61sol-high", "card")
+    assert not has_error(project, fake_trello, impl) and not has_error(project, fake_trello, team)
+
+
+def test_disabling_an_optional_harness_removes_the_teammate_until_a_new_choice(project, fake_trello):
+    """harness-enable F§4 and F§11 test 10: Team Review follows the switch, with no teammate while choosing."""
+    up(project, teamreview=["claude-opus55-medium"])
+    judge(project, fake_trello)
+    team = card(project, fake_trello, TEAM)["id"]
+    assert [t.name for t in boardsettings.teammates(project)] == ["claude-opus55-medium"]
+    switch(fake_trello, team, "claude", False)
+    step(project)
+    judge(project, fake_trello)
+    assert boardsettings.teammates(project) == []
+    switch(fake_trello, team, "claude", True)
+    step(project)
+    assert shown(fake_trello, team, "claude") == [(v, False) for v in tree_of("claude").options(()).values]
+    judge(project, fake_trello)
+    assert boardsettings.teammates(project) == []
+
+
+def test_up_lists_set_switches_empty_teamreview_clears_and_bare_up_preserves(project, fake_trello):
+    """harness-enable F§5 and F§11 tests 7–9: card choices survive bare ``up``; lists and empty lists reset them."""
+    up(project, teamreview=["claude-opus55-medium", "codex-gpt61sol-high"])
+    judge(project, fake_trello)
+    analysis = card(project, fake_trello, ANALYSIS)["id"]
+    choose(fake_trello, analysis, "codex", "codex-gpt61sol-high")
+    judge(project, fake_trello)
+    assert "codex-gpt61sol-high" in [t.name for t in boardsettings.phase_types(project, "analysis")]
+
+    up(project, named=())  # `kankan up` without arguments: the cards stay the source of truth
+    judge(project, fake_trello)
+    assert "codex-gpt61sol-high" in [t.name for t in boardsettings.phase_types(project, "analysis")]
+    assert raw(fake_trello, analysis, "codex")[0] == ("codex enabled", True)
+
+    up(project, named=("analysis",))  # the analysis list names Claude alone: Codex is disabled there
+    assert raw(fake_trello, analysis, "codex") == [("codex enabled", False)]
+    up(project, teamreview=[], named=())
+    team = card(project, fake_trello, TEAM)["id"]
+    assert raw(fake_trello, team, "claude") == [("claude enabled", False)]
+    assert raw(fake_trello, team, "codex") == [("codex enabled", False)]
+
+
+# ---------------------------------------------------------------------- conversion of an existing board (harness-enable T§7)
+
+def make_preupgrade(project, phase="impl"):
+    """The state of a phase card written before the switches: converted phases are unmarked again."""
+    state = boardsettings.load(project)
+    state.switched = [key for key in state.switched if key != phase]
+    boardsettings._save(project, state)
+
+
+@pytest.mark.parametrize("checklist_present", [True, False], ids=["old-checklist", "checklist-already-deleted"])
+def test_existing_board_conversion_disables_a_stale_harness_up_left_out(project, fake_trello, checklist_present):
+    """harness-enable T§7 and F§11 test 14: a stale type left by an earlier version is ignored and disabled."""
+    impl = started(project, fake_trello)
+    project.cfg.agents["phases"]["impl"] = project.cfg.agents["phases"]["impl"][:1]  # Codex was left out earlier
+    make_preupgrade(project)
+    if not checklist_present:
+        [old] = checklists(fake_trello, impl, "codex")
+        del fake_trello.state["checklists"][old["id"]]
+
+    step(project)
+    state = boardsettings.load(project)
+    assert "impl" in state.switched and "codex" not in state.settings["impl"].get("value", {})
+    if checklist_present:
+        assert raw(fake_trello, impl, "codex") == [("codex enabled", False)]
+    else:
+        assert checklists(fake_trello, impl, "codex") == []
+        settings_setup.ensure(project)
+        assert raw(fake_trello, impl, "codex") == [("codex enabled", False)]
+    judge(project, fake_trello)
+    assert [t.name for t in boardsettings.phase_types(project, "impl")] == ["claude-opus55-medium"]
+    assert not kankan_comments(fake_trello, impl, "applied:") and not has_error(project, fake_trello, impl)
+
+
+def strip_switches(fake, project):
+    """Remove every harness switch of the setting cards, as a board written before this feature looks."""
+    setting_cards = {c["id"] for c in fake.state["cards"].values()
+                     if c["idList"] == project.cfg.lists["kankan"] and c["name"] in boardconfig.TITLES.values()}
+    for checklist in fake.state["checklists"].values():
+        if checklist["idCard"] in setting_cards:
+            checklist["checkItems"] = [i for i in checklist["checkItems"] if not i["name"].endswith(" enabled")]
+
+
+def test_existing_board_upgrade_adds_switches_without_changing_values_or_commenting(project, fake_trello):
+    """harness-enable F§8 and F§11 test 14: conversion preserves values, a teammate and a choice in progress."""
+    initial = json.loads(json.dumps(AGENTS))
+    initial["phases"]["review"].insert(0, {"type": "claude-opus55-high", "max": 2})
+    up(project, initial, teamreview=["claude-opus55-medium"])
+    judge(project, fake_trello)
+    analysis = card(project, fake_trello, ANALYSIS)["id"]
+    user_tick(fake_trello, analysis, "claude", "high", False)  # a choice in progress: opus, 55 stay ticked
+    strip_switches(fake_trello, project)
+
+    agents = json.loads(json.dumps(project.cfg.agents))
+    agents["phases"]["impl"] = agents["phases"]["impl"][:1]  # Codex was named earlier, then left out
+    agents["phases"]["review"] = agents["phases"]["review"][:1]
+    project.cfg.agents = agents
+    save_config(project.paths, project.cfg)
+    state = boardsettings.load(project)
+    state.switched = []
+    boardsettings._save(project, state)
+    before = {phase: dict(state.settings.get(phase, {}).get("value", {})) for phase in boardconfig.PHASES}
+    team_before = [t.name for t in boardsettings.teammates(project)]
+
+    up(project, agents, named=())  # `kankan up` without arguments, as the first run after the upgrade
+    judge(project, fake_trello)
+
+    for title in boardconfig.TITLES.values():
+        setting = card(project, fake_trello, title)
+        for checklist in checklists(fake_trello, setting["id"], "claude") + checklists(fake_trello, setting["id"], "codex"):
+            first = min(checklist["checkItems"], key=lambda item: item["pos"])
+            assert first["name"] == f"{checklist['name']} enabled"
+    for title in ("Analysis Agents", IMPL, "Review Agents", "Integration Agents"):
+        setting = card(project, fake_trello, title)
+        assert raw(fake_trello, setting["id"], "codex") == [("codex enabled", False)]
+    state = boardsettings.load(project)
+    assert all(not state.settings.get(phase, {}).get("value", {}).get("codex") for phase in boardconfig.PHASES)
+    for phase, values in before.items():
+        for harness, name in values.items():
+            if harness != "codex":
+                assert state.settings[phase]["value"].get(harness) == name
+    assert [t.name for t in boardsettings.teammates(project)] == team_before
+    read = tree_read(fake_trello, analysis, "claude")
+    assert read.kind == "incomplete" and read.path == (("family", "opus"), ("version", "55"))
+    assert not kankan_comments(fake_trello, analysis, "applied:")
+    for title in boardconfig.TITLES.values():
+        assert not kankan_comments(fake_trello, card(project, fake_trello, title)["id"], "applied:")
+
+
+def test_interruption_before_the_conversion_save_repeats_it_with_the_same_result(project, fake_trello, monkeypatch):
+    """harness-enable T§7: a crash before ``switched`` is saved does not keep the stale type or duplicate writes."""
+    impl = started(project, fake_trello)
+    project.cfg.agents["phases"]["impl"] = project.cfg.agents["phases"]["impl"][:1]
+    make_preupgrade(project)
+    real_save = boardsettings._save
+    crashed = False
+
+    def crash_at_conversion(project_, state):
+        nonlocal crashed
+        if "impl" in state.switched and not crashed:
+            crashed = True
+            raise RuntimeError("crash before the conversion save")
+        real_save(project_, state)
+
+    monkeypatch.setattr(boardsettings, "_save", crash_at_conversion)
+    with pytest.raises(RuntimeError, match="conversion save"):
+        step(project)
+    assert crashed and "impl" not in boardsettings.load(project).switched
+    monkeypatch.setattr(boardsettings, "_save", real_save)
+
+    step(project)
+    state = boardsettings.load(project)
+    assert "impl" in state.switched and "codex" not in state.settings["impl"].get("value", {})
+    assert raw(fake_trello, impl, "codex") == [("codex enabled", False)]
+    judge(project, fake_trello)
+    assert not kankan_comments(fake_trello, impl, "applied:") and not has_error(project, fake_trello, impl)
 
 
 def test_untick_tick_and_effort_lead_to_a_new_type(project, fake_trello):  # F§8 tests 2, 3
@@ -203,7 +443,7 @@ def test_flat_team_review_with_one_tick_keeps_the_teammate(project, fake_trello)
     step(project)
     judge(project, fake_trello)
     assert [t.name for t in boardsettings.teammates(project)] == ["codex-gpt61sol-high"]
-    assert shown(fake_trello, team, "claude") == [(v, False) for v in tree_of("claude").options(()).values]
+    assert raw(fake_trello, team, "claude") == [("claude enabled", False)]
 
 
 def test_flat_team_review_with_several_ticks_and_no_teammate_becomes_the_empty_tree(project, fake_trello):
@@ -217,7 +457,7 @@ def test_flat_team_review_with_several_ticks_and_no_teammate_becomes_the_empty_t
     applied = len(kankan_comments(fake_trello, team, "applied"))
     make_flat(project, fake_trello, team, "codex", {"codex-gpt61sol-high", "codex-gpt61terra-medium"})
     step(project)
-    assert shown(fake_trello, team, "codex") == [(v, False) for v in tree_of("codex").options(()).values]
+    assert raw(fake_trello, team, "codex") == [("codex enabled", False)]
     text = messages.SETTINGS_TREE_CONVERTED.format(harness="codex", target=messages.SETTINGS_NONE)
     assert kankan_comments(fake_trello, team, text)
     judge(project, fake_trello)
@@ -330,9 +570,13 @@ def test_a_devin_checklist_is_a_tree_of_its_own_levels_with_a_help_line(project,
     up(project, teamreview=["claude-opus55-medium"])
     team = card(project, fake_trello, TEAM)
     assert messages.SETTINGS_HELP_DEVIN in team["desc"]
-    assert shown(fake_trello, team["id"], "devin") == [("free", False), ("paid", False)]
+    assert raw(fake_trello, team["id"], "devin") == [("devin enabled", False)]
     impl = card(project, fake_trello, IMPL)
-    assert messages.SETTINGS_HELP_DEVIN not in impl["desc"]  # no devin checklist on a phase not served by devin
+    assert messages.SETTINGS_HELP_DEVIN in impl["desc"]  # every card has a devin checklist (harness-enable F§2)
+    assert raw(fake_trello, impl["id"], "devin") == [("devin enabled", False)]
+    user_tick(fake_trello, team["id"], "devin", "devin enabled")
+    step(project)
+    assert shown(fake_trello, team["id"], "devin") == [("free", False), ("paid", False)]
     user_tick(fake_trello, team["id"], "devin", "paid")
     step(project)
     assert shown(fake_trello, team["id"], "devin") == [("paid", True), ("single", False), ("fusion", False)]
