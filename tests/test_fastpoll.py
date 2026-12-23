@@ -88,7 +88,7 @@ def activity_reads(fake):
 def tick_by_member(fake, project, title=IMPL):
     target = card(project, fake, title)
     checklists = [c for c in fake.state["checklists"].values() if c["idCard"] == target["id"]]
-    [checklist] = [c for c in checklists if len(c["checkItems"]) > 1]
+    checklist = next(c for c in checklists if len(c["checkItems"]) > 1)  # of an enabled harness
     item = sorted(checklist["checkItems"], key=lambda i: i["pos"])[1]  # the first after the switch
     fake.user_tick_check_item(target["id"], item["id"], item["state"] != "complete")
     return target

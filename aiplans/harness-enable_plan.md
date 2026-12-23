@@ -93,6 +93,7 @@ Before step 1, create the worktree's own `.venv` when it is missing ([developer 
 - `tests/test_cardsections.py`
 - `tests/test_checklists.py`
 - `tests/test_choose_type.py`
+- `tests/test_cli_entry.py`
 - `tests/test_devin_board.py`
 - `tests/test_devin_settings.py`
 - `tests/test_dispatcher_cycle.py`
