@@ -62,7 +62,7 @@ The `workflow` row of the field table adds, for implementation, `skip_objections
 - With the newest report not judged yet, first compare every numbered objection with the rules in `workflow.skip_objections`, before judging any. The rating of an objection is the scale value its summary item begins with. An objection meets a rule when, for every item in the rule's `ratings`, its rating is in the list; a missing or unknown rating does not meet the rule.
 - "Skip an objection that meets a rule: neither judge it nor fix it, and never change its ratings." The exception is an objection that a board member (`role` `user`) asked in `comments` to fix, or that the reviewer raised again quoting such a request.
 - Judge the other objections as today, then post the outcome.
-- "Also fix a skipped objection of an earlier report that a board member asked to fix, if it is still unfixed", also when no report is left to judge (the user moved the card back to `Implementation` for it). The earlier report is in `reviews[].path`.
+- "Also fix a skipped objection of an earlier report that a board member asked to fix, if it is still unfixed", also when no report is left to judge (the user moved the card back to `Implementation` for it). The earlier report is in `reviews[].path`. The final comment names the objection fixed on request.
 
 The section "Outcome comments" changes the first line to `Review outcome: review_<n>.md by <type>: <total> objections, <invalid> not valid, <skipped> skipped`, with `0 skipped` when there are none. After the invalid objections come, when some were skipped, the line `Skipped (reviewers: do not raise these again):` and one list item for each, with number, title, the ratings as written and the `rule` text it met (the first one when it met several). A skipped objection counts in the total and never as invalid. The start of the line is unchanged, so `outcome_posted` in `agentcmds._reviews` keeps working, and older comments without the count stay valid.
 
@@ -84,7 +84,7 @@ The section "Outcome comments" changes the first line to `Review outcome: review
 
 1. Use the default skills and settings and a card whose branch contains three planted problems. Under `## agent: review`, tell the reviewer to report exactly these three, with the ratings of F§8 test 6. Check the implementer's fix and its outcome comment.
 2. Remove the `## agent: review` section before the card is reviewed again, so that the second reviewer works from the default skill alone. Check that it raises neither skipped problem.
-3. Comment as a board member asking to fix the first one, move the card back to `Implementation` and check that it is fixed.
+3. The clean second review sends the card on to `Integration`, and possibly to `Done`. Comment as a board member asking to fix the first skipped objection, move the card back to `Implementation` from wherever it is, and check that it is fixed although no report is left to judge.
 
 ## 7. Test strategy
 
