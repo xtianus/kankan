@@ -7,6 +7,9 @@ ref's session, then the task: the instance state's task and the card record's ``
 requires the same assignment, so a command of an earlier task finishing after the next one began changes nothing
 (``not_owner``). A command outside its phases or kinds (``COMMANDS``) is a ``usage_error`` that changes nothing.
 
+A command called through another copy of kankan than the launcher's is first handed to the launcher's kankan
+(``run_as_launcher``, kankan-path T§2), so the code check only finds real upgrades.
+
 Every command that changes Trello or a record does so under the project lock from a live read of the card, which must
 still be in its list (``ineligible``) and without `HOLD` (``on_hold``); ``yield`` and ``note`` are exempt. A user's action during a
 step wins: nothing is moved back or commented twice.
@@ -140,7 +143,7 @@ def _launcher_identity(instance: str, project_dir: str, cwd: str) -> Optional[di
             return dict(proc["identity"])
     data = instances.read_agent_file(cwd)
     if isinstance(data, dict) and data.get("code") and data.get("instance") == instance:
-        return {key: data.get(key) for key in ("code", "version", "package")}
+        return {key: data.get(key) for key in ("code", "version", "package", "python")}
     return None
 
 
@@ -171,6 +174,51 @@ def check_code(instance: str, project_dir: str = "", cwd: Optional[str] = None) 
         except Exception as err:  # noqa: BLE001 - a failed report must never hide the refusal
             project.log("code_mismatch_report_failed", instance=instance, error=repr(err)[:300])
     raise KankanError(Status.CONFIG_ERROR, problem, {"launcher": theirs, "command": mine})
+
+
+OWN_CODE = "KANKAN_OWN_CODE"  # kankan-path T§3: non-empty runs the copy that was called
+REDIRECTED = "redirected:"  # its value after a hand-over, followed by the package directory of the called copy
+
+
+def run_as_launcher(command: str, argv: Sequence[str]) -> None:
+    """Replace this process with the launcher's kankan running ``argv`` when an agent called another copy
+    (kankan-path T§2). Returns when the command is to run in this copy: outside an agent, in the launcher's own
+    package, when asked with ``KANKAN_OWN_CODE``, after a hand-over (recorded in the audit log), or when the
+    launcher's kankan cannot be started, which ``check_code`` then refuses."""
+    own = os.environ.get(OWN_CODE, "")
+    handed_over = own.startswith(REDIRECTED)
+    if handed_over:
+        del os.environ[OWN_CODE]  # the processes this command starts are unaffected
+    elif own:
+        return
+    try:
+        instance, _, project_dir = instances.AgentEnv.from_environ()
+    except KankanError:
+        return
+    if handed_over:
+        _log_redirected(instance, project_dir, command, own[len(REDIRECTED):])
+        return
+    theirs = _launcher_identity(instance, project_dir, os.getcwd()) or {}
+    package, python = theirs.get("package"), theirs.get("python")
+    if not package or not python or package == str(build.PACKAGE):
+        return
+    if not (Path(package) / "__init__.py").is_file():
+        return
+    try:
+        os.execve(python, build.command(*argv, python=python),
+                  {**os.environ, OWN_CODE: f"{REDIRECTED}{build.PACKAGE}"})
+    except OSError:  # an interpreter that is absent or not executable
+        return
+
+
+def _log_redirected(instance: str, project_dir: str, command: str, called: str) -> None:
+    from kankan import auditlog
+    from kankan.config import Paths
+    try:
+        auditlog.append(Paths.discover(project_dir or os.getcwd(), raw={}), "command_redirected", instance=instance,
+                        command=command, package=str(build.PACKAGE), called=called)
+    except Exception:  # noqa: BLE001 - a record that cannot be written never stops the command
+        pass
 
 
 def check_code_first() -> None:
@@ -1376,5 +1424,5 @@ def task_text(data: Mapping[str, Any]) -> str:
 
 
 __all__ = ["COMMANDS", "AgentContext", "Command", "answer", "changes", "check_code", "check_code_first", "context", "done",
-           "done_form", "fail", "handoff", "integration_context", "make_task", "note", "question", "require", "task", "task_data",
-           "task_text", "thread", "yield_"]
+           "done_form", "fail", "handoff", "integration_context", "make_task", "note", "question", "require",
+           "run_as_launcher", "task", "task_data", "task_text", "thread", "yield_"]

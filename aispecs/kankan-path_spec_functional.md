@@ -1,4 +1,4 @@
-# Agents use the kankan that runs them — functional specification (not implemented)
+# Agents use the kankan that runs them — functional specification
 
 An agent's kankan commands always act as the kankan that runs the agent, also when the agent calls another copy of kankan. It changes [agents F§11](workflowagents_spec_functional.md#11-version-mismatch) and alert A5 of [agents F§10](workflowagents_spec_functional.md#10-alerts).
 

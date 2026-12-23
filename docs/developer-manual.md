@@ -11,6 +11,8 @@ setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal -m 'not trello_li
 .venv/bin/mypy                                # type check of the kankan package (section 7)
 ```
 
+An agent working on this repository can call the worktree's copy of kankan (`.venv/bin/kankan`) by path. Its agent commands, `skill show` and `card add` are then handed to the kankan that runs the agent, so they act as if called as `kankan` ([kankan-path technical §2](../aispecs/kankan-path_spec_technical.md#2-handing-the-command-to-the-launchers-kankan)); every other command, such as `status`, runs in the copy. Set `KANKAN_OWN_CODE=1` to run the copy instead, for example `KANKAN_OWN_CODE=1 .venv/bin/kankan skill show kankan-review` to see a skill text you have just edited. With the variable, `card add` creates a real card, and an agent command is refused when the copy's program files differ from those of the kankan that runs the agent: it is reported with `Error`, one comment on the card and alert A5 ([agents functional §11](../aispecs/workflowagents_spec_functional.md#11-version-mismatch)).
+
 Runtime code uses the Python standard library only (Python ≥ 3.10); pytest is a dev dependency. Test markers (`pyproject.toml`):
 
 - `tmux`: needs a real tmux server;

@@ -1,4 +1,4 @@
-# Agents use the kankan that runs them — technical specification (not implemented)
+# Agents use the kankan that runs them — technical specification
 
 Implements [kankan-path F§§2–3](kankan-path_spec_functional.md#2-behaviour). Changes [agents T§11](workflowagents_spec_technical.md#11-version-mismatch) (version mismatch) and [skills T§5.1](workflowskills_spec_technical.md#51-identification-and-checks-common-to-all) (first check of an agent command). It adds a field to the code identity that launchers record ([agents T§4.4](workflowagents_spec_technical.md#44-agent-environment)).
 

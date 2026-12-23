@@ -1,11 +1,14 @@
 """The agent commands of version 0.2 (skills technical §5; workflow technical §7-§9, §13.1): the phase and kind table,
 the binding to the task current when a command starts, the code identity check, and each command's effect, run through
 the command line as an agent runs them."""
+import json
+import os
 import re
+import sys
 
 import pytest
 
-from kankan import build, cards, faults, gitutil
+from kankan import auditlog, build, cards, cli, faults, gitutil
 from kankan.boardreader import LIVE
 from kankan.cards import Record
 from kankan.errors import KankanError, Status
@@ -134,6 +137,141 @@ def test_code_mismatch_refused_first_with_alert(project, fake, agents, monkeypat
     # the same identity: the command runs
     instances.write_proc(project, agent.instance, identity=build.identity())
     assert agent.run("note", "hello")[0] == 0
+
+
+# ---------------------------------------------------------------------- the hand-over to the launcher's kankan
+
+class Redirected(BaseException):
+    """Stands for the replaced process: a BaseException, so that the command line's error handling never catches it."""
+
+
+@pytest.fixture
+def execve(monkeypatch):
+    """The calls of ``os.execve``, recorded instead of replacing the process."""
+    calls = []
+
+    def record(path, argv, env):
+        calls.append((path, argv, env))
+        raise Redirected
+
+    monkeypatch.setattr(os, "execve", record)
+    return calls
+
+
+def launcher_package(tmp_path):
+    """A package directory of another installation."""
+    package = tmp_path / "installed" / "kankan"
+    package.mkdir(parents=True, exist_ok=True)
+    (package / "__init__.py").write_text("")
+    return package
+
+
+def launched(project, fake, agents, monkeypatch, tmp_path, **changes):
+    """An agent of the impl phase whose launcher recorded another package and interpreter, ``changes`` applied."""
+    card = card_in(project, fake, "impl")
+    agent = agents.activate(card, "impl")
+    identity = {**build.identity(), "package": str(launcher_package(tmp_path)), "python": "/installed/bin/python",
+                **changes}
+    instances.write_proc(project, agent.instance, identity=identity)
+    monkeypatch.delenv("KANKAN_OWN_CODE")
+    agent.env()
+    return agent, card
+
+
+@pytest.mark.parametrize("argv", [
+    ["note", "hello"],
+    ["--json", "note", "hello"],
+    ["note", "hello", "--json"],
+    ["skill", "show", "kankan-review"],
+    ["card", "add", "Analysis", "Title", "Description"],
+])
+@pytest.mark.parametrize("code", ["0123456789ab", None], ids=["other-code", "equal-code"])
+def test_another_package_hands_the_command_to_the_launcher(project, fake, agents, monkeypatch, tmp_path, execve,
+                                                           argv, code):
+    """Kankan-path T§2: one replacement, with the recorded interpreter, the arguments as received and the mark."""
+    launched(project, fake, agents, monkeypatch, tmp_path, **({"code": code} if code else {}))
+    with pytest.raises(Redirected):
+        cli.main(argv)
+    [(path, command, env)] = execve
+    assert path == "/installed/bin/python"
+    assert command == ["/installed/bin/python", "-c", build.BOOTSTRAP, *argv]
+    assert env == {**os.environ, "KANKAN_OWN_CODE": f"redirected:{build.PACKAGE}"}
+
+
+def test_the_agent_file_alone_names_the_launcher(project, fake, agents, monkeypatch, tmp_path, execve):
+    agent, _ = launched(project, fake, agents, monkeypatch, tmp_path)
+    instances.write_proc(project, agent.instance, identity={})
+    instances.write_agent_file(project, agent.instance, agent.lease.session, agent.worktree)
+    path = instances._worktree_gitdir(agent.worktree) / instances.AGENT_FILE
+    data = json.loads(path.read_text())
+    assert data["python"] == sys.executable
+    path.write_text(json.dumps({**data, "package": str(launcher_package(tmp_path)), "python": "/installed/python"}))
+    with pytest.raises(Redirected):
+        cli.main(["task"])
+    assert [call[0] for call in execve] == ["/installed/python"]
+
+
+@pytest.mark.parametrize("reason", ["no instance", "no identity", "same package", "no interpreter",
+                                    "no package directory", "own code"])
+def test_the_command_stays_in_this_copy(project, fake, agents, monkeypatch, tmp_path, execve, reason):
+    changes = {"same package": {"package": str(build.PACKAGE)}, "no interpreter": {"python": None},
+               "no package directory": {"package": str(tmp_path / "gone" / "kankan")}}.get(reason, {})
+    agent, _ = launched(project, fake, agents, monkeypatch, tmp_path, **changes)
+    if reason == "no instance":
+        monkeypatch.delenv("KANKAN_INSTANCE")
+        monkeypatch.chdir(tmp_path)
+    elif reason == "no identity":
+        instances.write_proc(project, agent.instance, identity={})
+    elif reason == "own code":
+        monkeypatch.setenv("KANKAN_OWN_CODE", "1")
+    agentcmds.run_as_launcher("note", ["note", "hello"])
+    assert execve == []
+
+
+@pytest.mark.parametrize("interpreter", ["absent", "not executable"])
+def test_an_interpreter_that_cannot_start_leaves_the_refusal(project, fake, agents, monkeypatch, tmp_path,
+                                                             interpreter):
+    """The real ``os.execve`` fails, then ``check_code`` refuses and reports as for an upgrade."""
+    python = tmp_path / "python"
+    if interpreter == "not executable":
+        python.write_text("")
+    agent, card = launched(project, fake, agents, monkeypatch, tmp_path, python=str(python), code="0123456789ab")
+    code, envelope = agent.run("note", "hello")
+    assert code == 40 and envelope["status"] == "config_error"
+    assert project.cfg.labels["error"] in fake.state["cards"][card["id"]]["idLabels"]
+    assert not comments_with(fake, card["id"], "hello")
+
+
+def test_a_handed_over_command_records_it_and_drops_the_mark(project, fake, agents, monkeypatch, tmp_path, execve):
+    """Kankan-path T§3: never a second replacement, the mark gone for child processes, ``command_redirected``."""
+    agent, card = launched(project, fake, agents, monkeypatch, tmp_path)
+    monkeypatch.setenv("KANKAN_OWN_CODE", "redirected:/called/kankan")
+    agent.ok("note", "hello")
+    assert execve == [] and "KANKAN_OWN_CODE" not in os.environ
+    [entry] = [e for e in auditlog.read(project.paths) if e["event"] == "command_redirected"]
+    assert (entry["instance"], entry["command"], entry["package"], entry["called"]) == \
+        (agent.instance, "note", str(build.PACKAGE), "/called/kankan")
+    assert comments_with(fake, card["id"], "hello")
+
+
+def test_own_code_runs_an_agent_command_of_equal_code(project, fake, agents, monkeypatch, tmp_path, execve):
+    agent, card = launched(project, fake, agents, monkeypatch, tmp_path)
+    monkeypatch.setenv("KANKAN_OWN_CODE", "1")
+    agent.ok("note", "hello")
+    assert execve == [] and comments_with(fake, card["id"], "hello")
+
+
+def test_a_partner_is_refused_before_the_hand_over(project, fake, agents, monkeypatch, tmp_path, execve):
+    agent, _ = launched(project, fake, agents, monkeypatch, tmp_path)
+    monkeypatch.setenv("KANKAN_PARTNER", f"{agent.instance}/task/1")
+    code, envelope = agent.run("note", "hello")
+    assert code == 31 and envelope["status"] == "not_owner" and execve == []
+
+
+def test_other_commands_never_hand_over(project, fake, agents, monkeypatch, tmp_path, execve):
+    launched(project, fake, agents, monkeypatch, tmp_path)
+    cli.main(["status", "--json"])
+    assert execve == []
 
 
 # ---------------------------------------------------------------------- note, ask, fail, yield
